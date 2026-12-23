@@ -45,6 +45,7 @@ from .audio.season import (
     known_titles,
     listed_opening_heard,
     listed_titles,
+    listing_shifts,
     opening_plays_later,
     season_audio_spec,
     season_intro_chapter_limit,
@@ -1515,6 +1516,7 @@ def _decide_by(
 
     season_openings = season_opening_ends(ctx, rec, evidence, set(order)) if MarkerType.INTRO in types else ()
     unheard = MarkerType.INTRO in types and copied_opening_unheard(ctx, rec, evidence, set(order))
+    shifts = listing_shifts(ctx, rec, evidence, set(order)) if MarkerType.INTRO in types else {}
     heard: Candidate | None = None
     later = False
 
@@ -1536,6 +1538,7 @@ def _decide_by(
             copied_opening_unheard=unheard,
             opening_plays_later=later,
             heard_opening=heard,
+            listing_shifts_ms=shifts,
         )
         fitted = fit_to_readable_end([c for c in evidence if c.source.value in enabled], readable_end_ms)
         if readable_end_ms is not None:

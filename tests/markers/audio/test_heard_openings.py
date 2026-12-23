@@ -18,11 +18,13 @@ from media_preview_generator.markers.audio.matcher import pair_runs
 from media_preview_generator.markers.decide import (
     HEARD_OPENING_REASON,
     LISTED_TITLES_REASON,
+    LISTING_MOVED_REASON,
     DecisionStatus,
     TypeDecision,
 )
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.probe import MediaProbe
+from media_preview_generator.markers.sources.server_markers import imported_detail
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import DUR, N_POINTS, Audio, Plant, noise, season_spec
@@ -766,6 +768,110 @@ class TestItStays:
             for _ in range(2):
                 assert pipeline._decide(ctx, rec, frozenset({MarkerType.INTRO}))[MarkerType.INTRO].markers
         assert len(compared) == 2
+
+
+class TestListingsOffAllSeason:
+    """TheIntroDB lists every episode's titles 10 s before this release plays them."""
+
+    HEARD = (93_000, 108_000)
+    NONE: list[tuple[int, int]] = []
+
+    @staticmethod
+    def _off_by(store, paths, *seconds: float | None) -> None:
+        """Each episode's titles, at another time in each, listed this much earlier; None: not listed."""
+        for n, (path, off) in enumerate(zip(paths, seconds, strict=True)):
+            start, end = (ms + 20_000 * n for ms in TestListingsOffAllSeason.HEARD)
+            listed = {} if off is None else {"theintrodb": (round(start - off * 1000), round(end - off * 1000))}
+            _answers(store, path, season_audio=(start, end), **listed)
+
+    def _season(self, store, episodes, *seconds: float | None) -> list[str]:
+        paths = episodes(*SIX[: len(seconds)])
+        _fingerprint(store, paths, _points(dict.fromkeys(range(1, 10))))
+        self._off_by(store, paths, *seconds)
+        return paths
+
+    @pytest.mark.parametrize(
+        ("seconds", "decided"),
+        [
+            ((10, 10, 11), True),
+            ((10, 8.5, 11.5), True),  # timed by eye
+            ((-10, -10, -10), True),
+            ((10, 10, None), False),  # one other episode
+            ((10, 10, 14), False),
+            ((10, 0, 0), False),
+        ],
+    )
+    def test_two_other_episodes_off_by_the_same_move_it(self, store, episodes, seconds, decided):
+        paths = self._season(store, episodes, *seconds)
+        assert _intro(store, paths[0]) == ([(93, 108)] if decided else self.NONE)
+
+    @pytest.mark.parametrize(
+        ("heard", "listed", "decided"),
+        [
+            ((0, 12_000), (12_000, 24_000), False),  # a logo, then the titles
+            ((3_000, 18_000), (20_000, 35_000), False),
+            ((3_000, 22_999), (23_000, 43_000), False),
+            ((3_000, 23_000), (23_000, 43_000), True),
+        ],
+    )
+    def test_a_short_sound_every_episode_plays_at_one_time_can_be_a_logo(self, store, episodes, heard, listed, decided):
+        paths = self._season(store, episodes, 10, 10, 10)
+        for path in paths:
+            _answers(store, path, season_audio=heard, theintrodb=listed)
+        assert _intro(store, paths[0]) == ([(3, 23)] if decided else self.NONE)
+
+    def test_two_files_of_one_episode_count_once(self, store, episodes):
+        paths = self._season(store, episodes, 10, 10, None)
+        copy = os.path.join(os.path.dirname(paths[1]), "Show (2011) - S01E02 - Copy.mkv")
+        with open(copy, "wb") as f:
+            f.write(b"x" * 300)
+        _fingerprint(store, [copy], _points(dict.fromkeys(range(1, 10))))
+        self._off_by(store, [paths[0], copy], 10, 10)
+        assert _intro(store, paths[0]) == self.NONE
+
+    def test_only_enabled_sources_count(self, store, episodes):
+        paths = self._season(store, episodes, 10, 10, 10)
+        ctx, rec = _context(store, paths[0]), store.get_file(paths[0])
+
+        def shifts(*enabled: str) -> dict[Source, int]:
+            return season.listing_shifts(ctx, rec, store.get_evidence(rec.id), enabled)
+
+        assert shifts("theintrodb", "season_audio") == {Source.THEINTRODB: 10_000}
+        assert shifts("introdb", "season_audio") == shifts("theintrodb") == {}
+
+    @pytest.mark.parametrize(("plugin", "shift"), [("IntroDB", 10_000), ("SkipDB", None)])
+    def test_an_importers_copy_counts_as_the_database_it_copies(self, store, episodes, plugin, shift):
+        """SkipDB's times are for this very file, so a copy of them isn't one from another release."""
+        paths = self._season(store, episodes, None, None, None)
+        copy_of = Source.SERVER_MARKERS_IMPORTED
+        for n, path in enumerate(paths):
+            start = self.HEARD[0] + 20_000 * n - 10_000
+            copy = Candidate(MarkerType.INTRO, start, start + 15_000, copy_of)
+            store.replace_evidence(store.get_file(path).id, copy_of, [copy], detail=imported_detail(plugin))
+        ctx, rec = _context(store, paths[0]), store.get_file(paths[0])
+        shifts = season.listing_shifts(ctx, rec, store.get_evidence(rec.id), (copy_of.value, "season_audio"))
+        assert shifts == ({copy_of: shift} if shift else {})
+
+    def test_it_stays_once_the_others_are_gone_but_a_redo_asks_them_again(self, store, episodes):
+        paths = self._season(store, episodes, 10, 10, 10)
+        found = _decide(store, paths[0])
+        assert found[MarkerType.INTRO].reason.startswith(LISTING_MOVED_REASON)
+        store.save_decisions(store.get_file(paths[0]).id, found, settings_fingerprint="f")
+        for path in paths[1:]:
+            _answers(store, path)
+        assert _intro(store, paths[0]) == [(93, 108)]
+        assert _intro(store, paths[0], force=True) == self.NONE
+
+    @pytest.mark.parametrize(("heard_ms", "stays"), [(98_000, True), (98_001, False), (200_000, False)])
+    def test_it_goes_once_season_audio_hears_something_else(self, store, episodes, heard_ms, stays):
+        """A stretch of the listing's length elsewhere in the file isn't what the others told."""
+        paths = self._season(store, episodes, 10, 10, 10)
+        store.save_decisions(store.get_file(paths[0]).id, _decide(store, paths[0]), settings_fingerprint="f")
+        for path in paths[1:]:
+            _answers(store, path)
+        _answers(store, paths[0], theintrodb=(83_000, 98_000), season_audio=(heard_ms, heard_ms + 15_000))
+        moved = _decide(store, paths[0])[MarkerType.INTRO].reason.startswith(LISTING_MOVED_REASON)
+        assert moved is stays
 
 
 def test_a_seasons_intros_are_read_with_what_decided_them(store, episodes):

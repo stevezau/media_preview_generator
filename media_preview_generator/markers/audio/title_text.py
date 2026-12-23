@@ -27,13 +27,15 @@ SCALE = 2
 # The card can come right after the music ends (Here We Go S01E01's by half a second, Citadel S02E03's by a second).
 PAST_END_S = 2.0
 MISREAD_MIN_CHARS = 8
+# How much of the show's name, or of the episode's, a card must read: a logo's small or slanted words are missed ("bug's
+# life" of "A Real Bug's Life"), and an episode's card can leave some out ("GHOULS" of "The Ghouls").
+NAME_SHARE = 0.6
 # Text up this long while the name isn't is a channel's mark ("BBC THREE"). A promo's words come and go with the name.
 MARK_MIN_S = 3.0
-# The name an episode's file gives it, up to its quality ("S02E03 - The Waldo Moment [Bluray-1080p]"); how much of it a
-# card must read ("GHOULS" of "The Ghouls"), and the fewest letters.
+# The name an episode's file gives it, up to its quality ("S02E03 - The Waldo Moment [Bluray-1080p]"), and the fewest
+# letters of it a card must read.
 _EPISODE_NAME = re.compile(r"S\d+E\d+(?:-?E?\d+)* - ([^\[(]+)", re.IGNORECASE)
 _NUMBERED = re.compile(r"(?:episode|part|chapter)\d+")
-EPISODE_NAME_SHARE = 0.6
 # How a recap's card starts, as :func:`..credits.credit_words.title_key` leaves it, and how long around it the show's
 # name is that card's too: its smaller words fade in later (The Night Agent).
 RECAP_CARD_S = 2.0
@@ -157,7 +159,10 @@ def name_shown_at(
         line for line, count in seen_on.items() if count >= MARK_MIN_S * FPS and not any(line in name for name in names)
     }
     cards = ["".join(line for line in lines if line not in marks) for lines in frames_read]
-    alone = [shown and any(_reads_as(card, name) for name in names) for card, shown in zip(cards, counts, strict=True)]
+    alone = [
+        shown and any(_reads_as(card, name) or _reads_most_of(card, name) for name in names)
+        for card, shown in zip(cards, counts, strict=True)
+    ]
     return NameShown(
         [start_s + frame / FPS for frame, shown in enumerate(alone) if shown],
         [start_s + frame / FPS for frame, shown in enumerate(named) if shown and not alone[frame]],
@@ -170,7 +175,7 @@ def _names_episode(lines: Sequence[str], path: str) -> bool:
     it. A number ("Episode 3") is no name."""
     found = _EPISODE_NAME.search(PurePath(path).stem)
     name = credit_words.title_key(found[1]) if found else ""
-    least = max(EPISODE_NAME_MIN_CHARS, EPISODE_NAME_SHARE * len(name))
+    least = max(EPISODE_NAME_MIN_CHARS, NAME_SHARE * len(name))
     return not _NUMBERED.fullmatch(name) and any(
         len(line) >= least and line in name for line in (*lines, "".join(lines))
     )
@@ -182,6 +187,11 @@ def _reads_as(card: str, name: str) -> bool:
         return True
     misread = sum(a != b for a, b in zip(card, name, strict=False))
     return len(card) == len(name) >= MISREAD_MIN_CHARS and misread == 1
+
+
+def _reads_most_of(card: str, name: str) -> bool:
+    """Whether a card's letters are most of a name's, in one piece, and enough of them to know it by."""
+    return len(card) >= max(MISREAD_MIN_CHARS, NAME_SHARE * len(name)) and card in name
 
 
 def look_for_name(

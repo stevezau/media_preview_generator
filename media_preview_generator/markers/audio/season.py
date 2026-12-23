@@ -44,6 +44,7 @@ from ..decide import (
     KNOWN_TITLES_REASON,
     LISTED_PAST_OPENING_MS,
     LISTED_TITLES_REASON,
+    LISTING_MOVED_REASON,
     MAX_INTRO_MS,
     MIN_SEASON_OPENINGS,
     PLAYS_LATER_REASON,
@@ -54,8 +55,10 @@ from ..decide import (
     intro_chapter_limit_ms,
     is_short_opening,
     listed_opening_ends_ms,
+    listing_shift_ms,
     openings,
     resolve_end_ms,
+    timed_on_any_release,
     vouched_opening_ends_ms,
 )
 from ..external_ids import FolderNames, ids_from_path, is_extra, same_show_names, season_folder_number
@@ -116,9 +119,10 @@ if TYPE_CHECKING:
 # whose titles go on after clips, and v15 where the show's other seasons end them, one this season's checks turned down
 # included, and v16 one whose music runs on past its last shared card cut there, one that starts within 10 s completed
 # too, and a short one's frames read for the show's name, and v17 titles that sound alike only in part, told by the name
-# on screen, which may stand beside a channel's mark or have one letter misread, at the file's start or after a scene):
+# on screen, which may stand beside a channel's mark or have one letter misread, at the file's start or after a scene, and
+# v18 most of a long name read as the name, and an opening listed from its title card on read to where that ends):
 # stored with its answers, so a change to any of them is decided again.
-SEASON_AUDIO_VERSION = 17
+SEASON_AUDIO_VERSION = 18
 # What a pair's cached runs are versioned by (with the speeds, below): the runs themselves (``season_pair_runs``) last
 # changed with season audio v9, so the pairs matched since stay cached through v11's new picking rules. Bump it with any
 # change to what a pair's runs are.
@@ -240,6 +244,8 @@ _HEARD_ONLY = frozenset(s.value for s in (Source.SEASON_AUDIO, Source.SEASON_AUD
 # 145 shared 5 s or more with another episode.
 MIN_HEARD_RUN_S = 3.0
 MIN_UNHEARD_IN = 3
+# How close two episodes' online times are off by the same: people time them to the second, by eye.
+SAME_SHIFT_MS = 2_000
 # An opening IntroDB or TheIntroDB lists that season audio didn't find (:func:`listed_opening_heard`). People time a
 # title sequence to the second, so one just under 20 s can be listed as 20 s or a little more.
 MAX_LISTED_OPENING_MS = 25_000
@@ -1666,17 +1672,83 @@ def season_opening_ends(
         # The marker's end can be another agreeing source's, so season audio's own still counts within their tolerance.
         agreed = [end for end in found if abs(end - before.end_ms) <= INTRO_END_TOLERANCE_MS]
         return (tuple(agreed),) * MIN_SEASON_OPENINGS
-    group = set(_season_view(ctx, rec.canonical_path).group().episodes)
     ends: dict[tuple[int, int], tuple[int, ...]] = {}
+    for episode, duration_ms, answers in _season_answers(ctx, rec, enabled):
+        if vouched := vouched_opening_ends_ms(answers, duration_ms):
+            ends[episode] = (*ends.get(episode, ()), *vouched)
+    return tuple(ends.values())
+
+
+def _season_answers(
+    ctx: PipelineContext, rec: FileRecord, enabled: Collection[str]
+) -> Iterator[tuple[tuple[int, int], int, list[Candidate]]]:
+    """The episode, duration and stored intro answers (of the sources that count) of each file of the season group's
+    other episodes (:func:`season_group`)."""
+    own, group = season_and_episode(rec.canonical_path), set(_season_view(ctx, rec.canonical_path).group().episodes)
     for folder in sorted({os.path.dirname(path) for path in group}):
         for path, duration_ms, answers in ctx.store.season_intro_answers(folder):
             episode = season_and_episode(path) if path in group else None
-            if episode is None or episode == own:
-                continue
-            vouched = vouched_opening_ends_ms([c for c in answers if c.source.value in enabled], duration_ms)
-            if vouched:
-                ends[episode] = (*ends.get(episode, ()), *vouched)
-    return tuple(ends.values())
+            if episode is not None and episode != own:
+                yield episode, duration_ms, [c for c in answers if c.source.value in enabled]
+
+
+def listing_shifts(
+    ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate], enabled: Collection[str]
+) -> dict[Source, int]:
+    """How far off IntroDB's and TheIntroDB's times are in this season (``DecisionContext.listing_shifts_ms``).
+
+    Read only for a file whose season audio and listing have the same titles at different times. An episode checked
+    before its season's others were counts them the next time a job checks it. A listing moved before stays moved while
+    season audio hears the titles at the same place: the others can be deleted since, or be on a disk that can't be read
+    now.
+
+    A channel's logo or a sponsor's card that every episode plays at one place comes as far before the listed titles in
+    each. So an intro under ``MIN_FILE_START_LENGTH_S`` takes episodes that play it at another time than this one.
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+        evidence: Its stored answers.
+        enabled: The sources that count.
+
+    Returns:
+        This file's own shift per source, where at least ``MIN_SEASON_OPENINGS`` other episodes have one within
+        ``SAME_SHIFT_MS`` of it, or did before.
+    """
+    if rec.season_key is None or season_and_episode(rec.canonical_path) is None or not rec.duration_ms:
+        return {}
+    heard, shifts = _shifts([c for c in evidence if c.source.value in enabled], rec.duration_ms)
+    own = {source: shift for source, shift in shifts.items() if abs(shift) > SAME_SHIFT_MS}
+    if heard is None or not own:
+        return {}
+    end_ms = resolve_end_ms(heard, rec.duration_ms)
+    before = _intro_decided_for(ctx, rec, LISTING_MOVED_REASON)
+    if (
+        before is not None
+        and max(abs(heard.start_ms - before.start_ms), abs(end_ms - before.end_ms)) <= INTRO_END_TOLERANCE_MS
+    ):
+        return own
+    can_be_a_logo = end_ms - heard.start_ms < MIN_FILE_START_LENGTH_S * 1000
+    alike: dict[Source, set[tuple[int, int]]] = {source: set() for source in own}
+    for episode, duration_ms, answers in _season_answers(ctx, rec, enabled):
+        theirs, shifts = _shifts(answers, duration_ms)
+        if theirs is None or (can_be_a_logo and abs(theirs.start_ms - heard.start_ms) <= SAME_SHIFT_MS):
+            continue
+        for source, shift in shifts.items():
+            if source in own and abs(shift - own[source]) <= SAME_SHIFT_MS:
+                alike[source].add(episode)
+    return {source: own[source] for source, episodes in alike.items() if len(episodes) >= MIN_SEASON_OPENINGS}
+
+
+def _shifts(answers: Iterable[Candidate], duration_ms: int) -> tuple[Candidate | None, dict[Source, int]]:
+    """A file's intro as season audio hears it, and how much later that is than each online source timed on any release
+    lists it."""
+    intros = [c for c in answers if c.type is MarkerType.INTRO]
+    heard = next((c for c in intros if c.source is Source.SEASON_AUDIO), None)
+    if heard is None:
+        return None, {}
+    listed = {c.source: listing_shift_ms(c, heard, duration_ms) for c in intros if timed_on_any_release(c)}
+    return heard, {source: shift for source, shift in listed.items() if shift is not None}
 
 
 def copied_opening_unheard(
@@ -3022,7 +3094,8 @@ def titles_listed(listed: IntroSegment, shown: title_text.NameShown) -> IntroSeg
 
 def _listed_longer(ctx: PipelineContext, rec: FileRecord, opening: IntroSegment, found: Candidate) -> _ToRead | None:
     """The frames that tell where season audio's short opening ends when IntroDB or TheIntroDB list it to run on: over
-    the episode's own title card, which the other episodes don't share (Black Mirror). None when they don't.
+    the episode's own title card, which the other episodes don't share (Black Mirror). One listed from the title card on
+    counts too (A Real Bug's Life, after a channel's logo). None when they don't.
 
     Args:
         ctx: The job's context.
@@ -3032,8 +3105,12 @@ def _listed_longer(ctx: PipelineContext, rec: FileRecord, opening: IntroSegment,
     """
     if found.source is not Source.SEASON_AUDIO or not is_short_opening(found, rec.duration_ms or 0):
         return None
-    ends = listed_opening_ends_ms(_listed_now(ctx, rec), rec.duration_ms or 0)
-    end_ms = cast(int, found.end_ms)
+    listed, end_ms = _listed_now(ctx, rec), cast(int, found.end_ms)
+    from_inside = [c for c in listed if timed_on_any_release(c) and c.start_ms < end_ms]
+    ends = [
+        *listed_opening_ends_ms(listed, rec.duration_ms or 0),
+        *(resolve_end_ms(c, rec.duration_ms or 0) for c in from_inside),
+    ]
     past = [end for end in ends if end_ms < end <= end_ms + LISTED_PAST_OPENING_MS]
     if not past:
         return None

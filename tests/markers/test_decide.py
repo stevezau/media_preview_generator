@@ -16,6 +16,7 @@ from media_preview_generator.markers.decide import (
     COPIED_OPENING_REASON,
     HEARD_OPENING_REASON,
     LISTED_PAST_REASON,
+    LISTING_MOVED_REASON,
     MIN_SEGMENT_MS,
     NAME_SHOWN_REASON,
     PLAYS_LATER_REASON,
@@ -36,6 +37,7 @@ from media_preview_generator.markers.decide import (
     fit_to_readable_end,
     intro_chapter_length_ms,
     intro_chapter_limit_ms,
+    listing_shift_ms,
     sanity_problem,
     shortened_by,
     unusable_server_marker,
@@ -2037,6 +2039,31 @@ class TestShortOpeningAtTheFileStart:
             [both] if both else []
         )
 
+    @pytest.mark.parametrize("source", [S.INTRODB, S.THEINTRODB, S.SKIPDB])
+    @pytest.mark.parametrize(
+        ("listed", "same"),
+        [
+            ((9_000, 17_000), True),
+            ((2_000, 9_000), True),
+            ((2_000, 8_999), False),
+            ((9_000, 24_000), True),
+            ((9_000, 24_001), False),
+            ((14_000, 24_000), False),
+        ],
+        ids=["runs-on", "5s-sooner", "ends-well-before", "10s-past", "holds-a-scene", "after-it"],
+    )
+    def test_a_listing_from_the_title_card_on_is_the_same_opening(self, source, listed, same):
+        """A Real Bug's Life: the channel's logo, then the card with the show's name, where people start the intro.
+        SkipDB times this very file, so its answer stays one that disagrees."""
+        named = replace(intro(S.SEASON_AUDIO, 0, 14_000), shows_name=True)
+        d = self._decide(named, intro(source, *listed))
+        whole = same and source is not S.SKIPDB
+        assert ([(m.start_ms, m.end_ms) for m in d.markers] == [(0, 14_000)]) is whole
+
+    def test_a_listing_from_inside_an_opening_nothing_confirms_doesnt_confirm_it(self):
+        audio = replace(intro(S.SEASON_AUDIO, 0, 14_000), shows_name=False)
+        assert self._decide(audio, intro(S.INTRODB, 9_000, 17_000)).markers == ()
+
     @pytest.mark.parametrize(
         ("listed_ms", "end"),
         [(16_000, 15_500), (24_000, 15_500), (26_000, None)],
@@ -2679,7 +2706,8 @@ def _ref_decide_type(mtype, cands, x):
 
 def _ref_short_opening(cands, x):
     """The intro of a confirmed short opening, or None: every answer of 10 s or more counts, whatever it says, but an
-    IntroDB or TheIntroDB opening that runs on past one season audio found. SkipDB doesn't end it before season audio."""
+    IntroDB or TheIntroDB opening that runs on past one season audio found, or starts inside it and ends from 5 s before
+    it to 10 s after it. SkipDB doesn't end it before season audio."""
     if x.copied_opening_unheard:
         return None
     of_type = [c for c in cands if c.type is T.INTRO]
@@ -2695,12 +2723,15 @@ def _ref_short_opening(cands, x):
     ]
     if all(c.source is S.SEASON_AUDIO and _ref_audio_opening(c, x) for c in confirmed):  # the season's own word
         last = max(_ref_end(c, x.duration_ms) for c in confirmed)
+
+        def from_inside(c):
+            return c.start_ms < last and last - 5_000 <= _ref_end(c, x.duration_ms) <= last + 10_000
+
         counting = [
             c
             for c in counting
             if c.source not in (S.INTRODB, S.THEINTRODB)
-            or c.start_ms >= 2_000
-            or _ref_end(c, x.duration_ms) <= last + 5_000
+            or (_ref_end(c, x.duration_ms) <= last + 5_000 if c.start_ms < 2_000 else not from_inside(c))
         ]
     d = _ref_decide_sane(T.INTRO, of_type, counting, x)
     if d.status is not DecisionStatus.DECIDED:
@@ -3451,6 +3482,8 @@ class TestMatchesReference:
                 end = rng.choice(range(10_000, 20_000, 1_000))
                 past = end + rng.choice((5_000, 5_001, 10_000, 10_001))
                 online = intro(rng.choice((S.INTRODB, S.THEINTRODB)), 0, past)
+                if rng.random() < 0.5:  # from the title card on
+                    online = replace(online, start_ms=rng.choice((2_000, end - 1_000, end)))
                 cands = [intro(S.SEASON_AUDIO, 0, end), online, *cands[:1]]
             order = ORDER if rng.random() < 0.7 else tuple(rng.sample(ORDER, rng.randint(2, len(ORDER))))
             near = next((c.end_ms for c in cands if c.source is S.SEASON_AUDIO), 16_000)
@@ -4829,6 +4862,66 @@ class TestOnlineTimesFromAnotherSpeed:
         seen = sh.call_args.args[1]
         scaled = Candidate(MarkerType.INTRO, 310_729, 339_500, S.INTRODB)
         assert scaled in seen and c[1] not in seen
+
+
+class TestListingsMovedByTheSeason:
+    """Below Deck: TheIntroDB times the titles on a release without the channel's logo, 10 s earlier than this file."""
+
+    HEARD = intro(S.SEASON_AUDIO, 93_000, 108_000)
+    LISTED = intro(S.THEINTRODB, 83_000, 98_000)
+
+    @staticmethod
+    def _decide(*candidates, shift=10_000, locked=None, **kwargs):
+        moved = replace(ctx("medium", **kwargs), listing_shifts_ms={S.THEINTRODB: shift})
+        return decide(list(candidates), moved, locked or {})
+
+    def test_the_listing_confirms_what_the_file_plays(self):
+        d = self._decide(self.HEARD, self.LISTED)[T.INTRO]
+        assert d.reason.startswith(f"{LISTING_MOVED_REASON}; sources agree")
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == [(93_000, 108_000)]
+        assert set(d.markers[0].decided_by) == {"theintrodb", "season_audio"}
+
+    @pytest.mark.parametrize("shifts", [{}, {S.INTRODB: 10_000}, {S.THEINTRODB: 20_000}])
+    def test_only_by_a_shift_of_its_own_source_that_fits(self, shifts):
+        d = decide([self.HEARD, self.LISTED], replace(ctx("medium"), listing_shifts_ms=shifts), {})[T.INTRO]
+        assert d.status is DecisionStatus.NO_EVIDENCE
+
+    def test_a_small_shift_gives_the_start_back(self):
+        """Close enough to agree as they are, but the titles would start where they're listed."""
+        cands = [self.HEARD, intro(S.THEINTRODB, 97_000, 112_000)]
+        assert decide(cands, ctx("medium"), {})[T.INTRO].markers[0].start_ms == 97_000
+        assert self._decide(*cands, shift=-4_000)[T.INTRO].markers[0].start_ms == 93_000
+
+    def test_a_listing_another_source_has_too_stays(self):
+        cands = [self.HEARD, self.LISTED, intro(S.SKIPDB, 83_000, 98_000)]
+        assert self._decide(*cands) == decide(cands, ctx("medium"), {})
+
+    def test_chapters_are_still_heard(self):
+        """What the moved listing can't decide is decided as listed."""
+        cands = [self.HEARD, self.LISTED, intro(S.CHAPTERS, 300_000, 330_000)]
+        assert self._decide(*cands) == decide(cands, ctx("medium"), {})
+
+    def test_other_types_and_locks_stay(self):
+        lock = (Marker(T.INTRO, 1_000, 30_000, ("user",), locked=True),)
+        listed_credits = [credits(S.THEINTRODB, DUR - 60_000), credits(S.CREDITS_TEXT, DUR - 60_000)]
+        d = self._decide(self.HEARD, self.LISTED, *listed_credits, locked={T.INTRO: lock})
+        assert (d[T.INTRO].markers, d[T.INTRO].reason) == (lock, "locked by user")
+        assert d[T.CREDITS].markers[0].start_ms == DUR - 60_000
+
+
+class TestListingShift:
+    @pytest.mark.parametrize(
+        ("listed", "shift"),
+        [
+            ((83_000, 98_000), 10_000),
+            ((84_000, 97_000), 10_000),
+            ((103_000, 118_000), -10_000),
+            ((83_000, 94_000), None),
+        ],
+    )
+    def test_only_titles_of_one_length_are_the_same(self, listed, shift):
+        heard = intro(S.SEASON_AUDIO, 93_000, 108_000)
+        assert listing_shift_ms(intro(S.INTRODB, *listed), heard, DUR) == shift
 
 
 class TestFileClockMayMatter:

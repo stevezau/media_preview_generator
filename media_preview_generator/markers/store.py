@@ -1509,6 +1509,9 @@ class MarkerStore:
                 r["start_ms"],
                 r["end_ms"],
                 Source(r["source"]),
+                copied_from=importer_database(r["detail"])
+                if r["source"] == Source.SERVER_MARKERS_IMPORTED.value
+                else "",
                 shows_name=_shows_name(r["detail"]),
             )
             files.setdefault(path, (path, r["duration_ms"], []))[2].append(candidate)
