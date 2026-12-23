@@ -27,7 +27,7 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 20
+DECIDE_RULES_VERSION = 21
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
@@ -226,6 +226,8 @@ HEARD_OPENING_REASON = "two other episodes of the season play the sound of the o
 # Titles nothing in the file settles, told by other episodes that have them as their intro (``audio.season.known_titles``,
 # which reads it back: such an intro is no proof for the next episode, and stays when the others are deleted).
 KNOWN_TITLES_REASON = "two other episodes of the show have the same sound as their intro"
+# The same, told by their pictures (``audio.season.pictured_titles``, which reads it back).
+KNOWN_PICTURES_REASON = "another episode of the season has the same pictures as its intro"
 # Titles only online listings give, which other episodes play too (``audio.season.listed_titles``, which reads it back).
 LISTED_TITLES_REASON = "two other episodes of the show play the sound of the titles listed online"
 # An intro season audio heard, where people list another part of the file.

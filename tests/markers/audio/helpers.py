@@ -61,7 +61,7 @@ class Audio:
 
     def __init__(self, fail: set[str] | None = None, points=fake_points, share=lambda *_args: 1.0, rates=None,
                  retimed=None, fail_retimed: set[str] | None = None, cards=lambda *_args: (),
-                 words=lambda _path: []):  # fmt: skip
+                 words=lambda _path: [], pictures=lambda *_args: []):  # fmt: skip
         self.computed: list[str] = []
         self.retimes: list[tuple[str, float]] = []
         self.fail = fail or set()
@@ -72,6 +72,8 @@ class Audio:
         self.share = share
         self.cards = cards
         self.words = words
+        self.pictures = pictures
+        self.decoded: list[tuple[str, float, float, bool]] = []  # each stretch of pictures read, and if another file's
         self.read: list[tuple[str, float, dict]] = []  # each opening whose frames were read, to where, and how
         self.compared: list[tuple] = []
         self.worker: list[dict] = []  # each ffmpeg run's pause check and threads
@@ -83,6 +85,10 @@ class Audio:
 
     def _card_ends(self, reader, target, partner, start_s, end_s, offset_s):
         return self.cards(target, partner, start_s, end_s, offset_s)
+
+    def _stretch(self, reader, path, start_s, length_s, *, partner=False):
+        self.decoded.append((path, start_s, length_s, partner))
+        return self.pictures(path, start_s, length_s)
 
     def _read_opening(self, path, end_s, **kwargs):
         self.read.append((path, end_s, kwargs))
@@ -114,6 +120,7 @@ class Audio:
             patch.object(season, "chromaprint_ffmpeg", return_value="/usr/lib/jellyfin-ffmpeg/ffmpeg"),
             patch.object(season.end_picture.Reader, "share", autospec=True, side_effect=self._share),
             patch.object(season.end_picture.Reader, "card_ends", autospec=True, side_effect=self._card_ends),
+            patch.object(season.end_picture.Reader, "stretch", autospec=True, side_effect=self._stretch),
             patch.object(season.title_text, "read_opening", side_effect=self._read_opening),
         ]
         for p in self._patches:

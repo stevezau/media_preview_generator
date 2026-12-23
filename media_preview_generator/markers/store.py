@@ -2253,7 +2253,7 @@ class MarkerStore:
             replaced = conn.execute(
                 "SELECT 1 FROM fingerprints WHERE file_id=? AND window=?", (file_id, window)
             ).fetchone()
-            if replaced:
+            if replaced and window.startswith(SEASON_PAIR_WINDOW):  # not a stretch's pictures
                 conn.execute("DELETE FROM season_pair_runs WHERE file_a=? OR file_b=?", (file_id, file_id))
             conn.execute(
                 "INSERT OR REPLACE INTO fingerprints (file_id, window, start_s, length_s, algorithm, points) "
@@ -2302,6 +2302,32 @@ class MarkerStore:
                 "SELECT algorithm, length_s FROM fingerprints WHERE file_id=? AND window=?", (file_id, window)
             ).fetchone()
         return r is not None and self._made_as(r, algorithm, length_s)
+
+    def fingerprinted_files(self, season_key: str, window: str, algorithm: int) -> list[str]:
+        """The files of a season that have a fingerprint of this kind, sorted by path; ones missing from disk are left
+        out.
+
+        Args:
+            season_key: The season's key (``files.season_key``).
+            window: The fingerprinted window.
+            algorithm: The algorithm it must have been made with.
+
+        Returns:
+            Their paths.
+        """
+        with self._reading() as conn:
+            rows = conn.execute(
+                "SELECT f.canonical_path FROM files f JOIN fingerprints p ON p.file_id = f.id AND p.window=? "
+                "WHERE f.season_key=? AND p.algorithm=? AND f.missing_since IS NULL ORDER BY f.canonical_path",
+                (window, season_key, algorithm),
+            ).fetchall()
+        return [r["canonical_path"] for r in rows]
+
+    def season_keys(self) -> list[str]:
+        """Every season of a stored file, missing from disk or not."""
+        with self._reading() as conn:
+            rows = conn.execute("SELECT DISTINCT season_key FROM files WHERE season_key IS NOT NULL").fetchall()
+        return [r["season_key"] for r in rows]
 
     def fingerprint_checks(self, limit: int, missing_for: timedelta | None = None) -> list[FingerprintCheck]:
         """The next files with a cached fingerprint for the cache sweep to look for on disk (nothing is marked).
