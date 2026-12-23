@@ -9,7 +9,7 @@ from ..config.paths import is_path_excluded
 from ..loudness.settings import library_chosen, load_server_loudness
 from ..markers.settings import library_allowed, load_server
 from ..processing.multi_server import MOVIE_LIBRARY_KINDS
-from ..servers.base import ServerConfig, ServerType
+from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..voice.settings import load_server_voice
 from .models import Cell, CellState, Feature
 
@@ -79,6 +79,9 @@ def library_scopes(cfg: ServerConfig) -> list[LibraryScope]:
         features[Feature.CREDITS] = Cell(CellState.OFF, reason=off_reason) if markers_off else None
         if is_movie:
             features[Feature.INTRO] = Cell(CellState.NOT_APPLICABLE, reason="Films don't get intro markers")
+        if lib.kind == PHOTO_LIBRARY_KIND:
+            for feature in (Feature.INTRO, Feature.CREDITS, Feature.LOUDNESS, Feature.VOICE):
+                features[feature] = Cell(CellState.NOT_APPLICABLE, reason="Movies and TV only")
 
         scopes.append(LibraryScope(lib.id, lib.name, lib.kind, is_movie, features))
     return scopes

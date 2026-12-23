@@ -533,7 +533,7 @@ An Emby server's block has `"emby": {"on_emby_redetect": "restore"}` in place of
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `enabled` | bool | `false` | On a Plex server, setting `true` needs `plex.db_write_confirmed_at` already set or in the same request (`400` otherwise). |
-| `library_ids` | array of strings or `null` | `null` | `null` = every library except sports libraries (matched by the whole word "sport" or "sports" in the name). An explicit list is used as given. |
+| `library_ids` | array of strings or `null` | `null` | `null` = every library except sports libraries (matched by the whole word "sport" or "sports" in the name) and Plex Photo libraries. An explicit list is used as given, except that Photo libraries are always skipped. |
 | `plex` | object | | Plex servers only. |
 | `emby` | object | | Emby servers only. |
 | `emby.on_emby_redetect` | `"restore"` or `"keep_emby"` | `"restore"` | **When Emby has its own markers.** `restore` ("Use this app's markers") has the Media Preview Bridge for Emby plugin replace them. `keep_emby` ("Keep Emby's") keeps Emby's markers of a type and shows this app's markers only for the other types. |
@@ -922,7 +922,7 @@ Plex servers only. Set it up in **Servers → Edit → Processing → Loudness**
 | Key | Type | Notes |
 |---|---|---|
 | `enabled` | bool | Default `false`. Independent of Intro & Credits and its write confirmation. Needs a [supported Plex](#media-servers) with its database on this machine, or a Plex database node (`markers.plex.agent`, version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6 and later) beside a Plex on another machine. Setup Health checks readiness. |
-| `library_ids` | array of strings or `null` | Libraries it goes to. `null` = every movie and TV library. An explicit list selects video libraries only. Music and other non-video types are refused. |
+| `library_ids` | array of strings or `null` | Libraries it goes to. `null` = every movie and TV library. An explicit list selects movie and TV libraries only. Photo, Music and other types are refused. |
 
 ### Jobs
 
@@ -964,7 +964,7 @@ Plex servers only. Set it up in **Servers → Edit → Processing → Voice acti
 | Key | Type | Notes |
 |---|---|---|
 | `enabled` | bool | Default `false`. Needs a [supported Plex](#media-servers) with its database on this machine, or a Plex database node (`markers.plex.agent`, version 1.3.0 or newer) beside a Plex on another machine. Setup Health checks readiness. |
-| `library_ids` | array of strings or `null` | Libraries it goes to. `null` = every movie and TV library. An explicit list selects video libraries only. Music and other non-video types are refused. |
+| `library_ids` | array of strings or `null` | Libraries it goes to. `null` = every movie and TV library. An explicit list selects movie and TV libraries only. Photo, Music and other types are refused. |
 
 ### Jobs
 

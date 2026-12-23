@@ -1,5 +1,7 @@
 """Tests for library_health.scope."""
 
+import pytest
+
 from media_preview_generator.library_health.models import CellState, Feature
 from media_preview_generator.library_health.scope import excluded, library_scopes
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
@@ -128,3 +130,23 @@ def test_voice_cells_plex_emby_jellyfin_off():
     for server_type in (ServerType.EMBY, ServerType.JELLYFIN):
         cell = library_scopes(_cfg(server_type, [_lib()], voice=on))[0].features[Feature.VOICE]
         assert (cell.state, cell.reason) == (CellState.NOT_APPLICABLE, "Plex only")
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_photo_library_counts_previews_and_marks_the_rest_movies_and_tv_only(enabled):
+    cfg = _cfg(
+        libraries=[_lib("5", "Phone", "photo", enabled=enabled)],
+        markers={**_MARKERS_ON, "library_ids": ["5"]},
+        loudness={"enabled": True, "library_ids": ["5"]},
+        voice={"enabled": True, "library_ids": ["5"]},
+    )
+
+    features = library_scopes(cfg)[0].features
+
+    if enabled:
+        assert features[Feature.PREVIEWS] is None
+    else:
+        assert features[Feature.PREVIEWS].state == CellState.OFF
+    for feature in (Feature.INTRO, Feature.CREDITS, Feature.LOUDNESS, Feature.VOICE):
+        assert features[feature].state == CellState.NOT_APPLICABLE, feature
+        assert features[feature].reason == "Movies and TV only"

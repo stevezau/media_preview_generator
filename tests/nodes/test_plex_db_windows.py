@@ -97,6 +97,7 @@ def folder(registry, tmp_path) -> Path:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript("BEGIN;\n" + (FIX / "plex_schema_1_43.sql").read_text() + PLEX_ITEM_TRIGGERS + "\nCOMMIT;")
     conn.execute("INSERT INTO tags (id, tag, tag_type) VALUES (563, '', 12)")
+    conn.execute("CREATE TABLE IF NOT EXISTS library_sections (id INTEGER PRIMARY KEY, section_type INTEGER)")
     conn.execute("INSERT INTO metadata_items (id, metadata_type, title) VALUES (1, 4, 'Ep')")
     conn.execute("INSERT INTO media_items (id, metadata_item_id, duration) VALUES (1, 1, 424000)")
     conn.execute("INSERT INTO media_parts (id, media_item_id, file) VALUES (1, 1, ?)", (WINDOWS_FILE,))

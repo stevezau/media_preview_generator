@@ -52,7 +52,7 @@ from media_preview_generator.markers.sources import ratelimit
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.store import DURATION_REMEASURED, EvidenceRow, MarkerStore
 from media_preview_generator.processing.generator import CodecNotSupportedError
-from media_preview_generator.servers.base import Library, ServerType
+from media_preview_generator.servers.base import PHOTO_LIBRARY_KIND, Library, ServerType
 from tests.markers import pipeline_helpers
 from tests.markers.fakes import FakeClient, FakeRegistry, ready_publisher, server_config
 from tests.markers.pipeline_helpers import (
@@ -1502,6 +1502,19 @@ class TestOnlineLookups:
         assert reg.get("plex-1").get_external_ids.call_count == 1
         assert reg.get("jellyfin-1").get_external_ids.call_count == 1  # plex had nothing, so jellyfin was asked
         reg.get("plex-1").resolve_remote_path_to_item_id.assert_called_once_with(media, library_ids=["1"])
+
+    @pytest.mark.parametrize("hints", [{}, {"plex-1": "photo-copy"}], ids=["no-hint", "photo-librarys-hint"])
+    def test_a_photo_librarys_copy_of_the_file_is_never_the_item(self, store, media, hints):
+        reg = _registry(media, ServerType.PLEX)
+        cfg = reg.get_config("plex-1")
+        movies = cfg.libraries[0]
+        cfg.libraries.insert(0, dataclasses.replace(movies, id="9", name="Phone", kind=PHOTO_LIBRARY_KIND))
+        item = _item(media, hints)
+        (owner,) = pipeline._owning_servers(item, _ctx(store, reg))
+        owner.server.resolve_remote_path_to_item_id.return_value = "movie-item"
+
+        assert pipeline._ItemServers(item, [owner]).item_id(owner) == "movie-item"
+        owner.server.resolve_remote_path_to_item_id.assert_called_once_with(media, library_ids=[movies.id])
 
     def test_lookups_use_the_job_priority_at_the_time_of_the_lookup(self, store, media):
         other = os.path.join(os.path.dirname(media), "Rick and Morty (2013) - S01E02 - Lawnmower Dog.mkv")

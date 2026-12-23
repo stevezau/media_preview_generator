@@ -126,6 +126,7 @@ function _manualKindIcon(kind) {
     if (kind === 'show') return 'bi-tv';
     if (kind === 'movie') return 'bi-film';
     if (kind === 'episode') return 'bi-collection-play';
+    if (kind === 'clip') return 'bi-camera-video';
     if (kind === 'file') return 'bi-film';
     return 'bi-folder2';
 }
@@ -195,7 +196,7 @@ function manualRenderSearchResults(results) {
         box.classList.remove('d-none');
         return;
     }
-    const kindLabel = { show: 'Shows', movie: 'Movies', episode: 'Episodes' };
+    const kindLabel = { show: 'Shows', movie: 'Movies', clip: 'Videos', episode: 'Episodes' };
     let lastKind = null;
     const rows = [];
     results.forEach((r, idx) => {
@@ -209,6 +210,8 @@ function manualRenderSearchResults(results) {
             if (r.child_count) bits.push(`${r.child_count} episodes`);
             if ((r.paths || []).length > 1) bits.push(`${r.paths.length} folders`);
         }
+        // Phones reuse names like IMG_0001, so the folder says which clip this is.
+        if (r.kind === 'clip') bits.push(r.paths[0].split('/').slice(-2)[0]);
         const meta = bits.length ? `<span class="ov-meta">${escapeHtml(bits.join(' · '))}</span>` : '';
         // A row is a checkbox (batch-pick) + a clickable title (add-one-now) +
         // metadata/badges. The checkbox toggles selection without closing the

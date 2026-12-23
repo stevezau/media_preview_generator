@@ -63,7 +63,8 @@ window.MediaScanFilters = (() => {
         const rows = Array.from(document.querySelectorAll(`.${prefix}-library-checkbox`));
         const selected = all ? rows : rows.filter(cb => cb.checked);
         const loading = el.dataset.loading === 'true';
-        const kinds = selected.map(cb => (cb.dataset.libraryKind || '').toLowerCase());
+        // A Photo library's videos have no season or movie year, so it brings neither filter.
+        const kinds = selected.map(cb => (cb.dataset.libraryKind || '').toLowerCase()).filter(kind => kind !== 'photo');
         const movieKinds = ['movie', 'movies'];
         const tvKinds = ['show', 'shows', 'tvshow', 'tvshows', 'episode', 'series'];
         const unknown = kinds.some(kind => !movieKinds.includes(kind) && !tvKinds.includes(kind));

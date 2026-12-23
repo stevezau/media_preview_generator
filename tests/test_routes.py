@@ -5165,7 +5165,7 @@ class TestFetchLibrariesViaHTTP:
     """Test _fetch_libraries_via_http helper."""
 
     @patch("requests.get")
-    def test_fetch_libraries_filters_movie_and_show(self, mock_get):
+    def test_fetch_libraries_lists_every_type_previews_are_made_for(self, mock_get):
         from media_preview_generator.web.routes import _fetch_libraries_via_http
 
         mock_response = MagicMock()
@@ -5174,14 +5174,16 @@ class TestFetchLibrariesViaHTTP:
                 "Directory": [
                     {"key": "1", "title": "Movies", "type": "movie", "totalSize": 50},
                     {"key": "2", "title": "TV", "type": "show", "totalSize": 20},
-                    {"key": "3", "title": "Photos", "type": "photo"},
+                    {"key": "3", "title": "Phone", "type": "photo"},
+                    {"key": "4", "title": "Music", "type": "artist"},
                 ]
             }
         }
         mock_response.raise_for_status = MagicMock()
         mock_get.return_value = mock_response
         result = _fetch_libraries_via_http("http://plex:32400", "token")
-        assert len(result) == 2
+        assert [lib["name"] for lib in result] == ["Movies", "TV", "Phone"]
+        assert (result[2]["type"], result[2]["display_type"]) == ("photo", "photo")
         assert result[0]["name"] == "Movies"
         assert result[0]["type"] == "movie"
         assert result[1]["name"] == "TV"
@@ -6323,6 +6325,31 @@ class TestMediaSearch:
             resp = client.get("/api/media/search?q=lion king", headers=_api_headers())
         movies = [r for r in resp.get_json()["results"] if r["kind"] == "movie"]
         assert {m["year"] for m in movies} == {1994, 2019}, f"distinct-year remakes must not merge, got {movies}"
+
+    def test_each_clip_keeps_its_own_row_when_titles_repeat(self, client):
+        """Every phone has an ``IMG_0001``. A clip merges only with the same file on another server."""
+        from media_preview_generator.servers.base import MediaSuggestion
+
+        def clip(path: str) -> MediaSuggestion:
+            return MediaSuggestion(kind="clip", title="IMG_0001", year=2024, remote_paths=(path,))
+
+        mum, dad = clip("/data/Photos/Mum/IMG_0001.MOV"), clip("/data/Photos/Dad/IMG_0001.MOV")
+        film = MediaSuggestion(kind="movie", title="IMG_0001", year=2024, remote_paths=("/data/M/IMG_0001.mkv",))
+        episode = MediaSuggestion(kind="episode", title="Img S01E01", remote_paths=("/data/TV/i.mkv",))
+        entries = [
+            (self._cfg("plex-1", "PlexA"), [episode, mum, dad, film]),
+            (self._cfg("plex-2", "PlexB"), [mum]),
+        ]
+        with self._patch_registry(self._registry(entries, [])):
+            resp = client.get("/api/media/search?q=IMG_0001", headers=_api_headers())
+
+        rows = [(r["kind"], r["paths"], [s["id"] for s in r["servers"]]) for r in resp.get_json()["results"]]
+        assert rows == [
+            ("movie", list(film.remote_paths), ["plex-1"]),
+            ("clip", list(mum.remote_paths), ["plex-1", "plex-2"]),
+            ("clip", list(dad.remote_paths), ["plex-1"]),
+            ("episode", list(episode.remote_paths), ["plex-1"]),
+        ]
 
     def test_unions_all_local_candidates_from_path_mapping(self, client):
         """When a remote prefix maps to several local mounts, every candidate

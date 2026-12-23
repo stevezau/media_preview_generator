@@ -1125,6 +1125,8 @@ def media_search() -> Any:
     # year (equal, or either side unknown); two genuinely different items that
     # share a title (e.g. a 1994 vs 2019 remake, both years known and differing)
     # still get their own rows.
+    #
+    # A clip is identified by its file: every phone has an IMG_0001, so equal titles say nothing.
     buckets: dict[tuple[str, str], list[dict]] = {}
     order: list[dict] = []
 
@@ -1178,7 +1180,8 @@ def media_search() -> Any:
             paths = _local_paths(sug, mappings)
             if not paths:
                 continue
-            bucket = buckets.setdefault((sug.kind, _norm_title(sug.title)), [])
+            identity = paths[0] if sug.kind == "clip" else _norm_title(sug.title)
+            bucket = buckets.setdefault((sug.kind, identity), [])
             row = next(
                 (r for r in bucket if r["year"] is None or sug.year is None or r["year"] == sug.year),
                 None,
@@ -1225,9 +1228,9 @@ def media_search() -> Any:
             if not (r["kind"] == "episode" and _norm_title(ep_suffix.sub("", r["title"])) in show_titles)
         ]
 
-    # Stable, predictable ordering: shows, then movies, then episodes, each
+    # Stable, predictable ordering: shows, then movies, clips and episodes, each
     # preserving per-server rank order.
-    kind_rank = {"show": 0, "movie": 1, "episode": 2}
+    kind_rank = {"show": 0, "movie": 1, "clip": 2, "episode": 3}
     results.sort(key=lambda r: kind_rank.get(r["kind"], 9))
     return jsonify({"query": query, "results": results[:_MEDIA_SEARCH_LIMIT], "error": None})
 

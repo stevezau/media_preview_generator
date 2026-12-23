@@ -32,7 +32,7 @@ from ..library_health.failures import NO_DURATION_MESSAGE, clear_failure, record
 from ..library_health.models import Feature
 from ..processing.multi_server import source_replaced_reason
 from ..processing.types import ProcessableItem
-from ..servers.base import ServerConfig, ServerType, different_title
+from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType, different_title
 from ..servers.ownership import OwnershipMatch
 from ..servers.registry import server_config_from_dict
 from ..web.settings_manager import get_settings_manager
@@ -684,6 +684,11 @@ class _Owning:
     config: ServerConfig
     matches: tuple[OwnershipMatch, ...]
 
+    def item_library_ids(self) -> list[str]:
+        """The libraries whose item gets the markers: all that hold the file except photo libraries."""
+        photo = {lib.id for lib in self.config.libraries if lib.kind == PHOTO_LIBRARY_KIND}
+        return [m.library_id for m in self.matches if m.library_id not in photo]
+
 
 # A job's whole run of one file (``locks.FILE_RUN_LOCKS``).
 _PATH_LOCKS = FILE_RUN_LOCKS
@@ -824,7 +829,9 @@ class _ItemServers:
         self._path = item.canonical_path
         # The job's cancel, for the database reads made on the file's behalf before detection.
         self.cancel_check = cancel_check
-        self._hints = item.item_id_by_server or {}
+        # A hint for a file a photo library holds too can be that library's copy, so such a file is looked up instead.
+        looked_up = {o.config.id for o in owning if len(o.item_library_ids()) < len(o.matches)}
+        self._hints = {sid: hint for sid, hint in (item.item_id_by_server or {}).items() if sid not in looked_up}
         self.owning = owning
         self._item_ids: dict[str, str | None] = {}
         self._asked_ids = False
@@ -839,7 +846,8 @@ class _ItemServers:
     def item_id(self, owner: _Owning) -> str | None:
         """The server's item id for this file (hint first), or None when the server doesn't have it (yet).
 
-        Looked up in the libraries that hold the file: Plex otherwise searches only libraries with previews on.
+        Looked up in the libraries that hold the file (``_Owning.item_library_ids``): Plex otherwise searches only
+        libraries with previews on.
         """
         sid = owner.config.id
         if sid not in self._item_ids:
@@ -849,7 +857,7 @@ class _ItemServers:
             else:
                 try:
                     self._item_ids[sid] = owner.server.resolve_remote_path_to_item_id(
-                        self._path, library_ids=[m.library_id for m in owner.matches]
+                        self._path, library_ids=owner.item_library_ids()
                     )
                 except Exception as exc:
                     logger.debug("Item id lookup on {} failed for {}: {}", owner.config.name, self._path, exc)

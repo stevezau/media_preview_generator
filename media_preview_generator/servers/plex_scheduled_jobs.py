@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from .base import NATIVE_MODES, Library, ServerConfig
+from .base import NATIVE_MODES, PHOTO_LIBRARY_KIND, Library, ServerConfig
 
 if TYPE_CHECKING:
     from .plex import PlexServer
@@ -58,7 +58,8 @@ class PlexJobSettings:
     """
 
     server: dict[str, str]
-    libraries: dict[str, dict[str, bool]]
+    # None for a photo library: Plex runs none of these jobs there.
+    libraries: dict[str, dict[str, bool] | None]
     window_start: int | None
     window_end: int | None
 
@@ -75,7 +76,7 @@ def _hour(value: Any) -> int | None:
     return hour if 0 <= hour <= 23 else None
 
 
-def _settings_from_prefs(prefs: dict[str, Any], libraries: dict[str, dict[str, bool]]) -> PlexJobSettings:
+def _settings_from_prefs(prefs: dict[str, Any], libraries: dict[str, dict[str, bool] | None]) -> PlexJobSettings:
     return PlexJobSettings(
         server={job.server_pref: str(prefs[job.server_pref]) for job in PLEX_JOBS if job.server_pref in prefs},
         libraries=libraries,
@@ -84,8 +85,10 @@ def _settings_from_prefs(prefs: dict[str, Any], libraries: dict[str, dict[str, b
     )
 
 
-def read_library_prefs(server: PlexServer, sections: list[Any] | None = None) -> dict[str, dict[str, bool]]:
+def read_library_prefs(server: PlexServer, sections: list[Any] | None = None) -> dict[str, dict[str, bool] | None]:
     """Each movie and TV library's per-library job switches; raises when Plex can't be read.
+
+    A photo library is listed as None: Plex runs none of these jobs on its videos.
 
     ``sections`` are the server's library sections when the caller already listed them.
     """
@@ -93,11 +96,15 @@ def read_library_prefs(server: PlexServer, sections: list[Any] | None = None) ->
     from .plex import _pref_bool
 
     wanted = {job.library_pref for job in PLEX_JOBS if job.library_pref}
-    libraries: dict[str, dict[str, bool]] = {}
+    libraries: dict[str, dict[str, bool] | None] = {}
     if sections is None:
         sections = retry_plex_call(server._connect().library.sections, max_retries=0)
     for section in sections:
-        if str(getattr(section, "type", "") or "") not in ("movie", "show"):
+        section_type = str(getattr(section, "type", "") or "")
+        if section_type == PHOTO_LIBRARY_KIND:
+            libraries[str(section.key)] = None
+            continue
+        if section_type not in ("movie", "show"):
             continue
         switches: dict[str, bool] = {}
         for setting in retry_plex_call(section.settings, max_retries=0):
@@ -136,7 +143,11 @@ def plex_library_state(
     except Exception as exc:
         logger.debug("Plex library switches unavailable for {} ({})", server.id, type(exc).__name__)
         switches = {}
-    still_on = [lib for lib in selected if switches.get(lib.id, {}).get(library_pref) is not False]
+    still_on = [
+        lib
+        for lib in selected
+        if (prefs := switches.get(lib.id, {})) is not None and prefs.get(library_pref) is not False
+    ]
     return still_on, has_other
 
 
@@ -177,9 +188,12 @@ def invalidate(server_id: str) -> None:
 def held_jobs(settings: PlexJobSettings, library_id: str | None) -> list[PlexJob]:
     """Jobs an Analyze would start now: set to a scheduled task and switched on in this library.
 
-    A switch the library doesn't list, or an unknown library, counts as on (Plex's default).
+    A switch the library doesn't list, or an unknown library, counts as on (Plex's default). A photo library has
+    no jobs to hold.
     """
     switches = settings.libraries.get(str(library_id), {}) if library_id is not None else {}
+    if switches is None:
+        return []
     return [
         job
         for job in PLEX_JOBS
@@ -232,7 +246,7 @@ def window_text(settings: PlexJobSettings) -> str:
 
 def readiness_check(
     prefs: dict[str, Any],
-    library_prefs: dict[str, dict[str, bool]],
+    library_prefs: dict[str, dict[str, bool] | None],
     enabled_library_ids: list[str],
     done_by_app: set[str],
     *,

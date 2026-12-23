@@ -603,7 +603,7 @@ def library_allowed(
     """Whether markers go to this library on this server.
 
     ``library_ids=None`` means every library except sports-type ones; an explicit list is taken
-    literally (including a deliberate choice to include a sports library).
+    literally (including a deliberate choice to include a sports library). A Plex Photo library never gets markers.
 
     Args:
         server: The server's typed markers settings.
@@ -614,6 +614,9 @@ def library_allowed(
     Returns:
         True if this library should receive markers.
     """
+    # servers.base.PHOTO_LIBRARY_KIND. The Plex database node loads this module without plexapi, which `servers` imports.
+    if kind == "photo":
+        return False
     if server.library_ids is not None:
         return library_id is not None and library_id in server.library_ids
     return not is_sports_library(library_name, kind)

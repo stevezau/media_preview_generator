@@ -138,6 +138,22 @@ def test_search_scope_is_applied_without_changing_selection_or_submitting(
     assert writes == []
 
 
+def test_clips_with_the_same_title_show_their_folders(creation_page: tuple[Page, list[dict]]) -> None:
+    page, _writes = creation_page
+    plex = [{"id": "plex-1", "name": "Plex", "type": "plex"}]
+    clips = [
+        {"kind": "clip", "title": "IMG_0001", "paths": [f"/data/Photos/{who}/IMG_0001.MOV"], "servers": plex}
+        for who in ("Mum", "Dad")
+    ]
+    page.route("**/api/media/search?**", lambda route: _fulfill_json(route, {"results": clips}))
+    _open_manual(page)
+    page.locator("#manualSearchInput").fill("IMG_0001")
+
+    results = page.locator("#manualSearchResults")
+    expect(results.locator(".ov-gh")).to_have_text(["Videos"])
+    expect(results.locator(".ov-meta")).to_have_text(["Mum", "Dad"])
+
+
 def test_clear_all_clears_chips_and_pasted_paths(creation_page: tuple[Page, list[dict]]) -> None:
     page, writes = creation_page
     _open_manual(page)

@@ -343,6 +343,19 @@ class TestFindLibraryMatches:
         matches = find_library_matches("/data/movies/4k/Foo (2024)/Foo (2024).mkv", [server])
         assert [(m.library_id, m.local_prefix) for m in matches] == [("1", "/data/movies"), ("3", "/data/movies/4k")]
 
+    def test_a_photo_library_on_the_same_folder_comes_last(self):
+        """Callers that take the first match get the movie library, whose item Plex runs its jobs and markers on."""
+        from media_preview_generator.servers.ownership import find_library_matches
+
+        server = _server(
+            libraries=[
+                Library(id="1", name="Phone", remote_paths=("/data/home",), kind="photo"),
+                Library(id="2", name="Home Videos", remote_paths=("/data/home",), kind="movie"),
+            ]
+        )
+        assert [m.library_id for m in find_library_matches("/data/home/a.mp4", [server])] == ["2", "1"]
+        assert server_owns_path("/data/home/a.mp4", server).library_id == "2"
+
     def test_servers_in_order_and_disabled_servers_excluded(self):
         from media_preview_generator.servers.ownership import find_library_matches
 

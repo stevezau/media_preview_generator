@@ -24,12 +24,16 @@ import urllib3
 from flask import jsonify, request
 from loguru import logger
 
+from ...servers.base import PHOTO_LIBRARY_KIND
 from ...servers.connection_messages import timed_out_message, unreachable_message
 from ..auth import api_token_required
 from . import api
 from ._helpers import PLEX_NOT_CONFIGURED, SERVER_CLIENT_FAILED, _param_to_bool, resolve_plex_credentials
 
 _SPORTS_AGENT_PATTERNS = ("sportarr", "sportscanner")
+
+# The Plex library types with videos to make previews for.
+_VIDEO_SECTION_TYPES = ("movie", "show", PHOTO_LIBRARY_KIND)
 
 # Plex library list is cached for 5 minutes so the dashboard, Schedules
 # picker, and Start-Job modal don't each issue an HTTP request to Plex on
@@ -59,7 +63,7 @@ def classify_library_type(section_type: str, agent: str) -> str:
         agent: Plex metadata agent identifier string.
 
     Returns:
-        One of ``"movie"``, ``"show"``, ``"sports"``, or ``"other_videos"``.
+        One of ``"movie"``, ``"show"``, ``"sports"``, ``"other_videos"`` or ``"photo"``.
     """
     agent_lower = (agent or "").lower()
     if section_type == "show":
@@ -106,7 +110,7 @@ def _fetch_libraries_via_http(
     libraries = []
     for section in data.get("MediaContainer", {}).get("Directory", []):
         section_type = section.get("type")
-        if section_type not in ("movie", "show"):
+        if section_type not in _VIDEO_SECTION_TYPES:
             continue
         agent = section.get("agent", "")
         libraries.append(
@@ -316,7 +320,7 @@ def get_libraries():
 
                 libraries = []
                 for section in plex.library.sections():
-                    if section.type in ("movie", "show"):
+                    if section.type in _VIDEO_SECTION_TYPES:
                         agent = getattr(section, "agent", "") or ""
                         libraries.append(
                             {

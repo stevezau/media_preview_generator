@@ -316,7 +316,7 @@ function sanitizeNotificationHtml(html) {
     return template.innerHTML;
 }
 
-var _libraryTypeLabels = {movie: 'Movies', show: 'TV Shows', sports: 'Sports', other_videos: 'Other Videos'};
+var _libraryTypeLabels = {movie: 'Movies', show: 'TV Shows', sports: 'Sports', other_videos: 'Other Videos', photo: 'Photos'};
 
 function libraryTypeLabel(lib) {
     return _libraryTypeLabels[lib.display_type] || _libraryTypeLabels[lib.type] || lib.type;

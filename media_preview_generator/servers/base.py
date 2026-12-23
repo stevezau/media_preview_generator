@@ -107,6 +107,10 @@ class HealthCheckIssue:
     fixable: bool
 
 
+# Plex's kind for a Photo library: its videos get previews, and no other feature runs on it.
+PHOTO_LIBRARY_KIND = "photo"
+
+
 @dataclass(frozen=True)
 class Library:
     """A library/section exposed by a media server.
@@ -189,7 +193,7 @@ class MediaSuggestion:
     folder(s) into episodes. Movies and standalone episodes are leaf hits.
 
     Attributes:
-        kind: One of ``"show"``, ``"movie"`` or ``"episode"``.
+        kind: One of ``"show"``, ``"movie"``, ``"episode"`` or ``"clip"`` (a video in a Plex Photo library).
         title: Display title (show/movie name, or ``"Show - S01E02"`` for episodes).
         year: Release year when the server exposes one, else ``None``.
         remote_paths: Server-side paths. A show carries its folder(s) (Plex spreads

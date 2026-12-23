@@ -15,7 +15,12 @@ LIBRARY_HEALTH_CAPABILITY = "library_health_v1"
 # The most library sections one request may name: far more than any real Plex has.
 MAX_SECTIONS = 1000
 
-PARTS_SQL = """
+# The metadata rows that are videos: movies, episodes and a photo library's clips (type 12). Movie extras are type 12
+# too, so it counts only in a section of type 13 (Photo).
+_VIDEO_ITEMS = """(mi.metadata_type IN (1, 4) OR (mi.metadata_type = 12 AND mi.library_section_id IN
+    (SELECT id FROM library_sections WHERE section_type = 13)))"""
+
+PARTS_SQL = f"""
 SELECT mi.library_section_id, mi.id, mi.metadata_type, mp.id, mp.file, mp.hash, mp.extra_data,
        mi.title, parent.title AS season, grand.title AS show, mi."index", parent."index", mdi.id
 FROM metadata_items mi
@@ -23,7 +28,7 @@ JOIN media_items mdi ON mdi.metadata_item_id = mi.id AND mdi.deleted_at IS NULL
 JOIN media_parts mp ON mp.media_item_id = mdi.id AND mp.deleted_at IS NULL
 LEFT JOIN metadata_items parent ON parent.id = mi.parent_id
 LEFT JOIN metadata_items grand ON grand.id = parent.parent_id
-WHERE mi.library_section_id IN ({ids}) AND mi.metadata_type IN (1, 4) AND mi.deleted_at IS NULL
+WHERE mi.library_section_id IN ({{ids}}) AND {_VIDEO_ITEMS} AND mi.deleted_at IS NULL
   AND COALESCE(mdi.proxy_type, 0) = 0
 """
 AUDIO_COUNT_SQL = """
@@ -43,19 +48,19 @@ WHERE ms.stream_type_id = 2 AND ms."index" IS NOT NULL
 """
 # Plex keeps chapters as taggings of tag type 9; a chapter has a thumbnail when its thumb_url is set (by Plex or
 # this app). One row per item keeps memory small: the chapter count plus "index:start" of each chapter without one.
-CHAPTERS_SQL = """
+CHAPTERS_SQL = f"""
 SELECT t.metadata_item_id, COUNT(*),
        GROUP_CONCAT(CASE WHEN COALESCE(t.thumb_url, '') = '' THEN t."index" || ':' || t.time_offset END)
 FROM taggings t JOIN tags ON tags.id = t.tag_id AND tags.tag_type = 9
 JOIN metadata_items mi ON mi.id = t.metadata_item_id
-WHERE mi.library_section_id IN ({ids}) AND mi.metadata_type IN (1, 4) AND mi.deleted_at IS NULL
+WHERE mi.library_section_id IN ({{ids}}) AND {_VIDEO_ITEMS} AND mi.deleted_at IS NULL
 GROUP BY t.metadata_item_id
 """
 # For a title with more than one version only: every chapter's start in order, and the media ids its thumbnails point
 # at ('/library/media/<id>/chapterImages/...', the id starting at character 16), which is what the chapter step reads
 # to tell this version's chapters from another's. A separate key, not more CHAPTERS_SQL columns, so an app and a Plex
 # database node of different releases each ignore the rows they don't know.
-CHAPTER_VERSIONS_SQL = """
+CHAPTER_VERSIONS_SQL = f"""
 SELECT metadata_item_id, GROUP_CONCAT(COALESCE(time_offset, 0)),
        GROUP_CONCAT(DISTINCT CASE WHEN thumb_url GLOB '/library/media/[0-9]*/chapterImages/*'
            THEN substr(thumb_url, 16, instr(substr(thumb_url, 16), '/') - 1) END)
@@ -63,7 +68,7 @@ FROM (
     SELECT t.metadata_item_id, t.time_offset, t.thumb_url
     FROM taggings t JOIN tags ON tags.id = t.tag_id AND tags.tag_type = 9
     JOIN metadata_items mi ON mi.id = t.metadata_item_id
-    WHERE mi.library_section_id IN ({ids}) AND mi.metadata_type IN (1, 4) AND mi.deleted_at IS NULL
+    WHERE mi.library_section_id IN ({{ids}}) AND {_VIDEO_ITEMS} AND mi.deleted_at IS NULL
       AND (SELECT COUNT(*) FROM media_items mdi WHERE mdi.metadata_item_id = mi.id AND mdi.deleted_at IS NULL
            AND COALESCE(mdi.proxy_type, 0) = 0) > 1
     ORDER BY t.metadata_item_id, t."index", t.id
