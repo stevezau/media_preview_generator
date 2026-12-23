@@ -194,6 +194,15 @@ See [Access token](getting-started.md#authentication-token).
 
 Yes. On the **Servers** page, click **Edit** on a server and use its **Libraries** tab to choose which libraries get previews.
 
+### Can I make previews for videos in a Plex Photo library?
+
+Yes. Switch on **Previews** for it on the server's **Libraries** tab (**Servers → Edit**). Photo libraries start off.
+The videos get previews and the photos are skipped. Intro & Credits, loudness analysis and voice activity don't run on
+Photo libraries.
+
+Phone videos are often short: at the default 10 seconds, a 15-second video gets one or two thumbnails. A lower
+**Thumbnail interval** (**Settings → Processing options**) gives more, and it applies to every library.
+
 ### How do I redo previews that already exist?<a id="how-do-i-regenerate-existing-thumbnails"></a>
 
 When you start a job, choose **Regenerate all** instead of **Missing only**.

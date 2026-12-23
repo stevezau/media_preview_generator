@@ -11,6 +11,8 @@ from typing import Any
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 
 _SCHEMA = """
+CREATE TABLE library_sections (id INTEGER PRIMARY KEY, section_type INTEGER);
+INSERT INTO library_sections VALUES (1, 1), (2, 2), (9, 13);
 CREATE TABLE metadata_items (id INTEGER PRIMARY KEY, library_section_id INTEGER, metadata_type INTEGER,
     parent_id INTEGER, title TEXT, "index" INTEGER, deleted_at INTEGER);
 CREATE TABLE media_items (id INTEGER PRIMARY KEY, metadata_item_id INTEGER, deleted_at INTEGER, proxy_type INTEGER,

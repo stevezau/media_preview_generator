@@ -29,7 +29,7 @@ from .config.validation import MAX_CPU_THREADS, validate_processing_thread_total
 # -------------------------------------------------------------------------
 # Schema version — bump when adding new migrations
 # -------------------------------------------------------------------------
-_CURRENT_SCHEMA_VERSION = 25
+_CURRENT_SCHEMA_VERSION = 26
 
 #: A flag earlier dev builds of v16, v17, v18 and v20 wrote and nothing reads; v23 deletes it.
 DECIDE_AGAIN_KEY = "_markers_decide_again"
@@ -106,6 +106,10 @@ def _v14_record_failure(sm) -> None:
 # backup; that's enough on its own.
 # -------------------------------------------------------------------------
 _USER_FACING_NOTES: dict[int, str] = {
+    26: (
+        "Previews now work for videos in Plex Photo libraries. Yours are switched off: turn them on under "
+        "Servers → your Plex → Libraries."
+    ),
     24: (
         "Your Plex helper is now a Plex database node on the Nodes page, which holds its address and key. "
         "It works as before."
@@ -549,6 +553,8 @@ def _migrate_schema(
         v25 -- Seeds ``results_versions`` with every feature's current version, so no feature redoes a finished file on
                its own. Intro & Credits is offered a redo only when the markers store holds credit text or season
                audio answers an earlier version made.
+        v26 -- Switches off Plex photo libraries: their Previews switch was saved on but did nothing, and an update
+               must not start on thousands of videos.
     """
     current = sm.get("_schema_version", 1)
     if current > _CURRENT_SCHEMA_VERSION:
@@ -648,6 +654,8 @@ def _migrate_schema(
         _run(24, _migrate_to_v24)
     if current < 25:
         _run(25, _migrate_to_v25)
+    if current < 26:
+        _run(26, _migrate_to_v26)
 
     sm.set("_schema_version", _CURRENT_SCHEMA_VERSION)
 
@@ -2238,3 +2246,27 @@ def _migrate_to_v25(sm) -> list[str]:
     if seeded:
         sm.apply_changes(updates={SETTINGS_KEY: entries})
     return []
+
+
+def _migrate_to_v26(sm) -> list[str]:
+    """Switch off Plex photo libraries, whose Previews switch did nothing until now.
+
+    Plex servers were saved with them on, so leaving them on would start previews for every video in them.
+    A library with no ``enabled`` value counts as on.
+    """
+    servers = copy.deepcopy(sm.get("media_servers"))
+    if not isinstance(servers, list):
+        return []
+    switched = 0
+    for server in servers:
+        if not isinstance(server, dict) or server.get("type") != "plex":
+            continue
+        libraries = server.get("libraries")
+        for lib in libraries if isinstance(libraries, list) else []:
+            if isinstance(lib, dict) and lib.get("kind") == "photo" and lib.get("enabled", True):
+                lib["enabled"] = False
+                switched += 1
+    if not switched:
+        return []
+    sm.apply_changes(updates={"media_servers": servers})
+    return [f"v26: switched off {switched} Plex photo library(ies)"]

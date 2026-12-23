@@ -505,6 +505,11 @@
         return !(SPORTS_NAME_RE.test(name || '') || ['sport', 'sports'].includes(String(kind || '').toLowerCase()));
     }
 
+    // Mirrors markers.settings.library_allowed: a Plex Photo library never gets markers.
+    function supportsMarkers(kind) {
+        return String(kind || '').toLowerCase() !== 'photo';
+    }
+
     // Shows the Libraries tab's Intro & Credits column only while this server's switch is on.
     function syncLibraryColumn() {
         const on = !!tab.server && !!($('#markersEnabled') || {}).checked;
@@ -520,6 +525,10 @@
             const cell = row.querySelector('.markers-lib-cell');
             if (!cell) return;
             const id = String(row.dataset.libId);
+            if (!supportsMarkers(row.dataset.libKind)) {
+                cell.innerHTML = '<span class="small text-muted" title="Intro & Credits supports movie and TV libraries only">Not supported</span>';
+                return;
+            }
             const byDefault = selectedByDefault(id, row.dataset.libName, row.dataset.libKind);
             const checked = tab.libraryChoices.has(id)
                 ? tab.libraryChoices.get(id)
@@ -534,7 +543,10 @@
 
     function readLibraryIds(server) {
         const stored = storedMarkers(server).library_ids;
-        const storedIds = Array.isArray(stored) ? stored.map(String) : null;
+        const unsupported = new Set($$('#editLibraryList tr[data-lib-id]')
+            .filter((row) => !supportsMarkers(row.dataset.libKind))
+            .map((row) => String(row.dataset.libId)));
+        const storedIds = Array.isArray(stored) ? stored.map(String).filter((id) => !unsupported.has(id)) : null;
         const toggles = $$('#editLibraryList .markers-lib-toggle');
         // Untouched switches keep the stored choice exactly (an explicit list equal to the defaults stays a list).
         if (!librariesTouched() || !toggles.length) return storedIds;

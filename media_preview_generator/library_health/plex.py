@@ -31,7 +31,7 @@ from ..markers.publishers.plex_remote import RemotePlexDb, plex_database
 from ..markers.settings import load_server
 from ..output.plex_bundle import PlexBundleAdapter
 from ..processing import plex_held_rereads
-from ..servers.base import MediaServer, ServerConfig
+from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig
 from ..servers.plex import preview_flag_shown
 from ..voice.guard import create_voice_db, read_blob_part_ids
 from ..voice.plex_db import mark_done, mark_of
@@ -623,13 +623,12 @@ def _count_from_api(
             cell = Cell(CellState.COUNTED)
             library_todo: list[TodoFile] = []
             try:
-                root = (
-                    cast(Any, server)
-                    ._connect()
-                    .query(
-                        f"/library/sections/{scope.library_id}/all?type={_MOVIE if scope.is_movie_library else _EPISODE}"
-                    )
-                )
+                if scope.kind == PHOTO_LIBRARY_KIND:
+                    # Without the filter Plex leaves out videos inside albums.
+                    item_type = "12&addedAt>>=0"
+                else:
+                    item_type = str(_MOVIE if scope.is_movie_library else _EPISODE)
+                root = cast(Any, server)._connect().query(f"/library/sections/{scope.library_id}/all?type={item_type}")
                 for video in root.findall("Video"):
                     title = (
                         _episode_title(

@@ -629,6 +629,28 @@ def test_the_job_log_says_when_scheduled_jobs_make_plex_wait(monkeypatch):
         logger.remove(sink)
 
 
+@pytest.mark.parametrize(("library_id", "logged"), [("5", 0), ("1", 1), ("9", 1)], ids=["photo", "movie", "unknown"])
+def test_the_job_log_never_says_a_photo_library_waits(monkeypatch, library_id, logged):
+    from loguru import logger
+
+    from media_preview_generator.processing import multi_server
+    from media_preview_generator.servers import plex_scheduled_jobs as jobs
+
+    settings = jobs.PlexJobSettings(
+        server={"LoudnessAnalysisBehavior": "scheduled"}, libraries={"1": {}, "5": None}, window_start=2, window_end=5
+    )
+    monkeypatch.setattr(multi_server, "cached_settings", lambda _id: settings)
+    monkeypatch.setattr(multi_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 12)))
+    messages: list[str] = []
+    sink = logger.add(lambda m: messages.append(str(m)), level="INFO")
+    try:
+        server = SimpleNamespace(id="plex-1", server_config=SimpleNamespace(output={}))
+        multi_server._log_held_refresh(server, "/photos/a.mp4", library_id)
+    finally:
+        logger.remove(sink)
+    assert len(messages) == logged
+
+
 def test_is_queued_covers_pending_and_inflight_files():
     queue = PlexRefreshQueue()
     queue._pending[("plex", "/a")] = object()

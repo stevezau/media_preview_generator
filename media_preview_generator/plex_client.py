@@ -312,8 +312,8 @@ def _resolve_item_media_type(section_type: str) -> str | None:
     """Map Plex section metadata type to internal media type."""
     if section_type == "movie":
         return "movie"
-    if section_type == "episode":
-        return "episode"
+    if section_type in ("episode", "photo"):
+        return section_type
     return None
 
 

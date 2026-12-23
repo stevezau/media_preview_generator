@@ -1,6 +1,7 @@
 import pytest
 
 from media_preview_generator.markers import settings as ms
+from media_preview_generator.servers.base import PHOTO_LIBRARY_KIND
 
 # Characters a pasted key can carry that the TheIntroDB client can't send (spelled out: they are invisible).
 ZERO_WIDTH_SPACE, NO_BREAK_SPACE = chr(0x200B), chr(0xA0)
@@ -407,6 +408,22 @@ class TestLibraryAllowed:
     def test_matrix(self, library_ids, lib_id, name, expected):
         s = ms.ServerMarkersSettings(True, library_ids, None, "restore")
         assert ms.library_allowed(s, library_id=lib_id, library_name=name, kind=None) is expected
+
+    @pytest.mark.parametrize("library_ids", [None, ("5",), ("1", "5")])
+    def test_a_photo_library_is_never_allowed(self, library_ids):
+        s = ms.ServerMarkersSettings(True, library_ids, None, "restore")
+        assert ms.library_allowed(s, library_id="5", library_name="Phone", kind=PHOTO_LIBRARY_KIND) is False
+
+    @pytest.mark.parametrize(("library_ids", "expected"), [(None, ["1"]), (("1", "5"), ["1"]), (("5",), [])])
+    def test_a_file_in_a_photo_and_a_movie_library_counts_for_the_movie_one_only(self, library_ids, expected):
+        s = ms.ServerMarkersSettings(True, library_ids, None, "restore")
+        libraries = [("1", "Movies", "movie"), ("5", "Phone", PHOTO_LIBRARY_KIND)]
+        allowed = [
+            lib_id
+            for lib_id, name, kind in libraries
+            if ms.library_allowed(s, library_id=lib_id, library_name=name, kind=kind)
+        ]
+        assert allowed == expected
 
     def test_unknown_library_id_uses_default_rule(self):
         s = ms.ServerMarkersSettings(True, None, None, "restore")

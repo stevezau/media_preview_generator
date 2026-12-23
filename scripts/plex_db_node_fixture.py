@@ -35,6 +35,7 @@ def build(folder: Path, machine_identifier: str = DEFAULT_MACHINE) -> Path:
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA.read_text())
+        conn.execute("CREATE TABLE IF NOT EXISTS library_sections (id INTEGER PRIMARY KEY, section_type INTEGER)")
         conn.execute(
             "INSERT INTO metadata_items (id, library_section_id, metadata_type, title) VALUES (1, 1, 1, 'Film')"
         )

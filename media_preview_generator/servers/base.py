@@ -107,6 +107,10 @@ class HealthCheckIssue:
     fixable: bool
 
 
+# Plex's kind for a Photo library: its videos get previews, and no other feature runs on it.
+PHOTO_LIBRARY_KIND = "photo"
+
+
 @dataclass(frozen=True)
 class Library:
     """A library/section exposed by a media server.

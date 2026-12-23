@@ -835,3 +835,65 @@ def test_voice_off_does_not_open_the_blobs_database(monkeypatch, tmp_path):
     result = _run(monkeypatch, tmp_path, _cfg(tmp_path, [_lib()]), [_movie("A", "/m/a.mkv", audio=[None])])
 
     assert _cell(result, "1", Feature.VOICE).state == CellState.OFF
+
+
+def _photo_item(item_type, title, file, section=9):
+    part = {"file": file, "hash": None, "extra_data": None, "audio": [None]}
+    return {"section": section, "type": item_type, "title": title, "parts": [part]}
+
+
+def test_a_photo_library_counts_its_videos_but_not_photos_or_movie_extras(monkeypatch, tmp_path):
+    two_versions = _with_chapters(_photo_item(12, "clip", "/p/clip.mp4"), [(0, ""), (30_000, "")])
+    two_versions["more_versions"] = [[{"file": "/p/clip2.mp4", "hash": None, "extra_data": None, "audio": [None]}]]
+    extra = _with_chapters(_photo_item(12, "trailer", "/m/trailer.mkv", section=1), [(0, "")])
+    extra["more_versions"] = [[{"file": "/m/trailer2.mkv", "hash": None, "extra_data": None, "audio": []}]]
+    items = [
+        two_versions,
+        _photo_item(13, "photo", "/p/photo.jpg"),
+        _photo_item(14, "album", "/p/album"),
+        _movie("A", "/m/a.mkv"),
+        extra,
+    ]
+    cfg = _chapters_cfg(tmp_path)
+    cfg.libraries = [_lib(), _lib("9", "Phone", "photo")]
+
+    result = _run(monkeypatch, tmp_path, cfg, items)
+
+    assert _cell(result, "9", Feature.PREVIEWS).total == 2
+    assert _cell(result, "1", Feature.PREVIEWS).total == 1
+    assert sorted({t.path for t in result.todo}) == ["/m/a.mkv", "/p/clip.mp4", "/p/clip2.mp4"]
+    assert _cell(result, "9", Feature.CHAPTERS).total == 2
+    assert _cell(result, "1", Feature.CHAPTERS).total == 1
+
+
+def test_the_chapter_queries_read_clips_of_photo_libraries_only(tmp_path):
+    from media_preview_generator.library_health import plex_rows
+
+    def clip(title, section):
+        item = _with_chapters(_photo_item(12, title, f"/{title}.mp4", section=section), [(0, "")])
+        item["more_versions"] = [[{"file": f"/{title}2.mp4", "hash": None, "extra_data": None, "audio": []}]]
+        return item
+
+    build_plex_db(tmp_path / "plex.db", [clip("phone", 9), clip("extra", 1)])
+    with FakeLocalDb(tmp_path / "plex.db")._database(read_only=True, deadline=0) as conn:
+        rows = plex_rows.read_rows(conn, [1, 9], want_markers=False, want_chapters=True)
+
+    assert [row[0] for row in rows["chapters"]] == [1]
+    assert [row[0] for row in rows["chapter_versions"]] == [1]
+    assert {row[4] for row in rows["parts"]} == {"/phone.mp4", "/phone2.mp4"}
+
+
+def test_the_api_count_lists_a_photo_librarys_videos_including_albums(tmp_path):
+    server = MagicMock()
+    server._connect.return_value.query.return_value = ET.fromstring(
+        '<MediaContainer><Video ratingKey="7" type="clip" title="IMG_0001"><Media>'
+        '<Part file="/p/a.mp4"/></Media></Video></MediaContainer>'
+    )
+    cfg = _cfg(tmp_path, [_lib("9", "Phone", "photo")])
+    cfg.output = {}
+
+    result = plex.count_plex(cfg, server, nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None)
+
+    server._connect.return_value.query.assert_called_once_with("/library/sections/9/all?type=12&addedAt>>=0")
+    assert _cell(result, "9", Feature.PREVIEWS).total == 1
+    assert [(t.title, t.item_id) for t in result.todo] == [("IMG_0001", "7")]

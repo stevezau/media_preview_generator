@@ -505,7 +505,8 @@ thumbnails, loudness, voice activity or Intro & Credits. There is one card per s
 - A file a job found broken (a protected or unknown video codec, no frames, damaged audio, no readable length) counts as
   **can't be read** until the file changes. Loudness doesn't count files with no audio.
 - **Off for this library** means the feature is turned off in Servers. **Not used for films** is Intro on a movie
-  library. **Plex only** is Loudness or Voice on Emby or Jellyfin.
+  library. **Plex only** is Loudness or Voice on Emby or Jellyfin. **Movies and TV only** is Intro, Credits,
+  Loudness or Voice on a Plex Photo library.
 - Click a number to list those files. From the list you can open a file in the Inspector, or start the matching job
   (previews, loudness, voice activity or Intro & Credits) for exactly those files. Past 1,000 files, the job covers the whole library.
   Chapters starts preview jobs for exactly those files, and existing previews are skipped.
@@ -1037,7 +1038,7 @@ server is off by default, even after you set up the shared settings.
 
 Once the switch is on, that server's **Libraries** tab gets an **Intro & Credits** column beside **Previews**. Switch on the
 libraries that get markers. The two columns are independent: a library can get markers without previews, or previews without
-markers. Sports libraries start off, and you can switch one on by hand.
+markers. Sports libraries start off, and you can switch one on by hand. Plex Photo libraries aren't supported.
 
 Turning the per-server switch off, or revoking the Plex database-write confirmation, takes effect immediately, including for a
 job that's already running: its next per-file write to that server is skipped.
