@@ -902,18 +902,24 @@ def test_audio_streams_come_in_ffmpegs_order_of_preference():
         "streams": [
             {"index": 1, "codec_name": "aac", "channels": 2, "disposition": {"default": 0}},
             {"index": 2, "channels": 6, "disposition": {"default": 1}},  # no codec_name: ffprobe has no codec id
-            {"index": 3, "codec_name": "eac3", "channels": 6, "disposition": {"default": 1}},
+            {
+                "index": 3,
+                "codec_name": "eac3",
+                "channels": 6,
+                "disposition": {"default": 1},
+                "tags": {"language": "eng"},
+            },
             {"index": 4, "codec_name": "ac3", "channels": 6, "disposition": {"default": 0}},
             {"index": "5", "codec_name": "opus", "channels": 2},  # not ffprobe's shape: dropped
         ]
     }
     with patch(RUN, return_value=_ok(payload)) as run:
         streams = probe.audio_streams("/m/a.mp4", ffprobe="ffprobe", timeout_s=30.0)
-    assert [(s.index, s.codec, s.channels) for s in streams] == [
-        (2, None, 6),
-        (3, "eac3", 6),
-        (4, "ac3", 6),
-        (1, "aac", 2),
+    assert [(s.index, s.codec, s.channels, s.language) for s in streams] == [
+        (2, None, 6, None),
+        (3, "eac3", 6, "eng"),
+        (4, "ac3", 6, None),
+        (1, "aac", 2, None),
     ]
     cmd = run.call_args.args[0]
     assert cmd[:5] == ["ffprobe", "-v", "error", "-select_streams", "a"] and cmd[-1] == "/m/a.mp4"

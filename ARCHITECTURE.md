@@ -104,10 +104,11 @@ Inside `media_preview_generator/`:
 - **Credits are checked by reading words.** Plex marks any on-screen text near the end as credits, which also skips
   signs, scoreboards and epilogue cards. The roll is found from its text boxes, and any other section counts only
   when its words are credit roles or names. Names over the final scenes count as credits; epilogue sentences and
-  dedications are story. An episode whose people still talk behind the names starts its credits after that scene.
-  With under 3 s of cards or logos after it, those credits and a credits chapter on the scene are dropped, unless the
-  names are Japanese, Chinese or Korean (`credits/final_scene.py`). Everyday words in an episode's story, such as a
-  sign, are no credits either.
+  dedications are story. An episode whose last scene still plays behind the names (people talk, or the place from
+  before the names goes on) starts its credits after it. With people talking and under 3 s of cards or logos after it,
+  those credits and a credits chapter on the scene are dropped, unless the names are Japanese, Chinese or Korean
+  (`credits/final_scene.py`). Everyday words in an episode's story, such as a sign, are no credits either, nor is
+  unreadable text in a file whose audio is all in languages with Latin letters.
 - **A marker type's answer is a list of spans.** Credits can have several sections, so a scene inside them is never
   skipped. Plex and Jellyfin get every section. Emby holds one credits start per item and gets the first.
 - **An intro is the title sequence**, with the theme montage before its card when that montage is the same in every

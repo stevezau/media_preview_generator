@@ -15,6 +15,7 @@ from media_preview_generator.markers.credits import credit_words, detector, rule
 from media_preview_generator.markers.credits.detector import CreditsTextResult, Section
 from media_preview_generator.markers.freeze import Freeze
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
+from media_preview_generator.markers.probe import AudioStream, ProbeError
 from tests.markers.credits.helpers import cards
 
 DURATION_S = 1000.0
@@ -174,6 +175,15 @@ class TestStoryTextTakenForTheRoll:
 
     SIGNS = ["KEEP CLEAR", "Members Only"]
 
+    @pytest.fixture(autouse=True)
+    def _untagged_audio(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._audio_in(monkeypatch, None)
+
+    @staticmethod
+    def _audio_in(monkeypatch: pytest.MonkeyPatch, *languages: str | None) -> None:
+        streams = [AudioStream(i, "aac", 2, language) for i, language in enumerate(languages, start=1)]
+        monkeypatch.setattr(detector, "audio_streams", lambda path, **_: streams)
+
     def _run(self, monkeypatch, said, *, is_episode: bool = True, end_s: float = 800.0, **kwargs):
         video = video_of((700, end_s, (3, 10.0)), (980, 1000, (3, 10.0)))
         return run(monkeypatch, video, said, roll_s=700.0, roll_end_s=end_s, is_episode=is_episode, **kwargs)
@@ -204,6 +214,29 @@ class TestStoryTextTakenForTheRoll:
     @pytest.mark.parametrize("said", [[], ["TAP", "()"], ["ЖИCCEP", "PEXHCCEP"]])
     def test_credits_in_a_script_the_reader_cant_read_stay(self, monkeypatch, said: list[str]) -> None:
         result, _ = self._run(monkeypatch, spoken((700, 800, said)))
+        assert result.start_s == 700.0
+
+    @pytest.mark.parametrize("languages, kept", [
+        (["eng"], False), (["eng", "fre"], False),
+        (["rus"], True), (["eng", "jpn"], True), (["eng", None], True), (["und"], True), ([], True),
+    ])  # fmt: skip
+    def test_text_nobody_can_read_is_story_in_a_show_with_latin_letters(self, monkeypatch, languages, kept) -> None:
+        # Hell's Kitchen: a blurred menu. Its credits would be in letters the reader knows.
+        self._audio_in(monkeypatch, *languages)
+        result, _ = self._run(monkeypatch, spoken())
+        assert (result.start_s is not None) is kept
+
+    def test_an_audio_list_that_cant_be_read_keeps_the_credits(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def fail(path: str, **_: Any) -> list:
+            raise ProbeError("no ffprobe")
+
+        monkeypatch.setattr(detector, "audio_streams", fail)
+        result, _ = self._run(monkeypatch, spoken())
+        assert result.start_s == 700.0
+
+    def test_proven_credits_never_ask_for_the_language(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(detector, "audio_streams", lambda path, **_: pytest.fail("asked"))
+        result, _ = self._run(monkeypatch, spoken((700, 800, DARK_ROLE)))
         assert result.start_s == 700.0
 
     @pytest.mark.parametrize("signs_s, kept", [(40, True), (60, False)])

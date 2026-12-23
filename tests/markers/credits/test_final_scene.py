@@ -3,6 +3,7 @@ whether someone speaks, and the detector's step around it (a fake decode and a f
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any
 
@@ -29,6 +30,17 @@ def card(ground: int = 0, ink: int = 255) -> np.ndarray:
     plane = np.full((180, 320), ground, dtype=np.uint8)
     plane[80:100, 100:220] = ink
     return plane
+
+
+def shot(place: int, framing: int) -> np.ndarray:
+    """One NV12 frame of a place (its light and colours) filmed from one angle (how the picture is laid out)."""
+    rng = np.random.default_rng(framing)
+    light = np.repeat(np.repeat(rng.integers(0, 2, size=(6, 8)), 30, axis=0), 40, axis=1)
+    grain = np.random.default_rng(0).integers(0, 30, size=(180, 320))
+    luma = (np.where(light, 60, 20) + 40 * place + grain).astype(np.uint8)
+    chroma = np.full((90, 320), 128, dtype=np.uint8)
+    chroma[:, 0::2], chroma[:, 1::2] = 100 + 14 * place, 150 - 14 * place
+    return np.concatenate([luma, chroma])
 
 
 SCENE, CARD = False, True
@@ -116,11 +128,68 @@ class TestIsSpoken:
         assert not final_scene.is_spoken([])
 
 
-class Step:
-    """:func:`detector._without_scenes` over what each second shows (``True``: a card) from ``start_s`` on."""
+class TestCarriesOn:
+    """The scene playing before the names goes on behind them: the same place, cut from shot to shot."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, plain: list[bool], *, talk: float = 1.0) -> None:
+    BEFORE = [shot(0, framing) for framing in (1, 1, 2, 2, 1, 1, 2, 2)]
+
+    def carries_on(self, before: list[np.ndarray], scene: list[np.ndarray]) -> bool:
+        return final_scene.carries_on([final_scene.look(f) for f in before], [final_scene.look(f) for f in scene])
+
+    def test_the_same_place_from_new_angles_carries_on(self) -> None:
+        assert self.carries_on(self.BEFORE, [shot(0, framing) for framing in (3, 3, 4, 4, 5, 5, 3, 3)])
+
+    def test_another_place_is_a_backdrop(self) -> None:
+        assert not self.carries_on(self.BEFORE, [shot(3, framing) for framing in (3, 3, 4, 4, 5, 5, 3, 3)])
+
+    @pytest.mark.parametrize("same_s, expected", [(5, True), (4, False)])
+    def test_a_quarter_of_the_scene_in_the_same_place_is_enough(self, same_s: int, expected: bool) -> None:
+        # Brooklyn Nine-Nine S03E22 cuts between the bar and a hospital room under its names.
+        scene = [shot(0 if s < same_s else 3, 3 + s % 4) for s in range(20)]
+        assert self.carries_on(self.BEFORE, scene) is expected
+
+    @pytest.mark.parametrize("held_s, expected", [(10, True), (11, False)])
+    def test_one_held_shot_is_a_backdrop(self, held_s: int, expected: bool) -> None:
+        # Detectorists rolls its names over the tree the scene ended on.
+        assert self.carries_on(self.BEFORE, [shot(0, 3)] * held_s + [shot(0, 4)] * 3) is expected
+
+    def test_black_before_the_names_tells_nothing(self) -> None:
+        black = np.concatenate([np.full((180, 320), 16, np.uint8), np.full((90, 320), 128, np.uint8)])
+        assert not self.carries_on([black] * 8, [black] * 8)
+
+    def test_too_little_before_the_names_tells_nothing(self) -> None:
+        assert not self.carries_on(self.BEFORE[:2], [shot(0, framing) for framing in (3, 4, 5, 3, 4, 5)])
+
+
+class TestShowsPages:
+    """A page of names is credits whatever plays behind it; over a scene names keep to an edge."""
+
+    CAPTION = ((20, 140, 90, 150), (20, 155, 120, 165))
+    PAGE = ((100, 20, 220, 30), (100, 90, 220, 100), (100, 150, 220, 160))
+
+    @pytest.mark.parametrize("pages, expected", [(1, False), (2, True), (8, True)])
+    def test_a_quarter_of_the_seconds_with_text(self, pages: int, expected: bool) -> None:
+        # A page now and then is a sign or a phone in the scene.
+        shown = [self.PAGE] * pages + [self.CAPTION] * (8 - pages) + [()] * 20
+        assert final_scene.shows_pages(shown) is expected
+
+    @pytest.mark.parametrize("bottom, expected", [(98, False), (99, True)])
+    def test_a_page_covers_more_than_half_the_frames_height(self, bottom: int, expected: bool) -> None:
+        assert final_scene.shows_pages([((0, 0, 50, 10), (0, 80, 50, bottom))]) is expected
+
+    def test_no_text_is_no_page(self) -> None:
+        assert not final_scene.shows_pages([(), ()]) and not final_scene.shows_pages([])
+
+
+class Step:
+    """:func:`detector._without_scenes` over what each second shows (``True``: a card) from ``start_s`` on. ``before``:
+    the place the seconds before the names show; the names' own scene is place 0."""
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, plain: list[bool], *, talk: float = 1.0, before: int = 3
+    ) -> None:
         self.plain = plain
+        self.before = before
         self.decodes: list[tuple[float, float]] = []
         self.heard: list[tuple[int, int, float]] = []
         self.limits: list[dict[str, Any]] = []
@@ -130,6 +199,7 @@ class Step:
         self.decode_error: Exception | None = None
         self.voice_errors: dict[int, Exception] = {}
         self.start_s = DURATION_S - len(plain)
+        self.text: tuple[tuple[int, int, int, int], ...] = TestShowsPages.CAPTION
         monkeypatch.setattr(frames, "decode_rows", self._decode)
         monkeypatch.setattr(voice_analyze, "run", self._listen)
         monkeypatch.setattr(detector, "audio_streams", lambda path, **_: [AudioStream(1, "av3a", 6), AudioStream(2, "aac", 2)])  # fmt: skip
@@ -139,11 +209,24 @@ class Step:
         self.decodes.append((start_s, length_s))
         if self.decode_error is not None:
             raise self.decode_error
+        if not kwargs.get("with_colour"):
+            assert detect_boxes == self.detect_boxes
+            return [(start_s + s, len(self.text), 100.0, self.text) for s in range(int(length_s))]
         first = int(start_s - self.start_s)
-        shown = [self.plain[at] if 0 <= at < len(self.plain) else CARD for at in range(first, first + int(length_s))]
-        planes = np.stack([card() if plain else footage() for plain in shown])
-        assert len(detect_boxes(planes)) == len(shown)
+        seconds = range(first, first + int(length_s))
+        shown = np.stack([self._shows(at) for at in seconds])
+        assert len(detect_boxes(shown)) == len(seconds)
         return []
+
+    def detect_boxes(self, planes: np.ndarray) -> list:
+        raise AssertionError("the fake decode answers for it")
+
+    def _shows(self, at: int) -> np.ndarray:
+        if -final_scene.BEFORE_S <= at < 0:
+            return shot(self.before, at // 2 % 4)
+        if 0 <= at < len(self.plain) and self.plain[at] is SCENE:
+            return shot(0, 4 + at // 2 % 4)
+        return np.concatenate([card(), np.full((90, 320), 128, np.uint8)])
 
     def _listen(self, ffmpeg: str, path: str, index: int, seconds: int, *, start_s: float, **limits: Any) -> list[bool]:
         self.heard.append((index, seconds, start_s))
@@ -157,7 +240,7 @@ class Step:
         decode = {
             "ffmpeg": "/ff", "gpu": None, "gpu_device_path": None, "cancel_check": self.cancel, "start_time_s": 0.0,
             "download_format": None, "pause_check": self.pause, "ffmpeg_threads": None, "progress_callback": None,
-            "detect_boxes": None, "duration_s": DURATION_S,
+            "detect_boxes": self.detect_boxes, "duration_s": DURATION_S,
         }  # fmt: skip
         return detector._without_scenes(EPISODE, found, decode=decode, show=lambda _: None, picture_end=DURATION_S)
 
@@ -188,6 +271,47 @@ class TestTheDetectorsStep:
     def test_music_under_the_names_keeps_the_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
         step = Step(monkeypatch, [SCENE] * 30 + [CARD] * 8, talk=0.2)
         assert step.run() == step.found()
+
+    def test_a_quiet_scene_that_carries_on_moves_the_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Brooklyn Nine-Nine S06E14: two men eat under the names without a word.
+        step = Step(monkeypatch, [SCENE] * 24 + [CARD] * 8, talk=0.0, before=0)
+        assert step.run().start_s == DURATION_S - 8
+
+    def test_pages_of_names_over_the_same_place_are_credits(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # You Can't Ask That: its credits roll over the backdrop its guests sat in front of.
+        step = Step(monkeypatch, [SCENE] * 24 + [CARD] * 8, talk=0.0, before=0)
+        step.text = TestShowsPages.PAGE
+        assert step.run() == step.found()
+        assert step.decodes[-1] == (step.start_s, 24)
+
+    def test_a_channels_logo_above_the_names_makes_no_page(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        logo = (280, 5, 310, 15)
+        step = Step(monkeypatch, [SCENE] * 24 + [CARD] * 8, talk=0.0, before=0)
+        step.text = (logo, *TestShowsPages.CAPTION)
+        assert step.run() == step.found()
+        assert step.run(dataclasses.replace(step.found(), overlays=(logo,))).start_s == DURATION_S - 8
+
+    def test_the_seconds_before_the_names_are_read_only_for_a_quiet_scene(self, monkeypatch) -> None:
+        quiet, spoken = (Step(monkeypatch, [SCENE] * 24 + [CARD] * 8, talk=talk) for talk in (0.0, 1.0))
+        before = (1268.0 - final_scene.BEFORE_S, final_scene.BEFORE_S - final_scene.BEFORE_GAP_S)
+        monkeypatch.setattr(frames, "decode_rows", quiet._decode)
+        monkeypatch.setattr(voice_analyze, "run", quiet._listen)
+        assert quiet.run() == quiet.found() and quiet.decodes[-1] == before
+        monkeypatch.setattr(frames, "decode_rows", spoken._decode)
+        monkeypatch.setattr(voice_analyze, "run", spoken._listen)
+        assert spoken.run().start_s == 1292.0 and before not in spoken.decodes
+
+    @pytest.mark.parametrize("cards_s", [0, 2])
+    def test_a_quiet_scene_to_the_end_keeps_its_credits(self, monkeypatch: pytest.MonkeyPatch, cards_s: int) -> None:
+        # The picture alone can't tell a last scene from a documentary's closing montage there, so nothing goes on it.
+        step = Step(monkeypatch, [SCENE] * 38 + [CARD] * cards_s, talk=0.0, before=0)
+        assert step.run() == step.found()
+        assert all(start_s >= step.start_s for start_s, _ in step.decodes)
+
+    def test_a_silent_file_is_told_by_the_picture(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        step = Step(monkeypatch, [SCENE] * 24 + [CARD] * 8, before=0)
+        step.voice_errors = {index: voice_analyze.VoiceNoDecoder("av3a") for index in (1, 2)}
+        assert step.run().start_s == DURATION_S - 8
 
     def test_credits_on_cards_cost_one_short_decode(self, monkeypatch: pytest.MonkeyPatch) -> None:
         step = Step(monkeypatch, [CARD] * 40)

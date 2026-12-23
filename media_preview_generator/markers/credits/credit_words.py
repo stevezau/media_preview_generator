@@ -171,6 +171,14 @@ def roles_in(lines: Sequence[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
+# Languages (ISO 639-1) written in Latin letters, whose credits the reader can read. Serbian and others written in two
+# scripts are left out.
+LATIN_LANGUAGES = frozenset(
+    "af ca cs cy da de en es et eu fi fil fr ga gl hr hu id is it lt lv ms mt nb nl nn no pl pt ro sk sl sq sv sw tl tr vi"
+    .split()
+)  # fmt: skip
+
+
 def is_cjk(text: str) -> bool:
     """Whether a text holds Japanese, Chinese or Korean characters."""
     return bool(_CJK.search(text))
