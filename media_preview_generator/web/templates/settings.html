@@ -598,15 +598,15 @@
                         <ol class="markers-steps list-unstyled mb-2">
                             <li class="markers-step">
                                 <span class="markers-step-num" aria-hidden="true">1</span><div class="markers-step-title">Ask the sources, in your order</div>
-                                <div class="markers-step-text">The list under <strong>Where to check</strong>. Once a type has an answer from anything other than chapters alone, season audio alone or the part season audio shares with another source, the remaining sources are skipped. Your servers&#39; own markers are always read.</div>
+                                <div class="markers-step-text">The list under <strong>Where to check</strong>. Once a type has an answer from anything other than chapters alone, season audio alone or what sources that disagree have in common, the remaining sources are skipped. Your servers&#39; own markers are always read.</div>
                             </li>
                             <li class="markers-step">
                                 <span class="markers-step-num" aria-hidden="true">2</span><div class="markers-step-title">Check who agrees</div>
-                                <div class="markers-step-text">Two answers agree when intro ends are within 5&nbsp;s or credits starts within 10&nbsp;s. When sources agree, the one higher in your order supplies the times, except that credit text can set where credits start. When season audio and another source have the same titles but different ends, only the part they share is used.</div>
+                                <div class="markers-step-text">Two answers agree when intro ends are within 5&nbsp;s or credits starts within 10&nbsp;s. When sources agree, the one higher in your order supplies the times, except that credit text can set where credits start. When season audio and another source have the same titles but different ends, only the part they share is used. When agreeing sources are contradicted and nothing settles it, the shared part of an intro or the latest credits start is used, unless a server has its own marker.</div>
                             </li>
                             <li class="markers-step">
                                 <span class="markers-step-num" aria-hidden="true">3</span><div class="markers-step-title">Decide</div>
-                                <div class="markers-step-text">A marker is sent when a chapter isn&#39;t contradicted, when two independent sources agree, or when a source that reads the file answers. Otherwise nothing is written for that type; you can add or adjust one in the Inspector.</div>
+                                <div class="markers-step-text">A marker is sent when a chapter isn&#39;t contradicted, when two independent sources agree, when a source that reads the file answers, or when contradicted sources still share a part (step 2). Otherwise nothing is written for that type; you can add or adjust one in the Inspector.</div>
                             </li>
                             <li class="markers-step">
                                 <span class="markers-step-num" aria-hidden="true">4</span><div class="markers-step-title">Send to your servers</div>
@@ -650,7 +650,7 @@
                     <ul class="mb-0 markers-surprises">
                         <li>Credit text moves a “Credits” chapter to the first credit card, unless another source agrees with the chapter.</li>
                         <li>Credits with no end run to the end of the file. Online credits that overshoot the end by up to 5&nbsp;s are cut there.</li>
-                        <li>When two sources agree against an intro chapter, season audio settles it. If it backs neither side, no intro is written.</li>
+                        <li>When two sources agree against an intro chapter, season audio settles it. If it backs neither side, another intro chapter that a source agrees with is used, or else only the part they all share, if it is at least 20&nbsp;seconds and no server has its own marker.</li>
                         <li>When season audio finds an opening of 10 to 20 seconds at the very start of the file, the show&#39;s name on screen, IntroDB, TheIntroDB or the show&#39;s other episodes have to confirm it.</li>
                         <li>A server&#39;s own marker can only move credits later, never lengthen them.</li>
                         <li>Your locks and adjustments always win, even over a type that&#39;s turned off or “Keep Plex&#39;s”.</li>

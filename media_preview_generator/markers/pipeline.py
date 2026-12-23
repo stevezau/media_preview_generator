@@ -38,6 +38,7 @@ from ..servers.registry import server_config_from_dict
 from ..web.settings_manager import get_settings_manager
 from . import share
 from .audio.fingerprint import ChromaprintState, chromaprint_state
+from .audio.matcher import QUORUM
 from .audio.season import (
     SeasonReadAhead,
     copied_opening_unheard,
@@ -59,13 +60,13 @@ from .decide import (
     APP_PUBLISH_WHEN,
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
+    HEARD_OVER_LISTED_REASON,
     INTRO_RECAP_OVERLAP_REASON,
     KNOWN_TITLES_REASON,
     LISTED_TITLES_REASON,
     NAME_SHOWN_REASON,
     NO_EVIDENCE_REASON,
     SEASON_OPENING_TOLERANCE_MS,
-    SHARED_PART_REASON,
     DecisionContext,
     DecisionStatus,
     FileLimits,
@@ -76,11 +77,14 @@ from .decide import (
     episode_parts,
     file_clock_may_matter,
     fit_to_readable_end,
+    heard_after_a_scene,
+    is_short_opening,
     keep_published,
     kept_before_rule_change,
     listed_opening_ends_ms,
     openings,
     resolve_end_ms,
+    rests_on_a_disagreement,
     season_audio_overruled_chapter,
     unusable_server_marker,
     without_audio_openings,
@@ -1390,7 +1394,8 @@ def _decide(
 
     Titles that count for the show's name on screen (``Candidate.shows_name``) give an intro where nothing else does: too
     few of the season's episodes share them for the sound to outweigh what the other answers decide. Where they don't
-    give one either, the show's other episodes can (:func:`_decide_by_other_episodes`).
+    give one either, the show's other episodes can (:func:`_decide_by_other_episodes`). What sources that contradict each
+    other have in common comes after every other step.
 
     Args:
         ctx: The job's context.
@@ -1402,10 +1407,10 @@ def _decide(
         A decision for every type.
     """
     evidence = ctx.store.get_evidence(rec.id)
-    others = [c for c in evidence if not (c.source is Source.SEASON_AUDIO and c.shows_name)]
+    others = [c for c in evidence if not _told_by_the_name(c, rec)]
     if len(others) < len(evidence):
-        heard_too = not _name_shown_in_listed_opening(ctx, rec, evidence)
-        decisions = _decide_by(ctx, rec, types, others, intro_chapter_limit, heard_too=heard_too)
+        heard_to = _ends_heard_first(ctx, rec, evidence)
+        decisions = _decide_by(ctx, rec, types, others, intro_chapter_limit, heard_to_ms=heard_to)
         intro = decisions[MarkerType.INTRO]
         if intro.status is not DecisionStatus.NO_EVIDENCE:
             return decisions
@@ -1416,19 +1421,62 @@ def _decide(
         heard = _decide_by(ctx, rec, types, others, intro_chapter_limit)
         if heard[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
             return heard
-    return _decide_by_other_episodes(ctx, rec, types, evidence, intro_chapter_limit) or decisions
+    return (
+        _decide_by_other_episodes(ctx, rec, types, evidence, intro_chapter_limit)
+        or _decide_over_other_listings(ctx, rec, types, evidence, intro_chapter_limit)
+        or _decide_by(ctx, rec, types, evidence, intro_chapter_limit, settle_intro=True)
+    )
 
 
-def _name_shown_in_listed_opening(ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate]) -> bool:
-    """Whether titles that count for the show's name on screen open the file and end by where IntroDB or TheIntroDB
-    lists its opening to. They come before what the season's other episodes play of that opening
-    (``listed_opening_heard``), which can stop short of them: Black Mirror's end with the episode's own card."""
+def _told_by_the_name(found: Candidate, rec: FileRecord) -> bool:
+    """Whether these are titles only the show's name on screen tells: season audio's that show it, but for those half of
+    the season plays, which its sound tells too. A short opening needs the name however many play it."""
+    if found.source is not Source.SEASON_AUDIO or not found.shows_name:
+        return False
+    return found.confidence < QUORUM or is_short_opening(found, rec.duration_ms or 0)
+
+
+def _ends_heard_first(ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate]) -> tuple[int, ...] | None:
+    """Where the opening IntroDB or TheIntroDB lists has to stop in the season's other episodes
+    (``listed_opening_heard``) to come before titles that count for the show's name on screen: where one of them ends
+    it (Curb Your Enthusiasm: the music runs on into the scene). Heard to end elsewhere, it stops short of the titles:
+    Black Mirror's end with the episode's own card, and few of Futurama's episodes share all of theirs. None when no
+    such titles open the file."""
     enabled = set(_decision_order(ctx.settings))
     found = [c for c in evidence if c.source.value in enabled]
-    ends = listed_opening_ends_ms([c for c in found if c.source is not Source.SEASON_AUDIO], rec.duration_ms or 0)
-    to_ms = max(ends, default=0) + SEASON_OPENING_TOLERANCE_MS
-    named = [c for c in openings(found, rec.duration_ms or 0) if c.source is Source.SEASON_AUDIO and c.shows_name]
-    return any(resolve_end_ms(c, rec.duration_ms or 0) <= to_ms for c in named)
+    if not any(c.source is Source.SEASON_AUDIO and c.shows_name for c in openings(found, rec.duration_ms or 0)):
+        return None
+    return listed_opening_ends_ms([c for c in found if c.source is not Source.SEASON_AUDIO], rec.duration_ms or 0)
+
+
+def _decide_over_other_listings(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    types: frozenset[MarkerType],
+    evidence: list[Candidate],
+    intro_chapter_limit: int | None,
+) -> dict[MarkerType, TypeDecision] | None:
+    """:func:`_decide` without the intros listed online, where season audio heard the titles elsewhere: people also list
+    the recap or a scene, and no two sources agree on one here. The titles show the show's name; or neither they nor
+    what is listed do, and enough other episodes play them after a scene. None for a short opening (a promo names the
+    show too), where an answer that isn't online contradicts them, or with an intro chapter: one that doesn't decide
+    is contradicted by listings that agree."""
+    order = _decision_order(ctx.settings)
+    enabled = [c for c in evidence if c.source.value in order]
+    online = [c for c in enabled if c.type is MarkerType.INTRO and c.source in ONLINE_SOURCES]
+    if any(c.type is MarkerType.INTRO and c.source is Source.CHAPTERS for c in enabled) or not any(
+        c.source is Source.SEASON_AUDIO
+        and not is_short_opening(c, rec.duration_ms or 0)
+        and (c.shows_name or heard_after_a_scene(c, online, rec.duration_ms or 0))
+        for c in enabled
+    ):
+        return None
+    heard = [c for c in enabled if c.type is not MarkerType.INTRO or c.source not in ONLINE_SOURCES]
+    decisions = _decide_by(ctx, rec, types, heard, intro_chapter_limit)
+    intro = decisions[MarkerType.INTRO]
+    if intro.status is not DecisionStatus.DECIDED:
+        return None
+    return {**decisions, MarkerType.INTRO: replace(intro, reason=f"{HEARD_OVER_LISTED_REASON}; {intro.reason}")}
 
 
 def _decide_by_other_episodes(
@@ -1478,7 +1526,8 @@ def _decide_by(
     evidence: list[Candidate],
     intro_chapter_limit: int | None,
     *,
-    heard_too: bool = True,
+    heard_to_ms: tuple[int, ...] | None = None,
+    settle_intro: bool = False,
 ) -> dict[MarkerType, TypeDecision]:
     """:func:`_decide` by these of the stored answers.
 
@@ -1489,8 +1538,9 @@ def _decide_by(
     didn't answer (``ctx.chromaprint`` UNKNOWN), stored season audio answers count as usual until it does, and the same
     for credit text while ``ctx.credits_text`` is UNKNOWN.
     ``intro_chapter_limit`` is the season's limit on an intro chapter deciding alone (``season_intro_chapter_limit``).
-    Without ``heard_too``, a listed opening that season audio has no answer for isn't looked for in the season
-    (``listed_opening_heard``).
+    With ``heard_to_ms``, a listed opening the season's other episodes play (``listed_opening_heard``) only counts when
+    their sound ends at one of these. With ``settle_intro``, an intro that agreeing sources leave contradicted is settled
+    (``decide``), but not by such an opening: it can be the logos before the chapter (Alien: Earth).
     """
     order = _decision_order(ctx.settings)
     # A lock always wins: the editor only ever writes a lock the user asked for, and dropping it here
@@ -1543,7 +1593,7 @@ def _decide_by(
         fitted = fit_to_readable_end([c for c in evidence if c.source.value in enabled], readable_end_ms)
         if readable_end_ms is not None:
             _log_fitted(rec, fitted, readable_end_ms, ctx)
-        return decide(fitted.candidates, dctx, locked)
+        return decide(fitted.candidates, dctx, locked, settle_intro=settle_intro)
 
     registered = {source.value for spec in ctx.local_detectors for source in (spec.source, *spec.stored_sources)}
     unavailable = {source.value for source in _LOCAL_DETECTOR_SOURCES} - registered
@@ -1571,8 +1621,12 @@ def _decide_by(
     if undecided and audio in asked and audio not in unavailable:
         if audio in order:
             later = opening_plays_later(ctx, rec, evidence, set(asked))
-        elif heard_too:  # season audio has no answer to give
+        elif not settle_intro:  # season audio has no answer to give
             heard = listed_opening_heard(ctx, rec, evidence, set(asked))
+            if heard is not None and heard_to_ms is not None:
+                heard_ms = resolve_end_ms(heard, rec.duration_ms or 0)
+                if all(abs(heard_ms - end) > SEASON_OPENING_TOLERANCE_MS for end in heard_to_ms):
+                    heard = None
             order = tuple(source_id for source_id in asked if source_id in order or (heard and source_id == audio))
         if heard or later:
             decisions = decide_from(order)
@@ -1875,9 +1929,9 @@ def _decided_beyond_chapters(decision: TypeDecision) -> bool:
 
 
 def _needs_another_source(decision: TypeDecision) -> bool:
-    """Whether season audio decided a type alone, where one disagreeing source takes it back, or decided the part it
-    shares with a source that disagrees, where one more source can give the whole of it."""
-    return _rests_only_on(decision, _SEASON_AUDIO_AND_SERVERS) or SHARED_PART_REASON in decision.reason
+    """Whether season audio decided a type alone, where one disagreeing source takes it back, or sources that disagree
+    left only what they have in common, where one more source can give the whole of it."""
+    return _rests_only_on(decision, _SEASON_AUDIO_AND_SERVERS) or rests_on_a_disagreement(decision.reason)
 
 
 def _all_decided(decisions: dict[MarkerType, TypeDecision], types: frozenset[MarkerType]) -> bool:
@@ -1961,10 +2015,10 @@ def _detector_pending(
 
     A forced run runs it once per file, and again (on the worker after the checking thread ran it) only when its answer
     is due. A normal run runs it when its stored answer is from another version, even for decided types (like an older
-    parser's answer), or when its answer is due and a type it can decide is still undecided or was decided with that
-    answer, or (``checks_chapters``) by chapters alone, or (``reads_every_answer``) whoever decided it, unless the user
-    locked it. A read that only checks a decided file isn't asked again once it failed on the file as it is now
-    (``failed_here``).
+    parser's answer), or when its answer is due and a type it can decide is still undecided, holds only what its
+    disagreeing sources have in common, or was decided with that answer, or (``checks_chapters``) by chapters alone, or
+    (``reads_every_answer``) whoever decided it, unless the user locked it. A read that only checks a decided file isn't
+    asked again once it failed on the file as it is now (``failed_here``).
     """
     wanted = spec.types & types
     if spec.reads_every_answer:
@@ -1975,7 +2029,10 @@ def _detector_pending(
         return True
     asks = (
         ctx.force
-        or any(decisions[t].status is not DecisionStatus.DECIDED for t in wanted)
+        or any(
+            decisions[t].status is not DecisionStatus.DECIDED or rests_on_a_disagreement(decisions[t].reason)
+            for t in wanted
+        )
         or _rests_on_detector(spec, decisions, wanted)
         or (
             (
@@ -2362,16 +2419,18 @@ def _read_server_markers(
         ctx: The job's context.
         rec: The file.
         servers: The file's owning servers and their item ids.
-        refresh: A forced run: read every server we never published to.
+        refresh: A forced run: read every server we never published to, and Jellyfin (a redo of older answers reads
+            Jellyfin too).
         first_read_only: Every wanted type is already decided, so only a server never asked for this file (or asked by
             an older reader), and not showing our markers, is read -- its own markers can still shorten decided credits.
             An empty or unusable answer isn't asked again on such a run, unless the job checks
             servers (``ctx.recheck_empty_server_markers``): then it is on its backoff
             (``MarkerStore.server_recheck_due``). A Plex answer stored while Plex couldn't tell whether its markers
             were made for this file is read again once it can (``_staleness_known_now``). A server showing our markers
-            is never read, nor a Plex or Emby item that may show ours (another version's, or a type kept as the
-            server's own); an answer from such a Plex server or item stored before ``PLEX_CHECKED_SINCE`` stops
-            counting (``_drop_older_reader_answer``) -- the server itself is never contacted for that.
+            is never read (Jellyfin only by a forced run or a redo), nor a Plex or Emby item that may show ours
+            (another version's, or a type kept as the server's own); an answer from such a Plex server or item stored
+            before ``PLEX_CHECKED_SINCE`` stops counting (``_drop_older_reader_answer``) -- the server itself is never
+            contacted for that.
         notes: The file's run notes, so a server never read at all for this file says why (``server_not_read``); None
             when nothing logs this run (``publish_now``'s own use of this function).
 
@@ -2384,7 +2443,10 @@ def _read_server_markers(
     for owner in servers.owning:
         cfg = owner.config
         published = ctx.store.get_publish_state(rec.id, cfg.id)
-        if published and published.markers:
+        # Jellyfin's reader leaves ours out, so a redo asks it again too: an intro it had once and no longer has would
+        # contradict the other sources for good.
+        jellyfin_again = cfg.type is ServerType.JELLYFIN and (refresh or ctx.redo_older)
+        if published and published.markers and not jellyfin_again:
             # What's there now is (partly) ours: never a second opinion.
             if notes is not None:
                 notes.server_not_read[cfg.id] = "this server shows this app's markers"
@@ -2392,7 +2454,7 @@ def _read_server_markers(
                 dropped.add(cfg.id)
             continue
         if (
-            not refresh
+            not (refresh or jellyfin_again)
             and not _server_markers_due(ctx, rec, cfg.id, first_read_only=first_read_only)
             and not _staleness_known_now(ctx, rec, servers, owner)
         ):
@@ -3687,7 +3749,7 @@ def _attempt(
     # parser, reader or detector version are still asked again; ``_detector_pending`` says when a detector runs); a
     # forced run asks every source and runs every detector once, so no stale answer is left behind. A server never
     # asked for this file is still read once everything is decided: its own markers can shorten decided credits.
-    # Once we publish to a server its markers are never read again.
+    # Once we publish to a server its markers are never read again, but for Jellyfin's when the file is redone.
     gather_all = ctx.force
     decisions = _decide(ctx, rec, types, intro_limit)
     lookup_ids: MediaIds | None = None

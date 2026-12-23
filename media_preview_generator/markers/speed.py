@@ -35,6 +35,20 @@ def playback_speed(frame_rate: float | None) -> float | None:
     return None
 
 
+def play_alike(one: float | None, other: float | None) -> bool:
+    """Whether two files can play their sound at one speed, so that the same titles sound the same in both.
+
+    Args:
+        one: A file's :func:`playback_speed`.
+        other: The other's.
+
+    Returns:
+        False only for a film-rate file and a 25 fps one. Any other rate tells no speed: 29.97 fps and a 23.976 file
+        whose rate was read as 23.81 play as a film-rate file does.
+    """
+    return one is None or other is None or one == other
+
+
 def match_speed(speeds: Iterable[float | None]) -> float | None:
     """The speed a season group is matched at.
 

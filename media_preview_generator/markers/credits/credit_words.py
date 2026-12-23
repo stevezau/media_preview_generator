@@ -468,6 +468,7 @@ def lower_name_lines(lines: Sequence[str]) -> int:
 
 # A file's own title, as its folder or name gives it: everything before the year, a brace, a bracket or " - "
 # (Radarr's "Title (Year) {tmdb-1}", Sonarr's "Show (Year) - S01E02 - Episode").
+_AND = re.compile(r"\s+(?:and|&)\s+", re.IGNORECASE)
 _TITLE_END = re.compile(r"\s*(?:\((?:19|20)\d\d\)|\{|\[|\s-\s)")
 _SEASON_FOLDER = re.compile(r"(?:season|series|staffel|saison|temporada)\s*\d+|specials", re.IGNORECASE)
 # A title shorter than this, written as letters and digits, is too likely a word on a sign ("UP", "HER").
@@ -481,12 +482,16 @@ def title_key(text: str) -> str:
     return "".join(ch for ch in _plain(text) if ch.isalnum())
 
 
-def title_keys(path: str) -> frozenset[str]:
+def title_keys(path: str, *, either_and: bool = False) -> frozenset[str]:
     """The keys (:func:`title_key`) of a file's title as its name and its folder give it (a show's folder above its
-    season folder), each at least ``TITLE_MIN_CHARS`` long."""
+    season folder), each at least ``TITLE_MIN_CHARS`` long. With ``either_and``, also as a card gives them with "&"
+    for "and" or the other way round ("HUDSON & REX" in "Hudson and Rex")."""
     file = PurePath(path)
     folder = file.parent.parent if _SEASON_FOLDER.fullmatch(file.parent.name) else file.parent
-    keys = {title_key(_TITLE_END.split(name, maxsplit=1)[0]) for name in (file.stem, folder.name)}
+    titles = {_TITLE_END.split(name, maxsplit=1)[0] for name in (file.stem, folder.name)}
+    if either_and:
+        titles |= {_AND.sub(other, title) for title in titles for other in (" and ", " & ")}
+    keys = {title_key(title) for title in titles}
     return frozenset(key for key in keys if len(key) >= TITLE_MIN_CHARS)
 
 

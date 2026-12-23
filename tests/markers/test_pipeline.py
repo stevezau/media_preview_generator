@@ -47,6 +47,7 @@ from media_preview_generator.markers.publishers.base import (
     PublishError,
     Shown,
 )
+from media_preview_generator.markers.publishers.jellyfin import SEGMENT_TYPES
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources import ratelimit
 from media_preview_generator.markers.sources.online import LookupResult
@@ -496,9 +497,9 @@ class TestIdentityAndProbe:
         seen = []
         real = pipeline.decide
 
-        def spy(candidates, dctx, locked):
+        def spy(candidates, dctx, locked, **kwargs):
             seen.append(dctx.frame_rate)
-            return real(candidates, dctx, locked)
+            return real(candidates, dctx, locked, **kwargs)
 
         with patch.object(pipeline, "decide", side_effect=spy):
             _run(
@@ -2130,17 +2131,40 @@ class TestServerMarkers:
         _run(_ctx(store, reg), media, {"plex-1": ready_publisher()})
         reg.get("plex-1").get_markers.assert_not_called()
 
-    def test_jellyfin_is_not_read_again_after_we_published_there(self, store, media):
+    @pytest.mark.parametrize(("force", "reads"), [(False, 1), (True, 2)], ids=["next-job", "forced"])
+    def test_after_we_published_there_only_a_forced_run_reads_jellyfin_again(self, store, media, force, reads):
         reg = _registry(media, ServerType.JELLYFIN)
         _serve_intro(reg, "jellyfin-1", 127_000, 158_000)
         jf = ready_publisher("jellyfin_bridge")
         clients = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
         _run(_ctx(store, reg, clients=clients, settings_raw=INTRO_ONLY), media, {"jellyfin-1": jf})
         assert jf.write.call_count == 1
-        ctx = _ctx(store, reg, clients=clients, settings_raw=INTRO_ONLY, force=True)
+        ctx = _ctx(store, reg, clients=clients, settings_raw=INTRO_ONLY, force=force)
         out, _ = _run(ctx, media, {"jellyfin-1": jf})
-        reg.get("jellyfin-1").get_media_segments.assert_called_once_with("item-jellyfin-1")
+        assert reg.get("jellyfin-1").get_media_segments.call_args_list == [call("item-jellyfin-1")] * reads
         assert out.outcome_key == FileOutcome.UP_TO_DATE.value
+
+    @pytest.mark.parametrize("asked_by", ["force", "redo_older"])
+    def test_redetecting_drops_an_intro_jellyfin_no_longer_has(self, store, media, asked_by):
+        """With credits published there, the intro it had once would contradict the other sources for good."""
+        reg = _registry(media, ServerType.JELLYFIN)
+        jellyfin, publisher = reg.get("jellyfin-1"), ready_publisher("jellyfin_bridge")
+        _serve_intro(reg, "jellyfin-1", 127_000, 158_000)
+        _run(_ctx(store, reg), media, {"jellyfin-1": publisher}, probe=_probe(CHAPTERS_BOTH))
+        rec = store.get_file(media)
+        published = store.get_publish_state(rec.id, "jellyfin-1").markers
+        assert MarkerType.CREDITS in {m.type for m in published}
+
+        ours = [(SEGMENT_TYPES[m.type], _ticks(m.start_ms), _ticks(m.end_ms)) for m in published]
+        jellyfin.get_media_segments.return_value = [
+            {"Type": kind, "StartTicks": start, "EndTicks": end} for kind, start, end in ours
+        ]
+        jellyfin.get_bridge_markers.return_value = [
+            {"type": kind, "startTicks": start, "endTicks": end} for kind, start, end in ours
+        ]
+        _run(_ctx(store, reg, **{asked_by: True}), media, {"jellyfin-1": publisher}, probe=_probe(CHAPTERS_BOTH))
+        stored = [r for r in store.evidence_rows(rec.id) if r.source is Source.SERVER_MARKERS]
+        assert [(r.origin, r.type) for r in stored] == [("jellyfin-1", None)]
 
 
 # A season of Blu-rays: the markers Plex serves (its own detection, prod), IntroDB's
@@ -4991,8 +5015,8 @@ class TestDecideRulesVersion:
         )
         real_decide = pipeline.decide
 
-        def older_rules(candidates, dctx, locked):
-            out = real_decide(candidates, dctx, locked)
+        def older_rules(candidates, dctx, locked, **kwargs):
+            out = real_decide(candidates, dctx, locked, **kwargs)
             if {c.source for c in candidates} < {Source.SKIPDB, Source.THEINTRODB}:
                 return out  # both are asked and stored before the older rules decide
             decided = decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (self.SKIPDB_MARKER,), None, "single source")
@@ -5066,8 +5090,8 @@ class TestDecideRulesVersion:
         older_intro = Marker(T.INTRO, 100_000, 130_000, ("chapters",))
         real_decide = pipeline.decide
 
-        def older_rules(candidates, dctx, locked):
-            out = real_decide(candidates, dctx, locked)
+        def older_rules(candidates, dctx, locked, **kwargs):
+            out = real_decide(candidates, dctx, locked, **kwargs)
             return {
                 **out,
                 T.INTRO: decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (older_intro,), None, "chapters"),
