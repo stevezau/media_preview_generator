@@ -27,7 +27,7 @@ from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.markers.sources.server_markers import imported_detail
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
 from media_preview_generator.servers.base import ServerType
-from tests.markers.audio.helpers import DUR, N_POINTS, Audio, Plant, noise, season_spec
+from tests.markers.audio.helpers import DUR, N_POINTS, Audio, Plant, noise, pts, season_spec
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _ctx, _registry, _run
 
@@ -600,6 +600,36 @@ class TestKnownTitles:
             _know(store, paths[episode - 1], (0.0, 60.0))
         assert _intro(store, paths[0]) == []
 
+    @pytest.mark.parametrize(
+        ("part_s", "at", "known", "found"),
+        [
+            ((26.0, 40.0), 0.0, (2, 3), [(0, 14)]),
+            ((0.0, 14.0), 0.0, (2, 3), []),
+            ((13.0, 27.0), 0.0, (2, 3), []),
+            ((26.0, 40.0), 100.0, (2, 3), []),
+            ((32.0, 40.0), 0.0, (2, 3), []),
+            ((26.0, 40.0), 0.0, (2,), []),
+        ],
+        ids=["their-end", "their-start", "their-middle", "after-a-scene", "too-short", "one-other"],
+    )
+    def test_a_file_that_opens_partway_through_the_titles(self, store, episodes, part_s, at, known, found):
+        """Top Gear S22E01: a copy that starts 20 s before they end. A channel's logo is their start instead."""
+        paths, titles = episodes(*SIX), noise(TITLES, pts(40.0))
+
+        def points(path: str) -> np.ndarray:
+            body, episode = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS), paths.index(path) + 1
+            if episode in (1, 2, 3):
+                part = titles[pts(part_s[0]) : pts(part_s[1])] if episode == 1 else titles
+                start = pts(at if episode == 1 else 0.0)
+                body[start : start + len(part)] = part
+            return body
+
+        _fingerprint(store, paths, points)
+        _answers(store, paths[0])
+        for episode in known:
+            _know(store, paths[episode - 1], (0.0, 40.0))
+        assert _intro(store, paths[0]) == found
+
     def test_another_file_of_an_episode_counts_when_the_first_cant_be_compared(self, store, episodes):
         paths = episodes("S01E01", "S01E02 1080p", "S01E02 2160p", "S01E03", "S01E04")
         _fingerprint(store, paths, _points({1: (200.0, 0.0), 2: (40.0, 0.0), 3: (90.0, 0.0), 4: None}, LENGTH_S))
@@ -653,6 +683,27 @@ class TestListedTitles:
         span = round(start_s * 1000), round((start_s + length_s) * 1000)
         _listed(store, paths, {1: start_s, 2: 0.0, 3: 0.0, 4: None, 5: None, 6: None}, length_s=length_s, skipdb=span)
         assert _intro(store, paths[0]) == ([(round(start_s), round(start_s + length_s))] if found else [])
+
+    @pytest.mark.parametrize(
+        ("known", "listed_s", "found"),
+        [
+            ((2, 3), (147, 234), [(147, 235)]),
+            ((2, 3), (50, 234), [(145, 235)]),
+            ((2, 3), (147, 243), []),
+            ((2,), (147, 234), []),
+            ((), (147, 234), []),
+        ],
+        ids=["they-end-there", "listed-with-a-recap", "listed-to-later", "one-other", "none-known"],
+    )
+    def test_titles_with_another_song_that_end_as_the_others_do(self, store, episodes, known, listed_s, found):
+        """Pokémon S19E49: only the last seconds sound alike."""
+        paths = episodes(*SIX)
+        at = {1: (231.0, 86.0), 2: (40.0, 0.0), 3: (90.0, 0.0), 4: None, 5: None, 6: None}
+        _fingerprint(store, paths, _points(at, length_s=90.0))
+        _answers(store, paths[0], introdb=(listed_s[0] * 1000, listed_s[1] * 1000))
+        for episode in known:
+            _know(store, paths[episode - 1], (at[episode][0], at[episode][0] + 90.0))
+        assert _intro(store, paths[0]) == found
 
     def test_the_shows_other_seasons_are_asked_too(self, store, episodes):
         others, paths = episodes("S02E01", "S02E02"), episodes("S01E01", "S01E02", "S01E03")

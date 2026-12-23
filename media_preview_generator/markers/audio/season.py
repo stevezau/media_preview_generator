@@ -229,8 +229,12 @@ MAX_GROUP_EPISODES = 40
 UNREADABLE_MEMBER_RETRY = timedelta(days=1)
 # Titles nothing in an episode settles, told by other episodes whose intro plays in it too (:func:`known_titles`): the
 # shortest intro that counts, and how much of it must be heard: a presenter can talk over the rest (Top Gear S13E03).
+# Less is enough to within this of their end in a file that opens partway through them (:func:`_opens_the_file`: of 516
+# titles cut to their last 12-19 s this finds 429, half of theirs alone 92, and it gave none of 5,071 files without an
+# intro one), and where online sources list titles that end there (:func:`_ending_as_known_titles`).
 MIN_KNOWN_TITLES_S = 6.0
 KNOWN_TITLES_SHARE = 0.5
+THEIR_END_TOLERANCE_S = 2.0
 # How far the sound around titles listed online is compared (:func:`listed_titles`): people time them by hand, and
 # IntroDB's and TheIntroDB's times can come from another release.
 LISTED_TITLES_SLACK_MS = 5000
@@ -1979,10 +1983,7 @@ def known_titles(ctx: PipelineContext, rec: FileRecord) -> Candidate | None:
     """
     if rec.season_key is None or season_and_episode(rec.canonical_path) is None:
         return None
-    memo = ctx.run_memo(rec.canonical_path)
-    if "known titles" not in memo:
-        memo["known titles"] = _known_titles_heard(ctx, rec)
-    compared, heard = memo["known titles"]
+    compared, heard, _ends = _known_titles_heard(ctx, rec)
     before = _intro_decided_for(ctx, rec, KNOWN_TITLES_REASON)
     if (told := _where_two_agree(heard)) is not None:
         start_ms, end_ms = told
@@ -2058,6 +2059,8 @@ def listed_titles(ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Cand
             if inside_s >= max(MIN_KNOWN_TITLES_S, KNOWN_TITLES_SHARE * (span[1] - span[0]) / 1000):
                 heard[episode] = min(r.a_start_s for r in alike), max(r.a_end_s for r in alike)
         told = _where_two_agree(list(heard.values()))
+        if told is None:
+            told = _ending_as_known_titles(_known_titles_heard(ctx, rec).ends, span)
         if told is None and before is not None and len({episode for episode, _ in shared}) < MIN_SEASON_OPENINGS:
             told = before.start_ms, before.end_ms
         if told is not None and (told[0] >= FILE_START_S * 1000 or told[1] - told[0] >= MIN_FILE_START_LENGTH_S * 1000):
@@ -2065,11 +2068,27 @@ def listed_titles(ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Cand
     return None
 
 
-def _known_titles_heard(ctx: PipelineContext, rec: FileRecord) -> tuple[int, list[tuple[float, float]]]:
-    """How many other episodes' intros this one was compared with, and where it plays each it has."""
+class _KnownTitles(NamedTuple):
+    """How many other episodes' intros an episode was compared with, where it plays each it has, and for those it only
+    plays the end of, where that ends here and how long the whole is."""
+
+    compared: int
+    heard: list[tuple[float, float]]
+    ends: list[tuple[float, float]]
+
+
+def _known_titles_heard(ctx: PipelineContext, rec: FileRecord) -> _KnownTitles:
+    """:func:`_compared_with_known_titles`, once per run of the file."""
+    memo = ctx.run_memo(rec.canonical_path)
+    if "known titles" not in memo:
+        memo["known titles"] = _compared_with_known_titles(ctx, rec)
+    return memo["known titles"]
+
+
+def _compared_with_known_titles(ctx: PipelineContext, rec: FileRecord) -> _KnownTitles:
     own = _cached_points(ctx, rec)
     if own is None:
-        return 0, []
+        return _KnownTitles(0, [], [])
     own, speed = own[: round(LATER_TITLES_WITHIN_S / POINT_S)], playback_speed(ctx.store.get_frame_rate(rec.id)[1])
 
     def sound_of(other: FileRecord, intro: Marker) -> np.ndarray | None:
@@ -2093,18 +2112,44 @@ def _known_titles_heard(ctx: PipelineContext, rec: FileRecord) -> tuple[int, lis
         if len(known) == MAX_GROUP_EPISODES:
             break
     if len(known) < MIN_SEASON_OPENINGS:
-        return len(known), []
-    heard, only_part_of = [], 0
+        return _KnownTitles(len(known), [], [])
+    heard, ends, only_part_of = [], [], 0
     for titles in known.values():
-        runs = _longest_in_step(pair_runs(own, titles, MIN_HEARD_RUN_S))
+        runs, titles_s = _longest_in_step(pair_runs(own, titles, MIN_HEARD_RUN_S)), len(titles) * POINT_S
+        if not runs:
+            continue
         heard_s = sum(run.a_end_s - run.a_start_s for run in runs)
-        if MIN_KNOWN_TITLES_S <= heard_s < KNOWN_TITLES_SHARE * len(titles) * POINT_S:
+        to_their_end = titles_s - max(run.b_end_s for run in runs) <= THEIR_END_TOLERANCE_S
+        if to_their_end:
+            ends.append((max(run.a_end_s for run in runs), titles_s))
+        part = heard_s < KNOWN_TITLES_SHARE * titles_s and not (to_their_end and _opens_the_file(runs))
+        if part and heard_s >= MIN_KNOWN_TITLES_S:
             only_part_of += 1
         elif heard_s >= MIN_KNOWN_TITLES_S:
             start_s, end_s = min(run.a_start_s for run in runs), max(run.a_end_s for run in runs)
             if not _mostly_silence(own, IntroSegment(start_s, end_s, 0)):
                 heard.append((start_s, end_s))
-    return len(known), _without_promo(heard, only_part_of)
+    return _KnownTitles(len(known), _without_promo(heard, only_part_of), ends)
+
+
+def _opens_the_file(runs: Sequence[Run]) -> bool:
+    """Whether what another episode's titles end with opens this file: a copy that starts partway through them. A logo
+    or a channel's promo is the start of theirs instead."""
+    return min(run.a_start_s for run in runs) < FILE_START_S
+
+
+def _ending_as_known_titles(ends: Sequence[tuple[float, float]], listed: tuple[int, int]) -> tuple[int, int] | None:
+    """Titles listed online, in ms, when at least two other episodes' end where the listing does: another song played
+    over them otherwise (Pokémon S19E49). They start where they are listed to, but for a listing longer than theirs,
+    which holds a recap too. None when no two do."""
+    near = [e for e in ends if abs(e[0] * 1000 - listed[1]) <= INTRO_END_TOLERANCE_MS]
+    alike = max(([e for e in near if abs(e[0] - at) <= PIECE_END_TOLERANCE_S] for at, _ in near), key=len, default=[])
+    if len(alike) < MIN_SEASON_OPENINGS:
+        return None
+    end_ms = round(float(np.median([at for at, _titles_s in alike])) * 1000)
+    longest_ms = round(max(titles_s for _at, titles_s in alike) * 1000)
+    from_ms = end_ms - longest_ms
+    return (listed[0] if from_ms - listed[0] <= INTRO_END_TOLERANCE_MS else from_ms), end_ms
 
 
 def _longest_in_step(runs: Sequence[Run]) -> list[Run]:
