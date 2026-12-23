@@ -466,8 +466,25 @@ class TestKnownTitles:
     def test_which_intros_count(self, store, episodes, length_s, by, locked, reason, counts):
         """One told by others this way isn't proof for the next, or one wrong intro would spread through the show."""
         paths = episodes(*SIX)
-        _show(store, paths, EVERYWHERE, length_s=length_s, by=by, locked=locked, reason=reason)
+        at_the_start = EVERYWHERE | {2: 0.0, 3: 12.0}
+        _show(store, paths, at_the_start, length_s=length_s, by=by, locked=locked, reason=reason)
         assert bool(_intro(store, paths[0])) is counts
+
+    @pytest.mark.parametrize(
+        ("reason", "found"),
+        [("single source", [(0, 12)]), (season.KNOWN_TITLES_REASON + "; single source", [])],
+        ids=["by-sound", "told-by-this-rule"],
+    )
+    def test_a_short_one_after_a_scene_counts(self, store, episodes, reason, found):
+        """Mayday's first two seasons open on the titles, which the third plays after a scene."""
+        others = episodes("S02E01", "S02E02")
+        paths = episodes(*SIX)
+        _fingerprint(store, others, _points({1: (20.0, 0.0), 2: (50.0, 0.0)}, length_s=LENGTH_S))
+        _fingerprint(store, paths, _points({e: (0.0, 0.0) for e in range(1, 7)}, length_s=LENGTH_S))
+        _answers(store, paths[0])
+        for path, start_s in zip(others, (20.0, 50.0), strict=True):
+            _know(store, path, (start_s, start_s + LENGTH_S), by=("season_audio",), reason=reason)
+        assert _intro(store, paths[0]) == found
 
     @pytest.mark.parametrize(
         ("length_s", "skipped", "found"),

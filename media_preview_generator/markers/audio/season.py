@@ -1825,16 +1825,20 @@ def _tells_others(marker: Marker, reason: str) -> bool:
     """Whether an episode's intro can tell another's (:func:`known_titles`).
 
     One a user set or two sources agree on does, as does an intro chapter. Season audio's own word, a server's agreeing
-    or not, does from ``MIN_FILE_START_LENGTH_S`` on: a shorter stretch every episode plays can be a logo. An intro told
-    by other episodes or carried over from a replaced file doesn't, or one wrong answer could go through a whole show.
+    or not, does from ``MIN_FILE_START_LENGTH_S`` on, or after a scene (Mayday's third season, for its first two): a
+    shorter stretch every episode opens on can be a logo. An intro told by other episodes or carried over from a
+    replaced file doesn't, or one wrong answer could go through a whole show.
     """
     if marker.locked:
         return True
     if is_carried_over(marker) or reason.startswith(KNOWN_TITLES_REASON):
         return False
-    return marker.end_ms - marker.start_ms >= MIN_FILE_START_LENGTH_S * 1000 or not _HEARD_ONLY.issuperset(
-        marker.decided_by
-    )
+    if (
+        marker.start_ms >= MIN_OPENING_SCENE_S * 1000
+        or marker.end_ms - marker.start_ms >= MIN_FILE_START_LENGTH_S * 1000
+    ):
+        return True
+    return not _HEARD_ONLY.issuperset(marker.decided_by)
 
 
 def _intros_known(ctx: PipelineContext, rec: FileRecord) -> Iterator[tuple[tuple[int, int], str, Marker]]:

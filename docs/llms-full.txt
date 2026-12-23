@@ -2610,9 +2610,9 @@ Season audio compares an episode with the other episodes of its season.
   opening without the show's name on screen, the worker reads more of the start of the video for the name. The titles
   count as an intro if:
   - they start in the first 30 seconds of the file and last at least 10 seconds;
-  - two other episodes of the show share sound that ends at the same point. The sound can have gaps of up to 20 seconds,
-    as long in every episode;
-  - the show's name is on screen where the shared sound ends. Other text can be beside it only after a gap.
+  - two other episodes of the show share sound that ends at the same point. It can stop for up to 20 seconds and come
+    back, if the break is equally long in each of those episodes;
+  - the show's name is on screen where the shared sound ends. Without such a break, it must be the only text.
 - When no episode shares both the start and the end of such titles, two can share the start and two others the end, up to
   3 seconds earlier or later. The show's name must then be the only text on screen.
 - When the presenter talks over the end too, the other episodes of the season tell where the titles end. The intro starts
@@ -2627,8 +2627,8 @@ Season audio compares an episode with the other episodes of its season.
   theirs stays as it is.
 - When nothing else gives an episode an intro, the show's other episodes can. It gets one if two of them already have an
   intro whose sound this episode plays in its first 10 minutes: at least half of it, and 6 seconds or more.
-  - The intros that count are those set by hand, from a chapter, from an online listing another source agrees with, or of
-    20 seconds or more. One found this way doesn't count for the next episode.
+  - The intros that count are those set by hand, from a chapter, from an online listing another source agrees with, of
+    20 seconds or more, or that start 20 seconds or more into the episode. One found this way doesn't count for the next episode.
   - One online listing of another place doesn't stop it. Two listings, a chapter or a server's own marker do.
   - It takes an episode's intro from the episodes nearest to it, in any season. An episode checked before they have
     theirs gets its intro the next time a job checks it.
