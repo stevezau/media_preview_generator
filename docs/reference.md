@@ -156,7 +156,7 @@ own worker count and allowed job types.
 | `resource` | `cpu` or `gpu`. |
 | `device` | GPU device identifier for a GPU member. `null` for CPU. |
 | `count` | Integer 1-64. Remove the member to use zero. |
-| `job_types` | At least one of `previews`, `intro_credits`, `loudness`, `voice`, `integrity` (file check). GPU members can't take `loudness`, `voice` or `integrity`. |
+| `job_types` | At least one of `previews`, `intro_credits`, `loudness`, `voice`, `integrity` (file check). GPU members can't take `loudness` or `voice`. |
 | `node` | The `id` of a [node](#nodes) whose CPU or GPU runs this member's workers. Leave it out for this app's own devices. One member per device on each machine. |
 
 Limits:

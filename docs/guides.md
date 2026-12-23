@@ -259,7 +259,7 @@ Settings session changed the groups first, applying shows a conflict instead of 
 editing again.
 
 A CPU device can run **Video previews**, **Intro & Credits**, **Plex loudness**, **Plex voice activity** and **File
-check**. GPU devices can run previews and Intro & Credits. Loudness, voice activity and file checks need CPU workers, so on a GPU-only installation
+check**. GPU devices can run previews, Intro & Credits and file checks. Loudness and voice activity need CPU workers, so on a GPU-only installation
 those wait until you add a CPU device. Chapter thumbnails stay part of Previews. A GPU video job can still use CPU stages or CPU fallback. Set FFmpeg
 threads per GPU worker under **Processing options → GPU device tuning**.
 
@@ -552,8 +552,14 @@ Each file has two results:
 - **Video**: whether the picture and the sound decode from start to end, and where the errors are. **A few errors** can
   be a short glitch on screen, or nothing you would notice.
 
-The check needs a CPU worker. In a worker group you already have, turn on **File check** for a CPU device. On a small
-server a 4K film can take hours: each worker uses about a third of the CPU's cores, and at least two threads.
+In a worker group you already have, turn on **File check** for a device. On a CPU a 4K film can take hours on a small
+server: each worker uses about a third of the CPU's cores, and at least two threads.
+
+NVIDIA, Intel and Apple GPUs check the picture frame by frame, and the CPU decodes again what a GPU reports. A GPU can
+decode some frames of an undamaged video wrong, the same way on every run. The file then shows **A few errors**, the GPU
+and the place: the file's data is intact, and a transcode or player that uses that GPU may show a glitch there. Frames a
+GPU reports once and not on a second run don't count. Everything else is checked on the CPU, which can miss a small
+glitch in an HEVC video.
 
 A result goes away when its file is gone and another file in the same folder is checked, or when you select **Check
 again** on it.

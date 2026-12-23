@@ -549,4 +549,4 @@ def test_groups_from_legacy_emits_member_shape_with_m1():
     ]
     assert groups[1]["name"] == "RTX"
     assert groups[1]["enabled"] is False
-    assert groups[1]["members"] == [member("m1", "gpu", "cuda:0", 2, ["previews", "intro_credits"])]
+    assert groups[1]["members"] == [member("m1", "gpu", "cuda:0", 2, ["previews", "intro_credits", "integrity"])]

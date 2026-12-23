@@ -70,6 +70,9 @@ def _length(ffmpeg: str, path: str, declared: float, played: float) -> float:
     return declared
 
 
+_GPU_NAMES = {"nvidia": "NVIDIA", "intel": "Intel", "apple": "Apple"}
+
+
 def _where(first_s: float | None, last_s: float | None) -> str:
     first, last = clock(first_s or 0), clock(last_s or 0)
     return f"near {first}" if first == last else f"between {first} and {last}"
@@ -93,6 +96,16 @@ def classify_video(decoded: dict, duration: float) -> tuple[str, str]:
         return ERRORS, f"playback stops at {clock(seconds)}"
     if _falls_short(seconds, duration):
         return ERRORS, f"a picture or sound track ends at {clock(seconds)} of {clock(duration)}"
+    if wrong := decoded.get("gpu_only"):
+        # However many frames a GPU decodes wrong, the file's data is intact, so it is never more than a notice.
+        frames = wrong["frames"]
+        one = frames == 1
+        gpu = f"the {_GPU_NAMES[wrong['gpu']]} GPU" if wrong.get("gpu") in _GPU_NAMES else "a GPU"
+        return FEW_ERRORS, (
+            f"{gpu} decodes {frames:,} {'frame' if one else 'frames'} wrong {_where(wrong['first_s'], wrong['last_s'])}"
+            f" that the CPU decodes without errors: the file's data is intact, and a transcode or player that uses that"
+            " GPU may show a glitch there"
+        )
     return PLAYS, ""
 
 
@@ -156,8 +169,8 @@ class _Lockstep:
     """Keeps the read a little ahead of the decode, so the decode finds the file's bytes in memory.
 
     The file comes off the disk once and at most ``WINDOW`` of it is held in memory. The decode is held back where it
-    would pass the read, or reach a run of zeros the read hasn't seen the end of, which may be damage that ends the
-    decode.
+    would pass the read, or reach a run of zeros the read hasn't seen the end of: an Intel GPU hangs on a gap it
+    reaches before the read has judged it.
     """
 
     WINDOW = 512 << 20
@@ -185,7 +198,7 @@ class _Lockstep:
         self._sampled: tuple[float, int | None] = (0.0, None)
 
     def started(self, pid: int) -> None:
-        """A decode process started (a second try starts from the beginning again)."""
+        """A decode process started (the CPU after a GPU starts from the beginning again)."""
         self._session = pid
         self._sampled = (0.0, None)
 
@@ -243,6 +256,8 @@ def check_file(
     path: str,
     *,
     detail: dict | None = None,
+    gpu: str | None = None,
+    gpu_device_path: str | None = None,
     cancel_check: Callable[[], bool] | None = None,
     pause_check: Callable[[], bool] | Freeze | None = None,
     phase_callback: Callable[[str], None] | None = None,
@@ -258,6 +273,8 @@ def check_file(
         ffmpeg: The FFmpeg to decode with.
         path: The video.
         detail: An earlier ``scan_file`` result of the file as it is now.
+        gpu: The worker's GPU type, None on a CPU worker.
+        gpu_device_path: ``cuda:<index>`` or a ``/dev/dri`` render node.
         cancel_check: True once the job is cancelled.
         pause_check: True while the work must stop where it is.
         phase_callback: Told each step's name.
@@ -288,7 +305,7 @@ def check_file(
             phase_callback(step)
 
     def decode(**kwargs) -> dict:
-        return decode_file(ffmpeg, path, nice_level=nice_level, **kwargs)
+        return decode_file(ffmpeg, path, gpu=gpu, gpu_device_path=gpu_device_path, nice_level=nice_level, **kwargs)
 
     def finish(detail: dict, decoded: dict | None) -> dict:
         if decoded is None:

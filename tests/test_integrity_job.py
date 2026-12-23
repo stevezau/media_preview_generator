@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from media_preview_generator.integrity import check as check_module
-from media_preview_generator.integrity import decode, job
+from media_preview_generator.integrity import decode, job, nvdec
 from media_preview_generator.integrity.check import ERRORS, FEW_ERRORS, PLAYS, check_file, classify_video
 from media_preview_generator.integrity.scan import DAMAGED, OK, READ_ERROR, SUSPECT, TRUNCATED, FileChanged, scan_file
 from media_preview_generator.integrity.store import IntegrityStore
@@ -31,6 +31,7 @@ from tests.markers.conftest import api_headers, app, client  # noqa: F401 - fixt
 def _decoded(**over) -> dict:
     return {
         "errors": 0,
+        "driver_errors": 0,
         "io_errors": 0,
         "first_error_s": None,
         "last_error_s": None,
@@ -82,8 +83,16 @@ def config_dir(tmp_path, monkeypatch):
         ("[hevc @ 0x1] [error] Could not find ref with POC 3", True),
         ("[matroska,webm @ 0x1] [warning] Could not find codec parameters for stream 4", False),
         ("[null @ 0x1] [error] Application provided invalid, non monotonically increasing dts to muxer", False),
+        ("[nvdec] [error] damaged frame 12", True),
+        ("[nvdec] [info] av1", False),
         ("[in#0 @ 0x56] [error] Referenced QT chapter track not found", False),
+        ("[vacheck] the driver failed: 0x1", False),
         ("[null @ 0x1] [error] frame=  123", False),
+        ("  File nvdec.py, line 3, in main", False),
+        ("[hevc @ 0x1] [error] hardware accelerator failed to decode picture", True),
+        ("[hevc @ 0x1] [warning] vt decoder cb: output image buffer is null: -17694, reconfig 0", False),
+        ("[mpeg4 @ 0x1] [error] No support for codec mpeg4 profile 15.", False),
+        ("[mpeg4 @ 0x1] [error] Failed setup for format vaapi: hwaccel initialisation returned error.", False),
         ("[truehd @ 0x1] [error] quant_step_size larger than huff_lsbs", False),
         ("[truehd @ 0x1] [error] substream 0 length mismatch", True),
         (
@@ -118,6 +127,7 @@ def test_a_cpu_decode_leaves_cores_to_the_rest(monkeypatch, cores, threads):
     args = decode.command("ffmpeg", "/film.mkv")
     assert args[args.index("-threads") + 1] == str(threads)
     assert args.index("-threads") < args.index("-i")
+    assert "-threads" not in decode.command("ffmpeg", "/film.mkv", ("-hwaccel", "vaapi"))
 
 
 def test_a_cpu_decode_hides_no_repeated_line():
@@ -129,8 +139,9 @@ def test_a_cpu_decode_hides_no_repeated_line():
     assert "-hwaccel" not in args
 
 
-def test_audio_goes_to_its_own_output_so_video_frames_never_wait_for_it():
-    args = decode.command("ffmpeg", "/film.mkv")
+@pytest.mark.parametrize("hwaccel", [(), ("-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi")])
+def test_audio_goes_to_its_own_output_so_video_frames_never_wait_for_it(hwaccel):
+    args = decode.command("ffmpeg", "/film.mkv", hwaccel)
 
     outputs = [i for i, arg in enumerate(args) if arg == "null"]
     assert len(outputs) == 2
@@ -169,11 +180,140 @@ def test_a_cancelled_decode_stops(monkeypatch):
         decode.decode_file("/ffmpeg", "/media/Film.mkv", cancel_check=lambda: True)
 
 
+@pytest.mark.parametrize(
+    ("gpu", "device", "lib", "kind"),
+    [
+        ("NVIDIA", "cuda:1", False, "nvdec"),
+        ("INTEL", "/dev/dri/renderD128", True, "vaapi"),
+        ("INTEL", "/dev/dri/renderD128", False, None),
+        ("AMD", "/dev/dri/renderD128", True, None),
+        ("APPLE", "videotoolbox", False, "videotoolbox"),
+        (None, None, True, None),
+    ],
+)
+def test_which_gpus_can_check_a_file(tmp_path, monkeypatch, gpu, device, lib, kind):
+    library = tmp_path / "vacheck.so"
+    if lib:
+        library.touch()
+    monkeypatch.setattr(decode, "VACHECK", str(library))
+    found = decode.gpu_command("/ffmpeg", "/m/Film.mkv", gpu, device)
+
+    if kind is None:
+        assert found is None
+    elif kind == "nvdec":
+        assert found[0][-3:] == ["/ffmpeg", "/m/Film.mkv", "1"]
+        assert found[1] is None
+    elif kind == "videotoolbox":
+        assert found[0][found[0].index("-hwaccel") + 1] == "videotoolbox"
+        assert found[0][found[0].index("-hwaccel_output_format") + 1] == "videotoolbox_vld"
+        assert found[1] is None
+    else:
+        assert found[0][found[0].index("-hwaccel_device") + 1] == device
+        # Frames that came back to memory would keep a CPU core busy copying them.
+        assert found[0][found[0].index("-hwaccel_output_format") + 1] == "vaapi"
+        assert found[1]["LD_PRELOAD"] == str(library)
+
+
 def _runs(monkeypatch, *results) -> list[list[str]]:
     started: list[list[str]] = []
     left = list(results)
     monkeypatch.setattr(decode, "_run", lambda args, *rest: started.append(args) or dict(left.pop(0)))
+    monkeypatch.setattr(decode, "gpu_command", lambda *args: (["gpu"], None) if args[2] else None)
+    monkeypatch.setattr(decode, "_video_codec", lambda *args: "hevc")
     return started
+
+
+@pytest.mark.parametrize(
+    ("gpu", "codec", "device"),
+    [
+        ("INTEL", "hevc", "intel"),
+        ("INTEL", "h264", "intel"),
+        ("INTEL", "av1", "cpu"),
+        ("INTEL", "", "cpu"),
+        ("APPLE", "hevc", "apple"),
+        ("APPLE", "av1", "cpu"),
+        ("NVIDIA", "av1", "nvidia"),
+    ],
+)
+def test_a_gpu_gets_only_the_codecs_it_checks(monkeypatch, gpu, codec, device):
+    started = _runs(monkeypatch, _decoded())
+    asked: list[str] = []
+    monkeypatch.setattr(decode, "_video_codec", lambda ffmpeg, path: asked.append(path) or codec)
+
+    result = decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu=gpu, gpu_device_path="/dev/dri/renderD128")
+
+    assert (result["device"], started[0] == ["gpu"]) == (device, device != "cpu")
+    # The NVIDIA helper reads the codec itself, so the file isn't opened twice for it.
+    assert asked == ([] if gpu == "NVIDIA" else ["/m/Film.mkv"])
+
+
+def test_the_codec_comes_from_ffmpegs_listing(monkeypatch):
+    listing = "  Stream #0:0(eng): Video: av1 (libdav1d) (Main), yuv420p10le, 3840x1600\n"
+    calls: list[list[str]] = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 1, None, listing.encode())
+
+    monkeypatch.setattr(decode.subprocess, "run", run)
+
+    assert decode._video_codec("/ffmpeg", "/m/Film.mkv") == "av1"
+    assert calls == [["/ffmpeg", "-nostdin", "-hide_banner", "-i", "/m/Film.mkv"]]
+
+
+def test_a_codec_ffmpeg_cant_read_is_none(monkeypatch):
+    def run(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, 120)
+
+    monkeypatch.setattr(decode.subprocess, "run", run)
+
+    assert decode._video_codec("/ffmpeg", "/m/Film.mkv") == ""
+
+
+def test_a_finished_gpu_decode_is_the_result(monkeypatch):
+    started = _runs(monkeypatch, _decoded(errors=3))
+    result = decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="NVIDIA", gpu_device_path="cuda:0")
+
+    assert (result["errors"], result["device"], len(started)) == (3, "nvidia", 1)
+
+
+@pytest.mark.parametrize(
+    ("on_gpu", "by_driver", "on_cpu", "errors"),
+    [(5, 5, 2, 5), (1, 1, 400, 400), (4, 0, 0, 0)],
+    ids=["the driver saw more", "the CPU saw more", "the GPU only failed to start"],
+)
+def test_a_gpu_that_gives_up_leaves_the_file_to_the_cpu(monkeypatch, on_gpu, by_driver, on_cpu, errors):
+    _runs(monkeypatch, _decoded(errors=on_gpu, driver_errors=by_driver, returncode=3), _decoded(errors=on_cpu))
+    result = decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="INTEL", gpu_device_path="/dev/dri/renderD128")
+
+    assert (result["errors"], result["returncode"], result["device"]) == (errors, 0, "cpu")
+
+
+@pytest.mark.parametrize("seconds", [900.0, 0.0])
+def test_frames_an_apple_gpu_refused_count_only_where_the_cpu_finds_damage(monkeypatch, seconds):
+    gave_up = _decoded(errors=300, driver_errors=300, returncode=69, seconds=seconds)
+    _runs(monkeypatch, gave_up, _decoded(), _decoded(driver_errors=300, returncode=69))
+
+    result = decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="APPLE", gpu_device_path="videotoolbox")
+
+    # Refusing a whole file it can't play says nothing; refusing some frames is a notice for hardware players.
+    assert (result["errors"], "gpu_only" in result) == (0, bool(seconds))
+
+
+@pytest.mark.parametrize("seen", [0, 7])
+def test_a_gpu_that_hangs_leaves_the_file_to_the_cpu(monkeypatch, seen):
+    def run(args, *rest):
+        if args == ["gpu"]:
+            raise decode.DecodeStalled("stopped", _decoded(errors=seen, driver_errors=seen))
+        return _decoded()
+
+    _runs(monkeypatch)
+    monkeypatch.setattr(decode, "_run", run)
+
+    result = decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="INTEL", gpu_device_path="/dev/dri/x")
+
+    # The CPU found nothing, so what the GPU reported before it stopped were frames it decoded wrong.
+    assert (result["device"], result["errors"], "gpu_only" in result) == ("cpu", 0, bool(seen))
 
 
 def test_ffmpeg_stopped_with_the_container_is_not_blamed_on_the_file(monkeypatch):
@@ -230,6 +370,196 @@ def test_a_share_line_is_counted_apart_from_a_bare_io_error():
     assert (watch.io_errors, watch.share_errors) == (2, 1)
 
 
+@pytest.mark.parametrize("gpu", ["APPLE", "INTEL"])
+def test_what_a_gpu_reported_on_data_the_share_garbled_does_not_stand(monkeypatch, video, gpu):
+    garbled = _decoded(errors=900, driver_errors=300, io_errors=1, lines=["[h264 @ 0x1] [error] mmco"])
+    _runs(monkeypatch, garbled, _decoded())
+
+    result = decode.decode_file("/ffmpeg", video, gpu=gpu, gpu_device_path="/dev/dri/renderD128")
+
+    assert (result["errors"], result["driver_errors"], result["lines"], "gpu_only" in result) == (0, 0, [], False)
+
+
+_GPU_LINES = ["[nvdec] [error] damaged frame 9"]
+
+
+@pytest.mark.parametrize(
+    ("on_gpu", "on_cpu", "errors", "lines", "gpu_only"),
+    [
+        (3, 0, 0, [], True),
+        (3, 2, 3, _GPU_LINES, False),
+        (3, 9, 9, [], False),
+        # The GPU's FFmpeg saw 37 errors besides the driver's 3; the CPU sees the same 37 and nothing for the 3.
+        (40, 37, 37, [], True),
+        (40, 38, 40, _GPU_LINES, False),
+    ],
+    ids=["sound", "confirmed, GPU counted more", "confirmed, CPU counted more", "only the same", "one more"],
+)
+def test_what_a_gpu_driver_reports_is_decoded_again_on_the_cpu(monkeypatch, on_gpu, on_cpu, errors, lines, gpu_only):
+    gpu = _decoded(errors=on_gpu, driver_errors=3, first_error_s=3255.0, last_error_s=3255.0, lines=_GPU_LINES)
+    again = _decoded(driver_errors=3, last_error_s=120.0)
+    started = _runs(monkeypatch, gpu, _decoded(errors=on_cpu, first_error_s=60.0, last_error_s=60.0), again)
+
+    result = decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="NVIDIA", gpu_device_path="cuda:0")
+
+    # Only a report the CPU doesn't confirm is decoded a third time, on the GPU again.
+    runs = 3 if gpu_only else 2
+    assert (result["errors"], result["lines"], result["device"], len(started)) == (errors, lines, "cpu", runs)
+    if lines:
+        assert (result["first_error_s"], result["last_error_s"]) == (3255.0, 3255.0)
+    expected = {"frames": 3, "first_s": 3255.0, "last_s": 3255.0, "gpu": "nvidia"} if gpu_only else None
+    assert result.get("gpu_only") == expected
+
+
+_ONLY_GPU = _decoded(errors=3, driver_errors=3, first_error_s=3255.0, last_error_s=3262.0)
+
+
+def test_a_gpu_report_is_checked_again_on_the_gpu_around_where_it_was(monkeypatch):
+    started = _runs(monkeypatch, _ONLY_GPU, _decoded(), _decoded(driver_errors=3, last_error_s=125.0))
+
+    result = decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="NVIDIA", gpu_device_path="cuda:0")
+
+    # From two minutes before to five after: an error's time can be a minute late on a fast decode.
+    assert started[2] == ["gpu", "3135", "427"]
+    assert result["gpu_only"] == {"frames": 3, "first_s": 3255.0, "last_s": 3262.0, "gpu": "nvidia"}
+
+
+def test_a_gpu_report_that_does_not_come_back_is_not_a_notice(monkeypatch):
+    # Some drivers report a frame on one run and not on the next: noise of the driver, not of the file.
+    _runs(monkeypatch, _ONLY_GPU, _decoded(), _decoded(seconds=67.0))
+
+    result = decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="INTEL", gpu_device_path="/dev/dri/renderD128")
+
+    assert (result["errors"], "gpu_only" in result) == (0, False)
+
+
+@pytest.mark.parametrize(
+    "again",
+    [_decoded(returncode=1), _decoded(seconds=0.0), _decoded(io_errors=1), "stalled"],
+    ids=["failed", "played nothing", "share", "stalled"],
+)
+def test_a_gpu_check_again_that_tells_nothing_keeps_the_notice(monkeypatch, again):
+    def run(args, *rest):
+        if again == "stalled" and len(started) == 3:
+            raise decode.DecodeStalled("stopped", _decoded())
+        return dict(left.pop(0))
+
+    started = _runs(monkeypatch)
+    left = [_ONLY_GPU, _decoded(), again]
+    monkeypatch.setattr(decode, "_run", lambda args, *rest: started.append(args) or run(args, *rest))
+
+    result = decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="NVIDIA", gpu_device_path="cuda:0")
+
+    assert result["gpu_only"]["frames"] == 3
+
+
+def test_a_report_near_the_start_is_checked_again_from_the_start(monkeypatch):
+    early = _decoded(errors=1, driver_errors=1, first_error_s=12.0, last_error_s=12.0)
+    started = _runs(monkeypatch, early, _decoded(), _decoded(driver_errors=1))
+
+    decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="NVIDIA", gpu_device_path="cuda:0")
+
+    assert started[2] == ["gpu", "0", "312"]
+
+
+def test_reports_right_after_the_seek_are_not_the_frames_reported_before(monkeypatch):
+    # A seek lands on a keyframe whose next frames may lack their references; the frames reported first are minutes on.
+    _runs(monkeypatch, _ONLY_GPU, _decoded(), _decoded(driver_errors=2, first_error_s=1.0, last_error_s=4.0))
+
+    result = decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="NVIDIA", gpu_device_path="cuda:0")
+
+    assert "gpu_only" not in result
+
+
+def test_a_gpu_that_hung_is_not_run_again(monkeypatch):
+    def run(args, *rest):
+        if args == ["gpu"]:
+            raise decode.DecodeStalled("stopped", _ONLY_GPU)
+        return _decoded()
+
+    started = _runs(monkeypatch)
+    monkeypatch.setattr(decode, "_run", lambda args, *rest: started.append(args) or run(args, *rest))
+
+    result = decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="NVIDIA", gpu_device_path="cuda:0")
+
+    assert (len(started), result["gpu_only"]["frames"]) == (2, 3)
+
+
+def test_the_gpu_check_again_runs_like_the_first_without_moving_the_progress(monkeypatch):
+    calls: list[tuple] = []
+    left = [_ONLY_GPU, _decoded(), _decoded(driver_errors=3, last_error_s=125.0)]
+    _runs(monkeypatch)
+    monkeypatch.setattr(decode, "gpu_command", lambda *args: (["gpu"], {"LD_PRELOAD": "/vacheck.so"}))
+    monkeypatch.setattr(decode, "_run", lambda *args: calls.append(args) or dict(left.pop(0)))
+    cancel, progress, start = (lambda: False), (lambda s: None), (lambda pid: None)
+
+    decode.decode_file(
+        "/ffmpeg",
+        "/m/Film.mkv",
+        gpu="INTEL",
+        gpu_device_path="/dev/dri/renderD128",
+        cancel_check=cancel,
+        on_progress=progress,
+        nice_level=7,
+        on_start=start,
+    )
+
+    args, env, path, _freeze, cancel_check, on_progress, nice_level, on_start = calls[2]
+    assert (env, path, cancel_check, on_progress, nice_level, on_start) == (
+        {"LD_PRELOAD": "/vacheck.so"},
+        "/m/Film.mkv",
+        cancel,
+        None,
+        7,
+        start,
+    )
+
+
+def test_a_cancel_during_the_gpu_check_again_stops_the_check(monkeypatch):
+    def run(args, *rest):
+        if len(started) == 3:
+            raise decode.DecodeCancelled("cancelled")
+        return dict(left.pop(0))
+
+    started = _runs(monkeypatch)
+    left = [_ONLY_GPU, _decoded()]
+    monkeypatch.setattr(decode, "_run", lambda args, *rest: started.append(args) or run(args, *rest))
+
+    with pytest.raises(decode.DecodeCancelled):
+        decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="NVIDIA", gpu_device_path="cuda:0")
+
+
+def test_the_nvidia_helper_gets_its_window_as_its_last_two_arguments():
+    found = decode.gpu_command("/ffmpeg", "/m/Film.mkv", "NVIDIA", "cuda:1")
+    assert found is not None
+
+    # The helper's own interpreter takes "-I", which is not FFmpeg's "-i".
+    assert decode.windowed(found[0], 3135.0, 427.5)[-5:] == ["/ffmpeg", "/m/Film.mkv", "1", "3135", "427.5"]
+
+
+def test_a_window_goes_before_the_input_of_an_ffmpeg_command():
+    args = decode.windowed(decode.command("/ffmpeg", "/m/Film.mkv"), 3225.0, 67.0)
+
+    at = args.index("-i")
+    assert args[at - 4 : at + 2] == ["-ss", "3225", "-t", "67", "-i", "/m/Film.mkv"]
+
+
+def test_the_nvidia_helper_reads_only_the_window_it_is_given():
+    args = nvdec.split_command("/ffmpeg", "/m/Film.mkv", "hevc", ("3225", "67"))
+
+    at = args.index("-i")
+    assert args[at - 4 : at + 2] == ["-ss", "3225", "-t", "67", "-i", "/m/Film.mkv"]
+    assert "-ss" not in nvdec.split_command("/ffmpeg", "/m/Film.mkv", "hevc")
+
+
+def test_a_gpu_that_played_nothing_leaves_no_notice(monkeypatch):
+    _runs(monkeypatch, _decoded(errors=3, driver_errors=3, seconds=0.0), _decoded())
+
+    result = decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="NVIDIA", gpu_device_path="cuda:0")
+
+    assert (result["errors"], "gpu_only" in result) == (0, False)
+
+
 @pytest.mark.parametrize(
     "start", [_decoded(errors=6, io_errors=1), _decoded(errors=6, returncode=255)], ids=["share", "stopped"]
 )
@@ -237,6 +567,24 @@ def test_a_start_decode_that_went_wrong_keeps_the_errors(monkeypatch, start):
     _runs(monkeypatch, _decoded(errors=6, first_error_s=0.0, last_error_s=0.0), start)
 
     assert decode.decode_file("/ffmpeg", "/m/Film.mkv")["errors"] == 6
+
+
+def test_start_errors_on_the_cpu_leave_the_gpu_notice(monkeypatch):
+    gpu = _decoded(errors=2, driver_errors=2, first_error_s=3255.0, last_error_s=3255.0)
+    cpu = _decoded(errors=4, first_error_s=0.0, last_error_s=0.0)
+    started = _runs(monkeypatch, gpu, cpu, _decoded(errors=4), _decoded(driver_errors=2, last_error_s=120.0))
+
+    result = decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="NVIDIA", gpu_device_path="cuda:0")
+
+    assert (result["errors"], result["gpu_only"]["frames"], len(started)) == (0, 2, 4)
+
+
+def test_start_errors_on_the_gpu_are_checked_too(monkeypatch):
+    started = _runs(monkeypatch, _decoded(errors=4, first_error_s=0.0, last_error_s=0.0), _decoded(errors=4))
+
+    result = decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="NVIDIA", gpu_device_path="cuda:0")
+
+    assert (result["errors"], result["device"], len(started)) == (0, "nvidia", 2)
 
 
 @pytest.mark.parametrize(
@@ -265,11 +613,38 @@ def test_errors_at_the_start_of_a_stream_are_confirmed_alone(monkeypatch, errors
     assert result.get("start_errors") == (errors if not kept else None)
 
 
+def test_a_gpu_that_reports_no_time_leaves_the_file_to_the_cpu(monkeypatch):
+    started = _runs(monkeypatch, _decoded(seconds=0.0), _decoded())
+
+    result = decode.decode_file("/ffmpeg", "/m/Film.mkv", gpu="NVIDIA", gpu_device_path="cuda:0")
+
+    assert (result["device"], result["seconds"], len(started)) == ("cpu", 2400.0, 2)
+
+
 def test_a_share_that_ends_before_the_header_is_told_apart():
     watch = decode._Watch(None)
     watch.read_errors(io.BytesIO(b"[in#0 @ 0x1] [error] Error opening input: End of file\n"))
 
     assert (watch.errors, watch.io_errors) == (1, 1)
+
+
+def test_the_gpu_helper_reports_its_time_on_stderr(monkeypatch):
+    _fake_ffmpeg(monkeypatch, "import sys; print('out_time_us=90000000', file=sys.stderr)")
+
+    result = decode.decode_file("/ffmpeg", "/media/Film.mkv")
+
+    assert (result["seconds"], result["errors"]) == (90.0, 0)
+
+
+def test_the_codec_is_the_first_real_video_track():
+    listing = (
+        "  Stream #0:0: Video: mjpeg (Baseline), yuvj420p, 600x900 (attached pic)\n"
+        "  Stream #0:1(eng): Audio: aac\n"
+        "  Stream #0:2[0x1](und): Video: hevc (Main 10), yuv420p10le\n"
+    )
+
+    assert nvdec.video_codec(listing) == "hevc"
+    assert nvdec.video_codec("  Stream #0:0: Audio: aac\n") == ""
 
 
 def test_a_decode_that_stops_advancing_is_not_blamed_on_the_file(monkeypatch):
@@ -304,6 +679,36 @@ def test_a_missing_ffmpeg_is_a_decode_error(monkeypatch):
         (_decoded(seconds=1200.0), (ERRORS, "a picture or sound track ends at 20:00 of 40:00")),
         (_decoded(seconds=2390.0), (PLAYS, "")),
         (_decoded(seconds=0.0), (ERRORS, "nothing in it could be played")),
+        (
+            _decoded(gpu_only={"frames": 1, "first_s": 3255.0, "last_s": 3255.0, "gpu": "nvidia"}),
+            (
+                FEW_ERRORS,
+                "the NVIDIA GPU decodes 1 frame wrong near 54:15 that the CPU decodes without errors: the file's"
+                " data is intact, and a transcode or player that uses that GPU may show a glitch there",
+            ),
+        ),
+        (
+            _decoded(gpu_only={"frames": 3, "first_s": 164.0, "last_s": 4510.0, "gpu": "intel"}),
+            (
+                FEW_ERRORS,
+                "the Intel GPU decodes 3 frames wrong between 2:44 and 1:15:10 that the CPU decodes without errors:"
+                " the file's data is intact, and a transcode or player that uses that GPU may show a glitch there",
+            ),
+        ),
+        (
+            # However many frames a GPU decodes wrong, the file itself is intact. A node on an older version sends no
+            # GPU name.
+            _decoded(gpu_only={"frames": 130, "first_s": 164.0, "last_s": 170.0}),
+            (
+                FEW_ERRORS,
+                "a GPU decodes 130 frames wrong between 2:44 and 2:50 that the CPU decodes without errors: the"
+                " file's data is intact, and a transcode or player that uses that GPU may show a glitch there",
+            ),
+        ),
+        (
+            _decoded(returncode=1, seconds=600.0, gpu_only={"frames": 1, "first_s": 3.0, "last_s": 3.0}),
+            (ERRORS, "playback stops at 10:00"),
+        ),
     ],
 )
 def test_classify_video(decoded, expected):
@@ -917,14 +1322,26 @@ def test_a_node_that_rounds_the_files_time_still_counts(config_dir, video, monke
     assert job._saved(video)[0] is not None
 
 
-def test_the_kind_runs_on_cpu_workers_only():
-    assert JOB_KIND_INTEGRITY in CPU_ONLY_KINDS
+def test_the_kind_runs_on_gpu_workers():
+    assert JOB_KIND_INTEGRITY not in CPU_ONLY_KINDS
+
+
+@pytest.mark.parametrize(
+    ("gpu", "earlier"), [(gpu, earlier) for gpu in ("INTEL", "NVIDIA", "APPLE", None) for earlier in (True, False)]
+)
+def test_the_workers_gpu_decodes_the_file(video, monkeypatch, gpu, earlier):
+    seen = {}
+    monkeypatch.setattr(check_module, "scan_file", lambda path, **kw: _detail(path))
+    monkeypatch.setattr(check_module, "decode_file", lambda ffmpeg, path, **kw: seen.update(kw) or _decoded())
+    check_file("/ffmpeg", video, detail=_detail(video) if earlier else None, gpu=gpu, gpu_device_path="x")
+
+    assert (seen["gpu"], seen["gpu_device_path"]) == (gpu, "x")
 
 
 # --- on a node --------------------------------------------------------------------------------------------------------
 
 
-def test_the_node_gets_the_earlier_read_and_no_gpu(monkeypatch):
+def test_the_node_gets_the_earlier_read_and_the_gpu(monkeypatch):
     sent = {}
 
     def fake(op, path, params, **kwargs):
@@ -932,21 +1349,26 @@ def test_the_node_gets_the_earlier_read_and_no_gpu(monkeypatch):
         return {"detail": {"state": OK}, "video": {"state": PLAYS}}
 
     monkeypatch.setattr(remote_ops, "run_on_node", fake)
-    result = remote_ops.integrity_check("/ffmpeg", "/media/Film.mkv", detail={"state": OK})
+    result = remote_ops.integrity_check(
+        "/ffmpeg", "/media/Film.mkv", detail={"state": OK}, gpu="NVIDIA", gpu_device_path="cuda:0"
+    )
 
     assert result == {"detail": {"state": OK}, "video": {"state": PLAYS}}
     assert (sent["op"], sent["path"], sent["gpu"]) == (
         protocol.OP_INTEGRITY_CHECK,
         "/media/Film.mkv",
-        None,
+        ("NVIDIA", "cuda:0"),
     )
     assert sent["params"] == {"detail": {"state": OK}, "nice_level": 10}
 
 
-@pytest.mark.parametrize("cls", [decode.DecodeError, FileChanged])
-def test_a_node_error_keeps_its_class(monkeypatch, cls):
+@pytest.mark.parametrize(
+    ("name", "cls"),
+    [("DecodeError", decode.DecodeError), ("DecodeStalled", decode.DecodeError), ("FileChanged", FileChanged)],
+)
+def test_a_node_error_keeps_its_class(monkeypatch, name, cls):
     def fake(*args, **kwargs):
-        raise NodeTaskError(protocol.KIND_FAILED, "why", error_type=cls.__name__)
+        raise NodeTaskError(protocol.KIND_FAILED, "why", error_type=name)
 
     monkeypatch.setattr(remote_ops, "run_on_node", fake)
     with pytest.raises(cls):
@@ -960,13 +1382,14 @@ def test_the_node_checks_with_its_own_ffmpeg(monkeypatch):
         check_module, "check_file", lambda ffmpeg, path, **kw: seen.update(kw, ffmpeg=ffmpeg, path=path) or {"ok": 1}
     )
     ctx = SimpleNamespace(
-        gpu=None,
+        gpu=("INTEL", "/dev/dri/renderD128"),
         cancel_check=lambda: False,
         pause_check=lambda: False,
         report=lambda *a, **kw: None,
     )
 
     assert ops.OPS[protocol.OP_INTEGRITY_CHECK](ctx, "/node/Film.mkv", {"detail": None, "nice_level": 5}) == {"ok": 1}
+    assert (seen["gpu"], seen["gpu_device_path"]) == ("INTEL", "/dev/dri/renderD128")
     assert (seen["ffmpeg"], seen["path"], seen["detail"], seen["nice_level"]) == (
         "/node/ffmpeg",
         "/node/Film.mkv",

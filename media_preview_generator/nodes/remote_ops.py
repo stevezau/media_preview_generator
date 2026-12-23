@@ -374,6 +374,8 @@ def integrity_check(
     path: str,
     *,
     detail: dict | None = None,
+    gpu: str | None = None,
+    gpu_device_path: str | None = None,
     cancel_check: Callable[[], bool] | None = None,
     pause_check: Callable[[], bool] | None = None,
     phase_callback: Callable[[str], None] | None = None,
@@ -384,6 +386,7 @@ def integrity_check(
     from ..integrity import decode, scan
 
     errors = {cls.__name__: _plain(cls) for cls in (decode.DecodeError, decode.DecodeCancelled, scan.FileChanged)}
+    errors[decode.DecodeStalled.__name__] = _plain(decode.DecodeError)
     relay = _Relay(
         (lambda percent, args: on_progress(percent, *args)) if on_progress is not None else None, phase=phase_callback
     )
@@ -392,7 +395,7 @@ def integrity_check(
             protocol.OP_INTEGRITY_CHECK,
             path,
             {"detail": detail, "nice_level": nice_level},
-            gpu=None,  # a file check is CPU work everywhere
+            gpu=_gpu(gpu, gpu_device_path),
             cancel_check=cancel_check,
             pause_check=pause_check,
             progress_callback=relay,

@@ -93,7 +93,7 @@ def _saved(path: str, since: float = 0.0) -> tuple[dict | None, dict | None]:
 class _Pace:
     """A step's speed and time left, from how far it got in the last while.
 
-    Measured here because the file reader reports no speed, and a node sends only
+    Measured here because neither the file reader nor the NVIDIA decoder reports a speed, and a node sends only
     how far it is.
     """
 
@@ -150,16 +150,15 @@ def process_item(
     item: ProcessableItem,
     *,
     ctx: IntegrityContext,
+    gpu: str | None = None,
+    gpu_device_path: str | None = None,
     cancel_check: Callable[[], bool] | None = None,
     pause_check: Callable[[], bool] | None = None,
     phase_callback: Callable[[str], None] | None = None,
     progress_callback: Callable[..., None] | None = None,
     **_ignored: Any,
 ) -> ItemOutcome:
-    """Check the file on this worker (or its node) and keep the result.
-
-    A GPU worker never takes this kind (``CPU_ONLY_KINDS``).
-    """
+    """Check the file on this worker (or its node) and keep the result."""
     path = item.canonical_path
     title = display_name(path)
 
@@ -188,6 +187,8 @@ def process_item(
             ctx.ffmpeg,
             path,
             detail=detail,
+            gpu=gpu,
+            gpu_device_path=gpu_device_path,
             cancel_check=cancel_check,
             pause_check=ctx.freeze_check or pause_check,
             phase_callback=on_phase,

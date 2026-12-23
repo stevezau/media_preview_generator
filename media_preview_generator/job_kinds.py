@@ -31,8 +31,8 @@ SCHEDULED_KINDS: tuple[str, ...] = tuple(kind for kind in JOB_KINDS if kind != J
 SELF_PAUSED_KINDS: frozenset[str] = frozenset(
     {JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE, JOB_KIND_INTEGRITY}
 )
-# Kinds that work on the CPU only: a GPU worker never takes them.
-CPU_ONLY_KINDS: frozenset[str] = frozenset({JOB_KIND_LOUDNESS, JOB_KIND_VOICE, JOB_KIND_INTEGRITY})
+# Kinds that analyse audio on the CPU only: a GPU worker never takes them.
+CPU_ONLY_KINDS: frozenset[str] = frozenset({JOB_KIND_LOUDNESS, JOB_KIND_VOICE})
 # Kinds that keep a durable resume ledger and a saved file selection.
 LEDGER_KINDS: frozenset[str] = frozenset({JOB_KIND_LOUDNESS, JOB_KIND_VOICE, JOB_KIND_INTEGRITY})
 

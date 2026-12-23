@@ -301,11 +301,14 @@ def integrity_check(ctx: TaskContext, node_path: str, params: dict) -> dict:
     from ...integrity import check, decode, scan
 
     reporter = _Reporter(ctx)
+    gpu, device = ctx.gpu or (None, None)
     try:
         return check.check_file(
             _node_ffmpeg(),
             node_path,
             detail=params.get("detail"),
+            gpu=gpu,
+            gpu_device_path=device,
             cancel_check=ctx.cancel_check,
             pause_check=ctx.pause_check,
             phase_callback=reporter.phase,

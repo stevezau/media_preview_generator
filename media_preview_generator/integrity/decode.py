@@ -1,7 +1,15 @@
 """Decode a whole video and its audio without keeping any frame, and count what the decoders complain about.
 
 A read of the bytes (``scan``) finds data that never arrived, which a decoder can pass over in silence; only decoding
-finds data that is there but wrong. It runs on the CPU: FFmpeg doesn't pass on what a GPU's driver notices.
+finds data that is there but wrong. A GPU notices more damage than FFmpeg's own decoders, HEVC above all, but FFmpeg
+doesn't pass on what it noticed: ``nvdec`` asks an NVIDIA driver after every frame, and a preloaded library
+(``docker/vacheck``) writes down what an Intel driver reports. Apple's decoder refuses a damaged frame, and every frame
+after it until the next keyframe, which FFmpeg does report. What none of them can decode goes to the CPU.
+
+A driver also reports frames of an undamaged file that its own GPU decodes wrong, so a file that only the driver complains
+about is decoded again on the CPU, and the driver's word counts only where the CPU finds damage too. Frames the CPU
+decodes clean are decoded once more on the GPU, around where it reported them, and are a notice only if it reports them
+again.
 """
 
 from __future__ import annotations
@@ -12,17 +20,24 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 from collections.abc import Callable
+
+from loguru import logger
 
 from ..markers.freeze import Freeze
 from ..markers.probe import kill_and_collect
 from ..utils import dies_with_caller, niced
+from .nvdec import CODECS as GPU_CODECS
+from .nvdec import video_codec
 
 POLL_S = 0.5
 # No decoded second for this long: the read hangs.
 STALL_S = 600.0
 KEPT_LINES = 8
+VACHECK = "/usr/local/lib/mpg-vacheck.so"
+CPU = "cpu"
 # What the wrapper that starts FFmpeg ends with when it can't.
 NOT_STARTED = (126, 127)
 # FFmpeg ended by a signal it caught: the container is stopping.
@@ -30,17 +45,27 @@ INTERRUPTED = 255
 # Fewer errors than this, all in this many first seconds, are a stream that starts before its first keyframe.
 START_MAX = 20
 START_S = 3.0
+# The window a GPU decodes again around the frames it reported. An error's time is the last second FFmpeg reported, once
+# a second of the clock, so a fast decode stamps it up to a minute late; NVIDIA's stream copy also runs ahead of the
+# decoder. The start of the window is a seek, and a seek to a keyframe can leave a frame without its references.
+AGAIN_BEFORE_S = 120.0
+AGAIN_AFTER_S = 300.0
+AGAIN_SEEK_S = 10.0
 _SERIOUS = re.compile(r"\[(error|fatal|panic)\]")
-# Odd timestamps on the muxer side, an MP4 that names a chapter track it doesn't have, and FFmpeg's TrueHD decoder on the
-# Atmos layer of a sound track: it says this on about half of all UHD Blu-ray TrueHD tracks, keeps the packet and goes
-# on. Nothing is wrong with the picture or the sound.
+# Odd timestamps on the muxer side, an MP4 that names a chapter track it doesn't have, a GPU that can't take the
+# codec, after which FFmpeg decodes on the CPU, and FFmpeg's TrueHD decoder on the Atmos layer of a sound track: it
+# says this on about half of all UHD Blu-ray TrueHD tracks, keeps the packet and goes on. Nothing is wrong with the
+# picture or the sound.
 _HARMLESS = re.compile(
-    r"non.monoton|Application provided invalid|Timestamps are unset|Referenced QT chapter track not found"
+    r"non.monoton|Application provided invalid|Timestamps are unset|No support for codec|Failed setup for format"
+    r"|Referenced QT chapter track not found|hwaccel initiali[sz]ation|does not support (the )?(requested )?(profile|format)"
     r"|quant_step_size larger than huff_lsbs",
     re.IGNORECASE,
 )
 # A progress report that landed between the two halves of a log line.
 _PROGRESS = re.compile(r"\] frame=\s*\d+$")
+# A GPU driver's own report on a frame.
+_DRIVER = re.compile(r"\[(nvdec|vacheck)\] \[error\]|\[error\] hardware accelerator failed to decode picture")
 # The share, or a demuxer that calls the end of a cut file by the same name. A share that times out on macOS shows only
 # as the Matroska demuxer's "Read error at pos.", and the decoders then complain about the data that never came.
 _SHARE = r"Stale file handle|Connection timed out|Host is down|Operation timed out|Read error at pos\."
@@ -68,6 +93,14 @@ class DecodeCancelled(DecodeError):
     """The job was cancelled."""
 
 
+class DecodeStalled(DecodeError):
+    """FFmpeg stopped advancing; ``seen`` is what it had reported until then."""
+
+    def __init__(self, message: str, seen: dict) -> None:
+        super().__init__(message)
+        self.seen = seen
+
+
 class _Watch:
     """What FFmpeg has said so far: how far it got, and the error lines with the second each came at."""
 
@@ -76,6 +109,7 @@ class _Watch:
         # The last time reported; a broken timestamp can send ``seconds`` far ahead, where it stays.
         self.at = 0.0
         self.errors = 0
+        self.driver_errors = 0
         self.io_errors = 0
         self.share_errors = 0
         self.first_error_s: float | None = None
@@ -88,6 +122,7 @@ class _Watch:
         """The evidence so far, as ``decode_file`` returns it."""
         return {
             "errors": self.errors,
+            "driver_errors": self.driver_errors,
             "io_errors": self.io_errors,
             "share_errors": self.share_errors,
             "first_error_s": self.first_error_s,
@@ -112,9 +147,13 @@ class _Watch:
     def read_errors(self, stream) -> None:
         for raw in iter(stream.readline, b""):
             line = raw.decode("utf-8", "replace").strip()
+            if line.startswith("out_time_us="):  # the GPU helper's FFmpeg has no other way out
+                self._progress(line)
+                continue
             if not is_damage(line):
                 continue
             self.errors += 1
+            self.driver_errors += _DRIVER.search(line) is not None
             self.io_errors += _IO.search(line) is not None
             self.share_errors += _SHARE_ONLY.search(line) is not None
             self.last_error_s = self.seconds
@@ -126,16 +165,20 @@ class _Watch:
 
 
 def cpu_threads() -> int:
-    """How many threads a decode on the CPU gets: a third of the cores, so a small server stays usable meanwhile."""
+    """How many threads a decode on the CPU gets: a third of the cores, so a small server stays usable meanwhile.
+
+    4K AV1 always decodes there: NVIDIA decodes damaged AV1 without a word, so a GPU would pass a broken file.
+    """
     return min(8, max(2, (os.cpu_count() or 2) // 3))
 
 
-def command(ffmpeg: str, path: str) -> list[str]:
+def command(ffmpeg: str, path: str, hwaccel: tuple[str, ...] = ()) -> list[str]:
     """The FFmpeg command: the first real video track and every audio track, decoded and thrown away.
 
     Args:
         ffmpeg: The FFmpeg to run.
         path: The video.
+        hwaccel: The FFmpeg options that decode on a GPU and leave the frames there; none decodes on the CPU.
     """
     return [
         *(
@@ -149,18 +192,62 @@ def command(ffmpeg: str, path: str) -> list[str]:
             "-stats_period",
             "1",
         ),
-        *("-threads", str(cpu_threads())),
+        *(hwaccel or ("-threads", str(cpu_threads()))),
         *("-err_detect:a", "crccheck"),
         *("-i", path),
         # Video and audio go to separate outputs: one muxer interleaving both holds video frames until the audio
-        # catches up, about 3 GB of RAM per file on some files.
+        # catches up, about 3 GB of GPU surfaces or RAM per file on some files.
         *("-map", "0:V:0?", "-fps_mode", "passthrough", "-f", "null", "-"),
         *("-map", "0:a?", "-f", "null", "-"),
     ]
 
 
+def gpu_command(ffmpeg: str, path: str, gpu: str | None, device: str | None) -> tuple[list[str], dict | None] | None:
+    """The command and environment that check ``path`` on this GPU, or None when only the CPU can."""
+    if gpu == "NVIDIA":
+        index = (device or "").partition("cuda:")[2] or "0"
+        return [sys.executable, "-I", os.path.join(os.path.dirname(__file__), "nvdec.py"), ffmpeg, path, index], None
+    if gpu == "INTEL" and device and device.startswith("/dev/dri/") and os.path.exists(VACHECK):
+        hwaccel = ("-hwaccel", "vaapi", "-hwaccel_device", device, "-hwaccel_output_format", "vaapi")
+        return command(ffmpeg, path, hwaccel), {**os.environ, "LD_PRELOAD": VACHECK}
+    if gpu == "APPLE":
+        return command(ffmpeg, path, ("-hwaccel", "videotoolbox", "-hwaccel_output_format", "videotoolbox_vld")), None
+    return None
+
+
+def _seconds(value: float) -> str:
+    return f"{value:.3f}".rstrip("0").rstrip(".")
+
+
+def windowed(args: list[str], start: float, length: float) -> list[str]:
+    """``args`` decoding only ``length`` seconds from ``start``.
+
+    FFmpeg takes the window before its input; the NVIDIA helper takes it as its last two arguments.
+    """
+    window = [_seconds(start), _seconds(length)]
+    if "-i" not in args:
+        return [*args, *window]
+    at = args.index("-i")
+    return [*args[:at], "-ss", window[0], "-t", window[1], *args[at:]]
+
+
+def _video_codec(ffmpeg: str, path: str) -> str:
+    """The codec of the file's first real video track, "" when FFmpeg can't tell."""
+    try:
+        listing = subprocess.run(
+            [ffmpeg, "-nostdin", "-hide_banner", "-i", path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return video_codec(listing.stderr.decode("utf-8", "replace"))
+
+
 def _run(
     args: list[str],
+    env: dict | None,
     path: str,
     freeze: Freeze,
     cancel_check: Callable[[], bool] | None,
@@ -175,7 +262,7 @@ def _run(
     args, preexec = dies_with_caller(niced(args, nice_level))
     try:
         proc = subprocess.Popen(
-            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, preexec_fn=preexec
+            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, preexec_fn=preexec, env=env
         )
     except OSError as exc:
         raise DecodeError(f"Couldn't start FFmpeg for {name}: {exc.strerror or exc}") from exc
@@ -202,10 +289,10 @@ def _run(
                 if now != reached:
                     moved_at, reached = freeze.clock(), now
                 elif freeze.clock() - moved_at > STALL_S:
-                    raise DecodeError(f"FFmpeg stopped making progress on {name}") from None
+                    raise DecodeStalled(f"FFmpeg stopped making progress on {name}", watch.found()) from None
     except BaseException:
         if os.name == "posix":
-            # The wrappers that start FFmpeg are in the same session.
+            # The GPU helper has an FFmpeg of its own, in the same session.
             with contextlib.suppress(OSError):
                 os.killpg(proc.pid, signal.SIGKILL)
         kill_and_collect(proc, what=f"file check of {name}", reaper_name="integrity-reaper", wait_s=5.0)
@@ -235,6 +322,8 @@ def decode_file(
     ffmpeg: str,
     path: str,
     *,
+    gpu: str | None = None,
+    gpu_device_path: str | None = None,
     cancel_check: Callable[[], bool] | None = None,
     pause_check: Callable[[], bool] | Freeze | None = None,
     on_progress: Callable[[float], None] | None = None,
@@ -246,6 +335,8 @@ def decode_file(
     Args:
         ffmpeg: The FFmpeg to decode with.
         path: The video.
+        gpu: The worker's GPU type, None on a CPU worker.
+        gpu_device_path: ``cuda:<index>`` or a ``/dev/dri`` render node.
         cancel_check: True once the job is cancelled.
         pause_check: True while the decode must stop where it is.
         on_progress: Told the second of the video reached.
@@ -254,7 +345,9 @@ def decode_file(
 
     Returns:
         ``errors`` (how many the decoders reported), ``first_error_s``/``last_error_s``, ``lines`` (the first few),
-        ``last_line``, ``seconds`` decoded, ``returncode``, and ``start_errors`` when the only errors were at the start
+        ``last_line``, ``seconds`` decoded, ``returncode`` and ``device`` (``nvidia``, ``intel``, ``apple`` or
+        ``cpu``), ``gpu_only`` (``frames``, ``first_s``, ``last_s``, ``gpu``) when the GPU decoded frames wrong, on
+        two runs, that the CPU decodes without an error, and ``start_errors`` when the only errors were at the start
         of the stream.
 
     Raises:
@@ -263,9 +356,38 @@ def decode_file(
     """
     freeze = Freeze.of(pause_check)
     name = os.path.basename(path)
+    seen: dict = {"errors": 0, "driver_errors": 0}
+    stalled = False
+    on_gpu = gpu_command(ffmpeg, path, gpu, gpu_device_path)
+    # The NVIDIA helper checks the codec itself. An Intel GPU handed a codec it has no decoder for (AV1 before
+    # 11th gen) has FFmpeg decode in software into GPU surfaces: no progress, and memory grows until the host hangs.
+    if on_gpu is not None and gpu != "NVIDIA" and (codec := _video_codec(ffmpeg, path)) not in GPU_CODECS:
+        logger.debug("File check of {} goes to the CPU: no GPU decode for {}", path, codec or "its video")
+        on_gpu = None
+    if on_gpu is not None:
+        try:
+            seen = _run(*on_gpu, path, freeze, cancel_check, on_progress, nice_level, on_start)
+            # A helper that ran to the end without saying where it got to played nothing that can be judged. Both
+            # NVIDIA and Intel report frames of undamaged files that they themselves decode wrong, so what a driver
+            # reports is decoded again on the CPU.
+            finished = seen["returncode"] == 0 and not seen["io_errors"] and seen["seconds"] > 0
+            if not finished or seen["driver_errors"]:
+                logger.debug(
+                    "File check of {} goes to the CPU: the GPU ended with {} after {} driver reports",
+                    path,
+                    seen["returncode"],
+                    seen["driver_errors"],
+                )
+        except DecodeStalled as exc:
+            seen, finished, stalled = exc.seen, False, True
+            logger.debug("File check of {} goes to the CPU: the GPU stopped", path)
+        if finished and not seen["driver_errors"]:
+            found = {**seen, "device": str(gpu).lower()}
+            return _without_start_errors(ffmpeg, path, found, freeze, cancel_check, nice_level, on_start)
     tries: list[dict] = []
     for _attempt in range(2):
-        result = _run(command(ffmpeg, path), path, freeze, cancel_check, on_progress, nice_level, on_start)
+        result = _run(command(ffmpeg, path), None, path, freeze, cancel_check, on_progress, nice_level, on_start)
+        result["device"] = CPU
         if not result["io_errors"]:
             break
         _still_readable(path)
@@ -283,7 +405,65 @@ def decode_file(
         raise DecodeError(f"FFmpeg was stopped while checking {name}")
     if result["returncode"] in NOT_STARTED and not result["seconds"]:
         raise DecodeError(f"Couldn't start FFmpeg for {name}: {result['last_line'] or ffmpeg}")
-    return _without_start_errors(ffmpeg, path, result, freeze, cancel_check, nice_level, on_start)
+    result = _without_start_errors(ffmpeg, path, result, freeze, cancel_check, nice_level, on_start)
+    # A GPU that played nothing (Apple's refuses every frame of a video it can't play at all) or was fed data the
+    # share garbled says nothing about the frames.
+    reported = seen["driver_errors"] if seen.get("seconds") and not seen.get("io_errors") else 0
+    # The errors the GPU's own FFmpeg saw besides the driver's, which the CPU sees again.
+    alongside = seen["errors"] - seen["driver_errors"]
+    if not reported:
+        return result
+    if result["errors"] > alongside:
+        if seen["errors"] > result["errors"]:
+            # The CPU confirms damage and the GPU had counted more of it: the CPU passes over some in silence.
+            keys = ("errors", "driver_errors", "first_error_s", "last_error_s", "lines", "last_line")
+            result.update({key: seen[key] for key in keys})
+    else:
+        # Undamaged data this GPU decodes wrong. The same GPU transcoding for a media server may show it broken; a TV's
+        # own decoder may not.
+        wrong = {
+            "frames": reported,
+            "first_s": seen["first_error_s"],
+            "last_s": seen["last_error_s"],
+            "gpu": str(gpu).lower(),
+        }
+        assert on_gpu is not None
+        # A GPU that hung would likely hang again: its reports stand as they are.
+        if stalled or _reported_again(on_gpu, wrong, path, freeze, cancel_check, nice_level, on_start):
+            result["gpu_only"] = wrong
+    return result
+
+
+def _reported_again(
+    on_gpu: tuple[list[str], dict | None],
+    wrong: dict,
+    path: str,
+    freeze: Freeze,
+    cancel_check: Callable[[], bool] | None,
+    nice_level: int,
+    on_start: Callable[[int], None] | None,
+) -> bool:
+    """Whether the GPU reports frames again around where it did, or a second run can't tell.
+
+    A driver also reports frames on one run that it decodes without a word on the next.
+    """
+    if wrong["first_s"] is None or wrong["last_s"] is None:
+        return True
+    start = max(0.0, wrong["first_s"] - AGAIN_BEFORE_S)
+    args, env = on_gpu
+    args = windowed(args, start, wrong["last_s"] + AGAIN_AFTER_S - start)
+    try:
+        again = _run(args, env, path, freeze, cancel_check, None, nice_level, on_start)
+    except DecodeStalled:
+        return True
+    if again["returncode"] != 0 or again["io_errors"] or again["seconds"] <= 0:
+        return True
+    # Reports right after the seek belong to the seek; the frames reported before are further in.
+    seek_only = start > 0 and (again["last_error_s"] or 0.0) < AGAIN_SEEK_S
+    if again["driver_errors"] and not seek_only:
+        return True
+    logger.debug("File check of {}: the GPU's reports didn't come back on a second run", path)
+    return False
 
 
 def _without_start_errors(
@@ -305,7 +485,7 @@ def _without_start_errors(
         return result
     args = command(ffmpeg, path)
     args[args.index("-i") : args.index("-i")] = ["-t", str(START_S)]
-    start = _run(args, path, freeze, cancel_check, None, nice_level, on_start)
+    start = _run(args, None, path, freeze, cancel_check, None, nice_level, on_start)
     stopped = start["returncode"] < 0 or start["returncode"] in (137, INTERRUPTED)
     if start["errors"] < errors or start["io_errors"] or stopped:
         return result

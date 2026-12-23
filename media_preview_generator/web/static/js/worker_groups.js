@@ -903,10 +903,10 @@
 
     const CPU_JOBS = ['previews', 'intro_credits', 'loudness', 'voice', 'integrity'];
     // Job types that run on CPU workers only (job_kinds.CPU_ONLY_KINDS).
-    const CPU_ONLY = ['loudness', 'voice', 'integrity'];
+    const CPU_ONLY = ['loudness', 'voice'];
     // Member id → the CPU-only types a switch to a GPU took away, so a switch back to a CPU restores them.
     const cpuOnlyRemoved = new Map();
-    const GPU_JOBS = ['previews', 'intro_credits'];
+    const GPU_JOBS = ['previews', 'intro_credits', 'integrity'];
 
     // The first unused device: this app's GPUs, its CPU, then each ready node's GPUs and CPU; null when all are used.
     function nextDevice(group) {
