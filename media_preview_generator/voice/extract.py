@@ -9,19 +9,26 @@ FILTER = "aresample=async=1:ochl='mono':rematrix_maxval=0.000000dB:first_pts=0:m
 BYTES_PER_SAMPLE = 3
 
 
-def command(ffmpeg: str, path: str, stream_index: int) -> list[str]:
+def command(
+    ffmpeg: str, path: str, stream_index: int, *, start_s: float = 0.0, length_s: float | None = None
+) -> list[str]:
     """The ffmpeg command that writes one stream's 8 kHz mono audio to stdout as signed 24-bit little-endian PCM.
 
     Args:
         ffmpeg: The ffmpeg binary.
         path: The media file.
         stream_index: The stream's absolute index in the file.
+        start_s: Where in the file the audio starts (0 for its beginning, as Plex reads it).
+        length_s: How many seconds are read; None for the rest of the file.
 
     Raises:
         ValueError: ``stream_index`` isn't a non-negative integer.
     """
     if isinstance(stream_index, bool) or not isinstance(stream_index, int) or stream_index < 0:
         raise ValueError(f"stream index must be a non-negative integer, not {stream_index!r}")
+    window = [] if start_s <= 0 else ["-ss", f"{start_s:.3f}"]
+    if length_s is not None:
+        window += ["-t", f"{length_s:.3f}"]
     return [
         ffmpeg,
         "-hide_banner",
@@ -35,6 +42,7 @@ def command(ffmpeg: str, path: str, stream_index: int) -> list[str]:
         # Plex decodes only the core of a DTS-HD track; the full decode differs on some seconds. Other codecs ignore it.
         "-core_only",
         "1",
+        *window,
         "-i",
         path,
         "-filter_complex",

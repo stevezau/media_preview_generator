@@ -490,6 +490,16 @@ class TestRunDecode:
         assert calls[0].dtype == np.uint8 and int(calls[0][1, 5, 5]) == 250  # the Y plane, not the chroma
         assert _reapers() == before  # a decode that ended cleanly closes its own pipe, no reaper
 
+    def test_with_colour_each_frame_comes_whole_and_its_luma_stays_the_pictures(self):
+        calls: list[np.ndarray] = []
+        rows = frames.run_decode(
+            fake_ffmpeg([10, 250, 120], ["1", "2", "3"]), hw_active=False, pts_offset_s=0.0,
+            detect_boxes=_detector(calls), chunk_frames=2, with_colour=True,
+        )  # fmt: skip
+        assert [c.shape for c in calls] == [(2, 270, 320), (1, 270, 320)]
+        assert (calls[0][1, :180] == 250).all() and (calls[0][1, 180:] == 128).all()
+        assert [row[2] for row in rows] == [10.0, 250.0, 120.0]
+
     def test_a_frame_at_scale_2_is_read_whole_and_its_boxes_come_back_in_320x180_pixels(self):
         # Rule J's pixel numbers (the band's 32 px, the overlay boxes) are the 320x180 frame's, so a box found on the
         # 640x360 frame is halved: inclusive pixel indices 0..639 become 0..319, and a frame-wide box stays frame-wide.
@@ -1873,6 +1883,7 @@ class TestDecodeRows:
             "progress_callback": None,
             "window_start_s": 5680.5,
             "window_length_s": 21.0,
+            "with_colour": False,
         }
 
     @pytest.mark.parametrize(("gpu", "device"), [("NVIDIA", "cuda:0"), (None, None)], ids=["gpu", "cpu"])

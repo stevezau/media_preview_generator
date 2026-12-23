@@ -1055,7 +1055,7 @@ source's ⓘ says what it is and when it's used.
 | IntroDB.app | No key needed. TV only. |
 | SkipDB | Free. Counts only an answer matched to your file's own length, and only once another source agrees with it. |
 | Matching audio across a season | TV intros. Finds the theme tune a season's episodes share and publishes an intro by itself when nothing else answers, so a show no online database has still gets intros. Needs an ffmpeg with chromaprint, which the amd64 Docker image has. Elsewhere Settings shows **Not available** and why. It uses the CPU on the worker that runs the file. |
-| On-screen credit text | Finds where the credit roll starts from text on screen in the last 15 minutes of a movie (7.5 minutes of an episode, or the window you set under Advanced). It publishes credits on its own, and stops the skip at the last credit when a scene follows the roll. A GPU worker uses its GPU when a quick self-test shows it finds the same text as the CPU. A CPU worker uses the CPU. On TV recordings with a channel logo or other on-screen graphics it is about as accurate as Plex's own credits detection. It can miss credits that start more than about 1½ minutes before the search window, and it gives no answer for a file with text on screen through most of its ending (a burnt-in timecode). On TV recordings with channel graphics it can skip into the story, and it can put credits on sports broadcasts, which have none. A file that stops before the length it says it has (a download cut short) has no ending to read: the job log says so, and the file isn't read again until it changes. A file that times out is left alone for a day unless it changes or you **Re-detect** it. |
+| On-screen credit text | Finds where the credit roll starts from text on screen in the last 15 minutes of a movie (7.5 minutes of an episode, or the window you set under Advanced). It publishes credits on its own, and stops the skip at the last credit when a scene follows the roll. When an episode shows names while its last scene is still playing, the skip starts after that scene ([details](#credits-over-an-episodes-last-scene)). A GPU worker uses its GPU when a quick self-test shows it finds the same text as the CPU. A CPU worker uses the CPU. On TV recordings with a channel logo or other on-screen graphics it is about as accurate as Plex's own credits detection. It can miss credits that start more than about 1½ minutes before the search window, and it gives no answer for a file with text on screen through most of its ending (a burnt-in timecode). On TV recordings with channel graphics it can skip into the story, and it can put credits on sports broadcasts, which have none. A file that stops before the length it says it has (a download cut short) has no ending to read: the job log says so, and the file isn't read again until it changes. A file that times out is left alone for a day unless it changes or you **Re-detect** it. |
 | Markers already on your servers | A second opinion only. See below. |
 
 How a file is decided:
@@ -1167,6 +1167,23 @@ These rules cover what the table and the list above leave open.
 - Markers this app wrote never count as the server's own on Jellyfin, or on Emby while the Media Preview Bridge plugin is
   installed.
 - Emby keeps each version's markers apart, so only the file's own version is read.
+
+#### Credits over an episode's last scene
+
+- When the last scene is still playing behind an episode's names, the skip starts after it. The app goes by people
+  talking. With little talk, the skip moves only if the scene still shows a place seen just before the names, the names
+  cover a small part of the picture, and at least 3 seconds of credits or logos follow. Names in Japanese, Chinese or
+  Korean stay as they are there.
+- When people talk through the scene and less than 3 seconds of credits or logos follow it, those names get no skip, and
+  a credits chapter on that scene isn't used.
+- Names in Japanese, Chinese or Korean often run over an ending song, so their skip moves past a scene only when at least
+  as much is left after it as the scene took.
+- When more than 30 seconds of the episode follow it, a sign or caption in everyday English isn't taken for credits. If
+  every audio track is tagged with a language written in Latin letters, text there counts only when it holds credit
+  roles or a list of names.
+- **Skip Credits** can still jump over a quiet closing scene that runs to the end of the file, holds one shot for more
+  than 10 seconds, or moves to a new place as the names begin. It can also jump over any closing scene longer than 75
+  seconds.
 
 #### Season audio
 

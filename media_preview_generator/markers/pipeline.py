@@ -1707,7 +1707,8 @@ def _answer_key(row: EvidenceRow) -> tuple:
 
 def _answers_now(ctx: PipelineContext, rec: FileRecord) -> list[tuple[Candidate, tuple]]:
     """The file's stored answers from the sources turned on, each with its ``_answer_key``; a server's marker made for
-    an earlier file (``Candidate.stale``) left out, as ``decide`` leaves it out."""
+    an earlier file (``Candidate.stale``) left out, as ``decide`` leaves it out. Credit text's answer that a credits
+    chapter sits on story (``chapter_over_story``) stays in: it speaks against a marker published from that chapter."""
     enabled = set(_decision_order(ctx.settings))
     return [
         (Candidate(row.type, row.start_ms, row.end_ms, row.source), _answer_key(row))

@@ -24,7 +24,7 @@ from typing import Any, NamedTuple, cast
 
 from loguru import logger
 
-from .decide import DecisionStatus, TypeDecision
+from .decide import DecisionStatus, TypeDecision, story_chapter_ms
 from .models import (
     CREDITS_ROLL_DETAIL,
     SERVER_SOURCES,
@@ -534,6 +534,13 @@ class EvidenceRow:
     detail: str
     fetched_at: str
     label: str = ""
+
+    @property
+    def found_nothing(self) -> bool:
+        """Whether the row gives no times: an empty lookup, or credit text's answer that a credits chapter sits on
+        story (``decide.chapter_over_story``)."""
+        on_story = self.source is Source.CREDITS_TEXT and story_chapter_ms(self.start_ms, self.label) is not None
+        return self.type is None or on_story
 
 
 @dataclass(frozen=True)

@@ -51,6 +51,10 @@ LONG_INTRO_CHAPTER_REASON = "Intro chapter is much longer than the rest of the s
 TEXT_CHECKS_CHAPTER_REASON = "chapters contradicted by skipdb; waiting for credit text to check them"
 TEXT_OVER_CHAPTER_REASON = "credit text and agreeing sources contradict the chapters: "
 TEXT_MOVES_CHAPTER_REASON = "chapters, the start moved to the credit roll the frames show"
+# Why a credits chapter gives no credits when people talk behind the names on it until they end
+# (:func:`chapter_over_story`).
+CHAPTER_OVER_STORY_DETAIL = "people talk over the credits chapter until it ends"
+CHAPTER_OVER_STORY_REASON = f"{CHAPTER_OVER_STORY_DETAIL}, so there are no credits to skip"
 # The same for an intro chapter: an online answer ending inside it (one release's ran 28 s into the episode, where
 # IntroDB ended at the title card) has season audio read the file, and season audio with an independent source outvotes
 # the chapter wherever it lies.
@@ -1210,6 +1214,36 @@ def read_chapter_hint(label: str) -> tuple[int, bool, int | None] | None:
     return int(match.group(2)), match.group(1) == "move", None if match.group(3) is None else int(match.group(3))
 
 
+def chapter_over_story(chapter_start_ms: int, duration_ms: int) -> Candidate:
+    """Credit text's answer that a credits chapter sits on story, with no credits to skip after it: the frames move it
+    to the file's end. It starts there too, so no rule reads it as credits; :func:`story_chapter_ms` reads it back.
+
+    Args:
+        chapter_start_ms: The chapter's start.
+        duration_ms: The file's duration.
+
+    Returns:
+        The answer.
+    """
+    label = chapter_hint(chapter_start_ms, moves=True, to_ms=duration_ms)
+    return Candidate(MarkerType.CREDITS, duration_ms, duration_ms, Source.CREDITS_TEXT, origin=label)
+
+
+def story_chapter_ms(start_ms: int | None, label: str) -> int | None:
+    """The chapter a :func:`chapter_over_story` answer is about.
+
+    Args:
+        start_ms: The credit text answer's start.
+        label: Its label (``Candidate.origin``, stored as the evidence row's ``label``).
+
+    Returns:
+        The chapter's start, or None for any other answer: only this one names its own start as where the chapter goes
+        (:func:`chapter_hint` leaves that out for a found start).
+    """
+    hint = read_chapter_hint(label)
+    return hint[0] if hint is not None and hint[2] is not None and hint[2] == start_ms else None
+
+
 def credits_chapter_start_ms(
     candidates: Iterable[Candidate],
     *,
@@ -1661,6 +1695,11 @@ def _decide_type(
 ) -> TypeDecision:
     """One type's decision from its candidates (``of_type``) and those of them read on the file's clock (``sane``,
     :func:`_on_file_clock`)."""
+    on_story = {story_chapter_ms(c.start_ms, c.origin) for c in of_type if c.source is Source.CREDITS_TEXT} - {None}
+    if on_story:
+        sane = [c for c in sane if c.source is not Source.CHAPTERS or c.start_ms not in on_story]
+        if not sane:
+            return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, CHAPTER_OVER_STORY_REASON)
     if not sane:
         reason = NO_EVIDENCE_REASON if not of_type else f"{len(of_type)} candidate(s) failed sanity checks"
         return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)

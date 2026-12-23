@@ -87,7 +87,9 @@ FEATURES: dict[str, Feature] = {
         Feature(
             "intro_credits",
             "Intro & Credits",
-            "finds more title sequences, including short ones that open an episode and ones that end on a fast-moving title card",
+            "finds more title sequences, including short ones that open an episode and ones that end on a fast-moving "
+            "title card. An episode's credits start after a closing scene that still plays behind the names. They are "
+            "left out where people talk to the very end, and signs in the story don't count as credits",
             None,
         ),
         Feature("loudness", "Loudness analysis", "", (1,)),

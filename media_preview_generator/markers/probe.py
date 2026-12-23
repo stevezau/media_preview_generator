@@ -383,6 +383,7 @@ class AudioStream:
     index: int
     codec: str | None
     channels: int
+    language: str | None = None
 
 
 def audio_streams(path: str, *, ffprobe: str, timeout_s: float = 60.0) -> list[AudioStream]:
@@ -403,7 +404,7 @@ def audio_streams(path: str, *, ffprobe: str, timeout_s: float = 60.0) -> list[A
         ProbeError: ffprobe missing, failed or returned something other than its JSON.
     """
     cmd = [ffprobe, "-v", "error", "-select_streams", "a", "-show_entries",
-           "stream=index,codec_name,channels:stream_disposition=default", "-of", "json", path]  # fmt: skip
+           "stream=index,codec_name,channels:stream_disposition=default:stream_tags=language", "-of", "json", path]  # fmt: skip
     stdout = _run_ffprobe(cmd, path, timeout_s)
     try:
         data = json.loads(stdout or "")
@@ -418,10 +419,12 @@ def audio_streams(path: str, *, ffprobe: str, timeout_s: float = 60.0) -> list[A
             continue
         channels = stream.get("channels")
         codec = stream.get("codec_name")
+        language = (stream.get("tags") or {}).get("language")
         found = AudioStream(
             stream["index"],
             codec if isinstance(codec, str) and codec else None,
             channels if type(channels) is int and channels > 0 else 0,
+            language if isinstance(language, str) and language else None,
         )
         ranked.append((bool((stream.get("disposition") or {}).get("default")), found.channels, found))
     ranked.sort(key=lambda entry: (not entry[0], -entry[1], entry[2].index))
