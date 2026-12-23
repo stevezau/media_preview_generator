@@ -2471,9 +2471,18 @@ How a file is decided:
   [Season audio](https://mediapreviewgenerator.dev/guides/#season-audio)), and never credits. When season audio finds an opening of 10 to 20 seconds
   at the very start of the file, the show's name on screen, IntroDB, TheIntroDB or the show's other episodes have to
   confirm it.
-- Answers fail the sanity checks if an intro starts after 35% of the file or runs to its end, or credits start before the
-  last 25%. On an episode under 30 minutes, credit text and an online database that agree on a credits start may place
-  it anywhere in the part searched for credit text.
+- Answers fail the sanity checks if an intro runs to the end of the file, or credits start before the last 25%. On an
+  episode under 30 minutes, credit text and an online database that agree on a credits start may place it anywhere in the
+  part searched for credit text.
+- An intro that starts after 35% of the file needs two separate proofs, and has to end before the credits (5 seconds of
+  overlap is allowed) without overlapping the recap by more than 5 seconds. A recap that starts after 35% fails the
+  sanity checks.
+  - A proof is one of these: IntroDB or TheIntroDB (they count as one), SkipDB, the file's own "Intro" chapter, a
+    server's own marker, or the same sound in the show's other episodes: in at least three, or in two that have it as
+    their own intro.
+  - Two answers whose starts and ends are both within 0.06 seconds count as one, because one database copied the other.
+  - Such an intro also replaces an earlier one that rests on an intro chapter alone, or on a 10 to 20 second opening
+    that season audio alone found.
 - With **Keep Plex's** or **Keep Emby's** on, that server's own marker of a type stays unless it's impossible for the file
   (outside it, or under 3 seconds).
 - If nothing clears the bar, nothing is written for that type. The file's other marker type is still sent, and you can add
@@ -2611,7 +2620,7 @@ Season audio compares an episode with the other episodes of its season.
   when there is none. If one disk can't be read, season audio waits instead of deciding without it.
 - It ignores studio and channel logos, rating cards and music under the cold open that repeat in every episode. A title
   card after the cold open that lasts only a few seconds gets an intro only when an online database lists it. An intro
-  still playing 15 minutes into the file is left out rather than cut short.
+  still playing 15 minutes into the file is left out rather than cut short, unless it is listed (see below).
 - An opening of 10 to 20 seconds at the very start of the file can be the titles or a logo, so it needs confirming. A
   shorter one gets no intro. If the other episodes that could confirm it haven't been checked yet, the episode gets its
   intro the next time a job checks it. The opening counts as an intro when one of these is true:
@@ -2659,6 +2668,9 @@ Season audio compares an episode with the other episodes of its season.
     play another song, it is enough that two episodes' intros are as long and end with the same sound at the listed end;
   - the show's name is on screen in this episode during what is listed, or just after it. The intro is then that title
     card. The worker reads those frames only when the sound doesn't tell.
+- When an online database or the file's "Intro" chapter lists an intro after 35% of the file or past its first 15
+  minutes, season audio also listens there, 30 seconds either side of the listing, in this episode and in the others of
+  the season that list one. The intro starts and ends where the shared sound does.
 - When nothing else gives an episode an intro, the show's other episodes can. It gets one if two of them already have an
   intro whose sound this episode plays in its first 10 minutes: at least half of it, and 6 seconds or more. A file that
   starts partway through the titles needs less: 6 seconds or more of their end, and a quarter of what it plays until then.

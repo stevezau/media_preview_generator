@@ -379,11 +379,13 @@ def compute_fingerprint(
     retime: float | None = None,
     pause_check: Callable[[], bool] | None = None,
     progress: Callable[[float, Callable[[], float]], Any] | None = None,
+    span_s: tuple[float, float] | None = None,
 ) -> np.ndarray:
     """``markers.audio.fingerprint.compute_fingerprint`` on the node (its own chromaprint FFmpeg and time limit).
 
     Raises:
         FingerprintError: ffmpeg failed, timed out or the job was cancelled (a ``FingerprintStalledError`` too).
+        FingerprintStretchUnsupportedError: ``span_s`` was asked and the node didn't say it read that stretch.
     """
     import time
 
@@ -409,7 +411,12 @@ def compute_fingerprint(
         result = run_on_node(
             protocol.OP_INTRO_FINGERPRINT,
             path,
-            {"duration_ms": int(duration_ms), "retime": retime, "progress": progress is not None},
+            {
+                "duration_ms": int(duration_ms),
+                "retime": retime,
+                "progress": progress is not None,
+                **({} if span_s is None else {"span_s": list(span_s)}),
+            },
             gpu=None,  # chromaprint is CPU only
             cancel_check=cancel_check,
             pause_check=pause_check,
@@ -419,6 +426,11 @@ def compute_fingerprint(
         raise fingerprint.FingerprintError(f"Couldn't read {name}: {exc}") from exc
     except NodeTaskError as exc:
         raise _rebuilt(exc, errors, lambda: fingerprint.FingerprintError(f"Fingerprinting {name} cancelled")) from exc
+    # A node from before stretches ignores the parameter and answers with the file's opening.
+    if span_s is not None and result.get("start_s") != span_s[0]:
+        raise fingerprint.FingerprintStretchUnsupportedError(
+            f"Couldn't read the later part of {name}: the worker node is older than this app. Update the node."
+        )
     return protocol.decode_array(result["points"])
 
 

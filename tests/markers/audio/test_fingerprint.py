@@ -1313,3 +1313,67 @@ class TestProgress:
             )
         _wait_for(lambda: not [t for t in threading.enumerate() if t.name == "fingerprint-progress"], within_s=5)
         assert self._open_pipes() == before
+
+
+def test_a_stretch_is_read_from_where_it_starts():
+    command = fpmod.fingerprint_command("ffmpeg", "/m/a.mkv", 900.0, span_s=(1380.0, 210.0))
+    assert command[command.index("-ss") :][:6] == ["-ss", "1380.000", "-t", "210.000", "-i", "/m/a.mkv"]
+
+
+def test_a_stretch_is_cached_under_a_window_of_its_own(store, tmp_path):
+    rec = _record(store, tmp_path)
+    with patch.object(fpmod, "compute_fingerprint", return_value=np.array([5, 6], dtype="<u4")) as compute:
+        first = fpmod.ensure_fingerprint(store, rec, ffmpeg="ffmpeg", span_s=(150.0, 60.0))
+        second = fpmod.ensure_fingerprint(store, rec, ffmpeg="ffmpeg", span_s=(150.0, 60.0))
+    assert first.tolist() == second.tolist() == [5, 6]
+    compute.assert_called_once()
+    assert compute.call_args.kwargs["span_s"] == (150.0, 60.0)
+    stored = store.get_fingerprint(rec.id, "intro:150-210")
+    assert (stored.start_s, stored.length_s) == (150.0, 60.0)
+    assert fpmod.cached_fingerprint(store, rec, span_s=(150.0, 60.0)) == stored
+    assert fpmod.has_cached_fingerprint(store, rec, span_s=(150.0, 60.0)) is True
+    assert fpmod.cached_fingerprint(store, rec) is None
+    assert [s.window for s in store.fingerprint_stretches(rec.id, algorithm=1)] == ["intro:150-210"]
+
+
+def test_replacing_a_stretch_keeps_the_matched_pairs(store, tmp_path):
+    first, second = _record(store, tmp_path), _record(store, tmp_path, "S01E02.mkv")
+    for rec in (first, second):
+        with patch.object(fpmod, "compute_fingerprint", return_value=np.array([1], dtype="<u4")):
+            fpmod.ensure_fingerprint(store, rec, ffmpeg="ffmpeg")
+    store.set_season_pair(
+        first.id, second.id, 9, [], identity_a=(first.size, first.mtime_ns), identity_b=(second.size, second.mtime_ns)
+    )
+    for _ in range(2):
+        store.set_fingerprint(
+            first.id, size=first.size, mtime_ns=first.mtime_ns, window="intro:150-210", start_s=150.0,
+            length_s=60.0, algorithm=1, points=b"",
+        )  # fmt: skip
+    assert store.get_season_pair(first.id, second.id, 9) is not None
+
+
+def test_a_file_with_only_a_stretch_has_no_opening(store, tmp_path):
+    rec = _record(store, tmp_path)
+    with patch.object(fpmod, "compute_fingerprint", return_value=np.array([5], dtype="<u4")):
+        fpmod.ensure_fingerprint(store, rec, ffmpeg="ffmpeg", span_s=(150.0, 60.0))
+    assert fpmod.cached_fingerprint(store, rec) is None
+    assert [c.file_id for c in store.fingerprint_checks(10)] == [rec.id]
+
+
+def test_an_old_nodes_answer_is_neither_cached_nor_blamed_on_the_file(store, tmp_path, monkeypatch):
+    from media_preview_generator.nodes import protocol, remote_ops
+    from media_preview_generator.nodes.executor import Placement, placed_on
+
+    rec = _record(store, tmp_path)
+    # A node that ignores the stretch answers with the file's opening and echoes no start.
+    monkeypatch.setattr(
+        remote_ops,
+        "run_on_node",
+        lambda *args, **kwargs: {"points": protocol.encode_array(np.array([5], dtype="<u4"), "uint32")},
+    )
+    failures: list[int] = []
+    with placed_on(Placement("n1", "NAS")), pytest.raises(fpmod.FingerprintStretchUnsupportedError):
+        fpmod.ensure_fingerprint(
+            store, rec, ffmpeg="ffmpeg", span_s=(150.0, 60.0), on_failure=lambda: failures.append(1)
+        )
+    assert failures == [] and store.fingerprint_stretches(rec.id, algorithm=1) == []

@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable, Sequence
 from datetime import timedelta
 from enum import Enum
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from loguru import logger
@@ -137,6 +137,11 @@ class FingerprintSkippedError(Exception):
     """The caller's ``skip`` said not to run ffmpeg on the file (season audio: it failed on it lately)."""
 
 
+class FingerprintStretchUnsupportedError(Exception):
+    """A worker node too old to fingerprint a stretch answered with the file's opening. Nothing about the file: nothing
+    is cached and nothing is recorded against it."""
+
+
 def window_s(duration_ms: int) -> float:
     """Seconds fingerprinted from the start: 35% of the file, at most 900 s."""
     return min(MAX_WINDOW_S, WINDOW_FRACTION * duration_ms / 1000.0)
@@ -228,9 +233,12 @@ def chromaprint_status(configured: str | None) -> tuple[str | None, str]:
     return None, "Needs an ffmpeg with the chromaprint muxer (jellyfin-ffmpeg in the amd64 image); none was found"
 
 
-def fingerprint_window(retime: float | None) -> str:
-    """The ``fingerprints`` window a fingerprint is cached under: ``WINDOW`` for the file's own audio, and one per
-    retime factor for its audio retimed to another speed (a file has one own speed, so the factor names the group's)."""
+def fingerprint_window(retime: float | None, span_s: tuple[float, float] | None = None) -> str:
+    """The ``fingerprints`` window a fingerprint is cached under: ``WINDOW`` for the file's own audio, one per retime
+    factor for its audio retimed to another speed (a file has one own speed, so the factor names the group's), and one
+    per stretch (``span_s``: start and length in seconds, whole ones) read on its own."""
+    if span_s is not None:
+        return f"{WINDOW}:{span_s[0]:.0f}-{span_s[0] + span_s[1]:.0f}"
     return WINDOW if retime is None else f"{WINDOW}@{retime:.6f}"
 
 
@@ -241,6 +249,7 @@ def fingerprint_command(
     retime: float | None = None,
     progress_fd: int | None = None,
     audio_stream: int | None = None,
+    span_s: tuple[float, float] | None = None,
 ) -> list[str]:
     """The command: raw algorithm-1 chromaprint of the first ``length_s`` seconds, stereo.
 
@@ -254,6 +263,7 @@ def fingerprint_command(
         progress_fd: A descriptor ffmpeg writes its ``-progress`` blocks to (the caller passes it to the child); None
             for no progress, which leaves the command as it always was.
         audio_stream: The absolute index of the audio stream to fingerprint; None lets ffmpeg pick, as it always did.
+        span_s: The stretch to fingerprint instead, as its start and length in seconds; None for the first ``length_s``.
 
     Returns:
         The command.
@@ -268,9 +278,12 @@ def fingerprint_command(
     )
     report = [] if progress_fd is None else ["-progress", f"pipe:{progress_fd}"]
     stream = [] if audio_stream is None else ["-map", f"0:{audio_stream}"]
+    start = "0"
+    if span_s is not None:
+        start, length_s = f"{span_s[0]:.3f}", span_s[1]
     return [
         ffmpeg, "-nostdin", "-v", "error", *report,
-        "-ss", "0", "-t", f"{length_s:.3f}", "-i", path, *stream,
+        "-ss", start, "-t", f"{length_s:.3f}", "-i", path, *stream,
         "-vn", "-sn", "-dn", "-ac", "2", *speed,
         "-f", "chromaprint", "-algorithm", str(ALGORITHM), "-fp_format", "raw", "-",
     ]  # fmt: skip
@@ -286,6 +299,7 @@ def compute_fingerprint(
     retime: float | None = None,
     pause_check: Callable[[], bool] | Freeze | None = None,
     progress: StepFactory | None = None,
+    span_s: tuple[float, float] | None = None,
 ) -> np.ndarray:
     """Run ffmpeg and return the fingerprint points.
 
@@ -303,6 +317,7 @@ def compute_fingerprint(
         progress: Makes the step's :class:`StepProgress` from the window's length and the pause-aware clock; it is told
             how much of the window is done, from ffmpeg's ``-progress`` output on a pipe of its own (stdout keeps the
             fingerprint and stderr the errors).
+        span_s: The stretch to fingerprint (:func:`fingerprint_command`) instead of the window from the start.
 
     Returns:
         uint32 points (little-endian); empty for a file without an audio stream.
@@ -328,6 +343,7 @@ def compute_fingerprint(
             retime=retime,
             progress=progress,
             audio_stream=audio_stream,
+            span_s=span_s,
         )
 
     def before_the_next_run() -> None:
@@ -385,6 +401,7 @@ def _run_fingerprint(
     retime: float | None,
     progress: StepFactory | None,
     audio_stream: int | None,
+    span_s: tuple[float, float] | None,
 ) -> np.ndarray:
     """One ffmpeg run of :func:`compute_fingerprint` on ``audio_stream`` (None: ffmpeg's own pick), killed past the
     call's ``deadline`` on ``freeze``'s clock (``timeout_s`` from its start).
@@ -395,8 +412,8 @@ def _run_fingerprint(
         FingerprintStalledError: A pause before the start outlasted a mount stall.
     """
     name = os.path.basename(path)
-    length_s = window_s(duration_ms)
-    command = fingerprint_command(ffmpeg, path, length_s, retime, audio_stream=audio_stream)
+    length_s = window_s(duration_ms) if span_s is None else span_s[1]
+    command = fingerprint_command(ffmpeg, path, length_s, retime, audio_stream=audio_stream, span_s=span_s)
     if freeze.hold(cancel_check=cancel_check, name=name):
         # Held before the start: what was checked before the pause may no longer hold.
         if cancel_check and cancel_check():
@@ -408,7 +425,7 @@ def _run_fingerprint(
     try:
         if progress_pipe is not None:
             command = fingerprint_command(
-                ffmpeg, path, length_s, retime, progress_fd=progress_pipe[1], audio_stream=audio_stream
+                ffmpeg, path, length_s, retime, progress_fd=progress_pipe[1], audio_stream=audio_stream, span_s=span_s
             )
         run_args, preexec = dies_with_caller(command)
         # Its own session, so a pause stops ffmpeg's whole group and never the app's.
@@ -518,13 +535,16 @@ def points_of(stored: StoredFingerprint) -> np.ndarray:
     return np.frombuffer(stored.points, dtype="<u4").copy()
 
 
-def cached_fingerprint(store: MarkerStore, rec: FileRecord, retime: float | None = None) -> StoredFingerprint | None:
+def cached_fingerprint(
+    store: MarkerStore, rec: FileRecord, retime: float | None = None, span_s: tuple[float, float] | None = None
+) -> StoredFingerprint | None:
     """A file's cached fingerprint, when it was made the way this build makes it (algorithm and window length).
 
     Args:
         store: The markers store.
         rec: The file's record.
         retime: The retime factor of the fingerprint wanted (:func:`fingerprint_command`), None for the file's own.
+        span_s: The stretch wanted (:func:`fingerprint_window`), None for the window from the start.
 
     Returns:
         The fingerprint, or None (never made, or made another way: it is computed again).
@@ -532,14 +552,28 @@ def cached_fingerprint(store: MarkerStore, rec: FileRecord, retime: float | None
     if not rec.duration_ms:
         return None
     return store.get_fingerprint(
-        rec.id, fingerprint_window(retime), algorithm=ALGORITHM, length_s=window_s(rec.duration_ms)
+        rec.id, fingerprint_window(retime, span_s), algorithm=ALGORITHM, length_s=_length_s(rec.duration_ms, span_s)
     )
 
 
-def has_cached_fingerprint(store: MarkerStore, rec: FileRecord, retime: float | None = None) -> bool:
+def _length_s(duration_ms: int, span_s: tuple[float, float] | None) -> float:
+    return window_s(duration_ms) if span_s is None else span_s[1]
+
+
+def cached_stretches(store: MarkerStore, rec: FileRecord) -> list[StoredFingerprint]:
+    """Every stretch of a file fingerprinted on its own (:func:`fingerprint_window`)."""
+    return store.fingerprint_stretches(rec.id, algorithm=ALGORITHM)
+
+
+def has_cached_fingerprint(
+    store: MarkerStore, rec: FileRecord, retime: float | None = None, span_s: tuple[float, float] | None = None
+) -> bool:
     """Whether :func:`cached_fingerprint` finds one, without reading its points."""
     return bool(rec.duration_ms) and store.has_fingerprint(
-        rec.id, fingerprint_window(retime), algorithm=ALGORITHM, length_s=window_s(cast(int, rec.duration_ms))
+        rec.id,
+        fingerprint_window(retime, span_s),
+        algorithm=ALGORITHM,
+        length_s=_length_s(cast(int, rec.duration_ms), span_s),
     )
 
 
@@ -554,6 +588,7 @@ def ensure_fingerprint(
     retime: float | None = None,
     pause_check: Callable[[], bool] | Freeze | None = None,
     progress: StepFactory | None = None,
+    span_s: tuple[float, float] | None = None,
 ) -> np.ndarray | None:
     """A file's fingerprint from the cache, computing and storing it when missing.
 
@@ -575,6 +610,8 @@ def ensure_fingerprint(
         pause_check: True while everything is paused (:func:`compute_fingerprint`).
         progress: Makes the step's :class:`StepProgress` (:func:`compute_fingerprint`); asked only when ffmpeg is about
             to run, so a cached fingerprint shows nothing.
+        span_s: A stretch of the file to fingerprint (start and length in seconds) instead of the window from its
+            start, cached under a window of its own.
 
     Returns:
         The points, or None when the file's row changed identity while ffmpeg ran (nothing stored).
@@ -584,6 +621,7 @@ def ensure_fingerprint(
         FingerprintBusyError: Another job's run of the file held it past ``LOCK_WAIT_S``.
         FingerprintError: The file has no known duration, ffmpeg failed, or the job was cancelled.
         FingerprintSkippedError: ``skip`` said not to run ffmpeg.
+        FingerprintStretchUnsupportedError: ``span_s`` was asked of a worker node too old to read one.
     """
     name = os.path.basename(rec.canonical_path)
     freeze = Freeze.of(pause_check)
@@ -602,7 +640,7 @@ def ensure_fingerprint(
     with _FILE_LOCKS.hold(rec.id, while_waiting=while_waiting):
         if not rec.duration_ms:
             raise FingerprintError(f"No known duration for {name}")
-        stored = cached_fingerprint(store, rec, retime)
+        stored = cached_fingerprint(store, rec, retime, span_s)
         if stored is not None:
             return points_of(stored)
         if skip is not None and skip():
@@ -613,6 +651,7 @@ def ensure_fingerprint(
 
         # A remote worker fingerprints on its node; the lock, the cache and the store stay here.
         compute = remote_ops.compute_fingerprint if current_placement() else compute_fingerprint
+        stretch: dict[str, Any] = {} if span_s is None else {"span_s": span_s}
         try:
             points = compute(
                 rec.canonical_path,
@@ -622,6 +661,7 @@ def ensure_fingerprint(
                 pause_check=pause_check,
                 retime=retime,
                 progress=progress,
+                **stretch,
             )
         except FingerprintStalledError:
             raise
@@ -633,9 +673,9 @@ def ensure_fingerprint(
             rec.id,
             size=rec.size,
             mtime_ns=rec.mtime_ns,
-            window=fingerprint_window(retime),
-            start_s=0.0,
-            length_s=window_s(rec.duration_ms),
+            window=fingerprint_window(retime, span_s),
+            start_s=0.0 if span_s is None else span_s[0],
+            length_s=_length_s(rec.duration_ms, span_s),
             algorithm=ALGORITHM,
             points=points.tobytes(),
         )

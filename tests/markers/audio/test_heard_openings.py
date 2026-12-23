@@ -4,26 +4,30 @@ the file settles, told by other episodes that have them as their intro, or that 
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import zlib
 from dataclasses import replace
+from datetime import timedelta
 
 import numpy as np
 import pytest
 
 from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.audio import season
+from media_preview_generator.markers.audio import fingerprint, season
 from media_preview_generator.markers.audio.matcher import pair_runs
 from media_preview_generator.markers.decide import (
     HEARD_OPENING_REASON,
+    LISTED_CHAPTER_REASON,
     LISTED_TITLES_REASON,
     LISTING_MOVED_REASON,
     DecisionStatus,
     TypeDecision,
 )
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
+from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.probe import MediaProbe
+from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION
 from media_preview_generator.markers.sources.server_markers import imported_detail
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
 from media_preview_generator.servers.base import ServerType
@@ -1038,3 +1042,360 @@ def test_a_seasons_intros_are_read_with_what_decided_them(store, episodes):
     found = store.season_intros(os.path.dirname(paths[0]))
     assert found[:2] == expected[:2]
     assert found[2][:2] == expected[2]
+
+
+FOUR = ("S01E01", "S01E02", "S01E03", "S01E04")
+
+
+def _whole(at_s: dict[int, float | None], length_s: float = 100.0, duration_ms: int = DUR):
+    """Each episode's whole sound, with the titles ``length_s`` long at the second given for it (None: without)."""
+
+    def sound(path: str) -> np.ndarray:
+        body = noise(zlib.crc32(os.path.basename(path).encode()), pts(duration_ms / 1000))
+        at = at_s[int(re.search(r"E(\d\d)", path).group(1))]
+        if at is not None:
+            Plant(TITLES, float(at), length_s).into(body, 0)
+        return body
+
+    return sound
+
+
+def _everywhere(at_s: float) -> dict[int, float | None]:
+    return {e: at_s for e in range(1, 10)}
+
+
+class _Late:
+    """A season of episodes with titles after 35% of the file, its openings fingerprinted."""
+
+    def __init__(self, store, paths, sound, duration_ms: int = DUR) -> None:
+        self.store, self.paths, self.sound, self.duration_ms = store, paths, sound, duration_ms
+        self.opening_points = int(fingerprint.window_s(duration_ms) / season.POINT_S)
+        with self.audio() as audio:
+            audio.duration_ms = duration_ms
+            ctx = _context(store, paths[0])
+            _run(ctx, paths[0], {"plex-1": ready_publisher()}, probe=MediaProbe(duration_ms, ()), stage="process")
+
+    def audio(self, **kwargs) -> Audio:
+        audio = Audio(points=lambda p: self.sound(p)[: self.opening_points], stretch_points=self.sound, **kwargs)
+        audio.duration_ms = self.duration_ms
+        return audio
+
+    def lists(self, *numbers: int, at_s: tuple[float, float], source: str = "introdb") -> None:
+        for number in numbers:
+            _answers(self.store, self.paths[number - 1], **{source: (int(at_s[0] * 1000), int(at_s[1] * 1000))})
+
+    def detect(self, number: int = 1, *, audio: Audio | None = None, **context) -> Audio:
+        """Season audio's run of an episode, its answer stored as the pipeline stores it."""
+        path = self.paths[number - 1]
+        rec = self.store.get_file(path)
+        cancel = context.pop("cancel_check", None)
+        with audio or self.audio() as used:
+            answer = season.detect_season_audio(rec, ctx=_context(self.store, path, **context), cancel_check=cancel)
+        self.store.replace_detector_answer(
+            rec.id,
+            {Source.SEASON_AUDIO: list(answer.candidates), Source.SEASON_AUDIO_PREVIOUS: []},
+            version=season.SEASON_AUDIO_ANSWER_VERSION,
+            run=(Source.SEASON_AUDIO, answer.signature),
+        )
+        return used
+
+    def due(self, number: int = 1, *, later: timedelta = timedelta(), **context) -> bool:
+        path = self.paths[number - 1]
+        redo = context.pop("redo_older", False)
+        ctx = _context(self.store, path, **context)
+        ctx.redo_older = redo
+        now = ctx.now() + later
+        ctx.now = lambda: now
+        return season.season_audio_due(self.store.get_file(path), ctx)
+
+    def intro(self, number: int = 1) -> list[tuple[int, int]]:
+        return _intro(self.store, self.paths[number - 1])
+
+
+@pytest.fixture
+def late(store, episodes):
+    def make(sound=None, names=FOUR, duration_ms: int = DUR) -> _Late:
+        return _Late(store, episodes(*names), sound or _whole(_everywhere(600.0)), duration_ms)
+
+    return make
+
+
+class TestIntroListedAfter35Percent:
+    @pytest.mark.parametrize(
+        "listed",
+        [(603.0, 690.0), (625.0, 725.0), (600.0, 700.0)],
+        ids=["shorter than the theme", "starts late and runs on", "exact"],
+    )
+    def test_the_titles_are_where_the_other_episodes_play_them(self, late, listed):
+        season_ = late()
+        season_.lists(1, 2, 3, 4, at_s=listed)
+        season_.detect()
+        decision = _decide(season_.store, season_.paths[0])[MarkerType.INTRO]
+        assert decision.reason.startswith(LISTED_TITLES_REASON)
+        assert set(decision.markers[0].decided_by) == {"introdb", "season_audio"}
+        assert season_.intro() == [(600, 700)]
+
+    def test_an_intro_chapter_is_a_listing_too(self, late):
+        season_ = late()
+        chapter = Candidate(MarkerType.INTRO, 600_000, 690_000, Source.CHAPTERS)
+        for path in season_.paths:
+            file_id = season_.store.get_file(path).id
+            season_.store.replace_evidence(file_id, Source.CHAPTERS, [chapter], version=CHAPTER_RULES_VERSION)
+        ctx_sources = (*ONLINE, "chapters", "season_audio")
+        season_.detect(sources=ctx_sources)
+        decision = _decide(season_.store, season_.paths[0], sources=ctx_sources)[MarkerType.INTRO]
+        assert decision.reason.startswith(LISTED_CHAPTER_REASON)
+
+    @pytest.mark.parametrize(
+        ("names", "at_s", "listed"),
+        [
+            (FOUR[:2], _everywhere(600.0), (600.0, 700.0)),
+            (FOUR, {1: 600.0, 2: 600.0, 3: None, 4: None}, (600.0, 700.0)),
+            (FOUR, _everywhere(600.0), (700.0, 800.0)),
+        ],
+        ids=["one other episode", "heard in one other", "listed beside the titles"],
+    )
+    def test_without_two_others_playing_whats_listed_it_stays_undecided(self, late, names, at_s, listed):
+        season_ = late(_whole(at_s), names=names)
+        season_.lists(*range(1, len(names) + 1), at_s=listed)
+        season_.detect()
+        assert season_.intro() == []
+
+    def test_others_that_open_on_the_titles_count_without_listings_of_their_own(self, late):
+        season_ = late(_whole({1: 600.0, 2: 100.0, 3: 200.0, 4: 300.0}))
+        season_.lists(1, at_s=(603.0, 690.0))
+        season_.detect()
+        assert season_.intro() == [(600, 700)]
+
+    @pytest.mark.parametrize(
+        ("theirs", "expected"),
+        [((), []), ((2,), []), ((2, 3), [(600, 700)])],
+        ids=["nobody says it is", "one", "both"],
+    )
+    def test_two_others_count_only_where_it_is_their_own_intro(self, late, theirs, expected):
+        # Tell Me Lies S01E04: people list a scene there, and its music comes back in two other episodes' scenes.
+        season_ = late(_whole({1: 600.0, 2: 100.0, 3: 200.0, 4: None}))
+        season_.lists(1, at_s=(603.0, 690.0))
+        for number in theirs:
+            season_.lists(number, at_s=(number * 100.0 - 100, number * 100.0))
+        season_.detect()
+        assert season_.intro() == expected
+
+    def test_two_others_whose_intro_is_elsewhere_dont_count(self, late):
+        season_ = late(_whole({1: 600.0, 2: 100.0, 3: 200.0, 4: None}))
+        season_.lists(1, at_s=(603.0, 690.0))
+        season_.lists(2, 3, at_s=(350.0, 440.0))
+        season_.detect()
+        assert season_.intro() == []
+
+    def test_the_others_titles_are_heard_in_their_own_stretches(self, late):
+        season_ = late(_whole({1: 600.0, 2: 800.0, 3: 950.0, 4: 1100.0}))
+        for number, at in enumerate((600.0, 800.0, 950.0, 1100.0), 1):
+            season_.lists(number, at_s=(at, at + 100))
+        audio = season_.detect()
+        assert len(audio.stretches) == 4
+        assert season_.intro() == [(600, 700)]
+
+    def test_a_long_files_titles_past_its_fingerprinted_start_are_heard(self, late):
+        duration_ms = 4_200_000
+        season_ = late(_whole(_everywhere(1020.0), duration_ms=duration_ms), duration_ms=duration_ms)
+        season_.lists(1, 2, 3, 4, at_s=(1020.0, 1110.0))
+        season_.detect()
+        # Before 35% of the file the usual rules decide: the part the listing and the sound share.
+        assert season_.intro() == [(1020, 1110)]
+
+    def test_the_same_season_in_another_order_ends_the_same(self, late):
+        def run(order):
+            season_ = late()
+            season_.lists(1, 2, 3, 4, at_s=(603.0, 690.0))
+            for _pass in range(2):
+                for number in order:
+                    if season_.due(number) or _pass == 0:
+                        season_.detect(number)
+            return [season_.intro(number) for number in (1, 2, 3, 4)]
+
+        first = run((1, 2, 3, 4))
+        assert first == [[(600, 700)]] * 4
+
+
+class TestListeningWhereListed:
+    def test_a_file_without_a_late_listing_runs_no_more_ffmpeg(self, late):
+        season_ = late()
+        season_.lists(1, at_s=(100.0, 160.0))
+        audio = season_.detect()
+        assert audio.stretches == [] and audio.computed == []
+        rec = season_.store.get_file(season_.paths[0])
+        stored = season_.store.get_detector_run(rec.id, Source.SEASON_AUDIO)
+        assert stored.partition("~")[2].partition("|")[0] == ""
+        assert season_.due() is False
+
+    def test_a_stretch_is_read_once_even_when_the_listing_moves_a_little(self, late):
+        season_ = late()
+        season_.lists(1, at_s=(603.0, 690.0))
+        assert [span for _path, span in season_.detect().stretches] == [(570.0, 150.0)]
+        season_.lists(1, at_s=(606.0, 688.0))
+        assert season_.detect().stretches == []
+
+    def test_the_other_episodes_stretches_are_read_only_beside_its_own(self, late):
+        season_ = late()
+        season_.lists(2, at_s=(603.0, 690.0))
+        assert season_.detect(1).stretches == []
+        season_.lists(1, at_s=(603.0, 690.0))
+        assert sorted(path for path, _span in season_.detect(1).stretches) == season_.paths[:2]
+
+    def test_a_stretch_that_cant_be_read_keeps_the_answer_and_is_tried_again_a_day_later(self, late):
+        season_ = late(_whole(_everywhere(100.0)))
+        season_.lists(1, at_s=(603.0, 690.0))
+        season_.detect(audio=season_.audio(fail_stretches={season_.paths[0]}))
+        rec = season_.store.get_file(season_.paths[0])
+        assert [c.source for c in season_.store.get_evidence(rec.id) if c.source is Source.SEASON_AUDIO]
+        assert season_.due() is False
+        assert season_.due(later=timedelta(days=1, minutes=1)) is True
+
+    def test_it_is_due_when_another_episode_gets_a_late_listing(self, late):
+        season_ = late()
+        season_.lists(1, at_s=(603.0, 690.0))
+        season_.detect()
+        assert season_.due() is False
+        season_.lists(2, at_s=(603.0, 690.0))
+        assert season_.due() is True
+
+    def test_it_is_due_when_a_listing_arrives(self, late):
+        season_ = late()
+        season_.detect()
+        season_.lists(1, at_s=(603.0, 690.0))
+        assert season_.due() is True
+
+    @pytest.mark.parametrize(("context", "due"), [({}, False), ({"redo_older": True}, True), ({"force": True}, True)])
+    def test_an_answer_from_before_listings_were_listened_to_waits_for_a_redo(self, late, context, due):
+        season_ = late(_whole(_everywhere(100.0)))
+        season_.detect()
+        rec = season_.store.get_file(season_.paths[0])
+        stored = season_.store.get_detector_run(rec.id, Source.SEASON_AUDIO)
+        season_.store.set_detector_run(rec.id, Source.SEASON_AUDIO, stored.replace("~", ""))
+        season_.lists(1, at_s=(603.0, 690.0))
+        assert season_.due(**context) is due
+
+    def test_an_older_answer_that_found_no_titles_is_due_when_the_listing_arrives(self, late):
+        season_ = late()
+        season_.detect()
+        rec = season_.store.get_file(season_.paths[0])
+        stored = season_.store.get_detector_run(rec.id, Source.SEASON_AUDIO)
+        season_.store.set_detector_run(rec.id, Source.SEASON_AUDIO, stored.replace("~", ""))
+        season_.lists(1, at_s=(603.0, 690.0))
+        assert season_.due() is True
+
+    def test_it_takes_a_worker_until_the_stretches_are_read(self, late):
+        season_ = late()
+        season_.lists(1, at_s=(603.0, 690.0))
+        rec = season_.store.get_file(season_.paths[0])
+
+        def needs():
+            with season_.audio():
+                return season.season_audio_needs_worker(rec, _context(season_.store, season_.paths[0]))
+
+        assert needs() is True
+        season_.detect()
+        assert needs() is False
+
+    def test_a_cancel_reads_no_stretch(self, late):
+        season_ = late()
+        season_.lists(1, 2, 3, at_s=(603.0, 690.0))
+        audio = season_.audio()
+        with pytest.raises(pipeline.DetectorUnavailableError):
+            season_.detect(audio=audio, cancel_check=lambda: bool(audio.stretches))
+        assert len(audio.stretches) == 1
+
+
+class TestListedStretches:
+    def _spots(self, store, episodes, *listed, duration_ms=DUR, source=Source.INTRODB, sources=(*ONLINE, "chapters")):
+        path = episodes("S01E01")[0]
+        stat = os.stat(path)
+        rec = store.upsert_file(
+            FileIdentity(path, stat.st_size, stat.st_mtime_ns),
+            duration_ms=duration_ms,
+            season_key=os.path.dirname(path),
+            is_movie=False,
+        )
+        found = [Candidate(MarkerType.INTRO, int(a * 1000), int(b * 1000), source) for a, b in listed]
+        store.replace_evidence(rec.id, source, found)
+        return season.listed_spots(_context(store, path, sources=sources), rec)
+
+    def test_widened_onto_the_grid(self, store, episodes):
+        assert self._spots(store, episodes, (603, 690)) == ((570.0, 150.0),)
+
+    def test_kept_inside_the_file(self, store, episodes):
+        assert self._spots(store, episodes, (1250, 1300)) == ((1200.0, 121.0),)
+
+    def test_overlapping_ones_are_one_and_no_more_than_three(self, store, episodes):
+        listed = [(500, 520), (540, 560), (700, 720), (850, 870), (1000, 1020)]
+        assert self._spots(store, episodes, *listed) == ((450.0, 150.0), (660.0, 90.0), (810.0, 90.0))
+
+    def test_a_long_files_early_listing_past_15_minutes_counts(self, store, episodes):
+        assert self._spots(store, episodes, (1020, 1110), duration_ms=4_200_000) == ((990.0, 150.0),)
+
+    @pytest.mark.parametrize(
+        ("listed", "kwargs"),
+        [
+            ((100, 190), {}),
+            ((600, 604), {}),
+            ((600, 1000), {}),
+            ((100, 190), {"source": Source.CHAPTERS}),
+            ((600, 690), {"source": Source.SERVER_MARKERS}),
+            ((600, 690), {"sources": ("theintrodb",)}),
+        ],
+        ids=["early", "too short", "too long", "early chapter", "a server's marker", "source off"],
+    )
+    def test_nothing_to_listen_to(self, store, episodes, listed, kwargs):
+        assert self._spots(store, episodes, listed, **kwargs) == ()
+
+
+class TestPipelineLateIntro:
+    def test_season_audio_runs_for_a_chapter_decided_alone_with_an_unheard_late_listing(self, late):
+        season_ = late()
+        season_.detect()
+        season_.lists(1, at_s=(603.0, 690.0))
+        rec = season_.store.get_file(season_.paths[0])
+        ctx = _context(season_.store, season_.paths[0])
+        chapter = Marker(MarkerType.INTRO, 10_000, 70_000, ("chapters",))
+        decided = {MarkerType.INTRO: TypeDecision(MarkerType.INTRO, DecisionStatus.DECIDED, (chapter,), None, "x")}
+        pending = functools.partial(
+            pipeline._detector_pending, ctx, rec, season_spec(), decided, frozenset({MarkerType.INTRO}), refresh=False
+        )
+        assert pending() is True
+        season_.detect()
+        assert pending() is False
+
+    def test_a_job_without_season_audio_keeps_the_intro_the_sound_decided_and_takes_no_new_one(self, late):
+        season_ = late()
+        season_.lists(1, 2, 3, 4, at_s=(603.0, 690.0))
+        season_.detect()
+        path = season_.paths[0]
+        assert _intro(season_.store, path, detectors=()) == []
+        rec = season_.store.get_file(path)
+        season_.store.save_decisions(rec.id, _decide(season_.store, path), settings_fingerprint="f")
+        assert _intro(season_.store, path, detectors=()) == [(600, 700)]
+
+    @pytest.mark.parametrize(
+        ("chapter_s", "expected"), [(None, (600, 690)), ((10.0, 70.0), (600, 690))], ids=["none", "chapter alone"]
+    )
+    def test_two_late_sources_decide_without_the_sound(self, late, chapter_s, expected):
+        season_ = late()
+        path = season_.paths[0]
+        season_.lists(1, at_s=(600.0, 690.0), source="introdb")
+        rec = season_.store.get_file(path)
+        season_.store.replace_evidence(
+            rec.id, Source.SKIPDB, [Candidate(MarkerType.INTRO, 600_300, 690_300, Source.SKIPDB)]
+        )
+        if chapter_s is not None:
+            chapter = Candidate(MarkerType.INTRO, int(chapter_s[0] * 1000), int(chapter_s[1] * 1000), Source.CHAPTERS)
+            season_.store.replace_evidence(rec.id, Source.CHAPTERS, [chapter])
+        sources = (*ONLINE, "chapters", "season_audio")
+        assert _intro(season_.store, path, sources=sources, detectors=()) == [expected]
+
+    def test_the_pause_reaches_each_stretch(self, late):
+        season_ = late()
+        season_.lists(1, 2, at_s=(603.0, 690.0))
+        audio = season_.detect()
+        assert len(audio.worker) == len(audio.stretches) == 2
+        assert all("pause_check" in run for run in audio.worker)

@@ -305,6 +305,7 @@ def intro_fingerprint(ctx: TaskContext, node_path: str, params: dict) -> dict:
     if ffmpeg is None:
         raise OpError(protocol.KIND_FAILED, "This node has no ffmpeg with chromaprint", error_type="FingerprintError")
     reporter = _Reporter(ctx)
+    span_s = tuple(params["span_s"]) if params.get("span_s") else None
     try:
         points = fingerprint.compute_fingerprint(
             node_path,
@@ -318,10 +319,12 @@ def intro_fingerprint(ctx: TaskContext, node_path: str, params: dict) -> dict:
                 if params.get("progress")
                 else None
             ),
+            span_s=span_s,
         )
     except fingerprint.FingerprintError as exc:
         raise _op_error(ctx, exc) from exc
-    return {"points": protocol.encode_array(points, "uint32")}
+    echo = {} if span_s is None else {"start_s": span_s[0]}
+    return {"points": protocol.encode_array(points, "uint32"), **echo}
 
 
 def intro_end_picture(ctx: TaskContext, node_path: str, params: dict) -> dict:

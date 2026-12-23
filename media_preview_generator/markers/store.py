@@ -2239,8 +2239,8 @@ class MarkerStore:
     ) -> bool:
         """Store a fingerprint computed from the file with identity ``(size, mtime_ns)``.
 
-        One that replaces a stored fingerprint (made another way: ``get_fingerprint`` refused it) also drops the matcher
-        runs cached with the old one.
+        One that replaces a stored fingerprint (made another way: ``get_fingerprint`` refused it) of a window the matcher
+        runs are matched from (the opening, its own or retimed) also drops the runs cached with the old one.
 
         Returns:
             False (nothing stored) when the file's row has another identity now: the file was replaced while ffmpeg
@@ -2253,7 +2253,8 @@ class MarkerStore:
             replaced = conn.execute(
                 "SELECT 1 FROM fingerprints WHERE file_id=? AND window=?", (file_id, window)
             ).fetchone()
-            if replaced:
+            matched_from = window == SEASON_PAIR_WINDOW or window.startswith(f"{SEASON_PAIR_WINDOW}@")
+            if replaced and matched_from:
                 conn.execute("DELETE FROM season_pair_runs WHERE file_a=? OR file_b=?", (file_id, file_id))
             conn.execute(
                 "INSERT OR REPLACE INTO fingerprints (file_id, window, start_s, length_s, algorithm, points) "
@@ -2291,6 +2292,21 @@ class MarkerStore:
         return StoredFingerprint(
             r["file_id"], r["window"], r["start_s"], r["length_s"], r["algorithm"], bytes(r["points"])
         )
+
+    def fingerprint_stretches(self, file_id: int, *, algorithm: int) -> list[StoredFingerprint]:
+        """The stretches of a file fingerprinted on their own (windows named ``SEASON_PAIR_WINDOW`` and ``:``), in the
+        order of their start."""
+        with self._reading() as conn:
+            rows = conn.execute(
+                "SELECT * FROM fingerprints WHERE file_id=? AND window LIKE ? AND algorithm=? ORDER BY start_s, window",
+                (file_id, f"{SEASON_PAIR_WINDOW}:%", algorithm),
+            ).fetchall()
+        return [
+            StoredFingerprint(
+                r["file_id"], r["window"], r["start_s"], r["length_s"], r["algorithm"], bytes(r["points"])
+            )
+            for r in rows
+        ]
 
     @read_memoised
     def has_fingerprint(
