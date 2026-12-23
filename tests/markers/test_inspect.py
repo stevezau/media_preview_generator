@@ -147,6 +147,15 @@ def test_plex_disabled_but_configured_is_checked_as_if_enabled(factory):
     server.get_server_status.assert_not_called()  # the report already carries the version
 
 
+def test_a_photo_library_is_not_selected_by_default(factory):
+    libraries = [Library(id="5", name="Phone", remote_paths=(), enabled=True, kind="photo")]
+    cfg = server_config("plex", ServerType.PLEX, markers=_plex_markers(enabled=False), libraries=libraries)
+
+    payload = inspect.server_status_payload(MagicMock(), cfg)
+
+    assert payload["libraries"] == [{"id": "5", "name": "Phone", "kind": "photo", "default_selected": False}]
+
+
 def test_plex_enabled_keeps_its_stored_confirmation_and_library_choice(factory):
     cfg = server_config("plex", ServerType.PLEX, markers=_plex_markers(enabled=True, library_ids=["1", "2"]))
     payload = inspect.server_status_payload(MagicMock(), cfg)

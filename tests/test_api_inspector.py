@@ -481,6 +481,19 @@ def test_file_without_a_preview_has_none_chosen(authed_client, servers, film):
     assert body["duration_ms"] is None
 
 
+@pytest.mark.parametrize(("kinds", "kind"), [(["photo"], "clip"), (["movie"], "movie"), (["photo", "movie"], "movie")])
+def test_file_is_a_clip_only_when_a_photo_library_alone_holds_it(authed_client, app, media, film, kinds, kind):
+    entry = _emby_entry(media)
+    entry["libraries"] = [
+        {"id": k, "name": k, "kind": k, "remote_paths": [str(media / "movies")], "enabled": True} for k in kinds
+    ]
+    get_settings_manager().set("media_servers", [entry])
+
+    body = authed_client.get("/api/inspector/file", query_string={"path": film}).get_json()
+
+    assert body["kind"] == kind
+
+
 def test_file_shows_the_pending_job_started_for_it(authed_client, servers, film):
     from media_preview_generator.web.jobs import get_job_manager
 

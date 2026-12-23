@@ -14,12 +14,13 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 from loguru import logger
 
 from ..plex_client import _build_episode_title, _extract_item_locations, retry_plex_call
-from ..servers.base import MediaServer, ServerConfig, ServerType, different_title
-from ..servers.plex import PlexServer, _listed_original_title, _plex_item_id
+from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig, ServerType, different_title
+from ..servers.plex import PlexServer, _listed_original_title, _plex_item_id, photo_videos_key
 from ._shared import _MediaServerProcessor, previews_library_ids
 from .registry import register_processor
 from .types import ProcessableItem
@@ -41,11 +42,12 @@ class PlexProcessor(_MediaServerProcessor):
     ) -> Iterator[ProcessableItem]:
         """Walk Plex sections for items added in the last ``lookback_hours``.
 
-        Uses the existing plexapi-flavoured ``section.search(filters=...)``
+        Movie and TV libraries use the existing plexapi-flavoured ``section.search(filters=...)``
         path with the same ``addedAt>>`` filter the historical Plex-only
         scanner used; falls back to a sort-by-addedAt scan + client-side
         filter when the filter syntax isn't supported (some plexapi/PMS
-        combinations reject it for certain section types).
+        combinations reject it for certain section types). A photo library's videos
+        come from :func:`photo_videos_key`, which filters and sorts by itself.
         """
         client = PlexServer(server_config)
         try:
@@ -81,16 +83,22 @@ class PlexProcessor(_MediaServerProcessor):
                 continue
 
             metadata_type = getattr(section, "METADATA_TYPE", "")
-            if metadata_type not in {"movie", "episode"}:
+            if metadata_type not in {"movie", "episode", PHOTO_LIBRARY_KIND}:
+                continue
+            if metadata_type == PHOTO_LIBRARY_KIND and wanted_ids is None:
+                # Photo libraries start off, and with no saved library list nobody has switched one on.
                 continue
             libtype = "movie" if metadata_type == "movie" else "episode"
+            if metadata_type == PHOTO_LIBRARY_KIND:
+                # One request already filters and sorts, so the fallback below only repeats it.
+                key = photo_videos_key(section_id, sort="addedAt:desc", added_since=int(cutoff.timestamp()))
+                by_date = newest_first = partial(plex.fetchItems, key)
+            else:
+                by_date = partial(section.search, libtype=libtype, filters={"addedAt>>": cutoff})
+                newest_first = partial(section.search, libtype=libtype, sort="addedAt:desc")
 
             try:
-                results = retry_plex_call(
-                    section.search,
-                    libtype=libtype,
-                    filters={"addedAt>>": cutoff},
-                )
+                results = retry_plex_call(by_date)
             except Exception as exc:  # noqa: BLE001
                 logger.debug(
                     "Plex addedAt filter failed on {!r} ({}); falling back to sort-by-addedAt scan",
@@ -98,11 +106,7 @@ class PlexProcessor(_MediaServerProcessor):
                     exc,
                 )
                 try:
-                    results = retry_plex_call(
-                        section.search,
-                        libtype=libtype,
-                        sort="addedAt:desc",
-                    )
+                    results = retry_plex_call(newest_first)
                 except Exception as exc2:  # noqa: BLE001
                     logger.warning(
                         "Recently-added scan: could not search Plex library {!r} ({}: {}). "
@@ -128,7 +132,9 @@ class PlexProcessor(_MediaServerProcessor):
                 locations = _extract_item_locations(item)
                 if not locations:
                     continue
-                title = _build_episode_title(item) if libtype == "episode" else str(getattr(item, "title", "") or "")
+                title = (
+                    _build_episode_title(item) if metadata_type == "episode" else str(getattr(item, "title", "") or "")
+                )
                 # Use the bare ratingKey, not item.key. PlexAPI's m.key is the
                 # URL "/library/metadata/<id>"; passing that downstream would
                 # double the prefix when PlexBundleAdapter builds

@@ -16,6 +16,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable, Collection, Iterator
+from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -27,6 +28,7 @@ from ..config import resolve_frame_interval
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..utils import redact_secrets
 from .base import (
+    PHOTO_LIBRARY_KIND,
     ConnectionResult,
     FlagTarget,
     HealthCheckIssue,
@@ -45,6 +47,7 @@ if TYPE_CHECKING:
     import xml.etree.ElementTree as ET
 
     from ..config import Config
+    from ..search import SearchQuery
 
 # Each library's own "Intro markers" / "Credits markers" setting (Edit library → Advanced). Plex detects in a library
 # only when this is on AND the server-wide ``Generate…MarkerBehavior`` pref isn't ``never``. While it is off, Plex also
@@ -130,6 +133,32 @@ def _pref_bool(value: Any) -> bool | None:
     return None
 
 
+def photo_videos_key(section_key: str | int, *, sort: str, added_since: int = 0) -> str:
+    """The Plex request that lists every video in a photo library.
+
+    Without the ``addedAt>>`` filter Plex leaves out every video inside an album, and plexapi's ``section.search``
+    refuses filters and sorts for clips. The id keeps pages from overlapping: many clips share one added time.
+
+    Args:
+        section_key: The library section's key.
+        sort: Plex sort, e.g. ``addedAt:desc``.
+        added_since: Unix time the videos must be newer than; 0 lists them all.
+    """
+    return f"/library/sections/{section_key}/all?type=12&addedAt>>={added_since}&sort={sort},id:asc"
+
+
+def _search_hubs(plex: Any, query: SearchQuery, limit: int) -> list[Any]:
+    """Ask Plex's own search for a query.
+
+    The cleaned-up query has spaces for underscores, but Plex treats ``IMG_5858`` (how phones name videos) as one word
+    and finds it only with the underscore. So a query with one is tried as typed first.
+    """
+    from ..plex_client import retry_plex_call
+
+    as_typed = retry_plex_call(plex.search, query=query.raw.strip(), limit=limit) if "_" in query.raw else []
+    return as_typed or retry_plex_call(plex.search, query=query.title, limit=limit)
+
+
 def _search_in_pages(section: Any, retry: Callable[..., Any], search_kwargs: dict[str, Any]) -> Iterator[Any]:
     """Yield a library section's items, asking Plex for one page at a time.
 
@@ -138,15 +167,19 @@ def _search_in_pages(section: Any, retry: Callable[..., Any], search_kwargs: dic
     Args:
         section: The plexapi library section to list.
         retry: ``retry_plex_call``, applied to each page request.
-        search_kwargs: Extra ``section.search()`` arguments (sort, libtype).
+        search_kwargs: Extra ``section.search()`` arguments (sort, libtype). A photo library uses only ``sort``.
 
     Yields:
         plexapi items in the order Plex returns them.
     """
     start = 0
+    fetch: Callable[..., Any] = section.search
+    if section.METADATA_TYPE == PHOTO_LIBRARY_KIND:
+        key = photo_videos_key(section.key, sort=search_kwargs.get("sort", "addedAt:asc"))
+        fetch, search_kwargs = partial(section._server.fetchItems, key), {}
     while True:
         page = retry(
-            section.search,
+            fetch,
             container_start=start,
             container_size=_LIST_ITEMS_PAGE_SIZE,
             maxresults=_LIST_ITEMS_PAGE_SIZE,
@@ -475,7 +508,8 @@ class PlexServer(MediaServer):
             elif selected_titles:
                 enabled = section_title.lower() in selected_titles
             else:
-                enabled = True
+                # A photo library can hold thousands of phone videos, so the user switches it on.
+                enabled = getattr(section, "METADATA_TYPE", None) != PHOTO_LIBRARY_KIND
             libraries.append(
                 Library(
                     id=section_key,
@@ -1596,7 +1630,7 @@ class PlexServer(MediaServer):
             search_kwargs["sort"] = "addedAt:asc"
         if target.METADATA_TYPE == "episode":
             search_kwargs["libtype"] = "episode"
-        elif target.METADATA_TYPE != "movie":
+        elif target.METADATA_TYPE not in ("movie", PHOTO_LIBRARY_KIND):
             logger.info(
                 "Skipping Plex library {} (unsupported METADATA_TYPE={})",
                 target.title,
@@ -1687,7 +1721,7 @@ class PlexServer(MediaServer):
         try:
             # searchHubs returns Hub objects (one per type — movies,
             # shows, episodes, actors…); each hub contains items.
-            hubs = retry_plex_call(plex.search, query=sq.title, limit=limit)
+            hubs = _search_hubs(plex, sq, limit)
         except Exception as exc:
             logger.warning(
                 "Plex search for {!r} failed ({}: {}). Verify Plex is reachable; falling back to "
@@ -1827,7 +1861,7 @@ class PlexServer(MediaServer):
 
         plex = self._connect()
         try:
-            hubs = retry_plex_call(plex.search, query=sq.title, limit=limit)
+            hubs = _search_hubs(plex, sq, limit)
         except Exception as exc:
             logger.warning(
                 "Plex suggestion search for {!r} failed ({}: {}). Returning no results so the "
@@ -1902,7 +1936,7 @@ class PlexServer(MediaServer):
                 )
                 continue
 
-            kind = "episode" if obj_type == "episode" else "movie"
+            kind = obj_type if obj_type in ("episode", "clip") else "movie"
             title = _build_episode_title(m) if kind == "episode" else (getattr(m, "title", "") or "")
             _emit(
                 MediaSuggestion(
@@ -2036,12 +2070,13 @@ class PlexServer(MediaServer):
             return
 
         # Plex's file= filter is scoped per (section_key, type_id). Movie
-        # libraries use type=1, TV libraries use type=4 (episodes); other
-        # METADATA_TYPEs (artist/photo/etc.) don't host video for previews
-        # and are skipped.
+        # libraries use type=1, TV libraries use type=4 (episodes), photo
+        # libraries type=12 (their videos); other METADATA_TYPEs (artist etc.)
+        # don't host video for previews and are skipped.
         type_id_for_section = {
             "movie": 1,
             "episode": 4,
+            PHOTO_LIBRARY_KIND: 12,
         }
         # Respect the user's enabled-library selection. The
         # legacy ``_search_by_file_path`` in plex_client.py honours
@@ -2068,7 +2103,8 @@ class PlexServer(MediaServer):
                 return str(getattr(section, "title", "")).strip().lower() in selected_library_titles
             return True
 
-        for section in sections:
+        # Photo libraries last, as in ``ownership._library_matches``: a file also in a movie library is that movie first.
+        for section in sorted(sections, key=lambda s: getattr(s, "METADATA_TYPE", "") == PHOTO_LIBRARY_KIND):
             if not _is_selected(section):
                 continue
             section_key = getattr(section, "key", None)

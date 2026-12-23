@@ -17,7 +17,7 @@ from typing import Any, cast
 
 from loguru import logger
 
-from ..servers.base import ServerConfig, ServerType
+from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch, apply_path_mappings
 from . import share
 from .audio.season import season_group, season_size, season_videos
@@ -384,7 +384,7 @@ def server_status_payload(server: Any, config: ServerConfig) -> dict:
                 "id": lib.id,
                 "name": lib.name,
                 "kind": lib.kind,
-                "default_selected": not is_sports_library(lib.name, lib.kind),
+                "default_selected": lib.kind != PHOTO_LIBRARY_KIND and not is_sports_library(lib.name, lib.kind),
             }
             for lib in config.libraries
         ],

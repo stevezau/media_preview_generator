@@ -324,6 +324,22 @@ class TestPlexTab:
         )
         expect(_lib_toggle(authed_page, "1")).to_be_visible()
 
+    def test_photo_library_is_not_selectable(self, authed_page: Page, app_url: str) -> None:
+        server = _plex_server(_plex_markers_on(["1", "phone"]))
+        server["libraries"].append(
+            {"id": "phone", "name": "Phone", "kind": "photo", "enabled": True, "remote_paths": []}
+        )
+        _mock_server_page(authed_page, server, _status(server, "ready", "", _plex_ready_details()))
+        _open_tab(authed_page, app_url, server)
+        _wait_for_status(authed_page)
+        _switch_tab(authed_page, "libraries")
+        cell = authed_page.locator("#editLibraryList tr[data-lib-id='phone'] .markers-lib-cell")
+        expect(cell).to_contain_text("Not supported")
+        expect(cell.locator("span")).to_have_attribute("title", "Intro & Credits supports movie and TV libraries only")
+        expect(cell.locator("input")).to_have_count(0)
+        body = _save_and_read_put(authed_page, "plex-1")
+        assert body["markers"]["library_ids"] == ["1"]
+
     def test_detection_on_with_keep_plex_says_plexs_markers_are_kept(self, authed_page: Page, app_url: str) -> None:
         server = _plex_server(
             {

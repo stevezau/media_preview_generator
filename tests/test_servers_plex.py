@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import json
 import re
-from unittest.mock import MagicMock, patch
+from datetime import datetime
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 import requests
@@ -814,6 +815,19 @@ class TestResolveOnePath:
 
         file = "/media/tv/Show/S01E01-E02.mkv"
         assert list(plex_wrapper._items_at_path(file)) == [("5", file), ("6", file), ("70", file)]
+
+    def test_a_movie_item_comes_before_the_photo_librarys_copy(self, plex_wrapper):
+        file = "/media/home/a.mp4"
+        plex = MagicMock()
+        plex.library.sections.return_value = [
+            self._section(key="1", metadata_type="photo"),
+            self._section(key="2", metadata_type="movie"),
+        ]
+        keys = {"/library/sections/1/all?type=12": "10", "/library/sections/2/all?type=1": "20"}
+        plex.fetchItems.side_effect = lambda ekey: [self._item(rating_key=keys[ekey.split("&")[0]], file_path=file)]
+        plex_wrapper._plex = plex
+
+        assert list(plex_wrapper._items_at_path(file)) == [("20", file), ("10", file)]
 
     def test_empty_path_returns_none_without_querying(self, plex_wrapper):
         plex = MagicMock()
@@ -3608,3 +3622,187 @@ class TestEpisodeIdentity:
         assert plex_server_under_test._section_show_ordering("7") is None
         assert plex_server_under_test._section_show_ordering("7") is None
         assert conn.query.call_count == 1
+
+
+class TestPhotoLibraries:
+    """Videos in a Plex photo library are listed as clips (type 12), albums included."""
+
+    @staticmethod
+    def _key(sort: str, since: int = 0) -> str:
+        return f"/library/sections/5/all?type=12&addedAt>>={since}&sort={sort},id:asc"
+
+    def test_the_listing_key_filters_on_added_date_and_breaks_ties_on_the_id(self):
+        from media_preview_generator.servers.plex import photo_videos_key
+
+        assert photo_videos_key(5, sort="addedAt:desc") == self._key("addedAt:desc")
+        assert photo_videos_key("5", sort="addedAt:asc", added_since=1700000000) == self._key("addedAt:asc", 1700000000)
+
+    @staticmethod
+    def _wrapper(mock_config, names: list[str]):
+        from types import SimpleNamespace
+
+        wrapper = PlexServer(mock_config)
+        section = MagicMock()
+        section.key = 5
+        section.title = "Phone"
+        section.METADATA_TYPE = "photo"
+        clips = [
+            SimpleNamespace(
+                ratingKey=i,
+                title=name,
+                year=2024,
+                addedAt=datetime(2026, 1, i),
+                locations=[f"/photos/{name}.mp4"],
+                media=[SimpleNamespace(parts=[SimpleNamespace(hash=f"h{i}", file=f"/photos/{name}.mp4")])],
+            )
+            for i, name in enumerate(names, start=1)
+        ]
+        section._server.fetchItems.side_effect = lambda ekey, *, container_start, container_size, maxresults: clips[
+            container_start : container_start + min(container_size, maxresults)
+        ]
+        plex = MagicMock()
+        plex.library.sections.return_value = [section]
+        wrapper._plex = plex
+        return wrapper, section
+
+    @pytest.mark.parametrize(
+        ("sort_by", "sort"), [("newest", "addedAt:desc"), ("oldest", "addedAt:asc"), (None, "addedAt:asc")]
+    )
+    def test_listing_pages_through_the_clip_key(self, mock_config, monkeypatch, sort_by, sort):
+        monkeypatch.setattr("media_preview_generator.servers.plex._LIST_ITEMS_PAGE_SIZE", 2)
+        wrapper, section = self._wrapper(mock_config, ["a", "b", "c"])
+
+        items = list(wrapper.list_items("5", sort_by=sort_by))
+
+        assert [i.remote_path for i in items] == [f"/photos/{n}.mp4" for n in "abc"]
+        assert section._server.fetchItems.call_args_list == [
+            call(self._key(sort), container_start=start, container_size=2, maxresults=2) for start in (0, 2)
+        ]
+        section.search.assert_not_called()
+
+    def test_a_listed_clip_carries_its_id_hash_and_kind(self, mock_config):
+        wrapper, _section = self._wrapper(mock_config, ["a"])
+
+        (item,) = wrapper.list_items("5")
+
+        assert (item.id, item.library_id, item.title, item.media_type) == ("1", "5", "a", "photo")
+        assert item.remote_path == "/photos/a.mp4"
+        assert item.bundle_metadata == (("h1", "/photos/a.mp4"),)
+        assert item.added_at is not None
+        assert item.original_title is None and item.series_id is None and item.season_number is None
+
+    def test_a_music_library_is_still_skipped(self, mock_config):
+        wrapper, section = self._wrapper(mock_config, ["a"])
+        section.METADATA_TYPE = "track"
+
+        assert list(wrapper.list_items("5")) == []
+        section.search.assert_not_called()
+        section._server.fetchItems.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("metadata_type", "type_id"), [("photo", 12), ("movie", 1), ("episode", 4), ("track", None)]
+    )
+    def test_the_path_lookup_asks_for_the_librarys_video_type(self, mock_config, metadata_type, type_id):
+        wrapper = PlexServer(mock_config)
+        mock_config.plex_library_ids = []
+        mock_config.plex_libraries = []
+        section = MagicMock()
+        section.key = 5
+        section.METADATA_TYPE = metadata_type
+        plex = MagicMock()
+        plex.library.sections.return_value = [section]
+        plex.fetchItems.return_value = []
+        wrapper._plex = plex
+
+        wrapper._resolve_one_path("/photos/a.mp4")
+
+        keys = [c.args[0] for c in plex.fetchItems.call_args_list]
+        assert keys == ([] if type_id is None else [f"/library/sections/5/all?type={type_id}&file=a.mp4"])
+
+    @pytest.mark.parametrize(
+        ("metadata_type", "enabled"), [("photo", False), ("movie", True), ("episode", True), ("track", True)]
+    )
+    def test_with_no_saved_choice_only_photo_libraries_start_off(self, mock_config, metadata_type, enabled):
+        mock_config.plex_libraries = []
+        mock_config.plex_library_ids = []
+        wrapper = PlexServer(mock_config)
+        section = MagicMock()
+        section.key = 5
+        section.title = "Library"
+        section.locations = []
+        section.METADATA_TYPE = metadata_type
+        wrapper._plex = MagicMock()
+        wrapper._plex.library.sections.return_value = [section]
+
+        (lib,) = wrapper.list_libraries()
+
+        assert (lib.kind, lib.enabled) == (metadata_type, enabled)
+
+    @pytest.mark.parametrize("saved", [True, False])
+    def test_a_saved_choice_wins_for_a_photo_library(self, saved):
+        from media_preview_generator.servers.base import Library, ServerConfig
+
+        cfg = ServerConfig(
+            id="plex-1",
+            type=ServerType.PLEX,
+            name="Plex",
+            enabled=True,
+            url="http://plex:32400",
+            auth={"token": "t"},
+            libraries=[Library("5", "Phone", (), enabled=saved, kind="photo")],
+        )
+        wrapper = PlexServer(cfg)
+        section = MagicMock()
+        section.key = 5
+        section.title = "Phone"
+        section.locations = []
+        section.METADATA_TYPE = "photo"
+        wrapper._plex = MagicMock()
+        wrapper._plex.library.sections.return_value = [section]
+
+        (lib,) = wrapper.list_libraries()
+
+        assert lib.enabled is saved
+
+
+class TestSearchForUnderscoredTitle:
+    """Phones name videos ``IMG_5858``, and Plex finds that title only when the underscore is kept."""
+
+    @staticmethod
+    def _plex(titles: list[str]) -> MagicMock:
+        def video(title: str) -> MagicMock:
+            path = f"/photos/{title}.MOV"
+            part = MagicMock(file=path)
+            return MagicMock(
+                title=title,
+                type="clip",
+                METADATA_TYPE="clip",
+                ratingKey=16,
+                librarySectionID=1,
+                year=2024,
+                locations=[path],
+                media=[MagicMock(parts=[part])],
+            )
+
+        def search(query: str, limit: int) -> list[MagicMock]:
+            return [video(title) for title in titles if title.lower().startswith(query.lower())]
+
+        return MagicMock(search=MagicMock(side_effect=search))
+
+    @pytest.mark.parametrize("method", ["search_items", "search_suggestions"])
+    @pytest.mark.parametrize(
+        ("typed", "title", "asked"),
+        [
+            ("IMG_5858", "IMG_5858", ["IMG_5858"]),
+            ("Beach_Day", "Beach Day", ["Beach_Day", "beach day"]),
+            ("Beach Day", "Beach Day", ["beach day"]),
+        ],
+    )
+    def test_finds_it(self, plex_wrapper, method, typed, title, asked):
+        fake_plex = self._plex([title])
+        with patch.object(PlexServer, "_connect", return_value=fake_plex):
+            found = getattr(plex_wrapper, method)(typed, limit=10)
+
+        assert [hit.title for hit in found] == [title]
+        assert method == "search_items" or found[0].kind == "clip"
+        assert [call.kwargs["query"] for call in fake_plex.search.call_args_list] == asked

@@ -4004,21 +4004,105 @@ class TestMigrateToV25:
 
         assert settings_manager.get("results_versions")["loudness"]["seen"] == [1]
 
-    def test_schema_version_is_25_and_no_migration_card(self, settings_manager):
+    def test_the_schema_step_runs_once_with_no_migration_card(self, settings_manager):
         from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
 
-        assert _CURRENT_SCHEMA_VERSION == 25
         settings_manager.apply_changes(updates={"_schema_version": 24})
 
         _migrate_schema(settings_manager)
 
-        assert settings_manager.get("_schema_version") == 25
+        assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
         assert settings_manager.get("_pending_migration_notice") is None
 
-    def test_downgrade_from_25_refused(self, settings_manager):
-        from media_preview_generator.upgrade import SchemaDowngradeError, _migrate_schema
+    def test_downgrade_from_a_newer_version_refused(self, settings_manager):
+        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, SchemaDowngradeError, _migrate_schema
 
-        settings_manager.apply_changes(updates={"_schema_version": 26})
+        settings_manager.apply_changes(updates={"_schema_version": _CURRENT_SCHEMA_VERSION + 1})
 
         with pytest.raises(SchemaDowngradeError):
             _migrate_schema(settings_manager)
+
+
+def _server_with_libraries(server_type: str, libraries) -> dict:
+    return {**_plex_entry(f"{server_type}-1", server_type, None, server_type), "libraries": libraries}
+
+
+def _library(lib_id: str, kind, **extra) -> dict:
+    return {"id": lib_id, "name": lib_id, "remote_paths": [], "kind": kind, **extra}
+
+
+class TestMigrateToV26:
+    """v26 switches off Plex photo libraries, whose Previews switch did nothing until now."""
+
+    OLD = [_library("1", "movie", enabled=True), _library("5", "photo", enabled=True), _library("6", "photo")]
+
+    @staticmethod
+    def _enabled(settings_manager, index: int = 0) -> list:
+        return [lib.get("enabled") for lib in settings_manager.get("media_servers")[index]["libraries"]]
+
+    def test_plex_photo_libraries_are_switched_off_including_ones_with_no_switch_saved(self, settings_manager):
+        from media_preview_generator.upgrade import _migrate_to_v26
+
+        settings_manager.apply_changes(updates={"media_servers": [_server_with_libraries("plex", self.OLD)]})
+
+        notes = _migrate_to_v26(settings_manager)
+
+        assert self._enabled(settings_manager) == [True, False, False]
+        assert notes and notes[0].startswith("v26:")
+
+    @pytest.mark.parametrize("server_type", ["Plex", " PLEX "])
+    def test_a_hand_edited_server_type_counts_as_the_app_reads_it(self, settings_manager, server_type):
+        from media_preview_generator.upgrade import _migrate_to_v26
+
+        server = {**_server_with_libraries("plex", self.OLD), "type": server_type}
+        settings_manager.apply_changes(updates={"media_servers": [server]})
+
+        assert _migrate_to_v26(settings_manager)
+        assert self._enabled(settings_manager) == [True, False, False]
+
+    def test_an_already_migrated_file_is_left_alone(self, settings_manager):
+        from media_preview_generator.upgrade import _migrate_to_v26
+
+        servers = [_server_with_libraries("plex", [_library("5", "photo", enabled=False)])]
+        settings_manager.apply_changes(updates={"media_servers": servers})
+
+        assert _migrate_to_v26(settings_manager) == []
+        assert settings_manager.get("media_servers") == servers
+
+    @pytest.mark.parametrize("server_type", ["emby", "jellyfin"])
+    def test_emby_and_jellyfin_are_untouched(self, settings_manager, server_type):
+        from media_preview_generator.upgrade import _migrate_to_v26
+
+        servers = [_server_with_libraries(server_type, self.OLD)]
+        settings_manager.apply_changes(updates={"media_servers": servers})
+
+        assert _migrate_to_v26(settings_manager) == []
+        assert settings_manager.get("media_servers") == servers
+
+    @pytest.mark.parametrize("libraries", [None, "garbage", 3, ["garbage", None], [], {}])
+    def test_missing_or_odd_libraries_are_left_as_they_are(self, settings_manager, libraries):
+        from media_preview_generator.upgrade import _migrate_to_v26
+
+        servers = [_server_with_libraries("plex", libraries), "garbage"]
+        settings_manager.apply_changes(updates={"media_servers": servers})
+
+        assert _migrate_to_v26(settings_manager) == []
+        assert settings_manager.get("media_servers") == servers
+
+    def test_no_servers_is_nothing_to_do(self, settings_manager):
+        from media_preview_generator.upgrade import _migrate_to_v26
+
+        assert _migrate_to_v26(settings_manager) == []
+
+    def test_the_schema_step_runs_from_25_and_tells_the_user(self, settings_manager):
+        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+
+        settings_manager.apply_changes(
+            updates={"_schema_version": 25, "media_servers": [_server_with_libraries("plex", self.OLD)]}
+        )
+
+        _migrate_schema(settings_manager)
+
+        assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+        assert self._enabled(settings_manager) == [True, False, False]
+        assert settings_manager.get("_pending_migration_notice")["notes"] == [_USER_FACING_NOTES[26]]
