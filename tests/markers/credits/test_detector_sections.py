@@ -253,6 +253,15 @@ class TestStoryTextTakenForTheRoll:
         result, _ = run(monkeypatch, video, words, roll_s=700.0, is_episode=True)
         assert [section.start_s for section in result.sections] == starts
 
+    def test_captions_with_job_titles_never_pull_the_start_back_over_the_story(self, monkeypatch) -> None:
+        # Undercover Billionaire: two people's captions before the roll, which the normal reads miss.
+        video = video_of((640, 800, (3, 10.0)))
+        captions = spoken((650, 670, ["RJ MESSENGER", "Director of BBQ"]),
+                          (685, 700, ["KATHI DANIELSON", "Producer, Erie Rib Fest"]))  # fmt: skip
+        result, _ = run(monkeypatch, video, captions, roll_s=740.0, roll_end_s=800.0, is_episode=True)
+        assert result.start_s == 740.0
+        assert "director" in result.sections[0].words
+
     def test_an_audio_list_that_cant_be_read_keeps_the_credits(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def fail(path: str, **_: Any) -> list:
             raise ProbeError("no ffprobe")

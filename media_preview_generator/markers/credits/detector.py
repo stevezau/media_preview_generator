@@ -1755,7 +1755,10 @@ def _sections(
         if has_roll and short and not proof.proven:
             has_roll = False
         elif has_roll and is_episode and not proof.proven and rule_j.keeps_a_scene_after(roll_end_s, duration_s):
-            proof, story_text, in_doubt = prove_roll([at_s for at_s in times if at_s <= roll_end_s] or times)
+            in_roll, story_text, in_doubt = prove_roll([at_s for at_s in times if at_s <= roll_end_s] or times)
+            # The added reads tell whether the roll stays, never where it starts: captions of people with their jobs
+            # ("Director of Beer") read as credits, and would pull the story between them into the section.
+            proof = dataclasses.replace(in_roll, first_credit_s=proof.first_credit_s)
             has_roll = not story_text
         if not (proof.proven or has_roll):
             continue
