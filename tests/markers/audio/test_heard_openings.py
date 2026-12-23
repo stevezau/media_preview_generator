@@ -48,7 +48,7 @@ def _points(titles: dict[int, tuple[float, float] | None], length_s: float = 18.
 @pytest.fixture
 def episodes(tmp_path):
     def make(*names: str) -> list[str]:
-        folder = tmp_path / "media" / "tv" / "Show (2011) {tvdb-1}" / "Season 01"
+        folder = tmp_path / "media" / "tv" / "Show (2011) {tvdb-1}" / f"Season {names[0][1:3]}"
         folder.mkdir(parents=True, exist_ok=True)
         paths = [folder / f"Show (2011) - {name}.mkv" for name in names]
         for size, path in enumerate(paths, 100):
@@ -58,13 +58,13 @@ def episodes(tmp_path):
     return make
 
 
-def _context(store, path, *, sources=(*ONLINE, "season_audio"), detectors=None):
+def _context(store, path, *, sources=(*ONLINE, "season_audio"), detectors=None, force=False):
     settings = {
         "sources": [{"id": name, "enabled": name in sources} for name in (*ONLINE, "season_audio")],
         "detect": {"intro": True, "credits": False},
     }
     detectors = (season_spec(),) if detectors is None else detectors
-    return _ctx(store, _registry(path, ServerType.PLEX), detectors=detectors, settings_raw=settings)
+    return _ctx(store, _registry(path, ServerType.PLEX), detectors=detectors, settings_raw=settings, force=force)
 
 
 def _fingerprint(store, paths, points, *, rates=None, fail=None) -> None:
@@ -214,9 +214,10 @@ class TestListedOpeningHeardInTheSeason:
         compared = []
         monkeypatch.setattr(season, "pair_runs", lambda *args: compared.append(1) or pair_runs(*args))
         with ctx._running(paths[0]):
-            for _ in range(3):
-                assert pipeline._decide(ctx, rec, frozenset({MarkerType.INTRO}))[MarkerType.INTRO].markers
-        assert len(compared) == 5
+            assert pipeline._decide(ctx, rec, frozenset({MarkerType.INTRO}))[MarkerType.INTRO].markers
+            first = len(compared)
+            assert pipeline._decide(ctx, rec, frozenset({MarkerType.INTRO}))[MarkerType.INTRO].markers
+        assert first > 0 and len(compared) == first
 
     def test_a_listing_that_changed_since_is_heard_again(self, store, episodes):
         paths = episodes(*SIX)
@@ -228,8 +229,11 @@ class TestListedOpeningHeardInTheSeason:
         _answers(store, paths[0], introdb=(0, 11_000))
         assert _intro(store, paths[0]) == []
 
-    @pytest.mark.parametrize("known", [True, False], ids=["decided-before", "never-decided"])
-    def test_it_stays_when_the_others_are_deleted(self, store, episodes, known):
+    @pytest.mark.parametrize(
+        ("known", "force"), [(True, False), (True, True), (False, False)],
+        ids=["decided-before", "re-detected", "never-decided"],
+    )  # fmt: skip
+    def test_it_stays_when_the_others_are_deleted(self, store, episodes, known, force):
         paths = episodes(*SIX)
         _fingerprint(store, paths, _points(_at_the_start(1, 2, 3)))
         _answers(store, paths[0], introdb=(0, 18_000))
@@ -237,7 +241,7 @@ class TestListedOpeningHeardInTheSeason:
             store.save_decisions(store.get_file(paths[0]).id, _decide(store, paths[0]), settings_fingerprint="f")
         for path in paths[1:]:
             os.remove(path)
-        assert _intro(store, paths[0]) == ([(0, 18)] if known else [])
+        assert _intro(store, paths[0], force=force) == ([(0, 18)] if known and not force else [])
 
 
 class TestOpeningOthersPlayAfterAScene:
@@ -297,7 +301,35 @@ class TestOpeningOthersPlayAfterAScene:
         paths = episodes(*SIX)
         self._season(store, paths, _at_the_start(1) | {2: (40.0, 0.0), 3: (75.0, 0.0)})
         reason = _decide(store, paths[0])[MarkerType.INTRO].reason
-        assert reason.startswith("two other episodes of the season play the same sound after their opening scene; ")
+        assert reason.startswith("two other episodes of the show play the same sound after their opening scene; ")
+
+    @pytest.mark.parametrize(
+        ("own_season", "other_season", "intro"),
+        [
+            ({}, {4: 40.0, 7: 75.0}, [(0, 14)]),
+            ({}, {4: 40.0, 5: 75.0}, [(0, 14)]),
+            ({2: 40.0}, {4: 75.0}, [(0, 14)]),
+            ({}, {4: 40.0}, []),
+        ],
+        ids=["two-of-another-season", "one-asked-first-and-its-neighbour", "one-of-each", "one-of-another-season"],
+    )
+    def test_the_shows_other_seasons_count_too(self, store, episodes, own_season, other_season, intro):
+        """Every episode of a season can open on the titles, while the next plays them after a scene (Mayday)."""
+        others = episodes(*(f"S02E{e:02d}" for e in range(1, 14)))
+        _fingerprint(store, others, _points({e: (other_season.get(e, 0.0), 0.0) for e in range(1, 14)}, length_s=14.0))
+        paths = episodes(*SIX)
+        self._season(store, paths, {e: (own_season.get(e, 0.0), 0.0) for e in range(1, 7)})
+        assert _intro(store, paths[0]) == intro
+
+    def test_an_episode_checked_before_the_other_season_is_asked_again(self, store, episodes):
+        paths = episodes(*SIX)
+        others = episodes(*(f"S02E{e:02d}" for e in range(1, 5)))
+        _fingerprint(store, paths, _points(_at_the_start(*range(1, 7)), length_s=14.0))
+        assert _intro(store, paths[0]) == []
+        assert season.season_audio_due(store.get_file(paths[0]), _context(store, paths[0])) is False
+        _fingerprint(store, others, _points({e: (40.0 + e, 0.0) for e in range(1, 5)}, length_s=14.0))
+        assert season.season_audio_due(store.get_file(paths[0]), _context(store, paths[0])) is True
+        assert _intro(store, paths[0]) == [(0, 14)]
 
     def test_a_few_seconds_of_it_isnt_the_titles(self, store, episodes):
         """A sting between scenes is part of the theme often enough."""
@@ -305,12 +337,15 @@ class TestOpeningOthersPlayAfterAScene:
         self._season(store, paths, _at_the_start(1) | {2: (40.0, 8.0), 3: (75.0, 8.0)})
         assert _intro(store, paths[0]) == []
 
-    @pytest.mark.parametrize("known", [True, False], ids=["decided-before", "never-decided"])
-    def test_it_stays_when_the_others_are_deleted(self, store, episodes, known):
+    @pytest.mark.parametrize(
+        ("known", "force"), [(True, False), (True, True), (False, False)],
+        ids=["decided-before", "re-detected", "never-decided"],
+    )  # fmt: skip
+    def test_it_stays_when_the_others_are_deleted(self, store, episodes, known, force):
         paths = episodes(*SIX)
         self._season(store, paths, _at_the_start(1) | {2: (40.0, 0.0), 3: (75.0, 0.0)})
         if known:
             store.save_decisions(store.get_file(paths[0]).id, _decide(store, paths[0]), settings_fingerprint="f")
         for path in paths[1:]:
             os.remove(path)
-        assert _intro(store, paths[0]) == ([(0, 14)] if known else [])
+        assert _intro(store, paths[0], force=force) == ([(0, 14)] if known and not force else [])

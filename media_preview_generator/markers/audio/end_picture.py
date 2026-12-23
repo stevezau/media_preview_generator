@@ -71,6 +71,7 @@ PROBE_TIMEOUT_S = 30.0
 # Frames are decoded from half a second before the first sample to half a second after the last, so the frame nearest
 # each sample is always there, moved or not.
 _PAD_S = 1.0 / FPS
+# Not tightened to DECODE_FPS: a file can have gaps between its frames.
 _NEAREST_S = 0.5 / FPS + 0.05
 _BLOCK_W = frames.FRAME_W // FRAME_W
 _BLOCK_H = frames.FRAME_H // FRAME_H

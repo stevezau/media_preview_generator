@@ -2651,7 +2651,7 @@ def _ref_short_opening(cands, x):
         if c.source in (S.INTRODB, S.THEINTRODB) and _ref_end(c, x.duration_ms) - c.start_ms >= 10_000
     ):
         return replace(
-            d, reason=f"two other episodes of the season play the same sound after their opening scene; {d.reason}"
+            d, reason=f"two other episodes of the show play the same sound after their opening scene; {d.reason}"
         )
     return replace(
         d,

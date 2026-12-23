@@ -190,7 +190,7 @@ NO_EVIDENCE_REASON = "no evidence"
 # The same, for a file whose only answer is season audio's short opening (:func:`without_audio_openings`).
 UNCONFIRMED_OPENING_REASON = (
     "only season audio found an intro, 10 to 20 s at the very start of the file, which can be a logo;"
-    " IntroDB, TheIntroDB or two other episodes of the season need to confirm it"
+    " IntroDB, TheIntroDB or the show's other episodes need to confirm it"
 )
 # A short opening decided by the season's other episodes (:func:`_season_confirms`); the reason starts with this, so it
 # stays confirmed when they are deleted or can't be read (``audio.season``).
@@ -199,8 +199,8 @@ SEASON_CONFIRMED_REASON = "confirmed by IntroDB or TheIntroDB on two other episo
 LISTED_PAST_REASON = "IntroDB or TheIntroDB lists an opening that runs on a few seconds past the one season audio found"
 # A short opening decided by where else its sound plays (``DecisionContext.opening_plays_later``), and one decided by two
 # other episodes playing the sound of a listing (``DecisionContext.heard_opening``). Both are read back by
-# ``audio.season``: what the season's other episodes told stands when they are deleted or can't be read.
-PLAYS_LATER_REASON = "two other episodes of the season play the same sound after their opening scene"
+# ``audio.season``: what the other episodes told stands when they are deleted or can't be read.
+PLAYS_LATER_REASON = "two other episodes of the show play the same sound after their opening scene"
 HEARD_OPENING_REASON = "two other episodes of the season play the sound of the opening IntroDB or TheIntroDB lists"
 # An opening left out because no other episode of the season has its sound (``DecisionContext.copied_opening_unheard``);
 # read back by ``audio.season.copied_opening_unheard``.
@@ -245,7 +245,7 @@ class DecisionContext:
             TheIntroDB lists one for (:func:`listed_opening_ends_ms`).
         copied_opening_unheard: Whether no other episode of the season has the sound of the file's
             :func:`copied_opening`.
-        opening_plays_later: Whether at least two other episodes of the season play season audio's short opening of
+        opening_plays_later: Whether at least two other episodes of the show play season audio's short opening of
             this file well into theirs. Titles can follow an opening scene; a logo or rating card opens the file.
         heard_opening: The part of an opening IntroDB or TheIntroDB lists here that at least two other episodes of the
             season play, as season audio's answer; None when season audio has an answer of its own or they don't.
@@ -349,7 +349,7 @@ def sanity_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
         A short reason why the candidate is implausible, or None when it passes every check.
     """
     problem = _times_problem(candidate, ctx)
-    if problem is None and timed_on_any_release(candidate) and _is_short_opening(candidate, ctx.duration_ms):
+    if problem is None and timed_on_any_release(candidate) and is_short_opening(candidate, ctx.duration_ms):
         return (
             f"online intro shorter than {MIN_ONLINE_INTRO_AT_START_MS // 1000} s from the file's first 2 s:"
             " a logo at the start of the file"
@@ -357,7 +357,7 @@ def sanity_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
     return problem
 
 
-def _is_short_opening(candidate: Candidate, duration_ms: int) -> bool:
+def is_short_opening(candidate: Candidate, duration_ms: int) -> bool:
     """An intro starting in the first 2 s and shorter than 20 s (``ONLINE_LOGO_BEFORE_MS``,
     ``MIN_ONLINE_INTRO_AT_START_MS``)."""
     if candidate.type is not MarkerType.INTRO:
@@ -413,7 +413,7 @@ def copied_opening(candidates: Iterable[Candidate], duration_ms: int) -> tuple[i
     Returns:
         Its start and end, or None when there is none.
     """
-    found = [c for c in openings(candidates, duration_ms) if _is_short_opening(c, duration_ms)]
+    found = [c for c in openings(candidates, duration_ms) if is_short_opening(c, duration_ms)]
     if any(c.source is Source.SEASON_AUDIO for c in found):
         return None
     listed = {(c.start_ms, c.end_ms) for c in found if c.source in _TIMED_ON_ANY_RELEASE}
@@ -439,8 +439,8 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
     Nothing in the file tells a 10-20 s title sequence from the logos and rating cards that open most files, so it
     takes people who timed it: IntroDB or TheIntroDB agreeing with season audio or SkipDB on this episode, listing an
     opening here that runs on a little past season audio's (``LISTED_PAST_OPENING_MS``), or listing ones that end where
-    season audio's does for at least two other episodes of the season. Or it takes two other episodes that play it after
-    their opening scene (``DecisionContext.opening_plays_later``). Every other answer of at least 10 s still counts,
+    season audio's does for at least two other episodes of the season. Or it takes two other episodes of the show that
+    play it after their opening scene (``DecisionContext.opening_plays_later``). Every other answer of at least 10 s still counts,
     so one that disagrees leaves the type undecided as it would anywhere else. The exception is an opening they list
     here that runs on past season audio's: it holds the whole of it. A copy (:func:`copied_opening`) that sounds like no
     other episode of the season confirms nothing.
@@ -469,10 +469,10 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
             confirmed = audio
     if not confirmed:
         return None
-    logos = [c for c in of_type if c.source in _SEASON_AUDIO_GROUP and _is_short_opening(c, ctx.duration_ms)]
+    logos = [c for c in of_type if c.source in _SEASON_AUDIO_GROUP and is_short_opening(c, ctx.duration_ms)]
     sane = _on_file_clock([c for c in of_type if c in found or c not in logos], ctx)
     pool = [*sane, *(c for c in found if all(c is not s for s in sane))]
-    if why and all(_is_short_opening(c, ctx.duration_ms) for c in confirmed):
+    if why and all(is_short_opening(c, ctx.duration_ms) for c in confirmed):
         agreed_to = max(resolve_end_ms(c, ctx.duration_ms) for c in confirmed) + INTRO_END_TOLERANCE_MS
         listed = [c for c in openings(pool, ctx.duration_ms) if c.source in _TIMED_ON_ANY_RELEASE]
         longer = [c for c in listed if resolve_end_ms(c, ctx.duration_ms) > agreed_to]
@@ -488,7 +488,7 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
 
 def _listed_past(audio: Candidate, found: list[Candidate], duration_ms: int) -> bool:
     end = resolve_end_ms(audio, duration_ms)
-    return _is_short_opening(audio, duration_ms) and any(
+    return is_short_opening(audio, duration_ms) and any(
         0 <= resolve_end_ms(c, duration_ms) - end <= LISTED_PAST_OPENING_MS
         for c in found
         if c.source in _TIMED_ON_ANY_RELEASE
@@ -516,7 +516,7 @@ def without_audio_openings(candidates: Iterable[Candidate], duration_ms: int) ->
     Returns:
         The others, in the order given.
     """
-    return [c for c in candidates if not (c.source in _SEASON_AUDIO_GROUP and _is_short_opening(c, duration_ms))]
+    return [c for c in candidates if not (c.source in _SEASON_AUDIO_GROUP and is_short_opening(c, duration_ms))]
 
 
 def _season_confirms(candidate: Candidate, ctx: DecisionContext) -> bool:
