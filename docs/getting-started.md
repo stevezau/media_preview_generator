@@ -140,7 +140,7 @@ To choose your own token instead, set `WEB_AUTH_TOKEN` on the container. See [Ac
      - **Emby:** enter the server URL, then choose **Username + Password** or **API Key**. Click **Test connection**, then **Save server**.
      - **Jellyfin:** enter the server URL, then choose **Quick Connect**, **Username + Password** or **API Key**. For Quick Connect, a Jellyfin admin must first turn it on under **Server → Quick Connect** in Jellyfin. Click **Start Quick Connect** and enter the code it shows in your Jellyfin profile menu. Then click **Test connection** and **Save server**.
      - **Skip for now** ends the wizard and takes you to **Servers**, where you can add servers later.
-   - **Connect** (Plex only): pick the Plex server, then tick the libraries to make previews for. For Emby and Jellyfin, choose libraries later in **Servers → Edit → Libraries**.
+   - **Connect** (Plex only): pick the Plex server, then tick the libraries to monitor. For Emby and Jellyfin, choose libraries later in **Servers → Edit → Libraries**.
    - **Paths:** for Plex, confirm the Plex config folder (usually `/plex` in this container). **Check a real file** confirms this container can read a media file at the path your server reports. Under **Advanced**, add path mappings and excluded paths if you need them.
    - **Options:** **GPU device tuning** lists detected GPUs (**Rescan GPUs** detects them again). Below it, set up your worker groups, then the preview interval and quality under **Thumbnails**. These apply to every server.
    - **Security:** choose a new access token (at least 8 characters, different from the current one) and click **Finish setup**. If `WEB_AUTH_TOKEN` is set, the token is fixed and this step says so.
