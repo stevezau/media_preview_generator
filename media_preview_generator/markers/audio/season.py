@@ -69,7 +69,7 @@ from ..probe import MediaProbe, ProbeError, ProbeStalledError, probe_media
 from ..progress import StepProgress, WorkerProgress
 from ..season_cache import SeasonCache, SeasonResults
 from ..sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
-from ..speed import FILM_FPS, PAL_FPS, match_speed, playback_speed, retime_factor
+from ..speed import FILM_FPS, PAL_FPS, match_speed, play_alike, playback_speed, retime_factor
 from ..store import PAIR_VERSION_STEP, EndPictureKey
 from . import POINT_S, end_picture, title_text
 from .fingerprint import (
@@ -120,9 +120,10 @@ if TYPE_CHECKING:
 # included, and v16 one whose music runs on past its last shared card cut there, one that starts within 10 s completed
 # too, and a short one's frames read for the show's name, and v17 titles that sound alike only in part, told by the name
 # on screen, which may stand beside a channel's mark or have one letter misread, at the file's start or after a scene, and
-# v18 most of a long name read as the name, and an opening listed from its title card on read to where that ends):
+# v18 most of a long name read as the name, and an opening listed from its title card on read to where that ends, and v19
+# the frames of titles read that people list elsewhere):
 # stored with its answers, so a change to any of them is decided again.
-SEASON_AUDIO_VERSION = 18
+SEASON_AUDIO_VERSION = 19
 # What a pair's cached runs are versioned by (with the speeds, below): the runs themselves (``season_pair_runs``) last
 # changed with season audio v9, so the pairs matched since stay cached through v11's new picking rules. Bump it with any
 # change to what a pair's runs are.
@@ -228,8 +229,15 @@ MAX_GROUP_EPISODES = 40
 UNREADABLE_MEMBER_RETRY = timedelta(days=1)
 # Titles nothing in an episode settles, told by other episodes whose intro plays in it too (:func:`known_titles`): the
 # shortest intro that counts, and how much of it must be heard: a presenter can talk over the rest (Top Gear S13E03).
+# Less is enough to within ``THEIR_END_TOLERANCE_S`` of their end where online sources list titles that end there
+# (:func:`_ending_as_known_titles`), and in a file that opens inside them (:func:`_opens_inside`), when it is this share
+# of what the file plays until then. Of 516 titles cut to their last 12-19 s that finds 410 with the right end, half of
+# theirs alone 68; of 5,071 files without an intro it gave four one, none of them wrong. A fifth of it also took a scene
+# before an anime's title card.
 MIN_KNOWN_TITLES_S = 6.0
 KNOWN_TITLES_SHARE = 0.5
+THEIR_END_TOLERANCE_S = 2.0
+OPENS_INSIDE_SHARE = 0.25
 # How far the sound around titles listed online is compared (:func:`listed_titles`): people time them by hand, and
 # IntroDB's and TheIntroDB's times can come from another release.
 LISTED_TITLES_SLACK_MS = 5000
@@ -1797,7 +1805,7 @@ def _shared(
     both files' own seconds, but silence. Kept for the run in ``ctx.run_memo``: a file is decided after each source
     answers.
 
-    Only files with a cached fingerprint that play at this file's speed can be compared; an episode with several files
+    Only files with a cached fingerprint that can play at this file's speed are compared; an episode with several files
     comes once for each."""
     own, points = season_and_episode(rec.canonical_path), _cached_points(ctx, rec)
     if own is None or points is None:
@@ -1808,7 +1816,7 @@ def _shared(
 
     def runs_with(path: str) -> list[Run] | None:
         member = _current_record(ctx, path)
-        if member is None or playback_speed(ctx.store.get_frame_rate(member.id)[1]) != speed:
+        if member is None or not play_alike(playback_speed(ctx.store.get_frame_rate(member.id)[1]), speed):
             return None
         other = _cached_points(ctx, member)
         if other is None:
@@ -1943,10 +1951,12 @@ def _tells_others(marker: Marker, reason: str) -> bool:
 
 def _intros_known(ctx: PipelineContext, rec: FileRecord) -> Iterator[tuple[tuple[int, int], str, Marker]]:
     """The files of the show's other episodes whose intro can tell this one's, with their episode: the season's, the
-    nearest first, then the other seasons'."""
+    nearest first, then the other seasons'. All of the season, and not the group its sound is compared in: the titles
+    can change partway through a long one (Pokémon)."""
     own = cast(tuple[int, int], season_and_episode(rec.canonical_path))
     view = _season_view(ctx, rec.canonical_path)
-    for files in (view.group().episodes, *view.other_seasons()):
+    season = tuple(_same_season(_folder_video(rec.canonical_path), view.videos))
+    for files in (season, *view.other_seasons()):
         found = {
             path: marker
             for folder in dict.fromkeys(os.path.dirname(path) for path in files)
@@ -1978,10 +1988,7 @@ def known_titles(ctx: PipelineContext, rec: FileRecord) -> Candidate | None:
     """
     if rec.season_key is None or season_and_episode(rec.canonical_path) is None:
         return None
-    memo = ctx.run_memo(rec.canonical_path)
-    if "known titles" not in memo:
-        memo["known titles"] = _known_titles_heard(ctx, rec)
-    compared, heard = memo["known titles"]
+    compared, heard = _known_titles_heard(ctx, rec)[:2]
     before = _intro_decided_for(ctx, rec, KNOWN_TITLES_REASON)
     if (told := _where_two_agree(heard)) is not None:
         start_ms, end_ms = told
@@ -2006,8 +2013,19 @@ def _where_two_agree(heard: Sequence[tuple[float, float]]) -> tuple[int, int] | 
     )
     if len(alike) < MIN_SEASON_OPENINGS:
         return None
-    start_s = sorted(alike)[MIN_SEASON_OPENINGS - 1][0]
-    return round(start_s * 1000), round(float(np.median([end_s for _start_s, end_s in alike])) * 1000)
+    start_s, end_s = sorted(alike)[MIN_SEASON_OPENINGS - 1][0], float(np.median([end_s for _start_s, end_s in alike]))
+    return round(start_s * 1000), round(end_s * 1000)
+
+
+def _without_promo(heard: list[tuple[float, float]], only_part_of: int) -> list[tuple[float, float]]:
+    """``heard`` without a short opening that is only the smaller part of more episodes' intros (``only_part_of``) than
+    have it as theirs: a channel's promo that people took for the intro of a few episodes opens the longer ones of the
+    others (The Simpsons)."""
+    told = _where_two_agree(heard)
+    if told is None or told[0] >= FILE_START_S * 1000 or told[1] - told[0] >= MIN_FILE_START_LENGTH_S * 1000:
+        return heard
+    others = [span for span in heard if abs(span[1] - told[1] / 1000) > PIECE_END_TOLERANCE_S]
+    return others if len(heard) - len(others) < only_part_of else heard
 
 
 def listed_titles(ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate]) -> Candidate | None:
@@ -2046,6 +2064,8 @@ def listed_titles(ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Cand
             if inside_s >= max(MIN_KNOWN_TITLES_S, KNOWN_TITLES_SHARE * (span[1] - span[0]) / 1000):
                 heard[episode] = min(r.a_start_s for r in alike), max(r.a_end_s for r in alike)
         told = _where_two_agree(list(heard.values()))
+        if told is None:
+            told = _ending_as_known_titles(_known_titles_heard(ctx, rec).ends, span)
         if told is None and before is not None and len({episode for episode, _ in shared}) < MIN_SEASON_OPENINGS:
             told = before.start_ms, before.end_ms
         if told is not None and (told[0] >= FILE_START_S * 1000 or told[1] - told[0] >= MIN_FILE_START_LENGTH_S * 1000):
@@ -2053,38 +2073,107 @@ def listed_titles(ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Cand
     return None
 
 
-def _known_titles_heard(ctx: PipelineContext, rec: FileRecord) -> tuple[int, list[tuple[float, float]]]:
-    """How many other episodes' intros this one was compared with, and where it plays each it has."""
+class _KnownTitles(NamedTuple):
+    """How many other episodes' intros an episode was compared with, where it plays each it has, and for those it only
+    plays the end of, where that ends here and how long the whole is."""
+
+    compared: int
+    heard: list[tuple[float, float]]
+    ends: list[tuple[float, float]]
+
+
+def _known_titles_heard(ctx: PipelineContext, rec: FileRecord) -> _KnownTitles:
+    """:func:`_compared_with_known_titles`, once per run of the file."""
+    memo = ctx.run_memo(rec.canonical_path)
+    if "known titles" not in memo:
+        memo["known titles"] = _compared_with_known_titles(ctx, rec)
+    return memo["known titles"]
+
+
+def _compared_with_known_titles(ctx: PipelineContext, rec: FileRecord) -> _KnownTitles:
     own = _cached_points(ctx, rec)
     if own is None:
-        return 0, []
+        return _KnownTitles(0, [], [])
     own, speed = own[: round(LATER_TITLES_WITHIN_S / POINT_S)], playback_speed(ctx.store.get_frame_rate(rec.id)[1])
 
-    def sound_of(path: str, intro: Marker) -> np.ndarray | None:
-        other = _current_record(ctx, path)
+    def sound_of(other: FileRecord, intro: Marker) -> np.ndarray | None:
         points = _cached_points(ctx, other)
-        if other is None or points is None or playback_speed(ctx.store.get_frame_rate(other.id)[1]) != speed:
+        if points is None:
             return None
         titles = points[round(intro.start_ms / 1000 / POINT_S) : round(intro.end_ms / 1000 / POINT_S)]
         return titles if len(titles) * POINT_S >= MIN_KNOWN_TITLES_S else None
 
-    known: dict[tuple[int, int], np.ndarray] = {}
+    same_speed: list[tuple[tuple[int, int], FileRecord, Marker]] = []
+    unsure: list[tuple[tuple[int, int], FileRecord, Marker]] = []
     for episode, path, intro in _intros_known(ctx, rec):
-        if episode not in known and (titles := sound_of(path, intro)) is not None:
-            known[episode] = titles
-        if len(known) == MAX_GROUP_EPISODES:
-            break
+        if (other := _current_record(ctx, path)) is not None:
+            theirs = playback_speed(ctx.store.get_frame_rate(other.id)[1])
+            if play_alike(theirs, speed):
+                (same_speed if theirs == speed else unsure).append((episode, other, intro))
+    known: dict[tuple[int, int], np.ndarray] = {}
+    # As many of each: a 59.94 fps file only matches others at 59.94 where the rest play at 25 (Peppa Pig), and a 29.97
+    # fps one the film-rate episodes nearest it (Pokémon).
+    for at_speed in (same_speed, unsure):
+        enough = len(known) + MAX_GROUP_EPISODES
+        for episode, other, intro in at_speed:
+            if len(known) == enough:
+                break
+            if episode not in known and (titles := sound_of(other, intro)) is not None:
+                known[episode] = titles
     if len(known) < MIN_SEASON_OPENINGS:
-        return len(known), []
-    heard = []
+        return _KnownTitles(len(known), [], [])
+    heard: list[tuple[float, float]] = []
+    inside: list[tuple[float, float]] = []
+    ends: list[tuple[float, float]] = []
+    only_part_of = 0
     for titles in known.values():
-        runs = _longest_in_step(pair_runs(own, titles, MIN_HEARD_RUN_S))
-        least_s = max(MIN_KNOWN_TITLES_S, KNOWN_TITLES_SHARE * len(titles) * POINT_S)
-        if sum(run.a_end_s - run.a_start_s for run in runs) >= least_s:
-            start_s, end_s = min(run.a_start_s for run in runs), max(run.a_end_s for run in runs)
-            if not _mostly_silence(own, IntroSegment(start_s, end_s, 0)):
-                heard.append((start_s, end_s))
-    return len(known), heard
+        runs, titles_s = _longest_in_step(pair_runs(own, titles, MIN_HEARD_RUN_S)), len(titles) * POINT_S
+        if not runs:
+            continue
+        heard_s = sum(run.a_end_s - run.a_start_s for run in runs)
+        to_their_end = titles_s - max(run.b_end_s for run in runs) <= THEIR_END_TOLERANCE_S
+        if to_their_end:
+            ends.append((max(run.a_end_s for run in runs), titles_s))
+        if heard_s < MIN_KNOWN_TITLES_S:
+            continue
+        start_s, end_s = min(run.a_start_s for run in runs), max(run.a_end_s for run in runs)
+        if heard_s >= KNOWN_TITLES_SHARE * titles_s:
+            found = heard
+        elif to_their_end and _opens_inside(runs, titles_s):
+            found, start_s = inside, 0.0
+        else:
+            only_part_of += 1
+            continue
+        if not _mostly_silence(own, IntroSegment(start_s, end_s, 0)):
+            found.append((start_s, end_s))
+    heard = _without_promo(heard, only_part_of)
+    # Some episodes' intros hold a recap before the titles (Warrior): a file opens inside those too.
+    return _KnownTitles(len(known), heard if _where_two_agree(heard) else [*heard, *inside], ends)
+
+
+def _opens_inside(runs: Sequence[Run], titles_s: float) -> bool:
+    """Whether a file opens inside titles of this length: what it shares with them isn't their start, as a logo or a
+    channel's promo is, and ends sooner than they are long."""
+    end_s, heard_s = max(run.a_end_s for run in runs), sum(run.a_end_s - run.a_start_s for run in runs)
+    return (
+        min(run.b_start_s for run in runs) >= FILE_START_S
+        and end_s <= titles_s + THEIR_END_TOLERANCE_S
+        and heard_s >= OPENS_INSIDE_SHARE * end_s
+    )
+
+
+def _ending_as_known_titles(ends: Sequence[tuple[float, float]], listed: tuple[int, int]) -> tuple[int, int] | None:
+    """Titles listed online, in ms, when at least two other episodes' are as long and end where the listing does:
+    another song played over them otherwise (Pokémon S19E49). None when no two do."""
+    start_ms, end_ms = listed
+    near = [
+        at_s
+        for at_s, titles_s in ends
+        if abs(at_s * 1000 - end_ms) <= INTRO_END_TOLERANCE_MS
+        and abs(titles_s * 1000 - (end_ms - start_ms)) <= INTRO_END_TOLERANCE_MS
+    ]
+    alike = max(([at for at in near if abs(at - end) <= PIECE_END_TOLERANCE_S] for end in near), key=len, default=[])
+    return (start_ms, round(float(np.median(alike)) * 1000)) if len(alike) >= MIN_SEASON_OPENINGS else None
 
 
 def _longest_in_step(runs: Sequence[Run]) -> list[Run]:
@@ -2432,7 +2521,7 @@ def season_audio_due(rec: FileRecord, ctx: PipelineContext) -> bool:
         completed = of_the_others == _COMPLETED
         current = _with_other_seasons(current, _COMPLETED if completed else _looked_for_with(ctx, rec, view))
     if stored == current:
-        return False
+        return not failed_at and _contradicted_since(ctx, rec)
     if ctx.force or ctx.redo_older:
         return True
     # A run by an earlier version of this detector over the same season files is held like its answer: only a redo
@@ -2525,6 +2614,7 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
     except end_picture.CheckUnavailableError:
         return False  # this episode's own file couldn't be read lately: the detector gives up without decoding
     before = _names_read_before(ctx, rec)
+    contradicted = None
     if segment is not None:
         # The show's other seasons may complete it, and then it isn't read; comparing with them is the worker's job too.
         found = _with_stored_times(ctx, rec, _candidate(segment, 1, matching.source))
@@ -2534,14 +2624,22 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
                 return True
             if read.shown.alone or longer.titles(read.shown) != segment:
                 return False
+            before.append(_unnamed(found))
+        elif (contradicted := _contradicted(ctx, rec, segment, found)) is not None:
+            read = _read_of(contradicted, before)
+            if read is None or ctx.force:
+                return True
+            if contradicted.titles(read.shown) is not None:
+                return False
         elif _is_unread_opening(ctx, rec, found):
             return True
         elif _shown_in_opening_before(ctx, rec, found) is not False:
             return False
-        before.append(_unnamed(found))
+        else:
+            before.append(_unnamed(found))
     if matching.previous:
         return False
-    to_read, _signature_of_the_others = _frames_to_read(ctx, rec, view, points)
+    to_read, _signature_of_the_others = _frames_to_read(ctx, rec, view, points, heard=contradicted is not None)
     for wanted in to_read:
         read = _read_of(wanted, before)
         if read is None or ctx.force:
@@ -2973,8 +3071,10 @@ def _is_unread_opening(ctx: PipelineContext, rec: FileRecord, found: Candidate) 
 
 
 def _shown_in_opening_before(ctx: PipelineContext, rec: FileRecord, opening: Candidate) -> bool | None:
-    """Whether the show's name is on screen in this opening, from the file's stored answer; None when this version
-    hasn't read its frames."""
+    """Whether the show's name is on screen in this short opening, from the file's stored answer; None when this version
+    hasn't read its frames, or it isn't one."""
+    if not is_short_opening(opening, rec.duration_ms or 0):
+        return None
     if ctx.store.evidence_version(rec.id, opening.source) != SEASON_AUDIO_ANSWER_VERSION:
         return None
     same = (opening.source, opening.start_ms, opening.end_ms)
@@ -3071,7 +3171,7 @@ def _looked_for_with(ctx: PipelineContext, rec: FileRecord, view: _SeasonView) -
     return f"{signature}-{zlib.crc32(json.dumps(listed).encode()):08x}" if listed else signature
 
 
-def titles_listed(listed: IntroSegment, shown: title_text.NameShown) -> IntroSegment | None:
+def titles_listed(listed: IntroSegment, shown: title_text.NameShown, *, recaps: bool = True) -> IntroSegment | None:
     """The title card in the titles an online source lists: the show's name over a scene, or with music of its own in each
     episode, which no other episode can tell. Listed times can be some seconds off, and hold the scene before the card
     or after it (Love Story, The King of Queens), so the card tells its own.
@@ -3079,6 +3179,7 @@ def titles_listed(listed: IntroSegment, shown: title_text.NameShown) -> IntroSeg
     Args:
         listed: The titles as listed.
         shown: When their frames, and the ones just after them, show the name.
+        recaps: Whether what is listed may hold a recap.
 
     Returns:
         From just before the first frame with the name to just after the last, within what is listed but for the name
@@ -3086,7 +3187,7 @@ def titles_listed(listed: IntroSegment, shown: title_text.NameShown) -> IntroSeg
     """
     near = shown.between(listed.start_s - PIECE_NAME_BEFORE_S, listed.end_s + SEASON_END_TOLERANCE_S)
     times = [*near.alone, *near.beside_others]
-    if not times:
+    if not times or (near.recap and not recaps):
         return None
     start_s = min(max(listed.start_s, min(times) - CARD_FADES_IN_S), min(times))
     return listed._replace(start_s=start_s, end_s=max(min(listed.end_s, max(times) + CARD_FADES_OUT_S), max(times)))
@@ -3118,6 +3219,60 @@ def _listed_longer(ctx: PipelineContext, rec: FileRecord, opening: IntroSegment,
     return _ToRead(0.0, to_s, functools.partial(_with_cards_after, opening, to_s))
 
 
+def _contradicted(ctx: PipelineContext, rec: FileRecord, heard: IntroSegment, found: Candidate) -> _ToRead | None:
+    """The frames of the titles season audio heard, when online sources list the intro elsewhere: the show's name in
+    them tells which is right. People also list the recap before the titles, or a scene (The Cook of Castamar, Resident
+    Alien). None when none is, another answer agrees with what was heard, or it is a short opening, which needs its name
+    shown anyway.
+
+    Args:
+        ctx: The job's context.
+        rec: The episode.
+        heard: The titles, in the episode's own seconds.
+        found: Season audio's answer for them.
+    """
+    if found.source is not Source.SEASON_AUDIO or is_short_opening(found, rec.duration_ms or 0):
+        return None
+    enabled, duration_ms, end_ms = ctx.settings.ordered_enabled_sources(), rec.duration_ms or 0, cast(int, found.end_ms)
+    elsewhere = any(
+        min(resolve_end_ms(c, duration_ms), end_ms) - max(c.start_ms, found.start_ms) <= INTRO_END_TOLERANCE_MS
+        for c in _listed_now(ctx, rec)
+    )
+    agrees = any(
+        abs(resolve_end_ms(c, duration_ms) - end_ms) <= INTRO_END_TOLERANCE_MS
+        for c in ctx.store.get_evidence(rec.id)
+        if c.type is MarkerType.INTRO
+        and c.source.value in enabled
+        and c.source not in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS)
+    )
+    if agrees or not elsewhere:
+        return None
+    first_s = max(0.0, heard.start_s - PIECE_NAME_BEFORE_S)
+    return _ToRead(first_s, heard.end_s, functools.partial(_showing_the_name, heard))
+
+
+def _showing_the_name(heard: IntroSegment, shown: title_text.NameShown) -> IntroSegment | None:
+    """The titles, when the show's name is on screen in them or just after; names of the cast may stand beside it."""
+    near = shown.between(heard.start_s - PIECE_NAME_BEFORE_S, heard.end_s + title_text.PAST_END_S)
+    return heard if near.alone or near.beside_others else None
+
+
+def _contradicted_since(ctx: PipelineContext, rec: FileRecord) -> bool:
+    """Whether the intro was listed elsewhere online only after this version of season audio answered, so that the frames
+    of the titles it heard are still to be read (:func:`_contradicted`)."""
+    if ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) != SEASON_AUDIO_ANSWER_VERSION:
+        return False
+    return any(
+        found.shows_name is None and _contradicted(ctx, rec, _segment_of(found), found) is not None
+        for found in ctx.store.get_evidence(rec.id)
+        if found.source is Source.SEASON_AUDIO and found.type is MarkerType.INTRO and found.end_ms is not None
+    )
+
+
+def _segment_of(found: Candidate) -> IntroSegment:
+    return IntroSegment(found.start_ms / 1000, cast(int, found.end_ms) / 1000, 0)
+
+
 def _with_cards_after(opening: IntroSegment, to_s: float, shown: title_text.NameShown) -> IntroSegment:
     """An opening to the end of the last card after it, up to ``to_s``, that shows the show's or the episode's name."""
     after = shown.between(opening.end_s, to_s)
@@ -3128,7 +3283,7 @@ def _with_cards_after(opening: IntroSegment, to_s: float, shown: title_text.Name
 
 
 def _frames_to_read(
-    ctx: PipelineContext, rec: FileRecord, view: _SeasonView, points: Mapping[str, np.ndarray]
+    ctx: PipelineContext, rec: FileRecord, view: _SeasonView, points: Mapping[str, np.ndarray], *, heard: bool = False
 ) -> tuple[Iterator[_ToRead], str]:
     """Where the show's name can tell an episode's titles, in the order to look: :func:`opening_pieces`,
     :func:`season_titles`, each of :func:`titles_after_a_scene`, and the ones online sources list that no other
@@ -3141,6 +3296,8 @@ def _frames_to_read(
         rec: The episode.
         view: Its season.
         points: The season's fingerprints as they play, the episode's included.
+        heard: Whether season audio heard titles elsewhere, that don't show the name (:func:`_contradicted`): a
+            listing with a "Previously on" card is of the recap then, which can end with the name (Cupertino).
 
     Returns:
         The frames, each found when it is asked for, and what the answer's signature says of the other seasons
@@ -3178,7 +3335,7 @@ def _frames_to_read(
                 titles = IntroSegment(listed.start_ms / 1000, resolve_end_ms(listed, rec.duration_ms or 0) / 1000, 0)
                 first_s = max(0.0, titles.start_s - PIECE_NAME_BEFORE_S)
                 last_s = titles.end_s + NAME_READ_FURTHER_S
-                yield _ToRead(first_s, last_s, functools.partial(titles_listed, titles), listed=True)
+                yield _ToRead(first_s, last_s, functools.partial(titles_listed, titles, recaps=not heard), listed=True)
 
     return frames(), signature
 
@@ -3532,6 +3689,8 @@ def detect_season_audio(
         return read
 
     unnamed: list[_NameRead] = []
+    shown: bool | None = None
+    contradicted: _ToRead | None = None
     if segment is not None:
         found = candidate(segment)
         shown = _shown_in_opening_before(ctx, rec, found)
@@ -3540,14 +3699,19 @@ def detect_season_audio(
                 whole = cast(IntroSegment, longer.titles(read.shown))
                 shown = bool(read.shown.alone) or whole != segment
                 segment, found = whole, candidate(whole)
+        elif (contradicted := _contradicted(ctx, rec, segment, found)) is not None:
+            if (read := name_read(contradicted)) is not None:
+                shown = contradicted.titles(read.shown) is not None
         elif _is_unread_opening(ctx, rec, found):
             shown_at = read_for_name(cast(int, found.end_ms) / 1000)
             shown = shown if shown_at is None else bool(shown_at.alone)
             opening_unread = shown is None
         candidates.append(replace(found, shows_name=shown))
-        unnamed = [_unnamed(found)] if shown is False else []
-    if matching is not None and matching.source is Source.SEASON_AUDIO and (segment is None or unnamed):
-        to_read, of_the_others = _frames_to_read(ctx, rec, view, points)
+        if shown is False and is_short_opening(found, rec.duration_ms or 0):
+            unnamed = [_unnamed(found)]
+    look_elsewhere = segment is None or shown is False
+    if matching is not None and matching.source is Source.SEASON_AUDIO and look_elsewhere:
+        to_read, of_the_others = _frames_to_read(ctx, rec, view, points, heard=contradicted is not None)
         for wanted in to_read:
             if (read := name_read(wanted, unnamed)) is None:
                 continue

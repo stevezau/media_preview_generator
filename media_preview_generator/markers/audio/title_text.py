@@ -10,7 +10,7 @@ import functools
 import os
 import re
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import PurePath
 from typing import Any, NamedTuple
 
@@ -44,11 +44,13 @@ EPISODE_NAME_MIN_CHARS = 5
 
 
 class NameShown(NamedTuple):
-    """The times of the frames with the show's name on them, in seconds into the file, and with the episode's."""
+    """The times of the frames with the show's name on them, in seconds into the file, with the episode's, and with a
+    "Previously on" card."""
 
     alone: list[float]
     beside_others: list[float]
     episode: Sequence[float] = ()
+    recap: Sequence[float] = ()
 
     def between(self, start_s: float, end_s: float) -> NameShown:
         """Those of these seconds only: a read can hold more of the file than was asked for."""
@@ -143,15 +145,15 @@ def name_shown_at(
         start_s: Where the first frame is.
 
     Returns:
-        The frames that show it alone, those that show it on a line of its own beside other words, and those that show
-        the episode's name.
+        The frames that show it alone, those that show it on lines of its own beside other words, those that show the
+        episode's name, and those with a "Previously on" card.
     """
-    names = credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
+    names = credit_words.title_keys(path, either_and=True) | credit_words.title_keys_of(original_title)
     frames_read = [[credit_words.title_key(line) for line in lines] for lines in words]
     recap = [frame for frame, lines in enumerate(frames_read) if any(map(_RECAP.match, lines))]
     counts = [not any(abs(frame - other) <= RECAP_CARD_S * FPS for other in recap) for frame in range(len(frames_read))]
     named = [
-        shown and any(_reads_as(line, name) for line in lines for name in names)
+        shown and any(_reads_as(part, name) for part in _in_one_piece(lines) for name in names)
         for lines, shown in zip(frames_read, counts, strict=True)
     ]
     seen_on = Counter(line for lines, shown in zip(frames_read, named, strict=True) if not shown for line in set(lines))
@@ -167,7 +169,18 @@ def name_shown_at(
         [start_s + frame / FPS for frame, shown in enumerate(alone) if shown],
         [start_s + frame / FPS for frame, shown in enumerate(named) if shown and not alone[frame]],
         [start_s + frame / FPS for frame, lines in enumerate(frames_read) if _names_episode(lines, path)],
+        [start_s + frame / FPS for frame in recap],
     )
+
+
+def _in_one_piece(lines: Sequence[str]) -> Iterator[str]:
+    """A frame's lines, and those that follow each other read as one: a long name can take two beside a credit
+    (Resident Alien)."""
+    yield from lines
+    for first in range(len(lines)):
+        for last in range(first + 1, len(lines)):
+            if len(joined := "".join(lines[first : last + 1])) >= MISREAD_MIN_CHARS:
+                yield joined
 
 
 def _names_episode(lines: Sequence[str], path: str) -> bool:

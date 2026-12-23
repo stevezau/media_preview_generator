@@ -1102,6 +1102,14 @@ How a file is decided:
 - When season audio and an online database both have the titles but don't agree on where they end, the intro is the part
   both cover. That part has to be at least 20 seconds long, or 10 when the show's name is on screen in season audio's
   intro. With the name on screen and a season audio intro under 10 seconds, the listing has to cover all of it.
+- Online databases sometimes list the recap or a scene as the intro. When season audio hears the titles somewhere else
+  and no two sources agree, season audio's intro is used if one of these is true:
+  - the show's name is on screen during it, or in the 2 seconds after it;
+  - the name isn't on screen in either place, at least three other episodes play the same sound, it starts 30 seconds or
+    more into the file, and the listing doesn't overlap it.
+
+  An opening under 20 seconds at the very start of the file doesn't count here, and neither does one that a chapter or a
+  server's own marker contradicts.
 - An online database can time a whole season on another release, for example one without the channel's logo at the start.
   When IntroDB or TheIntroDB lists an intro of the same length as season audio's, and at least two other episodes of the
   season are off by the same amount, the times season audio heard in your file are used. An intro under 20 seconds that
@@ -1125,7 +1133,8 @@ can only shorten a skip (a later intro start, an earlier credits end). Plex keep
 item has another version whose length differs from this file's by more than 2 seconds, that server's markers aren't used for
 this file. If you lose or reset the app's config folder, or remove and add the Plex server again, markers this app wrote to
 Plex before that read back as Plex's own for those files. They can shorten a marker, be the second opinion that publishes
-one, or keep one from being written.
+one, or keep one from being written. When you remove another plugin's markers from Jellyfin, use **Re-detect** on the file
+so they stop counting.
 
 A marker you lock is never replaced by detection. To let detection decide a type again, use **Unlock**. See
 [Adjusting, adding and locking markers](#adjusting-adding-and-locking-markers).
@@ -1182,15 +1191,24 @@ These rules cover what the table and the list above leave open.
 
 #### Agreement and order
 
-- Once a type is settled by anything other than chapters alone, season audio alone or the part season audio shares with
-  another source, the sources after it are skipped as not needed. Your servers' own markers are always read.
+- Once a type is settled by anything other than chapters alone, season audio alone or what sources that disagree have in
+  common, the sources after it are skipped as not needed. Your servers' own markers are always read.
 - If SkipDB's credits disagree with a credits chapter, credit text is read too. If it agrees with SkipDB, those two decide.
   If not, the chapter stands.
 - If two other sources (season audio can be one of them) agree on a different end for an intro chapter, season audio
   settles it. When it agrees with an online answer, those two replace the chapter. When it agrees with the chapter, the
-  chapter stands. When it agrees with both, the one that ends first is used. Otherwise no intro is written.
+  chapter stands. When it agrees with both, the one that ends first is used.
+- If two other sources agree on a different start for a credits chapter, credit text settles it the same way.
+- When the first intro chapter or the last credits chapter is contradicted and another chapter of that type has a source
+  that agrees with it, that other chapter is used. If it touches the chapter before it (intro) or after it (credits) and
+  that source covers both, they are used as one.
+- For intros and credits, when agreeing sources contradict a chapter, or each other, and neither season audio nor credit
+  text settles it, only what they have in common is used. An intro is the part they share, if it is at least 20 seconds
+  long. Credits start at the latest start any of them gives. When one of your servers has its own marker for that type,
+  nothing is written and the server keeps its marker.
 - When season audio replaces an intro chapter, a recap from the file's own chapters that overlaps the new intro by more than
-  5 seconds is left out, even one already on your servers. A recap you locked stays, and the intro is left out instead.
+  5 seconds is left out, even one already on your servers. If you locked the recap, or only some of the answers that
+  contradict the chapter agree with season audio, the recap stays and the intro is left out instead.
 - When a credits chapter is off the credit roll, the skip starts at the first credit text and still ends where the chapter
   ends.
 - When sources agree on credits, the start comes from the first one in your order. Credit text supplies the start instead
@@ -1265,9 +1283,9 @@ Season audio compares an episode with the other episodes of its season.
 - Title music can run on into the show. If an opening that starts in the first 30 seconds ends on a different picture in
   each episode, the intro can end at the last picture most of them share, within 8 seconds of where the music stops.
 - In some shows a presenter talks over the titles, so episodes share only the first and last seconds of the sound. In
-  others, a few episodes play a longer version of the titles. When season audio finds no other intro, or only a short
-  opening without the show's name on screen, the worker reads more of the start of the video for the name. The titles
-  count as an intro if:
+  others, a few episodes play a longer version of the titles. When season audio finds no other intro, or one without the
+  show's name on screen that is a short opening or is listed elsewhere online, the worker reads more of the start of the
+  video for the name. The titles count as an intro if:
   - they start in the first 30 seconds of the file and last at least 10 seconds;
   - two other episodes of the show share sound that ends at the same point. It can stop for up to 20 seconds and come
     back, if the break is equally long in each of those episodes;
@@ -1286,11 +1304,15 @@ Season audio compares an episode with the other episodes of its season.
   theirs stays as it is.
 - When only an online database lists an intro, your files can confirm it in two ways:
   - two other episodes of the show play the same sound: at least half of what is listed, and 6 seconds or more. Titles at
-    the very start of the file must share 20 seconds, because a logo or a warning can be listed there;
+    the very start of the file must share 20 seconds, because a logo or a warning can be listed there. When the titles
+    play another song, it is enough that two episodes' intros are as long and end with the same sound at the listed end;
   - the show's name is on screen in this episode during what is listed, or just after it. The intro is then that title
     card. The worker reads those frames only when the sound doesn't tell.
 - When nothing else gives an episode an intro, the show's other episodes can. It gets one if two of them already have an
-  intro whose sound this episode plays in its first 10 minutes: at least half of it, and 6 seconds or more.
+  intro whose sound this episode plays in its first 10 minutes: at least half of it, and 6 seconds or more. A file that
+  starts partway through the titles needs less: 6 seconds or more of their end, and a quarter of what it plays until then.
+  - An opening of under 20 seconds at the very start of the file doesn't count when it is only the first part of the
+    intro in more of those episodes. It is usually a channel's promo.
   - The intros that count are those set by hand, from a chapter, from an online listing another source agrees with, of
     20 seconds or more, or that start 20 seconds or more into the episode. One found this way doesn't count for the next episode.
   - One online listing of another place doesn't stop it. Two listings, a chapter or a server's own marker do.
@@ -1319,9 +1341,9 @@ Season audio compares an episode with the other episodes of its season.
 
 ### When nothing is found
 
-If the app can't confirm an intro or credits from the file itself, it writes nothing for that type and the file shows **No
-markers found** with the reason. If the job sent the file's other markers, the file shows **Markers written** instead, and
-its reason in the Files panel names the missing marker and why. **Re-detect** in the Inspector asks every source again.
+If the sources can't settle an intro or credits, the app writes nothing for that type and the file shows **No markers
+found** with the reason. If the job sent the file's other markers, the file shows **Markers written** instead, and its
+reason in the Files panel names the missing marker and why. **Re-detect** in the Inspector asks every source again.
 **Adjust** lets you place the marker by hand: **Add intro** or **Add credits** puts one on the timeline for you to drag.
 Saving locks it, so later checks leave it alone.
 

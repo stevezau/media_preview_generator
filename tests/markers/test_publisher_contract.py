@@ -1363,19 +1363,19 @@ class TestJellyfinReadBackVerify:
     def test_forced_run_posts_unless_jellyfin_is_known_to_serve_ours(self, jellyfin, jf_run, first_read):
         jf_run()
         served = jellyfin.server.get_media_segments.side_effect
-        # The plugin still holds ours for this file; only Jellyfin's own list differs (or can't be read).
-        answers = []
+        jellyfin.server.put_bridge_markers.reset_mock()
 
+        # The plugin still holds ours for this file; only Jellyfin's own list differs (or can't be read) until it is
+        # sent again.
         def segments(item_id, **_kw):
-            answers.append(item_id)
-            if len(answers) > 1:
+            assert item_id == jellyfin.item_id
+            if jellyfin.server.put_bridge_markers.called:
                 return served(item_id)
             if first_read == "unreadable":
                 return None
             return [{"Id": "x", "ItemId": item_id, "Type": "Intro", "StartTicks": 1, "EndTicks": 300_000_000}]
 
         jellyfin.server.get_media_segments.side_effect = segments
-        jellyfin.server.put_bridge_markers.reset_mock()
         assert jf_run(force=True).outcome_key == "markers_published"
         assert jellyfin.server.put_bridge_markers.call_count == 1 and jellyfin.shown() == jellyfin.both
 
