@@ -24,7 +24,6 @@ from media_preview_generator.markers.decide import (
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
     SEASON_CONFIRMED_REASON,
-    SEASON_CONFIRMED_REASONS,
     DecisionStatus,
     FittedCandidates,
 )
@@ -4616,7 +4615,9 @@ class TestSeasonOpenings:
         found = 10_900 if later == "season-audio-finds-another-end" else 16_000
         assert self._decided(store, media, sources, found).markers == (first.markers if stays else ())
 
-    @pytest.mark.parametrize("told", SEASON_CONFIRMED_REASONS)
+    @pytest.mark.parametrize(
+        "told", [SEASON_CONFIRMED_REASON, "confirmed by IntroDB or TheIntroDB on two other episodes of the season"]
+    )
     def test_it_stays_however_an_earlier_build_worded_it(self, store, media, told):
         self._store(store, media, season_audio=16_000)
         intro = (Marker(T.INTRO, 0, 16_000, ("season_audio",)),)

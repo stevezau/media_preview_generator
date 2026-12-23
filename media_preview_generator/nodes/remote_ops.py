@@ -550,7 +550,7 @@ def read_opening(
         raise frames.FrameDecodeError(f"Couldn't read {os.path.basename(path)}: {exc}") from exc
     except NodeTaskError as exc:
         if exc.kind == protocol.KIND_REQUEST:
-            raise frames.FrameDecodeError(f"{exc.message} (update the node)") from exc
+            raise frames.FrameDecodeError(f"{exc.message} (if the node runs an older version, update it)") from exc
         raise _rebuilt(exc, _frame_errors(), lambda: frames.DecodeCancelledError("cancelled")) from exc
     return [[str(line) for line in lines] for lines in result["words"]]
 

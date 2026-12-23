@@ -472,7 +472,13 @@ class TestReadOpening:
             raise NodeTaskError(protocol.KIND_REQUEST, "NAS refused the task: this node has no op 'intro.title_text'")
 
         monkeypatch.setattr(remote_ops, "run_on_node", refuse)
-        with _on_node(), pytest.raises(frames.FrameDecodeError, match=r"NAS refused the task: .* \(update the node\)"):
+        with (
+            _on_node(),
+            pytest.raises(
+                frames.FrameDecodeError,
+                match=r"NAS refused the task: .* \(if the node runs an older version, update it\)",
+            ),
+        ):
             remote_ops.read_opening(media, 14.5, **self.ASKED)
 
 

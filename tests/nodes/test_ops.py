@@ -359,17 +359,15 @@ class TestEndPicture:
 class TestTitleText:
     PARAMS = {"end_s": 14.5, "gpu_worker": True, "ffmpeg_threads": 2, "progress": True}
 
-    def test_the_words_on_each_frame_go_back_read_with_the_nodes_own_pool(self, ctx, monkeypatch):
-        pool = _Pool()
+    def test_the_words_on_each_frame_go_back(self, ctx, monkeypatch):
         seen = {}
 
         def fake(path, end_s, **kwargs):
             seen.update(path=path, end_s=end_s, **kwargs)
-            kwargs["fallback_callback"]("read on the CPU")
             kwargs["progress_callback"](50.0, 2.0, 4.0, "1.0x", 2.0)
-            return [*kwargs["read_text"](np.zeros((1, 4, 4), dtype=np.uint8)), ["Top Gear"]]
+            kwargs["fallback_callback"]("read on the CPU")
+            return [[], ["Top Gear"]]
 
-        monkeypatch.setattr(textdet_helper, "get_textdet_pool", lambda: pool)
         monkeypatch.setattr(title_text, "read_opening", fake)
         answer = ops.intro_title_text(ctx, NODE_PATH, self.PARAMS)
 
@@ -377,9 +375,7 @@ class TestTitleText:
         assert (seen["path"], seen["end_s"], seen["ffmpeg"], seen["ffmpeg_threads"]) == (
             NODE_PATH, 14.5, "/node/ffmpeg", 2
         )  # fmt: skip
-        assert (seen["gpu"], seen["gpu_device_path"]) == GPU
-        ((kind, asked),) = pool.calls
-        assert kind == "text" and (asked["gpu"], asked["gpu_device_path"], asked["gpu_worker"]) == (*GPU, True)
+        assert (seen["gpu"], seen["gpu_device_path"], seen["gpu_worker"]) == (*GPU, True)
         assert ctx.progress_calls[-1]["fallbacks"] == ["read on the CPU"]
 
     @pytest.mark.parametrize(
@@ -394,7 +390,6 @@ class TestTitleText:
         def fake(*_args, **_kwargs):
             raise error
 
-        monkeypatch.setattr(textdet_helper, "get_textdet_pool", _Pool)
         monkeypatch.setattr(title_text, "read_opening", fake)
         with pytest.raises(OpError) as raised:
             ops.intro_title_text(ctx, NODE_PATH, self.PARAMS)

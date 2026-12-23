@@ -14,7 +14,6 @@ Imports of the app's processing code are inside the ops: this module is loaded o
 
 from __future__ import annotations
 
-import functools
 import os
 import tarfile
 import threading
@@ -395,7 +394,6 @@ def intro_title_text(ctx: TaskContext, node_path: str, params: dict) -> dict:
     from ...markers.credits.textdet_helper import (
         TextDetCancelledError,
         TextDetUnavailableError,
-        get_textdet_pool,
         set_cpu_limit_source,
     )
 
@@ -404,14 +402,6 @@ def intro_title_text(ctx: TaskContext, node_path: str, params: dict) -> dict:
     reporter = _Reporter(ctx)
     gpu_worker = bool(params.get("gpu_worker"))
     threads = params.get("ffmpeg_threads")
-    read_text = functools.partial(
-        get_textdet_pool().read_text,
-        gpu=gpu,
-        gpu_device_path=device,
-        gpu_worker=gpu_worker,
-        on_cpu=reporter.fallback,
-        cancel_check=ctx.cancel_check,
-    )
     with _counted_credits_task(on_cpu_worker=not gpu_worker):
         try:
             words = title_text.read_opening(
@@ -420,7 +410,7 @@ def intro_title_text(ctx: TaskContext, node_path: str, params: dict) -> dict:
                 ffmpeg=_node_ffmpeg(),
                 gpu=gpu,
                 gpu_device_path=device,
-                read_text=read_text,
+                gpu_worker=gpu_worker,
                 cancel_check=ctx.cancel_check,
                 pause_check=ctx.pause_check,
                 ffmpeg_threads=None if threads is None else int(threads),

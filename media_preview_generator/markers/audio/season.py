@@ -27,13 +27,14 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 from loguru import logger
 
 from ...plex_client import VIDEO_EXTENSIONS
 from ...shutdown import is_shutting_down
+from ..credits import frames
 from ..decide import (
     COPIED_OPENING_REASON,
     HEARD_OPENING_REASON,
@@ -198,6 +199,10 @@ MIN_OPENING_SCENE_S = 20.0
 # (:func:`_with_other_seasons`): their signature while it waits for them, or that they completed it.
 _OTHER_SEASONS = "+"
 _COMPLETED = "completed"
+# Ends the signature of an answer whose short opening couldn't be read for the show's name, with when that was: the
+# answer is due again a day later (:func:`season_audio_due`), as with a file whose end picture couldn't be read.
+_OPENING_UNREAD = "?"
+OPENING_RETRY = timedelta(days=1)
 # A file the end-picture check couldn't read (an error, a non-zero exit, a timeout) isn't read for it again for this
 # long while unchanged: a bad partner would otherwise hold a worker for up to 150 s on every sibling's run.
 END_PICTURE_RETRY = timedelta(days=1)
@@ -820,13 +825,14 @@ def _cut_at_card(
     pieces: Sequence[IntroCandidate],
     points: Mapping[str, np.ndarray],
     min_file_start_s: float,
+    end_picture_passes: Callable[[IntroCandidate], bool],
     card_end_s: Callable[[IntroCandidate], float | None],
 ) -> IntroSegment | None:
     """An early block whose end picture differs, up to the last card its partners share: music that runs on past the
     title card into the show ends over whatever each episode shows there. None without such a card, or when what is
     left fails the guards."""
     segment = _block_segment(pieces)
-    if not end_picture.is_early(segment.start_s):
+    if _passes_end_picture(pieces, end_picture_passes):
         return None
     end_s = card_end_s(IntroCandidate(segment, pieces[-1].members))
     if end_s is None or not _passes_stretch_guards(target, pieces, points, min_file_start_s, end_s):
@@ -917,7 +923,7 @@ def _walk(
             return None
         pieces = _assemble(candidate, candidates, has_quorum)
         if card_end_s is not None:
-            cut = _cut_at_card(target, pieces, points, min_file_start_s, card_end_s)
+            cut = _cut_at_card(target, pieces, points, min_file_start_s, end_picture_passes, card_end_s)
             if cut is not None:
                 return cut
         elif _passes_stretch_guards(target, pieces, points, min_file_start_s) and (
@@ -1864,7 +1870,8 @@ def _with_other_seasons(of_the_season: str, of_the_others: str) -> str:
 
 
 def season_audio_due(rec: FileRecord, ctx: PipelineContext) -> bool:
-    """Whether the season's files or their fingerprints changed since this episode's answer (asked once per run).
+    """Whether the season's files or their fingerprints changed since this episode's answer, or its short opening
+    couldn't be read a day ago or more (asked once per run).
 
     Args:
         rec: The episode.
@@ -1880,8 +1887,12 @@ def season_audio_due(rec: FileRecord, ctx: PipelineContext) -> bool:
         folders = ", ".join(sorted(view.unreadable))
         _log_once_in_a_while(folders, "Season audio waits for {} to be read again", folders)
         return False
-    stored = ctx.store.get_detector_run(rec.id, Source.SEASON_AUDIO)
-    of_the_season, asked, of_the_others = (stored or "").partition(_OTHER_SEASONS)
+    stored, _unread, failed_at = (ctx.store.get_detector_run(rec.id, Source.SEASON_AUDIO) or "").partition(
+        _OPENING_UNREAD
+    )
+    if failed_at and ctx.now().timestamp() - int(failed_at) >= OPENING_RETRY.total_seconds():
+        return True
+    of_the_season, asked, of_the_others = stored.partition(_OTHER_SEASONS)
     if asked and of_the_season == current:
         completed = of_the_others == _COMPLETED
         current = _with_other_seasons(current, _COMPLETED if completed else view.other_seasons_signature())
@@ -1978,12 +1989,10 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
         return True
     except end_picture.CheckUnavailableError:
         return False  # this episode's own file couldn't be read lately: the detector gives up without decoding
-    if segment is None or matching.source is not Source.SEASON_AUDIO:
+    if segment is None:
         return False
-    if _may_be_a_first_part(segment):
-        segment, _of_the_others = _whole_opening(ctx, rec, view, points[target], segment)
-    found = _with_stored_times(ctx, rec, _candidate(cast(IntroSegment, segment), 1, matching.source))
-    return is_short_opening(found, rec.duration_ms or 0) and _name_read_before(ctx, rec, found) is None
+    # The show's other seasons may complete it, and then it isn't read; comparing with them is the worker's job too.
+    return _is_unread_opening(ctx, rec, _with_stored_times(ctx, rec, _candidate(segment, 1, matching.source)))
 
 
 def frame_rate_of(
@@ -2399,74 +2408,22 @@ def _may_be_a_first_part(opening: IntroSegment) -> bool:
     return opening.start_s < MAX_COMPLETED_START_S and opening.end_s - opening.start_s < MIN_FILE_START_LENGTH_S
 
 
+def _is_unread_opening(ctx: PipelineContext, rec: FileRecord, found: Candidate) -> bool:
+    """Whether season audio's answer is a short opening whose frames have to be read for the show's name
+    (:mod:`.title_text`): never read by this version, or a re-detect is forced."""
+    if found.source is not Source.SEASON_AUDIO or not is_short_opening(found, rec.duration_ms or 0):
+        return False
+    return ctx.force or _name_read_before(ctx, rec, found) is None
+
+
 def _name_read_before(ctx: PipelineContext, rec: FileRecord, opening: Candidate) -> bool | None:
-    """Whether the show's name is on screen in this short opening, from the file's stored answer; None when this version
-    hasn't read these frames, or a re-detect is forced."""
-    if ctx.force or ctx.store.evidence_version(rec.id, opening.source) != SEASON_AUDIO_ANSWER_VERSION:
+    """Whether the show's name is on screen in this opening, from the file's stored answer; None when this version
+    hasn't read its frames."""
+    if ctx.store.evidence_version(rec.id, opening.source) != SEASON_AUDIO_ANSWER_VERSION:
         return None
     same = (opening.source, opening.start_ms, opening.end_ms)
     stored = (c for c in ctx.store.get_evidence(rec.id) if (c.source, c.start_ms, c.end_ms) == same)
     return next((c.shows_name for c in stored), None)
-
-
-def _name_on_screen(
-    ctx: PipelineContext,
-    rec: FileRecord,
-    opening: Candidate,
-    *,
-    gpu: str | None,
-    gpu_device_path: str | None,
-    gpu_worker: bool,
-    cancel_check: Callable[[], bool] | None,
-    pause_check: Callable[[], bool] | None,
-    ffmpeg_threads: int | None,
-    fallback_callback: Callable[[str], None] | None,
-    progress_callback: WorkerProgress | None,
-) -> bool | None:
-    """Whether the show's name is on screen in a short opening (:mod:`.title_text`), read on the worker's device; None
-    when its frames can't be read now: the opening is stored without an answer, and the next run reads them again.
-
-    Raises:
-        DetectorUnavailableError: Cancelled.
-    """
-    from ...nodes import remote_ops
-    from ...nodes.executor import current_placement
-    from ..credits import frames
-    from ..credits.textdet_helper import TextDetCancelledError, TextDetUnavailableError, get_textdet_pool
-    from ..pipeline import DetectorUnavailableError
-
-    end_s = cast(int, opening.end_ms) / 1000
-    common: dict[str, Any] = {
-        "gpu": gpu,
-        "gpu_device_path": gpu_device_path,
-        "cancel_check": cancel_check,
-        "pause_check": pause_check,
-        "ffmpeg_threads": ffmpeg_threads,
-        "fallback_callback": fallback_callback,
-        "progress_callback": progress_callback,
-    }
-    try:
-        if current_placement() is not None:
-            words = remote_ops.read_opening(rec.canonical_path, end_s, gpu_worker=gpu_worker, **common)
-        else:
-            read_text = functools.partial(
-                get_textdet_pool().read_text,
-                gpu=gpu,
-                gpu_device_path=gpu_device_path,
-                gpu_worker=gpu_worker,
-                on_cpu=fallback_callback,
-                cancel_check=cancel_check,
-            )
-            ffmpeg = getattr(ctx.config, "ffmpeg_path", None) or "ffmpeg"
-            words = title_text.read_opening(rec.canonical_path, end_s, ffmpeg=ffmpeg, read_text=read_text, **common)
-    except (frames.DecodeCancelledError, TextDetCancelledError) as exc:
-        raise DetectorUnavailableError("cancelled") from exc
-    except (frames.FrameDecodeError, TextDetUnavailableError) as exc:
-        if cancel_check and cancel_check():
-            raise DetectorUnavailableError("cancelled") from exc
-        logger.info("Couldn't look for the show's name in {}: {}", os.path.basename(rec.canonical_path), exc)
-        return None
-    return title_text.shows_name(words, rec.canonical_path, rec.original_title)
 
 
 def _whole_opening(
@@ -2761,6 +2718,7 @@ def detect_season_audio(
     except end_picture.CheckUnavailableError as exc:
         raise DetectorUnavailableError(str(exc)) from exc
     of_the_others: str | None = None
+    opening_unread = False
     if matching is not None and matching.source is Source.SEASON_AUDIO:
         opening = segment
         if opening is None:
@@ -2774,17 +2732,22 @@ def detect_season_audio(
     if segment is not None:
         segment_match = cast(_Matching, matching)
         found = _with_stored_times(ctx, rec, _candidate(segment, len(segment_match.files) - 1, segment_match.source))
-        if found.source is Source.SEASON_AUDIO and is_short_opening(found, rec.duration_ms or 0):
-            shown = _name_read_before(ctx, rec, found)
-            if shown is None:
-                phase("Reading the opening's text…")
-                shown = _name_on_screen(
-                    ctx, rec, found, gpu=gpu, gpu_device_path=gpu_device_path, gpu_worker=gpu_worker or gpu is not None,
+        shown = _name_read_before(ctx, rec, found)
+        if _is_unread_opening(ctx, rec, found):
+            phase("Reading the opening's text…")
+            try:
+                read = title_text.look_for_name(
+                    rec.canonical_path, cast(int, found.end_ms) / 1000,
+                    ffmpeg=getattr(ctx.config, "ffmpeg_path", None) or "ffmpeg", original_title=rec.original_title,
+                    gpu=gpu, gpu_device_path=gpu_device_path, gpu_worker=gpu_worker or gpu is not None,
                     cancel_check=cancel_check, pause_check=pause_check, ffmpeg_threads=ffmpeg_threads,
                     fallback_callback=fallback_callback, progress_callback=progress_callback,
                 )  # fmt: skip
-            found = replace(found, shows_name=shown)
-        candidates.append(found)
+            except frames.DecodeCancelledError as exc:
+                raise DetectorUnavailableError(str(exc)) from exc
+            shown = shown if read is None else read
+            opening_unread = shown is None
+        candidates.append(replace(found, shows_name=shown))
 
     # Every file read for the match (the previous season's included, which _matching adds to records) but one left out
     # for want of its retimed fingerprint: that one enters the signature as it is, so its fingerprint made later makes
@@ -2796,6 +2759,8 @@ def detect_season_audio(
     )
     if of_the_others is not None:
         signature = _with_other_seasons(signature, of_the_others)
+    if opening_unread:
+        signature += f"{_OPENING_UNREAD}{ctx.now().timestamp():.0f}"
     return DetectorAnswer(tuple(candidates), signature)
 
 

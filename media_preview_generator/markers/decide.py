@@ -190,7 +190,7 @@ NO_EVIDENCE_REASON = "no evidence"
 # The same, for a file whose only answer is season audio's short opening (:func:`without_audio_openings`).
 UNCONFIRMED_OPENING_REASON = (
     "only season audio found an intro, 10 to 20 s at the very start of the file, which can be a logo;"
-    " the show's name on screen, IntroDB, TheIntroDB or its other episodes need to confirm it"
+    " the show's name on screen, IntroDB, TheIntroDB or the show's other episodes need to confirm it"
 )
 # A short opening decided by the season's other episodes (:func:`_season_confirms`); the reason starts with this, so it
 # stays confirmed when they are deleted or can't be read (``audio.season``). The second is how builds that only counted
@@ -203,7 +203,7 @@ SEASON_CONFIRMED_REASONS = (
 # A short opening decided by a listing that runs on past it (``LISTED_PAST_OPENING_MS``).
 LISTED_PAST_REASON = "IntroDB or TheIntroDB lists an opening that runs on a few seconds past the one season audio found"
 # A short opening decided by its own frames (``Candidate.shows_name``).
-NAME_SHOWN_REASON = "the show's name is on screen in the opening season audio found"
+NAME_SHOWN_REASON = "the show's name is on screen during or just after the opening season audio found"
 # A short opening decided by where else its sound plays (``DecisionContext.opening_plays_later``), and one decided by two
 # other episodes playing the sound of a listing (``DecisionContext.heard_opening``). Both are read back by
 # ``audio.season``: what the other episodes told stands when they are deleted or can't be read.

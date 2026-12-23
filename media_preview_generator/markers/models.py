@@ -57,7 +57,7 @@ STALE_SERVER_MARKERS_DETAIL = (
 CREDITS_ROLL_DETAIL = "The credit roll: the last credits section the reader found"
 # The evidence detail of a short opening whose frames were read (``Candidate.shows_name``): how the flag is stored, and
 # what the Inspector shows beside it.
-NAME_SHOWN_DETAILS = {True: "The show's name is on screen", False: "The show's name isn't on screen"}
+NAME_SHOWN_DETAILS = {True: "The show's name is on screen", False: "No frame shows the show's name on its own"}
 
 
 @dataclass(frozen=True)

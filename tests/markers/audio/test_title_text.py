@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import zlib
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -39,9 +40,10 @@ class TestReadOpening:
                 raise frames.GpuDecodeError("no NVDEC")
 
         monkeypatch.setattr(frames, "decode_rows", decode_rows)
-        words = title_text.read_opening(
-            PATH, 14.5, ffmpeg="/ff", read_text=lambda planes: [["Top Gear"]] * len(planes), **kwargs
-        )
+        self.pool = MagicMock()
+        self.pool.read_text.side_effect = lambda planes, **_how: [["Top Gear"]] * len(planes)
+        monkeypatch.setattr(textdet_helper, "get_textdet_pool", lambda: self.pool)
+        words = title_text.read_opening(PATH, 14.5, ffmpeg="/ff", **{"gpu_worker": kwargs["gpu"] is not None, **kwargs})
         return words, calls
 
     def test_the_opening_and_2_s_past_it_are_read_twice_a_second(self, monkeypatch):
@@ -63,6 +65,13 @@ class TestReadOpening:
         ]
         assert words == [["Top Gear"]] * 2  # not the failed decode's frames as well
         assert len(told) == 1 and "no NVDEC" in told[0]
+
+    @pytest.mark.parametrize("gpu_worker", [True, False])
+    def test_the_worker_and_its_device_reach_the_text_detection(self, monkeypatch, gpu_worker):
+        how = {"gpu": "INTEL", "gpu_device_path": "/dev/dri/renderD128", "gpu_worker": gpu_worker}
+        told, cancelled = MagicMock(), MagicMock(return_value=False)
+        self._read(monkeypatch, **how, fallback_callback=told, cancel_check=cancelled)
+        assert self.pool.read_text.call_args.kwargs == {**how, "on_cpu": told, "cancel_check": cancelled}
 
     def test_a_cpu_worker_has_nothing_to_fall_back_to(self, monkeypatch):
         with pytest.raises(frames.GpuDecodeError):
@@ -162,18 +171,55 @@ class TestTheDetector:
     @pytest.mark.parametrize(
         "error", [frames.DecodeTimeoutError("timed out"), textdet_helper.TextDetUnavailableError("no helper")]
     )
-    def test_frames_that_cant_be_read_leave_it_unconfirmed_and_are_read_the_next_time(self, store, episodes, error):
+    def test_frames_that_cant_be_read_leave_it_unconfirmed_and_are_read_again_a_day_later(self, store, episodes, error):
         def unreadable(_path):
             raise error
 
-        rec_ctx = lambda: (store.get_file(episodes[0]), _context(store, episodes[0]))  # noqa: E731
+        now = [datetime(2026, 12, 23, tzinfo=UTC)]
         with Audio(points=_points(14.0), words=unreadable) as audio:
-            decided, why = _publish(store, episodes[0])
+            decided, why = _publish(store, episodes[0], now=lambda: now[0])
             assert not decided and why == UNCONFIRMED_OPENING_REASON
             assert _opening(store, episodes[0]).shows_name is None
-            assert season.season_audio_needs_worker(*rec_ctx()) is True
             audio.words = NAME
-            assert season.detect_season_audio(rec_ctx()[0], ctx=rec_ctx()[1]).candidates[0].shows_name is True
+            now[0] += timedelta(hours=23)
+            assert _publish(store, episodes[0], now=lambda: now[0]) == (False, UNCONFIRMED_OPENING_REASON)
+            assert len(audio.read) == 1
+            now[0] += timedelta(hours=1)
+            ctx = _context(store, episodes[0], now=lambda: now[0])
+            assert season.season_audio_needs_worker(store.get_file(episodes[0]), ctx) is True
+            assert _publish(store, episodes[0], now=lambda: now[0])[0] is True
+            now[0] += timedelta(days=30)
+            later = _context(store, episodes[0], now=lambda: now[0])
+            assert season.season_audio_due(store.get_file(episodes[0]), later) is False
+        assert len(audio.read) == 2
+
+    def test_a_re_detect_that_cant_read_them_keeps_what_was_read_before(self, store, episodes):
+        def unreadable(_path):
+            raise frames.DecodeTimeoutError("timed out")
+
+        with Audio(points=_points(14.0), words=NAME) as audio:
+            _publish(store, episodes[0])
+            audio.words = unreadable
+            assert _publish(store, episodes[0], force=True) == (True, _publish(store, episodes[0])[1])
+            assert len(audio.read) == 2
+        assert _opening(store, episodes[0]).shows_name is True
+
+    def test_an_opening_matched_with_the_previous_season_isnt_read(self, store, episodes):
+        """Such a match never confirms a short opening, whatever its frames show."""
+        folder = os.path.join(os.path.dirname(os.path.dirname(episodes[0])), "Season 33")
+        os.mkdir(folder)
+        first = os.path.join(folder, "Top Gear (2002) - S33E01.mkv")
+        with open(first, "wb") as file:
+            file.write(b"x" * 200)
+        with Audio(points=_points(14.0), words=NAME) as audio:
+            for path in episodes:
+                _publish(store, path)
+            audio.read.clear()
+            _publish(store, first)
+            (found,) = store.get_evidence(store.get_file(first).id)
+            assert found.source is Source.SEASON_AUDIO_PREVIOUS and found.shows_name is None
+            assert season.season_audio_needs_worker(store.get_file(first), _context(store, first)) is False
+        assert audio.read == []
 
     def test_reading_frames_is_a_workers_job(self, store, episodes):
         with Audio(points=_points(14.0), words=LOGO):
@@ -184,30 +230,35 @@ class TestTheDetector:
             store.replace_evidence(rec.id, Source.SEASON_AUDIO, [_opening(store, episodes[1])], version=1)
             assert season.season_audio_needs_worker(rec, _context(store, episodes[1])) is True
 
-    def test_a_cancelled_read_stores_no_answer(self, store, episodes):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            frames.DecodeCancelledError("cancelled"),
+            textdet_helper.TextDetCancelledError("cancelled"),
+            textdet_helper.TextDetShuttingDownError("shutting down"),
+        ],
+    )
+    def test_a_read_stopped_part_way_stores_no_answer(self, store, episodes, error):
         def cancelled(_path):
-            raise frames.DecodeCancelledError("cancelled")
+            raise error
 
         with Audio(points=_points(14.0), words=cancelled):
             _run(_context(store, episodes[0]), episodes[0], {"plex-1": ready_publisher()}, stage="process")
         assert store.get_detector_run(store.get_file(episodes[0]).id, Source.SEASON_AUDIO) is None
 
-    def test_the_workers_device_reaches_the_decode_and_the_text_detection(self, store, episodes, monkeypatch):
-        pool = MagicMock()
-        monkeypatch.setattr(textdet_helper, "get_textdet_pool", lambda: pool)
+    @pytest.mark.parametrize(("gpu", "gpu_worker"), [("INTEL", True), (None, True), (None, False)])
+    def test_the_worker_and_its_device_reach_the_read(self, store, episodes, gpu, gpu_worker):
+        device = "/dev/dri/renderD128" if gpu else None
         with Audio(points=_points(14.0), words=NAME) as audio:
             _publish(store, episodes[0])
             audio.read.clear()
             season.detect_season_audio(
-                store.get_file(episodes[0]), ctx=_context(store, episodes[0], force=True), gpu="INTEL",
-                gpu_device_path="/dev/dri/renderD128", gpu_worker=True, ffmpeg_threads=3,
+                store.get_file(episodes[0]), ctx=_context(store, episodes[0], force=True), gpu=gpu,
+                gpu_device_path=device, gpu_worker=gpu_worker, ffmpeg_threads=3,
             )  # fmt: skip
-            ((_path, _end_s, how),) = audio.read
-            how["read_text"]("planes")
-        assert (how["gpu"], how["gpu_device_path"], how["ffmpeg_threads"]) == ("INTEL", "/dev/dri/renderD128", 3)
-        (asked,) = pool.read_text.call_args_list
-        assert asked.args == ("planes",)
-        assert (asked.kwargs["gpu"], asked.kwargs["gpu_worker"]) == ("INTEL", True)
+        ((_path, _end_s, how),) = audio.read
+        assert (how["gpu"], how["gpu_device_path"], how["gpu_worker"]) == (gpu, device, gpu_worker)
+        assert how["ffmpeg_threads"] == 3
 
     def test_a_remote_worker_reads_on_its_node(self, store, episodes, monkeypatch):
         asked = []

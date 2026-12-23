@@ -2665,7 +2665,7 @@ def _ref_short_opening(cands, x):
         for c in of_type
         if c.source in (S.INTRODB, S.THEINTRODB) and _ref_end(c, x.duration_ms) - c.start_ms >= 10_000
     ):
-        why = "the show's name is on screen in the opening season audio found"
+        why = "the show's name is on screen during or just after the opening season audio found"
         if x.opening_plays_later:
             why = "two other episodes of the show play the same sound after their opening scene"
         return replace(d, reason=f"{why}; {d.reason}")

@@ -6,8 +6,10 @@ for a second or less.
 
 from __future__ import annotations
 
+import functools
 import os
 from collections.abc import Callable, Sequence
+from typing import Any
 
 import numpy as np
 from loguru import logger
@@ -30,7 +32,7 @@ def read_opening(
     ffmpeg: str,
     gpu: str | None,
     gpu_device_path: str | None,
-    read_text: Callable[[np.ndarray], list[list[str]]],
+    gpu_worker: bool,
     cancel_check: Callable[[], bool] | None = None,
     pause_check: Callable[[], bool] | Freeze | None = None,
     ffmpeg_threads: int | None = None,
@@ -45,19 +47,29 @@ def read_opening(
         ffmpeg: ffmpeg binary.
         gpu: The worker's GPU type, None on a CPU worker. A decode that fails there is run again on the CPU.
         gpu_device_path: The worker's device.
-        read_text: The words on each of (n, H, W) uint8 luma planes (``TextDetectorPool.read_text``).
+        gpu_worker: Whether a GPU worker asks, whichever device the decode ends up on (``TextDetectorPool.read_text``).
         cancel_check: True once the job is cancelled.
         pause_check: As :func:`frames.run_decode`.
         ffmpeg_threads: The GPU worker's own ``ffmpeg_threads``.
-        fallback_callback: Told why, when the GPU decode fell back to the CPU.
+        fallback_callback: Told why, when the GPU decode or the text detection fell back to the CPU.
         progress_callback: The worker row's progress callback.
 
     Returns:
         One frame's text per frame, one entry per line found on it.
 
     Raises:
-        Everything :func:`frames.decode_rows` and ``read_text`` raise, but a GPU's own decode failure.
+        Everything :func:`frames.decode_rows` and ``TextDetectorPool.read_text`` raise, but a GPU's own decode failure.
     """
+    from ..credits.textdet_helper import get_textdet_pool
+
+    read_text = functools.partial(
+        get_textdet_pool().read_text,
+        gpu=gpu,
+        gpu_device_path=gpu_device_path,
+        gpu_worker=gpu_worker,
+        on_cpu=fallback_callback,
+        cancel_check=cancel_check,
+    )
 
     def decoded(device: str | None, device_path: str | None, threads: int | None) -> list[list[str]]:
         words: list[list[str]] = []
@@ -78,7 +90,7 @@ def read_opening(
     except frames.GpuDecodeError as exc:
         if gpu is None:
             raise
-        reason = f"Couldn't read the opening of {os.path.basename(path)} on the GPU and read it on the CPU: {exc}"
+        reason = f"Couldn't read the opening of {os.path.basename(path)} on the GPU, so reading it on the CPU: {exc}"
         logger.info(reason)
         if fallback_callback is not None:
             fallback_callback(reason)
@@ -99,3 +111,39 @@ def shows_name(words: Sequence[Sequence[str]], path: str, original_title: str | 
     """
     keys = credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
     return any(credit_words.shows_title(lines, keys) for lines in words)
+
+
+def look_for_name(path: str, end_s: float, *, ffmpeg: str, original_title: str | None, **how: Any) -> bool | None:
+    """Whether a short opening shows the show's name (:func:`shows_name`), read on the worker's device or its node.
+
+    Args:
+        path: The episode (read only).
+        end_s: Where the opening ends, in seconds from the file's start.
+        ffmpeg: ffmpeg binary.
+        original_title: The show's original-language title, when known.
+        **how: The rest of :func:`read_opening`'s arguments.
+
+    Returns:
+        The answer; None when the frames can't be read now.
+
+    Raises:
+        frames.DecodeCancelledError: Cancelled, or the app is shutting down.
+    """
+    from ...nodes import remote_ops
+    from ...nodes.executor import current_placement
+    from ..credits.textdet_helper import TextDetCancelledError, TextDetShuttingDownError, TextDetUnavailableError
+
+    try:
+        if current_placement() is not None:
+            words = remote_ops.read_opening(path, end_s, **how)
+        else:
+            words = read_opening(path, end_s, ffmpeg=ffmpeg, **how)
+    except (TextDetCancelledError, TextDetShuttingDownError) as exc:
+        raise frames.DecodeCancelledError(str(exc)) from exc
+    except (frames.FrameDecodeError, TextDetUnavailableError) as exc:
+        cancel_check = how.get("cancel_check")
+        if cancel_check and cancel_check():
+            raise frames.DecodeCancelledError("cancelled") from exc
+        logger.info("Couldn't look for the show's name in {}: {}", os.path.basename(path), exc)
+        return None
+    return shows_name(words, path, original_title)
