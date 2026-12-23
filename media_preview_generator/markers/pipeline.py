@@ -59,6 +59,7 @@ from .decide import (
     APP_PUBLISH_WHEN,
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
+    HEARD_OVER_LISTED_REASON,
     INTRO_RECAP_OVERLAP_REASON,
     KNOWN_TITLES_REASON,
     LISTED_TITLES_REASON,
@@ -76,6 +77,8 @@ from .decide import (
     episode_parts,
     file_clock_may_matter,
     fit_to_readable_end,
+    heard_after_a_scene,
+    is_short_opening,
     keep_published,
     kept_before_rule_change,
     listed_opening_ends_ms,
@@ -1416,7 +1419,11 @@ def _decide(
         heard = _decide_by(ctx, rec, types, others, intro_chapter_limit)
         if heard[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
             return heard
-    return _decide_by_other_episodes(ctx, rec, types, evidence, intro_chapter_limit) or decisions
+    return (
+        _decide_by_other_episodes(ctx, rec, types, evidence, intro_chapter_limit)
+        or _decide_over_other_listings(ctx, rec, types, evidence, intro_chapter_limit)
+        or decisions
+    )
 
 
 def _name_shown_in_listed_opening(ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate]) -> bool:
@@ -1429,6 +1436,36 @@ def _name_shown_in_listed_opening(ctx: PipelineContext, rec: FileRecord, evidenc
     to_ms = max(ends, default=0) + SEASON_OPENING_TOLERANCE_MS
     named = [c for c in openings(found, rec.duration_ms or 0) if c.source is Source.SEASON_AUDIO and c.shows_name]
     return any(resolve_end_ms(c, rec.duration_ms or 0) <= to_ms for c in named)
+
+
+def _decide_over_other_listings(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    types: frozenset[MarkerType],
+    evidence: list[Candidate],
+    intro_chapter_limit: int | None,
+) -> dict[MarkerType, TypeDecision] | None:
+    """:func:`_decide` without the intros listed online, where season audio heard the titles elsewhere: people also list
+    the recap or a scene, and no two sources agree on one here. The titles show the show's name; or neither they nor
+    what is listed do, and enough other episodes play them after a scene. None for a short opening (a promo names the
+    show too), where an answer that isn't online contradicts them, or with an intro chapter: one that doesn't decide
+    is contradicted by listings that agree."""
+    order = _decision_order(ctx.settings)
+    enabled = [c for c in evidence if c.source.value in order]
+    online = [c for c in enabled if c.type is MarkerType.INTRO and c.source in ONLINE_SOURCES]
+    if any(c.type is MarkerType.INTRO and c.source is Source.CHAPTERS for c in enabled) or not any(
+        c.source is Source.SEASON_AUDIO
+        and not is_short_opening(c, rec.duration_ms or 0)
+        and (c.shows_name or heard_after_a_scene(c, online, rec.duration_ms or 0))
+        for c in enabled
+    ):
+        return None
+    heard = [c for c in enabled if c.type is not MarkerType.INTRO or c.source not in ONLINE_SOURCES]
+    decisions = _decide_by(ctx, rec, types, heard, intro_chapter_limit)
+    intro = decisions[MarkerType.INTRO]
+    if intro.status is not DecisionStatus.DECIDED:
+        return None
+    return {**decisions, MarkerType.INTRO: replace(intro, reason=f"{HEARD_OVER_LISTED_REASON}; {intro.reason}")}
 
 
 def _decide_by_other_episodes(

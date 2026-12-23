@@ -222,7 +222,7 @@ class TestStoredAnswers:
             (None, None, (48_000, 66_000)),
             ((100_000, 130_000), (100_000, 130_000), (100_000, 130_000)),
             ((40_000, 67_000), (40_000, 67_000), (40_000, 67_000)),
-            (None, (100_000, 130_000), None),
+            (None, (100_000, 130_000), (48_000, 66_000)),
         ],
         ids=["no-other-answer", "others-agree-elsewhere", "others-start-earlier", "one-other-elsewhere"],
     )
@@ -248,7 +248,7 @@ class TestStoredAnswers:
         if named not in store.get_evidence(rec.id):  # the others decided it first; a changed season asks it too
             store.replace_evidence(rec.id, Source.SEASON_AUDIO, [named], version=1)
         decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
-        assert [(m.start_ms, m.end_ms) for m in decided.markers] == ([intro] if intro else [])
+        assert [(m.start_ms, m.end_ms) for m in decided.markers] == [intro]
 
     @pytest.mark.parametrize("due", [False, True], ids=["answer-current", "answer-due"])
     @pytest.mark.parametrize("answer", [AUDIO_INTRO, HINT_INTRO], ids=["season-audio", "previous-season-hint"])

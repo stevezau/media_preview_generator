@@ -2453,6 +2453,14 @@ How a file is decided:
 - When season audio and an online database both have the titles but don't agree on where they end, the intro is the part
   both cover. That part has to be at least 20 seconds long, or 10 when the show's name is on screen in season audio's
   intro. With the name on screen and a season audio intro under 10 seconds, the listing has to cover all of it.
+- Online databases sometimes list the recap or a scene as the intro. When season audio hears the titles somewhere else
+  and no two sources agree, season audio's intro is used if one of these is true:
+  - the show's name is on screen during it, or in the 2 seconds after it;
+  - the name isn't on screen in either place, at least three other episodes play the same sound, it starts 30 seconds or
+    more into the file, and the listing doesn't overlap it.
+
+  An opening under 20 seconds at the very start of the file doesn't count here, and neither does one that a chapter or a
+  server's own marker contradicts.
 - An online database can time a whole season on another release, for example one without the channel's logo at the start.
   When IntroDB or TheIntroDB lists an intro of the same length as season audio's, and at least two other episodes of the
   season are off by the same amount, the times season audio heard in your file are used. An intro under 20 seconds that
@@ -2616,9 +2624,9 @@ Season audio compares an episode with the other episodes of its season.
 - Title music can run on into the show. If an opening that starts in the first 30 seconds ends on a different picture in
   each episode, the intro can end at the last picture most of them share, within 8 seconds of where the music stops.
 - In some shows a presenter talks over the titles, so episodes share only the first and last seconds of the sound. In
-  others, a few episodes play a longer version of the titles. When season audio finds no other intro, or only a short
-  opening without the show's name on screen, the worker reads more of the start of the video for the name. The titles
-  count as an intro if:
+  others, a few episodes play a longer version of the titles. When season audio finds no other intro, or one without the
+  show's name on screen that is a short opening or is listed elsewhere online, the worker reads more of the start of the
+  video for the name. The titles count as an intro if:
   - they start in the first 30 seconds of the file and last at least 10 seconds;
   - two other episodes of the show share sound that ends at the same point. It can stop for up to 20 seconds and come
     back, if the break is equally long in each of those episodes;
@@ -2642,6 +2650,8 @@ Season audio compares an episode with the other episodes of its season.
     card. The worker reads those frames only when the sound doesn't tell.
 - When nothing else gives an episode an intro, the show's other episodes can. It gets one if two of them already have an
   intro whose sound this episode plays in its first 10 minutes: at least half of it, and 6 seconds or more.
+  - An opening of under 20 seconds at the very start of the file doesn't count when it is only the first part of the
+    intro in more of those episodes. It is usually a channel's promo.
   - The intros that count are those set by hand, from a chapter, from an online listing another source agrees with, of
     20 seconds or more, or that start 20 seconds or more into the episode. One found this way doesn't count for the next episode.
   - One online listing of another place doesn't stop it. Two listings, a chapter or a server's own marker do.

@@ -265,8 +265,8 @@ class TestSeasonAudio:
         start, end = planted_ms(e1)
         ctx = _season_ctx(store, e1, SEASON_RAW, clients=_introdb_answer(start - 2_000, end + 3_000))
         with Audio():
-            for path, stage in ((e1, "process"), (e2, "check"), (e3, "check")):
-                assert _run(ctx, path, {"plex-1": ready_publisher()}, stage=stage)[0] is not None
+            for path in (e1, e2, e3):  # E2's and E3's intro is listed elsewhere: their frames are read
+                assert _run(ctx, path, {"plex-1": ready_publisher()}, stage="process")[0] is not None
             assert store.get_markers(store.get_file(e1).id)[MarkerType.INTRO][0].decided_by == (
                 "introdb",
                 "season_audio",

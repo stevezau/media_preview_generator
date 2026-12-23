@@ -530,10 +530,20 @@ class TestKnownTitles:
         _know(store, others[1], (50.0, 62.0))
         assert _intro(store, paths[0]) == [(200, 212)]
 
-    @pytest.mark.parametrize(("others", "found"), [(FILM_FPS, [(200, 212)]), (PAL_FPS, [])], ids=["same", "another"])
-    def test_only_files_at_its_speed_count(self, store, episodes, others, found):
+    @pytest.mark.parametrize(
+        ("own", "others", "found"),
+        [
+            (FILM_FPS, FILM_FPS, [(200, 212)]),
+            (FILM_FPS, PAL_FPS, []),
+            (FILM_FPS, 23.81, [(200, 212)]),
+            (23.81, FILM_FPS, [(200, 212)]),
+            (29.97, PAL_FPS, [(200, 212)]),
+        ],
+        ids=["same", "another", "theirs-unsure", "its-own-unsure", "both-can-be"],
+    )
+    def test_only_files_that_can_play_at_its_speed_count(self, store, episodes, own, others, found):
         paths = episodes(*SIX)
-        rates = {path: others if path in paths[1:3] else FILM_FPS for path in paths}
+        rates = {path: others if path in paths[1:3] else own for path in paths}
         _fingerprint(
             store, paths, _points({e: None if s is None else (s, 0.0) for e, s in EVERYWHERE.items()}, LENGTH_S),
             rates=rates,
@@ -545,6 +555,50 @@ class TestKnownTitles:
         for episode in (2, 3):
             _know(store, paths[episode - 1], (EVERYWHERE[episode], EVERYWHERE[episode] + LENGTH_S))
         assert _intro(store, paths[0]) == found
+
+    def test_episodes_at_its_speed_are_compared_first(self, store, episodes, monkeypatch):
+        """Peppa Pig's 25 fps episodes come first and never match a 59.94 fps one: they'd fill the number compared."""
+        others, paths = episodes("S02E01", "S02E02"), episodes("S01E01", "S01E02")
+        rates = {**dict.fromkeys([*others, paths[0]], 59.94), paths[1]: FILM_FPS}
+        _fingerprint(store, others, _points({1: (30.0, 0.0), 2: (50.0, 0.0)}, LENGTH_S), rates=rates)
+        _fingerprint(store, paths, _points({1: (200.0, 0.0), 2: None}, LENGTH_S), rates=rates)
+        for path in (*others, *paths):
+            rec = store.get_file(path)
+            store.set_frame_rate(rec.id, rates[path], identity=(rec.size, rec.mtime_ns))
+        _answers(store, paths[0])
+        for path, at in ((others[0], 30.0), (others[1], 50.0), (paths[1], 60.0)):
+            _know(store, path, (at, at + LENGTH_S))
+        monkeypatch.setattr(season, "MAX_GROUP_EPISODES", 2)
+        assert _intro(store, paths[0]) == [(200, 212)]
+
+    @pytest.mark.parametrize(
+        ("at", "length_s", "longer", "found"),
+        [
+            (0.0, 12.0, (4, 5, 6), []),
+            (0.0, 12.0, (4, 5), [(0, 12)]),
+            (30.0, 12.0, (4, 5, 6), [(30, 42)]),
+            (0.0, 24.0, (4, 5, 6), [(0, 24)]),
+        ],
+        ids=["promo", "no-more-than-have-it", "after-a-scene", "long"],
+    )
+    def test_a_short_opening_most_have_as_the_smaller_part_of_theirs_isnt_the_titles(
+        self, store, episodes, at, length_s, longer, found
+    ):
+        """FOX's promo opens The Simpsons: the intro of a few episodes, and the first seconds of the others' longer one."""
+        paths = episodes(*SIX)
+        _show(store, paths, dict.fromkeys(range(1, 7), at), length_s=length_s)
+        for episode in longer:
+            _know(store, paths[episode - 1], (at, at + 5 * length_s))
+        assert _intro(store, paths[0]) == found
+
+    def test_a_promo_taken_for_the_intro_before_goes(self, store, episodes):
+        paths = episodes(*SIX)
+        _show(store, paths, dict.fromkeys(range(1, 7), 0.0), length_s=12.0)
+        store.save_decisions(store.get_file(paths[0]).id, _decide(store, paths[0]), settings_fingerprint="f")
+        assert _intro(store, paths[0]) == [(0, 12)]
+        for episode in (4, 5, 6):
+            _know(store, paths[episode - 1], (0.0, 60.0))
+        assert _intro(store, paths[0]) == []
 
     def test_another_file_of_an_episode_counts_when_the_first_cant_be_compared(self, store, episodes):
         paths = episodes("S01E01", "S01E02 1080p", "S01E02 2160p", "S01E03", "S01E04")
