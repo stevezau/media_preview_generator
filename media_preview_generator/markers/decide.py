@@ -11,7 +11,7 @@ import os
 import re
 import statistics
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from itertools import combinations
 from typing import NamedTuple, cast
@@ -27,11 +27,13 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 16
+DECIDE_RULES_VERSION = 17
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
 INTRO_END_TOLERANCE_MS = 5_000
+# Season audio and an online listing with the same titles at another time are this close in length.
+SAME_TITLES_LENGTH_MS = 3_000
 CREDITS_START_TOLERANCE_MS = 10_000
 EOF_CLAMP_MS = 2_000
 MIN_SEGMENT_MS = 3_000
@@ -237,6 +239,9 @@ TOUCHING_CHAPTERS_MS = 1_000
 _CHAPTERS_CONTRADICTED = "chapters contradicted by agreeing sources"
 _SOURCES_CONFLICT = "agreeing sources conflict"
 _RESULT_CONTRADICTED = "agreeing sources contradict the result"
+# An intro decided by an online listing moved to where the season's files play it (``DecisionContext.listing_shifts_ms``).
+# Read back by ``audio.season`` too.
+LISTING_MOVED_REASON = "the times listed online are off by the same amount here and in two other episodes of the season"
 # An opening left out because no other episode of the season has its sound (``DecisionContext.copied_opening_unheard``);
 # read back by ``audio.season.copied_opening_unheard``.
 COPIED_OPENING_REASON = (
@@ -284,6 +289,8 @@ class DecisionContext:
             this file well into theirs. Titles can follow an opening scene; a logo or rating card opens the file.
         heard_opening: The part of an opening IntroDB or TheIntroDB lists here that at least two other episodes of the
             season play, as season audio's answer; None when season audio has an answer of its own or they don't.
+        listing_shifts_ms: How much later than IntroDB or TheIntroDB lists them this file plays its titles, where at least
+            two other episodes of the season do by the same (``audio.season.listing_shifts``).
     """
 
     duration_ms: int
@@ -301,6 +308,7 @@ class DecisionContext:
     copied_opening_unheard: bool = False
     opening_plays_later: bool = False
     heard_opening: Candidate | None = None
+    listing_shifts_ms: Mapping[Source, int] = field(default_factory=dict)
 
 
 # A file holding several episodes, as Sonarr and Plex name one: "S01E04-E05" (a range) or "S01E04E05".
@@ -496,8 +504,9 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
     play it after their opening scene (``DecisionContext.opening_plays_later``), or the show's name on screen during it
     (``Candidate.shows_name``). Every other answer of at least 10 s still counts,
     so one that disagrees leaves the type undecided as it would anywhere else. The exception is an opening they list
-    here that runs on past season audio's: it holds the whole of it. A copy (:func:`copied_opening`) that sounds like no
-    other episode of the season confirms nothing.
+    here that runs on past season audio's: it holds the whole of it. So is one they list from inside it to a few seconds
+    past it: people start at the title card, after a channel's logo (A Real Bug's Life). A copy (:func:`copied_opening`)
+    that sounds like no other episode of the season confirms nothing.
 
     Args:
         of_type: Every intro candidate of the file.
@@ -530,10 +539,17 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
     sane = _on_file_clock([c for c in of_type if c in found or c not in logos], ctx)
     pool = _without_another_releases_intro([*sane, *(c for c in found if all(c is not s for s in sane))], ctx)
     if why and all(is_short_opening(c, ctx.duration_ms) for c in confirmed):
-        agreed_to = max(resolve_end_ms(c, ctx.duration_ms) for c in confirmed) + INTRO_END_TOLERANCE_MS
+        ends_ms = max(resolve_end_ms(c, ctx.duration_ms) for c in confirmed)
         listed = [c for c in openings(pool, ctx.duration_ms) if c.source in _TIMED_ON_ANY_RELEASE]
-        longer = [c for c in listed if resolve_end_ms(c, ctx.duration_ms) > agreed_to]
-        pool = [c for c in pool if all(c is not o for o in longer)]
+        longer = [c for c in listed if resolve_end_ms(c, ctx.duration_ms) > ends_ms + INTRO_END_TOLERANCE_MS]
+        from_inside = [
+            c
+            for c in pool
+            if timed_on_any_release(c)
+            and ONLINE_LOGO_BEFORE_MS <= c.start_ms < ends_ms
+            and -INTRO_END_TOLERANCE_MS <= resolve_end_ms(c, ctx.duration_ms) - ends_ms <= LISTED_PAST_OPENING_MS
+        ]
+        pool = [c for c in pool if all(c is not o for o in (*longer, *from_inside))]
     decision = _decide_type(MarkerType.INTRO, of_type, pool, ctx)
     if decision.status is not DecisionStatus.DECIDED:
         return None
@@ -2416,8 +2432,56 @@ def _usable_lock(mtype: MarkerType, lock: object) -> bool:
     )
 
 
+def listing_shift_ms(listed: Candidate, audio: Candidate, duration_ms: int) -> int | None:
+    """How much later season audio hears the titles than an online listing of the same length has them (negative:
+    earlier). None when the two aren't the same length: then they don't have the same titles."""
+    start = audio.start_ms - listed.start_ms
+    end = resolve_end_ms(audio, duration_ms) - resolve_end_ms(listed, duration_ms)
+    return None if abs(end - start) > SAME_TITLES_LENGTH_MS else round((start + end) / 2)
+
+
+def _decided_unlocked(decision: TypeDecision) -> bool:
+    """Whether the rules, not the user's lock, decided the type."""
+    return decision.status is DecisionStatus.DECIDED and not _is_locked(decision)
+
+
+def _moved_listings(candidates: list[Candidate], ctx: DecisionContext) -> list[Candidate] | None:
+    """The candidates with IntroDB's and TheIntroDB's intro moved to where this file plays it, or None when neither is.
+
+    People time them on their own copy, and another release can open with a channel's logo or leave the recap out: Below
+    Deck's titles play 10 s after where TheIntroDB lists them all season. One is moved only by what other episodes of
+    the season are off by (``DecisionContext.listing_shifts_ms``), only onto what season audio hears here, and only when
+    no other source has the listed time. With an intro chapter none is: moved, it only repeats season audio, which
+    mustn't outvote the file's own chapters by itself."""
+    d = ctx.duration_ms
+    intros = [c for c in candidates if c.type is MarkerType.INTRO and sanity_problem(c, ctx) is None]
+    if any(c.source is Source.CHAPTERS for c in intros):
+        return None
+    audio = [c for c in intros if c.source is Source.SEASON_AUDIO]
+    others = [c for c in intros if c.source not in _SEASON_AUDIO_GROUP]
+
+    def moved(c: Candidate) -> Candidate:
+        if c.type is not MarkerType.INTRO or any(_agree(c, o, d) for o in others if _group(o) != _group(c)):
+            return c
+        shift = ctx.listing_shifts_ms.get(c.source, 0)
+        shifted = replace(c, start_ms=c.start_ms + shift, end_ms=resolve_end_ms(c, d) + shift)
+        heard = any(
+            abs(a.start_ms - shifted.start_ms) <= SAME_TITLES_LENGTH_MS
+            and abs(resolve_end_ms(a, d) - resolve_end_ms(shifted, d)) <= SAME_TITLES_LENGTH_MS
+            for a in audio
+        )
+        return shifted if shift and heard else c
+
+    out = [moved(c) for c in candidates]
+    return None if out == candidates else out
+
+
 def decide(
-    candidates: list[Candidate], ctx: DecisionContext, locked: Mapping[MarkerType, tuple[Marker, ...]]
+    candidates: list[Candidate],
+    ctx: DecisionContext,
+    locked: Mapping[MarkerType, tuple[Marker, ...]],
+    *,
+    settle_intro: bool = True,
 ) -> dict[MarkerType, TypeDecision]:
     """Decide every marker type for one file.
 
@@ -2430,6 +2494,7 @@ def decide(
             :class:`Marker`, or fails :func:`spans_problem` for its key, is ignored. The flag carries on to the publishers, which read it to
             override "Keep Plex's" / "Keep Emby's" for that type —
             so nothing here may drop it from a decided marker.
+        settle_intro: Whether an intro agreeing sources leave contradicted is settled (:func:`_settle_a_contradiction`).
 
     Returns:
         A decision for every :class:`MarkerType`.
@@ -2438,8 +2503,26 @@ def decide(
     # when its file is replaced) counts for nothing, as an unusable server answer: it confirms, decides and shortens
     # nothing. Every rule below reads ``candidates``, so dropping it here is the one place decide reads the flag.
     candidates = [c for c in candidates if not c.stale]
+    if ctx.listing_shifts_ms:
+        as_listed = replace(ctx, listing_shifts_ms={})
+        moved = _moved_listings(candidates, ctx)
+        if moved is None:
+            return decide(candidates, as_listed, locked, settle_intro=settle_intro)
+        # An intro the usual rules decide from the times as listed comes before a contradiction settled from the moved ones.
+        out = decide(moved, as_listed, locked, settle_intro=False)
+        if not _decided_unlocked(out[MarkerType.INTRO]):
+            listed = decide(candidates, as_listed, locked, settle_intro=False)
+            if listed[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE or not settle_intro:
+                return listed
+            out = decide(moved, as_listed, locked)
+        intro = out[MarkerType.INTRO]
+        if not _decided_unlocked(intro):
+            return decide(candidates, as_listed, locked)
+        out[MarkerType.INTRO] = replace(intro, reason=f"{LISTING_MOVED_REASON}; {intro.reason}")
+        return out
     if ctx.heard_opening is not None:
-        out = decide([*candidates, ctx.heard_opening], replace(ctx, heard_opening=None), locked)
+        with_heard = [*candidates, ctx.heard_opening]
+        out = decide(with_heard, replace(ctx, heard_opening=None), locked, settle_intro=settle_intro)
         intro = out[MarkerType.INTRO]
         if intro.status is DecisionStatus.DECIDED:
             out[MarkerType.INTRO] = replace(intro, reason=f"{HEARD_OPENING_REASON}; {intro.reason}")
@@ -2457,7 +2540,8 @@ def decide(
     if ctx.copied_opening_unheard:
         out[MarkerType.INTRO] = replace(out[MarkerType.INTRO], reason=COPIED_OPENING_REASON)
         return out
-    out = _decide_types(usual, usual_ctx, locked, settle_intro=True)
+    if settle_intro:
+        out = _decide_types(usual, usual_ctx, locked, settle_intro=True)
     heard = any(c.source in _SEASON_AUDIO_GROUP for c in openings(candidates, ctx.duration_ms))
     if heard and out[MarkerType.INTRO].reason == NO_EVIDENCE_REASON:
         out[MarkerType.INTRO] = replace(out[MarkerType.INTRO], reason=UNCONFIRMED_OPENING_REASON)
