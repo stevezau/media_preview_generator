@@ -273,6 +273,30 @@ class TestStoredAnswers:
             assert out.outcome_key == FileOutcome.UP_TO_DATE.value
         assert detector.call_count == (2 if due else 1)
 
+    def test_a_part_disagreeing_sources_share_runs_a_due_detector_again(self, store, media):
+        """The marker credits only the other sources, and the detector can still give the whole of it."""
+        reg, detector, is_due = _registry(media, ServerType.PLEX), MagicMock(return_value=[]), MagicMock()
+        is_due.return_value = False
+        spans = {"theintrodb": [(120_000, 180_000)], "introdb": [(132_000, 195_000)]}
+        spans["skipdb"] = [*spans["theintrodb"], *spans["introdb"]]
+        clients = _clients(
+            **{
+                name: LookupResult("ok", tuple(Candidate(T.INTRO, *span, Source(name)) for span in found))
+                for name, found in spans.items()
+            }
+        )
+        sources = [{"id": source, "enabled": True} for source in (*spans, "season_audio")]
+        raw = {"sources": sources, "detect": {"intro": True, "credits": False}}
+        ctx = _ctx(store, reg, detectors=(_spec(detector, due=is_due),), settings_raw=raw, clients=clients)
+        _run(ctx, media, _pubs(), stage="process")
+        decision = store.get_decisions(store.get_file(media).id)[T.INTRO]
+        assert decision.status is DecisionStatus.DECIDED and decide.rests_on_a_disagreement(decision.reason)
+        out, _ = _run(ctx, media, _pubs(), stage="process")
+        assert out.outcome_key == FileOutcome.UP_TO_DATE.value and detector.call_count == 1
+        is_due.return_value = True
+        _run(ctx, media, _pubs(), stage="process")
+        assert detector.call_count == 2
+
     def test_a_locked_marker_crediting_the_detector_does_not_run_it(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         detector = MagicMock(return_value=[AUDIO_INTRO])
@@ -768,13 +792,13 @@ class TestSeasonAudioChecksAnIntroChapter:
         [
             ((126_900, 169_600), Marker(T.INTRO, 126_900, 170_200, ("introdb", "skipdb", "season_audio"))),
             ((126_900, 157_300), Marker(T.INTRO, 126_771, 157_068, ("chapters", "season_audio"))),
-            (None, None),
+            (None, Marker(T.INTRO, 126_771, 157_068, ("chapters", "introdb", "skipdb"))),
         ],
         ids=["agrees-with-them", "agrees-with-the-chapter", "nothing"],
     )
     def test_season_audio_settles_a_chapter_two_online_answers_end_after(self, store, media, audio, expected):
         # Issue #629: IntroDB and SkipDB end the intro 13 s after the chapter does. Season audio is asked in the same
-        # run and settles it; without its answer nothing is published.
+        # run and settles it; without its answer only the part the chapter and they share is published.
         found = [Candidate(T.INTRO, *audio, Source.SEASON_AUDIO, 1.0, "7/9")] if audio else []
         detect = MagicMock(return_value=found)
         out, decision, marker = self._run(
@@ -786,8 +810,8 @@ class TestSeasonAudioChecksAnIntroChapter:
         )
         detect.assert_called_once()
         assert marker == expected
-        assert (decision.status is DecisionStatus.DECIDED) is (expected is not None)
-        assert (out.outcome_key == FileOutcome.PUBLISHED.value) is (expected is not None)
+        assert decision.status is DecisionStatus.DECIDED
+        assert out.outcome_key == FileOutcome.PUBLISHED.value
 
     @pytest.mark.parametrize("published_before", [False, True], ids=["new-file", "recap-published-by-older-rules"])
     def test_the_same_chapters_recap_over_the_titles_goes(self, store, media, monkeypatch, published_before):
@@ -846,6 +870,64 @@ class TestSeasonAudioChecksAnIntroChapter:
         _again, _decision, marker = self._run(store, media, detect)
         assert marker == Marker(T.INTRO, 126_771, 157_068, ("chapters",))
         assert calls == [media]  # not asked again for the chapter
+
+
+class TestContradictionsAreSettledLast:
+    """What disagreeing sources have in common gives an intro only where no other step of the decision does."""
+
+    ORDER = ("chapters", "theintrodb", "introdb", "skipdb", "season_audio")
+    A, B = (120_000, 180_000), (132_000, 195_000)
+    LISTINGS = {Source.THEINTRODB: [A], Source.INTRODB: [B], Source.SKIPDB: [A, B]}
+    CHAPTER = {Source.CHAPTERS: [(120_000, 150_000)], Source.INTRODB: [(120_000, 165_000)]}
+    CHAPTER |= {Source.SKIPDB: [(120_000, 165_000)]}
+
+    def _intro(self, store, media, answers, heard=None):
+        ctx = _ctx(
+            store,
+            _registry(media, ServerType.PLEX),
+            detectors=(_spec(MagicMock(return_value=[])),),
+            settings_raw={
+                "sources": [{"id": source, "enabled": True} for source in self.ORDER],
+                "detect": {"intro": True, "credits": False},
+            },
+        )
+        _run(ctx, media, _pubs(), stage="process")
+        rec = store.get_file(media)
+        for source, spans in answers.items():
+            store.replace_evidence(rec.id, source, [Candidate(T.INTRO, *span, source) for span in spans])
+        if heard:
+            store.replace_evidence(rec.id, Source.SEASON_AUDIO, [heard], version=1)
+        decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
+        return [(m.start_ms, m.end_ms) for m in decided.markers], decided.reason
+
+    @pytest.mark.parametrize(
+        ("answers", "shared"),
+        [(LISTINGS, (132_000, 180_000)), (CHAPTER, (120_000, 150_000))],
+        ids=["listings", "chapter"],
+    )
+    def test_the_shared_part_counts_where_nothing_else_decides(self, store, media, answers, shared):
+        intro, reason = self._intro(store, media, answers)
+        assert intro == [shared] and SHARED_PART_REASON in reason
+
+    @pytest.mark.parametrize(
+        ("answers", "span"),
+        [(LISTINGS, (240_000, 262_000)), (CHAPTER, (120_000, 165_000))],
+        ids=["listings", "chapter"],
+    )
+    def test_titles_told_by_the_shows_name_come_first(self, store, media, answers, span):
+        named = Candidate(T.INTRO, *span, Source.SEASON_AUDIO, 0.4, "2/5", shows_name=True)
+        intro, reason = self._intro(store, media, answers, named)
+        assert intro == [span] and not decide.rests_on_a_disagreement(reason)
+
+    @pytest.mark.parametrize("told_by", ["listed_titles", "known_titles"])
+    def test_titles_the_shows_other_episodes_tell_come_first(self, store, media, monkeypatch, told_by):
+        titles = Candidate(T.INTRO, 120_000, 165_000, Source.SEASON_AUDIO, 1.0, "2/2")
+        for tell in ("listed_titles", "known_titles"):
+            monkeypatch.setattr(pipeline, tell, lambda *_args, _found=titles if tell == told_by else None: _found)
+        store_answer = MagicMock(return_value=True)
+        monkeypatch.setattr(pipeline, "_answered_at_this_version", store_answer)
+        intro, reason = self._intro(store, media, self.CHAPTER)
+        assert intro == [(120_000, 165_000)] and not decide.rests_on_a_disagreement(reason)
 
 
 @pytest.mark.parametrize("node_wording", ["trying again on the next job", "trying again on the next run"])

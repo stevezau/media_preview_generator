@@ -1157,15 +1157,24 @@ These rules cover what the table and the list above leave open.
 
 #### Agreement and order
 
-- Once a type is settled by anything other than chapters alone, season audio alone or the part season audio shares with
-  another source, the sources after it are skipped as not needed. Your servers' own markers are always read.
+- Once a type is settled by anything other than chapters alone, season audio alone or what sources that disagree have in
+  common, the sources after it are skipped as not needed. Your servers' own markers are always read.
 - If SkipDB's credits disagree with a credits chapter, credit text is read too. If it agrees with SkipDB, those two decide.
   If not, the chapter stands.
 - If two other sources (season audio can be one of them) agree on a different end for an intro chapter, season audio
   settles it. When it agrees with an online answer, those two replace the chapter. When it agrees with the chapter, the
-  chapter stands. When it agrees with both, the one that ends first is used. Otherwise no intro is written.
+  chapter stands. When it agrees with both, the one that ends first is used.
+- If two other sources agree on a different start for a credits chapter, credit text settles it the same way.
+- When the first intro chapter or the last credits chapter is contradicted and another chapter of that type has a source
+  that agrees with it, that other chapter is used. If it touches the chapter before it (intro) or after it (credits) and
+  that source covers both, they are used as one.
+- For intros and credits, when agreeing sources contradict a chapter, or each other, and neither season audio nor credit
+  text settles it, only what they have in common is used. An intro is the part they share, if it is at least 20 seconds
+  long. Credits start at the latest start any of them gives. When one of your servers has its own marker for that type,
+  nothing is written and the server keeps its marker.
 - When season audio replaces an intro chapter, a recap from the file's own chapters that overlaps the new intro by more than
-  5 seconds is left out, even one already on your servers. A recap you locked stays, and the intro is left out instead.
+  5 seconds is left out, even one already on your servers. If you locked the recap, or only some of the answers that
+  contradict the chapter agree with season audio, the recap stays and the intro is left out instead.
 - When a credits chapter is off the credit roll, the skip starts at the first credit text and still ends where the chapter
   ends.
 - When sources agree on credits, the start comes from the first one in your order. Credit text supplies the start instead
@@ -1298,9 +1307,9 @@ Season audio compares an episode with the other episodes of its season.
 
 ### When nothing is found
 
-If the app can't confirm an intro or credits from the file itself, it writes nothing for that type and the file shows **No
-markers found** with the reason. If the job sent the file's other markers, the file shows **Markers written** instead, and
-its reason in the Files panel names the missing marker and why. **Re-detect** in the Inspector asks every source again.
+If the sources can't settle an intro or credits, the app writes nothing for that type and the file shows **No markers
+found** with the reason. If the job sent the file's other markers, the file shows **Markers written** instead, and its
+reason in the Files panel names the missing marker and why. **Re-detect** in the Inspector asks every source again.
 **Adjust** lets you place the marker by hand: **Add intro** or **Add credits** puts one on the timeline for you to drag.
 Saving locks it, so later checks leave it alone.
 

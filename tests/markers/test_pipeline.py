@@ -497,9 +497,9 @@ class TestIdentityAndProbe:
         seen = []
         real = pipeline.decide
 
-        def spy(candidates, dctx, locked):
+        def spy(candidates, dctx, locked, **kwargs):
             seen.append(dctx.frame_rate)
-            return real(candidates, dctx, locked)
+            return real(candidates, dctx, locked, **kwargs)
 
         with patch.object(pipeline, "decide", side_effect=spy):
             _run(
@@ -5014,8 +5014,8 @@ class TestDecideRulesVersion:
         )
         real_decide = pipeline.decide
 
-        def older_rules(candidates, dctx, locked):
-            out = real_decide(candidates, dctx, locked)
+        def older_rules(candidates, dctx, locked, **kwargs):
+            out = real_decide(candidates, dctx, locked, **kwargs)
             if {c.source for c in candidates} < {Source.SKIPDB, Source.THEINTRODB}:
                 return out  # both are asked and stored before the older rules decide
             decided = decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (self.SKIPDB_MARKER,), None, "single source")
@@ -5089,8 +5089,8 @@ class TestDecideRulesVersion:
         older_intro = Marker(T.INTRO, 100_000, 130_000, ("chapters",))
         real_decide = pipeline.decide
 
-        def older_rules(candidates, dctx, locked):
-            out = real_decide(candidates, dctx, locked)
+        def older_rules(candidates, dctx, locked, **kwargs):
+            out = real_decide(candidates, dctx, locked, **kwargs)
             return {
                 **out,
                 T.INTRO: decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (older_intro,), None, "chapters"),

@@ -21,6 +21,8 @@ from media_preview_generator.markers import job_runner, pipeline, titles
 from media_preview_generator.markers.decide import (
     AUDIO_OVER_CHAPTER_REASON,
     KEPT_BEFORE_RULE_CHANGE,
+    LATEST_START_REASON,
+    SHARED_PART_REASON,
     TEXT_MOVES_CHAPTER_REASON,
     TEXT_OVER_CHAPTER_REASON,
     DecisionStatus,
@@ -1476,6 +1478,10 @@ class TestDecidedLine:
              "intro 0:41–1:12 (IntroDB and season audio agree)"),
             (_decided(T.INTRO, 41_000, 72_000, "introdb", "skipdb", "season_audio", reason="sources agree"),
              "intro 0:41–1:12 (IntroDB, SkipDB and season audio agree)"),
+            (_decided(T.INTRO, 41_000, 72_000, "chapters", "introdb", "skipdb", reason=f"{SHARED_PART_REASON}: x"),
+             "intro 0:41–1:12 (chapters, IntroDB and SkipDB disagree, so only the part they share is used)"),
+            (_decided(T.CREDITS, 2_508_000, 2_590_000, "chapters", "skipdb", reason=f"{LATEST_START_REASON}: x"),
+             "credits 41:48–43:10 (chapters and SkipDB disagree, so only the latest start is used)"),
             (_decided(T.CREDITS, 2_508_000, 2_590_000, "credits_text"), "credits 41:48–43:10 (credit text)"),
             (_decided(T.CREDITS, 2_508_000, 2_590_000, "chapters", reason="chapters"),
              "credits 41:48–43:10, from the chapters"),
@@ -1494,7 +1500,8 @@ class TestDecidedLine:
              "credits kept Plex's and Emby's own"),
             (TypeDecision(T.RECAP, DecisionStatus.DISABLED, (), None, "detection off"), "recap: detection off"),
         ],
-        ids=["two-agree", "three-agree", "one-source", "chapters-unnamed", "locked", "carried-over",
+        ids=["two-agree", "three-agree", "shared-part", "latest-start", "one-source", "chapters-unnamed", "locked",
+             "carried-over",
              "undecided-proposal", "undecided-no-proposal", "nothing-found", "nothing-found-why", "kept-own", "other"],
     )  # fmt: skip
     def test_type_phrase(self, decision, expected):
