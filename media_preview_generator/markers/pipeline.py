@@ -2445,8 +2445,8 @@ def _read_server_markers(
         published = ctx.store.get_publish_state(rec.id, cfg.id)
         # Jellyfin's reader leaves ours out, so a redo asks it again too: an intro it had once and no longer has would
         # contradict the other sources for good.
-        again = refresh or (ctx.redo_older and cfg.type is ServerType.JELLYFIN)
-        if published and published.markers and not (again and cfg.type is ServerType.JELLYFIN):
+        jellyfin_again = cfg.type is ServerType.JELLYFIN and (refresh or ctx.redo_older)
+        if published and published.markers and not jellyfin_again:
             # What's there now is (partly) ours: never a second opinion.
             if notes is not None:
                 notes.server_not_read[cfg.id] = "this server shows this app's markers"
@@ -2454,7 +2454,7 @@ def _read_server_markers(
                 dropped.add(cfg.id)
             continue
         if (
-            not again
+            not (refresh or jellyfin_again)
             and not _server_markers_due(ctx, rec, cfg.id, first_read_only=first_read_only)
             and not _staleness_known_now(ctx, rec, servers, owner)
         ):

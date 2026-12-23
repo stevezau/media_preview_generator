@@ -1368,6 +1368,7 @@ class TestJellyfinReadBackVerify:
         # The plugin still holds ours for this file; only Jellyfin's own list differs (or can't be read) until it is
         # sent again.
         def segments(item_id, **_kw):
+            assert item_id == jellyfin.item_id
             if jellyfin.server.put_bridge_markers.called:
                 return served(item_id)
             if first_read == "unreadable":

@@ -1988,7 +1988,7 @@ def known_titles(ctx: PipelineContext, rec: FileRecord) -> Candidate | None:
     """
     if rec.season_key is None or season_and_episode(rec.canonical_path) is None:
         return None
-    compared, heard, _ends = _known_titles_heard(ctx, rec)
+    compared, heard = _known_titles_heard(ctx, rec)[:2]
     before = _intro_decided_for(ctx, rec, KNOWN_TITLES_REASON)
     if (told := _where_two_agree(heard)) is not None:
         start_ms, end_ms = told

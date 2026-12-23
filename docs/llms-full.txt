@@ -2484,7 +2484,8 @@ can only shorten a skip (a later intro start, an earlier credits end). Plex keep
 item has another version whose length differs from this file's by more than 2 seconds, that server's markers aren't used for
 this file. If you lose or reset the app's config folder, or remove and add the Plex server again, markers this app wrote to
 Plex before that read back as Plex's own for those files. They can shorten a marker, be the second opinion that publishes
-one, or keep one from being written.
+one, or keep one from being written. When you remove another plugin's markers from Jellyfin, use **Re-detect** on the file
+so they stop counting.
 
 A marker you lock is never replaced by detection. To let detection decide a type again, use **Unlock**. See
 [Adjusting, adding and locking markers](https://mediapreviewgenerator.dev/guides/#adjusting-adding-and-locking-markers).
