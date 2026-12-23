@@ -42,7 +42,9 @@ from .audio.season import (
     SeasonReadAhead,
     copied_opening_unheard,
     frame_rate_of,
+    known_titles,
     listed_opening_heard,
+    listed_titles,
     opening_plays_later,
     season_audio_spec,
     season_intro_chapter_limit,
@@ -57,7 +59,12 @@ from .decide import (
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
     INTRO_RECAP_OVERLAP_REASON,
+    KNOWN_TITLES_REASON,
+    LISTED_TITLES_REASON,
+    NAME_SHOWN_REASON,
     NO_EVIDENCE_REASON,
+    SEASON_OPENING_TOLERANCE_MS,
+    SHARED_PART_REASON,
     DecisionContext,
     DecisionStatus,
     FileLimits,
@@ -70,6 +77,9 @@ from .decide import (
     fit_to_readable_end,
     keep_published,
     kept_before_rule_change,
+    listed_opening_ends_ms,
+    openings,
+    resolve_end_ms,
     season_audio_overruled_chapter,
     unusable_server_marker,
     without_audio_openings,
@@ -113,6 +123,7 @@ from .locks import FILE_RUN_LOCKS
 from .locks import KeyedLocks as _KeyedLocks
 from .missing import adopt_moved, gone_now, mark_if_missing
 from .models import (
+    ONLINE_SOURCES,
     SERVER_SOURCES,
     STALE_SERVER_MARKERS_DETAIL,
     Candidate,
@@ -1376,6 +1387,100 @@ def _decide(
 ) -> dict[MarkerType, TypeDecision]:
     """Decide from everything stored for the enabled sources, so a forced and a normal run always agree.
 
+    Titles that count for the show's name on screen (``Candidate.shows_name``) give an intro where nothing else does: too
+    few of the season's episodes share them for the sound to outweigh what the other answers decide. Where they don't
+    give one either, the show's other episodes can (:func:`_decide_by_other_episodes`).
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+        types: The enabled types.
+        intro_chapter_limit: The season's limit on an intro chapter deciding alone (``season_intro_chapter_limit``).
+
+    Returns:
+        A decision for every type.
+    """
+    evidence = ctx.store.get_evidence(rec.id)
+    others = [c for c in evidence if not (c.source is Source.SEASON_AUDIO and c.shows_name)]
+    if len(others) < len(evidence):
+        heard_too = not _name_shown_in_listed_opening(ctx, rec, evidence)
+        decisions = _decide_by(ctx, rec, types, others, intro_chapter_limit, heard_too=heard_too)
+        intro = decisions[MarkerType.INTRO]
+        if intro.status is not DecisionStatus.NO_EVIDENCE:
+            return decisions
+    decisions = _decide_by(ctx, rec, types, evidence, intro_chapter_limit)
+    if MarkerType.INTRO not in types or decisions[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
+        return decisions
+    if len(others) < len(evidence):
+        heard = _decide_by(ctx, rec, types, others, intro_chapter_limit)
+        if heard[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
+            return heard
+    return _decide_by_other_episodes(ctx, rec, types, evidence, intro_chapter_limit) or decisions
+
+
+def _name_shown_in_listed_opening(ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate]) -> bool:
+    """Whether titles that count for the show's name on screen open the file and end by where IntroDB or TheIntroDB
+    lists its opening to. They come before what the season's other episodes play of that opening
+    (``listed_opening_heard``), which can stop short of them: Black Mirror's end with the episode's own card."""
+    enabled = set(_decision_order(ctx.settings))
+    found = [c for c in evidence if c.source.value in enabled]
+    ends = listed_opening_ends_ms([c for c in found if c.source is not Source.SEASON_AUDIO], rec.duration_ms or 0)
+    to_ms = max(ends, default=0) + SEASON_OPENING_TOLERANCE_MS
+    named = [c for c in openings(found, rec.duration_ms or 0) if c.source is Source.SEASON_AUDIO and c.shows_name]
+    return any(resolve_end_ms(c, rec.duration_ms or 0) <= to_ms for c in named)
+
+
+def _decide_by_other_episodes(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    types: frozenset[MarkerType],
+    evidence: list[Candidate],
+    intro_chapter_limit: int | None,
+) -> dict[MarkerType, TypeDecision] | None:
+    """:func:`_decide` with the titles the show's other episodes tell in place of what season audio found in the season:
+    the ones listed online that they play too (``listed_titles``), or the ones they have as their intro
+    (``known_titles``). None when they tell none, or the other sources contradict them. Season audio looks first.
+
+    One online listing alone doesn't contradict the second: it can be timed on another release, or list the recap. In a
+    sample of 22 files where one did, these were the titles each time.
+    """
+    if not _answered_at_this_version(ctx, rec, Source.SEASON_AUDIO):
+        return None
+    enabled = _decision_order(ctx.settings)
+    others = [
+        c
+        for c in evidence
+        if c.source.value in enabled and c.source not in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS)
+    ]
+    listed = {c.source for c in others if c.type is MarkerType.INTRO}
+    without_listing = [c for c in others if c.type is not MarkerType.INTRO]
+    alone = len(listed) == 1 and listed <= ONLINE_SOURCES
+    for told_by, tell, against in (
+        (LISTED_TITLES_REASON, lambda: listed_titles(ctx, rec, others), (others,)),
+        (KNOWN_TITLES_REASON, lambda: known_titles(ctx, rec), (others, without_listing) if alone else (others,)),
+    ):
+        if (titles := tell()) is None:
+            continue
+        for answers in against:
+            decisions = _decide_by(ctx, rec, types, [*answers, titles], intro_chapter_limit)
+            intro = decisions[MarkerType.INTRO]
+            if intro.status is DecisionStatus.DECIDED:
+                reason = f"{told_by}; {intro.reason.removeprefix(f'{NAME_SHOWN_REASON}; ')}"
+                return {**decisions, MarkerType.INTRO: replace(intro, reason=reason)}
+    return None
+
+
+def _decide_by(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    types: frozenset[MarkerType],
+    evidence: list[Candidate],
+    intro_chapter_limit: int | None,
+    *,
+    heard_too: bool = True,
+) -> dict[MarkerType, TypeDecision]:
+    """:func:`_decide` by these of the stored answers.
+
     Stored answers of a local detector this job doesn't have can't be produced again by this job (season audio can't be
     re-matched as the season changes; credit text can't be re-read at all), so they may leave a type undecided but never
     help decide it: a type the decision with them decides is decided again without them, and an intro chapter they
@@ -1383,9 +1488,10 @@ def _decide(
     didn't answer (``ctx.chromaprint`` UNKNOWN), stored season audio answers count as usual until it does, and the same
     for credit text while ``ctx.credits_text`` is UNKNOWN.
     ``intro_chapter_limit`` is the season's limit on an intro chapter deciding alone (``season_intro_chapter_limit``).
+    Without ``heard_too``, a listed opening that season audio has no answer for isn't looked for in the season
+    (``listed_opening_heard``).
     """
     order = _decision_order(ctx.settings)
-    evidence = ctx.store.get_evidence(rec.id)
     # A lock always wins: the editor only ever writes a lock the user asked for, and dropping it here
     # would silently republish over that edit with no way back (the detected answer a lock replaced isn't stored). To
     # let detection decide a type again the user unlocks it.
@@ -1462,7 +1568,7 @@ def _decide(
     if undecided and audio in asked and audio not in unavailable:
         if audio in order:
             later = opening_plays_later(ctx, rec, evidence, set(asked))
-        else:  # season audio has no answer to give
+        elif heard_too:  # season audio has no answer to give
             heard = listed_opening_heard(ctx, rec, evidence, set(asked))
             order = tuple(source_id for source_id in asked if source_id in order or (heard and source_id == audio))
         if heard or later:
@@ -1753,16 +1859,22 @@ def _rests_only_on(decision: TypeDecision, sources: frozenset[str]) -> bool:
 
 
 def _decided_beyond_chapters(decision: TypeDecision) -> bool:
-    """Decided, and not by chapters alone nor by season audio alone: two agreeing sources may still veto a chapter
-    and one disagreeing source sends a season-audio intro to review. A marker
-    carried over from a replaced file stands only until the file has evidence of its own.
+    """Decided, and not by chapters alone nor by season audio alone (:func:`_needs_another_source`): two agreeing
+    sources may still veto a chapter. A marker carried over from a replaced file stands only until the file has evidence
+    of its own.
 
     A chapter or season audio answer that markers already on servers shortened or confirmed still stands alone: server
     markers never decide on their own (rule 7).
     """
     if decision.status is not DecisionStatus.DECIDED or any(is_carried_over(m) for m in decision.markers):
         return False
-    return not (_rests_only_on(decision, _CHAPTERS_AND_SERVERS) or _rests_only_on(decision, _SEASON_AUDIO_AND_SERVERS))
+    return not (_rests_only_on(decision, _CHAPTERS_AND_SERVERS) or _needs_another_source(decision))
+
+
+def _needs_another_source(decision: TypeDecision) -> bool:
+    """Whether season audio decided a type alone, where one disagreeing source takes it back, or decided the part it
+    shares with a source that disagrees, where one more source can give the whole of it."""
+    return _rests_only_on(decision, _SEASON_AUDIO_AND_SERVERS) or SHARED_PART_REASON in decision.reason
 
 
 def _all_decided(decisions: dict[MarkerType, TypeDecision], types: frozenset[MarkerType]) -> bool:
@@ -1772,12 +1884,12 @@ def _all_decided(decisions: dict[MarkerType, TypeDecision], types: frozenset[Mar
 def _only_confirming_chapters(decisions: dict[MarkerType, TypeDecision], types: frozenset[MarkerType]) -> bool:
     """Every type is decided and some only by chapters, so the search goes on only to let sources contradict them.
 
-    A type season audio decided alone isn't: TheIntroDB is asked for it on its usual schedule, like every online source.
+    A type that :func:`_needs_another_source` isn't: TheIntroDB is asked for it on its usual schedule, like every online source.
     """
     return (
         all(decisions[t].status is DecisionStatus.DECIDED for t in types)
         and not _all_decided(decisions, types)
-        and not any(_rests_only_on(decisions[t], _SEASON_AUDIO_AND_SERVERS) for t in types)
+        and not any(_needs_another_source(decisions[t]) for t in types)
     )
 
 

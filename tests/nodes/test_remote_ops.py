@@ -17,10 +17,10 @@ import numpy as np
 import pytest
 
 from media_preview_generator.loudness import analyze
-from media_preview_generator.markers.audio import end_picture, fingerprint
+from media_preview_generator.markers.audio import end_picture, fingerprint, title_text
 from media_preview_generator.markers.credits import detector, frames, textdet_helper
 from media_preview_generator.nodes import executor, protocol, remote_ops
-from media_preview_generator.nodes.executor import Placement, placed_on
+from media_preview_generator.nodes.executor import NodeTaskError, Placement, placed_on
 from media_preview_generator.nodes.registry import set_registry
 from media_preview_generator.nodes.server import ops
 from media_preview_generator.processing import generator
@@ -438,6 +438,48 @@ class TestEndPicture:
             )
         assert type(raised.value) is type(error)
         assert registry.reports == reported
+
+
+class TestReadOpening:
+    ASKED = {"gpu": "NVIDIA", "gpu_device_path": "cuda:0", "gpu_worker": True}
+
+    def test_the_words_and_fallbacks_come_back_as_locally(self, media, monkeypatch):
+        _node(GPU)
+
+        def fake(path, end_s, **kwargs):
+            kwargs["fallback_callback"]("CPU this time")
+            return [[], ["Top", "Gear"], [str(kwargs["start_s"]), str(end_s)]]
+
+        monkeypatch.setattr(title_text, "read_opening", fake)
+        fell_back = []
+        with _on_node():
+            words = remote_ops.read_opening(media, 14.5, start_s=3.5, **self.ASKED, fallback_callback=fell_back.append)
+        assert words == [[], ["Top", "Gear"], ["3.5", "14.5"]] and fell_back == ["CPU this time"]
+
+    @pytest.mark.parametrize("cls", [frames.DecodeTimeoutError, frames.DecodeCancelledError])
+    def test_errors_come_back_as_the_same_class(self, media, monkeypatch, cls):
+        _node(GPU)
+
+        def fake(*_args, **_kwargs):
+            raise cls("x")
+
+        monkeypatch.setattr(title_text, "read_opening", fake)
+        with _on_node(), pytest.raises(cls):
+            remote_ops.read_opening(media, 14.5, **self.ASKED)
+
+    def test_a_node_from_before_this_step_is_a_file_that_cant_be_read(self, media, monkeypatch):
+        def refuse(*_args, **_kwargs):
+            raise NodeTaskError(protocol.KIND_REQUEST, "NAS refused the task: this node has no op 'intro.title_text'")
+
+        monkeypatch.setattr(remote_ops, "run_on_node", refuse)
+        with (
+            _on_node(),
+            pytest.raises(
+                frames.FrameDecodeError,
+                match=r"NAS refused the task: .* \(if the node runs an older version, update it\)",
+            ),
+        ):
+            remote_ops.read_opening(media, 14.5, **self.ASKED)
 
 
 class TestFindCredits:

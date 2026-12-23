@@ -90,13 +90,6 @@ def module_flask_app(request, tmp_path_factory):
         mp.setattr("media_preview_generator.web.auth.AUTH_FILE", str(config_dir / "auth.json"))
         mp.setattr("media_preview_generator.web.auth.CONFIG_DIR", str(config_dir))
         mp.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(config_dir))
-        # The app's first start migrates settings by asking the host for its GPUs; the module may be built before the
-        # per-test stand-in for that call is in place.
-        mp.setattr("media_preview_generator.gpu.detect.detect_all_gpus", lambda *a, **kw: [])
-        mp.setattr(app_mod, "_prewarm_caches", noop)
-        mp.setattr(app_mod, "_start_node_registry", noop)
-        mp.setattr(lc_mod, "setup_logging", noop)
-        mp.setattr(app_mod, "setup_logging", noop, raising=False)
         registry_mod.set_registry(None)
         reset_settings_manager()
         clear_gpu_cache()
@@ -109,7 +102,17 @@ def module_flask_app(request, tmp_path_factory):
         global building_shared_app
         building_shared_app = True
         try:
-            app = app_mod.create_app(config_dir=str(config_dir))
+            # Only while it is built: that can be in the middle of a test, with conftest's own stand-ins for these in
+            # place, and putting those back at the module's end would leave them for every later test.
+            with pytest.MonkeyPatch.context() as building:
+                # The app's first start migrates settings by asking the host for its GPUs; the module may be built
+                # before the per-test stand-in for that call is in place.
+                building.setattr("media_preview_generator.gpu.detect.detect_all_gpus", lambda *a, **kw: [])
+                building.setattr(app_mod, "_prewarm_caches", noop)
+                building.setattr(app_mod, "_start_node_registry", noop)
+                building.setattr(lc_mod, "setup_logging", noop)
+                building.setattr(app_mod, "setup_logging", noop, raising=False)
+                app = app_mod.create_app(config_dir=str(config_dir))
         finally:
             building_shared_app = False
         app.config["TESTING"] = True

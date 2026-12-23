@@ -476,24 +476,24 @@ TITLE_MIN_CHARS = 4
 TITLE_PART_MIN_CHARS = 6
 
 
-def _title_key(text: str) -> str:
+def title_key(text: str) -> str:
     """Letters and digits, lower case, without accents: how a title card reads whatever its spacing ("I CANONLY")."""
     return "".join(ch for ch in _plain(text) if ch.isalnum())
 
 
 def title_keys(path: str) -> frozenset[str]:
-    """The keys (:func:`_title_key`) of a file's title as its name and its folder give it (a show's folder above its
+    """The keys (:func:`title_key`) of a file's title as its name and its folder give it (a show's folder above its
     season folder), each at least ``TITLE_MIN_CHARS`` long."""
     file = PurePath(path)
     folder = file.parent.parent if _SEASON_FOLDER.fullmatch(file.parent.name) else file.parent
-    keys = {_title_key(_TITLE_END.split(name, maxsplit=1)[0]) for name in (file.stem, folder.name)}
+    keys = {title_key(_TITLE_END.split(name, maxsplit=1)[0]) for name in (file.stem, folder.name)}
     return frozenset(key for key in keys if len(key) >= TITLE_MIN_CHARS)
 
 
 def title_keys_of(title: str | None) -> frozenset[str]:
-    """The key (:func:`_title_key`) of a bare title (a film's original-language title from its server), if it is at
+    """The key (:func:`title_key`) of a bare title (a film's original-language title from its server), if it is at
     least ``TITLE_MIN_CHARS`` long; empty for None."""
-    key = _title_key(title or "")
+    key = title_key(title or "")
     return frozenset({key}) if len(key) >= TITLE_MIN_CHARS else frozenset()
 
 
@@ -501,7 +501,7 @@ def shows_title_start(lines: Sequence[str], keys: frozenset[str]) -> bool:
     """Whether a card reads the file's own title, or its first words where a logo leaves the rest unread ("SONS OF" of
     "Sons of Anarchy"): its words, read together, are one of ``keys`` (at least ``TITLE_MIN_CHARS`` letters) or begin one (at least
     ``TITLE_PART_MIN_CHARS``)."""
-    key = _title_key(" ".join(lines))
+    key = title_key(" ".join(lines))
     if key in keys:
         return len(key) >= TITLE_MIN_CHARS
     return len(key) >= TITLE_PART_MIN_CHARS and any(title.startswith(key) for title in keys)
@@ -510,4 +510,4 @@ def shows_title_start(lines: Sequence[str], keys: frozenset[str]) -> bool:
 def shows_title(lines: Sequence[str], keys: frozenset[str]) -> bool:
     """Whether a card is the file's own title card: its words, read together, are one of ``keys`` (:func:`title_keys`,
     and :func:`title_keys_of` for its original-language title) and nothing else ("I CANONLY" over "IMAGINE 2" in "I Can Only Imagine 2 (2026)")."""
-    return bool(lines) and _title_key(" ".join(lines)) in keys
+    return bool(lines) and title_key(" ".join(lines)) in keys

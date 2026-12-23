@@ -2450,9 +2450,14 @@ How a file is decided:
 - Chapters decide on their own, unless two other independent sources agree on something different.
 - An online database's answer is published once an independent source agrees with it: credit text, season audio, another
   database, or a server's own marker. IntroDB and TheIntroDB count as one source.
+- When season audio and an online database both have the titles but don't agree on where they end, the intro is the part
+  both cover. That part has to be at least 20 seconds long, or 10 when the show's name is on screen in season audio's
+  intro. A title card shorter than that has to be listed whole.
 - A single answer decides alone only when it checks your file's own cut: credit text (credits) or season audio (intros). A
-  lone IntroDB, TheIntroDB or SkipDB answer never publishes. When season audio finds an opening of 10 to 20 seconds
-  at the very start of the file, IntroDB, TheIntroDB or the show's other episodes have to confirm it.
+  lone IntroDB, TheIntroDB or SkipDB answer publishes an intro only when your files confirm it (see
+  [Season audio](https://mediapreviewgenerator.dev/guides/#season-audio)), and never credits. When season audio finds an opening of 10 to 20 seconds
+  at the very start of the file, the show's name on screen, IntroDB, TheIntroDB or the show's other episodes have to
+  confirm it.
 - Answers fail the sanity checks if an intro starts after 35% of the file or runs to its end, or credits start before the
   last 25%. On an episode under 30 minutes, credit text and an online database that agree on a credits start may place
   it anywhere in the part searched for credit text.
@@ -2523,8 +2528,8 @@ These rules cover what the table and the list above leave open.
 
 #### Agreement and order
 
-- Once a type is settled by anything other than chapters alone or season audio alone, the sources after it are skipped as
-  not needed. Your servers' own markers are always read.
+- Once a type is settled by anything other than chapters alone, season audio alone or the part season audio shares with
+  another source, the sources after it are skipped as not needed. Your servers' own markers are always read.
 - If SkipDB's credits disagree with a credits chapter, credit text is read too. If it agrees with SkipDB, those two decide.
   If not, the chapter stands.
 - If two other sources (season audio can be one of them) agree on a different end for an intro chapter, season audio
@@ -2537,8 +2542,8 @@ These rules cover what the table and the list above leave open.
 - When sources agree on credits, the start comes from the first one in your order. Credit text supplies the start instead
   when it is more than 5 seconds from that one.
 - An online database's credits may end up to 5 seconds past the end of your file. The skip then stops at the end of the file.
-- A lone SkipDB answer never publishes: its credits often start minutes before the real credit roll, and some of its
-  intros cover only part of the title sequence. Previous season audio never publishes alone either.
+- A lone SkipDB answer never publishes credits: they often start minutes before the real credit roll. Previous season
+  audio never publishes alone either.
 
 #### Server markers
 
@@ -2546,7 +2551,8 @@ These rules cover what the table and the list above leave open.
   covers the decided start and one starts more than 10 seconds after it. On an episode whose credits only online
   databases found, 5 seconds is enough. The job log then says "start moved to the server's own marker". Intro ends
   never move this way.
-- Season audio and a server's own marker never confirm each other.
+- Season audio and a server's own marker never confirm each other. When only those two have an intro and they disagree,
+  the server keeps its own.
 - Markers a Jellyfin or Emby plugin imported from an online database (an AniSkip importer, say) count with the online
   databases, not as a second opinion.
 - Markers this app wrote never count as the server's own on Jellyfin, or on Emby while the Media Preview Bridge plugin is
@@ -2580,24 +2586,63 @@ Season audio compares an episode with the other episodes of its season.
   Shows are told apart by the id in the folder name (`{tvdb-…}`, then `{tmdb-…}`, then `{imdb-…}`), or by the folder name
   when there is none. If one disk can't be read, season audio waits instead of deciding without it.
 - It ignores studio and channel logos, rating cards and music under the cold open that repeat in every episode. A title
-  card after the cold open that lasts only a few seconds gets no intro, as with Plex. An intro still playing 15 minutes
-  into the file is left out rather than cut short.
+  card after the cold open that lasts only a few seconds gets an intro only when an online database lists it. An intro
+  still playing 15 minutes into the file is left out rather than cut short.
 - An opening of 10 to 20 seconds at the very start of the file can be the titles or a logo, so it needs confirming. A
   shorter one gets no intro. If the other episodes that could confirm it haven't been checked yet, the episode gets its
   intro the next time a job checks it. The opening counts as an intro when one of these is true:
   - IntroDB or TheIntroDB agrees with season audio or SkipDB on where it ends.
-  - Season audio finds it, and IntroDB or TheIntroDB lists the same opening for two other episodes of the season.
+  - Season audio finds it, and at least one frame of it, or of the 2 seconds after it, shows the show's name and no other
+    text. A channel's logo that stays on screen for 3 seconds without the name doesn't count as text. The worker reads
+    the frames with the same text detection as credit text.
+  - Season audio finds it, and two other episodes of the season have the same opening. Each of those shows the show's name
+    on screen, or has it listed by IntroDB or TheIntroDB.
   - Season audio finds it, and IntroDB or TheIntroDB lists an opening for this episode that ends up to 10 seconds later.
-    The intro ends where season audio's does.
+    The intro ends where season audio's does, or with a title card that follows it in that time and shows the show's or
+    the episode's name.
   - Season audio finds it, and two other episodes of the show play the same sound after an opening scene, at least 20
     seconds later than this episode does.
   - Season audio finds no intro, IntroDB or TheIntroDB lists an opening of 10 to 25 seconds for this episode, and two
     other episodes of the season play most of the same sound. The intro ends where that sound does.
 - When SkipDB lists such an opening with exactly the same times as IntroDB or TheIntroDB, one copied the other. If at
   least three other episodes of the season can be compared and none has that sound, the episode gets no intro.
+- Title music can run on into the show. If an opening that starts in the first 30 seconds ends on a different picture in
+  each episode, the intro can end at the last picture most of them share, within 8 seconds of where the music stops.
+- In some shows a presenter talks over the titles, so episodes share only the first and last seconds of the sound. In
+  others, a few episodes play a longer version of the titles. When season audio finds no other intro, or only a short
+  opening without the show's name on screen, the worker reads more of the start of the video for the name. The titles
+  count as an intro if:
+  - they start in the first 30 seconds of the file and last at least 10 seconds;
+  - two other episodes of the show share sound that ends at the same point. It can stop for up to 20 seconds and come
+    back, if the break is equally long in each of those episodes;
+  - the show's name is on screen where the shared sound ends. Without such a break, it must be the only text.
+- When no episode shares both the start and the end of such titles, two can share the start and two others the end, up to
+  3 seconds earlier or later. The show's name must then be the only text on screen.
+- When the presenter talks over the end too, the other episodes of the season tell where the titles end. The intro starts
+  where this episode plays the sound that at least two of them open on (three when a scene comes before it). Two of them
+  must end their titles within 3 seconds of a moment when the show's name is on screen in this episode. The intro ends
+  as the name leaves the screen.
+- If that finds no intro either, season audio looks for titles that follow a scene in the first 10 minutes. A stretch of
+  at least 6 seconds counts as the intro if two other episodes of the show start it in their first 75 seconds, and the
+  show's name is on screen during it with no other text. Only the two stretches that the most episodes play are checked
+  for the name.
+- An intro found by the show's name on screen is used only when the other sources don't settle on one. When they do,
+  theirs stays as it is.
+- When only an online database lists an intro, your files can confirm it in two ways:
+  - two other episodes of the show play the same sound: at least half of what is listed, and 6 seconds or more. Titles at
+    the very start of the file must share 20 seconds, because a logo or a warning can be listed there;
+  - the show's name is on screen in this episode during what is listed, or just after it. The intro is then that title
+    card. The worker reads those frames only when the sound doesn't tell.
+- When nothing else gives an episode an intro, the show's other episodes can. It gets one if two of them already have an
+  intro whose sound this episode plays in its first 10 minutes: at least half of it, and 6 seconds or more.
+  - The intros that count are those set by hand, from a chapter, from an online listing another source agrees with, of
+    20 seconds or more, or that start 20 seconds or more into the episode. One found this way doesn't count for the next episode.
+  - One online listing of another place doesn't stop it. Two listings, a chapter or a server's own marker do.
+  - It takes an episode's intro from the episodes nearest to it, in any season. An episode checked before they have
+    theirs gets its intro the next time a job checks it.
 - Some shows start their titles, play clips of the episode, then finish the titles, so a season's episodes share only
-  the first part. When that part lasts 10 to 20 seconds at the very start of the file, the show's other seasons tell
-  where the titles end. Everything up to there counts as one intro if:
+  the first part. When that part starts in the first 10 seconds of the file and lasts 10 to 20 seconds, the show's other
+  seasons tell where the titles end. Everything up to there counts as one intro if:
   - at least two other seasons open with the first part and end the titles within 5 seconds of each other;
   - the titles go on within 20 seconds of the first part for at least 3 seconds, or straight on for at least 5;
   - the whole intro, clips included, lasts 20 seconds or more.
@@ -4067,7 +4112,7 @@ Shared detection settings. Set them in **Settings → Intro & Credits**.
 | `detect.recap` | bool | `false` | Only Jellyfin's player has a Skip Recap button. |
 | `credits_window` | object | `{"tv_s": null, "movie_s": null}` | **Settings → Intro & Credits → Advanced → Where to look for credits.** How far from the end of a file on-screen credit text is searched for. `tv_s` applies to TV episodes, `movie_s` to movies and files of unknown kind. Each is `null` (Automatic: the last 450 s of an episode, 900 s of a movie) or one of `300`, `600`, `900`, `1200`, `1800` seconds. Anything else is refused with a `400` naming the key. |
 | `sources` | array | see above | Evidence sources in checking and precedence order. Reordering in the UI reorders this array. |
-| `sources[].id` | string | | `chapters`, `theintrodb`, `introdb`, `skipdb`, `season_audio`, `credits_text` or `server_markers`. `credits_text` runs where text detection is available and decides credits alone. `season_audio` runs where ffmpeg has chromaprint and decides an intro alone when nothing else answers. IntroDB, TheIntroDB or the show's other episodes have to confirm an opening of 10 to 20 seconds at the very start of the file first. `GET /api/markers/sources/local` reports both. |
+| `sources[].id` | string | | `chapters`, `theintrodb`, `introdb`, `skipdb`, `season_audio`, `credits_text` or `server_markers`. `credits_text` runs where text detection is available and decides credits alone. `season_audio` runs where ffmpeg has chromaprint and decides an intro alone when nothing else answers. The show's name on screen, IntroDB, TheIntroDB or the show's other episodes have to confirm an opening of 10 to 20 seconds at the very start of the file first. `GET /api/markers/sources/local` reports both. |
 | `sources[].enabled` | bool | `true` | `theintrodb` is `false` by default. |
 | `sources[].api_key` | string | `""` | `theintrodb` only, optional. `GET` and `POST /api/settings` mask a set key as `****`. Posting `****` keeps the stored key. The key is never logged. |
 | `sources[].share` | bool | `false` | `theintrodb` only. Sends this app's own markers to TheIntroDB under your key. Needs a key and the source turned on. Must be `true` or `false`. |

@@ -85,6 +85,7 @@ _OP_LABELS = {
     protocol.OP_VOICE_ANALYZE: "voice activity",
     protocol.OP_INTRO_FINGERPRINT: "season audio fingerprint",
     protocol.OP_INTRO_END_PICTURE: "end-picture frames",
+    protocol.OP_INTRO_TITLE_TEXT: "opening text",
     protocol.OP_CREDITS_FIND: "credit text",
 }
 

@@ -9,12 +9,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.markers import decide
+from media_preview_generator.markers import decide, pipeline
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import (
     AUDIO_OVER_CHAPTER_REASON,
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
+    SHARED_PART_REASON,
     DecisionStatus,
 )
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
@@ -175,6 +176,79 @@ class TestStoredAnswers:
         assert out is not None and out.outcome_key == FileOutcome.UP_TO_DATE.value
         detector.assert_not_called()
         due.assert_not_called()  # a decision made without it costs nothing more
+
+    @pytest.mark.parametrize("skipdb_ends", [None, 171_000], ids=["it-has-nothing", "it-agrees-with-the-longer"])
+    def test_a_source_after_the_two_that_share_only_a_part_is_still_asked(self, store, media, skipdb_ends):
+        skipdb = (Candidate(T.INTRO, 126_000, skipdb_ends, Source.SKIPDB),) if skipdb_ends else ()
+        clients = _clients(
+            introdb=LookupResult("ok", (Candidate(T.INTRO, 126_000, 170_000, Source.INTRODB),)),
+            skipdb=LookupResult("ok" if skipdb else "no_data", skipdb),
+        )
+        raw = {
+            "sources": [{"id": source, "enabled": True} for source in ("season_audio", "introdb", "skipdb")],
+            "detect": {"intro": True, "credits": False},
+        }
+        detector = MagicMock(return_value=[AUDIO_INTRO])
+        ctx = _ctx(
+            store, _registry(media, ServerType.PLEX), detectors=(_spec(detector),), settings_raw=raw, clients=clients
+        )
+        _run(ctx, media, _pubs(), stage="process")
+        rec = store.get_file(media)
+        (marker,), reason = store.get_markers(rec.id)[T.INTRO], store.get_decisions(rec.id)[T.INTRO].reason
+        assert len(clients["skipdb"].calls) == 1
+        if skipdb:
+            assert (marker.end_ms, reason) == (170_000, "sources agree: introdb, skipdb")
+        else:
+            assert marker.end_ms == 158_000 and reason.startswith(SHARED_PART_REASON)
+
+    def test_a_source_after_a_short_opening_that_shares_only_a_part_is_still_asked(self, store, media):
+        named = Candidate(T.INTRO, 0, 14_000, Source.SEASON_AUDIO, 1.0, "2/2", shows_name=True)
+        clients = _clients(skipdb=LookupResult("ok", (Candidate(T.INTRO, 0, 30_000, Source.SKIPDB),)))
+        raw = {
+            "sources": [{"id": source, "enabled": True} for source in ("season_audio", "skipdb", "theintrodb")],
+            "detect": {"intro": True, "credits": False},
+        }
+        detectors = (_spec(MagicMock(return_value=[named])),)
+        ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=detectors, settings_raw=raw, clients=clients)
+        _run(ctx, media, _pubs(), stage="process")
+        decision = store.get_decisions(store.get_file(media).id)[T.INTRO]
+        assert decision.status is DecisionStatus.DECIDED and SHARED_PART_REASON in decision.reason
+        assert not decision.reason.startswith(SHARED_PART_REASON)
+        assert len(clients["theintrodb"].calls) == 1
+
+    @pytest.mark.parametrize(
+        ("introdb", "skipdb", "intro"),
+        [
+            (None, None, (48_000, 66_000)),
+            ((100_000, 130_000), (100_000, 130_000), (100_000, 130_000)),
+            ((40_000, 67_000), (40_000, 67_000), (40_000, 67_000)),
+            (None, (100_000, 130_000), None),
+        ],
+        ids=["no-other-answer", "others-agree-elsewhere", "others-start-earlier", "one-other-elsewhere"],
+    )
+    def test_titles_the_name_told_give_an_intro_but_never_change_one(self, store, media, introdb, skipdb, intro):
+        """Too few of the season share their sound for them to outweigh what the other sources agree on."""
+        found = {"introdb": introdb, "skipdb": skipdb}
+        clients = _clients(
+            **{
+                name: LookupResult("ok", (Candidate(T.INTRO, *span, Source(name)),))
+                for name, span in found.items()
+                if span
+            }
+        )
+        raw = {
+            "sources": [{"id": source, "enabled": True} for source in ("introdb", "skipdb", "season_audio")],
+            "detect": {"intro": True, "credits": False},
+        }
+        named = Candidate(T.INTRO, 48_000, 66_000, Source.SEASON_AUDIO, 1.0, "4/8", shows_name=True)
+        detectors = (_spec(MagicMock(return_value=[named])),)
+        ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=detectors, settings_raw=raw, clients=clients)
+        _run(ctx, media, _pubs(), stage="process")
+        rec = store.get_file(media)
+        if named not in store.get_evidence(rec.id):  # the others decided it first; a changed season asks it too
+            store.replace_evidence(rec.id, Source.SEASON_AUDIO, [named], version=1)
+        decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
+        assert [(m.start_ms, m.end_ms) for m in decided.markers] == ([intro] if intro else [])
 
     @pytest.mark.parametrize("due", [False, True], ids=["answer-current", "answer-due"])
     @pytest.mark.parametrize("answer", [AUDIO_INTRO, HINT_INTRO], ids=["season-audio", "previous-season-hint"])

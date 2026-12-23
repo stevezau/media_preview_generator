@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import zlib
@@ -835,6 +836,59 @@ def retimed_points(path, retime):
 def own_ms(retime, at=CLOCK_AT):
     """Where a retimed fingerprint's theme plays in the file's own milliseconds."""
     return round(at * POINT_S * retime * 1000), round((at + 239) * POINT_S * retime * 1000)
+
+
+class TestCutAtASharedCard:
+    """Openings whose music runs on into the show, taken up to the last card their partners share, in the app: looked
+    for on a worker, the cards cached in markers.db beside the shares."""
+
+    @staticmethod
+    def _cards(asked, before_end_s=5.0):
+        def cards(target, partner, start_s, end_s, _offset_s):
+            asked.append((target, partner))
+            return (start_s + 3.0, end_s - before_end_s)
+
+        return cards
+
+    def test_the_opening_ends_at_the_card_and_the_cards_are_looked_for_once(self, store, show):
+        e1, e2, e3 = show(1, 3)
+        asked = []
+        with Audio(points=early_points, share=lambda *_args: 0.0, cards=self._cards(asked)) as audio:
+            _run(_season_ctx(store, e1), e1, {"plex-1": ready_publisher()}, stage="process")
+            (found,) = _evidence(store, e1, Source.SEASON_AUDIO)
+            start = _early_ms(e1)
+            assert found.start_ms == pytest.approx(start, abs=500)
+            assert found.end_ms == pytest.approx(start + 239 * POINT_S * 1000 - 5000, abs=500)
+            assert sorted(asked) == [(e1, e2), (e1, e3)]
+            rec = store.get_file(e1)
+            assert season.season_audio_needs_worker(rec, _season_ctx(store, e1)) is False
+            shares = len(audio.compared)
+            assert _detect_and_store(_season_ctx(store, e1), rec) == [found]
+            assert len(asked) == 2 and len(audio.compared) == shares
+
+            # Shares an earlier build cached have no cards beside them.
+            store._conn.execute("UPDATE season_end_pictures SET card_ends = NULL")
+            assert season.season_audio_needs_worker(rec, _season_ctx(store, e1)) is True
+            assert _detect_and_store(_season_ctx(store, e1), rec) == [found]
+            assert len(asked) == 4 and len(audio.compared) == shares
+
+    def test_without_a_shared_card_there_is_no_intro(self, store, show):
+        e1, *_others = show(1, 3)
+        with Audio(points=early_points, share=lambda *_args: 0.0):
+            _run(_season_ctx(store, e1), e1, {"plex-1": ready_publisher()}, stage="process")
+        assert _evidence(store, e1, Source.SEASON_AUDIO) == []
+
+    def test_a_retimed_episodes_card_is_in_its_own_seconds(self, store, show, monkeypatch):
+        early = round(25.0 / POINT_S)
+        monkeypatch.setattr(sys.modules[__name__], "CLOCK_AT", early)
+        e1, e2, e3, e4 = show(1, 4)
+        rates = {e1: FILM, e2: FILM, e3: FILM, e4: 25.0}
+        with Audio(points=speed_points({e4}), rates=rates, retimed=retimed_points, share=lambda *_args: 0.0,
+                   cards=self._cards([])) as audio:  # fmt: skip
+            _run(_season_ctx(store, e4), e4, {"plex-1": ready_publisher()}, stage="process", probe_effect=audio.probe)
+        (found,) = _evidence(store, e4, Source.SEASON_AUDIO)
+        start, end = own_ms(TO_FILM, at=early)
+        assert found.start_ms == pytest.approx(start, abs=500) and found.end_ms == pytest.approx(end - 5000, abs=300)
 
 
 class TestMixedSpeeds:

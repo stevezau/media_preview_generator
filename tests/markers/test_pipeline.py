@@ -23,6 +23,7 @@ from media_preview_generator.markers.credits.detector import cut_short_reason
 from media_preview_generator.markers.decide import (
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
+    SEASON_CONFIRMED_REASON,
     DecisionStatus,
     FittedCandidates,
 )
@@ -4557,6 +4558,29 @@ class TestSeasonOpenings:
         d = self._decided(store, media)
         assert d.markers == ((Marker(T.INTRO, 0, 16_000, ("season_audio",)),) if decided else ())
 
+    @pytest.mark.parametrize(
+        ("others", "end_ms", "named", "decided"),
+        [
+            (("Show S01E02", "Show S01E03"), 16_300, True, True),
+            (("Show S01E02",), 16_300, True, False),
+            (("Show S01E02", "Show S01E03"), 16_300, False, False),
+            (("Show S01E02", "Show S01E03"), 17_100, True, False),
+        ],
+        ids=["two", "one", "no-name-in-them", "another-opening"],
+    )
+    def test_two_that_show_the_shows_name_vouch_for_one_whose_logo_was_misread(
+        self, store, media, others, end_ms, named, decided
+    ):
+        """Futurama S06: "FUTURAMA" reads as "EUTURAMA" in most episodes."""
+        for name in others:
+            path = os.path.join(os.path.dirname(media), f"{name}.mkv")
+            self._store(store, path)
+            opening = Candidate(T.INTRO, 0, end_ms, Source.SEASON_AUDIO, shows_name=named)
+            store.replace_evidence(store.get_file(path).id, Source.SEASON_AUDIO, [opening])
+        d = self._decided(store, media)
+        assert d.markers == ((Marker(T.INTRO, 0, 16_000, ("season_audio",)),) if decided else ())
+        assert d.reason.startswith(SEASON_CONFIRMED_REASON) is decided
+
     def test_another_season_in_the_same_folder_confirms_nothing(self, store, media):
         for name in ("Show S02E02", "Show S02E03"):
             self._store(store, os.path.join(os.path.dirname(media), f"{name}.mkv"), **self.CONFIRMED)
@@ -4603,6 +4627,16 @@ class TestSeasonOpenings:
             store.replace_evidence(rec.id, Source.INTRODB, [Candidate(T.INTRO, 0, 10_500, Source.INTRODB)])
         found = 10_900 if later == "season-audio-finds-another-end" else 16_000
         assert self._decided(store, media, sources, found).markers == (first.markers if stays else ())
+
+    @pytest.mark.parametrize(
+        "told", [SEASON_CONFIRMED_REASON, "confirmed by IntroDB or TheIntroDB on two other episodes of the season"]
+    )
+    def test_it_stays_however_an_earlier_build_worded_it(self, store, media, told):
+        self._store(store, media, season_audio=16_000)
+        intro = (Marker(T.INTRO, 0, 16_000, ("season_audio",)),)
+        before = decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, intro, None, f"{told}; single source")
+        store.save_decisions(store.get_file(media).id, {T.INTRO: before}, settings_fingerprint="f")
+        assert self._decided(store, media).markers == intro
 
     def test_a_logo_an_older_version_published_never_counts_as_confirmed(self, store, media):
         self._store(store, media, season_audio=16_000)

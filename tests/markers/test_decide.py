@@ -17,8 +17,11 @@ from media_preview_generator.markers.decide import (
     HEARD_OPENING_REASON,
     LISTED_PAST_REASON,
     MIN_SEGMENT_MS,
+    NAME_SHOWN_REASON,
     PLAYS_LATER_REASON,
     SEASON_CONFIRMED_REASON,
+    SEASON_CONFIRMED_REASONS,
+    SHARED_PART_REASON,
     UNCONFIRMED_OPENING_REASON,
     DecisionContext,
     DecisionStatus,
@@ -1961,7 +1964,7 @@ class TestShortOpeningAtTheFileStart:
             ((intro(S.SEASON_AUDIO, 0, 16_500), intro(S.THEINTRODB, 0, 30_200)), ((17_200,),)),
             ((intro(S.SEASON_AUDIO, 0, 16_500), intro(S.THEINTRODB, 13_000, 97_000)), ((17_200,),) * 2),
             ((intro(S.SEASON_AUDIO, 0, 16_500), intro(S.SKIPDB, 0, 30_200)), ((17_200,),) * 2),
-            ((intro(S.SEASON_AUDIO, 0, 22_400), intro(S.INTRODB, 0, 29_000)), ((22_400,),) * 2),
+            ((intro(S.SEASON_AUDIO, 0, 22_400), intro(S.INTRODB, 15_000, 29_000)), ((22_400,),) * 2),
             (
                 (intro(S.SEASON_AUDIO, 0, 16_500), intro(S.THEINTRODB, 0, 30_200), intro(S.SKIPDB, 0, 11_000)),
                 ((17_200,),) * 2,
@@ -2019,6 +2022,21 @@ class TestShortOpeningAtTheFileStart:
         assert [(m.start_ms, m.end_ms) for m in d.markers] == ([(0, 14_000)] if later else [])
         assert d.reason.startswith(PLAYS_LATER_REASON if later else UNCONFIRMED_OPENING_REASON)
 
+    @pytest.mark.parametrize(("shows_name", "decided"), [(True, True), (False, False), (None, False)])
+    def test_one_with_the_shows_name_on_screen_is_no_logo(self, shows_name, decided):
+        d = self._decide(replace(intro(S.SEASON_AUDIO, 0, 14_000), shows_name=shows_name))
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == ([(0, 14_000)] if decided else [])
+        assert d.reason.startswith(NAME_SHOWN_REASON if decided else UNCONFIRMED_OPENING_REASON)
+
+    @pytest.mark.parametrize(
+        ("skipdb", "both"), [((0, 30_000), (0, 14_000)), ((4_001, 30_000), None), ((60_000, 90_000), None)]
+    )
+    def test_a_source_that_disagrees_outweighs_the_name_on_screen_unless_they_share_10_s(self, skipdb, both):
+        named = replace(intro(S.SEASON_AUDIO, 0, 14_000), shows_name=True)
+        assert [(m.start_ms, m.end_ms) for m in self._decide(named, intro(S.SKIPDB, *skipdb)).markers] == (
+            [both] if both else []
+        )
+
     @pytest.mark.parametrize(
         ("listed_ms", "end"),
         [(16_000, 15_500), (24_000, 15_500), (26_000, None)],
@@ -2033,7 +2051,7 @@ class TestShortOpeningAtTheFileStart:
 
     def test_no_reason_that_is_read_back_starts_with_another(self):
         """What the season told is found again by how the stored reason starts."""
-        read_back = (SEASON_CONFIRMED_REASON, PLAYS_LATER_REASON, HEARD_OPENING_REASON, COPIED_OPENING_REASON)
+        read_back = (*SEASON_CONFIRMED_REASONS, PLAYS_LATER_REASON, HEARD_OPENING_REASON, COPIED_OPENING_REASON)
         assert not [(a, b) for a in read_back for b in read_back if a is not b and a.startswith(b)]
 
     def test_a_copied_opening_no_other_episode_sounds_like_confirms_nothing(self):
@@ -2609,7 +2627,8 @@ def _ref_confirmed_short_openings(of_type, x):
     """The intros of 10 s or more from the file's first 2 s that confirm the opening: IntroDB's and TheIntroDB's with the
     season audio and SkipDB ones ending within 5 s of them, else season audio's own that end within 1 s of two of the
     season's, else season audio's own of under 20 s that end up to 10 s before one of IntroDB's or TheIntroDB's, else
-    season audio's own that two other episodes play later in the file."""
+    season audio's own that two other episodes play later in the file, else season audio's own with the show's name on
+    screen."""
     d = x.duration_ms
     short = [
         c
@@ -2625,7 +2644,9 @@ def _ref_confirmed_short_openings(of_type, x):
         return by_season
     own = [c for c in short if c.source is S.SEASON_AUDIO]
     past = [c for c in own if any(_ref_end(c, d) <= _ref_end(a, d) <= _ref_end(c, d) + 10_000 for a in crowd)]
-    return [c for c in past if _ref_audio_opening(c, x)] or (own if x.opening_plays_later else [])
+    if by_listing := [c for c in past if _ref_audio_opening(c, x)]:
+        return by_listing
+    return own if x.opening_plays_later else [c for c in own if c.shows_name]
 
 
 def _ref_season_vouches(c, x):
@@ -2697,7 +2718,7 @@ def _ref_short_opening(cands, x):
     if crowd:
         return d
     if any(_ref_season_vouches(c, x) for c in confirmed):
-        return replace(d, reason=f"confirmed by IntroDB or TheIntroDB on two other episodes of the season; {d.reason}")
+        return replace(d, reason=f"two other episodes of the season confirm the opening; {d.reason}")
     if not any(
         c.start_ms < 2_000
         and _ref_times_sane(c, x)
@@ -2705,13 +2726,94 @@ def _ref_short_opening(cands, x):
         for c in of_type
         if c.source in (S.INTRODB, S.THEINTRODB) and _ref_end(c, x.duration_ms) - c.start_ms >= 10_000
     ):
-        return replace(
-            d, reason=f"two other episodes of the show play the same sound after their opening scene; {d.reason}"
-        )
+        why = "the show's name is on screen during or just after the opening season audio found"
+        if x.opening_plays_later:
+            why = "two other episodes of the show play the same sound after their opening scene"
+        return replace(d, reason=f"{why}; {d.reason}")
     return replace(
         d,
         reason=f"IntroDB or TheIntroDB lists an opening that runs on a few seconds past the one season audio found; {d.reason}",
     )
+
+
+def _ref_lone_source(mtype, sane, x):
+    """What a type gets when no two independent sources agree: (marker, reason, whether it is decided)."""
+    d = x.duration_ms
+    groups = sorted({_ref_group(c) for c in sane})
+    ranked = sorted(sane, key=lambda c: _ref_rank(c, x))
+
+    def may_decide_alone(c):
+        # season audio alone: intros only
+        if c.source is S.SEASON_AUDIO:
+            return mtype is T.INTRO
+        return c.source not in _REF_AGREEMENT_ONLY
+
+    proposal = next((c for c in ranked if may_decide_alone(c)), None)
+    own = [c for c in sane if proposal is not None and _ref_group(c) == _ref_group(proposal)]
+    rest = [c for c in sane if proposal is None or _ref_group(c) != _ref_group(proposal)]
+    # servers' own markers agreeing with season audio are no second source,
+    # but they don't hold it back either.
+    only_agreeing_servers = all(c.source in _REF_SERVER for c in rest) and all(
+        _ref_agree(o, c, d) for o in rest for c in own
+    )
+    if x.publish_when != "medium" or proposal is None or not only_agreeing_servers:
+        disagree = any(
+            _ref_group(a) != _ref_group(b) and not _ref_agree(a, b, d) for a, b in itertools.combinations(sane, 2)
+        )
+        kinds = {c.source for c in sane}
+        # only season audio and markers already on servers, and they agree
+        audio_with_server = (
+            kinds <= {*_REF_AUDIO, *_REF_SERVER} and kinds & set(_REF_AUDIO) and kinds & set(_REF_SERVER)
+        )
+        if disagree:
+            reason = f"sources disagree: {', '.join(groups)}"
+            # Only credit text wins a disagreement: an intro disagreement writes nothing.
+            proposal = next((c for c in ranked if c.source in _REF_WINS_A_DISAGREEMENT), None)
+        elif audio_with_server:
+            reason = _REF_AUDIO_WITH_SERVER
+        else:
+            held = x.publish_when != "medium" and proposal is not None
+            reason = _ref_lone_reason(mtype, kinds, ranked[0].source, high_held_it=held)
+        # At "medium" a source that may decide alone still does, with its own edges.
+        if x.publish_when != "medium" or proposal is None:
+            return _ref_own_marker(ranked[0], x), reason, False
+        result = _ref_own_marker(proposal, x)
+        reason = f"single source ({proposal.source.value}); {reason}"
+    else:
+        if not all(_ref_agree(a, b, d) for a, b in itertools.combinations(own, 2)):
+            return _ref_own_marker(proposal, x), "source disagrees with itself", False
+        result, _ = _ref_shorter(mtype, _ref_value(proposal, d), own, x, {proposal.source})
+        reason = f"single source ({proposal.source.value})"
+        if not _ref_times_sane(Candidate(mtype, result.start_ms, result.end_ms, proposal.source), x):
+            if proposal.source not in _REF_WINS_A_DISAGREEMENT:
+                return _ref_own_marker(proposal, x), "sources disagree on the other edge", False
+            result, reason = _ref_own_marker(proposal, x), f"{reason}; sources disagree on the other edge"
+    return result, reason, True
+
+
+def _ref_part_both_have(mtype, sane, x):
+    """The longest stretch season audio's intro shares with another source's, when it is 20 s or more (10 s with the
+    show's name on screen in season audio's): (marker, reason), or None."""
+    if mtype is not T.INTRO or x.publish_when != "medium":
+        return None
+    best = None
+    for a in sane:
+        for o in sane:
+            if a.source is not S.SEASON_AUDIO or o.source in (*_REF_AUDIO, S.SERVER_MARKERS):
+                continue
+            start, end = max(a.start_ms, o.start_ms), min(_ref_end(a, x.duration_ms), _ref_end(o, x.duration_ms))
+            if end - start < (min(10_000, _ref_end(a, x.duration_ms) - a.start_ms) if a.shows_name else 20_000):
+                continue
+            rank = (end - start, -_REF_SOURCES.index(o.source), start)
+            if best is None or rank > best[0]:
+                best = rank, start, end, o.source
+    if best is None:
+        return None
+    _rank, start, end, other = best
+    both = sorted((S.SEASON_AUDIO, other), key=lambda s: _ref_source_rank(s, x))
+    names = " and ".join(_REF_LABEL[s] for s in both)
+    reason = f"sources disagree on where the titles start or end, so only the part they share counts: {names}"
+    return Marker(mtype, start, end, tuple(s.value for s in both)), reason
 
 
 def _ref_decide_sane(mtype, of_type, sane, x):
@@ -2728,7 +2830,8 @@ def _ref_decide_sane(mtype, of_type, sane, x):
         return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)
 
     # Rule 14: an IntroDB/TheIntroDB intro (or recap) agreeing with nothing else, of season audio's length (5 s) but
-    # starting more than 15 s from it, both at least 30 s long, is timed on another release: it is left out.
+    # starting more than 15 s from it, both at least 30 s long or the show's name on screen in season audio's, is timed
+    # on another release: it is left out.
     def another_release(c):
         if c.type not in _REF_START_TYPES or not _ref_timed_on_any_release(c):
             return False
@@ -2737,7 +2840,8 @@ def _ref_decide_sane(mtype, of_type, sane, x):
         own_length = _ref_end(c, d) - c.start_ms
         for a in (a for a in sane if a.source is S.SEASON_AUDIO):
             audio_length = _ref_end(a, d) - a.start_ms
-            same = abs(own_length - audio_length) <= 5_000 and min(own_length, audio_length) >= 30_000
+            long_enough = a.shows_name or min(own_length, audio_length) >= 30_000
+            same = abs(own_length - audio_length) <= 5_000 and long_enough
             if same and abs(c.start_ms - a.start_ms) > 15_000:
                 return True
         return False
@@ -2894,55 +2998,12 @@ def _ref_decide_sane(mtype, of_type, sane, x):
         if mtype is T.CREDITS and winner.source is S.CREDITS_TEXT and credited:
             reason += "; start from credit text"
     else:
-        groups = sorted({_ref_group(c) for c in sane})
-        ranked = sorted(sane, key=lambda c: _ref_rank(c, x))
-
-        def may_decide_alone(c):
-            # season audio alone: intros only
-            if c.source is S.SEASON_AUDIO:
-                return mtype is T.INTRO
-            return c.source not in _REF_AGREEMENT_ONLY
-
-        proposal = next((c for c in ranked if may_decide_alone(c)), None)
-        own = [c for c in sane if proposal is not None and _ref_group(c) == _ref_group(proposal)]
-        rest = [c for c in sane if proposal is None or _ref_group(c) != _ref_group(proposal)]
-        # servers' own markers agreeing with season audio are no second source,
-        # but they don't hold it back either.
-        only_agreeing_servers = all(c.source in _REF_SERVER for c in rest) and all(
-            _ref_agree(o, c, d) for o in rest for c in own
-        )
-        if x.publish_when != "medium" or proposal is None or not only_agreeing_servers:
-            disagree = any(
-                _ref_group(a) != _ref_group(b) and not _ref_agree(a, b, d) for a, b in itertools.combinations(sane, 2)
-            )
-            kinds = {c.source for c in sane}
-            # only season audio and markers already on servers, and they agree
-            audio_with_server = (
-                kinds <= {*_REF_AUDIO, *_REF_SERVER} and kinds & set(_REF_AUDIO) and kinds & set(_REF_SERVER)
-            )
-            if disagree:
-                reason = f"sources disagree: {', '.join(groups)}"
-                # Only credit text wins a disagreement: an intro disagreement writes nothing.
-                proposal = next((c for c in ranked if c.source in _REF_WINS_A_DISAGREEMENT), None)
-            elif audio_with_server:
-                reason = _REF_AUDIO_WITH_SERVER
-            else:
-                held = x.publish_when != "medium" and proposal is not None
-                reason = _ref_lone_reason(mtype, kinds, ranked[0].source, high_held_it=held)
-            # At "medium" a source that may decide alone still does, with its own edges.
-            if x.publish_when != "medium" or proposal is None:
-                return no_evidence(_ref_own_marker(ranked[0], x), reason)
-            result = _ref_own_marker(proposal, x)
-            reason = f"single source ({proposal.source.value}); {reason}"
-        else:
-            if not all(_ref_agree(a, b, d) for a, b in itertools.combinations(own, 2)):
-                return no_evidence(_ref_own_marker(proposal, x), "source disagrees with itself")
-            result, _ = _ref_shorter(mtype, _ref_value(proposal, d), own, x, {proposal.source})
-            reason = f"single source ({proposal.source.value})"
-            if not _ref_times_sane(Candidate(mtype, result.start_ms, result.end_ms, proposal.source), x):
-                if proposal.source not in _REF_WINS_A_DISAGREEMENT:
-                    return no_evidence(_ref_own_marker(proposal, x), "sources disagree on the other edge")
-                result, reason = _ref_own_marker(proposal, x), f"{reason}; sources disagree on the other edge"
+        result, reason, settled = _ref_lone_source(mtype, sane, x)
+        if not settled:
+            shared = _ref_part_both_have(mtype, sane, x)
+            if shared is None:
+                return no_evidence(result, reason)
+            result, reason = shared
 
     far = [c for c in guard_pool if abs(_ref_value(c, d) - _ref_marker_value(result)) > tol]
     contradicting = {
@@ -3223,6 +3284,12 @@ def _random_file(rng):
     return [_without_words(c) for c in cands], x, locked
 
 
+def _drawn_from(*drawn):
+    """The seed of a file's own draws. Without the fields added since that these files don't set, so a new one leaves
+    every seed's files as they were."""
+    return repr(drawn).replace(", shows_name=None", "")
+
+
 def _without_words(c):
     """Credit text as today's reader answers: no words. A credit text answer carrying words is a credits section
     (``test_decide_sections.py``), and the draws name a server in every origin. Applied after the draws, which seed
@@ -3241,7 +3308,7 @@ def _draws_for_the_newer_rules(cands, x, locked):
     or more before its end, and half of those season audio agreeing with that answer or with the chapter (rule 3's
     season audio check).
     """
-    rng = random.Random(repr(("newer-rules", cands, x.duration_ms, x.publish_when, x.source_order)))
+    rng = random.Random(_drawn_from("newer-rules", cands, x.duration_ms, x.publish_when, x.source_order))
     credits_chapters = [c for c in cands if c.type is T.CREDITS and c.source is S.CHAPTERS]
     if credits_chapters and rng.random() < 0.2:
         chosen = max(credits_chapters, key=lambda c: c.start_ms)
@@ -3286,7 +3353,7 @@ def _draws_for_rules_2_3_6_14(cands, x, locked, start_anchor, end_anchor):
     off it) shifted 10-80 s (rule 14).
     """
     # Not the frozenset of enabled types: its order follows string hashing, which changes from run to run.
-    rng = random.Random(repr((cands, x.duration_ms, x.publish_when, x.source_order)))
+    rng = random.Random(_drawn_from(cands, x.duration_ms, x.publish_when, x.source_order))
     duration = x.duration_ms
     if rng.random() < 0.2:
         ended = {}
@@ -3367,7 +3434,7 @@ class TestMatchesReference:
         rng = random.Random(20261222)
         how = collections.Counter()
         sources = (S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS, S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SERVER_MARKERS)
-        for _ in range(3 * FILES):
+        for _ in range(5 * FILES):
             cands = [
                 intro(src, start := rng.choice((0, 0, 1_999, 2_000)), start + rng.choice(range(9_000, 25_001, 1_000)))
                 for src in rng.sample(sources, rng.randint(1, 3))
@@ -3395,6 +3462,8 @@ class TestMatchesReference:
             )
             if not any(c.source is S.SEASON_AUDIO for c in cands) and rng.random() < 0.3:
                 x = replace(x, heard_opening=intro(S.SEASON_AUDIO, 0, rng.choice(range(9_000, 25_001, 1_000))))
+            named = rng.choice((True, True, False, None))
+            cands = [replace(c, shows_name=named) if c.source is S.SEASON_AUDIO else c for c in cands]
             got = decide(cands, x, {})
             assert got == _ref_decide(cands, x, {}), (cands, x)
             assert decide(cands[::-1], x, {}) == got, (cands, x)
@@ -3405,6 +3474,7 @@ class TestMatchesReference:
             SEASON_CONFIRMED_REASON,
             LISTED_PAST_REASON,
             PLAYS_LATER_REASON,
+            NAME_SHOWN_REASON,
             HEARD_OPENING_REASON,
             "sources agree",
         )
@@ -3424,6 +3494,73 @@ def _decide_unshortened(cands, x, locked):
 
 def _unlocked_decided(decision):
     return decision.status is DecisionStatus.DECIDED and not decision.markers[0].locked
+
+
+class TestThePartBothHave:
+    """Season audio and another source with the same titles, whose edges lie too far apart to agree."""
+
+    @staticmethod
+    def _decide(*cands, publish_when="medium"):
+        return decide(list(cands), ctx(publish_when=publish_when), {})[T.INTRO]
+
+    @pytest.mark.parametrize("other", [S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SERVER_MARKERS_IMPORTED])
+    @pytest.mark.parametrize(
+        ("audio", "listed", "both"),
+        [((0, 25_000), (0, 38_000), (0, 25_000)), ((200_000, 260_000), (205_000, 250_000), (205_000, 250_000))],
+        ids=["it-stops-sooner", "it-runs-on-at-both-ends"],
+    )
+    def test_it_counts(self, other, audio, listed, both):
+        d = self._decide(intro(S.SEASON_AUDIO, *audio), intro(other, *listed))
+        assert d.markers == (Marker(T.INTRO, *both, d.markers[0].decided_by),)
+        assert set(d.markers[0].decided_by) == {"season_audio", other.value}
+        assert d.reason.startswith(f"{SHARED_PART_REASON}: ")
+
+    @pytest.mark.parametrize(
+        ("audio", "listed", "decided"),
+        [
+            ((0, 20_000), (0, 40_000), True),
+            ((0, 19_999), (0, 40_000), False),  # a logo's length
+            ((100_000, 150_000), (130_000, 170_000), True),
+            ((100_000, 150_000), (130_001, 170_000), False),
+            ((100_000, 150_000), (170_000, 200_000), False),
+        ],
+    )
+    def test_they_share_at_least_20_s(self, audio, listed, decided):
+        d = self._decide(intro(S.SEASON_AUDIO, *audio), intro(S.THEINTRODB, *listed))
+        assert (d.status is DecisionStatus.DECIDED) is decided
+
+    @pytest.mark.parametrize(("shows_name", "listed_ms", "decided"), [
+        (True, 10_000, True), (True, 9_999, False), (False, 19_999, False), (None, 19_999, False)
+    ])  # fmt: skip
+    def test_10_s_are_enough_when_the_shows_name_is_on_screen(self, shows_name, listed_ms, decided):
+        """Futurama S06E08: season audio's 14-40 s shows it, TheIntroDB lists 13 s of that."""
+        audio = replace(intro(S.SEASON_AUDIO, 13_746, 39_505), shows_name=shows_name)
+        d = self._decide(audio, intro(S.THEINTRODB, 14_000, 14_000 + listed_ms))
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == ([(14_000, 14_000 + listed_ms)] if decided else [])
+
+    def test_a_servers_own_marker_is_left_as_it_is(self):
+        d = self._decide(intro(S.SEASON_AUDIO, 0, 44_000), intro(S.SERVER_MARKERS, 1_000, 60_000, "plex"))
+        assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, "sources disagree: season_audio, server_markers")
+
+    def test_a_longer_server_marker_doesnt_stretch_it(self):
+        plex = intro(S.SERVER_MARKERS, 1_000, 60_000, "plex")
+        d = self._decide(intro(S.SEASON_AUDIO, 0, 44_500), intro(S.INTRODB, 0, 32_000), plex)
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == [(0, 32_000)]
+
+    def test_the_source_that_shares_the_most_is_taken(self):
+        audio, apart = intro(S.SEASON_AUDIO, 0, 114_000), intro(S.THEINTRODB, 183_000, 293_000)
+        d = self._decide(audio, intro(S.INTRODB, 0, 124_000), apart, intro(S.SERVER_MARKERS, 1_000, 107_000, "plex"))
+        assert d.markers == (Marker(T.INTRO, 0, 114_000, d.markers[0].decided_by),)
+        assert set(d.markers[0].decided_by) == {"season_audio", "introdb"}
+
+    @pytest.mark.parametrize("sources", [(S.INTRODB, S.SKIPDB), (S.SEASON_AUDIO_PREVIOUS, S.INTRODB)])
+    def test_only_this_seasons_audio_settles_it(self, sources):
+        d = self._decide(intro(sources[0], 0, 25_000), intro(sources[1], 0, 38_000))
+        assert d.status is DecisionStatus.NO_EVIDENCE
+
+    def test_high_still_takes_two_sources_that_agree(self):
+        d = self._decide(intro(S.SEASON_AUDIO, 0, 25_000), intro(S.INTRODB, 0, 38_000), publish_when="high")
+        assert d.status is DecisionStatus.NO_EVIDENCE
 
 
 class TestProperties:
@@ -3478,8 +3615,11 @@ class TestProperties:
                     continue
                 sources = {S(s) for s in decision.markers[0].decided_by}
                 if sources <= only_agree:
-                    assert S.SEASON_AUDIO in sources and not sources & set(_REF_SERVER), (cands, x, decision)
                     assert (mtype, x.publish_when) == (T.INTRO, "medium"), (cands, x, decision)
+                    assert S.SEASON_AUDIO in sources, (cands, x, decision)
+                    if decision.reason.startswith(SHARED_PART_REASON):
+                        continue  # shortened to what a server's marker covers of it too
+                    assert not sources & set(_REF_SERVER), (cands, x, decision)
                     assert decision.reason.startswith("single source (season_audio)"), (cands, x, decision)
                     alone += 1
         assert alone  # a generator that stopped reaching the rule would pass this vacuously
@@ -3499,7 +3639,10 @@ class TestProperties:
                 moved_by_a_server = shortened_by(decision.reason) is not None and any(
                     c.start_ms == edge for c in sane if c.source is S.SERVER_MARKERS
                 )
-                assert from_a_source or moved_by_a_server, (cands, x, decision)
+                shared = decision.reason.startswith(SHARED_PART_REASON) and any(
+                    c.source is S.SEASON_AUDIO and c.start_ms < edge < _ref_end(c, x.duration_ms) for c in sane
+                )
+                assert from_a_source or moved_by_a_server or shared, (cands, x, decision)
 
     @pytest.mark.parametrize("seed", SEEDS)
     def test_markers_on_servers_only_shorten_a_skip_decided_on_the_same_edge(self, seed):
@@ -3544,7 +3687,7 @@ class TestProperties:
                     assert medium[mtype].status is DecisionStatus.NO_EVIDENCE, (cands, x)
                     assert medium[mtype].reason in ("intro and recap overlap", "preview overlaps credits")
                 elif medium[mtype].status is DecisionStatus.DECIDED:
-                    assert medium[mtype].reason.startswith("single source ("), (cands, x)
+                    assert medium[mtype].reason.startswith(("single source (", SHARED_PART_REASON)), (cands, x)
 
     @pytest.mark.parametrize("seed", SEEDS)
     def test_every_decided_marker_passes_the_sanity_checks(self, seed):
@@ -3672,7 +3815,7 @@ class TestSeasonAudioSources:
     def test_season_audio_disagreeing_with_a_server_marker_decides_nothing(self):
         c = [
             Candidate(MarkerType.INTRO, 126_000, 157_000, S.SEASON_AUDIO, 1.0, "9/9"),
-            Candidate(MarkerType.INTRO, 126_000, 170_000, S.SERVER_MARKERS, 1.0, "plex-1"),
+            Candidate(MarkerType.INTRO, 146_000, 190_000, S.SERVER_MARKERS, 1.0, "plex-1"),
         ]
         d = decide(c, self._ctx("medium"), {})[MarkerType.INTRO]
         assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
@@ -5046,8 +5189,8 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
     """Westworld S03E03-E08's IntroDB intros have season audio's
     length (within 5 s) but sit 50-80 s earlier: a release without the episode's recap. An IntroDB or TheIntroDB intro
     (or an importer plugin's copy of one) agreeing with no other source, with season audio's length and a start more
-    than 15 s from it, both at least 30 s long, is that intro on another release's clock and is left out, so season
-    audio decides as it would alone. A few seconds' shift is two answers disagreeing about one segment's edges
+    than 15 s from it, both at least 30 s long or the show's name on screen in season audio's, is that intro on another
+    release's clock and is left out, so season audio decides as it would alone. A few seconds' shift is two answers disagreeing about one segment's edges
     (Daredevil S03, Invasion S03: season audio wrong), and a short one matches by chance (The Big Door Prize's 16 s
     card)."""
 
@@ -5069,10 +5212,10 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "single source (season_audio)")
         assert next(iter(d.markers), None) == Marker(T.INTRO, 293_253, 390_838, ("season_audio",))
 
-    def test_westworld_s03e07_five_seconds_longer_still_disagrees(self):
+    def test_westworld_s03e07_five_seconds_longer_leaves_the_part_they_share(self):
         d = self._decide([intro(S.INTRODB, 232_000, 334_000), self._audio(288_051, 385_018)], 3_617_638)
-        assert (d.status, next(iter(d.markers), None), d.reason) == (DecisionStatus.NO_EVIDENCE, None, self.DISAGREE)
-        assert d.proposed == Marker(T.INTRO, 232_000, 334_000, ("introdb",))
+        assert d.markers == (Marker(T.INTRO, 288_051, 334_000, ("introdb", "season_audio")),)
+        assert d.reason.startswith(SHARED_PART_REASON)
 
     @pytest.mark.parametrize(
         ("online", "left_out"),
@@ -5086,7 +5229,7 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
         ],
     )
     def test_the_length_and_shift_bounds(self, online, left_out):
-        # Left out, season audio decides alone; kept, the two disagree and an intro disagreement writes nothing.
+        # Left out, season audio decides alone; kept, the two disagree and only 20 s they share decides.
         d = self._decide([intro(S.INTRODB, *online), self._audio(300_000, 360_000)])
         own = Marker(T.INTRO, 300_000, 360_000, ("season_audio",))
         if left_out:
@@ -5095,6 +5238,9 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
                 own,
                 "single source (season_audio)",
             )
+        elif (shared := min(online[1], 360_000) - 300_000) >= 20_000:
+            assert d.markers == (Marker(T.INTRO, 300_000, 300_000 + shared, ("introdb", "season_audio")),)
+            assert d.reason.startswith(SHARED_PART_REASON)
         else:
             assert (d.status, next(iter(d.markers), None), d.reason) == (
                 DecisionStatus.NO_EVIDENCE,
@@ -5120,6 +5266,18 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
                 self.DISAGREE,
             )
 
+    @pytest.mark.parametrize("shows_name", [True, False, None])
+    @pytest.mark.parametrize(
+        ("listed", "heard"),
+        [((29_850, 49_660), (0, 20_805)), ((17_090, 36_900), (124, 18_576))],
+        ids=["top-gear-s04e04", "top-gear-s04e05"],
+    )
+    def test_a_shorter_one_counts_when_the_shows_name_is_on_screen_in_season_audios(self, listed, heard, shows_name):
+        d = self._decide([intro(S.INTRODB, *listed), replace(self._audio(*heard), shows_name=shows_name)])
+        assert [(m.start_ms, m.end_ms, m.decided_by) for m in d.markers] == (
+            [(*heard, ("season_audio",))] if shows_name else []
+        )
+
     @pytest.mark.parametrize(
         ("source", "copied_from", "left_out"),
         [
@@ -5141,12 +5299,11 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
                 own,
                 "single source (season_audio)",
             )
-        else:  # a SkipDB answer is timed on this file: it disagrees, and an intro disagreement writes nothing
-            assert (d.status, next(iter(d.markers), None), d.reason) == (
-                DecisionStatus.NO_EVIDENCE,
-                None,
-                "sources disagree: season_audio, skipdb",
-            )
+        else:  # a SkipDB answer is timed on this file: it disagrees, so only the part they share counts
+            (marker,) = d.markers
+            assert (marker.start_ms, marker.end_ms) == (293_253, 341_000)
+            assert set(marker.decided_by) == {source.value, "season_audio"}
+            assert d.reason.startswith(SHARED_PART_REASON)
 
     def test_an_answer_another_source_agrees_with_is_kept(self):
         plex = intro(S.SERVER_MARKERS, 243_500, 340_000, "plex")

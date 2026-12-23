@@ -387,6 +387,47 @@ def _counted_credits_task(*, on_cpu_worker: bool) -> Iterator[None]:
             _cpu_credits_running -= 1
 
 
+def intro_title_text(ctx: TaskContext, node_path: str, params: dict) -> dict:
+    """``read_opening`` on the task's device with this node's own text-detection pool: the words on each frame."""
+    from ...markers.audio import title_text
+    from ...markers.credits import frames
+    from ...markers.credits.textdet_helper import (
+        TextDetCancelledError,
+        TextDetUnavailableError,
+        set_cpu_limit_source,
+    )
+
+    gpu, device = ctx.gpu or (None, None)
+    set_cpu_limit_source(_cpu_credits_cap)
+    reporter = _Reporter(ctx)
+    gpu_worker = bool(params.get("gpu_worker"))
+    threads = params.get("ffmpeg_threads")
+    with _counted_credits_task(on_cpu_worker=not gpu_worker):
+        try:
+            words = title_text.read_opening(
+                node_path,
+                float(params["end_s"]),
+                ffmpeg=_node_ffmpeg(),
+                start_s=float(params["start_s"]),
+                gpu=gpu,
+                gpu_device_path=device,
+                gpu_worker=gpu_worker,
+                cancel_check=ctx.cancel_check,
+                pause_check=ctx.pause_check,
+                ffmpeg_threads=None if threads is None else int(threads),
+                fallback_callback=reporter.fallback,
+                progress_callback=reporter.worker_progress if params.get("progress") else None,
+            )
+        except (
+            frames.FrameDecodeError,
+            frames.DecodeCancelledError,
+            TextDetCancelledError,
+            TextDetUnavailableError,
+        ) as exc:
+            raise _op_error(ctx, exc) from exc
+    return {"words": words}
+
+
 def credits_find(ctx: TaskContext, node_path: str, params: dict) -> dict:
     """``find_credits`` with this node's own text-detection pool; its CPU notes go out as progress ``fallbacks``."""
     from ...markers.credits import frames
@@ -468,7 +509,7 @@ def load_op_code() -> None:
     from ...config import validation  # noqa: F401
     from ...loudness import analyze  # noqa: F401
     from ...markers import progress  # noqa: F401
-    from ...markers.audio import end_picture, fingerprint  # noqa: F401
+    from ...markers.audio import end_picture, fingerprint, title_text  # noqa: F401
     from ...markers.credits import detector, frames, textdet_helper  # noqa: F401
     from ...processing import generator  # noqa: F401
     from ...voice import analyze as voice_analyze  # noqa: F401
@@ -480,5 +521,6 @@ OPS: dict[str, OpFn] = {
     protocol.OP_VOICE_ANALYZE: voice_analyze,
     protocol.OP_INTRO_FINGERPRINT: intro_fingerprint,
     protocol.OP_INTRO_END_PICTURE: intro_end_picture,
+    protocol.OP_INTRO_TITLE_TEXT: intro_title_text,
     protocol.OP_CREDITS_FIND: credits_find,
 }

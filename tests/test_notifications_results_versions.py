@@ -67,7 +67,7 @@ def test_card_lists_two_pending_features_with_both_buttons(world):
     assert card["permanent_dismissable"] is False
     assert [s["text"] for s in card["sections"]] == [
         "Previews made before 7 Dec 2026 use an earlier version.",
-        "Intro & Credits: finds more title sequences, including short ones that open an episode and ones that end on a fast-moving title card. An episode's credits start after a closing scene that still plays behind the names. They are left out where people talk to the very end, and signs in the story don't count as credits. 4,812 files were read by an earlier version of Intro & Credits.",
+        "Intro & Credits: finds more title sequences, including short ones that open an episode, ones a presenter talks over and ones that follow a scene. An episode's credits start after a closing scene that still plays behind the names. They are left out where people talk to the very end, and signs in the story don't count as credits. 4,812 files were read by an earlier version of Intro & Credits.",
     ]
     assert card["sections"][0]["buttons"] == [
         {"label": "Redo them", "post": "/api/results-versions/previews/redo"},

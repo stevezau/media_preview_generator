@@ -181,6 +181,14 @@ def _share(store, a, b, share, *, start_ms=0, end_ms=30_000, offset_ms=500, vers
     )
 
 
+@pytest.mark.parametrize("shows_name", [True, False, None])
+def test_whether_an_opening_shows_the_shows_name_is_kept_with_it(store, shows_name):
+    rec = _file(store, "/m/a.mkv")
+    opening = Candidate(MarkerType.INTRO, 0, 14_000, Source.SEASON_AUDIO, origin="3/3", shows_name=shows_name)
+    store.replace_evidence(rec.id, Source.SEASON_AUDIO, [opening])
+    assert store.get_evidence(rec.id) == [opening]
+
+
 class TestEndPictures:
     """Season audio's end-picture shares, cached per file pair and stretch."""
 
@@ -192,6 +200,15 @@ class TestEndPictures:
         assert store.get_end_picture(key, 2) is None  # another way of comparing is measured again
         for other in (key._replace(file_a=b.id, file_b=a.id), key._replace(end_ms=30_001), key._replace(offset_ms=0)):
             assert store.get_end_picture(other, 1) is None
+
+    @pytest.mark.parametrize("card_ends_ms", [None, (), (20_500, 21_000)])
+    def test_the_cards_looked_for_are_kept_apart_from_none_looked_for(self, store, card_ends_ms):
+        a, b = _file(store, "/m/a.mkv"), _file(store, "/m/b.mkv")
+        key = EndPictureKey(a.id, b.id, 0, 30_000, 500)
+        assert store.set_end_picture(
+            key, 1, 0.5, card_ends_ms=card_ends_ms, identity_a=(a.size, a.mtime_ns), identity_b=(b.size, b.mtime_ns)
+        )
+        assert store.get_end_picture(key, 1) == CachedShare(0.5, card_ends_ms)
 
     def test_no_frames_to_compare_is_a_stored_answer(self, store):
         a, b = _file(store, "/m/a.mkv"), _file(store, "/m/b.mkv")
