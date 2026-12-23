@@ -77,8 +77,7 @@ class PlexRefreshQueue:
             canonical_path: File whose previews Plex should pick up.
             item_id: Plex item id when known.
             quiet: A catch-up request for a file a scan found unflagged, where nothing new was written. These
-                fill at most half the queue, so newly written previews still get a place, and a full queue is
-                logged at DEBUG instead of WARNING.
+                fill at most half the queue, so newly written previews still get a place.
         """
         key = (server.id, canonical_path)
         with self._condition:
@@ -92,14 +91,11 @@ class PlexRefreshQueue:
             # A file whose Analyze is running always gets its follow-up: one turned away here would be held, and the
             # running request would then release that newer hold and report a completion the new preview never got.
             if key not in self._pending and key not in self._inflight and queued >= limit:
-                if quiet:
-                    logger.debug("Plex queue is full; a later job asks {} to re-read {}", server.name, canonical_path)
-                else:
-                    logger.info(
-                        "{}: preview saved. {} is still reading earlier files and shows this one after them.",
-                        os.path.basename(canonical_path),
-                        server.name,
-                    )
+                logger.info(
+                    "{}: preview saved. {} is still reading earlier files and shows this one after them.",
+                    os.path.basename(canonical_path),
+                    server.name,
+                )
                 return False
             previous = self._pending.get(key)
             self._pending[key] = _Refresh(

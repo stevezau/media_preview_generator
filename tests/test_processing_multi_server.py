@@ -3323,11 +3323,11 @@ def test_a_full_plex_queue_holds_a_new_previews_refresh_for_the_scheduler(monkey
     ("held", "queued", "window_closed"),
     [(False, True, False), (False, False, False), (True, True, False), (False, True, True)],
 )
-def test_a_catch_up_refresh_respects_the_hold_and_isnt_held_when_the_queue_is_full(
+def test_a_catch_up_refresh_respects_the_hold_and_is_held_when_the_queue_is_full(
     monkeypatch, loguru_caplog, held, queued, window_closed
 ):
     """A file already waiting for Plex's maintenance window isn't asked about again, but its chapters still wait for
-    that Analyze; a catch-up the full queue turns away isn't held, since the next job re-reads Plex's flag anyway."""
+    that Analyze; a catch-up the full queue turns away is held too, or a folder of copies stays unshown."""
     from media_preview_generator.processing import multi_server
 
     plex = SimpleNamespace(
@@ -3353,7 +3353,10 @@ def test_a_catch_up_refresh_respects_the_hold_and_isnt_held_when_the_queue_is_fu
     # A re-read that waits for the window says so instead of claiming Plex is being asked now.
     assert len(asking) == (1 if queued and not held and not window_closed else 0)
     assert requested is True
-    hold.assert_not_called()
+    if queued or held:
+        hold.assert_not_called()
+    else:
+        hold.assert_called_once_with("plex-1", "/media/a.mkv", item_id="42", library_id="7")
 
 
 class TestPlexBundleNeedsNoNote:

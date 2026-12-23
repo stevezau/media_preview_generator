@@ -347,14 +347,14 @@ def _log_messages(level: str):
     return sink_id, messages
 
 
-@pytest.mark.parametrize(("quiet", "level", "other"), [(False, "INFO", "DEBUG"), (True, "DEBUG", "INFO")])
-def test_a_full_queue_is_told_to_the_user_unless_the_enqueue_is_quiet(quiet, level, other):
+@pytest.mark.parametrize("quiet", [False, True])
+def test_a_full_queue_tells_the_job_log_without_a_warning(quiet):
     from loguru import logger
 
     server = SimpleNamespace(id="plex", name="Plex", refresh_preview_metadata=MagicMock(return_value=True))
     queue = PlexRefreshQueue(capacity=0)
-    expected_id, expected = _log_messages(level)
-    unexpected_id, unexpected = _log_messages(other)
+    expected_id, expected = _log_messages("INFO")
+    unexpected_id, unexpected = _log_messages("WARNING")
     try:
         assert not queue.enqueue(server, "/media/video.mkv", None, quiet=quiet)
     finally:

@@ -1528,13 +1528,13 @@ def _refresh_after_publish(
         if plex_held_rereads.is_held(server.id, canonical_path):
             return True
         library_id = _plex_library_id(plex, canonical_path)
-        if enqueue_plex_refresh(plex, canonical_path, target, library_id=library_id, quiet=True) and not (
-            _log_held_refresh(plex, canonical_path, library_id)
-        ):
+        if not enqueue_plex_refresh(plex, canonical_path, target, library_id=library_id, quiet=True):
+            plex_held_rereads.hold(plex.id, canonical_path, item_id=target, library_id=library_id)
+        elif not _log_held_refresh(plex, canonical_path, library_id):
             logger.info(
                 "{} isn't showing the previews for {} yet; asking it to re-read the file", server.name, canonical_path
             )
-        # True even when the queue is full: chapters must wait for the Analyze a later job sends.
+        # True for one held because the queue is full too: chapters must wait for that Analyze.
         return True
     try:
         server.trigger_refresh(item_id=item_id, remote_path=canonical_path, deleted_paths=deleted_paths)
