@@ -588,9 +588,11 @@ def _without_scenes(
     An episode often shows names over a scene that is still playing. A section whose names begin over footage people
     talk through (:func:`_scene_under`) starts where that scene gives way to cards or logos. With fewer than
     ``final_scene.MIN_CREDITS_LEFT_S`` left after the scene there is nothing to skip, and the section goes. It stays when
-    no words were read on it. Credits in Japanese, Chinese or Korean often run over an ending song, whose singing is
-    heard as talk: they never go, and their start moves only when at least as much is left as the scene took. When the section holding the roll goes, the last one left stands in for it; with none left
+    no words were read on it. When the section holding the roll goes, the last one left stands in for it; with none left
     nothing was found.
+
+    Credits in Japanese, Chinese or Korean often run over an ending song, whose singing is heard as talk. Such a section
+    never goes, and its start moves only when at least as much is left as the scene took.
 
     The sections share ``FINAL_SCENE_TIMEOUT_S``. A read that fails the way the sections' reading may keeps the
     section as it was, and so does speech that can't be told.
