@@ -32,7 +32,7 @@ Detection looks in four places:
 - **The theme song** a season's episodes share (TV only).
 - **The credit roll itself**, read from the text on screen near the end of the file.
 
-When it can't confirm an intro or credits, it writes nothing. You can still add or adjust one in the Inspector.
+When the sources can't settle an intro or credits, it writes nothing. You can still add or adjust one in the Inspector.
 
 ## When it runs
 
