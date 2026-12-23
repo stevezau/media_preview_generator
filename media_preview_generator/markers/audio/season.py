@@ -1698,8 +1698,12 @@ def listing_shifts(
     """How far off IntroDB's and TheIntroDB's times are in this season (``DecisionContext.listing_shifts_ms``).
 
     Read only for a file whose season audio and listing have the same titles at different times. An episode checked
-    before its season's others were counts them the next time a job checks it. A listing moved before stays moved: the
-    others can be deleted since, or be on a disk that can't be read now.
+    before its season's others were counts them the next time a job checks it. A listing moved before stays moved while
+    season audio hears the titles at the same place: the others can be deleted since, or be on a disk that can't be read
+    now.
+
+    A channel's logo or a sponsor's card that every episode plays at one place comes as far before the listed titles in
+    each. So an intro under ``MIN_FILE_START_LENGTH_S`` takes episodes that play it at another time than this one.
 
     Args:
         ctx: The job's context.
@@ -1713,26 +1717,38 @@ def listing_shifts(
     """
     if rec.season_key is None or season_and_episode(rec.canonical_path) is None or not rec.duration_ms:
         return {}
-    own = _shifts([c for c in evidence if c.source.value in enabled], rec.duration_ms)
-    own = {source: shift for source, shift in own.items() if abs(shift) > SAME_SHIFT_MS}
-    if not own or _intro_decided_for(ctx, rec, LISTING_MOVED_REASON) is not None:
+    heard, shifts = _shifts([c for c in evidence if c.source.value in enabled], rec.duration_ms)
+    own = {source: shift for source, shift in shifts.items() if abs(shift) > SAME_SHIFT_MS}
+    if heard is None or not own:
+        return {}
+    end_ms = resolve_end_ms(heard, rec.duration_ms)
+    before = _intro_decided_for(ctx, rec, LISTING_MOVED_REASON)
+    if (
+        before is not None
+        and max(abs(heard.start_ms - before.start_ms), abs(end_ms - before.end_ms)) <= INTRO_END_TOLERANCE_MS
+    ):
         return own
+    can_be_a_logo = end_ms - heard.start_ms < MIN_FILE_START_LENGTH_S * 1000
     alike: dict[Source, set[tuple[int, int]]] = {source: set() for source in own}
     for episode, duration_ms, answers in _season_answers(ctx, rec, enabled):
-        for source, shift in _shifts(answers, duration_ms).items():
+        theirs, shifts = _shifts(answers, duration_ms)
+        if theirs is None or (can_be_a_logo and abs(theirs.start_ms - heard.start_ms) <= SAME_SHIFT_MS):
+            continue
+        for source, shift in shifts.items():
             if source in own and abs(shift - own[source]) <= SAME_SHIFT_MS:
                 alike[source].add(episode)
     return {source: own[source] for source, episodes in alike.items() if len(episodes) >= MIN_SEASON_OPENINGS}
 
 
-def _shifts(answers: Iterable[Candidate], duration_ms: int) -> dict[Source, int]:
-    """Per online source timed on any release, how much later season audio hears a file's intro than it lists it."""
+def _shifts(answers: Iterable[Candidate], duration_ms: int) -> tuple[Candidate | None, dict[Source, int]]:
+    """A file's intro as season audio hears it, and how much later that is than each online source timed on any release
+    lists it."""
     intros = [c for c in answers if c.type is MarkerType.INTRO]
-    audio = next((c for c in intros if c.source is Source.SEASON_AUDIO), None)
-    if audio is None:
-        return {}
-    listed = {c.source: listing_shift_ms(c, audio, duration_ms) for c in intros if timed_on_any_release(c)}
-    return {source: shift for source, shift in listed.items() if shift is not None}
+    heard = next((c for c in intros if c.source is Source.SEASON_AUDIO), None)
+    if heard is None:
+        return None, {}
+    listed = {c.source: listing_shift_ms(c, heard, duration_ms) for c in intros if timed_on_any_release(c)}
+    return heard, {source: shift for source, shift in listed.items() if shift is not None}
 
 
 def copied_opening_unheard(

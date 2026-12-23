@@ -2044,11 +2044,13 @@ class TestShortOpeningAtTheFileStart:
         ("listed", "same"),
         [
             ((9_000, 17_000), True),
+            ((2_000, 9_000), True),
+            ((2_000, 8_999), False),
             ((9_000, 24_000), True),
             ((9_000, 24_001), False),
             ((14_000, 24_000), False),
         ],
-        ids=["runs-on", "10s-past", "holds-a-scene", "after-it"],
+        ids=["runs-on", "5s-sooner", "ends-well-before", "10s-past", "holds-a-scene", "after-it"],
     )
     def test_a_listing_from_the_title_card_on_is_the_same_opening(self, source, listed, same):
         """A Real Bug's Life: the channel's logo, then the card with the show's name, where people start the intro.
@@ -2700,8 +2702,8 @@ def _ref_decide_type(mtype, cands, x):
 
 def _ref_short_opening(cands, x):
     """The intro of a confirmed short opening, or None: every answer of 10 s or more counts, whatever it says, but an
-    IntroDB or TheIntroDB opening that runs on past one season audio found, or starts inside it and ends up to 10 s from
-    it. SkipDB doesn't end it before season audio."""
+    IntroDB or TheIntroDB opening that runs on past one season audio found, or starts inside it and ends from 5 s before
+    it to 10 s after it. SkipDB doesn't end it before season audio."""
     if x.copied_opening_unheard:
         return None
     of_type = [c for c in cands if c.type is T.INTRO]
@@ -2719,7 +2721,7 @@ def _ref_short_opening(cands, x):
         last = max(_ref_end(c, x.duration_ms) for c in confirmed)
 
         def from_inside(c):
-            return c.start_ms < last and last - 10_000 <= _ref_end(c, x.duration_ms) <= last + 10_000
+            return c.start_ms < last and last - 5_000 <= _ref_end(c, x.duration_ms) <= last + 10_000
 
         counting = [
             c
@@ -4916,10 +4918,6 @@ class TestListingShift:
     def test_only_titles_of_one_length_are_the_same(self, listed, shift):
         heard = intro(S.SEASON_AUDIO, 93_000, 108_000)
         assert listing_shift_ms(intro(S.INTRODB, *listed), heard, DUR) == shift
-
-    @pytest.mark.parametrize(("end", "shift"), [(19_999, None), (20_000, -20_000)])
-    def test_an_opening_that_can_be_a_logo_isnt_the_titles_listed_after_it(self, end, shift):
-        assert listing_shift_ms(intro(S.INTRODB, 20_000, 40_000), intro(S.SEASON_AUDIO, 0, end), DUR) == shift
 
 
 class TestFileClockMayMatter:

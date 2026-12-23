@@ -1068,11 +1068,12 @@ How a file is decided:
   database, or a server's own marker. IntroDB and TheIntroDB count as one source.
 - When season audio and an online database both have the titles but don't agree on where they end, the intro is the part
   both cover. That part has to be at least 20 seconds long, or 10 when the show's name is on screen in season audio's
-  intro. If season audio's intro is shorter than that, the listing has to cover all of it.
+  intro. With the name on screen and a season audio intro under 10 seconds, the listing has to cover all of it.
 - An online database can time a whole season on another release, for example one without the channel's logo at the start.
   When IntroDB or TheIntroDB lists an intro of the same length as season audio's, and at least two other episodes of the
-  season are off by the same amount, the times season audio heard in your file are used. This needs a file without an
-  intro chapter.
+  season are off by the same amount, the times season audio heard in your file are used. An intro under 20 seconds that
+  plays at the same time in every episode can be a logo, so it doesn't count. Neither does a listing that another source
+  agrees with, or any listing for a file with an intro chapter.
 - A single answer decides alone only when it checks your file's own cut: credit text (credits) or season audio (intros). A
   lone IntroDB, TheIntroDB or SkipDB answer publishes an intro only when your files confirm it (see
   [Season audio](#season-audio)), and never credits. When season audio finds an opening of 10 to 20 seconds
@@ -1219,7 +1220,8 @@ Season audio compares an episode with the other episodes of its season.
     on screen, or has it listed by IntroDB or TheIntroDB.
   - Season audio finds it, and IntroDB or TheIntroDB lists an opening for this episode that ends up to 10 seconds later.
     The intro ends where season audio's does, or with a title card that follows it in that time and shows the show's or
-    the episode's name.
+    the episode's name. A listing that starts partway through a confirmed opening, at the title card after a channel's
+    logo, doesn't count against it.
   - Season audio finds it, and two other episodes of the show play the same sound after an opening scene, at least 20
     seconds later than this episode does.
   - Season audio finds no intro, IntroDB or TheIntroDB lists an opening of 10 to 25 seconds for this episode, and two

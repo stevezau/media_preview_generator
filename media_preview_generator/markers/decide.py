@@ -225,7 +225,7 @@ LISTED_TITLES_REASON = "two other episodes of the show play the sound of the tit
 SHARED_PART_REASON = "sources disagree on where the titles start or end, so only the part they share counts"
 # An intro decided by an online listing moved to where the season's files play it (``DecisionContext.listing_shifts_ms``).
 # Read back by ``audio.season`` too.
-LISTING_MOVED_REASON = "the times listed online are off by the same amount in two other episodes of the season"
+LISTING_MOVED_REASON = "the times listed online are off by the same amount here and in two other episodes of the season"
 # An opening left out because no other episode of the season has its sound (``DecisionContext.copied_opening_unheard``);
 # read back by ``audio.season.copied_opening_unheard``.
 COPIED_OPENING_REASON = (
@@ -274,7 +274,7 @@ class DecisionContext:
         heard_opening: The part of an opening IntroDB or TheIntroDB lists here that at least two other episodes of the
             season play, as season audio's answer; None when season audio has an answer of its own or they don't.
         listing_shifts_ms: How much later than IntroDB or TheIntroDB lists them this file plays its titles, where at least
-            two other episodes of the season do by the same (:func:`_moved_listings`).
+            two other episodes of the season do by the same (``audio.season.listing_shifts``).
     """
 
     duration_ms: int
@@ -531,7 +531,7 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
             for c in pool
             if timed_on_any_release(c)
             and ONLINE_LOGO_BEFORE_MS <= c.start_ms < ends_ms
-            and abs(resolve_end_ms(c, ctx.duration_ms) - ends_ms) <= LISTED_PAST_OPENING_MS
+            and -INTRO_END_TOLERANCE_MS <= resolve_end_ms(c, ctx.duration_ms) - ends_ms <= LISTED_PAST_OPENING_MS
         ]
         pool = [c for c in pool if all(c is not o for o in (*longer, *from_inside))]
     decision = _decide_type(MarkerType.INTRO, of_type, pool, ctx)
@@ -2219,10 +2219,7 @@ def _usable_lock(mtype: MarkerType, lock: object) -> bool:
 
 def listing_shift_ms(listed: Candidate, audio: Candidate, duration_ms: int) -> int | None:
     """How much later season audio hears the titles than an online listing of the same length has them (negative:
-    earlier). None when the two aren't the same length: then they don't have the same titles. None too for a short
-    opening, which can be a logo: that comes as far before the listed titles in every episode as well."""
-    if is_short_opening(audio, duration_ms):
-        return None
+    earlier). None when the two aren't the same length: then they don't have the same titles."""
     start = audio.start_ms - listed.start_ms
     end = resolve_end_ms(audio, duration_ms) - resolve_end_ms(listed, duration_ms)
     return None if abs(end - start) > SAME_TITLES_LENGTH_MS else round((start + end) / 2)
