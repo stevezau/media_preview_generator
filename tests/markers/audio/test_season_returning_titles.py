@@ -328,7 +328,6 @@ class TestTheDetector:
             assert _due(store, s1[0]) is False
             _fingerprint(store, s3)
             assert _due(store, s1[0]) is True
-            assert season.season_audio_needs_worker(store.get_file(s1[0]), _context(store, s1[0])) is False
             assert _publish(store, s1[0])[0] == (0, 31)
             assert _due(store, s1[0]) is False
             _fingerprint(store, show(4))
@@ -798,6 +797,22 @@ def _start_only(path: str, *, at_s: float = 0.0) -> np.ndarray:
     return body
 
 
+def _first_part(path: str) -> np.ndarray:
+    """A season of six: the first four episodes share the first 12 s of the titles, and the first and the last two the
+    card at their end, with a little of what comes before."""
+    body, number = (
+        noise(zlib.crc32(path.encode()), N_POINTS),
+        int(re.search(r"E(\d+)", os.path.basename(path)).group(1)),
+    )
+    titles = np.zeros(N_POINTS, dtype=np.uint32)
+    Plant(START, 0.0, 12.0).into(titles, 0)
+    since, until = round((0.0 if number <= 4 else 6.0) / season.POINT_S), round(12.0 / season.POINT_S)
+    body[since:until] = titles[since:until]
+    if number in (1, 5, 6):
+        Plant(CARD, 26.0, 4.0).into(body, 0)
+    return body
+
+
 def _name_at(*seconds: float):
     """The show's name, alone on the screen at these seconds of every episode."""
     return lambda _path: [["SHOW"] if frame / 2 in seconds else [] for frame in range(60)]
@@ -814,6 +829,42 @@ class TestTitlesTheShowsNameConfirms:
             assert _publish(store, episodes[0])[0] == intro
         ((path, end_s, _how),) = audio.read
         assert path == episodes[0] and end_s == pytest.approx(20.0, abs=0.3)
+
+    @pytest.mark.parametrize(("shown_at", "intro"), [(28.0, (0, 30)), (40.0, None)], ids=["on-the-card", "never"])
+    def test_titles_longer_than_the_part_the_season_shares_take_its_place(self, store, show, shown_at, intro):
+        """Top Gear S13E07: half the season shares the first 12 s, too short to count, and two others the card at the
+        end of the titles, with a little of what comes before."""
+        episodes = show(1, episodes=6)
+        with Audio(points=_first_part, words=_name_at(shown_at)) as audio:
+            assert _publish(store, episodes[0])[0] == intro
+            found = store.get_evidence(store.get_file(episodes[0]).id)
+            assert [(round(c.end_ms / 1000), c.shows_name) for c in found] == [(30, True) if intro else (12, False)]
+            assert [round(end_s) for _path, end_s, _how in audio.read] == [12, 31]
+            if intro is None:
+                audio.read.clear()
+                rec = store.get_file(episodes[0])
+                assert season.season_audio_needs_worker(rec, _context(store, episodes[0])) is False
+                season.detect_season_audio(rec, ctx=_context(store, episodes[0]))
+                assert audio.read == []
+
+    def test_their_frames_are_read_a_day_later_when_only_the_first_part_could_be(self, store, show):
+        episodes, now = show(1, episodes=6), [datetime(2026, 12, 23, tzinfo=UTC)]
+        reads = iter([[], frames.DecodeTimeoutError("timed out")])
+
+        def words(_path: str) -> list[list[str]]:
+            read = next(reads)
+            if isinstance(read, Exception):
+                raise read
+            return read
+
+        with Audio(points=_first_part, words=words) as audio:
+            assert _publish(store, episodes[0], now=lambda: now[0])[0] is None
+            now[0] += timedelta(days=1)
+            rec, ctx = store.get_file(episodes[0]), _context(store, episodes[0], now=lambda: now[0])
+            assert season.season_audio_due(rec, ctx) is True
+            assert season.season_audio_needs_worker(rec, ctx) is True
+            audio.words = _name_at(28.0)
+            assert _publish(store, episodes[0], now=lambda: now[0])[0] == (0, 30)
 
     def test_titles_the_usual_rules_find_arent_read_for_it(self, store, show):
         whole = lambda path: _talked_over(path, card_at_s=3.0, card_s=25.0)  # noqa: E731

@@ -184,6 +184,8 @@ PIECE_MAX_END_SHIFT_S = 3.0
 # more episodes must open on them where a scene comes first.
 SEASON_END_TOLERANCE_S = 3.0
 MIN_OPENINGS_AFTER_A_SCENE = 3
+# How far past an opening's end its frames are read: far enough for every rule, so that most openings are read once.
+NAME_READ_FURTHER_S = SEASON_END_TOLERANCE_S - title_text.PAST_END_S
 MAX_SIBLINGS_ASKED = 12
 # Titles that follow a scene in this episode can be ones too few of its season play there: they open the other files, or
 # only other seasons have them (Top Gear S19E07, Amphibia S03E12). The show's name tells them from a logo or a music bed
@@ -2237,20 +2239,25 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
         return True
     except end_picture.CheckUnavailableError:
         return False  # this episode's own file couldn't be read lately: the detector gives up without decoding
-    if segment is None:
-        if matching.previous:
+    before = _names_read_before(ctx, rec)
+    if segment is not None:
+        # The show's other seasons may complete it, and then it isn't read; comparing with them is the worker's job too.
+        found = _with_stored_times(ctx, rec, _candidate(segment, 1, matching.source))
+        if _is_unread_opening(ctx, rec, found):
+            return True
+        if _shown_in_opening_before(ctx, rec, found) is not False:
             return False
-        to_read, _signature_of_the_others = _frames_to_read(ctx, view, target, points)
-        before = _names_read_before(ctx, rec)
-        for wanted in to_read:
-            read = _read_of(wanted, before)
-            if read is None or ctx.force:
-                return True
-            if wanted.titles(read.shown) is not None:
-                return False
+        before.append(_unnamed(found))
+    if matching.previous:
         return False
-    # The show's other seasons may complete it, and then it isn't read; comparing with them is the worker's job too.
-    return _is_unread_opening(ctx, rec, _with_stored_times(ctx, rec, _candidate(segment, 1, matching.source)))
+    to_read, _signature_of_the_others = _frames_to_read(ctx, view, target, points)
+    for wanted in to_read:
+        read = _read_of(wanted, before)
+        if read is None or ctx.force:
+            return True
+        if wanted.titles(read.shown) is not None:
+            return False
+    return False
 
 
 def frame_rate_of(
@@ -2773,19 +2780,16 @@ def _frames_to_read(
             memo[name] = compared, find()
         return memo[name][1]
 
-    # Far enough for both of the first two, so that most openings are read once.
-    further_s = SEASON_END_TOLERANCE_S - title_text.PAST_END_S
-
     def first_frame_s(start_s: float) -> float:
         return 0.0 if start_s < MAX_NAMED_START_S else start_s - PIECE_NAME_BEFORE_S
 
     def frames() -> Iterator[_ToRead]:
         show = functools.cache(lambda: _other_episodes(ctx, view, target, points))
         if pieces := once("pieces", lambda: opening_pieces(own, show())):
-            yield _ToRead(0.0, pieces[0].end_s + further_s, functools.partial(titles_by_name, pieces))
+            yield _ToRead(0.0, pieces[0].end_s + NAME_READ_FURTHER_S, functools.partial(titles_by_name, pieces))
         siblings = _of_one_file_each(target, points)
         if titles := once("season titles", lambda: season_titles(own, siblings, show()[len(siblings) :])):
-            last_s = max(end_s for ends in titles.ends_s for end_s in ends) + further_s
+            last_s = max(end_s for ends in titles.ends_s for end_s in ends) + NAME_READ_FURTHER_S
             yield _ToRead(
                 first_frame_s(titles.start_s), last_s, functools.partial(titles_ending_as_the_seasons, titles)
             )
@@ -2831,6 +2835,12 @@ def _names_read_before(ctx: PipelineContext, rec: FileRecord) -> list[_NameRead]
         _NameRead(start_s, end_s, title_text.NameShown(alone, beside_others))
         for start_s, end_s, alone, beside_others in json.loads(reads or "[]")
     ]
+
+
+def _unnamed(opening: Candidate) -> _NameRead:
+    """The read of a short opening that doesn't show the name: longer titles can still start with it."""
+    end_s = cast(int, opening.end_ms) / 1000 + NAME_READ_FURTHER_S
+    return _NameRead(0.0, end_s, title_text.NameShown([], []))
 
 
 def _read_of(wanted: _ToRead, reads: Sequence[_NameRead]) -> _NameRead | None:
@@ -3110,12 +3120,28 @@ def detect_season_audio(
         except frames.DecodeCancelledError as exc:
             raise DetectorUnavailableError(str(exc)) from exc
 
-    named, reads = False, list[_NameRead]()
-    if segment is None and matching is not None and matching.source is Source.SEASON_AUDIO:
+    def candidate(found: IntroSegment) -> Candidate:
+        match = cast(_Matching, matching)
+        compared = max(found.support, len(match.files) - 1)  # the show's other seasons may support it too
+        return _with_stored_times(ctx, rec, _candidate(found, compared, match.source))
+
+    shown: bool | None = None
+    unnamed: list[_NameRead] = []
+    if segment is not None:
+        found = candidate(segment)
+        shown = _shown_in_opening_before(ctx, rec, found)
+        if _is_unread_opening(ctx, rec, found):
+            shown_at = name_shown_at(cast(int, found.end_ms) / 1000)
+            shown = shown if shown_at is None else bool(shown_at.alone)
+            opening_unread = shown is None
+        candidates.append(replace(found, shows_name=shown))
+        unnamed = [_unnamed(found)] if shown is False else []
+    reads: list[_NameRead] = []
+    if matching is not None and matching.source is Source.SEASON_AUDIO and (segment is None or unnamed):
         to_read, of_the_others = _frames_to_read(ctx, view, rec.canonical_path, points)
         before = _names_read_before(ctx, rec)
         for wanted in to_read:
-            read = _read_of(wanted, reads if ctx.force else [*reads, *before])
+            read = _read_of(wanted, [*unnamed, *reads] if ctx.force else [*unnamed, *reads, *before])
             if read is None:
                 shown_at = name_shown_at(wanted.end_s, wanted.start_s)
                 if shown_at is not None:
@@ -3125,22 +3151,15 @@ def detect_season_audio(
                     read = next((r for r in before if r.start_s <= wanted.start_s < r.end_s), None)
             if read is None:
                 continue
-            if read not in reads:
+            if read not in unnamed and read not in reads:
                 reads.append(read)
-            segment = wanted.titles(read.shown)
-            if segment is not None:
-                named, of_the_others = True, None
+            titles = wanted.titles(read.shown)
+            if titles is not None:
+                if segment is not None and titles.start_s <= segment.end_s:  # it is their first part
+                    titles = titles._replace(start_s=min(titles.start_s, segment.start_s))
+                candidates = [replace(candidate(titles), shows_name=True)]
+                of_the_others = None
                 break
-    if segment is not None:
-        segment_match = cast(_Matching, matching)
-        compared = max(segment.support, len(segment_match.files) - 1)  # the show's other seasons may support it too
-        found = _with_stored_times(ctx, rec, _candidate(segment, compared, segment_match.source))
-        shown = named or _shown_in_opening_before(ctx, rec, found)
-        if not named and _is_unread_opening(ctx, rec, found):
-            shown_at = name_shown_at(cast(int, found.end_ms) / 1000)
-            shown = shown if shown_at is None else bool(shown_at.alone)
-            opening_unread = shown is None
-        candidates.append(replace(found, shows_name=shown))
 
     # Every file read for the match (the previous season's included, which _matching adds to records) but one left out
     # for want of its retimed fingerprint: that one enters the signature as it is, so its fingerprint made later makes

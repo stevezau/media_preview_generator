@@ -2588,23 +2588,25 @@ Season audio compares an episode with the other episodes of its season.
 - Title music can run on into the show. If an opening that starts in the first 30 seconds ends on a different picture in
   each episode, the intro can end at the last picture most of them share, within 8 seconds of where the music stops.
 - In some shows a presenter talks over the titles, so episodes share only the first and last seconds of the sound. In
-  others, a few episodes play a longer version of the titles. When season audio finds no other intro, the worker reads the
-  start of the video for the show's name. The titles count as an intro if:
+  others, a few episodes play a longer version of the titles. When season audio finds no other intro, or only a short
+  opening without the show's name on screen, the worker reads more of the start of the video for the name. The titles
+  count as an intro if:
   - they start in the first 30 seconds of the file and last at least 10 seconds;
   - two other episodes of the show share sound that ends at the same point. The sound can have gaps of up to 20 seconds,
     as long in every episode;
   - the show's name is on screen where the shared sound ends. Other text can be beside it only after a gap.
 - When no episode shares both the start and the end of such titles, two can share the start and two others the end, up to
   3 seconds earlier or later. The show's name must then be the only text on screen.
-- When the presenter talks over the end too, the other episodes of the season tell where the titles end. If two of them
-  open on the same sound and end their titles within 3 seconds of a moment when the show's name is on screen in this
-  episode, its intro ends as the name leaves the screen. When a scene comes before the titles, three have to open on that
-  sound.
-- When most of a season's episodes don't share their titles, season audio looks for ones that follow a scene in the first
-  10 minutes. A stretch of at least 6 seconds counts as the intro if two other episodes of the show play it in their
-  first 75 seconds, and the show's name is on screen during it with no other text. The two stretches that most episodes
-  play are read.
-- An intro found by the show's name on screen counts only when the other sources give none. It never changes theirs.
+- When the presenter talks over the end too, the other episodes of the season tell where the titles end. The intro starts
+  where this episode plays the sound that at least two of them open on (three when a scene comes before it). Two of them
+  must end their titles within 3 seconds of a moment when the show's name is on screen in this episode. The intro ends
+  as the name leaves the screen.
+- If that finds no intro either, season audio looks for titles that follow a scene in the first 10 minutes. A stretch of
+  at least 6 seconds counts as the intro if two other episodes of the show play it in their first 75 seconds, and the
+  show's name is on screen during it with no other text. Only the two stretches that the most episodes play are checked
+  for the name.
+- An intro found by the show's name on screen is used only when the other sources don't settle on one. When they do,
+  theirs stays as it is.
 - Some shows start their titles, play clips of the episode, then finish the titles, so a season's episodes share only
   the first part. When that part starts in the first 10 seconds of the file and lasts 10 to 20 seconds, the show's other
   seasons tell where the titles end. Everything up to there counts as one intro if:
