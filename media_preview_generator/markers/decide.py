@@ -27,7 +27,7 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 14
+DECIDE_RULES_VERSION = 15
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
@@ -65,8 +65,12 @@ AUDIO_OVER_CHAPTER_REASON = "season audio and agreeing sources contradict the ch
 # than this from it (one show's IntroDB, read on this file's clock, was 6-7 s into the roll where credit text had its
 # first card).
 TEXT_OVER_ONLINE_MS = 5_000
+# On an episode an online database's start loses to credit text's from this much before it. In 64 shows whose online
+# start was 1-5 s before credit text's, the online one cut the last scene in over 20 and credit text's in none. The
+# frames are read a second apart, so a smaller gap says nothing.
+EPISODE_TEXT_AFTER_ONLINE_MS = 1_000
 # The note a credits decision's reason carries when credit text supplied the start of agreeing answers over another
-# source that isn't a server's marker, by ``TEXT_OVER_ONLINE_MS`` or by the user's order (:func:`took_start_from_text`).
+# source that isn't a server's marker, by :func:`_text_starts_over` or by the user's order (:func:`took_start_from_text`).
 # A server's marker may still move that start later afterwards (rule 7), which the reason then adds.
 TEXT_START_NOTE = "start from credit text"
 # IntroDB data looks partly seeded from other sources, so IntroDB and TheIntroDB are always one
@@ -992,9 +996,7 @@ def _compose_cluster(
     Park S01: IntroDB's 30.0 s and season audio's 33.6 s agree, the theme ends at 35.5 s). Credits keep the order, except
     with ``text_start`` (a cluster weighed against a credits chapter, rule 3): a confirming credit text answer then
     supplies the start, which it reads from this file's frames. A confirming credit text answer also supplies the start
-    whenever the source-order winner starts more than ``TEXT_OVER_ONLINE_MS`` from it: the online answers were timed on
-    whichever release their users had (one show's episodes: IntroDB, read on this file's clock, 6-7 s into the roll
-    where credit text had its first card).
+    when the source-order winner's is too far from it (:func:`_text_starts_over`).
     """
     confirmed = [c for c in cluster if any(_group(o) != _group(c) and _agree(c, o, ctx.duration_ms) for o in cluster)]
     confirmed_non_server = [c for c in confirmed if c.source not in SERVER_SOURCES]
@@ -1007,13 +1009,27 @@ def _compose_cluster(
     winner = min(confirmed_non_server, key=winner_key)
     if mtype is MarkerType.CREDITS:
         text = min((c for c in confirmed_non_server if c.source is Source.CREDITS_TEXT), key=rank, default=None)
-        if text is not None and abs(text.start_ms - winner.start_ms) > TEXT_OVER_ONLINE_MS:
+        if text is not None and _text_starts_over(text, winner, ctx):
             winner = text
     edge_pool = [c for c in confirmed if not _partial_season_match(c, confirmed)] if mtype in _START_SEGMENTS else []
     other_edge, edge_suppliers = _safer_other_edge(mtype, edge_pool or confirmed, ctx)
     agreeing_with_winner = [c for c in confirmed if _agree(winner, c, ctx.duration_ms)]
     sources = {c.source for c in [winner, *edge_suppliers, *agreeing_with_winner]}
     return _composed_marker(mtype, _agree_value(winner, ctx.duration_ms), other_edge, sources, ctx), winner
+
+
+def _text_starts_over(text: Candidate, winner: Candidate, ctx: DecisionContext) -> bool:
+    """Whether credit text supplies the start of agreeing credits answers over the source-order winner (rule 4).
+
+    The online answers were timed on whichever release their users had. More than ``TEXT_OVER_ONLINE_MS`` from credit
+    text's, a start gives way (one show's episodes: IntroDB, read on this file's clock, 6-7 s into the roll where credit
+    text had its first card). On an episode, an online database's start does from ``EPISODE_TEXT_AFTER_ONLINE_MS``
+    before it: skipping there cuts the end of the last scene.
+    """
+    later_ms = text.start_ms - winner.start_ms
+    if abs(later_ms) > TEXT_OVER_ONLINE_MS:
+        return True
+    return not ctx.is_movie and winner.source in ONLINE_SOURCES and later_ms > EPISODE_TEXT_AFTER_ONLINE_MS
 
 
 def _partial_season_match(candidate: Candidate, confirmed: list[Candidate]) -> bool:

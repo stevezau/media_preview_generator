@@ -81,7 +81,7 @@ def test_reader_answer_that_changes_nothing_publishes_nothing(store, media, find
     publisher = ready_publisher()
     _run(ctx, media, {sid: publisher}, stage="check")
     assert publisher.write.call_count == 1
-    find.answer = 1_290.25  # agrees with the decided start
+    find.answer = 1_289.75  # agrees with the decided start
 
     out, _ = _run(ctx, media, {sid: publisher}, stage="process")
 
@@ -177,7 +177,7 @@ def test_the_job_log_shows_the_publish_then_the_readers_result(store, media, fin
     publisher = {"plex-1": ready_publisher()}
     _run(ctx, media, publisher, stage="check")
     check_stage = list(log_lines)
-    find.answer = 1_290.25
+    find.answer = 1_289.75
     _run(ctx, media, publisher, stage="process")
 
     sent = next(i for i, line in enumerate(check_stage) if "Sent credits" in line)
@@ -192,7 +192,7 @@ def test_early_publish_counts_as_published_once(store, media, find):
     ctx = ctx_for(store, media)
     publisher = {"plex-1": ready_publisher()}
     assert _run(ctx, media, publisher, stage="check")[0] is None
-    find.answer = 1_290.25  # the read changes nothing
+    find.answer = 1_289.75  # the read changes nothing
 
     out, _ = _run(ctx, media, publisher, stage="process")
 
@@ -263,7 +263,7 @@ def test_an_early_write_that_fails_on_one_server_is_sent_by_the_worker_and_count
     plex.write.side_effect = RuntimeError("database is busy")
     _run(ctx, media, publishers, stage="check")
     plex.write.side_effect = plex.succeed
-    find.answer = 1_290.25
+    find.answer = 1_289.75
 
     out, _ = _run(ctx, media, publishers, stage="process")
 
@@ -287,7 +287,7 @@ def test_a_busy_database_at_the_worker_keeps_the_early_row_when_the_read_changed
     publisher = ready_publisher()
     _run(ctx, media, {"plex-1": publisher}, stage="check")
     _plex_database_busy(ctx, publisher)
-    find.answer = 1_290.25  # agrees with the decided start
+    find.answer = 1_289.75  # agrees with the decided start
 
     out, _ = _run(ctx, media, {"plex-1": publisher}, stage="process")
 
