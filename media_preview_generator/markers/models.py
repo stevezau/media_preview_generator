@@ -55,7 +55,7 @@ STALE_SERVER_MARKERS_DETAIL = (
 )
 # The evidence detail of the credits reader's roll candidate (``Candidate.credit_roll``): how the flag is stored.
 CREDITS_ROLL_DETAIL = "The credit roll: the last credits section the reader found"
-# The evidence detail of a short opening whose frames were read (``Candidate.shows_name``): how the flag is stored, and
+# The evidence detail of titles whose frames were read (``Candidate.shows_name``): how the flag is stored, and
 # what the Inspector shows beside it.
 NAME_SHOWN_DETAILS = {True: "The show's name is on screen", False: "No frame shows the show's name on its own"}
 
@@ -83,8 +83,8 @@ class Candidate:
         credit_roll: For the credits reader's candidates: this one holds the credit roll (its other candidates are
             sections read before it). The origin can't say it (a chapter label, or no words); stored with
             :data:`CREDITS_ROLL_DETAIL` as its detail.
-        shows_name: For season audio's short opening: whether the show's name is on screen during it, None when that
-            wasn't read. True for titles it found by the name. Stored with
+        shows_name: For season audio's short opening, or titles it heard that people list elsewhere: whether the show's
+            name is on screen during them, None when that wasn't read. True for titles it found by the name. Stored with
             :data:`NAME_SHOWN_DETAILS` as its detail.
     """
 

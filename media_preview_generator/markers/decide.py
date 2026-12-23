@@ -27,7 +27,7 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 17
+DECIDE_RULES_VERSION = 19
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
@@ -130,9 +130,9 @@ _SOURCE_LABELS = {
 }
 _READS_THE_FILE = frozenset({Source.CHAPTERS, Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS, Source.CREDITS_TEXT})
 # The file reads that win a disagreement with online or server answers: where those can't settle credits, credit text
-# decides, and an agreeing pair of them doesn't overrule it. Season audio doesn't: an intro disagreement writes nothing,
-# unless it is about a chapter, which season audio settles by agreeing with either side (:func:`_reads_that_agree`,
-# :func:`_audio_over_chapter`).
+# decides, and an agreeing pair of them doesn't overrule it. Season audio doesn't: an intro disagreement stays undecided
+# by these rules, unless it is about a chapter, which season audio settles by agreeing with either side
+# (:func:`_reads_that_agree`, :func:`_audio_over_chapter`); :func:`_settle_a_contradiction` comes after them.
 # Measured: where season audio and an online or server
 # intro disagreed, both sides were wrong 6/10; where credit text disagreed it was right or late 45/60 while the
 # disagreeing Plex/SkipDB answer was early twice as often. Chapters are a release's labels, not a read of the file.
@@ -228,6 +228,13 @@ HEARD_OPENING_REASON = "two other episodes of the season play the sound of the o
 KNOWN_TITLES_REASON = "two other episodes of the show have the same sound as their intro"
 # Titles only online listings give, which other episodes play too (``audio.season.listed_titles``, which reads it back).
 LISTED_TITLES_REASON = "two other episodes of the show play the sound of the titles listed online"
+# An intro season audio heard, where people list another part of the file.
+HEARD_OVER_LISTED_REASON = "season audio heard the titles elsewhere, so the times listed online don't count"
+# How many other episodes must play titles after a scene to outweigh a listing when neither shows the show's name: a name
+# in script letters or drawn as a logo can't be read (The Cook of Castamar, ONE PIECE).
+MIN_HEARD_OVER_LISTED = 3
+# Sound before this can be a logo or a rating card that every episode opens with.
+HEARD_AFTER_A_SCENE_MS = 30_000
 # An intro season audio and another source have, but start or end apart (:func:`_part_both_have`).
 SHARED_PART_REASON = "sources disagree on where the titles start or end, so only the part they share counts"
 # Credits whose agreeing sources and chapter start apart (:func:`_part_the_sides_share`).
@@ -407,6 +414,19 @@ def is_short_opening(candidate: Candidate, duration_ms: int) -> bool:
         return False
     length = resolve_end_ms(candidate, duration_ms) - candidate.start_ms
     return candidate.start_ms < ONLINE_LOGO_BEFORE_MS and length < MIN_ONLINE_INTRO_AT_START_MS
+
+
+def heard_after_a_scene(audio: Candidate, listed: Sequence[Candidate], duration_ms: int) -> bool:
+    """Whether titles season audio heard outweigh the times listed online without the show's name on screen in either
+    (``Candidate.shows_name``): at least ``MIN_HEARD_OVER_LISTED`` other episodes play them, after a scene, and none of
+    the times listed holds a part of them (longer titles can)."""
+    if audio.shows_name is not False or audio.start_ms < HEARD_AFTER_A_SCENE_MS:
+        return False
+    end_ms = resolve_end_ms(audio, duration_ms)
+    support = int(audio.origin.partition("/")[0] or 0)
+    return support >= MIN_HEARD_OVER_LISTED and all(
+        c.start_ms >= end_ms or resolve_end_ms(c, duration_ms) <= audio.start_ms for c in listed
+    )
 
 
 def openings(candidates: Iterable[Candidate], duration_ms: int) -> list[Candidate]:
@@ -1559,7 +1579,7 @@ def _decide_from_single_source(mtype: MarkerType, sane: list[Candidate], ctx: De
 
     Where a second group disagrees, or the group's own candidates give an insane other edge, credit text
     (``_WINS_A_DISAGREEMENT``) still decides at "medium" with its own edges: the file's own frames outrank an online
-    answer timed on whichever release. Season audio doesn't: an intro disagreement writes nothing (measured: both sides wrong 6/10). A group that contradicts itself, or sources none of which may decide alone,
+    answer timed on whichever release. Season audio doesn't: an intro disagreement stays undecided (measured: both sides wrong 6/10). A group that contradicts itself, or sources none of which may decide alone,
     decide nothing.
     """
     ranked = sorted(sane, key=_sort_key(ctx))

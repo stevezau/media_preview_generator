@@ -38,6 +38,7 @@ from ..servers.registry import server_config_from_dict
 from ..web.settings_manager import get_settings_manager
 from . import share
 from .audio.fingerprint import ChromaprintState, chromaprint_state
+from .audio.matcher import QUORUM
 from .audio.season import (
     SeasonReadAhead,
     copied_opening_unheard,
@@ -59,6 +60,7 @@ from .decide import (
     APP_PUBLISH_WHEN,
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
+    HEARD_OVER_LISTED_REASON,
     INTRO_RECAP_OVERLAP_REASON,
     KNOWN_TITLES_REASON,
     LISTED_TITLES_REASON,
@@ -75,6 +77,8 @@ from .decide import (
     episode_parts,
     file_clock_may_matter,
     fit_to_readable_end,
+    heard_after_a_scene,
+    is_short_opening,
     keep_published,
     kept_before_rule_change,
     listed_opening_ends_ms,
@@ -1390,7 +1394,8 @@ def _decide(
 
     Titles that count for the show's name on screen (``Candidate.shows_name``) give an intro where nothing else does: too
     few of the season's episodes share them for the sound to outweigh what the other answers decide. Where they don't
-    give one either, the show's other episodes can (:func:`_decide_by_other_episodes`).
+    give one either, the show's other episodes can (:func:`_decide_by_other_episodes`). What sources that contradict each
+    other have in common comes after every other step.
 
     Args:
         ctx: The job's context.
@@ -1402,7 +1407,7 @@ def _decide(
         A decision for every type.
     """
     evidence = ctx.store.get_evidence(rec.id)
-    others = [c for c in evidence if not (c.source is Source.SEASON_AUDIO and c.shows_name)]
+    others = [c for c in evidence if not _told_by_the_name(c, rec)]
     if len(others) < len(evidence):
         heard_too = not _name_shown_in_listed_opening(ctx, rec, evidence)
         decisions = _decide_by(ctx, rec, types, others, intro_chapter_limit, heard_too=heard_too)
@@ -1416,7 +1421,19 @@ def _decide(
         heard = _decide_by(ctx, rec, types, others, intro_chapter_limit)
         if heard[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
             return heard
-    return _decide_by_other_episodes(ctx, rec, types, evidence, intro_chapter_limit) or decisions
+    return (
+        _decide_by_other_episodes(ctx, rec, types, evidence, intro_chapter_limit)
+        or _decide_over_other_listings(ctx, rec, types, evidence, intro_chapter_limit)
+        or _decide_by(ctx, rec, types, evidence, intro_chapter_limit, settle_intro=True)
+    )
+
+
+def _told_by_the_name(found: Candidate, rec: FileRecord) -> bool:
+    """Whether these are titles only the show's name on screen tells: season audio's that show it, but for those half of
+    the season plays, which its sound tells too. A short opening needs the name however many play it."""
+    if found.source is not Source.SEASON_AUDIO or not found.shows_name:
+        return False
+    return found.confidence < QUORUM or is_short_opening(found, rec.duration_ms or 0)
 
 
 def _name_shown_in_listed_opening(ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate]) -> bool:
@@ -1429,6 +1446,36 @@ def _name_shown_in_listed_opening(ctx: PipelineContext, rec: FileRecord, evidenc
     to_ms = max(ends, default=0) + SEASON_OPENING_TOLERANCE_MS
     named = [c for c in openings(found, rec.duration_ms or 0) if c.source is Source.SEASON_AUDIO and c.shows_name]
     return any(resolve_end_ms(c, rec.duration_ms or 0) <= to_ms for c in named)
+
+
+def _decide_over_other_listings(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    types: frozenset[MarkerType],
+    evidence: list[Candidate],
+    intro_chapter_limit: int | None,
+) -> dict[MarkerType, TypeDecision] | None:
+    """:func:`_decide` without the intros listed online, where season audio heard the titles elsewhere: people also list
+    the recap or a scene, and no two sources agree on one here. The titles show the show's name; or neither they nor
+    what is listed do, and enough other episodes play them after a scene. None for a short opening (a promo names the
+    show too), where an answer that isn't online contradicts them, or with an intro chapter: one that doesn't decide
+    is contradicted by listings that agree."""
+    order = _decision_order(ctx.settings)
+    enabled = [c for c in evidence if c.source.value in order]
+    online = [c for c in enabled if c.type is MarkerType.INTRO and c.source in ONLINE_SOURCES]
+    if any(c.type is MarkerType.INTRO and c.source is Source.CHAPTERS for c in enabled) or not any(
+        c.source is Source.SEASON_AUDIO
+        and not is_short_opening(c, rec.duration_ms or 0)
+        and (c.shows_name or heard_after_a_scene(c, online, rec.duration_ms or 0))
+        for c in enabled
+    ):
+        return None
+    heard = [c for c in enabled if c.type is not MarkerType.INTRO or c.source not in ONLINE_SOURCES]
+    decisions = _decide_by(ctx, rec, types, heard, intro_chapter_limit)
+    intro = decisions[MarkerType.INTRO]
+    if intro.status is not DecisionStatus.DECIDED:
+        return None
+    return {**decisions, MarkerType.INTRO: replace(intro, reason=f"{HEARD_OVER_LISTED_REASON}; {intro.reason}")}
 
 
 def _decide_by_other_episodes(
@@ -1479,6 +1526,7 @@ def _decide_by(
     intro_chapter_limit: int | None,
     *,
     heard_too: bool = True,
+    settle_intro: bool = False,
 ) -> dict[MarkerType, TypeDecision]:
     """:func:`_decide` by these of the stored answers.
 
@@ -1490,7 +1538,8 @@ def _decide_by(
     for credit text while ``ctx.credits_text`` is UNKNOWN.
     ``intro_chapter_limit`` is the season's limit on an intro chapter deciding alone (``season_intro_chapter_limit``).
     Without ``heard_too``, a listed opening that season audio has no answer for isn't looked for in the season
-    (``listed_opening_heard``).
+    (``listed_opening_heard``). With ``settle_intro``, an intro that agreeing sources leave contradicted is settled
+    (``decide``).
     """
     order = _decision_order(ctx.settings)
     # A lock always wins: the editor only ever writes a lock the user asked for, and dropping it here
@@ -1543,7 +1592,7 @@ def _decide_by(
         fitted = fit_to_readable_end([c for c in evidence if c.source.value in enabled], readable_end_ms)
         if readable_end_ms is not None:
             _log_fitted(rec, fitted, readable_end_ms, ctx)
-        return decide(fitted.candidates, dctx, locked)
+        return decide(fitted.candidates, dctx, locked, settle_intro=settle_intro)
 
     registered = {source.value for spec in ctx.local_detectors for source in (spec.source, *spec.stored_sources)}
     unavailable = {source.value for source in _LOCAL_DETECTOR_SOURCES} - registered

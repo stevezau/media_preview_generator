@@ -658,7 +658,7 @@ class TestCreditsWindow:
         self, store, media, monkeypatch, season, window, scan_ms
     ):
         seen = []
-        monkeypatch.setattr(pipeline, "decide", lambda candidates, dctx, locked: seen.append(dctx) or {})
+        monkeypatch.setattr(pipeline, "decide", lambda candidates, dctx, locked, **_kw: seen.append(dctx) or {})
         ctx = ctx_for(store, media, credits_window=window)
         rec = store.upsert_file(*_identity(media), duration_ms=DUR, season_key=season, is_movie=season is None)
         pipeline._decide(ctx, rec, frozenset({T.CREDITS}))
