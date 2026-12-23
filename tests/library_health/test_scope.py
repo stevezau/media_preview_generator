@@ -139,6 +139,7 @@ def test_a_photo_library_counts_previews_and_marks_the_rest_movies_and_tv_only(e
         markers={**_MARKERS_ON, "library_ids": ["5"]},
         loudness={"enabled": True, "library_ids": ["5"]},
         voice={"enabled": True, "library_ids": ["5"]},
+        output={"chapter_thumbnails": True},
     )
 
     features = library_scopes(cfg)[0].features
@@ -147,6 +148,6 @@ def test_a_photo_library_counts_previews_and_marks_the_rest_movies_and_tv_only(e
         assert features[Feature.PREVIEWS] is None
     else:
         assert features[Feature.PREVIEWS].state == CellState.OFF
-    for feature in (Feature.INTRO, Feature.CREDITS, Feature.LOUDNESS, Feature.VOICE):
+    for feature in (Feature.CHAPTERS, Feature.INTRO, Feature.CREDITS, Feature.LOUDNESS, Feature.VOICE):
         assert features[feature].state == CellState.NOT_APPLICABLE, feature
         assert features[feature].reason == "Movies and TV only"

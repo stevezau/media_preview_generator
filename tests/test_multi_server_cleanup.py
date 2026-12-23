@@ -12,8 +12,12 @@ Matrix coverage per .claude/rules/testing.md:
 
 from __future__ import annotations
 
+import unicodedata
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
+
+import pytest
 
 from media_preview_generator.processing.multi_server import cleanup_orphaned_outputs
 from media_preview_generator.servers.base import ServerConfig, ServerType
@@ -130,6 +134,50 @@ class TestTargetedCleanup:
         assert old_trickplay in removed
         assert not old_trickplay.exists()
 
+    @pytest.mark.parametrize("server", ["emby", "jellyfin"])
+    def test_another_episodes_new_preview_survives_a_season_pack_upgrade(self, tmp_path, mock_config, server):
+        """The job hands every deleted path to each file, so E01's cleanup also sees E02.avi, replaced by E02.mkv."""
+        _touch(tmp_path / "Show E01.mkv")
+        _touch(tmp_path / "Show E02.mkv")
+        kept = [_touch(tmp_path / "Show E02-320-10.bif"), _touch(tmp_path / "Show E02-320-10.bif.meta")]
+        if server == "jellyfin":
+            kept = [_mkdir(tmp_path / "Show E02.trickplay")]
+
+        removed = cleanup_orphaned_outputs(
+            str(tmp_path / "Show E01.mkv"),
+            deleted_paths=[str(tmp_path / "Show E01.avi"), str(tmp_path / "Show E02.avi")],
+            registry=_make_registry_with_servers([server]),
+            config=mock_config,
+        )
+
+        assert removed == []
+        assert all(path.exists() for path in kept)
+
+    @pytest.mark.parametrize("deleted_form", ["NFC", "NFD"])
+    def test_a_live_file_listed_in_the_other_accent_spelling_keeps_its_preview(
+        self, tmp_path, mock_config, deleted_form
+    ):
+        """A Mac folder lists names decomposed (NFD) while the app opened the file by its composed (NFC) name."""
+        nfd = unicodedata.normalize("NFD", "Café S01E01")
+        _touch(tmp_path / f"{nfd}.mkv")
+        bif = _touch(tmp_path / f"{nfd}-320-10.bif")
+        meta = _touch(tmp_path / f"{nfd}-320-10.bif.meta")
+        registry = _make_registry_with_servers(["emby"])
+        registry.configs.return_value = [
+            replace(c, path_mappings=[{"remote_prefix": "/tv", "local_prefix": str(tmp_path)}])
+            for c in registry.configs()
+        ]
+
+        removed = cleanup_orphaned_outputs(
+            str(tmp_path / unicodedata.normalize("NFC", "Café S01E01.mkv")),
+            deleted_paths=[f"/tv/{unicodedata.normalize(deleted_form, 'Café S01E01')}.avi"],
+            registry=registry,
+            config=mock_config,
+        )
+
+        assert removed == []
+        assert bif.exists() and meta.exists()
+
     def test_targeted_pass_skips_unrelated_orphans(self, tmp_path, mock_config):
         """Only the named deleted basename is touched in pass 1."""
         named_orphan = _mkdir(tmp_path / "Movie-A.trickplay")
@@ -159,6 +207,44 @@ class TestTargetedCleanup:
 
 
 class TestNeighborSweep:
+    @pytest.mark.parametrize(("video_form", "preview_form"), [("NFD", "NFC"), ("NFC", "NFD")])
+    @pytest.mark.parametrize("server", ["emby", "jellyfin"])
+    def test_a_preview_named_in_the_other_accent_spelling_is_not_swept(
+        self, tmp_path, mock_config, server, video_form, preview_form
+    ):
+        """A Mac or ZFS disk can list a video's name decomposed while its preview was written composed."""
+        name = "Café (2022)"
+        video = _touch(tmp_path / f"{unicodedata.normalize(video_form, name)}.mkv")
+        stem = unicodedata.normalize(preview_form, name)
+        preview = (
+            _mkdir(tmp_path / f"{stem}.trickplay") if server == "jellyfin" else _touch(tmp_path / f"{stem}-320-10.bif")
+        )
+        orphan = _mkdir(tmp_path / "Gone.trickplay") if server == "jellyfin" else _touch(tmp_path / "Gone-320-10.bif")
+
+        removed = cleanup_orphaned_outputs(
+            str(video), deleted_paths=None, registry=_make_registry_with_servers([server]), config=mock_config
+        )
+
+        assert removed == [orphan]
+        assert preview.exists()
+
+    @pytest.mark.parametrize("left_behind", ["Old.edl", "Old.mka"])
+    def test_a_leftover_companion_file_does_not_keep_a_replaced_videos_preview(
+        self, tmp_path, mock_config, left_behind
+    ):
+        _touch(tmp_path / "New.mkv")
+        _touch(tmp_path / left_behind)
+        old_bif = _touch(tmp_path / "Old-320-10.bif")
+
+        removed = cleanup_orphaned_outputs(
+            str(tmp_path / "New.mkv"),
+            deleted_paths=[str(tmp_path / "Old.mkv")],
+            registry=_make_registry_with_servers(["emby"]),
+            config=mock_config,
+        )
+
+        assert removed == [old_bif]
+
     def test_sweeps_orphans_when_no_deleted_paths_provided(self, tmp_path, mock_config):
         """Sweep runs even with deleted_paths=None — catches manual renames."""
         orphan = _mkdir(tmp_path / "Movie-OLD.trickplay")

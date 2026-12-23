@@ -189,7 +189,7 @@ def health_store(tmp_path_factory) -> Generator[HealthStore, None, None]:
 
 @pytest.mark.e2e
 class TestLibraryHealthWaiting:
-    NOTE = "12 show in Plex after its maintenance window"
+    NOTE = "12 waiting to show in Plex"
 
     def test_waiting_previews_show_a_note_and_no_amber_button(
         self, authed_page: Page, app_url: str, health_store: HealthStore

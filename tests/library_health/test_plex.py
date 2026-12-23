@@ -138,6 +138,23 @@ def test_a_made_preview_waiting_for_plexs_window_is_counted_waiting_not_not_show
     assert flagged == ["/m/c.mkv"]
 
 
+def test_a_made_preview_plex_is_about_to_read_is_counted_waiting(monkeypatch, tmp_path):
+    asked_for = []
+
+    def queued(server_id):
+        asked_for.append(server_id)
+        return {"/m/b.mkv"}
+
+    monkeypatch.setattr(plex, "queued_plex_refresh_paths", queued)
+    write_bif(tmp_path / "plex", "bb22")
+
+    result = _run(monkeypatch, tmp_path, _cfg(tmp_path, [_lib()]), [_movie("B", "/m/b.mkv", "bb22", None)])
+
+    previews = _cell(result, "1", Feature.PREVIEWS)
+    assert (previews.waiting, previews.not_showing) == (1, 0)
+    assert asked_for == ["s1"]
+
+
 def test_a_path_held_for_another_server_is_still_not_showing(monkeypatch, tmp_path):
     from media_preview_generator.processing import plex_held_rereads
 
@@ -862,7 +879,7 @@ def test_a_photo_library_counts_its_videos_but_not_photos_or_movie_extras(monkey
     assert _cell(result, "9", Feature.PREVIEWS).total == 2
     assert _cell(result, "1", Feature.PREVIEWS).total == 1
     assert sorted({t.path for t in result.todo}) == ["/m/a.mkv", "/p/clip.mp4", "/p/clip2.mp4"]
-    assert _cell(result, "9", Feature.CHAPTERS).total == 2
+    assert _cell(result, "9", Feature.CHAPTERS).state == CellState.NOT_APPLICABLE
     assert _cell(result, "1", Feature.CHAPTERS).total == 1
 
 
