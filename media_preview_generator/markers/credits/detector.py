@@ -93,7 +93,8 @@ if TYPE_CHECKING:
 # Version 16 leaves an episode's credits out where people talk behind the names until they end, or where the text is
 # the story's own (:func:`_prove_roll`, :func:`_all_in_latin_letters`), and no longer takes a dark scene for black
 # cards.
-CREDITS_TEXT_VERSION = 16
+# Version 17 no longer takes a night scene for black cards either when all of it lies just above black.
+CREDITS_TEXT_VERSION = 17
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
 # for a window the user chose; a version bump reads every file again. The smallest window
 # (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
@@ -686,18 +687,18 @@ def _scene_under(
     show(CHECKING_SCENE_PHASE)
 
     def seconds(start_s: float, length_s: float) -> tuple[list[bool], list[final_scene.Look]]:
-        plain: list[bool] = []
+        planes: list[np.ndarray] = []
         looks: list[final_scene.Look] = []
 
         def see(shown: np.ndarray) -> list[tuple[rule_j.Box, ...]]:
-            plain.extend(final_scene.is_plain(frame[: frames.FRAME_H]) for frame in shown)
+            planes.extend(frame[: frames.FRAME_H].copy() for frame in shown)
             looks.extend(final_scene.look(frame) for frame in shown)
             return [() for _ in shown]
 
         frames.decode_rows(path, **{**decode, "detect_boxes": see}, start_s=start_s, length_s=length_s,
                            keyframes_only=False, skip_non_ref=True, fps=1, with_colour=True,
                            timeout_s=max(1.0, time_left()))  # fmt: skip
-        return plain, looks
+        return final_scene.shows_cards(planes), looks
 
     # Most credits open on cards: a few seconds tell, and the rest isn't decoded.
     if final_scene.opens_on_cards(seconds(start_s, final_scene.OPENING_S)[0]):

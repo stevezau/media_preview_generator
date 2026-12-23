@@ -43,6 +43,15 @@ def shot(place: int, framing: int) -> np.ndarray:
     return np.concatenate([luma, chroma])
 
 
+def night(darkest: int = 19) -> np.ndarray:
+    """People in a car at night: almost all of it within a few near-black values, with lettering at the bottom."""
+    plane = np.full((180, 320), darkest, dtype=np.uint8)
+    plane[:, 140:230] += 1
+    plane[:, 230:] += 3
+    plane[150:160, 40:100] = 235
+    return plane
+
+
 SCENE, CARD = False, True
 
 
@@ -70,6 +79,41 @@ class TestIsPlain:
         plane = footage()
         plane[:144] = 40
         assert not final_scene.is_plain(plane)
+
+
+class TestShowsCards:
+    @pytest.mark.parametrize("darkest", [16, 19, 21])
+    def test_a_night_scene_just_above_black_is_not_cards(self, darkest: int) -> None:
+        # Brooklyn Nine-Nine S03E14 and S03E18: pixel by pixel these seconds are as plain as a card.
+        assert final_scene.is_plain(night(darkest))
+        assert final_scene.shows_cards([night(darkest)] * 2 + [card()] * 2) == [False, False, True, True]
+
+    def test_a_lone_dark_second_is_a_fade_to_black(self) -> None:
+        # Bunheads S01E17: its last scene fades out for one second before a 3 s card.
+        assert final_scene.shows_cards([footage(), night(), card()]) == [False, True, True]
+
+    def test_glowing_names_on_black_are_cards(self) -> None:
+        # Looking S02E02: neon lettering whose glow is a little lighter than the black around it.
+        page = np.full((180, 320), 16, dtype=np.uint8)
+        page[60:120, 80:240] = 20
+        page[80:100, 100:220] = 70
+        assert final_scene.shows_cards([page] * 2) == [True, True]
+
+    @pytest.mark.parametrize("bars", [16, None])
+    @pytest.mark.parametrize("ground, shares", [(16, (0.4, 0.3, 0.3)), (20, (0.2, 0.6, 0.2)), (22, (0.0, 1.0, 0.0))])
+    def test_names_on_a_grainy_dark_page_are_cards(
+        self, ground: int, shares: tuple[float, float, float], bars: int | None
+    ) -> None:
+        # Under the Bridge S01E01 and Invisible Boys S01E03: near-black pages with grain, between black bars.
+        grain = np.random.default_rng(1).choice(np.arange(3, dtype=np.uint8), size=(180, 320), p=shares)
+        page = ground + grain
+        page[60:120, 120:200] = 235
+        if bars is not None:
+            page[:20] = page[160:] = bars
+        assert final_scene.shows_cards([page] * 2) == [True, True]
+
+    def test_no_seconds(self) -> None:
+        assert final_scene.shows_cards([]) == []
 
 
 class TestSceneEnd:
@@ -159,6 +203,17 @@ class TestCarriesOn:
         assert self.carries_on(self.BEFORE, [*scene, *[black] * 10])
         assert not self.carries_on(self.BEFORE, [*scene, *[black] * 11])
 
+    def test_cuts_are_seen_in_the_dark(self) -> None:
+        # The Son S02E08: a gathering at night for 35 s, whose light spreads no wider than 5 to 7 values.
+        def at_night(framing: int) -> np.ndarray:
+            frame = shot(0, framing)
+            frame[:180] = 14 + frame[:180] // 4
+            return frame
+
+        scene = [at_night(framing) for framing in (3, 4, 5) for _ in range(8)]
+        assert 4 < scene[0][:180].std() < 8
+        assert self.carries_on([at_night(framing) for framing in (1, 1, 2, 2, 1, 1, 2, 2)], scene)
+
     def test_black_before_the_names_tells_nothing(self) -> None:
         black = np.concatenate([np.full((180, 320), 16, np.uint8), np.full((90, 320), 128, np.uint8)])
         assert not self.carries_on([black] * 8, [black] * 8)
@@ -196,6 +251,7 @@ class Step:
     ) -> None:
         self.plain = plain
         self.before = before
+        self.dark = range(0)
         self.decodes: list[tuple[float, float]] = []
         self.heard: list[tuple[int, int, float]] = []
         self.scales: list[int] = []
@@ -232,6 +288,8 @@ class Step:
     def _shows(self, at: int) -> np.ndarray:
         if -final_scene.BEFORE_S <= at < 0:
             return shot(self.before, at // 2 % 4)
+        if at in self.dark:
+            return np.concatenate([night(), np.full((90, 320), 128, np.uint8)])
         if 0 <= at < len(self.plain) and self.plain[at] is SCENE:
             return shot(0, 4 + at // 2 % 4)
         return np.concatenate([card(), np.full((90, 320), 128, np.uint8)])
@@ -279,6 +337,12 @@ class TestTheDetectorsStep:
     def test_music_under_the_names_keeps_the_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
         step = Step(monkeypatch, [SCENE] * 30 + [CARD] * 8, talk=0.2)
         assert step.run() == step.found()
+
+    def test_a_scene_that_turns_dark_goes_on_to_its_end(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Brooklyn Nine-Nine S03E14: the last 10 s are at night in a car, where the credits used to start.
+        step = Step(monkeypatch, [SCENE] * 30 + [CARD] * 8)
+        step.dark = range(19, 30)
+        assert step.run().start_s == DURATION_S - 8
 
     def test_a_quiet_scene_that_carries_on_moves_the_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Brooklyn Nine-Nine S06E14: two men eat under the names without a word.
