@@ -164,6 +164,16 @@ def _path_matches_prefix(path: str, prefix: str) -> bool:
     return path == norm or path.startswith(norm + "/")
 
 
+def path_after_prefix(path: str, prefix: str) -> str:
+    """What follows ``prefix``'s folders in a forward-slashed ``path`` under it, spelled as in ``path``.
+
+    Counts folders: the two may be in different Unicode forms, whose lengths differ. The result starts with ``/``
+    unless it is empty.
+    """
+    depth = prefix.rstrip("/").count("/") + 1
+    return "".join(f"/{part}" for part in path.split("/")[depth:])
+
+
 def normalize_exclude_paths(
     raw: list[Any] | None,
 ) -> list[dict[str, str]]:
@@ -352,8 +362,7 @@ def expand_path_mapping_candidates(path: str, path_mappings: list[dict[str, Any]
             return
         if not _path_matches_prefix(cleaned_path, source):
             return
-        # Split by folder, not by length: the prefix may be spelled in another Unicode form than the path.
-        own_rest = "/".join(cleaned_path.split("/")[source.count("/") + 1 :])
+        own_rest = path_after_prefix(cleaned_path, source)
         own_target = target_prefix.replace("\\", "/").rstrip("/")
         for base, rest in ((own_target, own_rest), (target.rstrip("/"), nfc_path[len(source) :])):
             candidate = f"{base}/{rest.lstrip('/')}" if rest.strip("/") else (base or "/")

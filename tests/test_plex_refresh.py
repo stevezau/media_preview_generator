@@ -664,7 +664,8 @@ def _drain(outcomes, *, waiting):
 
     server = SimpleNamespace(id="plex", name="Plex", refresh_preview_metadata=refresh)
 
-    def refill():
+    def refill(server_ids):
+        assert server_ids == {"plex"}
         refills.append(len(asked))
         for path in waiting.pop(0) if waiting else ():
             assert queue.enqueue(server, path, None)
@@ -691,6 +692,34 @@ def test_an_unreachable_plex_is_not_sent_the_waiting_files(failure):
     """Each failed request drops its file from the waiting list, so an offline Plex would empty it unshown."""
     refills, asked = _drain({"/media/first.mkv": failure}, waiting=[["/media/b.mkv"]])
     assert (refills, asked) == ([], ["/media/first.mkv"])
+
+
+def test_a_plex_that_went_offline_mid_batch_is_not_sent_the_waiting_files():
+    batch = ["/media/b.mkv", "/media/c.mkv"]
+    refills, asked = _drain({"/media/c.mkv": RuntimeError("offline")}, waiting=[batch, ["/media/d.mkv"]])
+    assert (refills, asked) == ([1], ["/media/first.mkv", *batch])
+
+
+def test_only_servers_that_answered_are_sent_their_waiting_files():
+    started, release = Event(), Event()
+    online = SimpleNamespace(
+        id="online", name="A", refresh_preview_metadata=lambda *_a: started.set() or release.wait(2)
+    )
+    offline = SimpleNamespace(id="offline", name="B", refresh_preview_metadata=MagicMock(side_effect=OSError("down")))
+    drained = MagicMock()
+    queue = PlexRefreshQueue(idle_seconds=0.05, on_drained=drained)
+    try:
+        assert queue.enqueue(online, "/media/a.mkv", "1")
+        assert started.wait(2)
+        assert queue.enqueue(offline, "/media/a.mkv", "2")
+        worker = queue._worker
+        release.set()
+        worker.join(3)
+        assert not worker.is_alive()
+    finally:
+        release.set()
+        queue.close()
+    drained.assert_called_once_with({"online"})
 
 
 def test_one_failed_file_does_not_stop_the_waiting_files():

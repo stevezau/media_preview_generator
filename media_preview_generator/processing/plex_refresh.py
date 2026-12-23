@@ -38,7 +38,8 @@ class PlexRefreshQueue:
     """Coalesce pending file notifications without blocking generation on Plex.
 
     One daemon worker drains a bounded queue and exits after an idle period. Callers keep what a full queue turns
-    away in the held list; ``on_drained`` sends those files on once the queue is empty.
+    away in the held list; ``on_drained`` sends those files on once the queue is empty. It gets the ids of the servers
+    that answered since it last ran.
     An in-flight key is removed before its request starts so another write
     during that request schedules a second notification.
     """
@@ -48,7 +49,7 @@ class PlexRefreshQueue:
         *,
         capacity: int = 128,
         idle_seconds: float = 30.0,
-        on_drained: Callable[[], None] | None = None,
+        on_drained: Callable[[set[str]], None] | None = None,
     ) -> None:
         self._capacity = capacity
         self._idle_seconds = idle_seconds
@@ -92,7 +93,7 @@ class PlexRefreshQueue:
             # running request would then release that newer hold and report a completion the new preview never got.
             if key not in self._pending and key not in self._inflight and queued >= limit:
                 logger.info(
-                    "{}: preview saved. {} is still reading earlier files and shows this one after them.",
+                    "{}: preview saved. {} is busy with earlier files, so this app asks it to show this one later.",
                     os.path.basename(canonical_path),
                     server.name,
                 )
@@ -169,23 +170,23 @@ class PlexRefreshQueue:
                     return False
                 self._condition.wait(min(remaining, 0.2))
 
-    def _send_waiting(self) -> None:
+    def _send_waiting(self, server_ids: set[str]) -> None:
         """Let ``on_drained`` refill the empty queue; a failure there must not end the worker."""
         if self._on_drained is None:
             return
         try:
-            self._on_drained()
+            self._on_drained(server_ids)
         except Exception as exc:
             logger.warning("Could not send the previews waiting to show in Plex: {}. Trying again shortly.", exc)
 
     def _run(self) -> None:
-        # Refill only after Plex accepted something: a request that fails drops its file from the held list, so an
-        # offline Plex would otherwise empty the list with nothing shown.
-        plex_answered = False
+        # Refill only for servers that answered: a request that fails drops its file from the held list, so an offline
+        # Plex would otherwise empty its list with nothing shown.
+        answered: set[str] = set()
         while True:
-            if plex_answered and self.free_slots() == self._capacity:
-                plex_answered = False
-                self._send_waiting()
+            if answered and self.free_slots() == self._capacity:
+                self._send_waiting(answered)
+                answered = set()
             with self._condition:
                 if not self._pending and not self._closed:
                     self._condition.wait(timeout=self._idle_seconds)
@@ -202,7 +203,10 @@ class PlexRefreshQueue:
                     self._hold(request)
                     continue
                 notified = request.server.refresh_preview_metadata(request.canonical_path, request.item_id)
+                if notified is True:
+                    answered.add(request.server.id)
             except Exception as exc:
+                answered.discard(request.server.id)
                 logger.warning(
                     "Previews saved for {}, but {} could not be notified: {}. Plex can activate them on a later analyze.",
                     request.canonical_path,
@@ -212,7 +216,6 @@ class PlexRefreshQueue:
             finally:
                 if not held:
                     plex_held_rereads.release(request.server.id, request.canonical_path)
-                plex_answered = plex_answered or notified is True
                 with self._condition:
                     self._inflight.discard(key)
                     if notified is True:

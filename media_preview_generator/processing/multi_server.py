@@ -1528,9 +1528,10 @@ def _refresh_after_publish(
         if plex_held_rereads.is_held(server.id, canonical_path):
             return True
         library_id = _plex_library_id(plex, canonical_path)
-        if not enqueue_plex_refresh(plex, canonical_path, target, library_id=library_id, quiet=True):
+        queued = enqueue_plex_refresh(plex, canonical_path, target, library_id=library_id, quiet=True)
+        if not queued:
             plex_held_rereads.hold(plex.id, canonical_path, item_id=target, library_id=library_id)
-        elif not _log_held_refresh(plex, canonical_path, library_id):
+        if not _log_held_refresh(plex, canonical_path, library_id) and queued:
             logger.info(
                 "{} isn't showing the previews for {} yet; asking it to re-read the file", server.name, canonical_path
             )

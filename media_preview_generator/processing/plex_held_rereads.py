@@ -142,9 +142,9 @@ def flush_held_rereads() -> None:
     _send_due(entries(), servers)
 
 
-def send_due_rereads() -> None:
-    """Send the held requests that are due. The queue's worker calls it each time the queue runs dry."""
-    held = entries()
+def send_due_rereads(server_ids: set[str]) -> None:
+    """Send these servers' held requests that are due. The queue's worker calls it each time the queue runs dry."""
+    held = [entry for entry in entries() if entry.server_id in server_ids]
     if held:
         _send_due(held, _enabled_plex_servers())
 

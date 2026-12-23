@@ -3321,7 +3321,7 @@ def test_a_full_plex_queue_holds_a_new_previews_refresh_for_the_scheduler(monkey
 
 @pytest.mark.parametrize(
     ("held", "queued", "window_closed"),
-    [(False, True, False), (False, False, False), (True, True, False), (False, True, True)],
+    [(False, True, False), (False, False, False), (True, True, False), (False, True, True), (False, False, True)],
 )
 def test_a_catch_up_refresh_respects_the_hold_and_is_held_when_the_queue_is_full(
     monkeypatch, loguru_caplog, held, queued, window_closed
@@ -3340,7 +3340,8 @@ def test_a_catch_up_refresh_respects_the_hold_and_is_held_when_the_queue_is_full
     monkeypatch.setattr(multi_server, "enqueue_plex_refresh", enqueue)
     hold = MagicMock()
     monkeypatch.setattr(multi_server.plex_held_rereads, "hold", hold)
-    monkeypatch.setattr(multi_server, "_log_held_refresh", MagicMock(return_value=window_closed))
+    log_held = MagicMock(return_value=window_closed)
+    monkeypatch.setattr(multi_server, "_log_held_refresh", log_held)
 
     requested = multi_server._refresh_after_publish(plex, None, "/media/a.mkv", None)
 
@@ -3357,6 +3358,8 @@ def test_a_catch_up_refresh_respects_the_hold_and_is_held_when_the_queue_is_full
         hold.assert_not_called()
     else:
         hold.assert_called_once_with("plex-1", "/media/a.mkv", item_id="42", library_id="7")
+    # A file turned away also says when it is the maintenance window it waits for.
+    assert log_held.call_count == (0 if held else 1)
 
 
 class TestPlexBundleNeedsNoNote:

@@ -221,25 +221,28 @@ def test_flush_reads_settings_of_every_enabled_plex_server_even_with_nothing_hel
 def test_a_drained_queue_sends_due_files_without_asking_plex_for_its_settings_again(monkeypatch):
     _hold("plex-1", "/media/a.mkv")
     _hold("plex-2", "/media/b.mkv")
+    _hold("offline", "/media/c.mkv")
     read = MagicMock()
 
     def run():
         monkeypatch.setattr(held, "read_settings", read)
-        held.send_due_rereads()
+        held.send_due_rereads({"plex-1", "plex-2"})
 
+    # No answer for "offline": asking whether it holds files would contact a Plex that isn't answering.
     enqueue = _flush_with(
         monkeypatch,
-        servers={"plex-1": True, "plex-2": True},
+        servers={"plex-1": True, "plex-2": True, "offline": True},
         hold_answers={"plex-1": False, "plex-2": True},
         slots=100,
         run=run,
     )
     assert [call.args[1] for call in enqueue.call_args_list] == ["/media/a.mkv"]
+    assert held.held_paths("offline") == {"/media/c.mkv"}
     read.assert_not_called()
 
 
 def test_a_drained_queue_with_nothing_held_reads_no_settings(monkeypatch):
     load = MagicMock()
     monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", load)
-    held.send_due_rereads()
+    held.send_due_rereads({"plex-1"})
     load.assert_not_called()

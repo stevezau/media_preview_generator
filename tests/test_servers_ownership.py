@@ -671,3 +671,19 @@ class TestWindowsBackslashPaths:
             server,
         )
         assert match is not None, "ownership check must handle backslashes in canonical_path"
+
+
+@pytest.mark.parametrize("prefix_form", ["NFC", "NFD"])
+@pytest.mark.parametrize("path_form", ["NFC", "NFD"])
+def test_an_accented_prefix_maps_whole_folders_in_either_spelling(prefix_form, path_form):
+    """The two spellings differ in length, so cutting the prefix off by length left part of a folder name behind."""
+    import unicodedata
+
+    from media_preview_generator.servers.ownership import apply_inverse_path_mappings, apply_path_mappings
+
+    prefix = unicodedata.normalize(prefix_form, "/m/Vidéos")
+    name = unicodedata.normalize(path_form, "Café.mkv")
+    path = unicodedata.normalize(path_form, "/m/Vidéos/") + name
+
+    assert apply_inverse_path_mappings(path, [{"local_prefix": prefix, "remote_prefix": "/r"}]) == [f"/r/{name}"]
+    assert apply_path_mappings(path, [{"remote_prefix": prefix, "local_prefix": "/r"}]) == [f"/r/{name}"]
