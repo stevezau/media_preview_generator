@@ -42,6 +42,8 @@ from .audio.season import (
     SeasonReadAhead,
     copied_opening_unheard,
     frame_rate_of,
+    listed_opening_heard,
+    opening_plays_later,
     season_audio_spec,
     season_intro_chapter_limit,
     season_opening_ends,
@@ -1399,6 +1401,8 @@ def _decide(
 
     season_openings = season_opening_ends(ctx, rec, evidence, set(order)) if MarkerType.INTRO in types else ()
     unheard = MarkerType.INTRO in types and copied_opening_unheard(ctx, rec, evidence, set(order))
+    heard: Candidate | None = None
+    later = False
 
     def decide_from(sources: tuple[str, ...]) -> dict[MarkerType, TypeDecision]:
         enabled = set(sources)
@@ -1416,6 +1420,8 @@ def _decide(
             episode_parts=episode_parts(rec.canonical_path) if is_episode else 1,
             season_opening_ends_ms=season_openings,
             copied_opening_unheard=unheard,
+            opening_plays_later=later,
+            heard_opening=heard,
         )
         fitted = fit_to_readable_end([c for c in evidence if c.source.value in enabled], readable_end_ms)
         if readable_end_ms is not None:
@@ -1434,14 +1440,25 @@ def _decide(
     # (decisions are automatic, never an open-ended wait). An older version's
     # "nothing" is read again (``_detector_pending``), so the rule waits for that.
     answered = {c.source.value for c in evidence}
+    asked = order
     order = tuple(
         source_id
-        for source_id in order
+        for source_id in asked
         if source_id in answered
         or Source(source_id) not in _LOCAL_DETECTOR_SOURCES
         or (source_id not in unavailable and _may_still_answer(ctx, rec, Source(source_id)))
     )
     decisions = decide_from(order)
+    audio = Source.SEASON_AUDIO.value
+    undecided = MarkerType.INTRO in types and decisions[MarkerType.INTRO].status is not DecisionStatus.DECIDED
+    if undecided and audio in asked and audio not in unavailable:
+        if audio in order:
+            later = opening_plays_later(ctx, rec, evidence, set(asked))
+        else:  # season audio has no answer to give
+            heard = listed_opening_heard(ctx, rec, evidence, set(asked))
+            order = tuple(source_id for source_id in asked if source_id in order or (heard and source_id == audio))
+        if heard or later:
+            decisions = decide_from(order)
     if not any(c.source.value in unavailable and c.source.value in order for c in evidence):
         return decisions
     without = decide_from(tuple(source_id for source_id in order if source_id not in unavailable))

@@ -3,8 +3,10 @@ same picture in the episodes it repeats in.
 
 A theme tune ends on the show's title card, the same picture in every episode. A network ident, or music under a cold
 open, repeats in the audio too, but it ends over whatever each episode shows at that point. The last 3 s of a
-candidate are decoded at 2 fps as 64×36 grey in this episode and in its three partners with the longest matching runs, at
-their aligned times. Two frames match when their correlation is above 0.6 (two flat frames: when their mean
+candidate are decoded as 64×36 grey in this episode and in its three partners with the longest matching runs, and
+compared every half second at their aligned times. The sound lines two files up to within a few frames only, so the
+partner's pictures are also tried up to 0.375 s earlier and later, all moved alike, and the best counts: a title that
+moves fast looks like another picture 0.2 s on (Mayday S03E01). Two frames match when their correlation is above 0.6 (two flat frames: when their mean
 brightness is within 12); the candidate passes when, in the median partner, at least 75% of the frame pairs match, or
 the last 1.5 s all match on pictures whose inside isn't flat (the same end card after shots that differ: an opening
 re-cut in later episodes). A partner with certainly no frames to compare (no video, or none at the instants) doesn't count, and a candidate with
@@ -38,12 +40,16 @@ from .matcher import Hit
 # 2: one nearest-pixel scaler on every vendor (was scale_cuda, scale_vaapi, or swscale's bicubic on the CPU).
 # 3: the end card (the last 1.5 s matching on pictures that aren't flat passes the stretch).
 # 4: a flat frame beside one that isn't is compared by correlation (was: never alike).
-CHECK_VERSION = 4
+# 5: the partner's pictures are tried a little earlier and later too (was: at the sound's alignment only).
+CHECK_VERSION = 5
 # Idents and music beds under a cold open start near the file's start; a candidate starting at or before this is
 # checked, a later one is taken as it is (the window the rule was measured with).
 EARLY_START_S = 30.0
 TAIL_S = 3.0
 FPS = 2
+DECODE_FPS = 8
+# How far the partner's pictures are moved from where the sound puts them, nearest first. Within the decoded pad.
+ALIGNMENTS_S = (0.0, -0.125, 0.125, -0.25, 0.25, -0.375, 0.375)
 PARTNERS = 3
 MIN_SHARE = 0.75
 MIN_CORRELATION = 0.6
@@ -63,8 +69,9 @@ FRAME_H = 36
 DECODE_TIMEOUT_S = 120.0
 PROBE_TIMEOUT_S = 30.0
 # Frames are decoded from half a second before the first sample to half a second after the last, so the frame nearest
-# each sample (a 2 fps grid: at most 0.25 s away) is always there.
+# each sample is always there, moved or not.
 _PAD_S = 1.0 / FPS
+# Not tightened to DECODE_FPS: a file can have gaps between its frames.
 _NEAREST_S = 0.5 / FPS + 0.05
 _BLOCK_W = frames.FRAME_W // FRAME_W
 _BLOCK_H = frames.FRAME_H // FRAME_H
@@ -158,7 +165,7 @@ def _nearest(decoded: Frames, t: float) -> np.ndarray | None:
 
 def share_alike(times: Sequence[float], target: Frames, target_shift_s: float, partner: Frames,
                 partner_shift_s: float) -> float | None:  # fmt: skip
-    """The share of instants whose two frames match.
+    """The share of instants whose two frames match, at the best of ``ALIGNMENTS_S``.
 
     Args:
         times: :func:`sample_times`.
@@ -172,6 +179,12 @@ def share_alike(times: Sequence[float], target: Frames, target_shift_s: float, p
         have a frame in both that match, on a picture whose inside isn't flat (the same end card, whatever led into
         it).
     """
+    shares = [_share_at(times, target, target_shift_s, partner, partner_shift_s + moved) for moved in ALIGNMENTS_S]
+    return max((share for share in shares if share is not None), default=None)
+
+
+def _share_at(times: Sequence[float], target: Frames, target_shift_s: float, partner: Frames,
+              partner_shift_s: float) -> float | None:  # fmt: skip
     alike: list[bool | None] = []
     card: list[bool] = []  # alike, on a picture that isn't flat
     for t in times:
@@ -220,7 +233,7 @@ def decode_frames(
     fallback_callback: Callable[[str], None] | None = None,
     progress_callback: WorkerProgress | None = None,
 ) -> Frames:
-    """Decode a stretch at 2 fps, on the GPU when the worker has one and on the CPU when that fails.
+    """Decode a stretch at ``DECODE_FPS``, on the GPU when the worker has one and on the CPU when that fails.
 
     A CPU fallback calls ``fallback_callback`` every time (the worker's row shows it, as it does previews' fallback)
     and logs a warning once per GPU for the process (later ones at DEBUG). Only the stretch is decoded again, not the
@@ -310,7 +323,7 @@ def _decode(
     progress_callback: WorkerProgress | None = None,
 ) -> Frames:
     command, hw_active = frames.decode_command(
-        ffmpeg, path, start_s=start_s, length_s=length_s, keyframes_only=False, fps=FPS, gpu=gpu,
+        ffmpeg, path, start_s=start_s, length_s=length_s, keyframes_only=False, fps=DECODE_FPS, gpu=gpu,
         gpu_device_path=gpu_device_path, download_format=download_format, ffmpeg_threads=ffmpeg_threads,
     )  # fmt: skip
     planes: list[np.ndarray] = []

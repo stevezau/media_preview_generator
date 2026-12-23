@@ -1,6 +1,6 @@
 """An opening whose titles stop for clips of the episode and then go on (Top Gear: 0-17 s, clips, 27-32 s): season
-audio finds the first part, under 20 s, which alone reads like a logo. The whole of it counts once at least two other
-seasons of the show open on both parts."""
+audio finds the first part, under 20 s, which alone reads like a logo. The whole of it counts once two other seasons of
+the show agree on where the titles end."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.markers.season_cache import SeasonCache
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
 from media_preview_generator.servers.base import Library, ServerType
-from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, SIL, Audio, Plant, near, noise, pts, season_spec
+from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, SIL, Audio, Plant, noise, pts, season_spec
 from tests.markers.fakes import ready_publisher, server_config
 from tests.markers.pipeline_helpers import _ctx, _registry, _run
 
@@ -29,86 +29,91 @@ TITLES, REST, LOGO = 21, 22, 23
 OPENING = IntroSegment(0.0, 14.0, 4)
 
 
-def _files(*plants: Plant, episodes: int = 5):
-    files = [f"/tv/Show/Season 01/Show - S01E{e:02d}.mkv" for e in range(1, episodes + 1)]
-    points = {}
-    for i, path in enumerate(files):
-        points[path] = noise(500 + i, pts(200.0))
-        for plant in plants:
-            plant.into(points[path], i)
-    return files, points
-
-
-def _whole(*plants: Plant, episodes: int = 5):
-    files, points = _files(*plants, episodes=episodes)
-    return season.opening_with_return(files[0], OPENING, files, points)
-
-
-class TestOpeningWithReturn:
-    def test_titles_that_go_on_after_clips_are_one_opening(self):
-        # The clips last another time in each episode, as they do in Top Gear.
-        whole = _whole(Plant(TITLES, 0.0, 14.0), Plant(REST, (25.0, 27.0, 23.0, 26.0, 24.0), 6.0))
-        assert near(whole, 0.0, 31.0)
-        assert whole.support == 4
-
-    @pytest.mark.parametrize(("own_gap_s", "their_gap_s", "found"), [(19, 19, True), (22, 10, False), (10, 22, False)])
-    def test_the_titles_go_on_within_20_s_in_both_episodes(self, own_gap_s, their_gap_s, found):
-        rest = Plant(REST, (14.0 + own_gap_s, *[14.0 + their_gap_s] * 4), 7.0)
-        assert (_whole(Plant(TITLES, 0.0, 14.0), rest) is not None) is found
-
-    @pytest.mark.parametrize(("length_s", "found"), [(6.0, True), (4.0, False)])
-    def test_the_rest_of_the_titles_lasts_5_s_or_more(self, length_s, found):
-        assert (_whole(Plant(TITLES, 0.0, 14.0), Plant(REST, 25.0, length_s)) is not None) is found
-
-    @pytest.mark.parametrize(("episodes", "with_rest", "found"), [(5, 2, True), (6, 2, False), (6, 3, True), (3, 1, False), (2, 1, False)])  # fmt: skip
-    def test_two_episodes_and_half_of_those_with_the_titles_share_the_rest(self, episodes, with_rest, found):
-        rest = Plant(REST, tuple(25.0 if i <= with_rest else None for i in range(episodes)), 6.0)
-        assert (_whole(Plant(TITLES, 0.0, 14.0), rest, episodes=episodes) is not None) is found
-
-    def test_an_episode_without_the_titles_has_no_say(self):
-        titles = Plant(TITLES, (0.0, 0.0, 0.0, None, None, None, None), 14.0)
-        rest = Plant(REST, (25.0,) * 7, 6.0)
-        whole = _whole(titles, rest, episodes=7)
-        assert near(whole, 0.0, 31.0) and whole.support == 2
-
-    @pytest.mark.parametrize(("rest_s", "found"), [(6.5, True), (5.3, False)])
-    def test_both_parts_together_last_20_s(self, rest_s, found):
-        rest = Plant(REST, (14.3, 24.0, 25.0, 26.0, 27.0), rest_s)
-        assert (_whole(Plant(TITLES, 0.0, 14.0), rest) is not None) is found
-
-    def test_silence_after_the_titles_is_no_part_of_them(self):
-        files, points = _files(Plant(TITLES, 0.0, 14.0))
-        for path in files:
-            points[path][pts(20.0) : pts(30.0)] = SIL
-        assert season.opening_with_return(files[0], OPENING, files, points) is None
-
-    def test_an_opening_that_ends_there_stays_as_it_is(self):
-        assert _whole(Plant(TITLES, 0.0, 14.0)) is None
-
-
-class TestOpensAlike:
+class TestTitlesEnd:
     @staticmethod
-    def _alike(at: float = 0.0, length_s: float = 14.0, rest_at: float | None = 25.0) -> bool:
+    def _end(at: float = 0.0, length_s: float = 14.0, *, own_rest: float = 27.0, rest_at: float | None = 25.0,
+             rest_s: float = 6.0, after_clips: bool = False) -> float | None:  # fmt: skip
+        """The titles of an episode (14 s, the rest at ``own_rest``) by a file that opens on them at ``at``."""
         own, other = noise(1, pts(200.0)), noise(2, pts(200.0))
         Plant(TITLES, 0.0, 14.0).into(own, 0)
-        Plant(REST, 27.0, 6.0).into(own, 0)
+        Plant(REST, own_rest, rest_s).into(own, 0)
         titles = noise(TITLES, pts(14.0))[: pts(length_s)]
         other[pts(at) : pts(at) + len(titles)] = titles
         if rest_at is not None:
-            Plant(REST, at + rest_at, 6.0).into(other, 0)
-        return season.opens_alike(own, OPENING, other)
+            Plant(REST, at + rest_at, rest_s).into(other, 0)
+        end_s = season.titles_end_s(own, OPENING, other, after_clips=after_clips)
+        return None if end_s is None else round(end_s)
 
-    @pytest.mark.parametrize(("at", "alike"), [(0.0, True), (6.0, True), (9.5, True), (11.0, False), (60.0, False)])
-    def test_the_other_file_holds_the_titles_in_its_first_10_s(self, at, alike):
-        assert self._alike(at) is alike
+    @pytest.mark.parametrize(("at", "end_s"), [(0.0, 33), (6.0, 33), (9.5, 33), (11.0, None), (60.0, None)])
+    def test_the_other_file_holds_the_titles_in_its_first_10_s(self, at, end_s):
+        assert self._end(at) == end_s
 
-    @pytest.mark.parametrize(("length_s", "alike"), [(14.0, True), (9.0, True), (8.2, False)])
-    def test_most_of_the_first_part_is_there(self, length_s, alike):
-        assert self._alike(length_s=length_s) is alike
+    @pytest.mark.parametrize(("length_s", "end_s"), [(14.0, 33), (9.0, 33), (8.2, None)])
+    def test_most_of_the_first_part_is_there(self, length_s, end_s):
+        assert self._end(length_s=length_s) == end_s
 
-    @pytest.mark.parametrize(("rest_at", "alike"), [(33.0, True), (36.0, False), (None, False)])
-    def test_the_rest_of_the_titles_follows_within_20_s(self, rest_at, alike):
-        assert self._alike(rest_at=rest_at) is alike
+    @pytest.mark.parametrize(
+        ("own_rest", "rest_at", "end_s"), [(27.0, 33.0, 33), (27.0, 36.0, None), (36.0, 25.0, None), (27.0, None, None)]
+    )
+    def test_the_rest_of_the_titles_follows_within_20_s_in_both(self, own_rest, rest_at, end_s):
+        assert self._end(own_rest=own_rest, rest_at=rest_at) == end_s
+
+    @pytest.mark.parametrize(("rest_s", "end_s"), [(4.0, 31), (2.0, None)])
+    def test_the_rest_lasts_3_s_or_more(self, rest_s, end_s):
+        assert self._end(rest_s=rest_s) == end_s
+
+    @pytest.mark.parametrize(("rest_s", "end_s"), [(7.0, 21), (4.0, None)])
+    def test_titles_played_straight_through_end_there_too(self, rest_s, end_s):
+        assert self._end(own_rest=14.0, rest_at=14.0, rest_s=rest_s) == end_s
+
+    @pytest.mark.parametrize(
+        ("own_rest", "end_s"), [(27.0, 33), (20.0, 26), (18.2, None), (14.0, None)],
+        ids=["13-s-of-clips", "6-s-of-clips", "another-logo-4-s-later", "straight-on"],
+    )  # fmt: skip
+    def test_an_opening_the_season_turned_down_takes_clips_before_the_rest(self, own_rest, end_s):
+        assert self._end(own_rest=own_rest, rest_at=own_rest, after_clips=True) == end_s
+
+    def test_silence_after_the_titles_is_no_part_of_them(self):
+        own, other = noise(1, pts(200.0)), noise(2, pts(200.0))
+        for points in (own, other):
+            Plant(TITLES, 0.0, 14.0).into(points, 0)
+            points[pts(20.0) : pts(30.0)] = SIL
+        assert season.titles_end_s(own, OPENING, other) is None
+
+
+class TestTurnedDownOpening:
+    """What two other episodes open on too, when season audio finds no intro."""
+
+    @staticmethod
+    def _opening(at: dict[int, float], length_s: float = 14.0, *, silent: bool = False, names: str = "S01E{:02d}"):
+        files = [f"/tv/Show/Season 01/Show - {names.format(e)}.mkv" for e in range(1, 7)]
+        points = {path: noise(500 + e, pts(200.0)) for e, path in enumerate(files, 1)}
+        for e, start_s in at.items():
+            Plant(TITLES, start_s, length_s).into(points[files[e - 1]], 0)
+            if silent:
+                points[files[e - 1]][pts(start_s) : pts(start_s + length_s)] = SIL
+        found = season.turned_down_opening(files[0], files, points)
+        return None if found is None else (round(found.start_s), round(found.end_s), found.support)
+
+    @pytest.mark.parametrize(
+        ("at", "found"),
+        [
+            ({1: 0.0, 2: 0.0, 3: 5.0}, (0, 14, 2)),
+            ({1: 0.0, 2: 0.0}, None),
+            ({1: 1.0, 2: 0.0, 3: 0.0, 4: 0.0}, (1, 15, 3)),
+            ({1: 4.0, 2: 0.0, 3: 0.0, 4: 0.0}, None),
+        ],
+        ids=["two-others", "one-other", "within-2-s-of-the-start", "later-in-this-file"],
+    )
+    def test_two_others_share_it_from_the_start(self, at, found):
+        assert self._opening(at) == found
+
+    @pytest.mark.parametrize(("length_s", "found"), [(9.0, None), (11.0, (0, 11, 3)), (22.0, None)])
+    def test_it_lasts_10_to_20_s(self, length_s, found):
+        assert self._opening({1: 0.0, 2: 0.0, 3: 0.0, 4: 0.0}, length_s) == found
+
+    def test_silence_isnt_an_opening(self):
+        assert self._opening({1: 0.0, 2: 0.0, 3: 0.0}, silent=True) is None
 
 
 def _touch(folder: Path, *names: str) -> list[str]:
@@ -119,16 +124,25 @@ def _touch(folder: Path, *names: str) -> list[str]:
 
 
 class TestOtherSeasonFiles:
-    def test_three_files_spread_over_each_other_season_the_nearest_season_first(self, tmp_path):
+    def test_the_files_of_each_other_season_the_nearest_season_first(self, tmp_path):
         show = tmp_path / "Show"
         seasons = {n: _touch(show / f"Season {n:02d}", *(f"Show - S{n:02d}E{e:02d}.mkv" for e in range(1, 9))) for n in (1, 2, 3, 5)}  # fmt: skip
         found = season.other_season_files(seasons[3][0], ())
-        assert found == tuple((seasons[n][2], seasons[n][4], seasons[n][6]) for n in (2, 1, 5))
+        assert found == tuple(tuple(seasons[n]) for n in (2, 1, 5))
+
+    @pytest.mark.parametrize(("files", "asked"), [(8, [2, 4, 6]), (3, [0, 1, 2]), (2, [0, 1]), (1, [0])])
+    def test_up_to_three_spread_over_a_season_are_asked_first(self, files, asked):
+        assert season._sample(range(files)) == asked
 
     def test_a_short_season_gives_what_it_has(self, tmp_path):
         (own,) = _touch(tmp_path / "Show" / "Season 01", "Show - S01E01.mkv")
         (other,) = _touch(tmp_path / "Show" / "Season 02", "Show - S02E01.mkv")
         assert season.other_season_files(own, ()) == ((other,),)
+
+    def test_the_eight_nearest_seasons_are_asked(self, tmp_path):
+        paths = {n: _touch(tmp_path / f"Season {n:02d}", f"Show - S{n:02d}E01.mkv")[0] for n in range(1, 15)}
+        found = season.other_season_files(paths[10], ())
+        assert found == tuple((paths[n],) for n in (9, 11, 8, 12, 7, 13, 6, 14))
 
     def test_specials_are_neither_asked_for_nor_counted(self, tmp_path):
         (own,) = _touch(tmp_path / "Show" / "Season 01", "Show - S01E01.mkv", )  # fmt: skip
@@ -172,6 +186,21 @@ def _logo_season(*seasons: int):
         body = _episode_points(path)
         if int(re.search(r"S(\d\d)E", path).group(1)) in seasons:
             Plant(LOGO, 0.0, 14.0).into(body, 0)
+        return body
+
+    return points
+
+
+def _rest_played(rest_at):
+    """Every season as :func:`_episode_points`, with the rest of the titles where ``rest_at(season, episode)`` says, or
+    nowhere (None)."""
+
+    def points(path: str) -> np.ndarray:
+        number, episode = (int(n) for n in re.search(r"S(\d\d)E(\d\d)", path).groups())
+        body = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
+        Plant(TITLES, 0.0, 14.0).into(body, 0)
+        if (at := rest_at(number, episode)) is not None:
+            Plant(REST, at, 8.0).into(body, 0)
         return body
 
     return points
@@ -240,6 +269,28 @@ class TestTheDetector:
             _fingerprint(store, s1, s2)
             assert _publish(store, s3[0]) == (None, UNCONFIRMED_OPENING_REASON)
 
+    @pytest.mark.parametrize(("own_at", "end_s"), [(25.0, 33), (14.0, 22)], ids=["after-clips", "straight-through"])
+    def test_an_episode_whose_season_doesnt_share_the_rest_gets_it_from_the_others(self, store, show, own_at, end_s):
+        s1, s2, s3 = show(1), show(2), show(3)
+        rest = _rest_played(lambda season_no, e: 24.0 + e if season_no < 3 else own_at if e == 1 else None)
+        with Audio(points=rest):
+            _fingerprint(store, s1, s2)
+            assert _publish(store, s3[0])[0] == (0, end_s)
+            assert _publish(store, s3[1]) == (None, UNCONFIRMED_OPENING_REASON)  # it has no rest to find
+
+    def test_one_other_season_that_ends_them_elsewhere_is_outvoted(self, store, show):
+        s1, s2, s3, s4 = show(1), show(2), show(3), show(4)
+
+        def points(path: str) -> np.ndarray:
+            body = _rest_played(lambda season_no, e: 20.0 if season_no < 3 or (season_no, e) == (4, 1) else None)(path)
+            if path in (*s3, s4[0]):  # the nearest season plays something else after them, and so does this episode
+                Plant(33, 30.0, 8.0).into(body, 0)
+            return body
+
+        with Audio(points=points):
+            _fingerprint(store, s1, s2, s3)
+            assert _publish(store, s4[0])[0] == (0, 28)
+
     def test_a_logo_that_opens_every_season_doesnt_make_what_follows_it_an_intro(self, store, show):
         s1, s2, s3 = show(1), show(2), show(3)
         with Audio(points=_one_logo_in_every_season):
@@ -259,6 +310,8 @@ class TestTheDetector:
             assert season.season_audio_needs_worker(store.get_file(s1[0]), _context(store, s1[0])) is False
             assert _publish(store, s1[0])[0] == (0, 31)
             assert _due(store, s1[0]) is False
+            _fingerprint(store, show(4))
+            assert _due(store, s1[0]) is False  # it has its answer
 
     def test_an_answer_that_waits_for_no_other_season_isnt_asked_again_when_one_arrives(self, store, show):
         def later_intro(path: str) -> np.ndarray:
@@ -292,6 +345,64 @@ class TestTheDetector:
             assert _due(store, s3[0]) is True
             assert _publish(store, s3[0])[0] == (0, 31)
             assert _publish(store, new) == (None, UNCONFIRMED_OPENING_REASON)  # it never had the other seasons
+
+    def test_an_opening_the_season_itself_found_longer_isnt_kept_when_it_shortens(self, store, show):
+        paths = show(1, 3)
+        with Audio(points=_rest_played(lambda _season, e: 14.0 if e < 4 else None)):
+            assert _publish(store, paths[0])[0] == (0, 22)
+            show(1, 8)
+            assert _publish(store, paths[0])[0] is None
+
+    @pytest.mark.parametrize(("clips_s", "intro"), [(11.0, (0, 33)), (4.2, None)], ids=["clips", "the-next-logo"])
+    def test_an_opening_too_few_episodes_share_counts_when_the_other_seasons_complete_it(
+        self, store, show, clips_s, intro
+    ):
+        """Top Gear S20E05: two of the other five open on a BBC ident first, so half the season doesn't share it."""
+        s1, s2, s3 = show(1), show(2), show(3, 7)
+        rest = _rest_played(lambda _season, _e: 14.0 + clips_s)
+
+        def points(path: str) -> np.ndarray:
+            body = rest(path)
+            if path in s3[3:]:
+                body[: pts(60.0)] = noise(zlib.crc32(path.encode()), pts(60.0))
+            return body
+
+        with Audio(points=points):
+            assert _publish(store, s3[0])[0] is None
+            assert not any(c.source is Source.SEASON_AUDIO for c in store.get_evidence(store.get_file(s3[0]).id))
+            assert _due(store, s3[0]) is False
+            _fingerprint(store, s1, s2)
+            assert _due(store, s3[0]) is True
+            assert _publish(store, s3[0])[0] == intro
+            assert _due(store, s3[0]) is False
+
+    def test_it_doesnt_stay_once_the_other_seasons_say_otherwise(self, store, show):
+        s1, s2, s3 = show(1), show(2), show(3)
+        with Audio(points=_episode_points):
+            _fingerprint(store, s1, s2)
+            assert _publish(store, s3[0])[0] == (0, 31)
+        for path in (*s1, *s2):
+            Path(path).write_bytes(b"another release")
+        show(3, 5)  # a new episode makes the season's answers due again
+        with Audio(points=_logo_season(1, 2)):
+            for path in (*s1, *s2):
+                _publish(store, path)
+            assert _publish(store, s3[0]) == (None, UNCONFIRMED_OPENING_REASON)
+
+    def test_titles_that_end_within_20_s_stay_as_they_are(self, store, show):
+        s1, s2, s3 = show(1), show(2), show(3)
+
+        def points(path: str) -> np.ndarray:
+            body = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
+            Plant(TITLES, 0.0, 10.5).into(body, 0)
+            Plant(REST, 15.0, 4.0).into(body, 0)
+            return body
+
+        with Audio(points=points):
+            _fingerprint(store, s1, s2)
+            _publish(store, s3[0])
+        (answer,) = store.get_evidence(store.get_file(s3[0]).id)
+        assert 10 <= answer.end_ms / 1000 <= 11
 
     @pytest.mark.parametrize("asked", ["redo", "re-detect"])
     def test_a_redo_and_a_re_detect_ask_the_other_seasons_again(self, store, show, monkeypatch, asked):
@@ -375,15 +486,22 @@ def _sped_up_points(path: str) -> np.ndarray:
     return body
 
 
-def test_a_25_fps_release_in_a_film_rate_season_is_answered_in_its_own_time(store, show):
-    s1, s2, s3 = show(1), show(2), show(3)
+@pytest.mark.parametrize("sharing", [4, 3], ids=["the-season-shares-it", "two-others-share-it"])
+def test_a_25_fps_release_in_a_film_rate_season_is_answered_in_its_own_time(store, show, sharing):
+    s1, s2, s3 = show(1), show(2), show(3, 4 if sharing == 4 else 7)
     fast = {*s1, *s2, s3[0]}
     rates = {path: PAL_FPS if path in fast else FILM_FPS for path in (*s1, *s2, *s3)}
 
-    def points(path: str) -> np.ndarray:
-        return _sped_up_points(path) if path in fast else _episode_points(path)
+    def at_film_rate(path: str) -> np.ndarray:
+        body = _episode_points(path)
+        if path in s3[sharing:]:
+            body[: pts(60.0)] = noise(zlib.crc32(path.encode()), pts(60.0))
+        return body
 
-    with Audio(points=points, rates=rates, retimed=lambda path, _factor: _episode_points(path)) as audio:
+    def points(path: str) -> np.ndarray:
+        return _sped_up_points(path) if path in fast else at_film_rate(path)
+
+    with Audio(points=points, rates=rates, retimed=lambda path, _factor: at_film_rate(path)) as audio:
         _fingerprint(store, s1, s2)
         intro, reason = _publish(store, s3[0], probe=MediaProbe(DUR, (), frame_rate=PAL_FPS))
     assert audio.retimes and {path for path, _ in audio.retimes} == {s3[0]}

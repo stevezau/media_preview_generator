@@ -36,13 +36,17 @@ from ...plex_client import VIDEO_EXTENSIONS
 from ...shutdown import is_shutting_down
 from ..decide import (
     COPIED_OPENING_REASON,
+    HEARD_OPENING_REASON,
     INTRO_END_TOLERANCE_MS,
+    LISTED_PAST_OPENING_MS,
     MIN_SEASON_OPENINGS,
+    PLAYS_LATER_REASON,
+    SEASON_CONFIRMED_REASON,
     DecisionStatus,
-    confirmed_by_the_season,
     copied_opening,
     intro_chapter_length_ms,
     intro_chapter_limit_ms,
+    is_short_opening,
     listed_opening_ends_ms,
     openings,
     resolve_end_ms,
@@ -50,7 +54,7 @@ from ..decide import (
 from ..external_ids import FolderNames, ids_from_path, is_extra, same_show_names, season_folder_number
 from ..freeze import Freeze
 from ..missing import adopt_moved, library_folders
-from ..models import Candidate, FileIdentity, MarkerType, Source
+from ..models import Candidate, FileIdentity, Marker, MarkerType, Source
 from ..probe import MediaProbe, ProbeError, ProbeStalledError, probe_media
 from ..progress import StepProgress, WorkerProgress
 from ..season_cache import SeasonCache, SeasonResults
@@ -101,9 +105,10 @@ if TYPE_CHECKING:
 # when its audio says so, and v10 a season's folders on every disk of the library, the quorum of a second opening, a
 # bumper at the file start giving way to the title sequence and a stretch cut by the fingerprint window passed over,
 # v11 the pieces of an opening split by a stretch that differs between episodes, judged as one block, v12 a
-# stretch at the file start at least 20 s long, v13 one of 10-20 s there where nothing else is found, and v14 the whole of
-# one whose titles go on after clips): stored with its answers, so a change to any of them is decided again.
-SEASON_AUDIO_VERSION = 14
+# stretch at the file start at least 20 s long, v13 one of 10-20 s there where nothing else is found, v14 the whole of one
+# whose titles go on after clips, and v15 where the show's other seasons end them, one this season's checks turned down
+# included): stored with its answers, so a change to any of them is decided again.
+SEASON_AUDIO_VERSION = 15
 # What a pair's cached runs are versioned by (with the speeds, below): the runs themselves (``season_pair_runs``) last
 # changed with season audio v9, so the pairs matched since stay cached through v11's new picking rules. Bump it with any
 # change to what a pair's runs are.
@@ -134,15 +139,22 @@ MIN_FILE_START_LENGTH_S = 20.0
 # nothing in one episode's audio tells it from a logo. One of at least 10 s is answered when the walk finds nothing
 # else; the decision rules never publish it on this answer alone (``decide.without_audio_openings``).
 MIN_SHORT_OPENING_S = 10.0
-# Some of those are only the first part of the titles: clips of the episode play over the middle, then the titles go on
-# with a stretch too short, or too long after, to be joined as a piece (Top Gear: 0-17 s, clips, 27-32 s). The two parts
-# together are long enough to count, but so are a logo and whatever the season's episodes share after it (a presenter's
-# introduction, a scene under a title), so at least two other seasons must open on both parts: a network's logo can be
-# the same in every season, what a season plays after it isn't.
-RETURN_MIN_RUN_S = 5.0
+# Some of those are only the first part of the titles: clips of the episode play over the middle, or over the end, so
+# half the season doesn't share the rest (Top Gear: 0-17 s, clips, 27-32 s; four episodes play them straight through).
+# The show's other seasons tell where the titles end: a season's episodes can share a presenter's introduction after a
+# logo, but another season doesn't play that. Two must agree.
+RETURN_MIN_RUN_S = 3.0
 RETURN_MAX_GAP_S = 20.0
+# How much longer than the season's episodes another season must play them where nothing interrupts them. The sound of
+# logos just under 20 s often fades out a second or two later (Gangs of London, Wrong Side of the Tracks).
+MIN_LONGER_S = 5.0
+# An opening the season's own checks turned down (no dense core, no quorum, another end picture) can still be the first
+# part of titles, but only clips tell: with less than this before the rest, it is the next logo.
+MIN_CLIPS_S = 5.0
 SAME_OPENING_SHARE = 0.6
 MIN_OTHER_SEASONS = 2
+# How many are asked, the nearest first: a show can have dozens, and its titles change over the years.
+MAX_OTHER_SEASONS = 8
 OPENING_HEAD_S = 75.0
 MIN_DENSE_CORE_S = 8.0
 DENSE_CORE_GAP_PTS = 4
@@ -170,11 +182,17 @@ UNREADABLE_MEMBER_RETRY = timedelta(days=1)
 # How much of an opening's sound another episode must share for it to be heard there, and in how many episodes it must be
 # missing to count as unheard (:func:`_opening_heard`). Of 147 short openings only the online databases gave,
 # 145 shared 5 s or more with another episode.
-MIN_UNHEARD_RUN_S = 3.0
+MIN_HEARD_RUN_S = 3.0
 MIN_UNHEARD_IN = 3
-# Between the season's signature and the other seasons', in the signature of an answer that waits for them
-# (:func:`_waiting_signature`).
-_WAITS_FOR_OTHER_SEASONS = "+"
+# An opening IntroDB or TheIntroDB lists that season audio didn't find (:func:`listed_opening_heard`). People time a
+# title sequence to the second, so one just under 20 s can be listed as 20 s or a little more.
+MAX_LISTED_OPENING_MS = 25_000
+# How far into another episode an opening's sound must play to follow a scene there (:func:`opening_plays_later`).
+MIN_OPENING_SCENE_S = 20.0
+# Between the season's signature and what an answer made with the show's other seasons says of them
+# (:func:`_with_other_seasons`): their signature while it waits for them, or that they completed it.
+_OTHER_SEASONS = "+"
+_COMPLETED = "completed"
 # A file the end-picture check couldn't read (an error, a non-zero exit, a timeout) isn't read for it again for this
 # long while unchanged: a bad partner would otherwise hold a worker for up to 150 s on every sibling's run.
 END_PICTURE_RETRY = timedelta(days=1)
@@ -409,7 +427,7 @@ def other_season_files(
     unreadable: set[str] | None = None,
     listings: SeasonCache | None = None,
 ) -> tuple[tuple[str, ...], ...]:
-    """Up to three files, spread over the season, of each other season of a file's show, the nearest season first.
+    """The files of each of the ``MAX_OTHER_SEASONS`` seasons of a file's show nearest to its own, the nearest first.
 
     Args:
         canonical_path: Local path of one episode.
@@ -418,7 +436,7 @@ def other_season_files(
         listings: As for :func:`season_folders`.
 
     Returns:
-        One tuple of paths per season; empty for specials, a file whose name carries no season number, or a path not in
+        One tuple of paths per season, in episode order; empty for specials, a file whose name carries no season number, or a path not in
         normal form. Specials are no season of their own here.
     """
     folder, own = os.path.dirname(canonical_path), _folder_video(canonical_path).season
@@ -433,11 +451,15 @@ def other_season_files(
     for video in (v for f in _distinct(folders) for v in folder_videos(f, unreadable)):
         if video.season and video.season != own:
             seasons.setdefault(video.season, []).append(video)
-    spread = []
-    for number in sorted(seasons, key=lambda n: (abs(n - own), n)):
-        videos = sorted(seasons[number], key=lambda v: (v.episode or 0, v.path))
-        spread.append(tuple(videos[i].path for i in sorted({len(videos) * quarter // 4 for quarter in (1, 2, 3)})))
-    return tuple(spread)
+    return tuple(
+        tuple(video.path for video in sorted(seasons[number], key=lambda v: (v.episode or 0, v.path)))
+        for number in sorted(seasons, key=lambda n: (abs(n - own), n))[:MAX_OTHER_SEASONS]
+    )
+
+
+def _sample(season_files: Sequence[str]) -> list[str]:
+    """Up to three of a season's files, spread over it: what is asked of another season first."""
+    return [season_files[i] for i in sorted({len(season_files) * quarter // 4 for quarter in (1, 2, 3)})]
 
 
 def season_videos(
@@ -899,46 +921,58 @@ def _parts_shared(own: np.ndarray, opening: IntroSegment, other: np.ndarray) -> 
     return first, next(rest, None)
 
 
-def opening_with_return(
-    target: str, opening: IntroSegment, files: Sequence[str], points: Mapping[str, np.ndarray]
-) -> IntroSegment | None:
-    """The whole of an opening whose titles go on after clips of the episode (``RETURN_MIN_RUN_S`` above).
+def titles_end_s(
+    points: np.ndarray, opening: IntroSegment, other: np.ndarray, *, after_clips: bool = False
+) -> float | None:
+    """Where an episode's titles end, by a file of another season that opens on them too and plays more of them than
+    ``opening``: straight on, or after a gap.
 
-    Args:
-        target: The episode (one of ``files``).
-        opening: The first part of its titles, at the start of the file.
-        files: The group.
-        points: Fingerprint per file.
-
-    Returns:
-        From the first part's start to the median end of the rest, with how many episodes share both; None unless at
-        least two do, half of those that share the first part, and both together last ``MIN_FILE_START_LENGTH_S``.
-    """
-    own = _head(points[target])
-    shared = [_parts_shared(own, opening, _head(points[path])) for path in files if path != target]
-    sharing = sum(first is not None for first, _ in shared)
-    ends = [rest.a_end_s for _, rest in shared if rest is not None]
-    if len(ends) < 2 or not meets_quorum(len(ends), sharing):
-        return None
-    whole = IntroSegment(opening.start_s, float(np.median(ends)), len(ends))
-    return whole if whole.end_s - whole.start_s >= MIN_FILE_START_LENGTH_S else None
-
-
-def opens_alike(points: np.ndarray, opening: IntroSegment, other: np.ndarray) -> bool:
-    """Whether another season's file opens on the same titles as an episode, both parts of them.
-
-    The two are compared as they play, so a season released at another speed doesn't open alike.
+    The two are compared as they play, so a season released at another speed doesn't tell.
 
     Args:
         points: The episode's fingerprint, as it plays.
         opening: The first part of its titles, in its own seconds.
         other: The other file's fingerprint, as it plays.
+        after_clips: Whether only a rest that follows at least ``MIN_CLIPS_S`` after the first part counts.
 
     Returns:
-        True when the other file has most of the first part near its start, and the rest after it.
+        The end in the episode's own seconds; None when the other file doesn't have most of the first part near its
+        start, or nothing after it.
     """
     first, rest = _parts_shared(_head(points), opening, _head(other))
-    return first is not None and first.b_start_s <= MIN_SHORT_OPENING_S and rest is not None
+    if first is None or first.b_start_s > MIN_SHORT_OPENING_S:
+        return None
+    if after_clips:
+        return rest.a_end_s if rest is not None and rest.a_start_s - opening.end_s >= MIN_CLIPS_S else None
+    if rest is not None:
+        return rest.a_end_s
+    return first.a_end_s if first.a_end_s - opening.end_s >= MIN_LONGER_S else None
+
+
+def turned_down_opening(target: str, files: Sequence[str], points: Mapping[str, np.ndarray]) -> IntroSegment | None:
+    """The opening of an episode season audio found no intro in, when at least two other episodes open on it too.
+
+    Args:
+        target: The episode (one of ``files``).
+        files: The group.
+        points: Fingerprint per file.
+
+    Returns:
+        The stretch at the file's start of ``MIN_SHORT_OPENING_S`` to ``MIN_FILE_START_LENGTH_S`` they share, with how
+        many do; None when fewer than two do, or it is mostly silence.
+    """
+    own = _head(points[target])
+    shared: dict[tuple[int, int] | None, Run] = {}
+    for path in files:
+        for run in pair_runs(own, _head(points[path]), MIN_SHORT_OPENING_S) if path != target else ():
+            if run.a_start_s < FILE_START_S and run.a_end_s - run.a_start_s < MIN_FILE_START_LENGTH_S:
+                shared[season_and_episode(path)] = run
+    shared.pop(season_and_episode(target), None)
+    if len(shared) < MIN_SEASON_OPENINGS:
+        return None
+    start_s, end_s = (float(np.median([run[side] for run in shared.values()])) for side in (0, 1))
+    opening = IntroSegment(start_s, end_s, len(shared))
+    return None if _mostly_silence(points[target], opening) else opening
 
 
 def season_and_episode(path: str) -> tuple[int, int] | None:
@@ -1292,11 +1326,9 @@ def season_opening_ends(
     ]
     if not found:
         return ()
-    before = ctx.store.get_decisions(rec.id).get(MarkerType.INTRO)
-    if before is not None and before.status is DecisionStatus.DECIDED and confirmed_by_the_season(before.reason):
+    if (before := _intro_decided_for(ctx, rec, SEASON_CONFIRMED_REASON)) is not None:
         # The marker's end can be another agreeing source's, so season audio's own still counts within their tolerance.
-        markers = ctx.store.get_markers(rec.id).get(MarkerType.INTRO, ())
-        agreed = [end for end in found if any(abs(end - m.end_ms) <= INTRO_END_TOLERANCE_MS for m in markers)]
+        agreed = [end for end in found if abs(end - before.end_ms) <= INTRO_END_TOLERANCE_MS]
         return (tuple(agreed),) * MIN_SEASON_OPENINGS
     group = set(_season_view(ctx, rec.canonical_path).group().episodes)
     ends: dict[tuple[int, int], tuple[int, ...]] = {}
@@ -1340,28 +1372,156 @@ def copied_opening_unheard(
 
 
 def _opening_heard(ctx: PipelineContext, rec: FileRecord, span: tuple[int, int]) -> bool | None:
-    """Whether another episode of the season shares ``MIN_UNHEARD_RUN_S`` of a file's opening, wherever in its intro
-    window. None when none does but fewer than ``MIN_UNHEARD_IN`` can be compared (they have a cached fingerprint and
-    play at the file's speed), or a disk of the season can't be read."""
+    """Whether another episode of the season shares ``MIN_HEARD_RUN_S`` of a file's opening, wherever in its intro
+    window. None when none does but fewer than ``MIN_UNHEARD_IN`` can be compared, or a disk of the season can't be
+    read."""
+    shared = _shared(ctx, rec, span)
+    if any(runs for _, runs in shared):
+        return True
+    compared = {episode for episode, _ in shared}
+    return None if len(compared) < MIN_UNHEARD_IN or _season_view(ctx, rec.canonical_path).unreadable else False
+
+
+def _shared(
+    ctx: PipelineContext, rec: FileRecord, span: tuple[int, int], paths: Sequence[str] | None = None
+) -> list[tuple[tuple[int, int], list[Run]]]:
+    """What each of these files of other episodes (the season's when not given) shares with a stretch of this one, in
+    both files' own seconds, but silence. Kept for the run in ``ctx.run_memo``: a file is decided after each source
+    answers.
+
+    Only files with a cached fingerprint that play at this file's speed can be compared; an episode with several files
+    comes once for each."""
     own, points = season_and_episode(rec.canonical_path), _cached_points(ctx, rec)
     if own is None or points is None:
-        return None
-    sound = points[round(span[0] / 1000 / POINT_S) : round(span[1] / 1000 / POINT_S)]
+        return []
+    start_s = span[0] / 1000
+    sound = points[round(start_s / POINT_S) : round(span[1] / 1000 / POINT_S)]
     speed = playback_speed(ctx.store.get_frame_rate(rec.id)[1])
-    view = _season_view(ctx, rec.canonical_path)
-    compared = set()
-    for path in view.group().episodes:
-        episode = season_and_episode(path)
-        member = _current_record(ctx, path) if episode != own else None
+
+    def runs_with(path: str) -> list[Run] | None:
+        member = _current_record(ctx, path)
         if member is None or playback_speed(ctx.store.get_frame_rate(member.id)[1]) != speed:
-            continue
+            return None
         other = _cached_points(ctx, member)
         if other is None:
+            return None
+        runs = [r for r in pair_runs(sound, other, MIN_HEARD_RUN_S) if heard_in([r], sound, first=True)]
+        return [r._replace(a_start_s=r.a_start_s + start_s, a_end_s=r.a_end_s + start_s) for r in runs]
+
+    memo: dict[str, list[Run] | None] = ctx.run_memo(rec.canonical_path).setdefault(f"shared {span}", {})
+    shared = []
+    for path in _season_view(ctx, rec.canonical_path).group().episodes if paths is None else paths:
+        episode = season_and_episode(path)
+        if episode is None or episode == own:
             continue
-        if pair_runs(sound, other, MIN_UNHEARD_RUN_S):
-            return True
-        compared.add(episode)
-    return None if view.unreadable or len(compared) < MIN_UNHEARD_IN else False
+        if path not in memo:
+            memo[path] = runs_with(path)
+        if (runs := memo[path]) is not None:
+            shared.append((episode, runs))
+    return shared
+
+
+def listed_opening_heard(
+    ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate], enabled: Collection[str]
+) -> Candidate | None:
+    """The part of a file's IntroDB or TheIntroDB opening that the season's other episodes play too
+    (``DecisionContext.heard_opening``), for a file season audio found no intro in.
+
+    Season audio answers for a season on its own, so it wants half of it to share a stretch. With people listing the
+    opening too, two episodes that share most of it are enough, wherever they play it: a release can open on a logo the
+    others lack (Bob's Burgers S03E01: 6 s of Fox's), and titles can follow a scene. A listing copied from another
+    episode over a scene shares nothing with any. An opening they confirmed before stays confirmed.
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+        evidence: Its stored answers.
+        enabled: The sources that count.
+
+    Returns:
+        Season audio's answer for the opening, ending where the shared sound does; None when they don't play it.
+    """
+    answers = [c for c in evidence if c.source.value in enabled]
+    ends = [end for end in listed_opening_ends_ms(answers, rec.duration_ms or 0) if end <= MAX_LISTED_OPENING_MS]
+    if not ends or rec.season_key is None:
+        return None
+    before = _intro_decided_for(ctx, rec, HEARD_OPENING_REASON)
+    if before is not None and any(
+        -INTRO_END_TOLERANCE_MS <= end - before.end_ms <= LISTED_PAST_OPENING_MS for end in ends
+    ):
+        return Candidate(MarkerType.INTRO, before.start_ms, before.end_ms, Source.SEASON_AUDIO)
+    heard: dict[tuple[int, int], float] = {}
+    for episode, runs in _shared(ctx, rec, (0, max(ends))):
+        if sum(r.a_end_s - r.a_start_s for r in runs) >= SAME_OPENING_SHARE * max(ends) / 1000:
+            heard[episode] = max(heard.get(episode, 0.0), *(r.a_end_s for r in runs))
+    if len(heard) < MIN_SEASON_OPENINGS:
+        return None
+    return Candidate(MarkerType.INTRO, 0, round(float(np.median(list(heard.values()))) * 1000), Source.SEASON_AUDIO)
+
+
+def _short_opening(rec: FileRecord, evidence: Iterable[Candidate], enabled: Collection[str]) -> tuple[int, int] | None:
+    """Season audio's opening of a file that is too short to count on its own word."""
+    duration_ms = rec.duration_ms or 0
+    for c in openings(evidence, duration_ms):
+        if c.source is Source.SEASON_AUDIO and c.source.value in enabled and is_short_opening(c, duration_ms):
+            return c.start_ms, resolve_end_ms(c, duration_ms)
+    return None
+
+
+def opening_plays_later(
+    ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate], enabled: Collection[str]
+) -> bool:
+    """Whether at least two other episodes of the show play season audio's short opening of this file after a scene of
+    their own (``DecisionContext.opening_plays_later``). The other seasons are asked when the file's own doesn't tell:
+    every episode of a season can open on the titles (Mayday's first two; most of the third play them after a scene).
+
+    One isn't enough: a first episode can open on a promo or a recap, with the network's logo after it. An opening they
+    confirmed before stays confirmed.
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+        evidence: Its stored answers.
+        enabled: The sources that count.
+
+    Returns:
+        True when they do.
+    """
+    span = _short_opening(rec, evidence, enabled)
+    if span is None or rec.season_key is None:
+        return False
+    before = _intro_decided_for(ctx, rec, PLAYS_LATER_REASON)
+    if before is not None and abs(span[1] - before.end_ms) <= INTRO_END_TOLERANCE_MS:
+        return True
+    least_s = SAME_OPENING_SHARE * (span[1] - span[0]) / 1000
+
+    def playing_it_later(paths: Sequence[str] | None = None) -> set[tuple[int, int]]:
+        return {
+            episode
+            for episode, runs in _shared(ctx, rec, span, paths)
+            if any(
+                r.b_start_s - r.a_start_s >= MIN_OPENING_SCENE_S and r.a_end_s - r.a_start_s >= least_s for r in runs
+            )
+        }
+
+    later = playing_it_later()
+    for files in _season_view(ctx, rec.canonical_path).other_seasons():
+        if len(later) >= MIN_SEASON_OPENINGS:
+            break
+        if playing_it_later(_sample(files)):
+            later |= playing_it_later(files)
+    return len(later) >= MIN_SEASON_OPENINGS
+
+
+def _intro_decided_for(ctx: PipelineContext, rec: FileRecord, reason: str) -> Marker | None:
+    """The file's stored intro (these rules decide one) when its decision's reason starts with this one. A forced run
+    checks the other episodes again instead."""
+    if ctx.force:
+        return None
+    before = ctx.store.get_decisions(rec.id).get(MarkerType.INTRO)
+    if before is None or before.status is not DecisionStatus.DECIDED or not before.reason.startswith(reason):
+        return None
+    return next(iter(ctx.store.get_markers(rec.id).get(MarkerType.INTRO, ())), None)
 
 
 def _signature_paths(
@@ -1507,8 +1667,8 @@ class _SeasonView:
         return self._entry.once(f"other seasons than {_folder_video(self.canonical_path).season}", read)
 
     def other_seasons_signature(self) -> str:
-        """:func:`_signature` of the show's other seasons' files (:meth:`other_seasons`)."""
-        paths = tuple(path for files in self.other_seasons() for path in files)
+        """:func:`_signature` of the files asked of the show's other seasons (:func:`_sample`)."""
+        paths = tuple(path for files in self.other_seasons() for path in _sample(files))
         return _signature(self._ctx, paths, on_disk=self.results().items)
 
     def guard(self, key: str) -> threading.RLock:
@@ -1648,10 +1808,11 @@ class SeasonReadAhead:
                 self._queue.put(None)
 
 
-def _waiting_signature(of_the_season: str, of_the_others: str) -> str:
-    """The signature of an answer that waits for the show's other seasons (:func:`_whole_opening`): only such an answer
-    is due again when one of their files is fingerprinted. :func:`season_audio_due` splits it."""
-    return of_the_season + _WAITS_FOR_OTHER_SEASONS + of_the_others
+def _with_other_seasons(of_the_season: str, of_the_others: str) -> str:
+    """The signature of an answer that depends on the show's other seasons (:func:`_whole_opening`): one that waits for
+    them is due again when one of their files is fingerprinted, one they completed isn't. :func:`season_audio_due`
+    splits it."""
+    return of_the_season + _OTHER_SEASONS + of_the_others
 
 
 def season_audio_due(rec: FileRecord, ctx: PipelineContext) -> bool:
@@ -1672,9 +1833,10 @@ def season_audio_due(rec: FileRecord, ctx: PipelineContext) -> bool:
         _log_once_in_a_while(folders, "Season audio waits for {} to be read again", folders)
         return False
     stored = ctx.store.get_detector_run(rec.id, Source.SEASON_AUDIO)
-    of_the_season, waits, _ = (stored or "").partition(_WAITS_FOR_OTHER_SEASONS)
-    if waits and of_the_season == current:
-        current = _waiting_signature(current, view.other_seasons_signature())
+    of_the_season, asked, of_the_others = (stored or "").partition(_OTHER_SEASONS)
+    if asked and of_the_season == current:
+        completed = of_the_others == _COMPLETED
+        current = _with_other_seasons(current, _COMPLETED if completed else view.other_seasons_signature())
     if stored == current:
         return False
     if ctx.force or ctx.redo_older:
@@ -2160,55 +2322,60 @@ def _whole_opening(
     ctx: PipelineContext,
     rec: FileRecord,
     view: _SeasonView,
-    matching: _Matching,
     points: np.ndarray,
-    segment: IntroSegment,
-) -> tuple[IntroSegment, str | None]:
-    """The answer for a short opening whose titles go on after clips (:func:`opening_with_return`): the whole of it once
-    enough other seasons open alike (:func:`opens_alike`), until then its first part.
+    opening: IntroSegment,
+    *,
+    turned_down: bool = False,
+) -> tuple[IntroSegment | None, str]:
+    """The answer for an opening too short to count on its own: the whole titles once two other seasons agree on where
+    they end (:func:`titles_end_s`), until then the opening.
 
-    An answer that held the whole before keeps it, unless a re-detect is forced: the other seasons can be deleted since,
-    or be on a disk that can't be read now.
+    An answer they completed before stands while fewer than two can be compared, unless a re-detect is forced: their
+    files can be deleted since, or be on a disk that can't be read now.
 
     Args:
         ctx: The job's context.
         rec: The episode.
         view: Its season.
-        matching: What it was matched with.
         points: Its fingerprint as it plays.
-        segment: What season audio found, in the episode's own seconds.
+        opening: What season audio found, in the episode's own seconds.
+        turned_down: Whether it is a :func:`turned_down_opening`, no answer by itself.
 
     Returns:
-        The segment to answer with, and the signature of the other seasons' files when the answer waits for them.
+        The segment to answer with, if any, and what its signature says of the other seasons (:func:`_with_other_seasons`).
     """
-    length_s = segment.end_s - segment.start_s
-    if (
-        matching.source is not Source.SEASON_AUDIO
-        or segment.start_s >= FILE_START_S
-        or length_s >= MIN_FILE_START_LENGTH_S
-    ):
-        return segment, None
-    factor = matching.clock.factors.get(rec.canonical_path, 1.0)
-    whole = opening_with_return(rec.canonical_path, in_own_time(segment, 1 / factor), matching.files, matching.points)
-    if whole is None:
-        return segment, None
-    whole = in_own_time(whole, factor)
-    held = not ctx.force and ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) == SEASON_AUDIO_ANSWER_VERSION
-    if held and any(
-        row.source is Source.SEASON_AUDIO
-        and row.end_ms is not None
-        and abs(row.end_ms - whole.end_s * 1000) <= INTRO_END_TOLERANCE_MS
-        for row in ctx.store.evidence_rows(rec.id)
-    ):
-        return whole, None
     signature = view.other_seasons_signature()  # before the files are read: one fingerprinted since makes this due
-    alike = 0
+    ends: list[float] = []
+    compared = 0
     for files in view.other_seasons():
-        cached = (_cached_points(ctx, _current_record(ctx, path)) for path in files)
-        alike += any(other is not None and opens_alike(points, segment, other) for other in cached)
-        if alike == MIN_OTHER_SEASONS:
-            return whole, None
-    return segment, signature
+        others = [
+            p for p in (_cached_points(ctx, _current_record(ctx, path)) for path in _sample(files)) if p is not None
+        ]
+        compared += bool(others)
+        found = [
+            end
+            for end in (titles_end_s(points, opening, other, after_clips=turned_down) for other in others)
+            if end is not None
+        ]
+        if not found:
+            continue
+        ends.append(float(np.median(found)))
+        agreeing = [end for end in ends if abs(end - ends[-1]) * 1000 <= INTRO_END_TOLERANCE_MS]
+        end_s = float(np.median(agreeing))
+        if len(agreeing) >= MIN_OTHER_SEASONS and end_s - opening.start_s >= MIN_FILE_START_LENGTH_S:
+            return opening._replace(end_s=end_s), _COMPLETED
+    if compared < MIN_OTHER_SEASONS and not ctx.force and _completed_before(ctx, rec):
+        for row in ctx.store.evidence_rows(rec.id):
+            if row.source is Source.SEASON_AUDIO and row.end_ms is not None and row.end_ms > opening.end_s * 1000:
+                return opening._replace(end_s=row.end_ms / 1000), _COMPLETED
+    return None if turned_down else opening, signature
+
+
+def _completed_before(ctx: PipelineContext, rec: FileRecord) -> bool:
+    """Whether the other seasons completed the file's stored season audio answer, and this version made it."""
+    stored = ctx.store.get_detector_run(rec.id, Source.SEASON_AUDIO) or ""
+    current = ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) == SEASON_AUDIO_ANSWER_VERSION
+    return current and stored.partition(_OTHER_SEASONS)[2] == _COMPLETED
 
 
 def _previous_season_points(
@@ -2440,10 +2607,23 @@ def detect_season_audio(
         segment = None if matching is None else _intro(ctx, rec.canonical_path, matching, records, end_pictures)
     except end_picture.CheckUnavailableError as exc:
         raise DetectorUnavailableError(str(exc)) from exc
-    waits_for: str | None = None
+    of_the_others: str | None = None
+    if matching is not None and matching.source is Source.SEASON_AUDIO:
+        opening = segment
+        if opening is None:
+            turned_down = turned_down_opening(rec.canonical_path, matching.files, matching.points)
+            factor = matching.clock.factors.get(rec.canonical_path)
+            opening = None if turned_down is None else in_own_time(turned_down, factor)
+        if (
+            opening is not None
+            and opening.start_s < FILE_START_S
+            and opening.end_s - opening.start_s < MIN_FILE_START_LENGTH_S
+        ):
+            segment, of_the_others = _whole_opening(
+                ctx, rec, view, points[rec.canonical_path], opening, turned_down=segment is None
+            )
     if segment is not None:
         segment_match = cast(_Matching, matching)
-        segment, waits_for = _whole_opening(ctx, rec, view, segment_match, points[rec.canonical_path], segment)
         candidates.append(
             _with_stored_times(ctx, rec, _candidate(segment, len(segment_match.files) - 1, segment_match.source))
         )
@@ -2456,8 +2636,8 @@ def detect_season_audio(
     signature = _signature(
         ctx, _signature_paths(rec.canonical_path, group, configs, listings=ctx.seasons), matched, rates=rates
     )
-    if waits_for is not None:
-        signature = _waiting_signature(signature, waits_for)
+    if of_the_others is not None:
+        signature = _with_other_seasons(signature, of_the_others)
     return DetectorAnswer(tuple(candidates), signature)
 
 
