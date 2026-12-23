@@ -3486,7 +3486,6 @@ class TestThePartBothHave:
         assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, "sources disagree: season_audio, server_markers")
 
     def test_a_longer_server_marker_doesnt_stretch_it(self):
-        """Downton Abbey S01E02: IntroDB ends the titles on their last card, Plex 10 s into the first scene."""
         plex = intro(S.SERVER_MARKERS, 1_000, 60_000, "plex")
         d = self._decide(intro(S.SEASON_AUDIO, 0, 44_500), intro(S.INTRODB, 0, 32_000), plex)
         assert [(m.start_ms, m.end_ms) for m in d.markers] == [(0, 32_000)]
