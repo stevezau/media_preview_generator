@@ -37,8 +37,9 @@ class TestTheDetectors:
         # The check is part of season audio's answer: its first version adds nothing, so today's answers
         # stay current, and a new check makes every season audio answer older.
         assert SEASON_AUDIO_ANSWER_VERSION == SEASON_AUDIO_VERSION + (end_picture.CHECK_VERSION - 1) * 1_000
-        # Season audio v19 (v9 speed by ear, v10 a season on every disk and the picking rules, v11 split openings, v12
+        # Season audio v20 (v9 speed by ear, v10 a season on every disk and the picking rules, v11 split openings, v12
         # the 20 s file start, v13 a 10-20 s one where nothing else is found, v14 titles that go on after clips, v18 most of a
-        # long name read as the name, v19 the frames of titles read that people list elsewhere) with end-picture check 5 (2 the one scaler, 3 the end card, 4 a flat frame beside one that isn't compared by
+        # long name read as the name, v19 the frames of titles read that people list elsewhere, v20 titles told by
+        # their pictures, and no promo that names other shows) with end-picture check 5 (2 the one scaler, 3 the end card, 4 a flat frame beside one that isn't compared by
         # correlation, 5 the partner's pictures tried a little earlier and later).
-        assert (SEASON_AUDIO_VERSION, end_picture.CHECK_VERSION, SEASON_AUDIO_ANSWER_VERSION) == (19, 5, 4019)
+        assert (SEASON_AUDIO_VERSION, end_picture.CHECK_VERSION, SEASON_AUDIO_ANSWER_VERSION) == (20, 5, 4020)

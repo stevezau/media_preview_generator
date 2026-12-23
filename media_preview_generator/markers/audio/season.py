@@ -37,10 +37,12 @@ from ...plex_client import VIDEO_EXTENSIONS
 from ...shutdown import is_shutting_down
 from ..carry_over import is_carried_over
 from ..credits import frames
+from ..credits.credit_words import title_keys
 from ..decide import (
     COPIED_OPENING_REASON,
     HEARD_OPENING_REASON,
     INTRO_END_TOLERANCE_MS,
+    KNOWN_PICTURES_REASON,
     KNOWN_TITLES_REASON,
     LISTED_CHAPTER_REASON,
     LISTED_PAST_OPENING_MS,
@@ -74,7 +76,7 @@ from ..season_cache import SeasonCache, SeasonResults
 from ..sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from ..speed import FILM_FPS, PAL_FPS, match_speed, play_alike, playback_speed, retime_factor
 from ..store import PAIR_VERSION_STEP, EndPictureKey
-from . import POINT_S, end_picture, title_text
+from . import POINT_S, end_picture, title_pictures, title_text
 from .fingerprint import (
     FingerprintBusyError,
     FingerprintError,
@@ -128,9 +130,10 @@ if TYPE_CHECKING:
 # too, and a short one's frames read for the show's name, and v17 titles that sound alike only in part, told by the name
 # on screen, which may stand beside a channel's mark or have one letter misread, at the file's start or after a scene, and
 # v18 most of a long name read as the name, and an opening listed from its title card on read to where that ends, and v19
-# the frames of titles read that people list elsewhere):
+# the frames of titles read that people list elsewhere, and v20 titles told by their pictures, and a promo that names
+# other shows too no longer the titles):
 # stored with its answers, so a change to any of them is decided again.
-SEASON_AUDIO_VERSION = 19
+SEASON_AUDIO_VERSION = 20
 # What a pair's cached runs are versioned by (with the speeds, below): the runs themselves (``season_pair_runs``) last
 # changed with season audio v9, so the pairs matched since stay cached through v11's new picking rules. Bump it with any
 # change to what a pair's runs are.
@@ -245,6 +248,23 @@ MIN_KNOWN_TITLES_S = 6.0
 KNOWN_TITLES_SHARE = 0.5
 THEIR_END_TOLERANCE_S = 2.0
 OPENS_INSIDE_SHARE = 0.25
+# Where not even that finds an intro, the season's other intros are looked for by their pictures
+# (:func:`pictured_titles`): the nearest this many, from this long before the earliest of them starts to this long after
+# the last ends. Of 83 episodes without an intro in seasons that have some, 46 got one by its sound and 5 more by its
+# pictures.
+MAX_PICTURED_EPISODES = 12
+PICTURED_AROUND_S = 60.0
+# A stretch of pictures only one other episode has tells the titles with the show's or the episode's name on a card
+# (:func:`titles_to_their_card`): how soon after the stretch the card must come, how long it can stay up, and how long
+# its name may go unread in between.
+CARD_FOLLOWS_S = 3.0
+CARD_STAYS_S = 8.0
+CARD_UNREAD_S = 1.5
+# The ``fingerprints`` windows of an episode's pictures where its titles can be, and of the intro it has; and how much
+# is decoded at once.
+_OPENING_PICTURES = "pictures"
+_INTRO_PICTURES = "pictures of the intro"
+_PICTURES_AT_ONCE_S = 60.0
 # How far the sound around titles listed online is compared (:func:`listed_titles`): people time them by hand, and
 # IntroDB's and TheIntroDB's times can come from another release.
 LISTED_TITLES_SLACK_MS = 5000
@@ -2123,7 +2143,7 @@ def _tells_others(marker: Marker, reason: str) -> bool:
     """
     if marker.locked:
         return True
-    if is_carried_over(marker) or reason.startswith(KNOWN_TITLES_REASON):
+    if is_carried_over(marker) or reason.startswith((KNOWN_TITLES_REASON, KNOWN_PICTURES_REASON)):
         return False
     if (
         marker.start_ms >= MIN_OPENING_SCENE_S * 1000
@@ -2173,18 +2193,159 @@ def known_titles(ctx: PipelineContext, rec: FileRecord) -> Candidate | None:
     if rec.season_key is None or season_and_episode(rec.canonical_path) is None:
         return None
     compared, heard = _known_titles_heard(ctx, rec)[:2]
-    before = _intro_decided_for(ctx, rec, KNOWN_TITLES_REASON)
-    if (told := _where_two_agree(heard)) is not None:
+    return _told_by_others(ctx, rec, KNOWN_TITLES_REASON, _where_two_agree(heard), compared, heard)
+
+
+def _told_by_others(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    reason: str,
+    told: tuple[int, int] | None,
+    compared: int,
+    found: Sequence[tuple[float, float]],
+) -> Candidate | None:
+    """What other episodes tell of an episode's titles now, or told before (:func:`known_titles` says when that stays).
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+        reason: What the decision of an intro told this way starts with.
+        told: The titles they tell now, in ms.
+        compared: How many of them were compared.
+        found: Where each of them has its titles in this file, in seconds.
+    """
+    before = _intro_decided_for(ctx, rec, reason)
+    if told is not None:
         start_ms, end_ms = told
         moved = before is None or max(abs(start_ms - before.start_ms), abs(end_ms - before.end_ms))
         if before is None or moved >= KEEP_STORED_TIMES_MS:
             return Candidate(MarkerType.INTRO, start_ms, end_ms, Source.SEASON_AUDIO, shows_name=True)
     elif before is None or (
         compared >= MIN_SEASON_OPENINGS
-        and all(abs(end_s * 1000 - before.end_ms) > INTRO_END_TOLERANCE_MS for _start_s, end_s in heard)
+        and all(abs(end_s * 1000 - before.end_ms) > INTRO_END_TOLERANCE_MS for _start_s, end_s in found)
     ):
         return None
     return Candidate(MarkerType.INTRO, before.start_ms, before.end_ms, Source.SEASON_AUDIO, shows_name=True)
+
+
+def _season_intros(ctx: PipelineContext, rec: FileRecord) -> list[tuple[str, Marker]]:
+    """The intros of the season's other episodes nearest to this one, one file for each, that can tell its titles by
+    their pictures. None when fewer than ``MIN_SEASON_OPENINGS`` have one."""
+    own = season_and_episode(rec.canonical_path)
+    if rec.season_key is None or own is None:
+        return []
+    found: dict[tuple[int, int], tuple[str, Marker]] = {}
+    for episode, path, intro in _intros_known(ctx, rec):
+        if episode[0] != own[0] or len(found) == MAX_PICTURED_EPISODES:
+            break
+        if MIN_KNOWN_TITLES_S * 1000 <= intro.end_ms - intro.start_ms <= MAX_INTRO_MS:
+            found.setdefault(episode, (path, intro))
+    return list(found.values()) if len(found) >= MIN_SEASON_OPENINGS else []
+
+
+def _stored_pictures(ctx: PipelineContext, rec: FileRecord, window: str) -> tuple[float, float, np.ndarray] | None:
+    """A file's stored pictures: where they start, how long they last, and the pictures (``title_pictures.hashes``)."""
+    stored = ctx.store.get_fingerprint(rec.id, window, algorithm=title_pictures.VERSION)
+    return None if stored is None else (stored.start_s, stored.length_s, np.frombuffer(stored.points, dtype="<u8"))
+
+
+def _intro_pictures(ctx: PipelineContext, rec: FileRecord, intro: Marker) -> np.ndarray | None:
+    """The stored pictures of a file's intro, None when they are of other times or weren't read."""
+    stored = _stored_pictures(ctx, rec, _INTRO_PICTURES)
+    if stored is None or (round(stored[0] * 1000), round((stored[0] + stored[1]) * 1000)) != (
+        intro.start_ms,
+        intro.end_ms,
+    ):
+        return None
+    return stored[2]
+
+
+class _Pictured(NamedTuple):
+    """The season's other intros compared with an episode's pictures: how many were, and where it shows each."""
+
+    compared: int
+    shown: list[title_pictures.Shown]
+
+    def told(self) -> tuple[int, int] | None:
+        """The titles, in ms: where two of them agree, or the one it shows nearly all of. None when none tells."""
+        if (agreed := _where_two_agree([at[:2] for at in self.shown])) is not None:
+            return agreed
+        alone = [
+            at
+            for at in self.shown
+            if at.share >= title_pictures.ALONE_SHARE and at.shown_s >= title_pictures.ALONE_SHOWN_S
+        ]
+        best = max(alone, key=lambda at: at.shown_s, default=None)
+        return None if best is None else (round(best.start_s * 1000), round(best.end_s * 1000))
+
+
+def _compared_by_pictures(
+    ctx: PipelineContext, rec: FileRecord, intros: Iterable[tuple[str, Marker]] | None = None
+) -> _Pictured:
+    """Where an episode shows the pictures of the season's other intros, as far as both were read."""
+    if (own := _stored_pictures(ctx, rec, _OPENING_PICTURES)) is None:
+        return _Pictured(0, [])
+    compared, shown = 0, []
+    for path, intro in _season_intros(ctx, rec) if intros is None else intros:
+        other = _current_record(ctx, path)
+        if other is None or (pictures := _intro_pictures(ctx, other, intro)) is None:
+            continue
+        compared += 1
+        if (at := title_pictures.titles_shown(own[2], pictures)) is not None:
+            at = at._replace(start_s=at.start_s + own[0], end_s=at.end_s + own[0])
+            if not _opens_like_a_logo(at.start_s, at.end_s) and at.end_s - at.start_s >= MIN_KNOWN_TITLES_S:
+                shown.append(at)
+    return _Pictured(compared, shown)
+
+
+def _opens_like_a_logo(start_s: float, end_s: float) -> bool:
+    """Whether a stretch opens the file and is short enough to be a logo or a promo."""
+    return start_s < FILE_START_S and end_s - start_s < MIN_FILE_START_LENGTH_S
+
+
+def pictured_titles(ctx: PipelineContext, rec: FileRecord) -> Candidate | None:
+    """The titles of an episode as :func:`known_titles`, told by their pictures: a presenter talks over their sound, or
+    this file has other music. They stay as those do.
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+
+    Returns:
+        Season audio's answer; None when they tell none, or the pictures weren't read yet.
+    """
+    memo = ctx.run_memo(rec.canonical_path)
+    if "pictured titles" not in memo:
+        memo["pictured titles"] = _compared_by_pictures(ctx, rec)
+    pictured: _Pictured = memo["pictured titles"]
+    shown = [at[:2] for at in pictured.shown]
+    return _told_by_others(ctx, rec, KNOWN_PICTURES_REASON, pictured.told(), pictured.compared, shown)
+
+
+def _show_names(ctx: PipelineContext) -> set[str]:
+    """The names of the library's shows (``credit_words.title_keys``), those of deleted ones too."""
+    return {name for folder in ctx.store.season_keys() for name in title_keys(os.path.join(folder, "-"))}
+
+
+def titles_to_their_card(stretch: IntroSegment, shown: title_text.NameShown) -> IntroSegment | None:
+    """The titles by a stretch of pictures one other episode has too: with the show's name, or the episode's, on a card
+    during it or just after, up to that card's end (Mayday: only the card differs).
+
+    Args:
+        stretch: The stretch.
+        shown: When the names are on screen.
+
+    Returns:
+        The titles; None when no card follows. Where the stretch opens the file, the show's name beside other words is a
+        channel's promo.
+    """
+    near = shown.between(stretch.start_s - PIECE_NAME_BEFORE_S, stretch.end_s + CARD_STAYS_S)
+    beside = () if stretch.start_s < FILE_START_S else near.beside_others
+    last_s: float | None = None
+    for at_s in sorted((*near.alone, *beside, *near.episode)):
+        if at_s <= stretch.end_s + CARD_FOLLOWS_S or (last_s is not None and at_s <= last_s + CARD_UNREAD_S):
+            last_s = at_s
+    return None if last_s is None else stretch._replace(end_s=max(stretch.end_s, last_s + 1 / title_text.FPS))
 
 
 def _where_two_agree(
@@ -2893,13 +3054,22 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
     if matching.previous:
         return False
     to_read, _signature_of_the_others = _frames_to_read(ctx, rec, view, points, heard=contradicted is not None)
+    card = False
     for wanted in to_read:
         read = _read_of(wanted, before)
         if read is None or ctx.force:
             return True
-        if wanted.titles(read.shown) is not None:
-            return False
-    return False
+        if card := wanted.titles(read.shown) is not None:
+            if not wanted.listed:
+                return False
+            break
+    found_now = [] if segment is None else [replace(found, shows_name=False)]
+    if not _pictures_can_tell(ctx, rec, found_now):
+        return False
+    pictures = _EndPictures(ctx, rec, records, decode=False)
+    if _pictures_wanted(ctx, rec, pictures.failed_lately) is not None:
+        return True
+    return not card and any(_read_of(wanted, before) is None for wanted in _beside_shared_pictures(ctx, rec))
 
 
 def frame_rate_of(
@@ -3192,12 +3362,12 @@ class _EndPictures:
                     if cached.card_ends_ms is not None:
                         self._cards[key] = cached.card_ends_ms
                 if key not in self._shares or (cards and key not in self._cards):
-                    if self._failed_lately(self._target):
+                    if self.failed_lately(self._target):
                         raise end_picture.CheckUnavailableError(
                             f"{os.path.basename(self._target.canonical_path)} couldn't be read for its end picture "
                             "lately"
                         )
-                    if self._failed_lately(partner):
+                    if self.failed_lately(partner):
                         unread = True
                         continue
                     if not self._decode:
@@ -3206,10 +3376,7 @@ class _EndPictures:
                         self._measure(key, segment, partner, offset_s, cards=cards)
                     except end_picture.ReadFailedError as exc:
                         failed = self._target if exc.path == self._target.canonical_path else partner
-                        # A GPU attempt's failure isn't the file's: remembered, it refused the worker's CPU rerun. Nor
-                        # is a partner only this worker's node can't see: other workers would skip it for a day.
-                        if not exc.gpu_attempt and not exc.not_visible:
-                            self._record_failure(failed)
+                        self._record_failure(failed, exc)
                         if failed is self._target:
                             raise end_picture.CheckUnavailableError(str(exc)) from exc
                         unread = True
@@ -3222,13 +3389,44 @@ class _EndPictures:
             )
         return shares
 
-    def _failed_lately(self, rec: FileRecord) -> bool:
+    def pictures_of(self, rec: FileRecord, start_s: float, length_s: float) -> np.ndarray:
+        """The pictures of a stretch of a file (``title_pictures.hashes``), decoded now, a minute at a time.
+
+        Args:
+            rec: The file.
+            start_s: Seconds from the start of the file.
+            length_s: How long.
+
+        Raises:
+            end_picture.ReadFailedError: ffprobe or ffmpeg couldn't read it (remembered as for :meth:`__call__`).
+            end_picture.CheckUnavailableError: Cancelled, or earlier ffprobes are still stuck on their files.
+        """
+        self._phase("Comparing the opening's pictures…")
+        parts: list[np.ndarray] = []
+        for at_s in np.arange(0.0, length_s, _PICTURES_AT_ONCE_S):
+            part_s = min(_PICTURES_AT_ONCE_S, length_s - at_s)
+            try:
+                decoded = self._reader.stretch(
+                    rec.canonical_path, start_s + at_s, part_s, partner=rec.id != self._target.id
+                )
+            except end_picture.ReadFailedError as exc:
+                self._record_failure(rec, exc)
+                raise
+            parts.append(title_pictures.hashes(decoded, start_s + at_s, part_s))
+        return np.concatenate(parts)
+
+    def failed_lately(self, rec: FileRecord) -> bool:
+        """Whether ffprobe or ffmpeg couldn't read the file for a picture check in the last day."""
         if self._ctx.force:
             return False
         failed_at = self._ctx.store.end_picture_failed_at(_identity_of(rec))
         return failed_at is not None and self._ctx.now() - failed_at < END_PICTURE_RETRY
 
-    def _record_failure(self, rec: FileRecord) -> None:
+    def _record_failure(self, rec: FileRecord, failure: end_picture.ReadFailedError) -> None:
+        # A GPU attempt's failure isn't the file's: remembered, it refused the worker's CPU rerun. Nor is a partner only
+        # this worker's node can't see: other workers would skip it for a day.
+        if failure.gpu_attempt or failure.not_visible:
+            return
         now = self._ctx.now()
         self._ctx.store.record_end_picture_failure(_identity_of(rec), now, forget_before=now - END_PICTURE_RETRY)
 
@@ -3396,7 +3594,7 @@ class _ToRead(NamedTuple):
     start_s: float
     end_s: float
     titles: Callable[[title_text.NameShown], IntroSegment | None]
-    listed: bool = False
+    listed: bool = False  # titles only a listing gives: what the name tells is the title card
 
 
 def _listed_online(rec: FileRecord, evidence: Iterable[Candidate]) -> list[Candidate]:
@@ -3417,11 +3615,26 @@ def _listed_now(ctx: PipelineContext, rec: FileRecord) -> list[Candidate]:
 
 
 def _looked_for_with(ctx: PipelineContext, rec: FileRecord, view: _SeasonView) -> str:
-    """What an answer that found no titles was looked for with, besides the season: the show's other seasons, and the
-    times listed online. It is due again when either changes (:func:`_with_other_seasons`)."""
+    """What an answer that found no titles was looked for with, besides the season: the show's other seasons, the times
+    listed online, and the season's other intros and openings, whose pictures are compared. It is due again when one of
+    them changes (:func:`_with_other_seasons`)."""
     listed = sorted((c.start_ms, resolve_end_ms(c, rec.duration_ms or 0)) for c in _listed_now(ctx, rec))
+    looked_for: list[Any] = [listed] if listed else []
+    if intros := _season_intros(ctx, rec):
+        looked_for.append([[path, intro.start_ms, intro.end_ms] for path, intro in sorted(intros, key=lambda i: i[0])])
+        looked_for.append([path for path in _pictured_openings(ctx, rec) if path != rec.canonical_path])
     signature = view.other_seasons_signature()
-    return f"{signature}-{zlib.crc32(json.dumps(listed).encode()):08x}" if listed else signature
+    return f"{signature}-{zlib.crc32(json.dumps(looked_for).encode()):08x}" if looked_for else signature
+
+
+def _pictured_openings(ctx: PipelineContext, rec: FileRecord) -> list[str]:
+    """The season's files whose pictures were read because nothing else gave them an intro."""
+    folders = dict.fromkeys(os.path.dirname(video.path) for video in _season_view(ctx, rec.canonical_path).videos)
+    return [
+        path
+        for folder in folders
+        for path in ctx.store.fingerprinted_files(folder, _OPENING_PICTURES, title_pictures.VERSION)
+    ]
 
 
 def titles_listed(listed: IntroSegment, shown: title_text.NameShown, *, recaps: bool = True) -> IntroSegment | None:
@@ -3607,6 +3820,128 @@ def _of_one_file_each(target: str, points: Mapping[str, np.ndarray]) -> list[np.
     episodes = {season_and_episode(path) or path: found for path, found in points.items()}
     episodes.pop(season_and_episode(target) or target, None)
     return list(episodes.values())
+
+
+class _PicturesWanted(NamedTuple):
+    """Pictures to read next: of which file, as which kind (``_OPENING_PICTURES`` or ``_INTRO_PICTURES``), and where."""
+
+    rec: FileRecord
+    window: str
+    start_s: float
+    length_s: float
+
+
+def _pictures_wanted(
+    ctx: PipelineContext, rec: FileRecord, left_out: Callable[[FileRecord], bool]
+) -> _PicturesWanted | None:
+    """The next pictures to read for :func:`pictured_titles`: the episode's own around where the season's other intros
+    are, then those intros, the nearest first, until they tell its titles.
+
+    Args:
+        ctx: The job's context.
+        rec: The episode.
+        left_out: Whether a file can't be read now.
+
+    Returns:
+        What to read; None when they tell them, or everything that can be read was.
+    """
+    if not (intros := _season_intros(ctx, rec)):
+        return None
+    first_s = max(0.0, min(intro.start_ms for _path, intro in intros) / 1000 - PICTURED_AROUND_S)
+    last_s = max(intro.end_ms for _path, intro in intros) / 1000 + PICTURED_AROUND_S
+    last_s = min(last_s, LATER_TITLES_WITHIN_S, (rec.duration_ms or 0) / 1000)
+    own = _stored_pictures(ctx, rec, _OPENING_PICTURES)
+    if own is None or own[0] > first_s or own[0] + own[1] < last_s:
+        if left_out(rec) or last_s <= first_s:
+            return None
+        # Whole half minutes, and all that was read before: another intro found since rarely makes it read again.
+        first_s = 30.0 * math.floor(min(first_s, own[0] if own else first_s) / 30)
+        last_s = 30.0 * math.ceil(max(last_s, own[0] + own[1] if own else last_s) / 30)
+        return _PicturesWanted(rec, _OPENING_PICTURES, first_s, last_s - first_s)
+    if _compared_by_pictures(ctx, rec, intros).told() is not None:
+        return None
+    for path, intro in intros:
+        other = _current_record(ctx, path)
+        if other is not None and _intro_pictures(ctx, other, intro) is None and not left_out(other):
+            length_s = (intro.end_ms - intro.start_ms) / 1000
+            return _PicturesWanted(other, _INTRO_PICTURES, intro.start_ms / 1000, length_s)
+    return None
+
+
+def _read_pictures(ctx: PipelineContext, rec: FileRecord, pictures: _EndPictures) -> bool:
+    """Read and store the pictures :func:`pictured_titles` needs.
+
+    Args:
+        ctx: The job's context.
+        rec: The episode.
+        pictures: Reads them.
+
+    Returns:
+        False when they have to be tried again: the episode's own couldn't be read, now or in the last day, or only the
+        worker's GPU failed on another's.
+
+    Raises:
+        end_picture.CheckUnavailableError: Cancelled, earlier ffprobes are still stuck on their files, or only the
+            worker's GPU failed on the episode.
+    """
+    failed: set[int] = set()
+    only_the_gpu = False
+    while wanted := _pictures_wanted(ctx, rec, lambda other: other.id in failed or pictures.failed_lately(other)):
+        try:
+            found = pictures.pictures_of(wanted.rec, wanted.start_s, wanted.length_s)
+        except end_picture.ReadFailedError as exc:
+            if exc.gpu_attempt and wanted.rec.id == rec.id:  # the worker's CPU tries the file next
+                raise end_picture.CheckUnavailableError(str(exc)) from exc
+            only_the_gpu = only_the_gpu or exc.gpu_attempt
+            failed.add(wanted.rec.id)
+            continue
+        size, mtime_ns = wanted.rec.size, wanted.rec.mtime_ns
+        stored = ctx.store.set_fingerprint(
+            wanted.rec.id, size=size, mtime_ns=mtime_ns, window=wanted.window, start_s=wanted.start_s,
+            length_s=wanted.length_s, algorithm=title_pictures.VERSION, points=found.astype("<u8").tobytes(),
+        )  # fmt: skip
+        if not stored:  # replaced meanwhile
+            failed.add(wanted.rec.id)
+    return not only_the_gpu and rec.id not in failed and not pictures.failed_lately(rec)
+
+
+def _pictures_can_tell(ctx: PipelineContext, rec: FileRecord, found: Sequence[Candidate]) -> bool:
+    """Whether an episode's pictures are worth reading: the season's other episodes have intros, and neither their
+    sound (after 35% of the file too), the other sources nor what season audio found give it one."""
+    from ..pipeline import intro_settled
+
+    by_chapters = ctx.settings.source_enabled(Source.CHAPTERS.value)
+    chapter_limit = season_intro_chapter_limit(ctx, rec.canonical_path) if by_chapters else None
+    return (
+        bool(_season_intros(ctx, rec))
+        and known_titles(ctx, rec) is None
+        and listed_titles(ctx, rec, _listed_now(ctx, rec)) is None
+        and listed_titles(ctx, rec, _enabled_evidence(ctx, rec), late=True) is None
+        and not intro_settled(ctx, rec, found, chapter_limit)
+    )
+
+
+def _beside_shared_pictures(ctx: PipelineContext, rec: FileRecord) -> Iterator[_ToRead]:
+    """Where a card with the show's or the episode's name can tell titles only one other episode has the pictures of:
+    the intro of one, or the longest stretch another without one shares (:func:`titles_to_their_card`)."""
+    own = _stored_pictures(ctx, rec, _OPENING_PICTURES)
+    pictured = _compared_by_pictures(ctx, rec)
+    if own is None or pictured.told() is not None:
+        return
+    spans = [at[:2] for at in sorted(pictured.shown, key=lambda at: -at.shown_s)]
+    season = _same_season(_folder_video(rec.canonical_path), _season_view(ctx, rec.canonical_path).videos)
+    episode = season_and_episode(rec.canonical_path)
+    shared: list[tuple[float, float]] = []
+    for path in _pictured_openings(ctx, rec):
+        other = _current_record(ctx, path) if path in season and season_and_episode(path) != episode else None
+        theirs = None if other is None else _stored_pictures(ctx, other, _OPENING_PICTURES)
+        if theirs is not None and (stretch := title_pictures.shared_stretch(own[2], theirs[2])) is not None:
+            shared.append((stretch[0] + own[0], stretch[1] + own[0]))
+    spans += sorted(shared, key=lambda span: span[0] - span[1])
+    for start_s, end_s in spans[:MAX_LATER_TITLES_READ]:
+        first_s = max(0.0, start_s - PIECE_NAME_BEFORE_S)
+        titles = functools.partial(titles_to_their_card, IntroSegment(start_s, end_s, 1))
+        yield _ToRead(first_s, end_s + CARD_STAYS_S - title_text.PAST_END_S, titles)
 
 
 class _NameRead(NamedTuple):
@@ -3936,7 +4271,7 @@ def detect_season_audio(
         phase("Reading the opening's text…")
         try:
             return title_text.look_for_name(
-                rec.canonical_path, end_s, start_s=start_s,
+                rec.canonical_path, end_s, start_s=start_s, other_shows=functools.partial(_show_names, ctx),
                 ffmpeg=getattr(ctx.config, "ffmpeg_path", None) or "ffmpeg", original_title=rec.original_title,
                 gpu=gpu, gpu_device_path=gpu_device_path, gpu_worker=gpu_worker or gpu is not None,
                 cancel_check=cancel_check, pause_check=pause_check, ffmpeg_threads=ffmpeg_threads,
@@ -3992,16 +4327,31 @@ def detect_season_audio(
     look_elsewhere = segment is None or shown is False
     if matching is not None and matching.source is Source.SEASON_AUDIO and look_elsewhere:
         to_read, of_the_others = _frames_to_read(ctx, rec, view, points, heard=contradicted is not None)
-        for wanted in to_read:
-            if (read := name_read(wanted, unnamed)) is None:
-                continue
-            titles = wanted.titles(read.shown)
-            if titles is not None:
-                if segment is not None and not wanted.listed and titles.start_s <= segment.end_s:  # their first part
-                    titles = titles._replace(start_s=min(titles.start_s, segment.start_s))
-                candidates = [replace(candidate(titles), shows_name=True)]
-                of_the_others = None
-                break
+
+        def named_titles(to_read: Iterable[_ToRead]) -> tuple[Candidate | None, bool]:
+            for wanted in to_read:
+                if (read := name_read(wanted, unnamed)) is None:
+                    continue
+                titles = wanted.titles(read.shown)
+                if titles is not None:
+                    # What season audio heard can be their first part.
+                    if segment is not None and not wanted.listed and titles.start_s <= segment.end_s:
+                        titles = titles._replace(start_s=min(titles.start_s, segment.start_s))
+                    return replace(candidate(titles), shows_name=True), wanted.listed
+            return None, False
+
+        named, only_the_card = named_titles(to_read)
+        if (named is None or only_the_card) and _pictures_can_tell(ctx, rec, candidates):
+            try:
+                opening_unread = not _read_pictures(ctx, rec, end_pictures) or opening_unread
+            except end_picture.CheckUnavailableError as exc:
+                raise DetectorUnavailableError(str(exc)) from exc
+            # Before the cards are read: an episode whose pictures are stored meanwhile makes this due.
+            of_the_others = _looked_for_with(ctx, rec, view)
+            if named is None:
+                named, _listed = named_titles(_beside_shared_pictures(ctx, rec))
+        if named is not None:
+            candidates, of_the_others = [named], None
 
     # Every file read for the match (the previous season's included, which _matching adds to records) but one left out
     # for want of its retimed fingerprint: that one enters the signature as it is, so its fingerprint made later makes

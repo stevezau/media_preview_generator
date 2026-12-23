@@ -1288,6 +1288,15 @@ class TestListeningWhereListed:
             rec, ctx = season_.store.get_file(path), _context(season_.store, path)
             assert season.season_audio_needs_worker(rec, ctx) is needs
 
+    @pytest.mark.parametrize(("heard", "read"), [(True, False), (False, True)], ids=["heard", "not heard"])
+    def test_its_pictures_are_read_only_when_the_late_titles_arent_heard(self, late, heard, read):
+        season_ = late(_whole({1: 600.0 if heard else None, 2: 600.0, 3: 600.0, 4: 600.0}))
+        season_.lists(1, 2, 3, 4, at_s=(603.0, 690.0))
+        for path in season_.paths[1:]:
+            _know(season_.store, path, (100.0, 160.0))
+        audio = season_.detect()
+        assert (season_.paths[0] in [path for path, *_rest in audio.decoded]) is read
+
     def test_it_is_due_when_another_episode_gets_a_late_listing(self, late):
         season_ = late()
         season_.lists(1, at_s=(603.0, 690.0))
