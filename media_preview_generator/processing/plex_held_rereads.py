@@ -151,7 +151,14 @@ def flush_held_rereads() -> None:
     """
     servers = _enabled_plex_servers()
     offline = {server_id for server_id, server in servers.items() if read_settings(server, fresh=True) is None}
-    _send_due([entry for entry in entries() if entry.server_id not in offline], servers)
+    held = entries()
+    for server_id in offline:
+        waiting = sum(1 for entry in held if entry.server_id == server_id)
+        if waiting:
+            logger.info(
+                "{} isn't answering; {} preview(s) keep waiting to show there", servers[server_id].name, waiting
+            )
+    _send_due([entry for entry in held if entry.server_id not in offline], servers)
 
 
 def send_due_rereads(server_ids: set[str]) -> None:

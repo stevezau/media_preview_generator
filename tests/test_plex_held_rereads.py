@@ -248,7 +248,7 @@ def test_a_drained_queue_with_nothing_held_reads_no_settings(monkeypatch):
     load.assert_not_called()
 
 
-def test_flush_keeps_an_offline_servers_files_and_still_sends_the_others(monkeypatch):
+def test_flush_keeps_an_offline_servers_files_and_still_sends_the_others(monkeypatch, loguru_caplog):
     for n in range(100):
         _hold("offline", f"/media/{n}.mkv")
     _hold("plex-1", "/media/a.mkv")
@@ -261,6 +261,7 @@ def test_flush_keeps_an_offline_servers_files_and_still_sends_the_others(monkeyp
     )
     assert [call.args[1] for call in enqueue.call_args_list] == ["/media/a.mkv"]
     assert len(held.entries("offline")) == 100
+    assert any("Plex offline" in r.getMessage() and "100" in r.getMessage() for r in loguru_caplog.records)
 
 
 def test_flush_checks_the_window_once_per_library(monkeypatch):

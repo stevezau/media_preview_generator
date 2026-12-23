@@ -198,7 +198,7 @@ _PUBLISHED_LIKE_STATUSES: frozenset[PublisherStatus] = frozenset(
 _NON_MEDIA_EXTS: frozenset[str] = frozenset(
     {
         ".bif", ".meta", ".tmp", ".part", ".nfo", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".srt", ".ass",
-        ".ssa", ".sub", ".idx", ".vtt", ".sup", ".smi", ".lrc", ".xml", ".txt", ".json", ".db",
+        ".ssa", ".sub", ".idx", ".vtt", ".sup", ".smi", ".lrc", ".xml", ".txt", ".json", ".db", ".edl", ".mka",
     }
 )  # fmt: skip
 
@@ -505,6 +505,7 @@ def cleanup_orphaned_outputs(
         return removed
 
     live_basenames = {p.stem for p in live_videos}
+    live_composed = {unicodedata.normalize("NFC", stem) for stem in live_basenames}
     for adapter in adapters:
         try:
             for temp in adapter.sweep_stale_write_temps(media_dir):
@@ -518,6 +519,9 @@ def cleanup_orphaned_outputs(
             for orphan in adapter.list_orphans_in_folder(media_dir, live_basenames):
                 if orphan in removed:
                     # Already taken out by the targeted pass.
+                    continue
+                # A Mac or ZFS disk can list the video's name decomposed and its preview's composed.
+                if unicodedata.normalize("NFC", _orphan_source_basename(orphan, adapter)) in live_composed:
                     continue
                 if _safe_remove(orphan):
                     removed.append(orphan)
