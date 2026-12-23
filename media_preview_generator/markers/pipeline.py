@@ -38,6 +38,7 @@ from ..servers.registry import server_config_from_dict
 from ..web.settings_manager import get_settings_manager
 from . import share
 from .audio.fingerprint import ChromaprintState, chromaprint_state
+from .audio.matcher import QUORUM
 from .audio.season import (
     SeasonReadAhead,
     copied_opening_unheard,
@@ -1405,7 +1406,7 @@ def _decide(
         A decision for every type.
     """
     evidence = ctx.store.get_evidence(rec.id)
-    others = [c for c in evidence if not (c.source is Source.SEASON_AUDIO and c.shows_name)]
+    others = [c for c in evidence if not _told_by_the_name(c, rec)]
     if len(others) < len(evidence):
         heard_too = not _name_shown_in_listed_opening(ctx, rec, evidence)
         decisions = _decide_by(ctx, rec, types, others, intro_chapter_limit, heard_too=heard_too)
@@ -1424,6 +1425,14 @@ def _decide(
         or _decide_over_other_listings(ctx, rec, types, evidence, intro_chapter_limit)
         or decisions
     )
+
+
+def _told_by_the_name(found: Candidate, rec: FileRecord) -> bool:
+    """Whether these are titles only the show's name on screen tells: season audio's that show it, but for those half of
+    the season plays, which its sound tells too. A short opening needs the name however many play it."""
+    if found.source is not Source.SEASON_AUDIO or not found.shows_name:
+        return False
+    return found.confidence < QUORUM or is_short_opening(found, rec.duration_ms or 0)
 
 
 def _name_shown_in_listed_opening(ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate]) -> bool:

@@ -135,7 +135,7 @@ class TestListedOpeningHeardInTheSeason:
         paths = episodes(*SIX)
         _fingerprint(store, paths, _points(_at_the_start(1, 2, 3)))
         _answers(store, paths[0], theintrodb=(0, 18_000), introdb=(0, 34_000))
-        named = Candidate(MarkerType.INTRO, 0, 33_000, Source.SEASON_AUDIO, 1.0, "2/5", shows_name=True)
+        named = Candidate(MarkerType.INTRO, 0, 33_000, Source.SEASON_AUDIO, 0.4, "2/5", shows_name=True)
         store.replace_evidence(
             store.get_file(paths[0]).id, Source.SEASON_AUDIO, [named], version=season.SEASON_AUDIO_ANSWER_VERSION
         )

@@ -240,7 +240,7 @@ class TestStoredAnswers:
             "sources": [{"id": source, "enabled": True} for source in ("introdb", "skipdb", "season_audio")],
             "detect": {"intro": True, "credits": False},
         }
-        named = Candidate(T.INTRO, 48_000, 66_000, Source.SEASON_AUDIO, 1.0, "4/8", shows_name=True)
+        named = Candidate(T.INTRO, 48_000, 66_000, Source.SEASON_AUDIO, 0.375, "3/8", shows_name=True)
         detectors = (_spec(MagicMock(return_value=[named])),)
         ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=detectors, settings_raw=raw, clients=clients)
         _run(ctx, media, _pubs(), stage="process")

@@ -464,6 +464,18 @@ class TestAnOpeningListedAsLonger:
             decision = pipeline._decide(_context(store, named[0]), rec, frozenset({MarkerType.INTRO}))[MarkerType.INTRO]
         assert [(m.start_ms, m.end_ms) for m in decision.markers] == [(0, 18_500)]
 
+    def test_it_doesnt_move_the_end_two_listings_agree_on(self, store, named):
+        """However many episodes play a short opening, its name on screen only gives an intro where nothing else does."""
+        with Audio(points=_points(18.0)):
+            _publish(store, named[0])
+            opening = Candidate(MarkerType.INTRO, 0, 18_000, Source.SEASON_AUDIO, 1.0, "3/3", shows_name=True)
+            rec = store.get_file(named[0])
+            store.replace_evidence(rec.id, Source.SEASON_AUDIO, [opening], version=season.SEASON_AUDIO_ANSWER_VERSION)
+            for source in (Source.INTRODB, Source.SKIPDB):
+                _list(store, named[0], (0.0, 14.0), source=source)
+            decision = pipeline._decide(_context(store, named[0]), rec, frozenset({MarkerType.INTRO}))[MarkerType.INTRO]
+        assert [(m.start_ms, m.end_ms) for m in decision.markers] == [(0, 14_000)]
+
     def test_a_card_after_what_is_listed_doesnt_count(self):
         """The read can be an earlier one, of more of the file."""
         opening = IntroSegment(0.0, 14.0, 3)
@@ -679,15 +691,48 @@ class TestTitlesListedElsewhere:
         assert (path, round(read_to_s), round(how["start_s"])) == (episodes[0], 134, 119)
 
     def test_a_listing_that_holds_some_of_them_can_be_longer_titles(self, store, episodes):
-        assert self._found(store, episodes, {}, (90.0, 128.0))[0] == self.NONE
+        assert self._found(store, episodes, {}, (90.0, 122.0))[0] == self.NONE
 
-    @pytest.mark.parametrize("source", [Source.INTRODB, Source.CHAPTERS], ids=["listed-there", "chapter-there"])
-    def test_they_arent_read_when_another_answer_agrees(self, store, episodes, source):
+    def test_an_opening_listed_that_others_play_too_doesnt_come_before_them(self, store, episodes):
+        """A logo at the start, listed as the intro; without the titles it would count (``heard_opening``)."""
+        logo, titles = (
+            Plant(99, 0.0, 12.0),
+            {path: Plant(77, at, 14.0) for path, at in zip(episodes, self.AT, strict=True)},
+        )
+
+        def points(path: str) -> np.ndarray:
+            body = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
+            logo.into(body, 0)
+            titles[path].into(body, 0)
+            return body
+
+        with Audio(points=points) as audio:
+            audio.words = lambda _path: [
+                ["TOP GEAR"] if audio.read[-1][2]["start_s"] + frame / title_text.FPS > 124 else []
+                for frame in range(60)
+            ]
+            self._undecided(store, episodes)
+            _list(store, episodes[0], (0.0, 12.0))
+            found = _look(store, episodes[0])
+        assert [(round(start), round(end)) for start, end, _by in found] == self.TITLES
+
+    @pytest.mark.parametrize(
+        ("listings", "source"),
+        [
+            ([(0.0, 90.0), (121.0, 133.0)], Source.INTRODB),
+            ([(0.0, 90.0), (121.0, 133.0)], Source.CHAPTERS),
+            ([(100.0, 127.0)], Source.INTRODB),
+        ],
+        ids=["listed-there-too", "chapter-there", "listing-holds-some-of-them"],
+    )
+    def test_they_arent_read_when(self, store, episodes, listings, source):
+        *elsewhere, there = listings
         with self._heard(episodes, {}) as audio:
             self._undecided(store, episodes)
             audio.read.clear()
-            _list(store, episodes[0], self.RECAP_S, source=Source.THEINTRODB)
-            _list(store, episodes[0], (121.0, 133.0), source=source)
+            for span in elsewhere:
+                _list(store, episodes[0], span, source=Source.SKIPDB)
+            _list(store, episodes[0], there, source=source)
             _look(store, episodes[0])
         assert audio.read == []
 
@@ -730,6 +775,14 @@ class TestTitlesListedElsewhere:
             assert _look(store, episodes[0]) == []
         (opening,) = [c for c in store.get_evidence(store.get_file(episodes[0]).id) if c.source is Source.SEASON_AUDIO]
         assert (opening.start_ms, opening.shows_name) == (0, True)
+
+    def test_another_listing_that_holds_some_of_them_doesnt_keep_them_from_being_read(self, store, episodes):
+        """Resident Alien: one lists a scene, another the titles and some of the scene after them."""
+        with self._heard(episodes, {125.0: ["TOP GEAR"]}):
+            self._undecided(store, episodes)
+            _list(store, episodes[0], (300.0, 325.0))
+            _list(store, episodes[0], (124.0, 145.0), source=Source.SKIPDB)
+            assert [(round(start), round(end)) for start, end, _by in _look(store, episodes[0])] == self.TITLES
 
     def test_a_servers_own_marker_elsewhere_still_counts(self, store, episodes):
         raw = {**SEASON_RAW, "sources": [*SEASON_RAW["sources"], {"id": "server_markers", "enabled": True}]}

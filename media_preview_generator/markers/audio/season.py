@@ -3153,8 +3153,8 @@ def _listed_longer(ctx: PipelineContext, rec: FileRecord, opening: IntroSegment,
 def _contradicted(ctx: PipelineContext, rec: FileRecord, heard: IntroSegment, found: Candidate) -> _ToRead | None:
     """The frames of the titles season audio heard, when online sources list the intro elsewhere: the show's name in
     them tells which is right. People also list the recap before the titles, or a scene (The Cook of Castamar, Resident
-    Alien). None when none is listed, any other answer agrees with what was heard, or it is a short opening, which needs
-    its name shown anyway.
+    Alien). None when none is, another answer agrees with what was heard, or it is a short opening, which needs its name
+    shown anyway.
 
     Args:
         ctx: The job's context.
@@ -3164,17 +3164,19 @@ def _contradicted(ctx: PipelineContext, rec: FileRecord, heard: IntroSegment, fo
     """
     if found.source is not Source.SEASON_AUDIO or is_short_opening(found, rec.duration_ms or 0):
         return None
-    if not _listed_now(ctx, rec):
-        return None
-    enabled = ctx.settings.ordered_enabled_sources()
-    ends = (
-        resolve_end_ms(c, rec.duration_ms or 0)
+    enabled, duration_ms, end_ms = ctx.settings.ordered_enabled_sources(), rec.duration_ms or 0, cast(int, found.end_ms)
+    elsewhere = any(
+        min(resolve_end_ms(c, duration_ms), end_ms) - max(c.start_ms, found.start_ms) <= INTRO_END_TOLERANCE_MS
+        for c in _listed_now(ctx, rec)
+    )
+    agrees = any(
+        abs(resolve_end_ms(c, duration_ms) - end_ms) <= INTRO_END_TOLERANCE_MS
         for c in ctx.store.get_evidence(rec.id)
         if c.type is MarkerType.INTRO
         and c.source.value in enabled
         and c.source not in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS)
     )
-    if any(abs(end - cast(int, found.end_ms)) <= INTRO_END_TOLERANCE_MS for end in ends):
+    if agrees or not elsewhere:
         return None
     first_s = max(0.0, heard.start_s - PIECE_NAME_BEFORE_S)
     return _ToRead(first_s, heard.end_s, functools.partial(_showing_the_name, heard))
