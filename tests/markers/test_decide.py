@@ -2747,7 +2747,7 @@ def _ref_part_both_have(mtype, sane, x):
             if a.source is not S.SEASON_AUDIO or o.source in (*_REF_AUDIO, S.SERVER_MARKERS):
                 continue
             start, end = max(a.start_ms, o.start_ms), min(_ref_end(a, x.duration_ms), _ref_end(o, x.duration_ms))
-            if end - start < (10_000 if a.shows_name else 20_000):
+            if end - start < (min(10_000, _ref_end(a, x.duration_ms) - a.start_ms) if a.shows_name else 20_000):
                 continue
             rank = (end - start, -_REF_SOURCES.index(o.source), start)
             if best is None or rank > best[0]:

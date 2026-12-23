@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 from collections import Counter
 from collections.abc import Callable, Sequence
+from pathlib import PurePath
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -27,13 +29,28 @@ PAST_END_S = 2.0
 MISREAD_MIN_CHARS = 8
 # Text up this long while the name isn't is a channel's mark ("BBC THREE"). A promo's words come and go with the name.
 MARK_MIN_S = 3.0
+# The name an episode's file gives it, up to its quality ("S02E03 - The Waldo Moment [Bluray-1080p]"); how much of it a
+# card must read ("GHOULS" of "The Ghouls"), and the fewest letters.
+_EPISODE_NAME = re.compile(r"S\d+E\d+(?:-?E?\d+)* - ([^\[(]+)", re.IGNORECASE)
+_NUMBERED = re.compile(r"(?:episode|part|chapter)\d+")
+EPISODE_NAME_SHARE = 0.6
+# How a recap's card starts, as :func:`..credits.credit_words.title_key` leaves it, and how long around it the show's
+# name is that card's too: its smaller words fade in later (The Night Agent).
+RECAP_CARD_S = 2.0
+_RECAP = re.compile("previously|wasbisher|bisherbei|precedemment|anteriormente|neiprecedenti")
+EPISODE_NAME_MIN_CHARS = 5
 
 
 class NameShown(NamedTuple):
-    """The times of the frames with the show's name on them, in seconds into the file."""
+    """The times of the frames with the show's name on them, in seconds into the file, and with the episode's."""
 
     alone: list[float]
     beside_others: list[float]
+    episode: Sequence[float] = ()
+
+    def between(self, start_s: float, end_s: float) -> NameShown:
+        """Those of these seconds only: a read can hold more of the file than was asked for."""
+        return NameShown(*([time for time in times if start_s <= time <= end_s] for times in self))
 
 
 def read_opening(
@@ -113,8 +130,8 @@ def read_opening(
 def name_shown_at(
     words: Sequence[Sequence[str]], path: str, original_title: str | None = None, *, start_s: float = 0.0
 ) -> NameShown:
-    """When the show's name is on screen, by whether anything else is: a channel's promo or a "previously on" card names
-    the show beside other words. A channel's own mark in the corner (:data:`MARK_MIN_S`) doesn't count as one, and one
+    """When the show's name is on screen, by whether anything else is: a channel's promo names the show beside other
+    words, and so does a "Previously on" card, which doesn't count at all (:data:`_RECAP`). A channel's own mark in the corner (:data:`MARK_MIN_S`) doesn't count as one, and one
     letter may be misread.
 
     Args:
@@ -124,20 +141,38 @@ def name_shown_at(
         start_s: Where the first frame is.
 
     Returns:
-        The frames that show it alone, and those that show it on a line of its own beside other words.
+        The frames that show it alone, those that show it on a line of its own beside other words, and those that show
+        the episode's name.
     """
     names = credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
     frames_read = [[credit_words.title_key(line) for line in lines] for lines in words]
-    named = [any(_reads_as(line, name) for line in lines for name in names) for lines in frames_read]
+    recap = [frame for frame, lines in enumerate(frames_read) if any(map(_RECAP.match, lines))]
+    counts = [not any(abs(frame - other) <= RECAP_CARD_S * FPS for other in recap) for frame in range(len(frames_read))]
+    named = [
+        shown and any(_reads_as(line, name) for line in lines for name in names)
+        for lines, shown in zip(frames_read, counts, strict=True)
+    ]
     seen_on = Counter(line for lines, shown in zip(frames_read, named, strict=True) if not shown for line in set(lines))
     marks = {
         line for line, count in seen_on.items() if count >= MARK_MIN_S * FPS and not any(line in name for name in names)
     }
     cards = ["".join(line for line in lines if line not in marks) for lines in frames_read]
-    alone = [any(_reads_as(card, name) for name in names) for card in cards]
+    alone = [shown and any(_reads_as(card, name) for name in names) for card, shown in zip(cards, counts, strict=True)]
     return NameShown(
         [start_s + frame / FPS for frame, shown in enumerate(alone) if shown],
         [start_s + frame / FPS for frame, shown in enumerate(named) if shown and not alone[frame]],
+        [start_s + frame / FPS for frame, lines in enumerate(frames_read) if _names_episode(lines, path)],
+    )
+
+
+def _names_episode(lines: Sequence[str], path: str) -> bool:
+    """Whether one of a frame's lines, or all of them together, is the episode's name as its file gives it, or most of
+    it. A number ("Episode 3") is no name."""
+    found = _EPISODE_NAME.search(PurePath(path).stem)
+    name = credit_words.title_key(found[1]) if found else ""
+    least = max(EPISODE_NAME_MIN_CHARS, EPISODE_NAME_SHARE * len(name))
+    return not _NUMBERED.fullmatch(name) and any(
+        len(line) >= least and line in name for line in (*lines, "".join(lines))
     )
 
 

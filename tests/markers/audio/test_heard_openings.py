@@ -1,6 +1,6 @@
 """Short openings the season's own sound confirms: one IntroDB or TheIntroDB lists that season audio didn't find (Bob's
 Burgers S03E01), and one season audio found that other episodes play after a scene (Mayday). And titles nothing in
-the file settles, told by other episodes that have them as their intro."""
+the file settles, told by other episodes that have them as their intro, or that play the ones listed online."""
 
 from __future__ import annotations
 
@@ -15,7 +15,12 @@ import pytest
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.audio.matcher import pair_runs
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decide import (
+    HEARD_OPENING_REASON,
+    LISTED_TITLES_REASON,
+    DecisionStatus,
+    TypeDecision,
+)
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
@@ -127,12 +132,12 @@ class TestListedOpeningHeardInTheSeason:
         """Curb Your Enthusiasm S05E07: their music runs on into the scene."""
         paths = episodes(*SIX)
         _fingerprint(store, paths, _points(_at_the_start(1, 2, 3)))
-        _answers(store, paths[0], theintrodb=(0, 18_000))
+        _answers(store, paths[0], theintrodb=(0, 18_000), introdb=(0, 34_000))
         named = Candidate(MarkerType.INTRO, 0, 33_000, Source.SEASON_AUDIO, 1.0, "2/5", shows_name=True)
         store.replace_evidence(
             store.get_file(paths[0]).id, Source.SEASON_AUDIO, [named], version=season.SEASON_AUDIO_ANSWER_VERSION
         )
-        assert _intro(store, paths[0]) == [(0, 18)]
+        assert _intro(store, paths[0], sources=("theintrodb", "season_audio")) == [(0, 18)]
 
     def test_a_scene_the_others_titles_are_listed_over_gets_none(self, store, episodes):
         paths = episodes(*SIX)
@@ -179,12 +184,17 @@ class TestListedOpeningHeardInTheSeason:
         _answers(store, paths[0], introdb=(0, 20_000))
         assert _intro(store, paths[0]) == intro
 
-    @pytest.mark.parametrize(("listed_ms", "intro"), [(24_000, [(0, 24)]), (26_000, [])])
-    def test_a_listing_of_well_over_20_s_isnt_a_short_opening(self, store, episodes, listed_ms, intro):
+    @pytest.mark.parametrize(
+        ("listed_s", "reason"), [(24, HEARD_OPENING_REASON), (26, LISTED_TITLES_REASON)], ids=["short", "long"]
+    )
+    def test_a_listing_of_well_over_20_s_isnt_a_short_opening(self, store, episodes, listed_s, reason):
+        """The rule for titles listed anywhere (:class:`TestListedTitles`) takes those."""
         paths = episodes(*SIX)
-        _fingerprint(store, paths, _points(_at_the_start(1, 2, 3), length_s=listed_ms / 1000))
-        _answers(store, paths[0], introdb=(0, listed_ms))
-        assert _intro(store, paths[0]) == intro
+        _fingerprint(store, paths, _points(_at_the_start(1, 2, 3), length_s=listed_s))
+        _answers(store, paths[0], introdb=(0, listed_s * 1000))
+        decided = _decide(store, paths[0])[MarkerType.INTRO]
+        assert [(m.start_ms, round(m.end_ms / 1000)) for m in decided.markers] == [(0, listed_s)]
+        assert decided.reason.startswith(reason)
 
     @pytest.mark.parametrize(("others", "intro"), [(FILM_FPS, [(0, 18)]), (PAL_FPS, [])])
     def test_episodes_at_another_speed_arent_compared(self, store, episodes, others, intro):
@@ -542,6 +552,93 @@ class TestKnownTitles:
             _know(store, path, (at, at + LENGTH_S))
         os.utime(paths[1], (1, 1))
         assert _intro(store, paths[0]) == [(200, 212)]
+
+
+def _listed(store, paths, at: dict[int, float | None], *, length_s=30.0, **listed: tuple[int, int]) -> None:
+    """Every episode plays the titles where ``at`` says, and none has an intro yet. People list the first one's."""
+    _show(store, paths, at, known=(), length_s=length_s)
+    _answers(store, paths[0], **listed)
+
+
+class TestListedTitles:
+    @pytest.mark.parametrize("source", ONLINE)
+    def test_titles_two_other_episodes_play_count(self, store, episodes, source):
+        paths = episodes(*SIX)
+        _listed(store, paths, EVERYWHERE, **{source: (200_000, 230_000)})
+        decided = _decide(store, paths[0])[MarkerType.INTRO]
+        assert [(round(m.start_ms / 1000), round(m.end_ms / 1000)) for m in decided.markers] == [(200, 230)]
+        assert decided.markers[0].decided_by == (source, "season_audio")
+        assert decided.reason.startswith("two other episodes of the show play the sound of the titles listed online; ")
+
+    @pytest.mark.parametrize(
+        ("at", "listed_s", "intro"),
+        [
+            (EVERYWHERE | {3: None}, (200, 230), []),
+            (EVERYWHERE, (300, 330), []),
+            (EVERYWHERE, (197, 226), [(200, 230)]),
+            (EVERYWHERE, (200, 250), [(200, 230)]),
+            (EVERYWHERE, (200, 270), []),
+        ],
+        ids=["one-other", "another-place", "timed-by-hand", "most-of-it", "less-than-half-of-it"],
+    )
+    def test_when_they_play_what_is_listed(self, store, episodes, at, listed_s, intro):
+        paths = episodes(*SIX)
+        _listed(store, paths, at, introdb=(listed_s[0] * 1000, listed_s[1] * 1000))
+        assert _intro(store, paths[0]) == intro
+
+    @pytest.mark.parametrize(
+        ("start_s", "length_s", "found"),
+        [(0.0, 18.0, False), (0.0, 28.0, True), (30.0, 8.0, True), (30.0, 5.0, False)],
+        ids=["logo-at-the-start", "titles-at-the-start", "short-after-a-scene", "too-short"],
+    )
+    def test_how_long_they_must_be(self, store, episodes, start_s, length_s, found):
+        """SkipDB's, as IntroDB's and TheIntroDB's short openings have a rule of their own."""
+        paths = episodes(*SIX)
+        span = round(start_s * 1000), round((start_s + length_s) * 1000)
+        _listed(store, paths, {1: start_s, 2: 0.0, 3: 0.0, 4: None, 5: None, 6: None}, length_s=length_s, skipdb=span)
+        assert _intro(store, paths[0]) == ([(round(start_s), round(start_s + length_s))] if found else [])
+
+    def test_the_shows_other_seasons_are_asked_too(self, store, episodes):
+        others, paths = episodes("S02E01", "S02E02"), episodes("S01E01", "S01E02", "S01E03")
+        _fingerprint(store, others, _points({1: (20.0, 0.0), 2: (50.0, 0.0)}, length_s=30.0))
+        _fingerprint(store, paths, _points({1: (200.0, 0.0), 2: None, 3: None}, length_s=30.0))
+        _answers(store, paths[0], introdb=(200_000, 230_000))
+        assert _intro(store, paths[0]) == [(200, 230)]
+
+    def test_a_logo_season_audio_found_at_the_start_is_replaced(self, store, episodes):
+        """The Last Dance: every episode opens on ESPN's logo, and plays the titles after the first scene."""
+        paths = episodes(*SIX)
+        _listed(store, paths, EVERYWHERE, introdb=(200_000, 230_000), season_audio=(0, 15_000))
+        assert _intro(store, paths[0]) == [(200, 230)]
+
+    def test_they_outvote_a_servers_own_marker_elsewhere(self, store, episodes):
+        """As any two sources that agree do."""
+        paths = episodes(*SIX)
+        _listed(store, paths, EVERYWHERE, introdb=(200_000, 230_000), server_markers=(400_000, 430_000))
+        assert _intro(store, paths[0], sources=(*ONLINE, "season_audio", "server_markers")) == [(200, 230)]
+
+    def test_a_source_turned_off_lists_nothing(self, store, episodes):
+        paths = episodes(*SIX)
+        _listed(store, paths, EVERYWHERE, introdb=(200_000, 230_000))
+        assert _intro(store, paths[0], sources=("skipdb", "season_audio")) == []
+
+    @pytest.mark.parametrize("force", [False, True], ids=["checked", "re-detected"])
+    def test_they_stay_when_the_others_are_deleted(self, store, episodes, force):
+        paths = episodes(*SIX)
+        _listed(store, paths, EVERYWHERE, introdb=(200_000, 230_000))
+        store.save_decisions(store.get_file(paths[0]).id, _decide(store, paths[0]), settings_fingerprint="f")
+        for path in paths[1:]:
+            os.remove(path)
+        assert _intro(store, paths[0], force=force) == ([] if force else [(200, 230)])
+
+    def test_two_such_episodes_tell_the_next(self, store, episodes):
+        paths = episodes(*SIX)
+        _listed(store, paths, EVERYWHERE | {4: 300.0}, introdb=(200_000, 230_000))
+        for path, listed in ((paths[1], (40_000, 70_000)), (paths[2], (90_000, 120_000)), (paths[3], None)):
+            _answers(store, path, **({"introdb": listed} if listed else {}))
+            store.save_decisions(store.get_file(path).id, _decide(store, path), settings_fingerprint="f")
+        starts_ms = [store.get_markers(store.get_file(p).id)[MarkerType.INTRO][0].start_ms for p in paths[1:4]]
+        assert starts_ms == pytest.approx([40_000, 90_000, 300_000], abs=300)
 
 
 class TestOtherAnswersComeFirst:

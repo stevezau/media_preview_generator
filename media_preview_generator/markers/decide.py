@@ -217,6 +217,8 @@ HEARD_OPENING_REASON = "two other episodes of the season play the sound of the o
 # Titles nothing in the file settles, told by other episodes that have them as their intro (``audio.season.known_titles``,
 # which reads it back: such an intro is no proof for the next episode, and stays when the others are deleted).
 KNOWN_TITLES_REASON = "two other episodes of the show have the same sound as their intro"
+# Titles only online listings give, which other episodes play too (``audio.season.listed_titles``, which reads it back).
+LISTED_TITLES_REASON = "two other episodes of the show play the sound of the titles listed online"
 # An intro season audio and another source have, but start or end apart (:func:`_part_both_have`).
 SHARED_PART_REASON = "sources disagree on where the titles start or end, so only the part they share counts"
 # An opening left out because no other episode of the season has its sound (``DecisionContext.copied_opening_unheard``);
@@ -1547,8 +1549,8 @@ def _decide_from_single_source(mtype: MarkerType, sane: list[Candidate], ctx: De
 
 def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionContext) -> TypeDecision | None:
     """The intro of a file where season audio and another source have the same titles, but start or end them too far
-    apart to agree: the part they share, at least ``MIN_ONLINE_INTRO_AT_START_MS`` long, or ``MIN_SHORT_OPENING_MS``
-    with the show's name on screen in season audio's. People leave a cast card or a fade out of the titles, and season
+    apart to agree: the part they share, at least ``MIN_ONLINE_INTRO_AT_START_MS`` long, or ``MIN_SHORT_OPENING_MS`` (or
+    all of season audio's) with the show's name on screen in season audio's. People leave a cast card or a fade out of the titles, and season
     audio stops where a season's episodes stop sounding alike. Whichever of the two is right, what they share lies
     inside the titles. A server's own marker isn't such a source: with nothing written, its intro stays as it is.
 
@@ -1564,7 +1566,9 @@ def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionConte
         return None
     shared = []
     for audio in (c for c in sane if c.source is Source.SEASON_AUDIO):
-        least_ms = MIN_SHORT_OPENING_MS if audio.shows_name else MIN_ONLINE_INTRO_AT_START_MS
+        least_ms = MIN_ONLINE_INTRO_AT_START_MS
+        if audio.shows_name:  # a title card can be shorter: then all of it must be listed
+            least_ms = min(MIN_SHORT_OPENING_MS, resolve_end_ms(audio, ctx.duration_ms) - audio.start_ms)
         for other in (c for c in sane if _group(c) != _group(audio) and c.source is not Source.SERVER_MARKERS):
             spans = [(c.start_ms, resolve_end_ms(c, ctx.duration_ms)) for c in (audio, other)]
             start, end = max(a for a, _ in spans), min(b for _, b in spans)
