@@ -262,6 +262,25 @@ class TestTheDetector:
             _fingerprint(store, s1, s2)
             assert _publish(store, s3[0]) == ((0, 31), "single source (season_audio)")
 
+    @pytest.mark.parametrize(("starts_s", "whole"), [(3.6, True), (9.5, True), (10.5, False)])
+    def test_titles_that_start_after_a_channels_ident_are_completed_too(self, store, show, starts_s, whole):
+        """Top Gear S22E01: 3.6-14.0 s, its first part."""
+        s1, s2, s3 = show(1), show(2), show(3)
+
+        def points(path: str) -> np.ndarray:
+            body = _episode_points(path)
+            if path not in s3:
+                return body
+            moved = noise(zlib.crc32(os.path.basename(path).encode()) + 1, N_POINTS)
+            Plant(TITLES, starts_s, 14.0).into(moved, 0)
+            Plant(REST, starts_s + 24.0, 6.0).into(moved, 0)
+            return moved
+
+        with Audio(points=points):
+            _fingerprint(store, s1, s2)
+            intro, _reason = _publish(store, s3[0])
+        assert intro == (pytest.approx(starts_s, abs=1), pytest.approx(starts_s + (30.0 if whole else 14.0), abs=1))
+
     @pytest.mark.parametrize("others_alike", [0, 1])
     def test_fewer_other_seasons_leave_it_unconfirmed(self, store, show, others_alike):
         s1, s2, s3 = show(1), show(2), show(3)
@@ -426,14 +445,14 @@ class TestTheDetector:
     def test_a_short_stretch_after_a_cold_open_isnt_taken_for_the_first_part(self, store, show):
         def after_cold_open(path: str) -> np.ndarray:
             body = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
-            Plant(TITLES, 6.0, 14.0).into(body, 0)
-            Plant(REST, 30.0 + int(re.search(r"E(\d\d)", path).group(1)), 6.0).into(body, 0)
+            Plant(TITLES, 12.0, 14.0).into(body, 0)
+            Plant(REST, 36.0 + int(re.search(r"E(\d\d)", path).group(1)), 6.0).into(body, 0)
             return body
 
         s1, s2, s3 = show(1), show(2), show(3)
         with Audio(points=after_cold_open):
             _fingerprint(store, s1, s2)
-            assert _publish(store, s3[0])[0] == (6, 20)
+            assert _publish(store, s3[0])[0] == (12, 26)
 
     def test_a_lone_episode_matched_with_the_previous_season_only_gets_its_hint(self, store, show):
         s1, s2 = show(1), show(2)

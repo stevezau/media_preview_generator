@@ -203,6 +203,7 @@ OP_LOUDNESS_ANALYZE = "loudness.analyze"
 OP_VOICE_ANALYZE = "voice.analyze"
 OP_INTRO_FINGERPRINT = "intro.fingerprint"
 OP_INTRO_END_PICTURE = "intro.end_picture"
+OP_INTRO_TITLE_TEXT = "intro.title_text"
 OP_CREDITS_FIND = "credits.find"
 OPS = (
     OP_PREVIEW_FRAMES,
@@ -210,6 +211,7 @@ OPS = (
     OP_VOICE_ANALYZE,
     OP_INTRO_FINGERPRINT,
     OP_INTRO_END_PICTURE,
+    OP_INTRO_TITLE_TEXT,
     OP_CREDITS_FIND,
 )
 

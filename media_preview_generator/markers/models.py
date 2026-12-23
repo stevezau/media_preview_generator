@@ -55,6 +55,9 @@ STALE_SERVER_MARKERS_DETAIL = (
 )
 # The evidence detail of the credits reader's roll candidate (``Candidate.credit_roll``): how the flag is stored.
 CREDITS_ROLL_DETAIL = "The credit roll: the last credits section the reader found"
+# The evidence detail of a short opening whose frames were read (``Candidate.shows_name``): how the flag is stored, and
+# what the Inspector shows beside it.
+NAME_SHOWN_DETAILS = {True: "The show's name is on screen", False: "The show's name isn't on screen"}
 
 
 @dataclass(frozen=True)
@@ -80,6 +83,8 @@ class Candidate:
         credit_roll: For the credits reader's candidates: this one holds the credit roll (its other candidates are
             sections read before it). The origin can't say it (a chapter label, or no words); stored with
             :data:`CREDITS_ROLL_DETAIL` as its detail.
+        shows_name: For season audio's short opening: whether the show's name is on screen during it, None when that
+            wasn't read; stored with :data:`NAME_SHOWN_DETAILS` as its detail.
     """
 
     type: MarkerType
@@ -91,6 +96,7 @@ class Candidate:
     copied_from: str = ""
     stale: bool = False
     credit_roll: bool = False
+    shows_name: bool | None = None
 
 
 @dataclass(frozen=True)

@@ -177,6 +177,47 @@ class TestFileStartBumper:
         assert near(segment, 0.0, 28.0 - POINT_S)
 
 
+class TestCutAtTheLastSharedCard:
+    """Music that runs on past the title card into the show, over other pictures in every episode (Top Gear S32)."""
+
+    OPENING = Plant(41, (0.0,) * 4, 26.0)
+
+    def _step(self, files, points, *, card_end_s, passes=lambda _candidate: False, target=0):
+        return season.season_intro(
+            files[target], files, points, runs(points), end_picture_passes=passes, card_end_s=card_end_s
+        )
+
+    def test_an_opening_whose_end_picture_differs_ends_at_the_card(self):
+        files, points = _season(self.OPENING, episodes=4)
+        asked = []
+        segment = self._step(files, points, card_end_s=lambda candidate: asked.append(candidate.segment) or 21.0)
+        assert segment == IntroSegment(pytest.approx(0.0, abs=0.3), 21.0, 3)
+        assert near(asked[0], 0.0, 26.0 - POINT_S)
+        assert self._step(files, points, card_end_s=lambda _candidate: None) is None
+        assert self._step(files, points, card_end_s=None) is None
+
+    def test_one_that_ends_alike_is_left_whole_and_no_card_is_looked_for(self):
+        files, points = _season(self.OPENING, episodes=4)
+        card_end_s = pytest.fail
+        assert near(self._step(files, points, card_end_s=card_end_s, passes=alike), 0.0, 26.0 - POINT_S)
+
+    @pytest.mark.parametrize(("card_end", "found"), [(14.0, True), (9.0, False)])
+    def test_what_is_left_is_held_to_the_lengths_any_opening_is(self, card_end, found):
+        files, points = _season(self.OPENING, episodes=4)
+        segment = self._step(files, points, card_end_s=lambda _candidate: card_end)
+        assert segment == (IntroSegment(segment.start_s, card_end, 3) if found else None)
+
+    def test_a_later_intro_comes_before_a_cut_opening(self):
+        later = Plant(42, (100.0, 120.0, 140.0, 160.0), 40.0)
+        files, points = _season(self.OPENING, later, episodes=4)
+        segment = self._step(files, points, card_end_s=lambda _candidate: 21.0)
+        assert near(segment, 100.0, 140.0 - POINT_S)
+
+    def test_a_stretch_after_the_first_30_s_is_never_cut(self):
+        files, points = _season(Plant(43, (40.0, 60.0, 80.0, 100.0), 8.0), episodes=4)  # too short to count
+        assert self._step(files, points, card_end_s=pytest.fail) is None
+
+
 class TestCutByWindow:
     def test_a_title_sequence_running_past_the_window_is_passed_over(self):
         # Alias S02E09: its title sequence starts 16 s before its fingerprint ends; the others' lie well inside theirs.

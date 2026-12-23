@@ -27,6 +27,7 @@ from loguru import logger
 from .decide import DecisionStatus, TypeDecision
 from .models import (
     CREDITS_ROLL_DETAIL,
+    NAME_SHOWN_DETAILS,
     SERVER_SOURCES,
     STALE_SERVER_MARKERS_DETAIL,
     Candidate,
@@ -256,6 +257,7 @@ _SCHEMA = (
         offset_ms INTEGER NOT NULL,
         check_version INTEGER NOT NULL,
         share REAL,
+        card_ends TEXT,
         PRIMARY KEY (file_a, file_b, start_ms, end_ms, offset_ms))""",
     "CREATE INDEX IF NOT EXISTS idx_season_end_pictures_b ON season_end_pictures(file_b)",
     # What a local detector's last answer for a file was based on (season audio: the season's fingerprinted files), so
@@ -489,7 +491,14 @@ def _row_detail(candidate: Candidate, detail: str) -> str:
         return STALE_SERVER_MARKERS_DETAIL
     if candidate.credit_roll:
         return CREDITS_ROLL_DETAIL
+    if candidate.shows_name is not None:
+        return NAME_SHOWN_DETAILS[candidate.shows_name]
     return detail
+
+
+def _shows_name(detail: str | None) -> bool | None:
+    """``Candidate.shows_name`` from its stored detail."""
+    return next((shown for shown, stored in NAME_SHOWN_DETAILS.items() if stored == detail), None)
 
 
 def _status(raw: str) -> DecisionStatus:
@@ -696,9 +705,11 @@ class EndPictureKey(NamedTuple):
 
 @dataclass(frozen=True)
 class CachedShare:
-    """A cached end-picture share (None: no frames could be compared)."""
+    """A cached end-picture share (None: no frames could be compared), and where the cards both files show end (ms;
+    None: not looked for)."""
 
     share: float | None
+    card_ends_ms: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -860,6 +871,7 @@ class MarkerStore:
             for stmt in _SCHEMA:
                 conn.execute(stmt)
             self._add_original_title_column(conn)
+            self._add_card_ends_column(conn)
             self._add_share_identity_columns(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -876,6 +888,13 @@ class MarkerStore:
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(files)")}
         if "original_title" not in columns:
             conn.execute("ALTER TABLE files ADD COLUMN original_title TEXT")
+
+    @staticmethod
+    def _add_card_ends_column(conn: sqlite3.Connection) -> None:
+        """Add ``season_end_pictures.card_ends`` to a database made before it existed (on open, like the above)."""
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(season_end_pictures)")}
+        if "card_ends" not in columns:
+            conn.execute("ALTER TABLE season_end_pictures ADD COLUMN card_ends TEXT")
 
     @staticmethod
     def _add_share_identity_columns(conn: sqlite3.Connection) -> None:
@@ -1470,7 +1489,7 @@ class MarkerStore:
         """
         with self._reading() as conn:
             rows = conn.execute(
-                "SELECT f.canonical_path, f.duration_ms, e.source, e.start_ms, e.end_ms FROM files f "
+                "SELECT f.canonical_path, f.duration_ms, e.source, e.start_ms, e.end_ms, e.detail FROM files f "
                 "JOIN evidence e ON e.file_id = f.id WHERE f.season_key=? AND f.missing_since IS NULL "
                 "AND f.duration_ms > 0 AND e.type=? AND e.start_ms IS NOT NULL ORDER BY f.canonical_path, e.id",
                 (season_key, MarkerType.INTRO.value),
@@ -1478,7 +1497,13 @@ class MarkerStore:
         files: dict[str, tuple[str, int, list[Candidate]]] = {}
         for r in rows:
             path = r["canonical_path"]
-            candidate = Candidate(MarkerType.INTRO, r["start_ms"], r["end_ms"], Source(r["source"]))
+            candidate = Candidate(
+                MarkerType.INTRO,
+                r["start_ms"],
+                r["end_ms"],
+                Source(r["source"]),
+                shows_name=_shows_name(r["detail"]),
+            )
             files.setdefault(path, (path, r["duration_ms"], []))[2].append(candidate)
         return list(files.values())
 
@@ -1876,6 +1901,7 @@ class MarkerStore:
                 importer_database(r["detail"]) if r["source"] == Source.SERVER_MARKERS_IMPORTED.value else "",
                 r["detail"] == STALE_SERVER_MARKERS_DETAIL,
                 r["detail"] == CREDITS_ROLL_DETAIL,
+                _shows_name(r["detail"]),
             )
             for r in self._evidence_query(file_id)
             if r["type"] is not None and r["start_ms"] is not None
@@ -2456,11 +2482,13 @@ class MarkerStore:
         """A cached end-picture share between two files (season audio's check); None when not checked yet."""
         with self._reading() as conn:
             r = conn.execute(
-                "SELECT share FROM season_end_pictures WHERE file_a=? AND file_b=? AND start_ms=? AND end_ms=? "
+                "SELECT share, card_ends FROM season_end_pictures WHERE file_a=? AND file_b=? AND start_ms=? AND end_ms=? "
                 "AND offset_ms=? AND check_version=?",
                 (*key, check_version),
             ).fetchone()
-        return None if r is None else CachedShare(r["share"])
+        if r is None:
+            return None
+        return CachedShare(r["share"], None if r["card_ends"] is None else tuple(json.loads(r["card_ends"])))
 
     def set_end_picture(
         self,
@@ -2468,6 +2496,7 @@ class MarkerStore:
         check_version: int,
         share: float | None,
         *,
+        card_ends_ms: Sequence[int] | None = None,
         identity_a: tuple[int, int],
         identity_b: tuple[int, int],
     ) -> bool:
@@ -2477,6 +2506,7 @@ class MarkerStore:
             key: The files and the stretch compared.
             check_version: The version the share is valid for.
             share: The share of matching frames, None when no frames could be compared.
+            card_ends_ms: Where the cards both files show end, None when they weren't looked for.
             identity_a: ``(size, mtime_ns)`` of the first file as it was decoded.
             identity_b: The same for the second file.
 
@@ -2493,8 +2523,8 @@ class MarkerStore:
                 return False
             conn.execute(
                 "INSERT OR REPLACE INTO season_end_pictures (file_a, file_b, start_ms, end_ms, offset_ms, "
-                "check_version, share) VALUES (?,?,?,?,?,?,?)",
-                (*key, check_version, share),
+                "check_version, share, card_ends) VALUES (?,?,?,?,?,?,?,?)",
+                (*key, check_version, share, None if card_ends_ms is None else json.dumps(list(card_ends_ms))),
             )
         return True
 

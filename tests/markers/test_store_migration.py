@@ -121,6 +121,34 @@ def test_a_v4_database_gains_the_original_title_and_keeps_its_rows(tmp_path):
         store.close()
 
 
+def test_a_database_without_the_shared_cards_gains_them_once_and_keeps_its_shares(tmp_path):
+    path = str(tmp_path / "markers.db")
+    raw = sqlite3.connect(path)
+    for stmt in store_mod._SCHEMA:
+        raw.execute(stmt.replace(",\n        card_ends TEXT", ""))
+    raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '4')")
+    for i in (1, 2):
+        raw.execute(
+            "INSERT INTO files (id, canonical_path, size, mtime_ns, duration_ms, season_key, is_movie, updated_at) "
+            "VALUES (?, ?, 100, 1, 600000, NULL, 0, '2026-09-01T00:00:00+00:00')",
+            (i, f"/m/S01E0{i}.mkv"),
+        )
+    raw.execute(
+        "INSERT INTO season_end_pictures (file_a, file_b, start_ms, end_ms, offset_ms, check_version, share) "
+        "VALUES (1, 2, 0, 26000, 0, 5, 0.5)"
+    )
+    raw.commit()
+    assert "card_ends" not in {r[1] for r in raw.execute("PRAGMA table_info(season_end_pictures)")}
+    raw.close()
+
+    MarkerStore(path).close()
+    store = MarkerStore(path)
+    try:
+        assert store.get_end_picture(store_mod.EndPictureKey(1, 2, 0, 26_000, 0), 5) == store_mod.CachedShare(0.5, None)
+    finally:
+        store.close()
+
+
 def test_opening_a_database_twice_adds_the_original_title_once(tmp_path):
     path = str(tmp_path / "markers.db")
     _schema_4_database_without_original_title(path)

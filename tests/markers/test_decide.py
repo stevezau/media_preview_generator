@@ -17,8 +17,10 @@ from media_preview_generator.markers.decide import (
     HEARD_OPENING_REASON,
     LISTED_PAST_REASON,
     MIN_SEGMENT_MS,
+    NAME_SHOWN_REASON,
     PLAYS_LATER_REASON,
     SEASON_CONFIRMED_REASON,
+    SEASON_CONFIRMED_REASONS,
     UNCONFIRMED_OPENING_REASON,
     DecisionContext,
     DecisionStatus,
@@ -1964,6 +1966,16 @@ class TestShortOpeningAtTheFileStart:
         assert [(m.start_ms, m.end_ms) for m in d.markers] == ([(0, 14_000)] if later else [])
         assert d.reason.startswith(PLAYS_LATER_REASON if later else UNCONFIRMED_OPENING_REASON)
 
+    @pytest.mark.parametrize(("shows_name", "decided"), [(True, True), (False, False), (None, False)])
+    def test_one_with_the_shows_name_on_screen_is_no_logo(self, shows_name, decided):
+        d = self._decide(replace(intro(S.SEASON_AUDIO, 0, 14_000), shows_name=shows_name))
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == ([(0, 14_000)] if decided else [])
+        assert d.reason.startswith(NAME_SHOWN_REASON if decided else UNCONFIRMED_OPENING_REASON)
+
+    def test_a_source_that_disagrees_outweighs_the_name_on_screen(self):
+        named = replace(intro(S.SEASON_AUDIO, 0, 14_000), shows_name=True)
+        assert self._decide(named, intro(S.SKIPDB, 0, 30_000)).markers == ()
+
     @pytest.mark.parametrize(
         ("listed_ms", "end"),
         [(16_000, 15_500), (24_000, 15_500), (26_000, None)],
@@ -1978,7 +1990,7 @@ class TestShortOpeningAtTheFileStart:
 
     def test_no_reason_that_is_read_back_starts_with_another(self):
         """What the season told is found again by how the stored reason starts."""
-        read_back = (SEASON_CONFIRMED_REASON, PLAYS_LATER_REASON, HEARD_OPENING_REASON, COPIED_OPENING_REASON)
+        read_back = (*SEASON_CONFIRMED_REASONS, PLAYS_LATER_REASON, HEARD_OPENING_REASON, COPIED_OPENING_REASON)
         assert not [(a, b) for a in read_back for b in read_back if a is not b and a.startswith(b)]
 
     def test_a_copied_opening_no_other_episode_sounds_like_confirms_nothing(self):
@@ -2554,7 +2566,8 @@ def _ref_confirmed_short_openings(of_type, x):
     """The intros of 10 s or more from the file's first 2 s that confirm the opening: IntroDB's and TheIntroDB's with the
     season audio and SkipDB ones ending within 5 s of them, else season audio's own that end within 1 s of two of the
     season's, else season audio's own of under 20 s that end up to 10 s before one of IntroDB's or TheIntroDB's, else
-    season audio's own that two other episodes play later in the file."""
+    season audio's own that two other episodes play later in the file, else season audio's own with the show's name on
+    screen."""
     d = x.duration_ms
     short = [
         c
@@ -2570,7 +2583,9 @@ def _ref_confirmed_short_openings(of_type, x):
         return by_season
     own = [c for c in short if c.source is S.SEASON_AUDIO]
     past = [c for c in own if any(_ref_end(c, d) <= _ref_end(a, d) <= _ref_end(c, d) + 10_000 for a in crowd)]
-    return [c for c in past if _ref_audio_opening(c, x)] or (own if x.opening_plays_later else [])
+    if by_listing := [c for c in past if _ref_audio_opening(c, x)]:
+        return by_listing
+    return own if x.opening_plays_later else [c for c in own if c.shows_name]
 
 
 def _ref_season_vouches(c, x):
@@ -2642,7 +2657,7 @@ def _ref_short_opening(cands, x):
     if crowd:
         return d
     if any(_ref_season_vouches(c, x) for c in confirmed):
-        return replace(d, reason=f"confirmed by IntroDB or TheIntroDB on two other episodes of the season; {d.reason}")
+        return replace(d, reason=f"two other episodes of the season confirm the opening; {d.reason}")
     if not any(
         c.start_ms < 2_000
         and _ref_times_sane(c, x)
@@ -2650,9 +2665,10 @@ def _ref_short_opening(cands, x):
         for c in of_type
         if c.source in (S.INTRODB, S.THEINTRODB) and _ref_end(c, x.duration_ms) - c.start_ms >= 10_000
     ):
-        return replace(
-            d, reason=f"two other episodes of the show play the same sound after their opening scene; {d.reason}"
-        )
+        why = "the show's name is on screen in the opening season audio found"
+        if x.opening_plays_later:
+            why = "two other episodes of the show play the same sound after their opening scene"
+        return replace(d, reason=f"{why}; {d.reason}")
     return replace(
         d,
         reason=f"IntroDB or TheIntroDB lists an opening that runs on a few seconds past the one season audio found; {d.reason}",
@@ -3166,6 +3182,12 @@ def _random_file(rng):
     return [_without_words(c) for c in cands], x, locked
 
 
+def _drawn_from(*drawn):
+    """The seed of a file's own draws. Without the fields added since that these files don't set, so a new one leaves
+    every seed's files as they were."""
+    return repr(drawn).replace(", shows_name=None", "")
+
+
 def _without_words(c):
     """Credit text as today's reader answers: no words. A credit text answer carrying words is a credits section
     (``test_decide_sections.py``), and the draws name a server in every origin. Applied after the draws, which seed
@@ -3184,7 +3206,7 @@ def _draws_for_the_newer_rules(cands, x, locked):
     or more before its end, and half of those season audio agreeing with that answer or with the chapter (rule 3's
     season audio check).
     """
-    rng = random.Random(repr(("newer-rules", cands, x.duration_ms, x.publish_when, x.source_order)))
+    rng = random.Random(_drawn_from("newer-rules", cands, x.duration_ms, x.publish_when, x.source_order))
     credits_chapters = [c for c in cands if c.type is T.CREDITS and c.source is S.CHAPTERS]
     if credits_chapters and rng.random() < 0.2:
         chosen = max(credits_chapters, key=lambda c: c.start_ms)
@@ -3229,7 +3251,7 @@ def _draws_for_rules_2_3_6_14(cands, x, locked, start_anchor, end_anchor):
     off it) shifted 10-80 s (rule 14).
     """
     # Not the frozenset of enabled types: its order follows string hashing, which changes from run to run.
-    rng = random.Random(repr((cands, x.duration_ms, x.publish_when, x.source_order)))
+    rng = random.Random(_drawn_from(cands, x.duration_ms, x.publish_when, x.source_order))
     duration = x.duration_ms
     if rng.random() < 0.2:
         ended = {}
@@ -3310,7 +3332,7 @@ class TestMatchesReference:
         rng = random.Random(20261222)
         how = collections.Counter()
         sources = (S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS, S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SERVER_MARKERS)
-        for _ in range(3 * FILES):
+        for _ in range(5 * FILES):
             cands = [
                 intro(src, start := rng.choice((0, 0, 1_999, 2_000)), start + rng.choice(range(9_000, 25_001, 1_000)))
                 for src in rng.sample(sources, rng.randint(1, 3))
@@ -3338,6 +3360,8 @@ class TestMatchesReference:
             )
             if not any(c.source is S.SEASON_AUDIO for c in cands) and rng.random() < 0.3:
                 x = replace(x, heard_opening=intro(S.SEASON_AUDIO, 0, rng.choice(range(9_000, 25_001, 1_000))))
+            named = rng.choice((True, True, False, None))
+            cands = [replace(c, shows_name=named) if c.source is S.SEASON_AUDIO else c for c in cands]
             got = decide(cands, x, {})
             assert got == _ref_decide(cands, x, {}), (cands, x)
             assert decide(cands[::-1], x, {}) == got, (cands, x)
@@ -3348,6 +3372,7 @@ class TestMatchesReference:
             SEASON_CONFIRMED_REASON,
             LISTED_PAST_REASON,
             PLAYS_LATER_REASON,
+            NAME_SHOWN_REASON,
             HEARD_OPENING_REASON,
             "sources agree",
         )

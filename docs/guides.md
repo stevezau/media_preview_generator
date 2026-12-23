@@ -1181,7 +1181,10 @@ Season audio compares an episode with the other episodes of its season.
   shorter one gets no intro. If the other episodes that could confirm it haven't been checked yet, the episode gets its
   intro the next time a job checks it. The opening counts as an intro when one of these is true:
   - IntroDB or TheIntroDB agrees with season audio or SkipDB on where it ends.
-  - Season audio finds it, and IntroDB or TheIntroDB lists the same opening for two other episodes of the season.
+  - Season audio finds it, and the show's name appears on screen with no other text during it or in the 2 seconds after
+    it. The worker reads those seconds of the video with the same text detection as credit text.
+  - Season audio finds it, and two other episodes of the season have the same opening with the show's name on screen, or
+    listed by IntroDB or TheIntroDB.
   - Season audio finds it, and IntroDB or TheIntroDB lists an opening for this episode that ends up to 10 seconds later.
     The intro ends where season audio's does.
   - Season audio finds it, and two other episodes of the show play the same sound after an opening scene, at least 20
@@ -1190,9 +1193,11 @@ Season audio compares an episode with the other episodes of its season.
     other episodes of the season play most of the same sound. The intro ends where that sound does.
 - When SkipDB lists such an opening with exactly the same times as IntroDB or TheIntroDB, one copied the other. If at
   least three other episodes of the season can be compared and none has that sound, the episode gets no intro.
+- Title music can run on past the title card into the show. If the opening ends on a different picture in each episode,
+  the intro ends at the last title card the episodes share, up to 8 seconds before the music stops.
 - Some shows start their titles, play clips of the episode, then finish the titles, so a season's episodes share only
-  the first part. When that part lasts 10 to 20 seconds at the very start of the file, the show's other seasons tell
-  where the titles end. Everything up to there counts as one intro if:
+  the first part. When that part starts in the first 10 seconds of the file and lasts 10 to 20 seconds, the show's other
+  seasons tell where the titles end. Everything up to there counts as one intro if:
   - at least two other seasons open with the first part and end the titles within 5 seconds of each other;
   - the titles go on within 20 seconds of the first part for at least 3 seconds, or straight on for at least 5;
   - the whole intro, clips included, lasts 20 seconds or more.

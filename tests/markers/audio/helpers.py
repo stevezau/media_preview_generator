@@ -52,14 +52,16 @@ def noise(seed: int, size: int) -> np.ndarray:
 
 class Audio:
     """Patches ffmpeg (fingerprints), ffprobe of other episodes, the chromaprint check and the end-picture decode (every
-    pair of pictures alike unless ``share`` says otherwise).
+    pair of pictures alike unless ``share`` says otherwise, and sharing no card before the end unless ``cards`` does), and the reading of a short opening's frames (no
+    words on them unless ``words(path)`` gives some).
 
     ``rates`` gives files a video frame rate (the rest have none); ``retimed(path, retime)`` is a file's fingerprint
     with its audio retimed to another speed, and ``fail_retimed`` the files whose retimed fingerprint ffmpeg fails on.
     """
 
     def __init__(self, fail: set[str] | None = None, points=fake_points, share=lambda *_args: 1.0, rates=None,
-                 retimed=None, fail_retimed: set[str] | None = None):  # fmt: skip
+                 retimed=None, fail_retimed: set[str] | None = None, cards=lambda *_args: (),
+                 words=lambda _path: []):  # fmt: skip
         self.computed: list[str] = []
         self.retimes: list[tuple[str, float]] = []
         self.fail = fail or set()
@@ -68,6 +70,9 @@ class Audio:
         self.retimed = retimed
         self.rates = rates or {}
         self.share = share
+        self.cards = cards
+        self.words = words
+        self.read: list[tuple[str, float, dict]] = []  # each opening whose frames were read, to where, and how
         self.compared: list[tuple] = []
         self.worker: list[dict] = []  # each ffmpeg run's pause check and threads
         self.progress: list = []  # each ffmpeg run's progress factory
@@ -75,6 +80,13 @@ class Audio:
     def _share(self, reader, target, partner, start_s, end_s, offset_s):
         self.compared.append((target, partner, start_s, end_s, offset_s))
         return self.share(target, partner, start_s, end_s, offset_s)
+
+    def _card_ends(self, reader, target, partner, start_s, end_s, offset_s):
+        return self.cards(target, partner, start_s, end_s, offset_s)
+
+    def _read_opening(self, path, end_s, **kwargs):
+        self.read.append((path, end_s, kwargs))
+        return self.words(path)
 
     def compute(self, path, duration_ms, *, ffmpeg, cancel_check=None, retime=None, pause_check=None,
                 ffmpeg_threads=None, progress=None):  # fmt: skip
@@ -100,6 +112,8 @@ class Audio:
             patch.object(season, "probe_media", side_effect=self.probe),
             patch.object(season, "chromaprint_ffmpeg", return_value="/usr/lib/jellyfin-ffmpeg/ffmpeg"),
             patch.object(season.end_picture.Reader, "share", autospec=True, side_effect=self._share),
+            patch.object(season.end_picture.Reader, "card_ends", autospec=True, side_effect=self._card_ends),
+            patch.object(season.title_text, "read_opening", side_effect=self._read_opening),
         ]
         for p in self._patches:
             p.start()

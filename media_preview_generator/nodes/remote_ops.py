@@ -509,6 +509,52 @@ def decode_frames(
     return [(float(row["t"]), protocol.decode_array(row["frame"])) for row in result["frames"]]
 
 
+def read_opening(
+    path: str,
+    end_s: float,
+    *,
+    gpu: str | None,
+    gpu_device_path: str | None,
+    gpu_worker: bool,
+    cancel_check: Callable[[], bool] | None = None,
+    pause_check: Callable[[], bool] | None = None,
+    ffmpeg_threads: int | None = None,
+    fallback_callback: Callable[[str], None] | None = None,
+    progress_callback: Callable[..., None] | None = None,
+) -> list[list[str]]:
+    """``markers.audio.title_text.read_opening`` on the node, with the node's own text-detection pool. A node from
+    before this step refuses it, which is reported as a file that can't be read (``FrameDecodeError``)."""
+    from ..markers.credits import frames
+
+    relay = _Relay(
+        (lambda percent, args: progress_callback(percent, *args)) if progress_callback is not None else None,
+        fallback=fallback_callback,
+    )
+    params = {
+        "end_s": float(end_s),
+        "gpu_worker": bool(gpu_worker),
+        "ffmpeg_threads": ffmpeg_threads,
+        "progress": progress_callback is not None,
+    }
+    try:
+        result = run_on_node(
+            protocol.OP_INTRO_TITLE_TEXT,
+            path,
+            params,
+            gpu=_gpu(gpu, gpu_device_path),
+            cancel_check=cancel_check,
+            pause_check=pause_check,
+            progress_callback=relay,
+        )
+    except OSError as exc:
+        raise frames.FrameDecodeError(f"Couldn't read {os.path.basename(path)}: {exc}") from exc
+    except NodeTaskError as exc:
+        if exc.kind == protocol.KIND_REQUEST:
+            raise frames.FrameDecodeError(f"{exc.message} (update the node)") from exc
+        raise _rebuilt(exc, _frame_errors(), lambda: frames.DecodeCancelledError("cancelled")) from exc
+    return [[str(line) for line in lines] for lines in result["words"]]
+
+
 # --- credits.find ----------------------------------------------------------------------------------------------------
 
 

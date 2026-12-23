@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import threading
+from collections import Counter
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -52,6 +53,9 @@ DECODE_FPS = 8
 ALIGNMENTS_S = (0.0, -0.125, 0.125, -0.25, 0.25, -0.375, 0.375)
 PARTNERS = 3
 MIN_SHARE = 0.75
+# How far before a stretch's end its last shared card is looked for: music often runs on past the title card into the
+# show (Top Gear S32's by 2-5 s, Big Love's by 7 s).
+WALK_BACK_S = 8.0
 MIN_CORRELATION = 0.6
 # 64×36 frames whose grey levels vary by less than this are flat (a black or white card): compared by brightness.
 FLAT_STD = 4.0
@@ -183,8 +187,9 @@ def share_alike(times: Sequence[float], target: Frames, target_shift_s: float, p
     return max((share for share in shares if share is not None), default=None)
 
 
-def _share_at(times: Sequence[float], target: Frames, target_shift_s: float, partner: Frames,
-              partner_shift_s: float) -> float | None:  # fmt: skip
+def _compared(times: Sequence[float], target: Frames, target_shift_s: float, partner: Frames,
+              partner_shift_s: float) -> tuple[list[bool | None], list[bool]]:  # fmt: skip
+    """Per instant, whether the two frames match (None without a frame in both), and whether they match on a card."""
     alike: list[bool | None] = []
     card: list[bool] = []  # alike, on a picture that isn't flat
     for t in times:
@@ -196,6 +201,12 @@ def _share_at(times: Sequence[float], target: Frames, target_shift_s: float, par
             same = frames_alike(x, y)
             alike.append(same)
             card.append(same and _card_picture(x))
+    return alike, card
+
+
+def _share_at(times: Sequence[float], target: Frames, target_shift_s: float, partner: Frames,
+              partner_shift_s: float) -> float | None:  # fmt: skip
+    alike, card = _compared(times, target, target_shift_s, partner, partner_shift_s)
     known = [verdict for verdict in alike if verdict is not None]
     if not known:
         return None
@@ -209,6 +220,41 @@ def passes(shares: Sequence[float | None]) -> bool:
     (True when none has any: the check couldn't be made)."""
     known = [share for share in shares if share is not None]
     return not known or float(np.median(known)) >= MIN_SHARE
+
+
+def card_times(start_s: float, end_s: float) -> list[float]:
+    """The instants a stretch's cards are looked for at, in fingerprint time: every half second of its last
+    ``WALK_BACK_S``, with the ``TAIL_S`` before them."""
+    return [float(t) for t in np.arange(max(start_s, end_s - WALK_BACK_S - TAIL_S), end_s, 1.0 / FPS)]
+
+
+def card_ends(times: Sequence[float], target: Frames, target_shift_s: float, partner: Frames,
+              partner_shift_s: float) -> tuple[float, ...]:  # fmt: skip
+    """Where a card both files show for ``END_CARD_INSTANTS`` instants could end, at any one of ``ALIGNMENTS_S``.
+
+    Args:
+        times: :func:`card_times`.
+        target: As :func:`share_alike`.
+        target_shift_s: As :func:`share_alike`.
+        partner: As :func:`share_alike`.
+        partner_shift_s: As :func:`share_alike`.
+
+    Returns:
+        The end of each instant that closes such a card, in fingerprint time, in order.
+    """
+    found: set[float] = set()
+    for moved in ALIGNMENTS_S:
+        _alike, card = _compared(times, target, target_shift_s, partner, partner_shift_s + moved)
+        for i in range(END_CARD_INSTANTS, len(card) + 1):
+            if all(card[i - END_CARD_INSTANTS : i]):
+                found.add(times[i - 1] + 1.0 / FPS)
+    return tuple(sorted(found))
+
+
+def last_shared_card(ends: Sequence[Sequence[float]]) -> float | None:
+    """The latest end of a card that more than half the partners show (:func:`card_ends` of each), or None."""
+    votes = Counter(end for partner in ends for end in partner)
+    return max((end for end, count in votes.items() if 2 * count > len(ends)), default=None)
 
 
 def _shrink(planes: np.ndarray) -> np.ndarray:
@@ -350,7 +396,7 @@ def window(times: Sequence[float], shift_s: float) -> tuple[float, float]:
 
 
 class Reader:
-    """Measures end-picture shares, reading each file's start times and each decoded stretch once.
+    """Measures end-picture shares and shared cards, reading each file's start times and each decoded stretch once.
 
     Only a file that ffprobe and ffmpeg read cleanly gives an answer: a share, or None when there is certainly nothing
     to compare (no video stream, or ffmpeg exited cleanly without frames at the instants). A file that couldn't be read
@@ -407,7 +453,21 @@ class Reader:
             ReadFailedError: ffprobe or ffmpeg couldn't read one of the files (an error, a non-zero exit, a timeout).
             CheckUnavailableError: Cancelled, or earlier ffprobes are still stuck on their files.
         """
-        times = sample_times(start_s, end_s)
+        found = self._both(target, partner, sample_times(start_s, end_s), offset_s)
+        return None if found is None else share_alike(*found)
+
+    def card_ends(self, target: str, partner: str, start_s: float, end_s: float, offset_s: float) -> tuple[float, ...]:
+        """Where a card both files show in the last ``WALK_BACK_S`` of a candidate could end (:func:`card_ends`).
+
+        Args and errors are :meth:`share`'s.
+        """
+        found = self._both(target, partner, card_times(start_s, end_s), offset_s)
+        return () if found is None else card_ends(*found)
+
+    def _both(
+        self, target: str, partner: str, times: list[float], offset_s: float
+    ) -> tuple[list[float], Frames, float, Frames, float] | None:
+        """Both files' frames at the instants, with each one's shift; None when either has no video."""
         own_starts, partner_starts = self._read_starts(target), self._read_starts(partner)
         if not times or not own_starts.has_video or not partner_starts.has_video:
             return None
@@ -415,7 +475,7 @@ class Reader:
         partner_shift = offset_s + partner_starts.audio_offset_s
         own = self._decoded(target, own_starts, times, own_shift)
         theirs = self._decoded(partner, partner_starts, times, partner_shift, partner=True)
-        return share_alike(times, own, own_shift, theirs, partner_shift)
+        return times, own, own_shift, theirs, partner_shift
 
     def _read_starts(self, path: str) -> StreamStarts:
         if path in self._failed:

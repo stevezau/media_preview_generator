@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from media_preview_generator.loudness import analyze
-from media_preview_generator.markers.audio import end_picture, fingerprint
+from media_preview_generator.markers.audio import end_picture, fingerprint, title_text
 from media_preview_generator.markers.credits import detector, frames, textdet_helper
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.protocol import OpError
@@ -354,6 +354,51 @@ class TestEndPicture:
         ops.intro_end_picture(ctx, NODE_PATH, {**self.PARAMS, "download_format": None})
 
         assert seen["download_format"] is None
+
+
+class TestTitleText:
+    PARAMS = {"end_s": 14.5, "gpu_worker": True, "ffmpeg_threads": 2, "progress": True}
+
+    def test_the_words_on_each_frame_go_back_read_with_the_nodes_own_pool(self, ctx, monkeypatch):
+        pool = _Pool()
+        seen = {}
+
+        def fake(path, end_s, **kwargs):
+            seen.update(path=path, end_s=end_s, **kwargs)
+            kwargs["fallback_callback"]("read on the CPU")
+            kwargs["progress_callback"](50.0, 2.0, 4.0, "1.0x", 2.0)
+            return [*kwargs["read_text"](np.zeros((1, 4, 4), dtype=np.uint8)), ["Top Gear"]]
+
+        monkeypatch.setattr(textdet_helper, "get_textdet_pool", lambda: pool)
+        monkeypatch.setattr(title_text, "read_opening", fake)
+        answer = ops.intro_title_text(ctx, NODE_PATH, self.PARAMS)
+
+        assert json.loads(json.dumps(answer)) == {"words": [[], ["Top Gear"]]}
+        assert (seen["path"], seen["end_s"], seen["ffmpeg"], seen["ffmpeg_threads"]) == (
+            NODE_PATH, 14.5, "/node/ffmpeg", 2
+        )  # fmt: skip
+        assert (seen["gpu"], seen["gpu_device_path"]) == GPU
+        ((kind, asked),) = pool.calls
+        assert kind == "text" and (asked["gpu"], asked["gpu_device_path"], asked["gpu_worker"]) == (*GPU, True)
+        assert ctx.progress_calls[-1]["fallbacks"] == ["read on the CPU"]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            frames.DecodeTimeoutError("timed out"),
+            frames.NoDecoderError("no decoder"),
+            textdet_helper.TextDetUnavailableError("no helper"),
+        ],
+    )
+    def test_errors_keep_their_class(self, ctx, monkeypatch, error):
+        def fake(*_args, **_kwargs):
+            raise error
+
+        monkeypatch.setattr(textdet_helper, "get_textdet_pool", _Pool)
+        monkeypatch.setattr(title_text, "read_opening", fake)
+        with pytest.raises(OpError) as raised:
+            ops.intro_title_text(ctx, NODE_PATH, self.PARAMS)
+        assert raised.value.extra["error_type"] == type(error).__name__
 
 
 class _Pool:

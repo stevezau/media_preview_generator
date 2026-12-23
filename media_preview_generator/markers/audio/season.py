@@ -27,7 +27,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from loguru import logger
@@ -41,7 +41,7 @@ from ..decide import (
     LISTED_PAST_OPENING_MS,
     MIN_SEASON_OPENINGS,
     PLAYS_LATER_REASON,
-    SEASON_CONFIRMED_REASON,
+    SEASON_CONFIRMED_REASONS,
     DecisionStatus,
     copied_opening,
     intro_chapter_length_ms,
@@ -50,6 +50,7 @@ from ..decide import (
     listed_opening_ends_ms,
     openings,
     resolve_end_ms,
+    vouched_opening_ends_ms,
 )
 from ..external_ids import FolderNames, ids_from_path, is_extra, same_show_names, season_folder_number
 from ..freeze import Freeze
@@ -61,7 +62,7 @@ from ..season_cache import SeasonCache, SeasonResults
 from ..sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from ..speed import FILM_FPS, PAL_FPS, match_speed, playback_speed, retime_factor
 from ..store import PAIR_VERSION_STEP, EndPictureKey
-from . import POINT_S, end_picture
+from . import POINT_S, end_picture, title_text
 from .fingerprint import (
     FingerprintBusyError,
     FingerprintError,
@@ -107,8 +108,9 @@ if TYPE_CHECKING:
 # v11 the pieces of an opening split by a stretch that differs between episodes, judged as one block, v12 a
 # stretch at the file start at least 20 s long, v13 one of 10-20 s there where nothing else is found, v14 the whole of one
 # whose titles go on after clips, and v15 where the show's other seasons end them, one this season's checks turned down
-# included): stored with its answers, so a change to any of them is decided again.
-SEASON_AUDIO_VERSION = 15
+# included, and v16 one whose music runs on past its last shared card cut there, one that starts within 10 s completed
+# too, and a short one's frames read for the show's name): stored with its answers, so a change to any of them is decided again.
+SEASON_AUDIO_VERSION = 16
 # What a pair's cached runs are versioned by (with the speeds, below): the runs themselves (``season_pair_runs``) last
 # changed with season audio v9, so the pairs matched since stay cached through v11's new picking rules. Bump it with any
 # change to what a pair's runs are.
@@ -148,6 +150,9 @@ RETURN_MAX_GAP_S = 20.0
 # How much longer than the season's episodes another season must play them where nothing interrupts them. The sound of
 # logos just under 20 s often fades out a second or two later (Gangs of London, Wrong Side of the Tracks).
 MIN_LONGER_S = 5.0
+# An opening that starts later than the file's first 2 s counts on its own, but can be the first part of titles too (Top
+# Gear S22E01, after 3.6 s of a channel's ident): the other seasons end one that starts within this.
+MAX_COMPLETED_START_S = 10.0
 # An opening the season's own checks turned down (no dense core, no quorum, another end picture) can still be the first
 # part of titles, but only clips tell: with less than this before the rest, it is the next logo.
 MIN_CLIPS_S = 5.0
@@ -781,12 +786,18 @@ def _block_segment(pieces: Sequence[IntroCandidate]) -> IntroSegment:
 
 
 def _passes_stretch_guards(
-    target: str, pieces: Sequence[IntroCandidate], points: Mapping[str, np.ndarray], min_file_start_s: float
+    target: str,
+    pieces: Sequence[IntroCandidate],
+    points: Mapping[str, np.ndarray],
+    min_file_start_s: float,
+    end_s: float | None = None,
 ) -> bool:
     """Whether a block of pieces passes the guards that don't decode: not shorter than ``min_file_start_s`` at the
     file's start (``FILE_START_S`` above), not cut by the fingerprint window (:func:`cut_by_window`) and with a dense core where one
-    is needed, judged over every piece's partners."""
+    is needed, judged over every piece's partners. ``end_s`` judges the block as if it ended there."""
     segment = _block_segment(pieces)
+    if end_s is not None:
+        segment = segment._replace(end_s=end_s)
     if segment.start_s < FILE_START_S and segment.end_s - segment.start_s < min_file_start_s:
         return False
     if cut_by_window(segment, points[target]):
@@ -804,6 +815,25 @@ def _passes_end_picture(pieces: Sequence[IntroCandidate], end_picture_passes: Ca
     return not end_picture.is_early(segment.start_s) or end_picture_passes(IntroCandidate(segment, pieces[-1].members))
 
 
+def _cut_at_card(
+    target: str,
+    pieces: Sequence[IntroCandidate],
+    points: Mapping[str, np.ndarray],
+    min_file_start_s: float,
+    card_end_s: Callable[[IntroCandidate], float | None],
+) -> IntroSegment | None:
+    """An early block whose end picture differs, up to the last card its partners share: music that runs on past the
+    title card into the show ends over whatever each episode shows there. None without such a card, or when what is
+    left fails the guards."""
+    segment = _block_segment(pieces)
+    if not end_picture.is_early(segment.start_s):
+        return None
+    end_s = card_end_s(IntroCandidate(segment, pieces[-1].members))
+    if end_s is None or not _passes_stretch_guards(target, pieces, points, min_file_start_s, end_s):
+        return None
+    return segment._replace(end_s=end_s)
+
+
 def guarded_pick(
     target: str,
     files: Sequence[str],
@@ -811,6 +841,7 @@ def guarded_pick(
     runs_between: Callable[[str, str], list[Run]],
     *,
     end_picture_passes: Callable[[IntroCandidate], bool],
+    card_end_s: Callable[[IntroCandidate], float | None] | None = None,
 ) -> IntroSegment | None:
     """The best ranked of the v3 matcher's clusters for one episode, with the pieces of its opening, that passes the
     guards (before the silence guard).
@@ -834,18 +865,23 @@ def guarded_pick(
     Where the walk finds nothing, it is done again letting through a stretch of ``MIN_SHORT_OPENING_S`` or more at the
     file's start, so a short one never hides an intro later in the episode.
 
+    With ``card_end_s`` the blocks are cut at their last shared card instead (:func:`_cut_at_card`): for an episode
+    whose blocks all fail the end picture.
+
     Args:
         target: The episode (one of ``files``).
         files: The group, in matching order.
         points: Fingerprint per file (``target``'s and every other file's of ``files``).
         runs_between: Runs for ``(earlier, later)`` (:func:`season_pair_runs`, cached).
         end_picture_passes: The end-picture check of a block starting in the first 30 s (:class:`_EndPictures`).
+        card_end_s: Where the last card such a block shares with its partners ends (:meth:`_EndPictures.card_end_s`);
+            None cuts none.
 
     Returns:
         The block's segment with its support, or None.
     """
     for min_file_start_s in (MIN_FILE_START_LENGTH_S, MIN_SHORT_OPENING_S):
-        segment = _walk(target, files, points, runs_between, end_picture_passes, min_file_start_s)
+        segment = _walk(target, files, points, runs_between, end_picture_passes, min_file_start_s, card_end_s)
         if segment is not None:
             return segment
     return None
@@ -858,8 +894,10 @@ def _walk(
     runs_between: Callable[[str, str], list[Run]],
     end_picture_passes: Callable[[IntroCandidate], bool],
     min_file_start_s: float,
+    card_end_s: Callable[[IntroCandidate], float | None] | None,
 ) -> IntroSegment | None:
-    """:func:`guarded_pick`'s walk over the clusters, with one shortest length at the file's start."""
+    """:func:`guarded_pick`'s walk over the clusters, with one shortest length at the file's start. With
+    ``card_end_s``, the first block that can be cut is taken."""
     others = len(files) - 1
     candidates = list(dict.fromkeys(intro_candidates(file_hits(target, files, runs_between))))
     memo: dict = {}
@@ -878,7 +916,11 @@ def _walk(
         if not has_quorum(candidate):
             return None
         pieces = _assemble(candidate, candidates, has_quorum)
-        if _passes_stretch_guards(target, pieces, points, min_file_start_s) and (
+        if card_end_s is not None:
+            cut = _cut_at_card(target, pieces, points, min_file_start_s, card_end_s)
+            if cut is not None:
+                return cut
+        elif _passes_stretch_guards(target, pieces, points, min_file_start_s) and (
             _passes_end_picture(pieces, end_picture_passes) or (len(pieces) > 1 and passes([candidate]))
         ):
             break
@@ -988,8 +1030,10 @@ def season_intro(
     runs_between: Callable[[str, str], list[Run]],
     *,
     end_picture_passes: Callable[[IntroCandidate], bool],
+    card_end_s: Callable[[IntroCandidate], float | None] | None = None,
 ) -> IntroSegment | None:
-    """One episode's intro from its group: :func:`guarded_pick`, unless it is mostly silence.
+    """One episode's intro from its group: :func:`guarded_pick`, unless it is mostly silence. Where that gives none, an
+    early block that failed only its end picture is taken up to the last card it shares.
 
     Args:
         target: The episode (one of ``files``).
@@ -997,14 +1041,18 @@ def season_intro(
         points: Fingerprint per file (``target``'s and every other file's of ``files``).
         runs_between: Runs for ``(earlier, later)`` (:func:`season_pair_runs`, cached).
         end_picture_passes: The end-picture check of a cluster starting in the first 30 s (:class:`_EndPictures`).
+        card_end_s: As :func:`guarded_pick`; None never cuts a block.
 
     Returns:
         The intro with its support, or None.
     """
-    segment = guarded_pick(target, files, points, runs_between, end_picture_passes=end_picture_passes)
-    if segment is not None and _mostly_silence(points[target], segment):
-        return None
-    return segment
+    for cut_at in (None, card_end_s) if card_end_s is not None else (None,):
+        segment = guarded_pick(
+            target, files, points, runs_between, end_picture_passes=end_picture_passes, card_end_s=cut_at
+        )
+        if segment is not None and not _mostly_silence(points[target], segment):
+            return segment
+    return None
 
 
 @dataclass(frozen=True)
@@ -1299,8 +1347,8 @@ def season_intro_chapter_limit(ctx: PipelineContext, canonical_path: str) -> int
 def season_opening_ends(
     ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate], enabled: Collection[str]
 ) -> tuple[tuple[int, ...], ...]:
-    """Where the openings IntroDB or TheIntroDB lists for the season's other episodes end
-    (``DecisionContext.season_opening_ends_ms``).
+    """Where the openings of the season's other episodes end that are known to be titles: IntroDB or TheIntroDB lists
+    them, or they show the show's name (``DecisionContext.season_opening_ends_ms``).
 
     Read only for a file whose season audio found an opening, the one answer they can confirm. An episode checked
     before its season's others were counts them the next time a job checks it. An opening they confirmed before stays
@@ -1326,7 +1374,7 @@ def season_opening_ends(
     ]
     if not found:
         return ()
-    if (before := _intro_decided_for(ctx, rec, SEASON_CONFIRMED_REASON)) is not None:
+    if (before := _intro_decided_for(ctx, rec, *SEASON_CONFIRMED_REASONS)) is not None:
         # The marker's end can be another agreeing source's, so season audio's own still counts within their tolerance.
         agreed = [end for end in found if abs(end - before.end_ms) <= INTRO_END_TOLERANCE_MS]
         return (tuple(agreed),) * MIN_SEASON_OPENINGS
@@ -1337,9 +1385,9 @@ def season_opening_ends(
             episode = season_and_episode(path) if path in group else None
             if episode is None or episode == own:
                 continue
-            listed = listed_opening_ends_ms([c for c in answers if c.source.value in enabled], duration_ms)
-            if listed:
-                ends[episode] = (*ends.get(episode, ()), *listed)
+            vouched = vouched_opening_ends_ms([c for c in answers if c.source.value in enabled], duration_ms)
+            if vouched:
+                ends[episode] = (*ends.get(episode, ()), *vouched)
     return tuple(ends.values())
 
 
@@ -1513,13 +1561,13 @@ def opening_plays_later(
     return len(later) >= MIN_SEASON_OPENINGS
 
 
-def _intro_decided_for(ctx: PipelineContext, rec: FileRecord, reason: str) -> Marker | None:
-    """The file's stored intro (these rules decide one) when its decision's reason starts with this one. A forced run
+def _intro_decided_for(ctx: PipelineContext, rec: FileRecord, *reasons: str) -> Marker | None:
+    """The file's stored intro (these rules decide one) when its decision's reason starts with one of these. A forced run
     checks the other episodes again instead."""
     if ctx.force:
         return None
     before = ctx.store.get_decisions(rec.id).get(MarkerType.INTRO)
-    if before is None or before.status is not DecisionStatus.DECIDED or not before.reason.startswith(reason):
+    if before is None or before.status is not DecisionStatus.DECIDED or not before.reason.startswith(reasons):
         return None
     return next(iter(ctx.store.get_markers(rec.id).get(MarkerType.INTRO, ())), None)
 
@@ -1858,8 +1906,8 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
     both openings that don't provably rule out an intro) — one of this episode's, one that tells a file at another
     frame rate which speed its audio plays at (:func:`clock_by_audio`, pairs of other episodes included), or one of
     other episodes that the quorum of a second opening asks for (:func:`matcher.meets_opening_quorum`) — or while
-    the season step would meet a cluster starting in the first 30 s whose end picture isn't checked yet (decoding is a
-    worker's job). That last question is the season step itself, run here with the end-picture check reading only
+    the season step would meet a cluster starting in the first 30 s whose end picture isn't checked yet, or answer with
+    a short opening whose frames weren't read for the show's name (decoding is a worker's job). That last question is the season step itself, run here with the end-picture check reading only
     markers.db: the pairs it matches are cached for the detector, whichever thread it then runs on. Otherwise matching
     is cheap enough to run inline. A sibling ffmpeg or ffprobe failed on lately doesn't count: the step leaves it out,
     or keeps it at an unknown speed.
@@ -1925,12 +1973,17 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
     ):
         return True
     try:
-        _intro(ctx, target, matching, records, _EndPictures(ctx, rec, records, decode=False), inline=True)
+        segment = _intro(ctx, target, matching, records, _EndPictures(ctx, rec, records, decode=False), inline=True)
     except (_EndPictureUncheckedError, _SlowPairError):
         return True
     except end_picture.CheckUnavailableError:
         return False  # this episode's own file couldn't be read lately: the detector gives up without decoding
-    return False
+    if segment is None or matching.source is not Source.SEASON_AUDIO:
+        return False
+    if _may_be_a_first_part(segment):
+        segment, _of_the_others = _whole_opening(ctx, rec, view, points[target], segment)
+    found = _with_stored_times(ctx, rec, _candidate(cast(IntroSegment, segment), 1, matching.source))
+    return is_short_opening(found, rec.duration_ms or 0) and _name_read_before(ctx, rec, found) is None
 
 
 def frame_rate_of(
@@ -2189,10 +2242,22 @@ class _EndPictures:
             progress_callback=progress_callback,
         )
         self._shares: dict[EndPictureKey, float | None] = {}
+        self._cards: dict[EndPictureKey, tuple[int, ...]] = {}
 
     def __call__(self, candidate: IntroCandidate) -> bool:
+        return end_picture.passes([share for _key, share in self._shares_of(candidate)])
+
+    def card_end_s(self, candidate: IntroCandidate) -> float | None:
+        """Where the last card the partners share before the candidate's end ends (:func:`end_picture.last_shared_card`),
+        in the episode's own seconds; None when they share none. Looked for once per file pair, like the shares."""
+        ends = [self._cards[key] for key, share in self._shares_of(candidate, cards=True) if share is not None]
+        end_ms = end_picture.last_shared_card(ends)
+        return None if end_ms is None else end_ms / 1000
+
+    def _shares_of(self, candidate: IntroCandidate, *, cards: bool = False) -> list[tuple[EndPictureKey, float | None]]:
+        """Each compared partner's share, measured where it isn't cached; with ``cards``, its shared cards too."""
         segment = candidate.segment
-        shares: list[float | None] = []
+        shares: list[tuple[EndPictureKey, float | None]] = []
         unread = False
         for hit in end_picture.partners(candidate.members):
             partner = self._records[hit.partner]
@@ -2204,11 +2269,13 @@ class _EndPictures:
                 round(segment.end_s * 1000),
                 round(offset_s * 1000),
             )
-            if key not in self._shares:
+            if key not in self._shares or (cards and key not in self._cards):
                 cached = None if self._ctx.force else self._ctx.store.get_end_picture(key, end_picture.CHECK_VERSION)
                 if cached is not None:
                     self._shares[key] = cached.share
-                else:
+                    if cached.card_ends_ms is not None:
+                        self._cards[key] = cached.card_ends_ms
+                if key not in self._shares or (cards and key not in self._cards):
                     if self._failed_lately(self._target):
                         raise end_picture.CheckUnavailableError(
                             f"{os.path.basename(self._target.canonical_path)} couldn't be read for its end picture "
@@ -2220,7 +2287,7 @@ class _EndPictures:
                     if not self._decode:
                         raise _EndPictureUncheckedError(os.path.basename(self._target.canonical_path))
                     try:
-                        self._shares[key] = self._measure(key, segment, partner, offset_s)
+                        self._measure(key, segment, partner, offset_s, cards=cards)
                     except end_picture.ReadFailedError as exc:
                         failed = self._target if exc.path == self._target.canonical_path else partner
                         # A GPU attempt's failure isn't the file's: remembered, it refused the worker's CPU rerun. Nor
@@ -2231,13 +2298,13 @@ class _EndPictures:
                             raise end_picture.CheckUnavailableError(str(exc)) from exc
                         unread = True
                         continue
-            shares.append(self._shares[key])
-        if unread and all(share is None for share in shares):
+            shares.append((key, self._shares[key]))
+        if unread and all(share is None for _key, share in shares):
             raise end_picture.CheckUnavailableError(
                 f"the end picture of {os.path.basename(self._target.canonical_path)} has no partner to compare with: "
                 "its partners couldn't be read lately"
             )
-        return end_picture.passes(shares)
+        return shares
 
     def _failed_lately(self, rec: FileRecord) -> bool:
         if self._ctx.force:
@@ -2249,19 +2316,23 @@ class _EndPictures:
         now = self._ctx.now()
         self._ctx.store.record_end_picture_failure(_identity_of(rec), now, forget_before=now - END_PICTURE_RETRY)
 
-    def _measure(self, key: EndPictureKey, segment: IntroSegment, partner: FileRecord, offset_s: float) -> float | None:
+    def _measure(
+        self, key: EndPictureKey, segment: IntroSegment, partner: FileRecord, offset_s: float, *, cards: bool
+    ) -> None:
         self._phase("Comparing the intro's end picture…")
-        share = self._reader.share(
-            self._target.canonical_path, partner.canonical_path, segment.start_s, segment.end_s, offset_s
-        )
+        stretch = (self._target.canonical_path, partner.canonical_path, segment.start_s, segment.end_s, offset_s)
+        if key not in self._shares:
+            self._shares[key] = self._reader.share(*stretch)
+        if cards:
+            self._cards[key] = tuple(round(end_s * 1000) for end_s in self._reader.card_ends(*stretch))
         self._ctx.store.set_end_picture(
             key,
             end_picture.CHECK_VERSION,
-            share,
+            self._shares[key],
+            card_ends_ms=self._cards.get(key),
             identity_a=(self._target.size, self._target.mtime_ns),
             identity_b=(partner.size, partner.mtime_ns),
         )
-        return share
 
 
 def _intro(
@@ -2308,14 +2379,94 @@ def _intro(
             )
         return read[(first, second)]
 
+    def card_end_s(candidate: IntroCandidate) -> float | None:
+        end_s = end_pictures.card_end_s(in_own_times(candidate, target, clock.factors))
+        return None if end_s is None else end_s / clock.factors.get(target, 1.0)
+
     segment = season_intro(
         target,
         matching.files,
         points,
         runs_between,
         end_picture_passes=lambda candidate: end_pictures(in_own_times(candidate, target, clock.factors)),
+        card_end_s=card_end_s,
     )
     return None if segment is None else in_own_time(segment, clock.factors.get(target))
+
+
+def _may_be_a_first_part(opening: IntroSegment) -> bool:
+    """Whether an opening can be the first part of titles the show's other seasons end (:func:`_whole_opening`)."""
+    return opening.start_s < MAX_COMPLETED_START_S and opening.end_s - opening.start_s < MIN_FILE_START_LENGTH_S
+
+
+def _name_read_before(ctx: PipelineContext, rec: FileRecord, opening: Candidate) -> bool | None:
+    """Whether the show's name is on screen in this short opening, from the file's stored answer; None when this version
+    hasn't read these frames, or a re-detect is forced."""
+    if ctx.force or ctx.store.evidence_version(rec.id, opening.source) != SEASON_AUDIO_ANSWER_VERSION:
+        return None
+    same = (opening.source, opening.start_ms, opening.end_ms)
+    stored = (c for c in ctx.store.get_evidence(rec.id) if (c.source, c.start_ms, c.end_ms) == same)
+    return next((c.shows_name for c in stored), None)
+
+
+def _name_on_screen(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    opening: Candidate,
+    *,
+    gpu: str | None,
+    gpu_device_path: str | None,
+    gpu_worker: bool,
+    cancel_check: Callable[[], bool] | None,
+    pause_check: Callable[[], bool] | None,
+    ffmpeg_threads: int | None,
+    fallback_callback: Callable[[str], None] | None,
+    progress_callback: WorkerProgress | None,
+) -> bool | None:
+    """Whether the show's name is on screen in a short opening (:mod:`.title_text`), read on the worker's device; None
+    when its frames can't be read now: the opening is stored without an answer, and the next run reads them again.
+
+    Raises:
+        DetectorUnavailableError: Cancelled.
+    """
+    from ...nodes import remote_ops
+    from ...nodes.executor import current_placement
+    from ..credits import frames
+    from ..credits.textdet_helper import TextDetCancelledError, TextDetUnavailableError, get_textdet_pool
+    from ..pipeline import DetectorUnavailableError
+
+    end_s = cast(int, opening.end_ms) / 1000
+    common: dict[str, Any] = {
+        "gpu": gpu,
+        "gpu_device_path": gpu_device_path,
+        "cancel_check": cancel_check,
+        "pause_check": pause_check,
+        "ffmpeg_threads": ffmpeg_threads,
+        "fallback_callback": fallback_callback,
+        "progress_callback": progress_callback,
+    }
+    try:
+        if current_placement() is not None:
+            words = remote_ops.read_opening(rec.canonical_path, end_s, gpu_worker=gpu_worker, **common)
+        else:
+            read_text = functools.partial(
+                get_textdet_pool().read_text,
+                gpu=gpu,
+                gpu_device_path=gpu_device_path,
+                gpu_worker=gpu_worker,
+                on_cpu=fallback_callback,
+                cancel_check=cancel_check,
+            )
+            ffmpeg = getattr(ctx.config, "ffmpeg_path", None) or "ffmpeg"
+            words = title_text.read_opening(rec.canonical_path, end_s, ffmpeg=ffmpeg, read_text=read_text, **common)
+    except (frames.DecodeCancelledError, TextDetCancelledError) as exc:
+        raise DetectorUnavailableError("cancelled") from exc
+    except (frames.FrameDecodeError, TextDetUnavailableError) as exc:
+        if cancel_check and cancel_check():
+            raise DetectorUnavailableError("cancelled") from exc
+        logger.info("Couldn't look for the show's name in {}: {}", os.path.basename(rec.canonical_path), exc)
+        return None
+    return title_text.shows_name(words, rec.canonical_path, rec.original_title)
 
 
 def _whole_opening(
@@ -2454,7 +2605,8 @@ def detect_season_audio(
 
     A sibling ffmpeg can't fingerprint is remembered, and other episodes' steps leave it out for a day while it stays
     unchanged; this episode's own fingerprint is always tried. A cluster starting in the first 30 s whose end picture
-    isn't checked yet is decoded here (:class:`_EndPictures`).
+    isn't checked yet is decoded here (:class:`_EndPictures`), and a short opening's frames are read for the show's name
+    (:func:`_name_on_screen`).
 
     Args:
         rec: The episode (its identity matches the disk: the pipeline just checked).
@@ -2469,7 +2621,8 @@ def detect_season_audio(
         ffmpeg_threads: The GPU worker's own ``ffmpeg_threads``, for its end-picture decodes (its fingerprints are CPU
             work, at ffmpeg's own thread count); None on a CPU worker (ffmpeg's own thread count, as previews).
         fallback_callback: Shows on the worker's row that an end-picture decode fell back to the CPU.
-        gpu_worker: Unused (no text detection here); every detector gets it (``LocalDetectorSpec.detect``).
+        gpu_worker: Whether the worker is a GPU worker, for the text detection a short opening's frames are read with
+            (``TextDetectorPool.detect_boxes``).
         progress_callback: The worker row's progress callback; each fingerprint and end-picture decode reports its own
             percent, speed and ETA through it (:class:`..progress.StepProgress`).
 
@@ -2614,19 +2767,24 @@ def detect_season_audio(
             turned_down = turned_down_opening(rec.canonical_path, matching.files, matching.points)
             factor = matching.clock.factors.get(rec.canonical_path)
             opening = None if turned_down is None else in_own_time(turned_down, factor)
-        if (
-            opening is not None
-            and opening.start_s < FILE_START_S
-            and opening.end_s - opening.start_s < MIN_FILE_START_LENGTH_S
-        ):
+        if opening is not None and _may_be_a_first_part(opening):
             segment, of_the_others = _whole_opening(
                 ctx, rec, view, points[rec.canonical_path], opening, turned_down=segment is None
             )
     if segment is not None:
         segment_match = cast(_Matching, matching)
-        candidates.append(
-            _with_stored_times(ctx, rec, _candidate(segment, len(segment_match.files) - 1, segment_match.source))
-        )
+        found = _with_stored_times(ctx, rec, _candidate(segment, len(segment_match.files) - 1, segment_match.source))
+        if found.source is Source.SEASON_AUDIO and is_short_opening(found, rec.duration_ms or 0):
+            shown = _name_read_before(ctx, rec, found)
+            if shown is None:
+                phase("Reading the opening's text…")
+                shown = _name_on_screen(
+                    ctx, rec, found, gpu=gpu, gpu_device_path=gpu_device_path, gpu_worker=gpu_worker or gpu is not None,
+                    cancel_check=cancel_check, pause_check=pause_check, ffmpeg_threads=ffmpeg_threads,
+                    fallback_callback=fallback_callback, progress_callback=progress_callback,
+                )  # fmt: skip
+            found = replace(found, shows_name=shown)
+        candidates.append(found)
 
     # Every file read for the match (the previous season's included, which _matching adds to records) but one left out
     # for want of its retimed fingerprint: that one enters the signature as it is, so its fingerprint made later makes
