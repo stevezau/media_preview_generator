@@ -585,6 +585,18 @@ class TestOpeningPieces:
     def test_the_card_after_a_presenters_words_ends_them(self):
         assert self._pieces(self._episodes(2)) == [(0, 15, 19)]
 
+    @pytest.mark.parametrize("later_s", [0.0, 20.0], ids=["both-cut-off", "the-others-cut-off"])
+    def test_titles_longer_than_what_is_compared_run_to_their_end(self, later_s):
+        """The Pacific: 155 s, where 75 s of each file are compared."""
+        own, *others = (noise(n, N_POINTS) for n in range(4))
+        for n, body in enumerate((own, *others)):
+            Plant(START, later_s if n else 0.0, 150.0).into(body, 0)
+        assert self._pieces(others, own) == [(0, 0, 150)]
+
+    def test_another_copy_of_the_episode_tells_nothing(self):
+        own = _talked_over("/tv/own.mkv")
+        assert self._pieces([own.copy(), own.copy()], own) == []
+
     def test_two_other_episodes_must_end_alike(self):
         assert self._pieces([*self._episodes(1), noise(9, N_POINTS)]) == []
 
@@ -719,6 +731,11 @@ class TestTitlesAfterAScene:
         for body in others:
             Plant(LATER, theirs_s, 9.0).into(body, 0)
         assert self._found(*others) == found
+
+    def test_titles_the_others_play_on_past_that_run_to_their_end(self):
+        assert self._found(
+            *self._episodes(2, length_s=100.0), own=_after_a_scene("/tv/S01E01.mkv", length_s=100.0)
+        ) == [(100, 200, 2)]
 
     def test_the_two_most_of_them_play_are_read(self):
         own, others = _after_a_scene("/tv/S01E01.mkv"), self._episodes(4)

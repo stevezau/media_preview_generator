@@ -1011,6 +1011,24 @@ def _head(points: np.ndarray) -> np.ndarray:
     return points[: round(OPENING_HEAD_S / POINT_S)]
 
 
+def _runs_from_heads(own: np.ndarray, own_head: np.ndarray, other: np.ndarray, least_s: float) -> list[Run]:
+    """The runs of ``own_head`` and another episode's head, to where their sound stops being alike when a head cuts them
+    off (The Pacific's titles last 155 s). One longer than any intro is another copy of the episode, and left out."""
+    runs, longest = [], round(MAX_INTRO_MS / 1000 / POINT_S)
+    for run in pair_runs(own_head, _head(other), least_s):
+        if max(run.a_end_s - len(own_head) * POINT_S, run.b_end_s - OPENING_HEAD_S) > -PIECE_END_TOLERANCE_S:
+            a, b = (own[round(run.a_start_s / POINT_S) :], other[round(run.b_start_s / POINT_S) :])
+            n = min(len(a), len(b), longest)
+            alike = np.flatnonzero(popcount32(a[:n] ^ b[:n]) <= MAX_BIT_DIFF)
+            breaks = np.flatnonzero(np.diff(alike) > GAP_PTS)
+            last = int(alike[breaks[0]] if len(breaks) else alike[-1])
+            if last >= longest - GAP_PTS:
+                continue
+            run = run._replace(a_end_s=run.a_start_s + last * POINT_S, b_end_s=run.b_start_s + last * POINT_S)
+        runs.append(run)
+    return runs
+
+
 def _shares_opening(run: Run, opening: IntroSegment) -> bool:
     shared_s = min(run.a_end_s, opening.end_s) - max(run.a_start_s, opening.start_s)
     return shared_s >= SAME_OPENING_SHARE * (opening.end_s - opening.start_s)
@@ -1102,9 +1120,9 @@ def opening_pieces(own: np.ndarray, others: Iterable[np.ndarray]) -> list[Openin
         The pieces ending at least ``MIN_SHORT_OPENING_S`` after the opening starts, within ``PIECE_END_TOLERANCE_S`` of
         where ``MIN_SEASON_OPENINGS`` of the others end one.
     """
-    own, heads = _head(own), [_head(other) for other in others]
-    return _ending_alike(own, [_pieces_shared(own, other) for other in heads]) or _ending_alike(
-        own, _pieces_after_a_shared_start(own, heads)
+    others = list(others)
+    return _ending_alike(own, [_pieces_shared(own, other) for other in others]) or _ending_alike(
+        own, _pieces_after_a_shared_start(own, others)
     )
 
 
@@ -1127,8 +1145,8 @@ def _ending_alike(own: np.ndarray, shared: Sequence[Sequence[OpeningPiece]]) -> 
 
 def _pieces_after_a_shared_start(own: np.ndarray, others: Sequence[np.ndarray]) -> list[list[OpeningPiece]]:
     """The later pieces of an opening whose first moments ``MIN_SEASON_OPENINGS`` episodes share, whichever episodes
-    share the pieces: each other episode's, at about the same time in both files (their heads)."""
-    runs = [pair_runs(own, other, PIECE_START_MIN_RUN_S) for other in others]
+    share the pieces: each other episode's, at about the same time in both files (from their heads)."""
+    runs = [_runs_from_heads(own, _head(own), other, PIECE_START_MIN_RUN_S) for other in others]
     starts = [
         next((run for run in of_one if max(run.a_start_s, run.b_start_s) < FILE_START_S), None) for of_one in runs
     ]
@@ -1150,9 +1168,9 @@ def _pieces_after_a_shared_start(own: np.ndarray, others: Sequence[np.ndarray]) 
 
 
 def _pieces_shared(own: np.ndarray, other: np.ndarray) -> list[OpeningPiece]:
-    """The stretches of one opening two episodes share (their heads): the first, and those that follow it the same
+    """The stretches of one opening two episodes share (from their heads): the first, and those that follow it the same
     distance on in both, each within ``RETURN_MAX_GAP_S`` of the one before."""
-    runs = sorted(pair_runs(own, other, PIECE_MIN_RUN_S), key=lambda run: run.a_start_s)
+    runs = sorted(_runs_from_heads(own, _head(own), other, PIECE_MIN_RUN_S), key=lambda run: run.a_start_s)
     first = next((run for run in runs if max(run.a_start_s, run.b_start_s) < MAX_NAMED_START_S), None)
     if first is None:
         return []
@@ -1205,7 +1223,7 @@ def season_titles(
         return None
     _count, minus_start_s, alike = max(places, key=lambda place: place[:2])
     pieces = [
-        opening_pieces(heads[n], [*heads[:n], *heads[n + 1 :], *others][:MAX_GROUP_EPISODES])
+        opening_pieces(siblings[n], [*siblings[:n], *siblings[n + 1 :], *others][:MAX_GROUP_EPISODES])
         for n in sorted(alike)[:MAX_SIBLINGS_ASKED]
     ]
     ends_s = [[piece.end_s - minus_start_s for piece in found if piece.start_s < FILE_START_S] for found in pieces]
@@ -1244,9 +1262,9 @@ def titles_after_a_scene(own: np.ndarray, others: Iterable[np.ndarray]) -> list[
         Up to ``MAX_LATER_TITLES_READ`` stretches that at least ``MIN_SEASON_OPENINGS`` of the others end alike, from
         where that many of them start it.
     """
-    own = own[: round(LATER_TITLES_WITHIN_S / POINT_S)]
+    first = own[: round(LATER_TITLES_WITHIN_S / POINT_S)]
     played = [
-        [run for run in pair_runs(own, _head(other), LATER_TITLES_MIN_RUN_S) if run.a_start_s >= FILE_START_S]
+        [r for r in _runs_from_heads(own, first, other, LATER_TITLES_MIN_RUN_S) if r.a_start_s >= FILE_START_S]
         for other in others
     ]
     found: list[OpeningPiece] = []

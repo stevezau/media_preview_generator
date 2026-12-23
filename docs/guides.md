@@ -1239,7 +1239,7 @@ Season audio compares an episode with the other episodes of its season.
   must end their titles within 3 seconds of a moment when the show's name is on screen in this episode. The intro ends
   as the name leaves the screen.
 - If that finds no intro either, season audio looks for titles that follow a scene in the first 10 minutes. A stretch of
-  at least 6 seconds counts as the intro if two other episodes of the show play it in their first 75 seconds, and the
+  at least 6 seconds counts as the intro if two other episodes of the show start it in their first 75 seconds, and the
   show's name is on screen during it with no other text. Only the two stretches that the most episodes play are checked
   for the name.
 - An intro found by the show's name on screen is used only when the other sources don't settle on one. When they do,
