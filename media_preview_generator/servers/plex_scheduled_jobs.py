@@ -154,8 +154,7 @@ def plex_library_state(
 def read_settings(server: PlexServer, *, fresh: bool = False) -> PlexJobSettings | None:
     """Plex's job settings, cached for fifteen minutes per server; None when Plex can't be read.
 
-    ``fresh`` skips the cached value and asks Plex. Only a successful read replaces the cache, so a failed fresh
-    read returns the older cached value (None when there is none).
+    ``fresh`` skips the cached value and asks Plex. Only a successful read replaces the cache.
     """
     if not fresh:
         cached = cached_settings(server.id)
@@ -166,7 +165,7 @@ def read_settings(server: PlexServer, *, fresh: bool = False) -> PlexJobSettings
         settings = _settings_from_prefs(prefs, read_library_prefs(server))
     except Exception as exc:
         logger.debug("Plex job settings unavailable for {}: {}", server.name, exc)
-        return cached_settings(server.id) if fresh else None
+        return None
     with _cache_lock:
         _cache[server.id] = (time.monotonic(), settings)
     return settings

@@ -1889,8 +1889,8 @@ thumbnails, loudness, voice activity or Intro & Credits. There is one card per s
 - A file a job found broken (a protected or unknown video codec, no frames, damaged audio, no readable length) counts as
   **can't be read** until the file changes. Loudness doesn't count files with no audio.
 - **Off for this library** means the feature is turned off in Servers. **Not used for films** is Intro on a movie
-  library. **Plex only** is Loudness or Voice on Emby or Jellyfin. **Movies and TV only** is Intro, Credits,
-  Loudness or Voice on a Plex Photo library.
+  library. **Plex only** is Loudness or Voice on Emby or Jellyfin. **Movies and TV only** is Chapters, Intro,
+  Credits, Loudness or Voice on a Plex Photo library.
 - Click a number to list those files. From the list you can open a file in the Inspector, or start the matching job
   (previews, loudness, voice activity or Intro & Credits) for exactly those files. Past 1,000 files, the job covers the whole library.
   Chapters starts preview jobs for exactly those files, and existing previews are skipped.
@@ -2548,8 +2548,9 @@ These rules cover what the table and the list above leave open.
 #### Server markers
 
 - Once credits are decided, a server's own credits start can move this app's later: when none of that server's markers
-  covers the decided start and one starts more than 10 seconds after it. The job log then says "start moved to the
-  server's own marker". Intro ends never move this way.
+  covers the decided start and one starts more than 10 seconds after it. On an episode whose credits only online
+  databases found, 5 seconds is enough. The job log then says "start moved to the server's own marker". Intro ends
+  never move this way.
 - Season audio and a server's own marker never confirm each other. When only those two have an intro and they disagree,
   the server keeps its own.
 - Markers a Jellyfin or Emby plugin imported from an online database (an AniSkip importer, say) count with the online
@@ -6042,8 +6043,8 @@ Yes. On the **Servers** page, click **Edit** on a server and use its **Libraries
 ### Can I make previews for videos in a Plex Photo library?
 
 Yes. Switch on **Previews** for it on the server's **Libraries** tab (**Servers → Edit**). Photo libraries start off.
-The videos get previews and the photos are skipped. Intro & Credits, loudness analysis and voice activity don't run on
-Photo libraries.
+The videos get previews and the photos are skipped. Chapter thumbnails, Intro & Credits, loudness analysis and voice
+activity don't run on Photo libraries.
 
 Phone videos are often short: at the default 10 seconds, a 15-second video gets one or two thumbnails. A lower
 **Thumbnail interval** (**Settings → Processing options**) gives more, and it applies to every library.

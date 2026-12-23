@@ -27,6 +27,14 @@ _PLAIN_SPREAD = 3
 # only its next neighbours (Brooklyn Nine-Nine S03E14's night scene: 8 of 40 frames plain without it, none with it).
 _DARK = 20
 _DARK_SPREAD = 1
+# A dark card's ground is one shade all over. In a night scene no shade holds half the picture and parts are a little
+# lighter: at most 33% and at least 17% on people in the dark (Brooklyn Nine-Nine S03E14 and S03E18, The Son S02E08).
+# Grey and black pages of names have nothing a little lighter, and names that glow (Looking S02E02) leave 67% one shade.
+# In the middle of 260 other episodes, dark footage is at up to 43% one shade.
+_NIGHT = 24
+_LITTLE_LIGHTER = 12
+NIGHT_SHARE = 0.1
+ONE_SHADE_SHARE = 0.5
 # Credits that open on cards are read no further: more than this share of their first seconds is plain.
 OPENING_S = 6
 OPENING_CARDS_SHARE = 0.4
@@ -61,8 +69,9 @@ _SAME_SHOT = 0.6
 # quarter of seconds, is 4 to 54% of the frame's. Pages of names over a backdrop or clips are 57 to 94% (12 credits).
 PAGE_HEIGHT_SHARE = 0.55
 PAGES_SHARE = 0.25
-# A frame flatter than this is black or a plain card, which looks the same everywhere.
-_FLAT = 8
+# A frame flatter than this is black or a plain card, which looks the same everywhere. People at night are at 5 to 7
+# (The Son S02E08).
+_FLAT = 4
 _MIN_BEFORE = 3
 _LAYOUT_ROWS, _LAYOUT_COLUMNS = 18, 32
 # The credits left after the scene must be worth a marker (``decide.MIN_SEGMENT_MS``).
@@ -86,11 +95,46 @@ def is_plain(plane: np.ndarray) -> bool:
     return plain >= PLAIN_SHARE * plane.size
 
 
+def shows_cards(planes: Sequence[np.ndarray]) -> list[bool]:
+    """Which seconds show a card (:func:`is_plain`) and not a night scene, which is as plain. A lone dark second is a
+    scene fading to black, not a night scene (Bunheads S01E17).
+
+    Args:
+        planes: One uint8 luma plane a second.
+    """
+    plain = [is_plain(plane) for plane in planes]
+    dark = [flat and is_night(plane) for flat, plane in zip(plain, planes, strict=True)]
+    in_a_night_scene = [night and sum(dark[max(0, s - 1) : s + 2]) > 1 for s, night in enumerate(dark)]
+    return [flat and not night for flat, night in zip(plain, in_a_night_scene, strict=True)]
+
+
+def is_night(plane: np.ndarray) -> bool:
+    """Whether a frame is dark footage: near black, with parts a little lighter than the rest.
+
+    Args:
+        plane: One uint8 luma plane.
+    """
+    # A block's middle value looks past grain and lettering.
+    shades = np.median(_blocks(plane), axis=(1, 3)).astype(np.intp)
+    ground = int(np.argmax(np.bincount(shades.ravel())))
+    if ground >= _NIGHT or (shades == ground).mean() >= ONE_SHADE_SHARE:
+        return False
+    lighter = (shades > ground + 1) & (shades < ground + _LITTLE_LIGHTER)
+    return bool(lighter.mean() > NIGHT_SHARE)
+
+
+def _blocks(plane: np.ndarray) -> np.ndarray:
+    """A luma plane cut into ``_LAYOUT_ROWS`` x ``_LAYOUT_COLUMNS`` blocks: (block row, row, block column, column)."""
+    rows, columns = plane.shape[0] // _LAYOUT_ROWS, plane.shape[1] // _LAYOUT_COLUMNS
+    whole = plane[: rows * _LAYOUT_ROWS, : columns * _LAYOUT_COLUMNS]
+    return whole.reshape(_LAYOUT_ROWS, rows, _LAYOUT_COLUMNS, columns)
+
+
 def opens_on_cards(plain: Sequence[bool]) -> bool:
     """Whether credits begin on cards, so no scene runs under them.
 
     Args:
-        plain: One flag a second from the credits start (:func:`is_plain`); only the first ``OPENING_S`` count.
+        plain: One flag a second from the credits start (:func:`shows_cards`); only the first ``OPENING_S`` count.
     """
     opening = plain[:OPENING_S]
     return sum(opening) > OPENING_CARDS_SHARE * len(opening)
@@ -157,8 +201,7 @@ def look(frame: np.ndarray) -> Look:
     # Colours crowd around grey (128): steps of 8 within 36 of it, one more on each side.
     u, v = np.moveaxis(np.clip((chroma.astype(np.intp) - 92) // 8, 0, 8), 2, 0)
     counts = np.bincount((light * 81 + u * 9 + v).ravel(), minlength=8 * 81)
-    blocks = luma[: rows // _LAYOUT_ROWS * _LAYOUT_ROWS, : luma.shape[1] // _LAYOUT_COLUMNS * _LAYOUT_COLUMNS]
-    layout = blocks.reshape(_LAYOUT_ROWS, rows // _LAYOUT_ROWS, _LAYOUT_COLUMNS, -1).mean(axis=(1, 3)).ravel()
+    layout = _blocks(luma).mean(axis=(1, 3)).ravel()
     layout -= layout.mean()
     return Look(np.sqrt(counts / counts.sum()), layout / max(1e-6, float(np.linalg.norm(layout))),
                 float(luma.std()) <= _FLAT)  # fmt: skip

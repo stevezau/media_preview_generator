@@ -605,17 +605,17 @@ class TestAgreement:
     def test_credits_time_must_come_from_a_confirmed_candidate(self):
         # TheIntroDB's own start (1251s) is 15s from the nearest independent source (Plex, 1266s)
         # -- outside the 10s tolerance -- so it must not win just because it has the highest
-        # source precedence. IntroDB's credits end at 1280s, so neither server start is far enough
+        # source precedence. IntroDB's credits end at 1269s, so neither server start is far enough
         # inside the skip to shorten it (rule 7) and the start stays the one the sources decided.
         cands = [
             credits(S.THEINTRODB, 1_251_000),
-            credits(S.INTRODB, 1_257_000, 1_280_000),
+            credits(S.INTRODB, 1_257_000, 1_269_000),
             credits(S.SERVER_MARKERS, 1_266_000, origin="plex-1"),
             credits(S.SERVER_MARKERS, 1_272_000, origin="jellyfin-1"),
         ]
         d = decide(cands, ctx(), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (1_257_000, 1_280_000)
+        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (1_257_000, 1_269_000)
         assert d.markers[0].decided_by == ("introdb", "server_markers")
 
     def test_intro_time_must_come_from_a_confirmed_candidate(self):
@@ -1402,6 +1402,61 @@ class TestServerMarkersShortenTheDecidedEdge:
             d = decide(order, x, {})[marker.type]
             assert d.status is DecisionStatus.DECIDED
             assert (next(iter(d.markers), None), d.proposed, d.reason) == (marker, None, reason)
+
+    @pytest.mark.parametrize(
+        ("server_start", "end", "shortened"),
+        [
+            (1_244_000, None, False),  # exactly 5 s after the start: online times that close are nearly always right
+            (1_244_001, None, True),
+            (
+                1_249_000,
+                None,
+                True,
+            ),  # Guardians of the Galaxy S01E07, 1923 S01E05: the online start cuts the last scene
+            (1_230_000, None, False),  # an earlier start would lengthen the skip
+            (1_249_000, 1_254_000, False),  # exactly 5 s before the end: the skip would all but vanish
+            (1_249_000, 1_254_001, True),
+        ],
+    )
+    @pytest.mark.parametrize("online", [S.THEINTRODB, S.INTRODB, S.SKIPDB])
+    def test_credits_only_online_databases_timed_move_from_5_s(self, online, server_start, end, shortened):
+        cands = [credits(online, 1_239_000, end), credits(S.SERVER_MARKERS, server_start, None, "plex-1")]
+        d = decide(cands, ctx(), {})[T.CREDITS]
+        assert d.status is DecisionStatus.DECIDED
+        assert d.markers[0].start_ms == (server_start if shortened else 1_239_000)
+        assert ("shortened" in d.reason) is shortened
+
+    @pytest.mark.parametrize(
+        ("plex", "jellyfin", "start"),
+        [
+            (1_246_000, 1_269_000, 1_246_000),  # Plex nearly agrees: Jellyfin's far later start doesn't outrank it
+            (1_246_000, 1_248_000, 1_248_000),  # both nearly agree: the later one
+        ],
+    )
+    def test_a_server_that_nearly_agrees_outranks_a_far_later_one(self, plex, jellyfin, start):
+        cands = [
+            credits(S.SKIPDB, 1_239_000),
+            credits(S.SERVER_MARKERS, plex, None, "plex-1"),
+            credits(S.SERVER_MARKERS, jellyfin, None, "jf-1"),
+        ]
+        assert decide(cands, ctx(), {})[T.CREDITS].markers[0].start_ms == start
+
+    def test_a_movies_online_credits_still_move_from_10_s(self):
+        # Batman Returns, Flight: the online start is at the cut to black, the server's a few seconds into the roll.
+        start = MOVIE_DUR - 400_000
+        cands = [credits(S.SKIPDB, start), credits(S.SERVER_MARKERS, start + 9_000, None, "plex-1")]
+        assert decide(cands, ctx(is_movie=True, duration=MOVIE_DUR), {})[T.CREDITS].markers[0].start_ms == start
+
+    @pytest.mark.parametrize("read", [S.CHAPTERS, S.CREDITS_TEXT])
+    def test_credits_read_from_the_file_still_move_from_10_s(self, read):
+        # The server's own detection is often a few seconds late, and a read of this file isn't early.
+        cands = [
+            credits(read, 1_239_000),
+            credits(S.THEINTRODB, 1_239_000),
+            credits(S.SERVER_MARKERS, 1_248_000, None, "plex-1"),
+        ]
+        d = decide(cands, ctx(), {})[T.CREDITS]
+        assert d.markers[0].start_ms == 1_239_000
 
     @pytest.mark.parametrize(
         ("server_start", "shortened"),
@@ -2968,14 +3023,16 @@ def _ref_shorten(decision, cands, x):
     to a server's own detection. Any own marker covering or agreeing with the start blocks it; each server offers its
     first start inside the skip, the latest offer wins."""
     mtype, result, d = decision.type, next(iter(decision.markers), None), x.duration_ms
-    tol = _ref_tolerance(mtype)
+    read_from_the_file = {"chapters", "credits_text", "season_audio", "season_audio_previous"} & set(result.decided_by)
+    tol = 5_000 if mtype is T.CREDITS and not x.is_movie and not read_from_the_file else _ref_tolerance(mtype)
     if mtype in _REF_START_TYPES or result.locked:
         return decision
     own = [c for c in cands if c.type is mtype and _ref_is_sane(c, x) and c.source is S.SERVER_MARKERS]
     if any(c.start_ms <= result.start_ms <= _ref_end(c, d) or abs(c.start_ms - result.start_ms) <= tol for c in own):
         return decision
     offers = {}
-    for c in own:
+    close = [c for c in own if abs(c.start_ms - result.start_ms) <= _ref_tolerance(mtype)]
+    for c in close if close else own:
         if result.start_ms + tol < c.start_ms < result.end_ms - tol:
             offers[c.origin] = min(c.start_ms, offers.get(c.origin, c.start_ms))
     if not offers:
