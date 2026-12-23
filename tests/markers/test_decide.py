@@ -38,7 +38,6 @@ from media_preview_generator.markers.decide import (
     intro_chapter_limit_ms,
     sanity_problem,
     shortened_by,
-    told_by_name,
     unusable_server_marker,
 )
 from media_preview_generator.markers.models import SERVER_SOURCES, Candidate, Marker, MarkerType, Source, spans_problem
@@ -1973,16 +1972,6 @@ class TestShortOpeningAtTheFileStart:
         d = self._decide(replace(intro(S.SEASON_AUDIO, 0, 14_000), shows_name=shows_name))
         assert [(m.start_ms, m.end_ms) for m in d.markers] == ([(0, 14_000)] if decided else [])
         assert d.reason.startswith(NAME_SHOWN_REASON if decided else UNCONFIRMED_OPENING_REASON)
-
-    @pytest.mark.parametrize(
-        ("source", "span", "shows_name", "told"),
-        [(S.SEASON_AUDIO, (48_000, 66_000), True, True), (S.SEASON_AUDIO, (0, 21_000), True, True),
-         (S.SEASON_AUDIO, (0, 14_000), True, False), (S.SEASON_AUDIO, (48_000, 66_000), None, False),
-         (S.INTRODB, (48_000, 66_000), True, False)],
-        ids=["after-a-scene", "talked-over", "short-opening", "by-its-sound", "another-source"],
-    )  # fmt: skip
-    def test_which_titles_only_the_name_told(self, source, span, shows_name, told):
-        assert told_by_name(replace(intro(source, *span), shows_name=shows_name), 1_400_000) is told
 
     @pytest.mark.parametrize(
         ("skipdb", "both"), [((0, 30_000), (0, 14_000)), ((4_001, 30_000), None), ((60_000, 90_000), None)]

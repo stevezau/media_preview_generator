@@ -72,7 +72,6 @@ from .decide import (
     keep_published,
     kept_before_rule_change,
     season_audio_overruled_chapter,
-    told_by_name,
     unusable_server_marker,
     without_audio_openings,
 )
@@ -1378,8 +1377,8 @@ def _decide(
 ) -> dict[MarkerType, TypeDecision]:
     """Decide from everything stored for the enabled sources, so a forced and a normal run always agree.
 
-    Titles only the show's name on screen told (:func:`told_by_name`) give an intro where nothing else does: a type the
-    other answers decide stays as they decide it.
+    Titles that count for the show's name on screen (``Candidate.shows_name``) give an intro where nothing else does: too
+    few of the season's episodes share them for the sound to outweigh what the other answers decide.
 
     Args:
         ctx: The job's context.
@@ -1391,7 +1390,7 @@ def _decide(
         A decision for every type.
     """
     evidence = ctx.store.get_evidence(rec.id)
-    others = [c for c in evidence if not told_by_name(c, rec.duration_ms or 0)]
+    others = [c for c in evidence if not (c.source is Source.SEASON_AUDIO and c.shows_name)]
     if len(others) < len(evidence):
         decisions = _decide_by(ctx, rec, types, others, intro_chapter_limit)
         intro = decisions[MarkerType.INTRO]
