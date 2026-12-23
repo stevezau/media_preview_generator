@@ -10,7 +10,7 @@ import functools
 import os
 from collections import Counter
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 from loguru import logger
@@ -27,6 +27,13 @@ PAST_END_S = 2.0
 MISREAD_MIN_CHARS = 8
 # Text up this long while the name isn't is a channel's mark ("BBC THREE"). A promo's words come and go with the name.
 MARK_MIN_S = 3.0
+
+
+class NameShown(NamedTuple):
+    """The times of the frames with the show's name on them, in seconds into the file."""
+
+    alone: list[float]
+    beside_others: list[float]
 
 
 def read_opening(
@@ -101,10 +108,10 @@ def read_opening(
     return decoded(None, None, None)
 
 
-def name_shown_at(words: Sequence[Sequence[str]], path: str, original_title: str | None = None) -> list[float]:
-    """When the show's name is on screen and nothing else is. A frame with other words beside it doesn't count: a
-    channel's promo or a "previously on" card names the show too. A channel's own mark in the corner
-    (:data:`MARK_MIN_S`) is left out, and one letter may be misread.
+def name_shown_at(words: Sequence[Sequence[str]], path: str, original_title: str | None = None) -> NameShown:
+    """When the show's name is on screen, by whether anything else is: a channel's promo or a "previously on" card names
+    the show beside other words. A channel's own mark in the corner (:data:`MARK_MIN_S`) doesn't count as one, and one
+    letter may be misread.
 
     Args:
         words: :func:`read_opening`'s.
@@ -112,17 +119,21 @@ def name_shown_at(words: Sequence[Sequence[str]], path: str, original_title: str
         original_title: Its original-language title, when known.
 
     Returns:
-        Those frames' times, in seconds into the file.
+        The frames that show it alone, and those that show it on a line of its own beside other words.
     """
     names = credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
     frames_read = [[credit_words.title_key(line) for line in lines] for lines in words]
-    nameless = [lines for lines in frames_read if not any(_reads_as(line, name) for line in lines for name in names)]
-    seen_on = Counter(line for lines in nameless for line in set(lines))
+    named = [any(_reads_as(line, name) for line in lines for name in names) for lines in frames_read]
+    seen_on = Counter(line for lines, shown in zip(frames_read, named, strict=True) if not shown for line in set(lines))
     marks = {
         line for line, count in seen_on.items() if count >= MARK_MIN_S * FPS and not any(line in name for name in names)
     }
     cards = ["".join(line for line in lines if line not in marks) for lines in frames_read]
-    return [frame / FPS for frame, card in enumerate(cards) if any(_reads_as(card, name) for name in names)]
+    alone = [any(_reads_as(card, name) for name in names) for card in cards]
+    return NameShown(
+        [frame / FPS for frame, shown in enumerate(alone) if shown],
+        [frame / FPS for frame, shown in enumerate(named) if shown and not alone[frame]],
+    )
 
 
 def _reads_as(card: str, name: str) -> bool:
@@ -133,9 +144,7 @@ def _reads_as(card: str, name: str) -> bool:
     return len(card) == len(name) >= MISREAD_MIN_CHARS and misread == 1
 
 
-def look_for_name(
-    path: str, end_s: float, *, ffmpeg: str, original_title: str | None, **how: Any
-) -> list[float] | None:
+def look_for_name(path: str, end_s: float, *, ffmpeg: str, original_title: str | None, **how: Any) -> NameShown | None:
     """When an opening shows the show's name (:func:`name_shown_at`), read on the worker's device or its node.
 
     Args:
@@ -146,7 +155,7 @@ def look_for_name(
         **how: The rest of :func:`read_opening`'s arguments.
 
     Returns:
-        The times, none when it doesn't; None when the frames can't be read now.
+        When; None when the frames can't be read now.
 
     Raises:
         frames.DecodeCancelledError: Cancelled, or the app is shutting down.

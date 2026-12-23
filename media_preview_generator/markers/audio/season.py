@@ -1041,9 +1041,7 @@ def turned_down_opening(target: str, files: Sequence[str], points: Mapping[str, 
     return None if _mostly_silence(points[target], opening) else opening
 
 
-def opening_pieces(
-    own: np.ndarray, others: Iterable[np.ndarray], *, agreeing: int = MIN_SEASON_OPENINGS
-) -> list[OpeningPiece]:
+def opening_pieces(own: np.ndarray, others: Iterable[np.ndarray]) -> list[OpeningPiece]:
     """The pieces of an episode's opening that end where other episodes' do, the last one first.
 
     Too weak an answer by themselves: the show's name must be on screen during one (:func:`titles_by_name`). A
@@ -1054,10 +1052,10 @@ def opening_pieces(
     Args:
         own: The episode's fingerprint, as it plays.
         others: Those of other episodes of the show.
-        agreeing: How many of them must end a piece within ``PIECE_END_TOLERANCE_S`` of this episode's.
 
     Returns:
-        The pieces ending at least ``MIN_SHORT_OPENING_S`` after the opening starts.
+        The pieces ending at least ``MIN_SHORT_OPENING_S`` after the opening starts, within ``PIECE_END_TOLERANCE_S`` of
+        where ``MIN_SEASON_OPENINGS`` of the others end one.
     """
     own = _head(own)
     shared = [pieces for pieces in (_pieces_shared(own, _head(other)) for other in others) if pieces]
@@ -1070,7 +1068,7 @@ def opening_pieces(
         for pieces in shared
         for piece in pieces
         if piece.end_s - piece.start_s >= MIN_SHORT_OPENING_S
-        and ending_alike(piece.end_s) >= agreeing
+        and ending_alike(piece.end_s) >= MIN_SEASON_OPENINGS
         and not _mostly_silence(own, IntroSegment(piece.start_s, piece.end_s, 0))
     }
     return sorted(found, key=lambda piece: (-piece.end_s, piece))
@@ -1091,19 +1089,21 @@ def _pieces_shared(own: np.ndarray, other: np.ndarray) -> list[OpeningPiece]:
     return pieces
 
 
-def titles_by_name(pieces: Sequence[OpeningPiece], name_shown_at: Sequence[float]) -> IntroSegment | None:
-    """The titles, by the last of an opening's pieces with the show's name on screen.
+def titles_by_name(pieces: Sequence[OpeningPiece], shown: title_text.NameShown) -> IntroSegment | None:
+    """The titles, by the last of an opening's pieces with the show's name on screen. Other words may stand beside it
+    (a channel's logo) after a stretch the episodes don't share, which no promo or recap card has within it.
 
     Args:
         pieces: :func:`opening_pieces`'.
-        name_shown_at: When it is, in seconds into the file (:func:`title_text.look_for_name`).
+        shown: When the name is on screen (:func:`title_text.look_for_name`).
 
     Returns:
         From the opening's start to that piece's end; None when the name is on screen during none.
     """
     for piece in pieces:
         first_s, last_s = piece.piece_start_s - PIECE_NAME_BEFORE_S, piece.end_s + title_text.PAST_END_S
-        if any(first_s <= at_s <= last_s for at_s in name_shown_at):
+        after_a_gap = piece.piece_start_s > piece.start_s
+        if any(first_s <= at_s <= last_s for at_s in (*shown.alone, *(shown.beside_others if after_a_gap else ()))):
             return IntroSegment(piece.start_s, piece.end_s, MIN_SEASON_OPENINGS)
     return None
 
@@ -2077,8 +2077,8 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
     if segment is None:
         if matching.previous:
             return False
-        shared = _pieces_worth_asking_about(view, target, points)
-        return bool(shared) and (ctx.force or _titles_named_before(ctx, rec, shared) is None)
+        pieces, _signature_of_the_others = _pieces_of_the_show(ctx, view, target, points)
+        return bool(pieces) and (ctx.force or _titles_named_before(ctx, rec, pieces) is None)
     # The show's other seasons may complete it, and then it isn't read; comparing with them is the worker's job too.
     return _is_unread_opening(ctx, rec, _with_stored_times(ctx, rec, _candidate(segment, 1, matching.source)))
 
@@ -2567,24 +2567,11 @@ def _whole_opening(
     return None if turned_down else opening, signature
 
 
-def _pieces_of_the_season(target: str, points: Mapping[str, np.ndarray], *, agreeing: int) -> list[OpeningPiece]:
-    """:func:`opening_pieces` of an episode against its season's others, one file for each."""
-    others = {season_and_episode(path) or path: found for path, found in points.items()}
-    others.pop(season_and_episode(target) or target, None)
-    return opening_pieces(points[target], others.values(), agreeing=agreeing)
-
-
-def _pieces_worth_asking_about(view: _SeasonView, target: str, points: Mapping[str, np.ndarray]) -> list[OpeningPiece]:
-    """The pieces an episode shares with enough of its season, or with one episode when the show has other seasons that
-    may agree."""
-    return _pieces_of_the_season(target, points, agreeing=1 if view.other_seasons() else MIN_SEASON_OPENINGS)
-
-
 def _pieces_of_the_show(
     ctx: PipelineContext, view: _SeasonView, target: str, points: Mapping[str, np.ndarray]
 ) -> tuple[list[OpeningPiece], str | None]:
-    """:func:`opening_pieces` of an episode against its season, and its show's other seasons once an episode of its own
-    season shares one.
+    """:func:`opening_pieces` of an episode against the episodes of its show, one file for each: its season's and every
+    fingerprinted one of the other seasons. Few may share them: a presenter talks over each episode's titles anew.
 
     Args:
         ctx: The job's context.
@@ -2594,15 +2581,15 @@ def _pieces_of_the_show(
 
     Returns:
         The pieces, and what the answer's signature says of the other seasons (:func:`_with_other_seasons`), None when
-        they weren't asked.
+        the show has none.
     """
-    if not _pieces_worth_asking_about(view, target, points):
-        return [], None
-    signature = view.other_seasons_signature()  # before the files are read: one fingerprinted since makes this due
-    asked = (path for files in view.other_seasons() for path in _sample(files))
-    others = {path: _cached_points(ctx, _current_record(ctx, path)) for path in asked}
+    seasons = view.other_seasons()
+    signature = view.other_seasons_signature() if seasons else None  # first: one fingerprinted since makes this due
+    others = {path: _cached_points(ctx, _current_record(ctx, path)) for files in seasons for path in files}
     show = {**points, **{path: found for path, found in others.items() if found is not None}}
-    return _pieces_of_the_season(target, show, agreeing=MIN_SEASON_OPENINGS), signature
+    episodes = {season_and_episode(path) or path: found for path, found in show.items()}
+    episodes.pop(season_and_episode(target) or target, None)
+    return opening_pieces(points[target], episodes.values()), signature
 
 
 def _titles_named_before(ctx: PipelineContext, rec: FileRecord, pieces: Sequence[OpeningPiece]) -> IntroSegment | None:
@@ -2868,7 +2855,7 @@ def detect_season_audio(
                 ctx, rec, view, points[rec.canonical_path], opening, turned_down=segment is None
             )
 
-    def name_shown_at(end_s: float) -> list[float] | None:
+    def name_shown_at(end_s: float) -> title_text.NameShown | None:
         phase("Reading the opening's text…")
         try:
             return title_text.look_for_name(
@@ -2898,7 +2885,7 @@ def detect_season_audio(
         shown = named or _name_read_before(ctx, rec, found)
         if not named and _is_unread_opening(ctx, rec, found):
             shown_at = name_shown_at(cast(int, found.end_ms) / 1000)
-            shown = shown if shown_at is None else bool(shown_at)
+            shown = shown if shown_at is None else bool(shown_at.alone)
             opening_unread = shown is None
         candidates.append(replace(found, shows_name=shown))
 

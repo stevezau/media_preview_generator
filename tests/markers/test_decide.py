@@ -1973,9 +1973,14 @@ class TestShortOpeningAtTheFileStart:
         assert [(m.start_ms, m.end_ms) for m in d.markers] == ([(0, 14_000)] if decided else [])
         assert d.reason.startswith(NAME_SHOWN_REASON if decided else UNCONFIRMED_OPENING_REASON)
 
-    def test_a_source_that_disagrees_outweighs_the_name_on_screen(self):
+    @pytest.mark.parametrize(
+        ("skipdb", "both"), [((0, 30_000), (0, 14_000)), ((4_001, 30_000), None), ((60_000, 90_000), None)]
+    )
+    def test_a_source_that_disagrees_outweighs_the_name_on_screen_unless_they_share_10_s(self, skipdb, both):
         named = replace(intro(S.SEASON_AUDIO, 0, 14_000), shows_name=True)
-        assert self._decide(named, intro(S.SKIPDB, 0, 30_000)).markers == ()
+        assert [(m.start_ms, m.end_ms) for m in self._decide(named, intro(S.SKIPDB, *skipdb)).markers] == (
+            [both] if both else []
+        )
 
     @pytest.mark.parametrize(
         ("listed_ms", "end"),
@@ -2732,8 +2737,8 @@ def _ref_lone_source(mtype, sane, x):
 
 
 def _ref_part_both_have(mtype, sane, x):
-    """The longest stretch season audio's intro shares with another source's, when it is 20 s or more: (marker,
-    reason), or None."""
+    """The longest stretch season audio's intro shares with another source's, when it is 20 s or more (10 s with the
+    show's name on screen in season audio's): (marker, reason), or None."""
     if mtype is not T.INTRO or x.publish_when != "medium":
         return None
     best = None
@@ -2742,7 +2747,7 @@ def _ref_part_both_have(mtype, sane, x):
             if a.source is not S.SEASON_AUDIO or o.source in _REF_AUDIO:
                 continue
             start, end = max(a.start_ms, o.start_ms), min(_ref_end(a, x.duration_ms), _ref_end(o, x.duration_ms))
-            if end - start < 20_000:
+            if end - start < (10_000 if a.shows_name else 20_000):
                 continue
             rank = (end - start, -_REF_SOURCES.index(o.source), start)
             if best is None or rank > best[0]:
@@ -3466,6 +3471,15 @@ class TestThePartBothHave:
     def test_they_share_at_least_20_s(self, audio, listed, decided):
         d = self._decide(intro(S.SEASON_AUDIO, *audio), intro(S.THEINTRODB, *listed))
         assert (d.status is DecisionStatus.DECIDED) is decided
+
+    @pytest.mark.parametrize(("shows_name", "listed_ms", "decided"), [
+        (True, 10_000, True), (True, 9_999, False), (False, 19_999, False), (None, 19_999, False)
+    ])  # fmt: skip
+    def test_10_s_are_enough_when_the_shows_name_is_on_screen(self, shows_name, listed_ms, decided):
+        """Futurama S06E08: season audio's 14-40 s shows it, TheIntroDB lists 13 s of that."""
+        audio = replace(intro(S.SEASON_AUDIO, 13_746, 39_505), shows_name=shows_name)
+        d = self._decide(audio, intro(S.THEINTRODB, 14_000, 14_000 + listed_ms))
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == ([(14_000, 14_000 + listed_ms)] if decided else [])
 
     def test_the_source_that_shares_the_most_is_taken(self):
         audio, apart = intro(S.SEASON_AUDIO, 0, 114_000), intro(S.THEINTRODB, 183_000, 293_000)

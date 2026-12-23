@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.audio import season
+from media_preview_generator.markers.audio import season, title_text
 from media_preview_generator.markers.audio.matcher import IntroSegment
 from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.decide import UNCONFIRMED_OPENING_REASON, DecisionStatus
@@ -557,9 +557,9 @@ class TestOpeningPieces:
     """Stretches at the start of episodes that sound alike the same distance apart, whatever plays between them."""
 
     @staticmethod
-    def _pieces(others: list[np.ndarray], own: np.ndarray | None = None, **kwargs):
+    def _pieces(others: list[np.ndarray], own: np.ndarray | None = None):
         own = _talked_over("/tv/own.mkv") if own is None else own
-        return [tuple(round(at) for at in piece) for piece in season.opening_pieces(own, others, **kwargs)]
+        return [tuple(round(at) for at in piece) for piece in season.opening_pieces(own, others)]
 
     @staticmethod
     def _episodes(count: int, **kwargs) -> list[np.ndarray]:
@@ -568,10 +568,8 @@ class TestOpeningPieces:
     def test_the_card_after_a_presenters_words_ends_them(self):
         assert self._pieces(self._episodes(2)) == [(0, 15, 19)]
 
-    @pytest.mark.parametrize(("agreeing", "found"), [(1, [(0, 15, 19)]), (2, [])])
-    def test_two_other_episodes_must_end_alike(self, agreeing, found):
-        others = [*self._episodes(1), noise(9, N_POINTS)]
-        assert self._pieces(others, agreeing=agreeing) == found
+    def test_two_other_episodes_must_end_alike(self):
+        assert self._pieces([*self._episodes(1), noise(9, N_POINTS)]) == []
 
     @pytest.mark.parametrize(("moved_s", "found"), [(0.2, True), (1.0, False)])
     def test_the_card_comes_as_long_after_the_start_in_every_episode(self, moved_s, found):
@@ -616,8 +614,14 @@ class TestTitlesByName:
         ids=["on-the-card", "a-second-early", "2-s-after", "after-the-first", "in-the-first", "both", "later", "never"],
     )  # fmt: skip
     def test_the_last_piece_that_shows_it_ends_them(self, shown_at, end_s):
-        found = season.titles_by_name(self.PIECES, shown_at)
+        found = season.titles_by_name(self.PIECES, title_text.NameShown(shown_at, []))
         assert (None if found is None else (found.start_s, found.end_s)) == (None if end_s is None else (1.0, end_s))
+
+    @pytest.mark.parametrize(("shown_at", "end_s"), [(17.5, 19.0), (5.0, None)], ids=["after-a-gap", "in-the-first"])
+    def test_other_words_beside_the_name_count_only_after_a_gap(self, shown_at, end_s):
+        """Top Gear S07E01's card has BBC THREE's logo; 60 Days In S04E09 opens on "PREVIOUSLY ON 60 DAYS IN"."""
+        found = season.titles_by_name(self.PIECES, title_text.NameShown([], [shown_at]))
+        assert (None if found is None else found.end_s) == end_s
 
 
 def _name_at(*seconds: float):
@@ -689,6 +693,15 @@ class TestTitlesTheShowsNameConfirms:
             assert season.season_audio_needs_worker(store.get_file(s1[0]), _context(store, s1[0])) is True
             assert _publish(store, s1[0])[0] == (0, 19)
             assert _due(store, s1[0]) is False
+
+    def test_every_episode_of_the_other_seasons_is_compared(self, store, show):
+        """Top Gear S05E02: no other episode of its season shares the card, and few of the next do."""
+        s1, s2 = show(1, episodes=4), show(2, episodes=8)
+        alike = {s1[0], s2[0], s2[7]}
+        points = lambda path: _talked_over(path) if path in alike else noise(zlib.crc32(path.encode()), N_POINTS)  # noqa: E731
+        with Audio(points=points, words=_name_at(17.5)):
+            _fingerprint(store, s2)
+            assert _publish(store, s1[0])[0] == (0, 19)
 
     def test_a_season_of_two_with_no_other_season_is_never_read(self, store, show):
         episodes = show(1, episodes=2)

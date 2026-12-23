@@ -1510,9 +1510,10 @@ def _decide_from_single_source(mtype: MarkerType, sane: list[Candidate], ctx: De
 
 def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionContext) -> TypeDecision | None:
     """The intro of a file where season audio and another source have the same titles, but start or end them too far
-    apart to agree: the part they share, at least ``MIN_ONLINE_INTRO_AT_START_MS`` long. People leave a cast card or a
-    fade out of the titles, and season audio stops where a season's episodes stop sounding alike. Whichever of the two
-    is right, what they share lies inside the titles.
+    apart to agree: the part they share, at least ``MIN_ONLINE_INTRO_AT_START_MS`` long, or ``MIN_SHORT_OPENING_MS``
+    with the show's name on screen in season audio's. People leave a cast card or a fade out of the titles, and season
+    audio stops where a season's episodes stop sounding alike. Whichever of the two is right, what they share lies
+    inside the titles.
 
     Args:
         mtype: The marker type (only intros are decided so).
@@ -1526,10 +1527,11 @@ def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionConte
         return None
     shared = []
     for audio in (c for c in sane if c.source is Source.SEASON_AUDIO):
+        least_ms = MIN_SHORT_OPENING_MS if audio.shows_name else MIN_ONLINE_INTRO_AT_START_MS
         for other in (c for c in sane if _group(c) != _group(audio)):
             spans = [(c.start_ms, resolve_end_ms(c, ctx.duration_ms)) for c in (audio, other)]
             start, end = max(a for a, _ in spans), min(b for _, b in spans)
-            if end - start >= MIN_ONLINE_INTRO_AT_START_MS:
+            if end - start >= least_ms:
                 shared.append((end - start, -_ENUM_ORDER[other.source], start, end, other.source))
     if not shared:
         return None

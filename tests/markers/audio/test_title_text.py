@@ -91,7 +91,11 @@ class TestNameShownAt:
         ],
     )
     def test_a_frame_must_show_the_name_and_nothing_else(self, words, shown):
-        assert title_text.name_shown_at(words, PATH) == shown
+        assert title_text.name_shown_at(words, PATH).alone == shown
+
+    def test_a_name_beside_other_words_is_told_apart(self):
+        words = [["BBC", "Top Gear"], ["Top Gear"], ["TOP", "GEAR", "Xtra"], ["Top Gear Xtra"]]
+        assert title_text.name_shown_at(words, PATH) == ([0.5], [0.0])
 
     @pytest.mark.parametrize(
         ("words", "shown"),
@@ -104,7 +108,7 @@ class TestNameShownAt:
         ],
     )
     def test_a_channels_mark_that_stays_on_screen_is_left_out(self, words, shown):
-        assert title_text.name_shown_at(words, PATH) == shown
+        assert title_text.name_shown_at(words, PATH).alone == shown
 
     @pytest.mark.parametrize(
         ("show", "card", "shown"),
@@ -117,12 +121,12 @@ class TestNameShownAt:
     )
     def test_one_letter_of_a_long_name_may_be_misread(self, show, card, shown):
         path = f"/tv/{show}/Season 01/{show} - S01E01.mkv"
-        assert bool(title_text.name_shown_at([[card]], path)) is shown
+        assert bool(title_text.name_shown_at([[card]], path).alone) is shown
 
     def test_the_original_language_title_counts(self):
         words, path = [["LA CASA", "DE PAPEL"]], "/tv/Money Heist/Season 01/Money Heist - S01E01.mkv"
-        assert title_text.name_shown_at(words, path) == []
-        assert title_text.name_shown_at(words, path, "La casa de papel") == [0.0]
+        assert title_text.name_shown_at(words, path).alone == []
+        assert title_text.name_shown_at(words, path, "La casa de papel").alone == [0.0]
 
 
 def _points(length_s: float):

@@ -1066,7 +1066,7 @@ How a file is decided:
 - An online database's answer is published once an independent source agrees with it: credit text, season audio, another
   database, or a server's own marker. IntroDB and TheIntroDB count as one source.
 - When season audio and another source both have the titles but don't agree on where they end, the intro is the part they
-  share. That part has to be at least 20 seconds long.
+  share. That part has to be at least 20 seconds long, or 10 when the show's name is on screen during season audio's.
 - A single answer decides alone only when it checks your file's own cut: credit text (credits) or season audio (intros). A
   lone IntroDB, TheIntroDB or SkipDB answer never publishes. When season audio finds an opening of 10 to 20 seconds
   at the very start of the file, IntroDB, TheIntroDB or the show's other episodes have to confirm it.
