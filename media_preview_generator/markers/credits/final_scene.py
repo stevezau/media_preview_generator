@@ -187,7 +187,11 @@ def carries_on(before: Sequence[Look], scene: Sequence[Look]) -> bool:
     """
     if not same_place(before, scene):
         return False
-    cuts = [s for s, (a, b) in enumerate(pairwise(scene), start=1) if float(a.layout @ b.layout) < _SAME_SHOT]
+    cuts = [
+        s
+        for s, (a, b) in enumerate(pairwise(scene), start=1)
+        if float(a.layout @ b.layout) < _SAME_SHOT and not (a.flat and b.flat)
+    ]
     return max(end - start for start, end in pairwise([0, *cuts, len(scene)])) <= MAX_SHOT_S
 
 

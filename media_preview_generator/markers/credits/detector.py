@@ -593,7 +593,8 @@ def _without_scenes(
     holding the roll goes, the last one left stands in for it; with none left nothing was found.
 
     Credits in Japanese, Chinese or Korean often run over an ending song, whose singing is heard as talk. Such a section
-    never goes, and its start moves only when at least as much is left as the scene took.
+    never goes, its start moves only when at least as much is left as the scene took, and never past a quiet ending: its
+    drawings go on from card to card as a scene does.
 
     The sections share ``FINAL_SCENE_TIMEOUT_S``. A read that fails the way the sections' reading may keeps the
     section as it was, and so does speech that can't be told.
@@ -612,18 +613,17 @@ def _without_scenes(
     for section in sections:
         end_s = picture_end if section.end_s is None else section.end_s
         try:
-            scene = _scene_under(path, section.start_s, end_s, found.overlays, decode, show,
-                                 lambda: deadline - freeze.clock())  # fmt: skip
+            scene = _scene_under(path, section.start_s, end_s, found, decode, show, lambda: deadline - freeze.clock())
         except (frames.GpuDecodeError, frames.ReadStalledError):
             raise  # the file's own failures, not this section's: read again on the CPU, or later
         except (frames.FrameDecodeError, VoiceError, ProbeError) as exc:
             logger.warning("Kept the credits start of {} at {}: checking for a scene under it failed: {}",
                            name, clock(int(section.start_s * 1000)), exc)  # fmt: skip
             scene = None
-        if scene is None:
+        cjk = any(credit_words.is_cjk(word) for word in section.words)
+        if scene is None or (cjk and not scene.spoken):
             kept.append(section)
             continue
-        cjk = any(credit_words.is_cjk(word) for word in section.words)
         start_s = section.start_s + scene.seconds
         stays = end_s - start_s >= max(final_scene.MIN_CREDITS_LEFT_S, scene.seconds if cjk else 0)
         if not stays and (cjk or not section.words or not scene.spoken):
@@ -666,7 +666,7 @@ def _scene_under(
     path: str,
     start_s: float,
     end_s: float,
-    overlays: Sequence[rule_j.Box],
+    found: CreditsTextResult,
     decode: dict[str, Any],
     show: Callable[[str], None],
     time_left: Callable[[], float],
@@ -716,9 +716,11 @@ def _scene_under(
     _, before = seconds(start_s - before_s, before_s - final_scene.BEFORE_GAP_S)
     if not final_scene.carries_on(before, looks[:scene_s]):
         return None
+    # At the size the credits were found at: the smaller one boxes no small names, and pages of them would pass for none.
     rows = frames.decode_rows(path, **decode, start_s=start_s, length_s=float(scene_s), keyframes_only=False,
-                              skip_non_ref=True, fps=1, timeout_s=max(1.0, time_left()))  # fmt: skip
-    names = [rule_j.boxes_of(row) for row in rule_j.without_overlays(rows, overlays)]
+                              skip_non_ref=True, fps=1, scale=found.scale, timeout_s=max(1.0, time_left()))  # fmt: skip
+    rows = rows if found.scale == 1 else _small_text(rows, {})
+    names = [rule_j.boxes_of(row) for row in rule_j.without_overlays(rows, found.overlays)]
     return None if final_scene.shows_pages(names) else _Scene(scene_s, spoken=False)
 
 
@@ -737,8 +739,8 @@ def _audio(path: str, decode: dict[str, Any], *, timeout_s: float) -> list[Audio
 
 
 def _all_in_latin_letters(path: str, decode: dict[str, Any], *, timeout_s: float) -> bool:
-    """Whether every audio stream is in a language written in Latin letters, so the file's credits are too. A stream
-    without a language, or a file whose streams can't be listed, tells nothing."""
+    """Whether every audio stream is in a language written in Latin letters: its credits are then too, except in a show
+    that only has a dub left. A stream without a language, or a file whose streams can't be listed, tells nothing."""
     try:
         streams = _audio(path, decode, timeout_s=timeout_s)
     except ProbeError as exc:
@@ -1629,7 +1631,7 @@ def _prove_roll(times: Sequence[float], read: Callable[[float], list[str]]) -> t
 
     proof = _prove(times, read_once, SECTION_ROLL_READS)
     if proof.proven or _bills_people(list(seen.values())):
-        return proof, False, False
+        return dataclasses.replace(proof, proven=True), False, False
     everyday = sum(credit_words.has_everyday_word(lines) for lines in seen.values())
     unread = sum(not lines for lines in seen.values())
     enough = SIGNS_SHARE * len(seen)
@@ -1656,9 +1658,9 @@ def _sections(
     text, split by scenes of ``SCENE_MIN_S`` (``rule_j.stretches``), are each read for words (:func:`_prove`), at most
     ``SECTION_MAX_STRETCHES`` of them, the ones nearest the roll's. A stretch is a section when the words prove it
     (:func:`_prove`). The stretch holding the roll is a section whatever it reads, so nothing the roll found is lost,
-    except text of an episode's story (:func:`_prove_roll`), and a stretch in doubt when the file's sound is all in
-    languages the reader reads (:func:`_all_in_latin_letters`) or proven credits follow it: the last section the words
-    prove then stands in for it.
+    except in an episode's story: text of its own (:func:`_prove_roll`), text that proves nothing when the reader can
+    read the show's language (:func:`_all_in_latin_letters`), and a stretch in doubt with proven credits after it. The
+    last section the words prove then stands in for it.
     Its start moves earlier only to an earlier credit card of the same stretch, and never over prose the start was moved
     past.
 
@@ -1725,6 +1727,12 @@ def _sections(
                                   fps=1, scale=scale, timeout_s=time_left())  # fmt: skip
         return shown(rows if scale == 1 else _small_text(rows, {}))
 
+    def prove_roll(times: Sequence[float]) -> tuple[_Proof, bool, bool]:
+        proof, is_story, in_doubt = _prove_roll(times, read)
+        # Credits in a script the reader can't read prove nothing and stay, but only a show in such a script has any.
+        is_story = is_story or (not proof.proven and _all_in_latin_letters(path, decode, timeout_s=time_left()))
+        return proof, is_story, in_doubt
+
     sections: list[Section] = []
     holds_roll = False
     story_text = False
@@ -1745,10 +1753,7 @@ def _sections(
         if has_roll and short and not proof.proven:
             has_roll = False
         elif has_roll and is_episode and not proof.proven and rule_j.keeps_a_scene_after(roll_end_s, duration_s):
-            proof, story_text, in_doubt = _prove_roll([at_s for at_s in times if at_s <= roll_end_s] or times, read)
-            if in_doubt and not story_text:
-                # Credits in a script the reader can't read stay, but only a show in another script has any.
-                story_text = _all_in_latin_letters(path, decode, timeout_s=time_left())
+            proof, story_text, in_doubt = prove_roll([at_s for at_s in times if at_s <= roll_end_s] or times)
             has_roll = not story_text
         if not (proof.proven or has_roll):
             continue
@@ -1772,13 +1777,19 @@ def _sections(
         # Credits the reader can read follow after a scene, so a stretch it can't read is no credits in another script.
         sections.remove(doubtful)
         holds_roll, story_text = False, True
+    roll_words: tuple[str, ...] = ()
+    if not (holds_roll or short or story_text) and is_episode and found.end_s is not None:
+        if rule_j.keeps_a_scene_after(found.end_s, duration_s):
+            # No stretch holds the roll, so its own seconds are read.
+            proof, story_text, _ = prove_roll([float(s) for s in range(math.ceil(roll_start), int(found.end_s) + 1)])
+            roll_words = proof.words
     no_roll = not holds_roll and (short or story_text)
     if no_roll:
         logger.debug("{}: the text at {:.1f} s reads as no credits", name, roll_start)
         if not sections:
             return dataclasses.replace(found, start_s=None, end_s=None, sections=())
     elif not holds_roll:
-        sections.append(Section(roll_start, found.end_s))
+        sections.append(Section(roll_start, found.end_s, roll_words))
     sections = _bridged(_kept(sections), read, name)
     if not sections:
         return dataclasses.replace(found, start_s=None, end_s=None, sections=())

@@ -153,6 +153,12 @@ class TestCarriesOn:
         # Detectorists rolls its names over the tree the scene ended on.
         assert self.carries_on(self.BEFORE, [shot(0, 3)] * held_s + [shot(0, 4)] * 3) is expected
 
+    def test_a_held_black_picture_is_one_shot(self) -> None:
+        black = np.concatenate([np.full((180, 320), 16, np.uint8), np.full((90, 320), 128, np.uint8)])
+        scene = [shot(0, 3)] * 8
+        assert self.carries_on(self.BEFORE, [*scene, *[black] * 10])
+        assert not self.carries_on(self.BEFORE, [*scene, *[black] * 11])
+
     def test_black_before_the_names_tells_nothing(self) -> None:
         black = np.concatenate([np.full((180, 320), 16, np.uint8), np.full((90, 320), 128, np.uint8)])
         assert not self.carries_on([black] * 8, [black] * 8)
@@ -192,6 +198,7 @@ class Step:
         self.before = before
         self.decodes: list[tuple[float, float]] = []
         self.heard: list[tuple[int, int, float]] = []
+        self.scales: list[int] = []
         self.limits: list[dict[str, Any]] = []
         self.cancel = lambda: False
         self.pause = lambda: False
@@ -211,6 +218,7 @@ class Step:
             raise self.decode_error
         if not kwargs.get("with_colour"):
             assert detect_boxes == self.detect_boxes
+            self.scales.append(kwargs["scale"])
             return [(start_s + s, len(self.text), 100.0, self.text) for s in range(int(length_s))]
         first = int(start_s - self.start_s)
         seconds = range(first, first + int(length_s))
@@ -284,6 +292,12 @@ class TestTheDetectorsStep:
         assert step.run() == step.found()
         assert step.decodes[-1] == (step.start_s, 24)
 
+    @pytest.mark.parametrize("scale", [1, detector.RETRY_SCALE])
+    def test_the_names_are_read_at_the_size_the_credits_were_found_at(self, monkeypatch, scale: int) -> None:
+        step = Step(monkeypatch, [SCENE] * 24 + [CARD] * 8, talk=0.0, before=0)
+        step.run(dataclasses.replace(step.found(), scale=scale))
+        assert step.scales == [scale]
+
     def test_a_channels_logo_above_the_names_makes_no_page(self, monkeypatch: pytest.MonkeyPatch) -> None:
         logo = (280, 5, 310, 15)
         step = Step(monkeypatch, [SCENE] * 24 + [CARD] * 8, talk=0.0, before=0)
@@ -340,6 +354,14 @@ class TestTheDetectorsStep:
         end_s = 1262.0 + 30 + cards_s
         found = CreditsTextResult(1262.0, end_s, (), (), (), sections=(Section(1262.0, end_s, ("cast", "虎杖悠仁")),))
         assert step.run(found).start_s == start_s
+
+    def test_a_quiet_ending_in_japanese_keeps_its_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Witch Hat Atelier: names over drawings that go on from card to card, then more names.
+        step = Step(monkeypatch, [SCENE] * 24 + [CARD] * 40, talk=0.0, before=0)
+        found = CreditsTextResult(
+            step.start_s, None, (), (), (), sections=(Section(step.start_s, None, ("作画監督",)),)
+        )
+        assert step.run(found) == found
 
     def test_just_enough_left_after_the_scene_stays(self, monkeypatch: pytest.MonkeyPatch) -> None:
         step = Step(monkeypatch, [SCENE] * 30 + [CARD] * 3)

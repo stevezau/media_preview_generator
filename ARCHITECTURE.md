@@ -108,7 +108,7 @@ Inside `media_preview_generator/`:
   before the names goes on) starts its credits after it. With people talking and under 3 s of cards or logos after it,
   those credits and a credits chapter on the scene are dropped, unless the names are Japanese, Chinese or Korean
   (`credits/final_scene.py`). Everyday words in an episode's story, such as a sign, are no credits either, nor is
-  unreadable text in a file whose audio is all in languages with Latin letters.
+  any text there without credit roles or a list of names when the audio is all in languages with Latin letters.
 - **A marker type's answer is a list of spans.** Credits can have several sections, so a scene inside them is never
   skipped. Plex and Jellyfin get every section. Emby holds one credits start per item and gets the first.
 - **An intro is the title sequence**, with the theme montage before its card when that montage is the same in every

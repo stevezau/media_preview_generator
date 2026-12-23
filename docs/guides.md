@@ -1170,12 +1170,16 @@ These rules cover what the table and the list above leave open.
 #### Credits over an episode's last scene
 
 - When the last scene is still playing behind an episode's names, the skip starts after it. The app goes by people
-  talking. In a quiet scene it goes by the picture: small captions over the same place as before the names.
+  talking. With little talk, the skip moves only if the scene still shows a place seen just before the names, the names
+  cover a small part of the picture, and at least 3 seconds of credits or logos follow. Names in Japanese, Chinese or
+  Korean stay as they are there.
 - When people talk through the scene and less than 3 seconds of credits or logos follow it, those names get no skip, and
   a credits chapter on that scene isn't used.
-- Names in Japanese, Chinese or Korean often run over an ending song, so they keep their skip when little follows them.
-- A sign or caption in everyday English isn't taken for credits when more than 30 seconds of the episode follow it. Nor
-  is text the app can't read, when all of the file's audio tracks are in languages written in Latin letters.
+- Names in Japanese, Chinese or Korean often run over an ending song, so their skip moves past a scene only when at least
+  as much is left after it as the scene took.
+- When more than 30 seconds of the episode follow it, a sign or caption in everyday English isn't taken for credits. If
+  every audio track is tagged with a language written in Latin letters, text there counts only when it holds credit
+  roles or a list of names.
 - A quiet closing scene can still be skipped when it runs to the end of the file, holds one shot for more than 10
   seconds, or moves to a new place as the names begin. So can any closing scene longer than 75 seconds.
 

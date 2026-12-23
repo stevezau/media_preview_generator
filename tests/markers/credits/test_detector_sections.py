@@ -220,11 +220,28 @@ class TestStoryTextTakenForTheRoll:
         (["eng"], False), (["eng", "fre"], False),
         (["rus"], True), (["eng", "jpn"], True), (["eng", None], True), (["und"], True), ([], True),
     ])  # fmt: skip
-    def test_text_nobody_can_read_is_story_in_a_show_with_latin_letters(self, monkeypatch, languages, kept) -> None:
-        # Hell's Kitchen: a blurred menu. Its credits would be in letters the reader knows.
+    @pytest.mark.parametrize("said", [[], ["299"], ["HK", "BRAGA", "Dafne"]])
+    def test_text_that_proves_nothing_is_story_in_a_show_with_latin_letters(self, monkeypatch, said, languages, kept):
+        # Hell's Kitchen: the names on its cooks' jackets. Its credits would be in letters the reader knows.
         self._audio_in(monkeypatch, *languages)
-        result, _ = self._run(monkeypatch, spoken())
+        result, _ = self._run(monkeypatch, spoken((700, 800, said)))
         assert (result.start_s is not None) is kept
+
+    def test_a_cast_list_stays_in_a_show_with_latin_letters(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._audio_in(monkeypatch, "eng")
+        names = [["Grace Park", "Marko Stone"], ["Will Okafor", "Ann Hunter"], ["John Petrov", "May Rivers"]]
+        said = spoken(*((700 + 34 * i, 734 + 34 * i, lines) for i, lines in enumerate(names)))
+        result, _ = self._run(monkeypatch, said)
+        assert result.start_s == 700.0
+
+    @pytest.mark.parametrize("language, said, kept", [("eng", [], False), ("rus", [], True), ("eng", DARK_ROLE, True)])
+    def test_a_roll_no_stretch_holds_is_read_too(self, monkeypatch, language: str, said: list[str], kept: bool) -> None:
+        # The Sylvester and Tweety Mysteries: the roll's own rows were dropped, and credits followed a scene later.
+        self._audio_in(monkeypatch, language)
+        video = video_of((900, 1000, (3, 10.0)))
+        words = spoken((700, 800, said), (900, 1000, DARK_ROLE))
+        result, _ = run(monkeypatch, video, words, roll_s=700.0, roll_end_s=800.0, is_episode=True)
+        assert [section.start_s for section in result.sections] == ([700.0, 900.0] if kept else [900.0])
 
     def test_an_audio_list_that_cant_be_read_keeps_the_credits(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def fail(path: str, **_: Any) -> list:
