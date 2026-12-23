@@ -1275,6 +1275,19 @@ class TestListeningWhereListed:
         assert season_.due(1) is False
         assert season_.due(1, later=timedelta(days=1, minutes=1)) is True
 
+    @pytest.mark.parametrize(("number", "needs"), [(2, True), (3, False)], ids=["its own stretch", "another's"])
+    def test_only_its_own_stretch_that_failed_lately_takes_a_worker(self, late, number, needs):
+        # The step reads the episode's own stretch again whatever failed before, and that is ffmpeg.
+        season_ = late(_whole({1: 600.0, 2: 800.0, 3: 950.0, 4: 1100.0}))
+        for listed, at in enumerate((600.0, 800.0, 950.0, 1100.0), 1):
+            season_.lists(listed, at_s=(at, at + 100))
+        for run in (1, 2, 3):
+            season_.detect(run, audio=season_.audio(fail_stretches={season_.paths[1]}))
+        path = season_.paths[number - 1]
+        with season_.audio():
+            rec, ctx = season_.store.get_file(path), _context(season_.store, path)
+            assert season.season_audio_needs_worker(rec, ctx) is needs
+
     def test_it_is_due_when_another_episode_gets_a_late_listing(self, late):
         season_ = late()
         season_.lists(1, at_s=(603.0, 690.0))

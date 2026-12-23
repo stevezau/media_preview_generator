@@ -236,7 +236,7 @@ LISTED_CHAPTER_REASON = "two other episodes of the show play the sound of this f
 # A late intro two separate sources agree on; the sources follow.
 LATE_SOURCES_REASON = "two separate sources agree on an intro later in the file: "
 # An intro whose every answer is refused only for starting after 35% of the file, and nothing else proves it.
-LATE_NEEDS_PROOF_REASON = "an intro this late in the file needs a second proof"
+LATE_NEEDS_PROOF_REASON = "an intro after 35% of the file needs a second proof"
 # Two answers of different groups whose starts and ends are both this close are one proof: one database copied the
 # other (Watchmen S01E09: IntroDB, SkipDB and Plex's marker are the same wrong scene).
 COPIED_TIMES_MS = 60

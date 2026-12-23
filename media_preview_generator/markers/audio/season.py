@@ -1523,7 +1523,8 @@ def _cached_points(ctx: PipelineContext, rec: FileRecord | None) -> np.ndarray |
 
 def _identity_of(rec: FileRecord, span_s: tuple[float, float] | None = None) -> FileIdentity:
     """What a fingerprint failure is remembered under: the file, or one stretch of it, whose failure says nothing about
-    the rest of the file."""
+    the rest of the file. A stretch's entry can outlive a moved or forgotten file: it is only read with the same
+    identity, and is dropped a day later."""
     path = rec.canonical_path if span_s is None else f"{rec.canonical_path} {fingerprint_window(None, span_s)}"
     return FileIdentity(path, rec.size, rec.mtime_ns)
 
@@ -2783,9 +2784,8 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
     both openings that don't provably rule out an intro) — one of this episode's, one that tells a file at another
     frame rate which speed its audio plays at (:func:`clock_by_audio`, pairs of other episodes included), or one of
     other episodes that the quorum of a second opening asks for (:func:`matcher.meets_opening_quorum`) — or while
-    the season step would meet a cluster starting in the first 30 s whose end picture isn't checked yet, or answer with
-    a short opening whose frames weren't read for the show's name (decoding is a worker's job), or while a stretch
-    where an intro is listed isn't fingerprinted (:func:`listed_spots`). That last question is the season step itself, run here with the end-picture check reading only
+    a stretch where an intro is listed isn't fingerprinted (:func:`listed_spots`), or while the season step would meet a cluster starting in the first 30 s whose end picture isn't checked yet, or answer with
+    a short opening whose frames weren't read for the show's name (decoding is a worker's job). That last question is the season step itself, run here with the end-picture check reading only
     markers.db: the pairs it matches are cached for the detector, whichever thread it then runs on. Otherwise matching
     is cheap enough to run inline. A sibling ffmpeg or ffprobe failed on lately doesn't count: the step leaves it out,
     or keeps it at an unknown speed.
@@ -2823,7 +2823,7 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
         stretches += [(m, listed_spots(ctx, m)) for path, (m, _) in fingerprinted.items() if path != rec.canonical_path]
         if any(
             not has_cached_fingerprint(ctx.store, member, span_s=span)
-            and not _fingerprint_failed_lately(ctx, member, span)
+            and not (member.id != rec.id and _fingerprint_failed_lately(ctx, member, span))
             for member, spots in stretches
             for span in spots
         ):
