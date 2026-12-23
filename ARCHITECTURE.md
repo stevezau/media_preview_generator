@@ -69,6 +69,8 @@ Inside `media_preview_generator/`:
 - `loudness/`, `voice/`: loudness analysis and voice activity for Plex. `audio_jobs/` is the job runner they share.
 - `library_health/`, `inspector/`, `search/`: the Library Health checks, the Inspector page's per-file status, and
   library search.
+- `integrity/`: file checks. `scan.py` looks for missing data, `decode.py` for damaged frames and sound; results live in
+  `integrity.db`. Its jobs use the `audio_jobs/` runner.
 - `results_versions/`: which results version of a feature made a result, and the offer to redo older ones.
 - `nodes/`: the app's side of remote nodes (`registry.py`, `client.py`, `executor.py`).
 - `plex_client.py` (Plex API with `retry_plex_call`), `bif_reader.py` (BIF parsing for the web viewer),

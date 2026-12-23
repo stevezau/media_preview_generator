@@ -128,6 +128,7 @@ def mark_admission_wait(manager, job_id: str, kind: str) -> None:
     label = {
         "loudness": "loudness",
         "voice": "voice activity",
+        "integrity": "file check",
         "intro_credits": "Intro & Credits",
         "previews": "preview",
     }.get(kind, kind)

@@ -19,7 +19,7 @@ from flask_wtf.csrf import CSRFProtect
 from loguru import logger
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
+from ..job_kinds import JOB_KIND_INTEGRITY, JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
 from ..nodes.protocol import APP_INSTANCE_HEADER
 from ..shutdown import on_shutdown
 from .auth import log_token_on_startup, validate_proxy_auth_config
@@ -503,6 +503,15 @@ def _fail_unrevived_own_runner_jobs() -> None:
         logger.warning(
             "Couldn't mark the Plex voice activity jobs left over from before the restart as failed ({}: {}); cancel "
             "them on the dashboard",
+            type(exc).__name__,
+            exc,
+        )
+    try:
+        get_job_manager().fail_unrevived_interrupted_jobs(JOB_KIND_INTEGRITY)
+    except Exception as exc:
+        logger.warning(
+            "Couldn't mark the file check jobs left over from before the restart as failed ({}: {}); cancel them on "
+            "the dashboard",
             type(exc).__name__,
             exc,
         )

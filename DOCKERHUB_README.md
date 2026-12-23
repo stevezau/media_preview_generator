@@ -80,7 +80,8 @@ Both need Plex 1.43.4 or newer and are off until you turn them on. See
 ### Shows what's missing and why
 
 Setup Health checks each server's settings and offers fixes. Library Health counts the files in each library that still
-need previews, markers, chapter thumbnails or loudness. The Inspector shows one file on every server.
+need previews, markers, chapter thumbnails or loudness. The Inspector shows one file on every server. File check finds
+videos with missing data or errors.
 
 ### Runs when and where you choose
 

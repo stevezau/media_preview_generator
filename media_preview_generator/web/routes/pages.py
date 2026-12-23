@@ -158,6 +158,13 @@ def library_health():
     return render_template("library_health.html")
 
 
+@main.route("/file-check")
+@login_required
+def file_check():
+    """File check: which videos have missing data or don't play through, from the file check jobs."""
+    return render_template("file_check.html")
+
+
 @main.route("/bif-viewer")
 @login_required
 def bif_viewer():

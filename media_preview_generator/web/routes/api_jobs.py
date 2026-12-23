@@ -354,6 +354,7 @@ def _filter_jobs_by_query(
         "intro_credits": "Intro & Credits",
         "loudness": "Plex loudness",
         "voice": "Plex voice activity",
+        "integrity": "File check",
     }
     matched = []
     for job in jobs:

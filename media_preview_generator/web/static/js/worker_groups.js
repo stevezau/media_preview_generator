@@ -1,7 +1,7 @@
 /* Worker group settings editor and read-only dashboard activity. Runtime counts come from the server. */
 (function () {
     'use strict';
-    const JOBS = { previews: 'Previews', intro_credits: 'Intro & Credits', loudness: 'Plex loudness', voice: 'Plex voice activity' };
+    const JOBS = { previews: 'Previews', intro_credits: 'Intro & Credits', loudness: 'Plex loudness', voice: 'Plex voice activity', integrity: 'File check' };
     const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     const clone = value => JSON.parse(JSON.stringify(value));
     let snapshot = null;
@@ -592,6 +592,7 @@
         ['intro_credits', 'skip-forward', 'Intro & Credits', 'intro'],
         ['loudness', 'soundwave', 'Plex loudness', 'loud'],
         ['voice', 'chat-quote', 'Plex voice activity', 'voice'],
+        ['integrity', 'file-earmark-check', 'File check', 'previews'],
     ];
 
     // One tile per job type: type colour when it may run, dim grey when not.
@@ -883,7 +884,7 @@
         dirty = true;
         const id = window.crypto?.randomUUID?.() || 'group-' + Date.now().toString(36) + Math.random().toString(36).slice(2);
         draft.push({ id, name: loudness ? 'CPU loudness' : 'New worker group', enabled: true, availability: { mode: 'always', windows: [] },
-            members: [{ id: newId('m'), resource: 'cpu', device: null, count: 1, job_types: loudness ? ['loudness'] : ['previews', 'intro_credits', 'loudness', 'voice'] }] });
+            members: [{ id: newId('m'), resource: 'cpu', device: null, count: 1, job_types: loudness ? ['loudness'] : CPU_JOBS.slice() }] });
         edit(id);
     }
 
@@ -900,9 +901,9 @@
     const deviceKeyOf = member => (member.node ? `node:${member.node}:${member.resource === 'cpu' ? 'cpu' : 'gpu:' + member.device}` : localKeyOf(member));
     const memberLimit = member => snapshot.limits?.[member.resource] || 64;
 
-    const CPU_JOBS = ['previews', 'intro_credits', 'loudness', 'voice'];
+    const CPU_JOBS = ['previews', 'intro_credits', 'loudness', 'voice', 'integrity'];
     // Job types that run on CPU workers only (job_kinds.CPU_ONLY_KINDS).
-    const CPU_ONLY = ['loudness', 'voice'];
+    const CPU_ONLY = ['loudness', 'voice', 'integrity'];
     // Member id → the CPU-only types a switch to a GPU took away, so a switch back to a CPU restores them.
     const cpuOnlyRemoved = new Map();
     const GPU_JOBS = ['previews', 'intro_credits'];
