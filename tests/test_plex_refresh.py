@@ -722,6 +722,15 @@ def test_only_servers_that_answered_are_sent_their_waiting_files():
     drained.assert_called_once_with({"online"})
 
 
+def test_a_waiting_list_that_cant_be_updated_is_not_sent_over_and_over(monkeypatch):
+    """A file that stays in the list after it was sent would otherwise be sent again each time the queue empties."""
+    from media_preview_generator.processing import plex_held_rereads
+
+    monkeypatch.setattr(plex_held_rereads, "release", MagicMock(return_value=False))
+    refills, asked = _drain({}, waiting=[["/media/first.mkv"]] * 3)
+    assert (refills, asked) == ([], ["/media/first.mkv"])
+
+
 def test_one_failed_file_does_not_stop_the_waiting_files():
     refills, asked = _drain({"/media/c.mkv": False}, waiting=[["/media/b.mkv", "/media/c.mkv"], ["/media/d.mkv"]])
     assert asked[-1] == "/media/d.mkv"

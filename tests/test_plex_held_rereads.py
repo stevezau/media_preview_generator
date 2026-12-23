@@ -98,7 +98,7 @@ def test_an_unreadable_file_counts_as_empty(tmp_path):
     assert held.entries() == []
 
 
-def _flush_with(monkeypatch, *, servers, hold_answers, slots, queued=(), run=held.flush_held_rereads):
+def _flush_with(monkeypatch, *, servers, hold_answers, slots, queued=(), run=held.flush_held_rereads, offline=()):
     """Run the flush (or ``run``) with a registry of ``servers`` ({id: enabled}) and per-server should_hold answers."""
     from media_preview_generator.servers import ServerType
 
@@ -109,7 +109,7 @@ def _flush_with(monkeypatch, *, servers, hold_answers, slots, queued=(), run=hel
         SimpleNamespace(id=sid, enabled=enabled, type=ServerType.PLEX) for sid, enabled in servers.items()
     ]
     enqueue = MagicMock(return_value=True)
-    monkeypatch.setattr(held, "read_settings", lambda *_a, **_k: None)
+    monkeypatch.setattr(held, "read_settings", lambda server, **_k: None if server.id in offline else object())
     monkeypatch.setattr("media_preview_generator.servers.ServerRegistry.from_settings", lambda _raw: registry)
     monkeypatch.setattr(
         "media_preview_generator.web.settings_manager.get_settings_manager",
@@ -246,3 +246,43 @@ def test_a_drained_queue_with_nothing_held_reads_no_settings(monkeypatch):
     monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", load)
     held.send_due_rereads({"plex-1"})
     load.assert_not_called()
+
+
+def test_flush_keeps_an_offline_servers_files_and_still_sends_the_others(monkeypatch):
+    for n in range(100):
+        _hold("offline", f"/media/{n}.mkv")
+    _hold("plex-1", "/media/a.mkv")
+    enqueue = _flush_with(
+        monkeypatch,
+        servers={"offline": True, "plex-1": True},
+        hold_answers={"offline": False, "plex-1": False},
+        slots=128,
+        offline={"offline"},
+    )
+    assert [call.args[1] for call in enqueue.call_args_list] == ["/media/a.mkv"]
+    assert len(held.entries("offline")) == 100
+
+
+def test_flush_checks_the_window_once_per_library(monkeypatch):
+    for n in range(5):
+        held.hold("plex-1", f"/media/{n}.mkv", item_id=str(n), library_id=str(n % 2))
+    checked = []
+
+    def run():
+        monkeypatch.setattr(held, "should_hold", lambda server, library_id: checked.append(library_id) or True)
+        held.flush_held_rereads()
+
+    _flush_with(monkeypatch, servers={"plex-1": True}, hold_answers={}, slots=100, run=run)
+    assert sorted(checked) == ["0", "1"]
+
+
+@pytest.mark.parametrize("path", ["/media/a.mkv", "/media/\udce9.mkv"], ids=["disk-full", "name-not-utf8"])
+def test_a_list_that_cant_be_written_is_logged_not_raised(monkeypatch, loguru_caplog, path):
+    """A failed write must not fail the file's job or end the queue's worker."""
+    if path == "/media/a.mkv":
+        monkeypatch.setattr(
+            held.sqlite3, "connect", MagicMock(side_effect=held.sqlite3.OperationalError("disk is full"))
+        )
+    held.hold("plex-1", path, item_id="1", library_id="1")
+    assert held.release("plex-1", path) is False
+    assert len([r for r in loguru_caplog.records if r.levelname == "WARNING"]) == 2

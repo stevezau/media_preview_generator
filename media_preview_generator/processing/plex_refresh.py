@@ -214,8 +214,9 @@ class PlexRefreshQueue:
                     exc,
                 )
             finally:
-                if not held:
-                    plex_held_rereads.release(request.server.id, request.canonical_path)
+                # A file still in the list would be sent again each time the queue empties.
+                if not held and not plex_held_rereads.release(request.server.id, request.canonical_path):
+                    answered.discard(request.server.id)
                 with self._condition:
                     self._inflight.discard(key)
                     if notified is True:

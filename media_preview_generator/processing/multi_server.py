@@ -444,24 +444,22 @@ def cleanup_orphaned_outputs(
             # canonical_path's basename (covers path-mapping edge cases
             # where the deleted_path is a different mount but resolves
             # to the same file).
-            if candidate_basename == Path(canonical_path).stem:
+            if _name_key(candidate_basename) == _name_key(Path(canonical_path).stem):
                 logger.debug(
                     "Cleanup: skipping deleted_path {!r} because its name matches the "
                     "canonical path's name (in-place upgrade).",
                     old_path,
                 )
                 continue
-            # Build the "live" basename set from the OLD folder's current
-            # video files, *excluding* the candidate basename. If the new
-            # file landed in this same folder under a new name, both
-            # remain in ``live_basenames_for_targeted`` (so unrelated
-            # adapter outputs there are protected).
             try:
-                live_basenames_for_targeted = {
-                    p.stem for p in _list_media_files(old_folder) if p.stem != candidate_basename
-                }
+                live_basenames_for_targeted = {p.stem for p in _list_media_files(old_folder)}
             except OSError as exc:
                 logger.debug("Cleanup: cannot enumerate {} for targeted pass: {}", old_folder, exc)
+                continue
+            # A season pack hands every deleted path to each file's cleanup, so the name can belong to another
+            # episode replaced under a new extension. Its previews are that live file's, maybe just made.
+            if _name_key(candidate_basename) in {_name_key(stem) for stem in live_basenames_for_targeted}:
+                logger.debug("Cleanup: skipping deleted_path {!r} because a video there has its name.", old_path)
                 continue
             for adapter in adapters:
                 try:

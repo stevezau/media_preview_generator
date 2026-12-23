@@ -12,8 +12,12 @@ Matrix coverage per .claude/rules/testing.md:
 
 from __future__ import annotations
 
+import unicodedata
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
+
+import pytest
 
 from media_preview_generator.processing.multi_server import cleanup_orphaned_outputs
 from media_preview_generator.servers.base import ServerConfig, ServerType
@@ -129,6 +133,50 @@ class TestTargetedCleanup:
 
         assert old_trickplay in removed
         assert not old_trickplay.exists()
+
+    @pytest.mark.parametrize("server", ["emby", "jellyfin"])
+    def test_another_episodes_new_preview_survives_a_season_pack_upgrade(self, tmp_path, mock_config, server):
+        """The job hands every deleted path to each file, so E01's cleanup also sees E02.avi, replaced by E02.mkv."""
+        _touch(tmp_path / "Show E01.mkv")
+        _touch(tmp_path / "Show E02.mkv")
+        kept = [_touch(tmp_path / "Show E02-320-10.bif"), _touch(tmp_path / "Show E02-320-10.bif.meta")]
+        if server == "jellyfin":
+            kept = [_mkdir(tmp_path / "Show E02.trickplay")]
+
+        removed = cleanup_orphaned_outputs(
+            str(tmp_path / "Show E01.mkv"),
+            deleted_paths=[str(tmp_path / "Show E01.avi"), str(tmp_path / "Show E02.avi")],
+            registry=_make_registry_with_servers([server]),
+            config=mock_config,
+        )
+
+        assert removed == []
+        assert all(path.exists() for path in kept)
+
+    @pytest.mark.parametrize("deleted_form", ["NFC", "NFD"])
+    def test_a_live_file_listed_in_the_other_accent_spelling_keeps_its_preview(
+        self, tmp_path, mock_config, deleted_form
+    ):
+        """A Mac folder lists names decomposed (NFD) while the app opened the file by its composed (NFC) name."""
+        nfd = unicodedata.normalize("NFD", "Café S01E01")
+        _touch(tmp_path / f"{nfd}.mkv")
+        bif = _touch(tmp_path / f"{nfd}-320-10.bif")
+        meta = _touch(tmp_path / f"{nfd}-320-10.bif.meta")
+        registry = _make_registry_with_servers(["emby"])
+        registry.configs.return_value = [
+            replace(c, path_mappings=[{"remote_prefix": "/tv", "local_prefix": str(tmp_path)}])
+            for c in registry.configs()
+        ]
+
+        removed = cleanup_orphaned_outputs(
+            str(tmp_path / unicodedata.normalize("NFC", "Café S01E01.mkv")),
+            deleted_paths=[f"/tv/{unicodedata.normalize(deleted_form, 'Café S01E01')}.avi"],
+            registry=registry,
+            config=mock_config,
+        )
+
+        assert removed == []
+        assert bif.exists() and meta.exists()
 
     def test_targeted_pass_skips_unrelated_orphans(self, tmp_path, mock_config):
         """Only the named deleted basename is touched in pass 1."""
