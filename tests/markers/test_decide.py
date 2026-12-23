@@ -1308,7 +1308,7 @@ class TestMediumSkipDbWithAnotherSource:
         for order in (cands, cands[::-1]):
             d = decide(order, ctx("medium"), {})[T.CREDITS]
             assert d.status is DecisionStatus.DECIDED
-            assert next(iter(d.markers), None) == Marker(T.CREDITS, 1_239_000, 1_300_000, ("skipdb", "credits_text"))
+            assert next(iter(d.markers), None) == Marker(T.CREDITS, 1_243_000, 1_300_000, ("skipdb", "credits_text"))
 
 
 def _permutations(cands):
@@ -2562,11 +2562,15 @@ def _ref_compose(members, mtype, x, text_start=False):
             _ref_rank(c, x),
         ),
     )
-    # Credits: credit text starts the skip whenever the winner starts more than 5 s from it.
+    # Credits: credit text starts the skip whenever the winner starts more than 5 s from it, or, on an episode, when an
+    # online database's start is more than 1 s before it.
     texts = [c for c in suppliers if c.source is S.CREDITS_TEXT]
     if mtype is T.CREDITS and texts:
         text = min(texts, key=lambda c: _ref_rank(c, x))
-        if abs(text.start_ms - winner.start_ms) > 5_000:
+        online = winner.source in (S.THEINTRODB, S.INTRODB, S.SKIPDB)
+        if abs(text.start_ms - winner.start_ms) > 5_000 or (
+            online and not x.is_movie and text.start_ms - winner.start_ms > 1_000
+        ):
             winner = text
     if mtype in _REF_START_TYPES:
         # Season audio one other episode supports doesn't set the start when an agreeing non-server answer of another
@@ -4938,8 +4942,9 @@ class TestTheFilesOwnIntroEnd:
         assert d.markers[0].end_ms == 35_500
 
     def test_credits_keep_the_online_start(self):
-        # Credits' checked edge is the start: the rule leaves them to the source order (IntroDB above credit text).
-        cands = [credits(S.INTRODB, 1_250_000), credits(S.CREDITS_TEXT, 1_254_000)]
+        # Credits' checked edge is the start: the rule leaves them to the source order (IntroDB above credit text), up
+        # to the second credit text can tell apart.
+        cands = [credits(S.INTRODB, 1_250_000), credits(S.CREDITS_TEXT, 1_251_000)]
         d = decide(cands, ctx("medium"), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
         assert d.markers[0].start_ms == 1_250_000
