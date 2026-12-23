@@ -3,7 +3,8 @@
 Many shows put the first names over the closing scene, and a skip from the first name jumps over the end of the
 episode. Two things tell that apart from real credits, one look and one sound a second. The picture isn't a credit card,
 and the story goes on in it: someone speaks through it, or, in a scene with little talk, it is still the place the
-seconds before the names showed and the names are captions on it. Pure rules on what each second shows and sounds like; :mod:`.detector` reads them.
+seconds before the names showed and the names are captions on it. Pure rules on what each second shows and sounds like;
+:mod:`.detector` reads them.
 """
 
 from __future__ import annotations

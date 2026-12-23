@@ -1180,8 +1180,9 @@ These rules cover what the table and the list above leave open.
 - When more than 30 seconds of the episode follow it, a sign or caption in everyday English isn't taken for credits. If
   every audio track is tagged with a language written in Latin letters, text there counts only when it holds credit
   roles or a list of names.
-- A quiet closing scene can still be skipped when it runs to the end of the file, holds one shot for more than 10
-  seconds, or moves to a new place as the names begin. So can any closing scene longer than 75 seconds.
+- **Skip Credits** can still jump over a quiet closing scene that runs to the end of the file, holds one shot for more
+  than 10 seconds, or moves to a new place as the names begin. It can also jump over any closing scene longer than 75
+  seconds.
 
 #### Season audio
 
