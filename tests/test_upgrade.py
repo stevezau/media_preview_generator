@@ -4050,6 +4050,16 @@ class TestMigrateToV26:
         assert self._enabled(settings_manager) == [True, False, False]
         assert notes and notes[0].startswith("v26:")
 
+    @pytest.mark.parametrize("server_type", ["Plex", " PLEX "])
+    def test_a_hand_edited_server_type_counts_as_the_app_reads_it(self, settings_manager, server_type):
+        from media_preview_generator.upgrade import _migrate_to_v26
+
+        server = {**_server_with_libraries("plex", self.OLD), "type": server_type}
+        settings_manager.apply_changes(updates={"media_servers": [server]})
+
+        assert _migrate_to_v26(settings_manager)
+        assert self._enabled(settings_manager) == [True, False, False]
+
     def test_an_already_migrated_file_is_left_alone(self, settings_manager):
         from media_preview_generator.upgrade import _migrate_to_v26
 

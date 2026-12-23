@@ -816,6 +816,19 @@ class TestResolveOnePath:
         file = "/media/tv/Show/S01E01-E02.mkv"
         assert list(plex_wrapper._items_at_path(file)) == [("5", file), ("6", file), ("70", file)]
 
+    def test_a_movie_item_comes_before_the_photo_librarys_copy(self, plex_wrapper):
+        file = "/media/home/a.mp4"
+        plex = MagicMock()
+        plex.library.sections.return_value = [
+            self._section(key="1", metadata_type="photo"),
+            self._section(key="2", metadata_type="movie"),
+        ]
+        keys = {"/library/sections/1/all?type=12": "10", "/library/sections/2/all?type=1": "20"}
+        plex.fetchItems.side_effect = lambda ekey: [self._item(rating_key=keys[ekey.split("&")[0]], file_path=file)]
+        plex_wrapper._plex = plex
+
+        assert list(plex_wrapper._items_at_path(file)) == [("20", file), ("10", file)]
+
     def test_empty_path_returns_none_without_querying(self, plex_wrapper):
         plex = MagicMock()
         plex_wrapper._plex = plex

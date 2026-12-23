@@ -2090,7 +2090,8 @@ class PlexServer(MediaServer):
                 return str(getattr(section, "title", "")).strip().lower() in selected_library_titles
             return True
 
-        for section in sections:
+        # Photo libraries last, as in ``ownership._library_matches``: a file also in a movie library is that movie first.
+        for section in sorted(sections, key=lambda s: getattr(s, "METADATA_TYPE", "") == PHOTO_LIBRARY_KIND):
             if not _is_selected(section):
                 continue
             section_key = getattr(section, "key", None)

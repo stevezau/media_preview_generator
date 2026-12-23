@@ -894,6 +894,8 @@ def test_the_api_count_lists_a_photo_librarys_videos_including_albums(tmp_path):
 
     result = plex.count_plex(cfg, server, nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None)
 
-    server._connect.return_value.query.assert_called_once_with("/library/sections/9/all?type=12&addedAt>>=0")
+    server._connect.return_value.query.assert_called_once_with(
+        "/library/sections/9/all?type=12&addedAt>>=0&sort=addedAt:desc,id:asc"
+    )
     assert _cell(result, "9", Feature.PREVIEWS).total == 1
     assert [(t.title, t.item_id) for t in result.todo] == [("IMG_0001", "7")]

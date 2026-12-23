@@ -203,6 +203,9 @@ Photo libraries.
 Phone videos are often short: at the default 10 seconds, a 15-second video gets one or two thumbnails. A lower
 **Thumbnail interval** (**Settings → Processing options**) gives more, and it applies to every library.
 
+If Library Health shows **No files** for a Photo library that has videos, update your
+[Plex database node](remote-nodes.md).
+
 ### How do I redo previews that already exist?<a id="how-do-i-regenerate-existing-thumbnails"></a>
 
 When you start a job, choose **Regenerate all** instead of **Missing only**.

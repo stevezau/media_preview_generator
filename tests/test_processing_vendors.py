@@ -9,6 +9,7 @@ tests stay vendor-agnostic at the test layer too.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
@@ -431,6 +432,14 @@ class TestPlexProcessorRecentlyAdded:
 
 
 class TestPlexRecentlyAddedPhotoLibraries:
+    _CONFIG = replace(
+        _config("srv-plex", ServerType.PLEX),
+        libraries=[
+            Library(id="5", name="Phone", remote_paths=("/r/phone",), enabled=True, kind="photo"),
+            Library(id="2", name="Movies", remote_paths=("/r/movies",), enabled=True, kind="movie"),
+        ],
+    )
+
     @staticmethod
     def _section(key: str, metadata_type: str) -> MagicMock:
         section = MagicMock()
@@ -454,7 +463,7 @@ class TestPlexRecentlyAddedPhotoLibraries:
             plex_obj.library.sections.return_value = [photos]
             plex_obj.fetchItems.return_value = [clip]
             before = int(time.time()) - 3600
-            (item,) = PlexProcessor().scan_recently_added(_config("srv-plex", ServerType.PLEX), lookback_hours=1)
+            (item,) = PlexProcessor().scan_recently_added(self._CONFIG, lookback_hours=1)
             after = int(time.time()) - 3600
 
         (ekey,) = plex_obj.fetchItems.call_args.args
@@ -479,14 +488,25 @@ class TestPlexRecentlyAddedPhotoLibraries:
                 plex_obj = klass.return_value._connect.return_value
                 plex_obj.library.sections.return_value = [self._section("5", "photo"), movies]
                 plex_obj.fetchItems.side_effect = RuntimeError("boom")
-                assert (
-                    list(PlexProcessor().scan_recently_added(_config("srv-plex", ServerType.PLEX), lookback_hours=1))
-                    == []
-                )
+                assert list(PlexProcessor().scan_recently_added(self._CONFIG, lookback_hours=1)) == []
         finally:
             logger.remove(sink)
 
         assert any("Library 5" in w and "boom" in w for w in warnings)
+        movies.search.assert_called_once()
+
+    def test_a_server_with_no_saved_library_list_leaves_photo_libraries_out(self):
+        """They start off, and with no saved list nobody has switched one on."""
+        movies = self._section("2", "movie")
+        movies.search.return_value = []
+        with patch("media_preview_generator.processing.plex.PlexServer") as klass:
+            plex_obj = klass.return_value._connect.return_value
+            plex_obj.library.sections.return_value = [self._section("5", "photo"), movies]
+            assert (
+                list(PlexProcessor().scan_recently_added(_config("srv-plex", ServerType.PLEX), lookback_hours=1)) == []
+            )
+
+        plex_obj.fetchItems.assert_not_called()
         movies.search.assert_called_once()
 
 

@@ -85,8 +85,12 @@ class PlexProcessor(_MediaServerProcessor):
             metadata_type = getattr(section, "METADATA_TYPE", "")
             if metadata_type not in {"movie", "episode", PHOTO_LIBRARY_KIND}:
                 continue
+            if metadata_type == PHOTO_LIBRARY_KIND and wanted_ids is None:
+                # Photo libraries start off, and with no saved library list nobody has switched one on.
+                continue
             libtype = "movie" if metadata_type == "movie" else "episode"
             if metadata_type == PHOTO_LIBRARY_KIND:
+                # One request already filters and sorts, so the fallback below only repeats it.
                 key = photo_videos_key(section_id, sort="addedAt:desc", added_since=int(cutoff.timestamp()))
                 by_date = newest_first = partial(plex.fetchItems, key)
             else:

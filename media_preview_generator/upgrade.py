@@ -107,8 +107,8 @@ def _v14_record_failure(sm) -> None:
 # -------------------------------------------------------------------------
 _USER_FACING_NOTES: dict[int, str] = {
     26: (
-        "Previews now work for videos in Plex Photo libraries. Yours are switched off: turn them on under "
-        "Servers → your Plex → Libraries."
+        "Previews now work for videos in Plex Photo libraries. Yours are switched off: switch on Previews "
+        "under Servers → Edit → Libraries."
     ),
     24: (
         "Your Plex helper is now a Plex database node on the Nodes page, which holds its address and key. "
@@ -2259,7 +2259,7 @@ def _migrate_to_v26(sm) -> list[str]:
         return []
     switched = 0
     for server in servers:
-        if not isinstance(server, dict) or server.get("type") != "plex":
+        if not isinstance(server, dict) or str(server.get("type") or "").strip().lower() != "plex":
             continue
         libraries = server.get("libraries")
         for lib in libraries if isinstance(libraries, list) else []:
