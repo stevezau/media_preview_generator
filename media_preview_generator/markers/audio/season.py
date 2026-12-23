@@ -2903,8 +2903,8 @@ def detect_season_audio(
             of_the_others = None if named else of_the_others
     if segment is not None:
         segment_match = cast(_Matching, matching)
-        others = max(segment.support, len(segment_match.files) - 1)  # the show's other seasons may support it too
-        found = _with_stored_times(ctx, rec, _candidate(segment, others, segment_match.source))
+        compared = max(segment.support, len(segment_match.files) - 1)  # the show's other seasons may support it too
+        found = _with_stored_times(ctx, rec, _candidate(segment, compared, segment_match.source))
         shown = named or _shown_in_opening_before(ctx, rec, found)
         if not named and _is_unread_opening(ctx, rec, found):
             shown_at = name_shown_at(cast(int, found.end_ms) / 1000)
