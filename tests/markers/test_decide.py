@@ -31,6 +31,7 @@ from media_preview_generator.markers.decide import (
     DecisionStatus,
     FileLimits,
     TypeDecision,
+    chapter_over_story,
     copied_opening,
     credits_limits_ms,
     decide,
@@ -2656,8 +2657,7 @@ def _ref_decide_type(mtype, cands, x):
 
 def _ref_settled(mtype, cands, x):
     """What settles a type agreeing sources left undecided by contradicting its chapter or each other, else None: the
-    chapter a read of the file agrees with, the sets holding the file's detector and an independent answer, another
-    chapter, what they share."""
+    chapter a read of the file agrees with, the sets holding the file's detector, another chapter, what they share."""
     decision = _ref_decide_type(mtype, cands, x)
     if not decision.reason.startswith(_REF_CONTRADICTIONS):
         return None
@@ -2676,12 +2676,11 @@ def _ref_settled(mtype, cands, x):
             reason = f"chapters, {labels} agrees; {decision.reason}"
             return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
     if mtype in (T.INTRO, T.CREDITS):
-        detector, no_check = (S.SEASON_AUDIO, _REF_SERVER) if mtype is T.INTRO else (S.CREDITS_TEXT, ())
+        detector = S.SEASON_AUDIO if mtype is T.INTRO else S.CREDITS_TEXT
         read = [
             c
             for members in _ref_agreeing_sets(others, x)
             if any(c.source is detector for c in members)
-            and any(c.source not in no_check and _ref_group(c) != detector.value for c in members)
             for c in members
         ]
         if read:
@@ -6001,6 +6000,26 @@ class TestAgreeingSourcesContradictAChapter:
             intro(S.SKIPDB, 41_000, 100_000),
         ]
         assert self._intro(cands).markers == (Marker(T.INTRO, 50_000, 100_000, ("chapters",)),)
+
+    def test_a_touching_chapter_that_would_make_the_intro_too_long_is_left_out(self):
+        cands = [
+            intro(S.CHAPTERS, 0, 5_000),
+            intro(S.CHAPTERS, 10_000, 200_000),
+            intro(S.CHAPTERS, 200_000, 320_000),
+            intro(S.SKIPDB, 15_000, 315_000),
+            intro(S.INTRODB, 15_000, 315_000),
+        ]
+        assert [(m.start_ms, m.end_ms) for m in self._intro(cands).markers] == [(200_000, 320_000)]
+
+    def test_a_chapter_credit_text_read_as_story_is_no_side(self):
+        cands = [
+            credits(S.CHAPTERS, 1_270_000, 1_300_000),
+            credits(S.CHAPTERS, 1_200_000, 1_215_000),
+            chapter_over_story(1_270_000, DUR),
+            credits(S.THEINTRODB, 1_230_000),
+            credits(S.SKIPDB, 1_230_000),
+        ]
+        assert [m.start_ms for m in self._credits(cands).markers] == [1_230_000]
 
     def test_a_file_the_first_chapter_already_decided_keeps_it(self):
         # Panchayat S03E05: season audio is 5.2 s off the first chapter's end, 4.8 s off the second's.

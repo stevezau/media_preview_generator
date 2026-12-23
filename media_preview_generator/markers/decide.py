@@ -1881,8 +1881,7 @@ def _from_the_files_own_read(
     undecided: TypeDecision, sane: list[Candidate], ctx: DecisionContext
 ) -> TypeDecision | None:
     """The decision of the agreeing answers that hold the detector that reads this file (season audio for an intro,
-    credit text for credits) and an independent answer; for season audio not a server's marker, which hears the same
-    sound. None without any.
+    credit text for credits). None without any.
 
     Online answers that agree only with each other don't outvote them: two databases can hold the same shorter cut of the
     titles (Silo S02: TheIntroDB and SkipDB 15 s before the end IntroDB and season audio have), or start on the scene
@@ -1892,13 +1891,11 @@ def _from_the_files_own_read(
     if mtype not in _DETECTOR_OF:
         return None
     detector = _DETECTOR_OF[mtype]
-    not_independent = SERVER_SOURCES if mtype is MarkerType.INTRO else frozenset()
     others = [c for c in sane if c.source is not Source.CHAPTERS]
     read = {
         id(c): c
         for clique in _agreeing_cliques(others, mtype, ctx)
         if any(c.source is detector for c in clique)
-        and any(c.source not in not_independent and _group(c) != detector.value for c in clique)
         for c in clique
     }
     if not read:
