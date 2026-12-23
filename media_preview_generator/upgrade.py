@@ -107,7 +107,7 @@ def _v14_record_failure(sm) -> None:
 # -------------------------------------------------------------------------
 _USER_FACING_NOTES: dict[int, str] = {
     26: (
-        "Previews now work for videos in Plex Photo libraries. Yours are switched off: switch on Previews "
+        "Previews now work for videos in Plex Photo libraries. Your Photo libraries are switched off: switch on Previews "
         "under Servers → Edit → Libraries."
     ),
     24: (
