@@ -128,12 +128,16 @@ _SOURCE_LABELS = {
 }
 _READS_THE_FILE = frozenset({Source.CHAPTERS, Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS, Source.CREDITS_TEXT})
 # The file reads that win a disagreement with online or server answers: where those can't settle credits, credit text
-# decides, and an agreeing pair of them doesn't overrule it. Season audio alone doesn't: it settles an intro
-# disagreement only by agreeing with one side (:func:`_reads_that_agree`, :func:`_clusters_with_a_file_read`).
+# decides, and an agreeing pair of them doesn't overrule it. Season audio doesn't: an intro disagreement writes nothing,
+# unless it is about a chapter, which season audio settles by agreeing with either side (:func:`_reads_that_agree`,
+# :func:`_audio_over_chapter`).
 # Measured: where season audio and an online or server
 # intro disagreed, both sides were wrong 6/10; where credit text disagreed it was right or late 45/60 while the
 # disagreeing Plex/SkipDB answer was early twice as often. Chapters are a release's labels, not a read of the file.
 _WINS_A_DISAGREEMENT = frozenset({Source.CREDITS_TEXT})
+# The detector that reads the file for a type agreeing sources can leave contradicted (:func:`_settle_a_contradiction`).
+_DETECTOR_OF = {MarkerType.INTRO: Source.SEASON_AUDIO, MarkerType.CREDITS: Source.CREDITS_TEXT}
+_READ_LABELS = {Source.SEASON_AUDIO: "season audio", Source.CREDITS_TEXT: "credit text"}
 _NEEDS_ANOTHER_SOURCE = "it needs another source to agree"
 _ONLINE_ALONE = "an online answer needs a check against the file"
 _SERVER_ALONE = "a server's marker needs another source to agree"
@@ -224,10 +228,12 @@ KNOWN_TITLES_REASON = "two other episodes of the show have the same sound as the
 LISTED_TITLES_REASON = "two other episodes of the show play the sound of the titles listed online"
 # An intro season audio and another source have, but start or end apart (:func:`_part_both_have`).
 SHARED_PART_REASON = "sources disagree on where the titles start or end, so only the part they share counts"
-# Two chapters of a type this close are one opening or roll cut in two (:func:`_from_another_chapter`).
-TOUCHING_CHAPTERS_MS = 1_000
 # Credits whose agreeing sources and chapter start apart (:func:`_part_the_sides_share`).
 LATEST_START_REASON = "sources disagree on where the credits start, so the latest start counts"
+# Two chapters of a type this close are one opening or roll cut in two (:func:`_from_another_chapter`).
+TOUCHING_CHAPTERS_MS = 1_000
+# How a decision's reason starts where agreeing sources contradict the chapter, each other or the result: what
+# :func:`_settle_a_contradiction` settles.
 _CHAPTERS_CONTRADICTED = "chapters contradicted by agreeing sources"
 _SOURCES_CONFLICT = "agreeing sources conflict"
 _RESULT_CONTRADICTED = "agreeing sources contradict the result"
@@ -887,10 +893,10 @@ def _no_evidence(mtype: MarkerType, proposed: Marker | None, reason: str) -> Typ
 
 def _reads_that_agree(marker: Marker, candidates: list[Candidate], ctx: DecisionContext) -> list[Candidate]:
     """The file reads that settle a disagreement about a marker's checked edge (an intro's or recap's end, credits' or a
-    preview's start) and agree with it: credit text (``_WINS_A_DISAGREEMENT``), and for an intro that a chapter or an
-    online answer is part of, season audio, which hears where the titles the season shares stop."""
+    preview's start) and agree with it: credit text (``_WINS_A_DISAGREEMENT``), and for an intro a chapter gave, season
+    audio, which hears where the titles the season shares stop."""
     settles = _WINS_A_DISAGREEMENT
-    if marker.type is MarkerType.INTRO and not {s.value for s in _AUDIO_OR_SERVER}.issuperset(marker.decided_by):
+    if marker.type is MarkerType.INTRO and Source.CHAPTERS.value in marker.decided_by:
         settles = settles | {Source.SEASON_AUDIO}
     checked = _checked_value(marker.type, marker)
     tol = _tolerance_ms(marker.type)
@@ -898,10 +904,10 @@ def _reads_that_agree(marker: Marker, candidates: list[Candidate], ctx: Decision
 
 
 def _rests_on_a_file_read(marker: Marker, candidates: list[Candidate], ctx: DecisionContext) -> bool:
-    """Whether a read of this file backs a decided marker (:func:`_reads_that_agree`). A read that agrees with a chapter
-    backs it even where the chapter decided alone; any other marker must be credited to the read."""
+    """Whether a read of this file backs a decided marker (:func:`_reads_that_agree`). Credit text must be credited with
+    it; season audio agreeing with an intro chapter backs it even where the chapter decided alone."""
     return any(
-        Source.CHAPTERS.value in marker.decided_by or c.source.value in marker.decided_by
+        c.source is Source.SEASON_AUDIO or c.source.value in marker.decided_by
         for c in _reads_that_agree(marker, candidates, ctx)
     )
 
@@ -1129,9 +1135,11 @@ def _decide_from_chapters(
 
     Agreeing clusters that contradict the chapter leave the type undecided, unless the detector that reads this file
     settles it (:func:`_reads_that_agree`: credit text, season audio for an intro). Agreeing with the chapter, it keeps
-    the chapter, credited with it. An intro's clusters that hold season audio decide instead
-    (:func:`_audio_over_chapter`). Credits (rule 3): a cluster holding credit text is weighed at credit text's start, and
-    the clusters that contradict the chapter and hold it decide instead (:func:`_text_over_chapter`). A SkipDB answer contradicting a chapter nothing else agrees with leaves it undecided
+    the chapter, credited with it. An intro's agreeing clusters decide when season audio is in each
+    (:func:`_audio_over_chapter`). Credits (rule 3):
+    a cluster holding credit text is weighed at credit text's start. When every cluster that contradicts the chapter
+    holds credit text and a source of another group, a server's own marker included, they decide instead
+    (:func:`_text_over_chapter`). A SkipDB answer contradicting a chapter nothing else agrees with leaves it undecided
     while credit text is among the sources and hasn't answered, so the file's frames are read
     (``TEXT_CHECKS_CHAPTER_REASON``).
     """
@@ -1200,27 +1208,9 @@ def _chapter_a_read_confirms(chapter: Candidate, reads: Sequence[Candidate], ctx
     return TypeDecision(chapter.type, DecisionStatus.DECIDED, (marker,), None, f"chapters, {labels} agrees")
 
 
-def _clusters_with_a_file_read(clusters: list[list[Candidate]], mtype: MarkerType) -> list[list[Candidate]]:
-    """The agreeing clusters that hold the detector that reads this file for the type (credit text; for an intro this
-    season's audio) and an independent answer: for season audio not a server's marker, which hears the same sound.
-
-    They settle a disagreement between clusters. Online answers that agree only with each other don't outvote them: two
-    databases can hold the same shorter cut of the titles (Silo S02: TheIntroDB and SkipDB 15 s before the end IntroDB
-    and season audio have), or start on the scene before the roll.
-    """
-    read = Source.SEASON_AUDIO if mtype is MarkerType.INTRO else Source.CREDITS_TEXT
-    not_independent = SERVER_SOURCES if mtype is MarkerType.INTRO else frozenset()
-    return [
-        cluster
-        for cluster in clusters
-        if any(c.source is read for c in cluster)
-        and any(c.source not in not_independent and _group(c) != read.value for c in cluster)
-    ]
-
-
 def _text_over_chapter(clusters: list[list[Candidate]], mtype: MarkerType, ctx: DecisionContext) -> TypeDecision | None:
-    """Credits decided by the agreeing clusters that contradict a credits chapter and hold credit text and a source of
-    another group (:func:`_clusters_with_a_file_read`, rule 3): the file's own frames and an independent answer outvote the chapter (one season's
+    """Credits decided by the agreeing clusters that contradict a credits chapter, when each holds credit text and a
+    source of another group (rule 3): the file's own frames and an independent answer outvote the chapter (one season's
     run of episodes: a streaming release's "Credits" chapters 40-70 s late, credit text and SkipDB within 2 s of the
     frame-checked start). A server's own marker counts: Plex and Emby markers are never read back from an item this app
     published to, so it is the server's own reading of the frames (production server, 2026-12-06: 195 files left without credits,
@@ -1228,13 +1218,15 @@ def _text_over_chapter(clusters: list[list[Candidate]], mtype: MarkerType, ctx: 
     composed as rule 4 composes.
 
     Returns:
-        The decision, or None when no cluster holds such a pair: the chapter is then judged as before
-        (``_decide_from_chapters``).
+        The decision, or None when a cluster lacks such a pair or the clusters disagree with each other: the chapter
+        is then judged as before (``_decide_from_chapters``).
     """
-    read = _clusters_with_a_file_read(clusters, mtype)
-    if not read:
-        return None
-    decision = _decide_from_cliques(mtype, read, ctx, text_start=True)
+    for cluster in clusters:
+        if not any(c.source is Source.CREDITS_TEXT for c in cluster):
+            return None
+        if not any(_group(c) != Source.CREDITS_TEXT.value for c in cluster):
+            return None
+    decision = _decide_from_cliques(mtype, clusters, ctx, text_start=True)
     if not _agreed(decision):
         return None
     return replace(decision, reason=TEXT_OVER_CHAPTER_REASON + ", ".join(_decided_marker(decision).decided_by))
@@ -1404,21 +1396,24 @@ def _text_moves_chapter(
 def _audio_over_chapter(
     clusters: list[list[Candidate]], chapter: Marker, others: list[Candidate], ctx: DecisionContext
 ) -> TypeDecision | None:
-    """An intro decided by the agreeing clusters that contradict an intro chapter and hold this season's audio answer and
-    a source of another group that isn't a server's marker (:func:`_clusters_with_a_file_read`, rule 3). Season audio is the sound this file
+    """An intro decided by the agreeing clusters that contradict an intro chapter, when each holds this season's audio
+    answer and a source of another group that isn't a server's marker (rule 3). Season audio is the sound this file
     shares with the season's other episodes, so with an independent answer it outvotes a release's label: the chapter may
     run on into the episode, stop partway through the titles (before the title card, or at a chorus) or lie off them
     altogether (a release's chapters 60-100 s late, over the story). Composed as rule 4 composes. Without season audio
     the online answers don't decide: they can agree on an end that runs into the episode.
 
     Returns:
-        The decision, or None when no cluster holds such a pair, or season audio agrees with the chapter too and the
-        chapter ends first: the chapter is then judged as before (``_decide_from_chapters``).
+        The decision, or None when a cluster lacks such a pair, the clusters disagree with each other, or season audio
+        agrees with the chapter too and the chapter ends first: the chapter is then judged as before
+        (``_decide_from_chapters``).
     """
-    read = _clusters_with_a_file_read(clusters, MarkerType.INTRO)
-    if not read:
-        return None
-    decision = _decide_from_cliques(MarkerType.INTRO, read, ctx)
+    for cluster in clusters:
+        if not any(c.source is Source.SEASON_AUDIO for c in cluster):
+            return None
+        if not any(c.source not in SERVER_SOURCES and _group(c) != Source.SEASON_AUDIO.value for c in cluster):
+            return None
+    decision = _decide_from_cliques(MarkerType.INTRO, clusters, ctx)
     if not _agreed(decision):
         return None
     if _decided_marker(decision).end_ms > chapter.end_ms and _reads_that_agree(chapter, others, ctx):
@@ -1466,27 +1461,25 @@ def _text_should_check_chapter(chapter_value: int, others: list[Candidate], ctx:
 def _decide_from_cliques(
     mtype: MarkerType, cliques: list[list[Candidate]], ctx: DecisionContext, *, text_start: bool = False
 ) -> TypeDecision:
-    """The decision of agreeing clusters. Clusters that conflict with each other leave the type undecided, unless some
-    hold the detector that reads this file (:func:`_clusters_with_a_file_read`): those decide. Several of them hold the
-    same reading, so credits then start where credit text does. A composed marker that fails sanity gives way to credit text's own edges, or leaves the type undecided; an intro's never has any."""
+    """The decision of agreeing clusters. Clusters that conflict with each other leave the type undecided, unless
+    exactly one of them holds credit text (``_WINS_A_DISAGREEMENT``): that cluster decides. A composed marker that
+    fails sanity gives way to credit text's own edges, or leaves the type undecided; an intro's never has any."""
     composed = [_compose_cluster(cl, mtype, ctx, text_start=text_start) for cl in cliques]
     values = [_checked_value(mtype, m) for m, _ in composed]
-    outvoted, from_text = "", text_start
+    outvoted = ""
     if max(values) - min(values) > _tolerance_ms(mtype):
         rank = _sort_key(ctx)
         # Stable sort: clusters sharing a winner keep ascending compared-value order.
         ranked = sorted(composed, key=lambda mw: rank(mw[1]))
         names = " vs ".join(dict.fromkeys(_group(winner) for _, winner in ranked))
-        read = _clusters_with_a_file_read(cliques, mtype)
-        if not read:
+        read = [cl for cl in cliques if any(c.source in _WINS_A_DISAGREEMENT for c in cl)]
+        if len(read) != 1:
             return _no_evidence(mtype, ranked[0][0], f"{_SOURCES_CONFLICT}: {names}")
         cliques = read
-        from_text = from_text or (mtype is MarkerType.CREDITS and len(read) > 1)
-        detector = "season audio" if mtype is MarkerType.INTRO else "credit text"
-        outvoted = f"; agreeing sources conflict ({names}), the ones {detector} agrees with decide"
+        outvoted = f"; agreeing sources conflict ({names}), the ones credit text agrees with decide"
 
     merged = list({id(c): c for cl in cliques for c in cl}.values())
-    marker, winner = _compose_cluster(merged, mtype, ctx, text_start=from_text)
+    marker, winner = _compose_cluster(merged, mtype, ctx, text_start=text_start)
     if not _marker_is_sane(marker, ctx):
         text_read = _credit_text_with_own_marker(merged, ctx)
         if text_read is None:
@@ -1620,117 +1613,6 @@ def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionConte
     _length, _order, start, end, source = max(shared)
     marker = _composed_marker(mtype, end, start, {Source.SEASON_AUDIO, source}, ctx)
     return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, f"{SHARED_PART_REASON}: {_names_of(marker)}")
-
-
-def _from_another_chapter(
-    chosen: Candidate, chapters: list[Candidate], sane: list[Candidate], ctx: DecisionContext
-) -> TypeDecision | None:
-    """The decision from another chapter of the type that a second source agrees with, where agreeing sources contradict
-    the first intro or last credits chapter: a release can label the logo before the titles "Intro" too, or the scene
-    after the roll "Credits".
-
-    A release can also cut one opening or roll into chapters that touch. The next one (before an intro, after credits)
-    is joined on when a source agreeing with the chapter runs through it too, unless agreeing sources have already
-    shortened the chapter on that side.
-
-    Args:
-        chosen: The chapter the rules decided from.
-        chapters: Every chapter of the type.
-        sane: The type's candidates that passed the sanity checks.
-        ctx: The file's context.
-
-    Returns:
-        The decision, or None when no other chapter has such a source, or agreeing sources contradict it as well.
-    """
-    mtype, d = chosen.type, ctx.duration_ms
-    others = [c for c in sane if c.source is not Source.CHAPTERS]
-    confirmed = [c for c in chapters if c is not chosen and any(_agree(c, o, d) for o in others)]
-    if not confirmed:
-        return None
-    chapter = min(confirmed, key=lambda c: _chapter_choice_key(c, d))
-    decision = _decide_from_chapters(mtype, [chapter], others, ctx)
-    decision = _undone_if_contradicted(decision, sane, [c for c in sane if c is not chapter], ctx)
-    if decision.status is not DecisionStatus.DECIDED:
-        return None
-    marker = _decided_marker(decision)
-    agreeing = [o for o in others if _agree(chapter, o, d)]
-    for c in chapters:
-        joined = marker
-        if mtype in _START_SEGMENTS and abs(resolve_end_ms(c, d) - marker.start_ms) <= TOUCHING_CHAPTERS_MS:
-            if any(o.start_ms <= c.start_ms + _tolerance_ms(mtype) for o in agreeing):
-                joined = replace(marker, start_ms=c.start_ms)
-        elif mtype not in _START_SEGMENTS and abs(c.start_ms - marker.end_ms) <= TOUCHING_CHAPTERS_MS:
-            if any(resolve_end_ms(o, d) >= resolve_end_ms(c, d) - _tolerance_ms(mtype) for o in agreeing):
-                joined = replace(marker, end_ms=resolve_end_ms(c, d))
-        if joined != marker and _marker_is_sane(joined, ctx):
-            return replace(decision, markers=(joined,))
-    return decision
-
-
-def _from_a_section_at(chapter: Candidate, sections: Sequence[Candidate], ctx: DecisionContext) -> TypeDecision | None:
-    """The credits chapter agreeing sources contradict, when credit text read credits start there too: a section before
-    its roll (a scene or a second roll follows it), which the start rules don't weigh. None without one."""
-    reads = [section for section in sections if _agree(chapter, section, ctx.duration_ms)]
-    return _chapter_a_read_confirms(chapter, reads, ctx) if reads else None
-
-
-def _part_the_sides_share(
-    mtype: MarkerType, sane: list[Candidate], chapter: Candidate | None, ctx: DecisionContext
-) -> TypeDecision | None:
-    """An intro or credits whose agreeing sources contradict the file's chapter, or each other, with no read of the file
-    to settle it: what the chapter and every answer of an agreeing pair have in common.
-
-    An intro is the part they share, at least ``MIN_ONLINE_INTRO_AT_START_MS`` long. Credits start at the latest start:
-    an early one is on the last scene, a late one is somewhere in the roll. They end at the earliest end after it.
-    A lone answer of the detector that reads this file counts too, while enough is left with it (Dark Matter S02E08: the
-    chapter and the online answers run on past the titles, season audio stops with them).
-    Nothing is decided where a server has its own marker: with nothing written, that marker stays as it is.
-
-    Args:
-        mtype: The marker type.
-        sane: Its candidates that passed the sanity checks.
-        chapter: The chapter the rules decide from, None without one.
-        ctx: The file's context.
-
-    Returns:
-        The decision, or None.
-    """
-    if mtype not in (MarkerType.INTRO, MarkerType.CREDITS) or ctx.publish_when != "medium":
-        return None
-    if any(c.source is Source.SERVER_MARKERS for c in sane):
-        return None
-    others = [c for c in sane if c.source is not Source.CHAPTERS]
-    sides = {id(c): c for clique in _agreeing_cliques(others, mtype, ctx) for c in clique}
-    if not sides:
-        return None
-    if chapter is not None:
-        sides[id(chapter)] = chapter
-    detector = Source.SEASON_AUDIO if mtype is MarkerType.INTRO else Source.CREDITS_TEXT
-    with_read = sides | {id(c): c for c in others if c.source is detector}
-    for answers in (list(with_read.values()), list(sides.values())):
-        start = max(c.start_ms for c in answers)
-        ends = [resolve_end_ms(c, ctx.duration_ms) for c in answers]
-        if mtype is MarkerType.CREDITS:
-            ends = [end for end in ends if end - start >= MIN_SEGMENT_MS]
-        if not ends or (mtype is MarkerType.INTRO and min(ends) - start < MIN_ONLINE_INTRO_AT_START_MS):
-            continue
-        checked, other = (min(ends), start) if mtype is MarkerType.INTRO else (start, min(ends))
-        marker = _composed_marker(mtype, checked, other, {c.source for c in answers}, ctx)
-        if _marker_is_sane(marker, ctx):
-            reason = SHARED_PART_REASON if mtype is MarkerType.INTRO else LATEST_START_REASON
-            return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, f"{reason}: {_names_of(marker)}")
-    return None
-
-
-def _names_of(marker: Marker) -> str:
-    """The sources a marker was decided by, as a reason names them."""
-    return " and ".join(dict.fromkeys(_SOURCE_LABELS.get(Source(s), s) for s in marker.decided_by))
-
-
-def rests_on_a_disagreement(reason: str) -> bool:
-    """Whether a decision's reason says its sources disagree and only what they have in common was used
-    (:func:`_part_both_have`, :func:`_part_the_sides_share`): one more source can still give the whole of it."""
-    return SHARED_PART_REASON in (reason or "") or LATEST_START_REASON in (reason or "")
 
 
 def _lone_answer_reason(mtype: MarkerType, sane: list[Candidate], best: Candidate, *, alone_allowed: bool) -> str:
@@ -1914,17 +1796,17 @@ def _confirmed_early_credits(of_type: list[Candidate], ctx: DecisionContext) -> 
     return [c for c in in_tail if sanity_problem(c, ctx) is not None and any(c is t or c is o for t, o in agreeing)]
 
 
+def _story_chapters(of_type: list[Candidate]) -> set[int | None]:
+    """The starts of the credits chapters credit text read as story (:func:`chapter_over_story`)."""
+    return {story_chapter_ms(c.start_ms, c.origin) for c in of_type if c.source is Source.CREDITS_TEXT} - {None}
+
+
 def _decide_type(
-    mtype: MarkerType,
-    of_type: list[Candidate],
-    sane: list[Candidate],
-    ctx: DecisionContext,
-    sections: Sequence[Candidate] = (),
+    mtype: MarkerType, of_type: list[Candidate], sane: list[Candidate], ctx: DecisionContext
 ) -> TypeDecision:
     """One type's decision from its candidates (``of_type``) and those of them read on the file's clock (``sane``,
-    :func:`_on_file_clock`), with every credits section the reader found (``sections``; ``sane`` holds one of them)."""
-    on_story = {story_chapter_ms(c.start_ms, c.origin) for c in of_type if c.source is Source.CREDITS_TEXT} - {None}
-    if on_story:
+    :func:`_on_file_clock`)."""
+    if on_story := _story_chapters(of_type):
         sane = [c for c in sane if c.source is not Source.CHAPTERS or c.start_ms not in on_story]
         if not sane:
             return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, CHAPTER_OVER_STORY_REASON)
@@ -1935,7 +1817,6 @@ def _decide_type(
     chapters = [c for c in sane if c.source is Source.CHAPTERS]
     others = [c for c in sane if c.source is not Source.CHAPTERS]
     guard_pool = others
-    chosen = None
     if chapters:
         decision = _decide_from_chapters(mtype, chapters, others, ctx)
         # Another chapter of this type can be one side of a contradicting pair (e.g. a second "Intro"
@@ -1949,14 +1830,7 @@ def _decide_type(
         if decision.status is not DecisionStatus.DECIDED:
             decision = _part_both_have(mtype, sane, ctx) or decision
 
-    decision = _undone_if_contradicted(decision, sane, guard_pool, ctx)
-    if not decision.reason.startswith((_CHAPTERS_CONTRADICTED, _SOURCES_CONFLICT, _RESULT_CONTRADICTED)):
-        return decision
-    if chosen is not None:
-        settled = _from_another_chapter(chosen, chapters, sane, ctx) or _from_a_section_at(chosen, sections, ctx)
-        if settled is not None:
-            return settled
-    return _part_the_sides_share(mtype, sane, chosen, ctx) or decision
+    return _undone_if_contradicted(decision, sane, guard_pool, ctx)
 
 
 def _undone_if_contradicted(
@@ -1970,6 +1844,179 @@ def _undone_if_contradicted(
         return decision
     reason = f"{_RESULT_CONTRADICTED}: {', '.join(contradicting)}"
     return _no_evidence(decision.type, _decided_marker(decision), reason)
+
+
+def _settle_a_contradiction(
+    decision: TypeDecision, sane: list[Candidate], sections: Sequence[Candidate], ctx: DecisionContext
+) -> TypeDecision | None:
+    """A decision for a type the usual rules left undecided because agreeing sources contradict its chapter or each
+    other. In order: the chapter, where a read of this file agrees with it; the answers the detector that read this file agrees
+    with; another chapter a second source agrees with; else what the sides have in common.
+
+    Args:
+        decision: The type's decision by the usual rules.
+        sane: The candidates those rules weighed.
+        sections: Every credits section credit text read (``sane`` holds one of them).
+        ctx: The file's context.
+
+    Returns:
+        The decision, or None: nothing contradicted the type, or nothing settles it.
+    """
+    if decision.status is not DecisionStatus.NO_EVIDENCE:
+        return None
+    if not decision.reason.startswith((_CHAPTERS_CONTRADICTED, _SOURCES_CONFLICT, _RESULT_CONTRADICTED)):
+        return None
+    chapters = [c for c in sane if c.source is Source.CHAPTERS]
+    chosen = min(chapters, key=lambda c: _chapter_choice_key(c, ctx.duration_ms), default=None)
+    if chosen is not None and (reads := _reads_that_agree(_own_marker(chosen, ctx), [*sections, *sane], ctx)):
+        confirmed = _chapter_a_read_confirms(chosen, reads, ctx)
+        return replace(confirmed, reason=f"{confirmed.reason}; {decision.reason}")
+    settled = _from_the_files_own_read(decision, sane, ctx)
+    if settled is None and chosen is not None:
+        settled = _from_another_chapter(chosen, chapters, sane, ctx)
+    return settled or _part_the_sides_share(decision.type, sane, chosen, ctx)
+
+
+def _from_the_files_own_read(
+    undecided: TypeDecision, sane: list[Candidate], ctx: DecisionContext
+) -> TypeDecision | None:
+    """The decision of the agreeing answers that hold the detector that reads this file (season audio for an intro,
+    credit text for credits) and an independent answer; for season audio not a server's marker, which hears the same
+    sound. None without any.
+
+    Online answers that agree only with each other don't outvote them: two databases can hold the same shorter cut of the
+    titles (Silo S02: TheIntroDB and SkipDB 15 s before the end IntroDB and season audio have), or start on the scene
+    before the roll. Several such groups hold the same reading, so credits start where credit text does.
+    """
+    mtype = undecided.type
+    if mtype not in _DETECTOR_OF:
+        return None
+    detector = _DETECTOR_OF[mtype]
+    not_independent = SERVER_SOURCES if mtype is MarkerType.INTRO else frozenset()
+    others = [c for c in sane if c.source is not Source.CHAPTERS]
+    read = {
+        id(c): c
+        for clique in _agreeing_cliques(others, mtype, ctx)
+        if any(c.source is detector for c in clique)
+        and any(c.source not in not_independent and _group(c) != detector.value for c in clique)
+        for c in clique
+    }
+    if not read:
+        return None
+    marker, _ = _compose_cluster(list(read.values()), mtype, ctx, text_start=mtype is MarkerType.CREDITS)
+    if not _marker_is_sane(marker, ctx):
+        return None
+    names = ", ".join(marker.decided_by)
+    if len(others) < len(sane):
+        over = AUDIO_OVER_CHAPTER_REASON if mtype is MarkerType.INTRO else TEXT_OVER_CHAPTER_REASON
+        reason = over + names
+    else:
+        reason = f"sources agree: {names}; {undecided.reason}, the ones {_READ_LABELS[detector]} agrees with decide"
+    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
+
+
+def _from_another_chapter(
+    chosen: Candidate, chapters: list[Candidate], sane: list[Candidate], ctx: DecisionContext
+) -> TypeDecision | None:
+    """The decision from another chapter of the type that a second source agrees with, where agreeing sources contradict
+    the first intro or last credits chapter: a release can label the logo before the titles "Intro" too, or the scene
+    after the roll "Credits".
+
+    A release can also cut one opening or roll into chapters that touch. The next one (before an intro, after credits)
+    is joined on when a source agreeing with the chapter runs through it too, unless agreeing sources have already
+    shortened the chapter on that side.
+
+    Args:
+        chosen: The chapter the rules decided from.
+        chapters: Every chapter of the type.
+        sane: The type's candidates that passed the sanity checks.
+        ctx: The file's context.
+
+    Returns:
+        The decision, or None when no other chapter has such a source, or agreeing sources contradict it as well.
+    """
+    mtype, d = chosen.type, ctx.duration_ms
+    others = [c for c in sane if c.source is not Source.CHAPTERS]
+    confirmed = [c for c in chapters if c is not chosen and any(_agree(c, o, d) for o in others)]
+    if not confirmed:
+        return None
+    chapter = min(confirmed, key=lambda c: _chapter_choice_key(c, d))
+    decision = _decide_from_chapters(mtype, [chapter], others, ctx)
+    decision = _undone_if_contradicted(decision, sane, [c for c in sane if c is not chapter], ctx)
+    if decision.status is not DecisionStatus.DECIDED:
+        return None
+    marker = _decided_marker(decision)
+    agreeing = [o for o in others if _agree(chapter, o, d)]
+    # Of several chapters that touch it, the one that adds least.
+    for c in sorted(chapters, key=lambda c: -c.start_ms if mtype in _START_SEGMENTS else resolve_end_ms(c, d)):
+        joined = marker
+        if mtype in _START_SEGMENTS and abs(resolve_end_ms(c, d) - marker.start_ms) <= TOUCHING_CHAPTERS_MS:
+            if any(o.start_ms <= c.start_ms + _tolerance_ms(mtype) for o in agreeing):
+                joined = replace(marker, start_ms=c.start_ms)
+        elif mtype not in _START_SEGMENTS and abs(c.start_ms - marker.end_ms) <= TOUCHING_CHAPTERS_MS:
+            if any(resolve_end_ms(o, d) >= resolve_end_ms(c, d) - _tolerance_ms(mtype) for o in agreeing):
+                joined = replace(marker, end_ms=resolve_end_ms(c, d))
+        if joined != marker and _marker_is_sane(joined, ctx):
+            return replace(decision, markers=(joined,))
+    return decision
+
+
+def _part_the_sides_share(
+    mtype: MarkerType, sane: list[Candidate], chapter: Candidate | None, ctx: DecisionContext
+) -> TypeDecision | None:
+    """An intro or credits whose agreeing sources contradict the file's chapter, or each other, with no read of the file
+    to settle it: what the chapter and every answer of an agreeing pair have in common.
+
+    An intro is the part they share, at least ``MIN_ONLINE_INTRO_AT_START_MS`` long. Credits start at the latest start:
+    an early one is on the last scene, a late one is somewhere in the roll. They end at the earliest end after it.
+    A lone answer of the detector that reads this file counts too, while enough is left with it (Dark Matter S02E08: the
+    chapter and the online answers run on past the titles, season audio stops with them).
+    Nothing is decided where a server has its own marker: with nothing written, that marker stays as it is.
+
+    Args:
+        mtype: The marker type.
+        sane: Its candidates that passed the sanity checks.
+        chapter: The chapter the rules decide from, None without one.
+        ctx: The file's context.
+
+    Returns:
+        The decision, or None.
+    """
+    if mtype not in _DETECTOR_OF or ctx.publish_when != "medium":
+        return None
+    if any(c.source is Source.SERVER_MARKERS for c in sane):
+        return None
+    others = [c for c in sane if c.source is not Source.CHAPTERS]
+    sides = {id(c): c for clique in _agreeing_cliques(others, mtype, ctx) for c in clique}
+    if not sides:
+        return None
+    if chapter is not None:
+        sides[id(chapter)] = chapter
+    with_read = sides | {id(c): c for c in others if c.source is _DETECTOR_OF[mtype]}
+    for answers in (list(with_read.values()), list(sides.values())):
+        start = max(c.start_ms for c in answers)
+        ends = [resolve_end_ms(c, ctx.duration_ms) for c in answers]
+        if mtype is MarkerType.CREDITS:
+            ends = [end for end in ends if end - start >= MIN_SEGMENT_MS]
+        if not ends or (mtype is MarkerType.INTRO and min(ends) - start < MIN_ONLINE_INTRO_AT_START_MS):
+            continue
+        checked, other = (min(ends), start) if mtype is MarkerType.INTRO else (start, min(ends))
+        marker = _composed_marker(mtype, checked, other, {c.source for c in answers}, ctx)
+        if _marker_is_sane(marker, ctx):
+            reason = SHARED_PART_REASON if mtype is MarkerType.INTRO else LATEST_START_REASON
+            return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, f"{reason}: {_names_of(marker)}")
+    return None
+
+
+def _names_of(marker: Marker) -> str:
+    """The sources a marker was decided by, as a reason names them."""
+    return " and ".join(dict.fromkeys(_SOURCE_LABELS.get(Source(s), s) for s in marker.decided_by))
+
+
+def rests_on_a_disagreement(reason: str) -> bool:
+    """Whether a decision's reason says its sources disagree and only what they have in common was used
+    (:func:`_part_both_have`, :func:`_part_the_sides_share`): one more source can still give the whole of it."""
+    return SHARED_PART_REASON in (reason or "") or LATEST_START_REASON in (reason or "")
 
 
 def _shorten_to_server_markers(decision: TypeDecision, sane: list[Candidate], ctx: DecisionContext) -> TypeDecision:
@@ -2064,8 +2111,8 @@ def _for_the_start_rules(sane: list[Candidate], ctx: DecisionContext) -> list[Ca
     """The credits candidates the start rules weigh, once the reader has read the file.
 
     The start rules look for one start, so each source supplies one: the reader its roll (the section it flags; the
-    earlier sections only matter to :func:`_credit_sections` and :func:`_from_a_section_at`) and each server its first credits marker (a server's
-    last section agreeing with an online start is no evidence of where the credits begin when the server has earlier
+    earlier sections only matter to :func:`_credit_sections` and :func:`_settle_a_contradiction`) and each server its
+    first credits marker (a server's last section agreeing with an online start is no evidence of where the credits begin when the server has earlier
     sections). A server's later section that agrees with the reader's roll stays: the reader read credit words there,
     so the two agree on the roll. Without a reader answer nothing is dropped.
     """
@@ -2401,7 +2448,8 @@ def decide(
             out[MarkerType.INTRO] = replace(intro, reason=f"{HEARD_OPENING_REASON}; {intro.reason}")
         return out
     usual = without_audio_openings(candidates, ctx.duration_ms)
-    out = _decide_types(usual, _with_audio_answered(ctx) if len(usual) < len(candidates) else ctx, locked)
+    usual_ctx = _with_audio_answered(ctx) if len(usual) < len(candidates) else ctx
+    out = _decide_types(usual, usual_ctx, locked)
     if out[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
         return out
     opening = _decide_short_opening([c for c in candidates if c.type is MarkerType.INTRO], ctx)
@@ -2412,6 +2460,7 @@ def decide(
     if ctx.copied_opening_unheard:
         out[MarkerType.INTRO] = replace(out[MarkerType.INTRO], reason=COPIED_OPENING_REASON)
         return out
+    out = _decide_types(usual, usual_ctx, locked, settle_intro=True)
     heard = any(c.source in _SEASON_AUDIO_GROUP for c in openings(candidates, ctx.duration_ms))
     if heard and out[MarkerType.INTRO].reason == NO_EVIDENCE_REASON:
         out[MarkerType.INTRO] = replace(out[MarkerType.INTRO], reason=UNCONFIRMED_OPENING_REASON)
@@ -2428,9 +2477,16 @@ def _decide_types(
     ctx: DecisionContext,
     locked: Mapping[MarkerType, tuple[Marker, ...]],
     intro: TypeDecision | None = None,
+    *,
+    settle_intro: bool = False,
 ) -> dict[MarkerType, TypeDecision]:
-    """Every type's decision (:func:`decide`), with the intro's when it is already made (``intro``)."""
+    """Every type's decision (:func:`decide`), with the intro's when it is already made (``intro``).
+
+    Contradictions are settled (:func:`_settle_a_contradiction`) once every type has its usual decision, an intro's only
+    with ``settle_intro``, and only where the answer takes no other type's marker away (:func:`_apply_overlap_demotions`).
+    """
     out: dict[MarkerType, TypeDecision] = {}
+    settled: dict[MarkerType, TypeDecision] = {}
     on_clock: dict[MarkerType, list[Candidate]] = {}
     type_contexts: dict[MarkerType, DecisionContext] = {}
     for mtype in MarkerType:
@@ -2455,9 +2511,19 @@ def _decide_types(
                 sections = _credit_text_sections(for_start_rules, type_ctx)
                 for_start_rules = _for_the_start_rules(for_start_rules, type_ctx)
             made = intro if mtype is MarkerType.INTRO else None
-            out[mtype] = made or _decide_type(mtype, of_type, for_start_rules, type_ctx, sections)
+            out[mtype] = made or _decide_type(mtype, of_type, for_start_rules, type_ctx)
+            if settle_intro or mtype is not MarkerType.INTRO:
+                on_story = _story_chapters(of_type)
+                weighed = [c for c in for_start_rules if c.source is not Source.CHAPTERS or c.start_ms not in on_story]
+                if answer := _settle_a_contradiction(out[mtype], weighed, sections, type_ctx):
+                    settled[mtype] = answer
 
     _apply_overlap_demotions(out)
+    for mtype, decision in settled.items():
+        with_answer = {**out, mtype: decision}
+        _apply_overlap_demotions(with_answer)
+        if with_answer == {**out, mtype: decision}:
+            out = with_answer
     for mtype, decision in out.items():
         if decision.status is DecisionStatus.DECIDED and not _is_locked(decision):
             shortened = _shorten_to_server_markers(decision, on_clock[mtype], type_contexts[mtype])

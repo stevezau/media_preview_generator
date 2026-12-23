@@ -2540,9 +2540,9 @@ These rules cover what the table and the list above leave open.
   that agrees with it, that other chapter is used. If it touches the chapter before it (intro) or after it (credits) and
   that source covers both, they are used as one.
 - For intros and credits, when agreeing sources contradict a chapter, or each other, and neither season audio nor credit
-  text settles it, only what they have in common is used. An intro is the part they share, if it is at least 20 seconds long. Credits start at
-  the latest start any of them gives. When one of your servers has its own marker for that type, nothing is written and
-  the server keeps its marker.
+  text settles it, only what they have in common is used. An intro is the part they share, if it is at least 20 seconds
+  long. Credits start at the latest start any of them gives. When one of your servers has its own marker for that type,
+  nothing is written and the server keeps its marker.
 - When season audio replaces an intro chapter, a recap from the file's own chapters that overlaps the new intro by more than
   5 seconds is left out, even one already on your servers. A recap you locked stays, and the intro is left out instead.
 - When a credits chapter is off the credit roll, the skip starts at the first credit text and still ends where the chapter
