@@ -236,7 +236,7 @@ LISTED_CHAPTER_REASON = "two other episodes of the show play the sound of this f
 # A late intro two separate sources agree on; the sources follow.
 LATE_SOURCES_REASON = "two separate sources agree on an intro later in the file: "
 # An intro whose every answer is refused only for starting after 35% of the file, and nothing else proves it.
-LATE_NEEDS_PROOF_REASON = "an intro this late in the file needs a second source"
+LATE_NEEDS_PROOF_REASON = "an intro this late in the file needs a second proof"
 # Two answers of different groups whose starts and ends are both this close are one proof: one database copied the
 # other (Watchmen S01E09: IntroDB, SkipDB and Plex's marker are the same wrong scene).
 COPIED_TIMES_MS = 60
@@ -2716,6 +2716,17 @@ def late_intro(
     return found
 
 
+def rests_on_an_intro_chapter(decision: TypeDecision) -> bool:
+    """Whether an intro was decided by the file's intro chapter alone: it can be the opening scene, so it gives way to a
+    late intro (:func:`late_intro`). Not the user's lock, nor one a server's marker confirmed."""
+    return (
+        decision.type is MarkerType.INTRO
+        and decision.status is DecisionStatus.DECIDED
+        and not _is_locked(decision)
+        and set(_decided_marker(decision).decided_by) == {Source.CHAPTERS.value}
+    )
+
+
 def _gives_way_to_a_late_intro(decision: TypeDecision, ctx: DecisionContext) -> bool:
     """Whether an intro decision may be replaced by one later in the file: none was made, or it rests on an intro chapter
     alone (it can be the opening scene: Alice in Borderland S03E01) or on a short opening season audio alone found (a
@@ -2725,10 +2736,9 @@ def _gives_way_to_a_late_intro(decision: TypeDecision, ctx: DecisionContext) -> 
     if decision.status is not DecisionStatus.DECIDED or _is_locked(decision):
         return False
     marker = _decided_marker(decision)
-    sources = set(marker.decided_by)
     as_answer = Candidate(MarkerType.INTRO, marker.start_ms, marker.end_ms, Source.SEASON_AUDIO)
-    return sources == {Source.CHAPTERS.value} or (
-        sources == {Source.SEASON_AUDIO.value} and is_short_opening(as_answer, ctx.duration_ms)
+    return rests_on_an_intro_chapter(decision) or (
+        set(marker.decided_by) == {Source.SEASON_AUDIO.value} and is_short_opening(as_answer, ctx.duration_ms)
     )
 
 

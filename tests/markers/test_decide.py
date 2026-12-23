@@ -2971,7 +2971,7 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
                 for c in of_type
             )
         ):
-            reason = "an intro this late in the file needs a second source"
+            reason = "an intro this late in the file needs a second proof"
         return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)
 
     # Rule 14: an IntroDB/TheIntroDB intro (or recap) agreeing with nothing else, of season audio's length (5 s) but
@@ -3302,7 +3302,7 @@ _EVERY_REASON = (
     "detection off",
     "no evidence",
     "failed sanity checks",
-    "an intro this late in the file needs a second source",
+    "an intro this late in the file needs a second proof",
     "chapters",
     "chapters contradicted by agreeing sources",
     "agreeing sources conflict",

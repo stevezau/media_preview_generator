@@ -429,7 +429,7 @@ def compute_fingerprint(
     # A node from before stretches ignores the parameter and answers with the file's opening.
     if span_s is not None and result.get("start_s") != span_s[0]:
         raise fingerprint.FingerprintStretchUnsupportedError(
-            f"Couldn't read the later part of {name}: the worker node is older than this app. Update the node."
+            f"Couldn't read the later part of {name}: the worker node can't read a part on its own yet. Update the node."
         )
     return protocol.decode_array(result["points"])
 

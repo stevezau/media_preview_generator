@@ -13,8 +13,10 @@ from media_preview_generator.markers.decide import (
     LISTED_TITLES_REASON,
     DecisionContext,
     DecisionStatus,
+    TypeDecision,
     decide,
     late_intro,
+    rests_on_an_intro_chapter,
 )
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from tests.markers.pipeline_helpers import SOURCE_ORDER
@@ -259,3 +261,14 @@ def test_an_early_intro_untouched_by_a_stale_server_marker():
     stale = intro(S.SERVER_MARKERS, start, end, stale=True)
     assert late([intro(S.INTRODB, start + 500, end + 500), stale]) is None
     assert late([intro(S.INTRODB, start + 500, end + 500), replace(stale, stale=False)]) is not None
+
+
+@pytest.mark.parametrize(
+    ("by", "locked", "alone"),
+    [((S.CHAPTERS,), False, True), ((S.CHAPTERS,), True, False), ((S.CHAPTERS, S.SERVER_MARKERS), False, False)],
+    ids=["the chapter alone", "locked", "confirmed by a server"],
+)
+def test_what_rests_on_an_intro_chapter_alone(by, locked, alone):
+    marker = Marker(T.INTRO, 5_000, 90_000, tuple(source.value for source in by), locked)
+    decision = TypeDecision(T.INTRO, DecisionStatus.DECIDED, (marker,), None, "chapters")
+    assert rests_on_an_intro_chapter(decision) is alone

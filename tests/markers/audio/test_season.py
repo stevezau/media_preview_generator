@@ -1686,9 +1686,9 @@ class TestFailures:
         errors = []
         real_record = season._record_fingerprint_failure
 
-        def slow_record(ctx, rec):  # a slow store write between ffmpeg failing and the failure being recorded
+        def slow_record(ctx, rec, *args):  # a slow store write between ffmpeg failing and the failure being recorded
             time.sleep(0.05)
-            real_record(ctx, rec)
+            real_record(ctx, rec, *args)
 
         def detect(path):
             try:

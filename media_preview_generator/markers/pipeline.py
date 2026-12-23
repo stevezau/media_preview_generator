@@ -44,6 +44,7 @@ from .audio.season import (
     copied_opening_unheard,
     frame_rate_of,
     known_titles,
+    late_listings,
     late_titles_decided,
     listed_opening_heard,
     listed_titles,
@@ -87,8 +88,8 @@ from .decide import (
     openings,
     resolve_end_ms,
     rests_on_a_disagreement,
+    rests_on_an_intro_chapter,
     season_audio_overruled_chapter,
-    starts_late,
     unusable_server_marker,
     without_audio_openings,
 )
@@ -1431,15 +1432,10 @@ def _with_a_late_intro(
     """:func:`_decide`'s answers with the intro after 35% of the file, where two separate proofs give one
     (``decide.late_intro``). The sound is one only where season audio answered; a job without it keeps an intro the
     sound already decided and takes no new one."""
-    duration_ms = rec.duration_ms or 0
-    evidence = ctx.store.get_evidence(rec.id)
-    listing = (Source.CHAPTERS, *ONLINE_SOURCES)
-    if not any(
-        c.type is MarkerType.INTRO and c.source in listing and starts_late(c.start_ms, duration_ms) for c in evidence
-    ):
-        return decisions
-    order = _decision_order(ctx.settings)
+    evidence, order = ctx.store.get_evidence(rec.id), _decision_order(ctx.settings)
     enabled = [c for c in evidence if c.source.value in order]
+    if not late_listings(rec, enabled):
+        return decisions
     dctx = _file_context(ctx, rec, types, order, evidence, intro_chapter_limit)
     fitted = fit_to_readable_end(enabled, _readable_end_ms(rec, ctx)).candidates
     heard = None
@@ -2117,7 +2113,7 @@ def _detector_pending(
         )
         or (
             spec.listing_unheard is not None
-            and any(_decided_by_chapters_alone(decisions[t]) for t in wanted)
+            and any(rests_on_an_intro_chapter(decisions[t]) for t in wanted)
             and not (spec.failed_here is not None and spec.failed_here(rec, ctx))
             and spec.listing_unheard(rec, ctx)
         )

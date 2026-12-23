@@ -1204,6 +1204,15 @@ class TestIntroListedAfter35Percent:
         # Before 35% of the file the usual rules decide: the part the listing and the sound share.
         assert season_.intro() == [(1020, 1110)]
 
+    def test_two_others_are_enough_for_titles_that_start_in_the_fingerprinted_opening(self, late):
+        # 35% of the file is 462 s: the listing starts before it and ends after it.
+        season_ = late(_whole({1: 390.0, 2: 100.0, 3: 200.0, 4: None}))
+        season_.lists(1, at_s=(390.0, 490.0))
+        before_listening = season_.intro()
+        season_.detect()
+        assert before_listening and before_listening[0][1] < 470
+        assert season_.intro() == [(390, 490)]
+
     def test_the_same_season_in_another_order_ends_the_same(self, late):
         def run(order):
             season_ = late()
@@ -1251,6 +1260,20 @@ class TestListeningWhereListed:
         assert [c.source for c in season_.store.get_evidence(rec.id) if c.source is Source.SEASON_AUDIO]
         assert season_.due() is False
         assert season_.due(later=timedelta(days=1, minutes=1)) is True
+
+    def test_another_episodes_unread_stretch_is_tried_again_a_day_later_and_blames_only_itself(self, late):
+        season_ = late(_whole({1: 600.0, 2: 800.0, 3: 950.0, 4: 1100.0}))
+        for number, at in enumerate((600.0, 800.0, 950.0, 1100.0), 1):
+            season_.lists(number, at_s=(at, at + 100))
+        unreadable = season_.paths[1]
+        season_.detect(1, audio=season_.audio(fail_stretches={unreadable}))
+        rec = season_.store.get_file(unreadable)
+        identity = FileIdentity(rec.canonical_path, rec.size, rec.mtime_ns)
+        assert season_.store.member_fingerprint_failed_at(identity) is None
+        # Another episode's step doesn't try it again the same day.
+        assert unreadable not in [path for path, _span in season_.detect(3).stretches]
+        assert season_.due(1) is False
+        assert season_.due(1, later=timedelta(days=1, minutes=1)) is True
 
     def test_it_is_due_when_another_episode_gets_a_late_listing(self, late):
         season_ = late()

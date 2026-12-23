@@ -85,6 +85,7 @@ from .fingerprint import (
     cached_stretches,
     chromaprint_ffmpeg,
     ensure_fingerprint,
+    fingerprint_window,
     has_cached_fingerprint,
     points_of,
     window_s,
@@ -254,7 +255,7 @@ LISTED_TITLES_SLACK_MS = 5000
 LISTED_SPOT_SLACK_S = 30
 LISTED_SPOT_GRID_S = 30
 MAX_LISTED_SPOTS = 3
-# How many other episodes must play such titles when they aren't known as those episodes' own intro (:func:`listed_titles`):
+# How many other episodes must play titles that start there when they aren't known as those episodes' own intro (:func:`listed_titles`):
 # a scene's music comes back in one or two (Tell Me Lies S01E04).
 MIN_HEARD_PAST_OPENING = 3
 # How much around a title card listed online is skipped with it (:func:`titles_listed`): it fades in and out, and a
@@ -1520,24 +1521,33 @@ def _cached_points(ctx: PipelineContext, rec: FileRecord | None) -> np.ndarray |
     return points_of(stored) if stored is not None else None
 
 
-def _identity_of(rec: FileRecord) -> FileIdentity:
-    return FileIdentity(rec.canonical_path, rec.size, rec.mtime_ns)
+def _identity_of(rec: FileRecord, span_s: tuple[float, float] | None = None) -> FileIdentity:
+    """What a fingerprint failure is remembered under: the file, or one stretch of it, whose failure says nothing about
+    the rest of the file."""
+    path = rec.canonical_path if span_s is None else f"{rec.canonical_path} {fingerprint_window(None, span_s)}"
+    return FileIdentity(path, rec.size, rec.mtime_ns)
 
 
-def _fingerprint_failed_lately(ctx: PipelineContext, member: FileRecord) -> bool:
-    """Whether another episode's season step skips fingerprinting this member: ffmpeg failed on it as it is now less than
-    a day ago (a forced re-detect tries anyway)."""
+def _fingerprint_failed_lately(
+    ctx: PipelineContext, member: FileRecord, span_s: tuple[float, float] | None = None
+) -> bool:
+    """Whether another episode's season step skips fingerprinting this member (or a stretch of it): ffmpeg failed on it
+    as it is now less than a day ago (a forced re-detect tries anyway)."""
     if ctx.force:
         return False
-    failed_at = ctx.store.member_fingerprint_failed_at(_identity_of(member))
+    failed_at = ctx.store.member_fingerprint_failed_at(_identity_of(member, span_s))
     return failed_at is not None and ctx.now() - failed_at < UNREADABLE_MEMBER_RETRY
 
 
-def _record_fingerprint_failure(ctx: PipelineContext, rec: FileRecord) -> None:
+def _record_fingerprint_failure(
+    ctx: PipelineContext, rec: FileRecord, span_s: tuple[float, float] | None = None
+) -> None:
     if is_shutting_down():  # a stop kills ffmpeg with the app: the member isn't unreadable
         return
     now = ctx.now()
-    ctx.store.record_member_fingerprint_failure(_identity_of(rec), now, forget_before=now - UNREADABLE_MEMBER_RETRY)
+    ctx.store.record_member_fingerprint_failure(
+        _identity_of(rec, span_s), now, forget_before=now - UNREADABLE_MEMBER_RETRY
+    )
 
 
 def _member_record(ctx: PipelineContext, path: str, *, with_frame_rate: bool = True) -> FileRecord | None:
@@ -1834,6 +1844,19 @@ def _intro_listings(rec: FileRecord, evidence: Iterable[Candidate]) -> list[Cand
     ]
 
 
+def late_listings(rec: FileRecord, evidence: Iterable[Candidate]) -> list[Candidate]:
+    """The intros online sources and a file's own chapters list after 35% of it.
+
+    Args:
+        rec: The file.
+        evidence: Its stored answers of the enabled sources.
+
+    Returns:
+        Those that pass every sanity check but the one of where they start.
+    """
+    return [c for c in _intro_listings(rec, evidence) if starts_late(c.start_ms, rec.duration_ms or 0)]
+
+
 def listed_spots(ctx: PipelineContext, rec: FileRecord) -> tuple[tuple[float, float], ...]:
     """The stretches of an episode to fingerprint on their own, where intros are listed past what its opening's
     fingerprint covers: after 35% of the file, or past its first 15 minutes.
@@ -1892,8 +1915,7 @@ def season_audio_listing_unheard(rec: FileRecord, ctx: PipelineContext) -> bool:
     Returns:
         True when the detector's answer was made without listening there.
     """
-    d = rec.duration_ms or 0
-    if not any(starts_late(c.start_ms, d) for c in _intro_listings(rec, _enabled_evidence(ctx, rec))):
+    if not late_listings(rec, _enabled_evidence(ctx, rec)):
         return False
     view = _season_view(ctx, rec.canonical_path)
     return not view.unreadable and _stored_run(ctx, rec)[1] != _listened_mark(ctx, rec, view)
@@ -2234,8 +2256,8 @@ def listed_titles(
     Titles confirmed so before stay when too few other episodes are left to compare.
 
     Titles listed past what the opening's fingerprint covers are compared where they are listed (:func:`listed_spots`),
-    wider around the listing. Half of what is listed must still be shared, by ``MIN_HEARD_PAST_OPENING`` other episodes
-    or by two that play it as their own intro (:func:`_is_their_intro`).
+    wider around the listing. Half of what is listed must still be shared; where it starts past the opening's fingerprint,
+    by ``MIN_HEARD_PAST_OPENING`` other episodes or by two that play it as their own intro (:func:`_is_their_intro`).
 
     Args:
         ctx: The job's context.
@@ -2251,7 +2273,7 @@ def listed_titles(
         return None
     d = rec.duration_ms or 0
     if late:
-        online = [c for c in _intro_listings(rec, evidence) if starts_late(c.start_ms, d)]
+        online = late_listings(rec, evidence)
     else:
         online = [c for c in _listed_online(rec, evidence) if not starts_late(c.start_ms, d)]
     if not online:
@@ -2260,17 +2282,21 @@ def listed_titles(
     others = [path for files in view.other_seasons()[:MAX_OTHER_SEASONS] for path in _sample(files)]
     for listed in online:
         span = listed.start_ms, resolve_end_ms(listed, d)
-        past_opening = d > 0 and span[1] > window_s(d) * 1000
-        slack_ms = LISTED_SPOT_SLACK_S * 1000 if past_opening else LISTED_TITLES_SLACK_MS
-        end_ms = min(span[1] + slack_ms, d // 1000 * 1000) if past_opening else span[1] + slack_ms
-        around = max(0, span[0] - slack_ms), end_ms
+        around = max(0, span[0] - LISTED_TITLES_SLACK_MS), span[1] + LISTED_TITLES_SLACK_MS
+        wider = (
+            max(0, span[0] - LISTED_SPOT_SLACK_S * 1000),
+            min(span[1] + LISTED_SPOT_SLACK_S * 1000, d // 1000 * 1000),
+        )
+        past_opening = d > 0 and span[1] > window_s(d) * 1000 and _stretch_over(ctx, rec, wider) is not None
+        if past_opening:
+            around = wider
         paths = [*view.group().episodes, *others]
         shared = _shared(ctx, rec, around, paths, past_opening=past_opening)
         heard = _where_heard(shared, span)
-        if not past_opening:
+        if span[0] < window_s(d) * 1000:
             told = _where_two_agree(heard)
         elif (told := _where_two_agree(heard, MIN_HEARD_PAST_OPENING)) is None and heard:
-            as_intro = _shared(ctx, rec, around, paths, past_opening=True, as_their_intro=True)
+            as_intro = _shared(ctx, rec, around, paths, past_opening=past_opening, as_their_intro=True)
             told = _where_two_agree(_where_heard(as_intro, span))
         if told is None:
             told = _ending_as_known_titles(_known_titles_heard(ctx, rec).ends, span)
@@ -2796,9 +2822,10 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
         stretches = [(rec, own_spots)]
         stretches += [(m, listed_spots(ctx, m)) for path, (m, _) in fingerprinted.items() if path != rec.canonical_path]
         if any(
-            not all(has_cached_fingerprint(ctx.store, member, span_s=span) for span in spots)
-            and not _fingerprint_failed_lately(ctx, member)
+            not has_cached_fingerprint(ctx.store, member, span_s=span)
+            and not _fingerprint_failed_lately(ctx, member, span)
             for member, spots in stretches
+            for span in spots
         ):
             return True
     # Read here, inline as the file's own probe is, so the speed matched at is the one the detector will match at. A
@@ -3770,8 +3797,8 @@ def detect_season_audio(
                     member,
                     ffmpeg=ffmpeg,
                     cancel_check=cancel_check,
-                    skip=None if own_file else functools.partial(_fingerprint_failed_lately, ctx, member),
-                    on_failure=functools.partial(_record_fingerprint_failure, ctx, member),
+                    skip=None if own_file else functools.partial(_fingerprint_failed_lately, ctx, member, span_s),
+                    on_failure=functools.partial(_record_fingerprint_failure, ctx, member, span_s),
                     retime=retime,
                     pause_check=pause_check,
                     progress=lambda total_s, clock: StepProgress.maybe(progress_callback, total_s, clock=clock),
@@ -3864,8 +3891,7 @@ def detect_season_audio(
         if cancel_check and cancel_check():
             raise DetectorUnavailableError("cancelled")
         phase("Fingerprinting audio…")
-        if fingerprint_of(member, span_s=span) is None and member.id == rec.id:
-            spot_unread = True
+        spot_unread |= fingerprint_of(member, span_s=span) is None
 
     matching = _matching(
         ctx, rec, records, points, group_size=len(group.episodes), previous_files=None, retimed=retimed
