@@ -41,8 +41,10 @@ _NUMBERED = re.compile(r"(?:episode|part|chapter)\d+")
 RECAP_CARD_S = 2.0
 _RECAP = re.compile("previously|wasbisher|bisherbei|precedemment|anteriormente|neiprecedenti")
 # A channel's promo in front of the episode names more of its shows (FOX: "THE RESIDENT", then "9-1-1 LONE STAR" and
-# "THE CLEANING LADY"): how many others it takes, and the fewest letters of a name that is no everyday word.
+# "THE CLEANING LADY"): how many others it takes, how long before the first of them the show's own name is still the
+# promo's, and the fewest letters of a name that is no everyday word.
 PROMO_MIN_SHOWS = 2
+PROMO_NAMED_BEFORE_S = 10.0
 PROMO_NAME_MIN_CHARS = 6
 EPISODE_NAME_MIN_CHARS = 5
 
@@ -177,17 +179,22 @@ def name_shown_at(
         shown and any(_reads_as(card, name) or _reads_most_of(card, name) for name in names)
         for card, shown in zip(cards, counts, strict=True)
     ]
-    after = _promo_ends(frames_read, names, other_shows()) if any(alone) or any(named) else 0
+    promo = _promo(frames_read, names, other_shows()) if any(alone) or any(named) else range(0)
     return NameShown(
-        [start_s + frame / FPS for frame, shown in enumerate(alone) if shown and frame >= after],
-        [start_s + frame / FPS for frame, shown in enumerate(named) if shown and not alone[frame] and frame >= after],
+        [start_s + frame / FPS for frame, shown in enumerate(alone) if shown and frame not in promo],
+        [
+            start_s + frame / FPS
+            for frame, shown in enumerate(named)
+            if shown and not alone[frame] and frame not in promo
+        ],
         [start_s + frame / FPS for frame, lines in enumerate(frames_read) if _names_episode(lines, path)],
         [start_s + frame / FPS for frame in recap],
     )
 
 
-def _promo_ends(frames_read: Sequence[Sequence[str]], names: Collection[str], other_shows: Collection[str]) -> int:
-    """The frame after the last that names another show, when they name at least ``PROMO_MIN_SHOWS``; else 0."""
+def _promo(frames_read: Sequence[Sequence[str]], names: Collection[str], other_shows: Collection[str]) -> range:
+    """The frames of a promo: from ``PROMO_NAMED_BEFORE_S`` before the first that names another show to the last. None
+    when they name fewer than ``PROMO_MIN_SHOWS``."""
     others = {
         show
         for show in other_shows
@@ -195,8 +202,9 @@ def _promo_ends(frames_read: Sequence[Sequence[str]], names: Collection[str], ot
     }
     announced = [others.intersection(_in_one_piece(lines)) for lines in frames_read]
     if len(set().union(*announced)) < PROMO_MIN_SHOWS:
-        return 0
-    return max(frame for frame, shows in enumerate(announced) if shows) + 1
+        return range(0)
+    naming = [frame for frame, shows in enumerate(announced) if shows]
+    return range(naming[0] - round(PROMO_NAMED_BEFORE_S * FPS), naming[-1] + 1)
 
 
 def _in_one_piece(lines: Sequence[str]) -> Iterator[str]:

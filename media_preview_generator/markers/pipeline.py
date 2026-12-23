@@ -1430,13 +1430,15 @@ def _decide(
     )
 
 
-def intro_settled(ctx: PipelineContext, rec: FileRecord, found: Iterable[Candidate]) -> bool:
+def intro_settled(
+    ctx: PipelineContext, rec: FileRecord, found: Iterable[Candidate], intro_chapter_limit: int | None
+) -> bool:
     """Whether the file gets an intro from the other sources' stored answers and what season audio found now, so nothing
     else has to look for one."""
     evidence = [
         c for c in ctx.store.get_evidence(rec.id) if c.source not in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS)
     ]
-    decided = _decide_by(ctx, rec, frozenset({MarkerType.INTRO}), [*evidence, *found], None)
+    decided = _decide_by(ctx, rec, frozenset({MarkerType.INTRO}), [*evidence, *found], intro_chapter_limit)
     return decided[MarkerType.INTRO].status is DecisionStatus.DECIDED
 
 

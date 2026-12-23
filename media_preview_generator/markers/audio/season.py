@@ -256,7 +256,7 @@ CARD_UNREAD_S = 1.5
 # The ``fingerprints`` windows of an episode's pictures where its titles can be, and of the intro it has; and how much
 # is decoded at once.
 _OPENING_PICTURES = "pictures"
-_INTRO_PICTURES = "intro pictures"
+_INTRO_PICTURES = "pictures of the intro"
 _PICTURES_AT_ONCE_S = 60.0
 # How far the sound around titles listed online is compared (:func:`listed_titles`): people time them by hand, and
 # IntroDB's and TheIntroDB's times can come from another release.
@@ -3123,10 +3123,7 @@ class _EndPictures:
                         self._measure(key, segment, partner, offset_s, cards=cards)
                     except end_picture.ReadFailedError as exc:
                         failed = self._target if exc.path == self._target.canonical_path else partner
-                        # A GPU attempt's failure isn't the file's: remembered, it refused the worker's CPU rerun. Nor
-                        # is a partner only this worker's node can't see: other workers would skip it for a day.
-                        if not exc.gpu_attempt and not exc.not_visible:
-                            self._record_failure(failed)
+                        self._record_failure(failed, exc)
                         if failed is self._target:
                             raise end_picture.CheckUnavailableError(str(exc)) from exc
                         unread = True
@@ -3160,8 +3157,7 @@ class _EndPictures:
                     rec.canonical_path, start_s + at_s, part_s, partner=rec.id != self._target.id
                 )
             except end_picture.ReadFailedError as exc:
-                if not exc.gpu_attempt and not exc.not_visible:
-                    self._record_failure(rec)
+                self._record_failure(rec, exc)
                 raise
             parts.append(title_pictures.hashes(decoded, start_s + at_s, part_s))
         return np.concatenate(parts)
@@ -3173,7 +3169,11 @@ class _EndPictures:
         failed_at = self._ctx.store.end_picture_failed_at(_identity_of(rec))
         return failed_at is not None and self._ctx.now() - failed_at < END_PICTURE_RETRY
 
-    def _record_failure(self, rec: FileRecord) -> None:
+    def _record_failure(self, rec: FileRecord, failure: end_picture.ReadFailedError) -> None:
+        # A GPU attempt's failure isn't the file's: remembered, it refused the worker's CPU rerun. Nor is a partner only
+        # this worker's node can't see: other workers would skip it for a day.
+        if failure.gpu_attempt or failure.not_visible:
+            return
         now = self._ctx.now()
         self._ctx.store.record_end_picture_failure(_identity_of(rec), now, forget_before=now - END_PICTURE_RETRY)
 
@@ -3624,19 +3624,22 @@ def _read_pictures(ctx: PipelineContext, rec: FileRecord, pictures: _EndPictures
         pictures: Reads them.
 
     Returns:
-        False when the episode's own couldn't be read, now or in the last day.
+        False when they have to be tried again: the episode's own couldn't be read, now or in the last day, or only the
+        worker's GPU failed on another's.
 
     Raises:
         end_picture.CheckUnavailableError: Cancelled, earlier ffprobes are still stuck on their files, or only the
             worker's GPU failed on the episode.
     """
     failed: set[int] = set()
+    only_the_gpu = False
     while wanted := _pictures_wanted(ctx, rec, lambda other: other.id in failed or pictures.failed_lately(other)):
         try:
             found = pictures.pictures_of(wanted.rec, wanted.start_s, wanted.length_s)
         except end_picture.ReadFailedError as exc:
             if exc.gpu_attempt and wanted.rec.id == rec.id:  # the worker's CPU tries the file next
                 raise end_picture.CheckUnavailableError(str(exc)) from exc
+            only_the_gpu = only_the_gpu or exc.gpu_attempt
             failed.add(wanted.rec.id)
             continue
         size, mtime_ns = wanted.rec.size, wanted.rec.mtime_ns
@@ -3646,7 +3649,7 @@ def _read_pictures(ctx: PipelineContext, rec: FileRecord, pictures: _EndPictures
         )  # fmt: skip
         if not stored:  # replaced meanwhile
             failed.add(wanted.rec.id)
-    return rec.id not in failed and not pictures.failed_lately(rec)
+    return not only_the_gpu and rec.id not in failed and not pictures.failed_lately(rec)
 
 
 def _pictures_can_tell(ctx: PipelineContext, rec: FileRecord, found: Sequence[Candidate]) -> bool:
@@ -3654,11 +3657,13 @@ def _pictures_can_tell(ctx: PipelineContext, rec: FileRecord, found: Sequence[Ca
     sound, the other sources nor what season audio found give it one."""
     from ..pipeline import intro_settled
 
+    by_chapters = ctx.settings.source_enabled(Source.CHAPTERS.value)
+    chapter_limit = season_intro_chapter_limit(ctx, rec.canonical_path) if by_chapters else None
     return (
         bool(_season_intros(ctx, rec))
         and known_titles(ctx, rec) is None
         and listed_titles(ctx, rec, _listed_now(ctx, rec)) is None
-        and not intro_settled(ctx, rec, found)
+        and not intro_settled(ctx, rec, found, chapter_limit)
     )
 
 
@@ -4060,9 +4065,10 @@ def detect_season_audio(
                 opening_unread = not _read_pictures(ctx, rec, end_pictures) or opening_unread
             except end_picture.CheckUnavailableError as exc:
                 raise DetectorUnavailableError(str(exc)) from exc
+            # Before the cards are read: an episode whose pictures are stored meanwhile makes this due.
+            of_the_others = _looked_for_with(ctx, rec, view)
             if named is None:
                 named, _listed = named_titles(_beside_shared_pictures(ctx, rec))
-            of_the_others = _looked_for_with(ctx, rec, view)  # its own pictures are stored now
         if named is not None:
             candidates, of_the_others = [named], None
 

@@ -2239,8 +2239,8 @@ class MarkerStore:
     ) -> bool:
         """Store a fingerprint computed from the file with identity ``(size, mtime_ns)``.
 
-        One that replaces a stored fingerprint (made another way: ``get_fingerprint`` refused it) also drops the matcher
-        runs cached with the old one.
+        One that replaces a stored fingerprint of the file's sound (made another way: ``get_fingerprint`` refused it)
+        also drops the matcher runs cached with the old one.
 
         Returns:
             False (nothing stored) when the file's row has another identity now: the file was replaced while ffmpeg
@@ -2253,7 +2253,7 @@ class MarkerStore:
             replaced = conn.execute(
                 "SELECT 1 FROM fingerprints WHERE file_id=? AND window=?", (file_id, window)
             ).fetchone()
-            if replaced and window.startswith(SEASON_PAIR_WINDOW):  # not a stretch's pictures
+            if replaced and window.startswith(SEASON_PAIR_WINDOW):
                 conn.execute("DELETE FROM season_pair_runs WHERE file_a=? OR file_b=?", (file_id, file_id))
             conn.execute(
                 "INSERT OR REPLACE INTO fingerprints (file_id, window, start_s, length_s, algorithm, points) "

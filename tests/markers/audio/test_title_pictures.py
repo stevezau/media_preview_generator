@@ -14,9 +14,10 @@ from media_preview_generator.markers.audio import end_picture, season, title_pic
 from media_preview_generator.markers.audio.matcher import IntroSegment
 from media_preview_generator.markers.audio.title_text import NameShown
 from media_preview_generator.markers.decide import KNOWN_PICTURES_REASON
-from media_preview_generator.markers.models import MarkerType, Source
+from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from media_preview_generator.markers.probe import MediaProbe
-from tests.markers.audio.helpers import DUR, Audio
+from media_preview_generator.servers.base import ServerType
+from tests.markers.audio.helpers import DUR, Audio, season_spec
 from tests.markers.audio.test_heard_openings import (
     SIX,
     _answers,
@@ -29,7 +30,7 @@ from tests.markers.audio.test_heard_openings import (
     episodes,  # noqa: F401 (fixture)
 )
 from tests.markers.fakes import ready_publisher
-from tests.markers.pipeline_helpers import _run
+from tests.markers.pipeline_helpers import _ctx, _registry, _run
 
 FPS = title_pictures.FPS
 TITLES_S = 12.0
@@ -272,7 +273,7 @@ class TestTheSeasonStep:
         rec = store.get_file(paths[0])
         _answers(store, paths[0], introdb=(100_000, 112_000), skipdb=(100_500, 112_000))
         ctx = _context(store, paths[0])
-        assert pipeline.intro_settled(ctx, rec, [])
+        assert pipeline.intro_settled(ctx, rec, [], None)
         assert not season._pictures_can_tell(ctx, rec, [])
 
     def test_the_worker_reads_and_the_check_only_asks(self, store, episodes):  # noqa: F811
@@ -306,6 +307,41 @@ class TestTheSeasonStep:
         audio = _job(store, paths[0], film({**at, paths[1]: 40.0, paths[2]: None}))
         assert audio.decoded == [(paths[1], 40.0, 12.0, True)]
         assert _intro(store, paths[0]) == [(100, 112)]
+
+    def test_an_intro_chapter_too_long_to_decide_alone_leaves_them_to_be_read(self, store, episodes, monkeypatch):  # noqa: F811
+        paths = episodes(*SIX)
+        rec = _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0})
+        store.replace_evidence(rec.id, Source.CHAPTERS, [Candidate(MarkerType.INTRO, 0, 150_000, Source.CHAPTERS)])
+        settings = {"sources": [{"id": name, "enabled": True} for name in ("chapters", "season_audio")]}
+        ctx = _ctx(
+            store,
+            _registry(paths[0], ServerType.PLEX),
+            detectors=(season_spec(),),
+            settings_raw={**settings, "detect": {"intro": True, "credits": False}},
+        )
+        for limit_ms, read in ((None, False), (60_000, True)):
+            monkeypatch.setattr(season, "season_intro_chapter_limit", lambda _ctx, _path, limit=limit_ms: limit)
+            assert season._pictures_can_tell(ctx, rec, []) is read
+
+    def test_reading_an_intro_again_keeps_the_matched_sound(self, store, episodes):  # noqa: F811
+        paths = episodes(*SIX)
+        at = _at(paths, {1: 100.0, 2: 40.0, 3: 90.0})
+        _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0}, length_s=9.0)
+        _job(store, paths[0], film(at, 9.0))
+        first, second = store.get_file(paths[0]), store.get_file(paths[1])
+        version = season.PAIR_RUNS_VERSION
+        matched = [(1.0, 2.0, 1.0, 2.0)]  # what matching them again wouldn't give
+        assert store.set_season_pair(
+            first.id,
+            second.id,
+            version,
+            matched,
+            identity_a=(first.size, first.mtime_ns),
+            identity_b=(second.size, second.mtime_ns),
+        )
+        _know(store, paths[1], (41.0, 49.0))
+        assert _job(store, paths[0], film(at, 9.0)).decoded == [(paths[1], 41.0, 8.0, True)]
+        assert store.get_season_pair(first.id, second.id, version) == matched
 
     def test_it_stays_when_the_others_are_deleted(self, store, episodes):  # noqa: F811
         paths = episodes(*SIX)
@@ -346,6 +382,22 @@ class TestTheSeasonStep:
         _know(store, paths[3], (50.0, 62.0))  # due again on the same day: it isn't read, and stays to be read
         assert _job(store, paths[0], pictures).decoded == []
         assert season._OPENING_UNREAD in store.get_detector_run(store.get_file(paths[0]).id, Source.SEASON_AUDIO)
+
+    def test_another_file_only_the_gpu_failed_on_is_tried_again(self, store, episodes):  # noqa: F811
+        paths = episodes(*SIX)
+        at = _at(paths, {1: 100.0, 2: 40.0, 3: 90.0})
+        rec = _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0}, length_s=9.0)
+        shown = film(at, 9.0)
+
+        def pictures(path, start_s, length_s):
+            if path == paths[1]:
+                raise end_picture.ReadFailedError(path, "ffmpeg timed out", gpu_attempt=True)
+            return shown(path, start_s, length_s)
+
+        _job(store, paths[0], pictures)
+        assert season._OPENING_UNREAD in store.get_detector_run(rec.id, Source.SEASON_AUDIO)
+        assert _job(store, paths[0], shown, force=True).decoded == [(paths[1], 40.0, 9.0, True)]
+        assert _intro(store, paths[0]) == [(100, 109)]
 
     def test_a_gpu_that_cant_read_its_own_file_leaves_it_to_the_cpu(self, store, episodes):  # noqa: F811
         paths = episodes(*SIX)
@@ -416,6 +468,27 @@ class TestACardAfterPicturesOneOtherShares:
     def test_the_card_tells_them(self, store, unresolved, card, intro):
         paths, at = unresolved
         assert self._job_of(store, paths, at, card) == intro
+
+    def test_pictures_stored_while_the_card_is_read_make_it_due(self, store, unresolved):
+        """Two workers at once, one on each episode."""
+        paths, at = unresolved
+        first, second = store.get_file(paths[0]), store.get_file(paths[1])
+        stored = {}
+
+        def words(_path):
+            if stored:
+                store.set_fingerprint(second.id, size=second.size, mtime_ns=second.mtime_ns, **stored)
+            return []
+
+        _job(store, paths[1], film(at))
+        kept = store.get_fingerprint(second.id, season._OPENING_PICTURES, algorithm=title_pictures.VERSION)
+        with store._tx() as conn:
+            conn.execute("DELETE FROM fingerprints WHERE file_id=? AND window=?", (second.id, season._OPENING_PICTURES))
+        _know(store, paths[4], (84.0, 102.0))  # two thirds of its titles show here, so a card is looked for
+        stored |= {name: getattr(kept, name) for name in ("window", "start_s", "length_s", "algorithm", "points")}
+        shown = film({**at, paths[4]: 90.0})
+        _job(store, paths[0], shown, words=words)
+        assert season.season_audio_due(first, _context(store, paths[0]))
 
     def test_a_card_that_comes_later_doesnt(self, store, unresolved):
         paths, at = unresolved

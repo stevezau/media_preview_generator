@@ -217,6 +217,10 @@ class TestNameShownAt:
         words = [["THE RESIDENT"]] * 2 + others + [[]] * 6 + [["THE RESIDENT"]]
         assert title_text.name_shown_at(words, self.RESIDENT, other_shows=lambda: self.SHOWS).alone == alone
 
+    def test_a_promo_long_after_the_title_card_leaves_the_card(self):
+        words = [["THE RESIDENT"], *[[]] * 30, ["THE RESIDENT"], ["9-1-1 LONE STAR"], ["THE CLEANING LADY"]]
+        assert title_text.name_shown_at(words, self.RESIDENT, other_shows=lambda: self.SHOWS).alone == [0.0]
+
     def test_its_names_beside_other_words_dont_count_either(self):
         words = [["THE RESIDENT", "TUESDAY"], ["9-1-1 LONE STAR", "MONDAY"], ["THE CLEANING LADY"]]
         shown = title_text.name_shown_at(words, self.RESIDENT, other_shows=lambda: self.SHOWS)
