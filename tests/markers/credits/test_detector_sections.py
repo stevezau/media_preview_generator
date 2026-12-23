@@ -242,6 +242,16 @@ class TestStoryTextTakenForTheRoll:
         words = spoken((700, 800, said), (900, 1000, DARK_ROLE))
         result, _ = run(monkeypatch, video, words, roll_s=700.0, roll_end_s=800.0, is_episode=True)
         assert [section.start_s for section in result.sections] == ([700.0, 900.0] if kept else [900.0])
+        assert result.sections[0].words == (("directed by", "Jane Doe") if said or not kept else ())
+
+    @pytest.mark.parametrize("last, starts", [(["299"], [700.0]), (DARK_ROLE, [900.0])])
+    def test_unproven_names_on_both_sides_of_a_scene_stay(self, monkeypatch, last: list[str], starts) -> None:
+        # Credits to the file's end with a scene inside them, in letters the reader hardly reads.
+        self._audio_in(monkeypatch, "eng")
+        video = video_of((700, 800, (3, 10.0)), (900, 1000, (3, 10.0)))
+        words = spoken((700, 800, ["299"]), (900, 1000, last))
+        result, _ = run(monkeypatch, video, words, roll_s=700.0, is_episode=True)
+        assert [section.start_s for section in result.sections] == starts
 
     def test_an_audio_list_that_cant_be_read_keeps_the_credits(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def fail(path: str, **_: Any) -> list:

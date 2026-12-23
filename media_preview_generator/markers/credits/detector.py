@@ -1729,8 +1729,10 @@ def _sections(
 
     def prove_roll(times: Sequence[float]) -> tuple[_Proof, bool, bool]:
         proof, is_story, in_doubt = _prove_roll(times, read)
-        # Credits in a script the reader can't read prove nothing and stay, but only a show in such a script has any.
-        is_story = is_story or (not proof.proven and _all_in_latin_letters(path, decode, timeout_s=time_left()))
+        # Credits in a script the reader can't read prove nothing and stay, but only a show in such a script has any. A
+        # roll to the file's end can be names on both sides of a scene, so it goes only with proven credits after it.
+        if not (proof.proven or is_story) and _all_in_latin_letters(path, decode, timeout_s=time_left()):
+            is_story, in_doubt = found.end_s is not None, True
         return proof, is_story, in_doubt
 
     sections: list[Section] = []

@@ -292,11 +292,14 @@ class TestTheDetectorsStep:
         assert step.run() == step.found()
         assert step.decodes[-1] == (step.start_s, 24)
 
-    @pytest.mark.parametrize("scale", [1, detector.RETRY_SCALE])
-    def test_the_names_are_read_at_the_size_the_credits_were_found_at(self, monkeypatch, scale: int) -> None:
+    @pytest.mark.parametrize("scale, moves", [(1, False), (detector.RETRY_SCALE, True)])
+    def test_the_names_are_read_at_the_size_the_credits_were_found_at(self, monkeypatch, scale: int, moves) -> None:
+        # The larger frame boxes dark footage as tall text, which is no page of names.
         step = Step(monkeypatch, [SCENE] * 24 + [CARD] * 8, talk=0.0, before=0)
-        step.run(dataclasses.replace(step.found(), scale=scale))
+        step.text = (*TestShowsPages.CAPTION, (0, 20, 300, 130))
+        result = step.run(dataclasses.replace(step.found(), scale=scale))
         assert step.scales == [scale]
+        assert result.start_s == (DURATION_S - 8 if moves else step.start_s)
 
     def test_a_channels_logo_above_the_names_makes_no_page(self, monkeypatch: pytest.MonkeyPatch) -> None:
         logo = (280, 5, 310, 15)
