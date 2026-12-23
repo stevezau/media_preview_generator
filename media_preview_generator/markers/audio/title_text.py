@@ -41,6 +41,7 @@ def read_opening(
     end_s: float,
     *,
     ffmpeg: str,
+    start_s: float = 0.0,
     gpu: str | None,
     gpu_device_path: str | None,
     gpu_worker: bool,
@@ -50,12 +51,13 @@ def read_opening(
     fallback_callback: Callable[[str], None] | None = None,
     progress_callback: WorkerProgress | None = None,
 ) -> list[list[str]]:
-    """The words on each frame from the file's start to ``PAST_END_S`` past an opening's end.
+    """The words on each frame from ``start_s`` to ``PAST_END_S`` past an opening's end.
 
     Args:
         path: The media file (read only).
         end_s: Where the opening ends, in seconds from the file's start.
         ffmpeg: ffmpeg binary.
+        start_s: Where to start reading: past the scene, for titles that follow one.
         gpu: The worker's GPU type, None on a CPU worker. A decode that fails there is run again on the CPU.
         gpu_device_path: The worker's device.
         gpu_worker: Whether a GPU worker asks, whichever device the decode ends up on (``TextDetectorPool.read_text``).
@@ -90,7 +92,7 @@ def read_opening(
             return [()] * len(planes)
 
         frames.decode_rows(
-            path, ffmpeg=ffmpeg, start_s=0.0, length_s=end_s + PAST_END_S, keyframes_only=False, fps=FPS, gpu=device,
+            path, ffmpeg=ffmpeg, start_s=start_s, length_s=end_s + PAST_END_S - start_s, keyframes_only=False, fps=FPS, gpu=device,
             gpu_device_path=device_path, detect_boxes=read, cancel_check=cancel_check, start_time_s=0.0, scale=SCALE,
             pause_check=pause_check, ffmpeg_threads=threads, progress_callback=progress_callback,
         )  # fmt: skip
@@ -108,7 +110,9 @@ def read_opening(
     return decoded(None, None, None)
 
 
-def name_shown_at(words: Sequence[Sequence[str]], path: str, original_title: str | None = None) -> NameShown:
+def name_shown_at(
+    words: Sequence[Sequence[str]], path: str, original_title: str | None = None, *, start_s: float = 0.0
+) -> NameShown:
     """When the show's name is on screen, by whether anything else is: a channel's promo or a "previously on" card names
     the show beside other words. A channel's own mark in the corner (:data:`MARK_MIN_S`) doesn't count as one, and one
     letter may be misread.
@@ -117,6 +121,7 @@ def name_shown_at(words: Sequence[Sequence[str]], path: str, original_title: str
         words: :func:`read_opening`'s.
         path: The episode, whose folder and file name give the show's name.
         original_title: Its original-language title, when known.
+        start_s: Where the first frame is.
 
     Returns:
         The frames that show it alone, and those that show it on a line of its own beside other words.
@@ -131,8 +136,8 @@ def name_shown_at(words: Sequence[Sequence[str]], path: str, original_title: str
     cards = ["".join(line for line in lines if line not in marks) for lines in frames_read]
     alone = [any(_reads_as(card, name) for name in names) for card in cards]
     return NameShown(
-        [frame / FPS for frame, shown in enumerate(alone) if shown],
-        [frame / FPS for frame, shown in enumerate(named) if shown and not alone[frame]],
+        [start_s + frame / FPS for frame, shown in enumerate(alone) if shown],
+        [start_s + frame / FPS for frame, shown in enumerate(named) if shown and not alone[frame]],
     )
 
 
@@ -144,7 +149,9 @@ def _reads_as(card: str, name: str) -> bool:
     return len(card) == len(name) >= MISREAD_MIN_CHARS and misread == 1
 
 
-def look_for_name(path: str, end_s: float, *, ffmpeg: str, original_title: str | None, **how: Any) -> NameShown | None:
+def look_for_name(
+    path: str, end_s: float, *, ffmpeg: str, original_title: str | None, start_s: float = 0.0, **how: Any
+) -> NameShown | None:
     """When an opening shows the show's name (:func:`name_shown_at`), read on the worker's device or its node.
 
     Args:
@@ -152,6 +159,7 @@ def look_for_name(path: str, end_s: float, *, ffmpeg: str, original_title: str |
         end_s: Where the opening ends, in seconds from the file's start.
         ffmpeg: ffmpeg binary.
         original_title: The show's original-language title, when known.
+        start_s: Where to start reading.
         **how: The rest of :func:`read_opening`'s arguments.
 
     Returns:
@@ -166,9 +174,9 @@ def look_for_name(path: str, end_s: float, *, ffmpeg: str, original_title: str |
 
     try:
         if current_placement() is not None:
-            words = remote_ops.read_opening(path, end_s, **how)
+            words = remote_ops.read_opening(path, end_s, start_s=start_s, **how)
         else:
-            words = read_opening(path, end_s, ffmpeg=ffmpeg, **how)
+            words = read_opening(path, end_s, ffmpeg=ffmpeg, start_s=start_s, **how)
     except (TextDetCancelledError, TextDetShuttingDownError) as exc:
         raise frames.DecodeCancelledError(str(exc)) from exc
     except (frames.FrameDecodeError, TextDetUnavailableError) as exc:
@@ -177,4 +185,4 @@ def look_for_name(path: str, end_s: float, *, ffmpeg: str, original_title: str |
             raise frames.DecodeCancelledError("cancelled") from exc
         logger.info("Couldn't look for the show's name in {}: {}", os.path.basename(path), exc)
         return None
-    return name_shown_at(words, path, original_title)
+    return name_shown_at(words, path, original_title, start_s=start_s)

@@ -357,7 +357,7 @@ class TestEndPicture:
 
 
 class TestTitleText:
-    PARAMS = {"end_s": 14.5, "gpu_worker": True, "ffmpeg_threads": 2, "progress": True}
+    PARAMS = {"start_s": 3.5, "end_s": 14.5, "gpu_worker": True, "ffmpeg_threads": 2, "progress": True}
 
     def test_the_words_on_each_frame_go_back(self, ctx, monkeypatch):
         seen = {}
@@ -372,8 +372,8 @@ class TestTitleText:
         answer = ops.intro_title_text(ctx, NODE_PATH, self.PARAMS)
 
         assert json.loads(json.dumps(answer)) == {"words": [[], ["Top Gear"]]}
-        assert (seen["path"], seen["end_s"], seen["ffmpeg"], seen["ffmpeg_threads"]) == (
-            NODE_PATH, 14.5, "/node/ffmpeg", 2
+        assert (seen["path"], seen["start_s"], seen["end_s"], seen["ffmpeg"], seen["ffmpeg_threads"]) == (
+            NODE_PATH, 3.5, 14.5, "/node/ffmpeg", 2
         )  # fmt: skip
         assert (seen["gpu"], seen["gpu_device_path"], seen["gpu_worker"]) == (*GPU, True)
         assert ctx.progress_calls[-1]["fallbacks"] == ["read on the CPU"]

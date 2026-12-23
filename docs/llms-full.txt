@@ -2596,6 +2596,14 @@ Season audio compares an episode with the other episodes of its season.
   - the show's name is on screen where the shared sound ends. Other text can be beside it only after a gap.
 - When no episode shares both the start and the end of such titles, two can share the start and two others the end, up to
   3 seconds earlier or later. The show's name must then be the only text on screen.
+- When the presenter talks over the end too, the other episodes of the season tell where the titles end. If two of them
+  open on the same sound and end their titles within 3 seconds of a moment when the show's name is on screen in this
+  episode, its intro ends as the name leaves the screen. When a scene comes before the titles, three have to open on that
+  sound.
+- When most of a season's episodes don't share their titles, season audio looks for ones that follow a scene in the first
+  10 minutes. A stretch of at least 6 seconds counts as the intro if two other episodes of the show play it in their
+  first 75 seconds, and the show's name is on screen during it with no other text. The two stretches that most episodes
+  play are read.
 - Some shows start their titles, play clips of the episode, then finish the titles, so a season's episodes share only
   the first part. When that part starts in the first 10 seconds of the file and lasts 10 to 20 seconds, the show's other
   seasons tell where the titles end. Everything up to there counts as one intro if:

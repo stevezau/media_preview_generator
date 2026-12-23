@@ -513,6 +513,7 @@ def read_opening(
     path: str,
     end_s: float,
     *,
+    start_s: float = 0.0,
     gpu: str | None,
     gpu_device_path: str | None,
     gpu_worker: bool,
@@ -531,6 +532,7 @@ def read_opening(
         fallback=fallback_callback,
     )
     params = {
+        "start_s": float(start_s),
         "end_s": float(end_s),
         "gpu_worker": bool(gpu_worker),
         "ffmpeg_threads": ffmpeg_threads,

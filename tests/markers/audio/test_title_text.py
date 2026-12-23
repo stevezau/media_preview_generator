@@ -3,6 +3,7 @@ with the answer."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import zlib
 from datetime import UTC, datetime, timedelta
@@ -52,6 +53,10 @@ class TestReadOpening:
         assert (call["path"], call["ffmpeg"], call["start_s"], call["length_s"]) == (PATH, "/ff", 0.0, 16.5)
         assert (call["fps"], call["scale"], call["keyframes_only"]) == (2, 2, False)
         assert (call["gpu"], call["gpu_device_path"], call["ffmpeg_threads"]) == ("NVIDIA", "cuda:0", 3)
+
+    def test_titles_after_a_scene_are_read_from_where_they_start(self, monkeypatch):
+        _words, (call,) = self._read(monkeypatch, gpu=None, gpu_device_path=None, start_s=9.5)
+        assert (call["start_s"], call["length_s"]) == (9.5, 7.0)
 
     def test_a_failed_gpu_decode_is_read_again_on_the_cpu(self, monkeypatch):
         told = []
@@ -285,6 +290,18 @@ class TestTheDetector:
         ((_path, _end_s, how),) = audio.read
         assert (how["gpu"], how["gpu_device_path"], how["gpu_worker"]) == (gpu, device, gpu_worker)
         assert how["ffmpeg_threads"] == 3
+
+    @pytest.mark.parametrize("on_node", [True, False])
+    def test_titles_after_a_scene_are_read_from_their_start_on(self, monkeypatch, on_node):
+        asked = []
+        reader, other = (remote_ops, title_text) if on_node else (title_text, remote_ops)
+        monkeypatch.setattr(other, "read_opening", MagicMock(side_effect=AssertionError))
+        monkeypatch.setattr(
+            reader, "read_opening", lambda path, end_s, **how: asked.append((end_s, how["start_s"])) or [[], ["Top Gear"]]
+        )  # fmt: skip
+        with placed_on(Placement("n1", "NAS")) if on_node else contextlib.nullcontext():
+            shown = title_text.look_for_name(PATH, 30.0, ffmpeg="/ff", original_title=None, start_s=20.0, gpu=None)
+        assert asked == [(30.0, 20.0)] and shown == ([20.5], [])
 
     def test_a_remote_worker_reads_on_its_node(self, store, episodes, monkeypatch):
         asked = []

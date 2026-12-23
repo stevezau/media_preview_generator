@@ -668,6 +668,130 @@ class TestTitlesByName:
         assert (None if found is None else found.end_s) == end_s
 
 
+LATER = 33
+
+
+def _after_a_scene(path: str, *, at_s: float = 100.0, length_s: float = 9.0) -> np.ndarray:
+    """Titles too short for the usual rules, which open the show's files but for season 1's first: a scene comes before
+    them there (Top Gear S19E07)."""
+    body = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
+    Plant(LATER, at_s if "S01E01" in path else 0.0, length_s).into(body, 0)
+    return body
+
+
+class TestTitlesAfterAScene:
+    """Stretches later in an episode that others play near their start."""
+
+    @staticmethod
+    def _found(*others: np.ndarray, own: np.ndarray | None = None):
+        own = _after_a_scene("/tv/S01E01.mkv") if own is None else own
+        return [tuple(round(at) for at in piece[1:4]) for piece in season.titles_after_a_scene(own, others)]
+
+    @staticmethod
+    def _episodes(count: int, **kwargs) -> list[np.ndarray]:
+        return [_after_a_scene(f"/tv/S02E{n}.mkv", **kwargs) for n in range(count)]
+
+    def test_two_other_episodes_must_open_on_them(self):
+        assert self._found(*self._episodes(2)) == [(100, 109, 2)]
+        assert self._found(*self._episodes(1)) == []
+
+    def test_they_start_where_two_of_the_others_do(self):
+        """One plays 5 s more before them."""
+        own = _after_a_scene("/tv/S01E01.mkv")
+        longer = _after_a_scene("/tv/S02E9.mkv", length_s=1.0)
+        longer[: pts(14.0)] = own[pts(95.0) : pts(95.0) + pts(14.0)]
+        assert self._found(longer, *self._episodes(2), own=own) == [(100, 109, 3)]
+        assert self._found(longer, *self._episodes(1), own=own) == [(100, 109, 2)]
+
+    @pytest.mark.parametrize(("length_s", "found"), [(7.0, [(100, 107, 2)]), (5.0, [])])
+    def test_they_last_6_s_or_more(self, length_s, found):
+        assert self._found(*self._episodes(2, length_s=length_s)) == found
+
+    @pytest.mark.parametrize(("at_s", "found"), [(1.0, []), (4.0, [(4, 13, 2)]), (150.0, [(150, 159, 2)])])
+    def test_they_start_after_2_s(self, at_s, found):
+        assert self._found(*self._episodes(2), own=_after_a_scene("/tv/S01E01.mkv", at_s=at_s)) == found
+
+    @pytest.mark.parametrize(("theirs_s", "found"), [(60.0, [(100, 109, 2)]), (90.0, [])])
+    def test_the_others_play_them_in_their_first_75_s(self, theirs_s, found):
+        others = [noise(n, N_POINTS) for n in (7, 8)]
+        for body in others:
+            Plant(LATER, theirs_s, 9.0).into(body, 0)
+        assert self._found(*others) == found
+
+    def test_the_two_most_of_them_play_are_read(self):
+        own, others = _after_a_scene("/tv/S01E01.mkv"), self._episodes(4)
+        for plant, at_s, count in ((41, 50.0, 2), (42, 200.0, 3), (43, 300.0, 4)):
+            Plant(plant, at_s, 9.0).into(own, 0)
+            for body in others[:count]:
+                Plant(plant, 10.0 + at_s / 10, 9.0).into(body, 0)
+        assert self._found(*others, own=own) == [(100, 109, 4), (300, 309, 4)]
+
+    def test_silence_isnt_one(self):
+        own, *others = _after_a_scene("/tv/S01E01.mkv"), *self._episodes(2)
+        own[pts(100.0) : pts(109.0)] = SIL
+        for body in others:
+            body[: pts(9.0)] = SIL
+        assert self._found(*others, own=own) == []
+
+
+class TestTitlesEndingAsTheSeasons:
+    """An episode whose presenter talks over all but the first moments of the titles, card included."""
+
+    @staticmethod
+    def _titles(own: np.ndarray, siblings: list[np.ndarray], *others: np.ndarray):
+        found = season.season_titles(own, siblings, others)
+        return found and (round(found.start_s), [sorted({round(end_s) for end_s in ends}) for ends in found.ends_s])
+
+    @staticmethod
+    def _siblings(count: int, **kwargs) -> list[np.ndarray]:
+        return [_talked_over(f"/tv/{n}.mkv", **kwargs) for n in range(count)]
+
+    def test_the_others_that_open_alike_tell_where_theirs_end(self):
+        own = _start_only("/tv/own.mkv")
+        assert self._titles(own, self._siblings(3)) == (0, [[19], [19], [19]])
+        assert self._titles(own, self._siblings(2)) is None  # neither ends alike with two others
+        assert self._titles(own, self._siblings(2), _talked_over("/tv/other season.mkv")) == (0, [[19], [19]])
+        assert self._titles(own, self._siblings(1), *self._siblings(3)) is None  # one of its own season
+        assert self._titles(noise(5, N_POINTS), self._siblings(3)) is None
+        assert self._titles(own, self._siblings(3, start_s=3.0)) is None
+
+    @pytest.mark.parametrize(("count", "found"), [(3, (48, [[67], [67], [67]])), (2, None)])
+    def test_three_must_open_as_it_goes_on_after_a_scene(self, count, found):
+        """Top Gear S03E01."""
+        others = [_talked_over("/tv/other season.mkv")]
+        assert self._titles(_start_only("/tv/own.mkv", at_s=48.0), self._siblings(count), *others) == found
+
+    def test_the_place_most_of_them_agree_on_counts(self):
+        own = _start_only("/tv/own.mkv", at_s=48.0)
+        Plant(LOGO, 0.0, 3.0).into(own, 0)
+        logo_first = self._siblings(2)
+        for body in logo_first:
+            Plant(LOGO, 0.0, 3.0).into(body, 0)
+        assert self._titles(own, [*logo_first, *self._siblings(5)[2:]]) == (48, [[67], [67], [67]])
+
+    @pytest.mark.parametrize(
+        ("shown", "end_s"),
+        [(([18.0, 18.5], []), 19.0), (([], [18.0]), 18.5), (([16.0], []), 16.5), (([15.5], []), None),
+         (([22.0], []), 22.5), (([22.5], []), None), (([18.0, 40.0], []), 18.5), (([], []), None)],
+        ids=["alone", "beside-others", "3-s-before", "earlier", "3-s-after", "later", "up-again-later", "never"],
+    )  # fmt: skip
+    def test_they_end_when_the_name_goes(self, shown, end_s):
+        titles = season.SeasonTitles(0.5, [[12.0, 19.0], [19.0], [30.0]])
+        found = season.titles_ending_as_the_seasons(titles, title_text.NameShown(*shown))
+        assert found == (None if end_s is None else (0.5, end_s, 2))
+
+    def test_two_of_the_others_must_end_there(self):
+        titles = season.SeasonTitles(0.0, [[19.0], [30.0]])
+        assert season.titles_ending_as_the_seasons(titles, title_text.NameShown([18.0], [])) is None
+
+
+def _start_only(path: str, *, at_s: float = 0.0) -> np.ndarray:
+    """All a presenter leaves of the titles :func:`_talked_over` has: their first 3 s."""
+    body = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
+    Plant(START, at_s, 3.0).into(body, 0)
+    return body
+
+
 def _name_at(*seconds: float):
     """The show's name, alone on the screen at these seconds of every episode."""
     return lambda _path: [["SHOW"] if frame / 2 in seconds else [] for frame in range(60)]
@@ -683,13 +807,68 @@ class TestTitlesTheShowsNameConfirms:
         with Audio(points=_talked_over, words=_name_at(shown_at)) as audio:
             assert _publish(store, episodes[0])[0] == intro
         ((path, end_s, _how),) = audio.read
-        assert path == episodes[0] and end_s == pytest.approx(19.0, abs=0.3)
+        assert path == episodes[0] and end_s == pytest.approx(20.0, abs=0.3)
 
     def test_titles_the_usual_rules_find_arent_read_for_it(self, store, show):
         whole = lambda path: _talked_over(path, card_at_s=3.0, card_s=25.0)  # noqa: E731
         with Audio(points=whole, words=_name_at(17.5)) as audio:
             assert _publish(store, show(3)[0]) == ((0, 28), "single source (season_audio)")
         assert audio.read == []
+
+    @pytest.mark.parametrize(("frame", "intro"), [(16, (100, 109)), (40, None)], ids=["named", "not-named"])
+    def test_titles_after_a_scene_are_published_when_the_name_is_on_screen(self, store, show, frame, intro):
+        """Two of the season's seven other episodes play them, too few for the usual rules. Only their own frames are read,
+        once."""
+        episodes = show(1, episodes=8)
+
+        def points(path: str) -> np.ndarray:
+            return _after_a_scene(path) if path in episodes[:3] else noise(zlib.crc32(path.encode()), N_POINTS)
+
+        words = lambda _path: [["SHOW"] if n == frame else [] for n in range(60)]  # noqa: E731
+        with Audio(points=points, words=words) as audio:
+            assert _publish(store, episodes[0])[0] == intro
+            ((path, end_s, how),) = audio.read
+            assert path == episodes[0]
+            assert (how["start_s"], end_s) == (pytest.approx(99.0, abs=0.3), pytest.approx(109.0, abs=0.3))
+            audio.read.clear()
+            assert season.season_audio_needs_worker(store.get_file(episodes[0]), _context(store, episodes[0])) is False
+            assert _publish(store, episodes[0])[0] == intro
+            assert audio.read == []
+
+    def test_a_second_stretch_is_read_when_the_first_doesnt_show_the_name(self, store, show):
+        """A network's logo that more of the others open on comes before the titles."""
+        episodes = show(1, episodes=9)
+
+        def points(path: str) -> np.ndarray:
+            body = noise(zlib.crc32(path.encode()), N_POINTS)
+            own = path == episodes[0]
+            if path in episodes[:4]:
+                Plant(LOGO, 50.0 if own else 0.0, 8.0).into(body, 0)
+            if path in episodes[:3]:
+                Plant(LATER, 100.0 if own else 40.0, 9.0).into(body, 0)
+            return body
+
+        with Audio(points=points, words=lambda _path: [["SHOW"]] if len(audio.read) == 2 else [[]]) as audio:
+            assert _publish(store, episodes[0])[0] == (100, 109)
+            assert [round(how["start_s"]) for _path, _end_s, how in audio.read] == [49, 99]
+
+    def test_titles_talked_over_to_their_end_go_by_the_seasons_other_episodes(self, store, show):
+        """Top Gear S01E02."""
+        episodes = show(1, episodes=5)
+        points = lambda path: _start_only(path) if path == episodes[0] else _talked_over(path)  # noqa: E731
+        with Audio(points=points, words=_name_at(17.5, 18.0)) as audio:
+            assert _publish(store, episodes[0])[0] == (0, 18)
+            ((_path, end_s, how),) = audio.read
+            assert (how["start_s"], end_s) == (0.0, pytest.approx(20.0, abs=0.3))  # to 3 s past where the others end
+
+    def test_so_do_those_that_follow_a_scene(self, store, show):
+        """Top Gear S03E01. Only the frames from the titles on are read."""
+        episodes = show(1, episodes=5)
+        points = lambda path: _start_only(path, at_s=48.0) if path == episodes[0] else _talked_over(path)  # noqa: E731
+        with Audio(points=points, words=_name_at(18.0, 18.5)) as audio:
+            assert _publish(store, episodes[0])[0] == (48, 66)
+            ((_path, end_s, how),) = audio.read
+            assert (how["start_s"], end_s) == (pytest.approx(47.0, abs=0.3), pytest.approx(68.0, abs=0.3))
 
     def test_reading_is_a_workers_job_done_once(self, store, show):
         episodes = show(3)
@@ -699,6 +878,16 @@ class TestTitlesTheShowsNameConfirms:
             assert season.season_audio_needs_worker(store.get_file(episodes[1]), _context(store, episodes[1])) is False
             assert _publish(store, episodes[1])[0] == (0, 19)
         assert audio.read == []
+
+    def test_a_re_detect_reads_them_again(self, store, show):
+        episodes = show(3)
+        with Audio(points=_talked_over, words=_name_at(17.5)) as audio:
+            assert _publish(store, episodes[1])[0] == (0, 19)
+            audio.words = _name_at(40.0)
+            assert season.season_audio_needs_worker(
+                store.get_file(episodes[1]), _context(store, episodes[1], force=True)
+            )
+            assert _publish(store, episodes[1], force=True)[0] is None
 
     def test_an_episode_needs_a_worker_until_its_frames_are_read(self, store, show):
         episodes = show(3)

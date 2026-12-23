@@ -408,6 +408,7 @@ def intro_title_text(ctx: TaskContext, node_path: str, params: dict) -> dict:
                 node_path,
                 float(params["end_s"]),
                 ffmpeg=_node_ffmpeg(),
+                start_s=float(params["start_s"]),
                 gpu=gpu,
                 gpu_device_path=device,
                 gpu_worker=gpu_worker,

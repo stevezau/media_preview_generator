@@ -448,13 +448,13 @@ class TestReadOpening:
 
         def fake(path, end_s, **kwargs):
             kwargs["fallback_callback"]("CPU this time")
-            return [[], ["Top", "Gear"], [str(end_s)]]
+            return [[], ["Top", "Gear"], [str(kwargs["start_s"]), str(end_s)]]
 
         monkeypatch.setattr(title_text, "read_opening", fake)
         fell_back = []
         with _on_node():
-            words = remote_ops.read_opening(media, 14.5, **self.ASKED, fallback_callback=fell_back.append)
-        assert words == [[], ["Top", "Gear"], ["14.5"]] and fell_back == ["CPU this time"]
+            words = remote_ops.read_opening(media, 14.5, start_s=3.5, **self.ASKED, fallback_callback=fell_back.append)
+        assert words == [[], ["Top", "Gear"], ["3.5", "14.5"]] and fell_back == ["CPU this time"]
 
     @pytest.mark.parametrize("cls", [frames.DecodeTimeoutError, frames.DecodeCancelledError])
     def test_errors_come_back_as_the_same_class(self, media, monkeypatch, cls):
