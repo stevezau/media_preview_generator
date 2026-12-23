@@ -2543,8 +2543,9 @@ These rules cover what the table and the list above leave open.
 #### Server markers
 
 - Once credits are decided, a server's own credits start can move this app's later: when none of that server's markers
-  covers the decided start and one starts more than 10 seconds after it. The job log then says "start moved to the
-  server's own marker". Intro ends never move this way.
+  covers the decided start and one starts more than 10 seconds after it. On an episode whose credits only online
+  databases found, 5 seconds is enough. The job log then says "start moved to the server's own marker". Intro ends
+  never move this way.
 - Season audio and a server's own marker never confirm each other.
 - Markers a Jellyfin or Emby plugin imported from an online database (an AniSkip importer, say) count with the online
   databases, not as a second opinion.

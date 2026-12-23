@@ -27,7 +27,7 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 11
+DECIDE_RULES_VERSION = 13
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
@@ -1730,15 +1730,17 @@ def _decide_type(
 def _shorten_to_server_markers(decision: TypeDecision, sane: list[Candidate], ctx: DecisionContext) -> TypeDecision:
     """Move a decided credits/preview start later to the servers' own detection when it gives a shorter skip (rule 7).
 
-    Intros and recaps are never moved: on a scale run every checked intro end was already right, and Plex's own
-    intro ended partway through the opening. Only ``server_markers`` count: an importer plugin's copy isn't checked
-    against this file's cut. When any server's own marker covers the decided start or starts within the tolerance of
-    it, that server says the credits are already running there, so nothing moves. Otherwise each server offers its
-    first start more than the tolerance after the decided start and more than the tolerance before the decided end --
-    so a server that splits its credits into pieces can't pull the start to its last piece -- and the latest offer
-    wins. Our own markers and another cut's never reach here: the pipeline doesn't store them as evidence. Runs last,
-    after the contradiction guard and the overlap checks have judged the unshortened markers, so it can only shorten a
-    decided marker and never decide an undecided type.
+    Intros and recaps are never moved: on a scale run every checked intro end was already right, and Plex's own intro
+    ended partway through the opening. Only ``server_markers`` count: an importer plugin's copy isn't checked against
+    this file's cut. When any server's own marker covers the decided start or starts within the tolerance of it, that
+    server says the credits are already running there, so nothing moves. Otherwise each server offers its first start
+    more than the tolerance after the decided start and more than the tolerance before the decided end -- so a server
+    that splits its credits into pieces can't pull the start to its last piece -- and the latest offer wins. An
+    episode's credits only online databases timed move from ``TEXT_OVER_ONLINE_MS`` on: their users' release often runs
+    a few seconds off this file, where the server read this one (of 28 shows 5 to 10 s apart, the online start cut into
+    the last scene in 15 and the server's in 1; of 9 movies, in 1). Our own markers and another cut's never reach here:
+    the pipeline doesn't store them as evidence. Runs last, after the contradiction guard and the overlap checks have
+    judged the unshortened markers, so it can only shorten a decided marker and never decide an undecided type.
 
     Args:
         decision: A decided, unlocked type.
@@ -1754,6 +1756,9 @@ def _shorten_to_server_markers(decision: TypeDecision, sane: list[Candidate], ct
     if mtype in _START_SEGMENTS:
         return decision
     tol = _tolerance_ms(mtype)
+    read_here = {source.value for source in _READS_THE_FILE}.intersection(marker.decided_by)
+    if mtype is MarkerType.CREDITS and not ctx.is_movie and not read_here:
+        tol = TEXT_OVER_ONLINE_MS
     own = [c for c in sane if c.source is Source.SERVER_MARKERS]
     if any(
         c.start_ms <= marker.start_ms <= resolve_end_ms(c, ctx.duration_ms) or abs(c.start_ms - marker.start_ms) <= tol
@@ -1762,8 +1767,10 @@ def _shorten_to_server_markers(decision: TypeDecision, sane: list[Candidate], ct
         return decision
     # A start never moves past one the reader proved with words: that would skip a credits section's first card.
     text_starts = [c.start_ms for c in _credit_text_sections(sane, ctx) if c.start_ms > marker.start_ms]
+    # A server within the usual tolerance still says where the credits are: another one's far later start can't outrank it.
+    agreeing = [c for c in own if abs(c.start_ms - marker.start_ms) <= _tolerance_ms(mtype)]
     first_start: dict[str, int] = {}
-    for c in own:
+    for c in agreeing or own:
         if marker.start_ms + tol < c.start_ms < marker.end_ms - tol and not any(t < c.start_ms for t in text_starts):
             first_start[c.origin] = min(c.start_ms, first_start.get(c.origin, c.start_ms))
     if not first_start:
