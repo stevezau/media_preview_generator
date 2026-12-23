@@ -559,7 +559,7 @@ class TestOpeningPieces:
     @staticmethod
     def _pieces(others: list[np.ndarray], own: np.ndarray | None = None):
         own = _talked_over("/tv/own.mkv") if own is None else own
-        return [tuple(round(at) for at in piece) for piece in season.opening_pieces(own, others)]
+        return [tuple(round(at) for at in piece[:3]) for piece in season.opening_pieces(own, others)]
 
     @staticmethod
     def _episodes(count: int, **kwargs) -> list[np.ndarray]:
@@ -697,11 +697,65 @@ class TestTitlesTheShowsNameConfirms:
     def test_every_episode_of_the_other_seasons_is_compared(self, store, show):
         """Top Gear S05E02: no other episode of its season shares the card, and few of the next do."""
         s1, s2 = show(1, episodes=4), show(2, episodes=8)
-        alike = {s1[0], s2[0], s2[7]}
+        ninth = s2[7].replace("E08", "E09")
+        assert season._sample([*s2, ninth]) == season._sample(s2)
+        alike = {s1[0], s2[0], ninth}
         points = lambda path: _talked_over(path) if path in alike else noise(zlib.crc32(path.encode()), N_POINTS)  # noqa: E731
         with Audio(points=points, words=_name_at(17.5)):
             _fingerprint(store, s2)
+            assert _publish(store, s1[0])[0] is None
+            assert _due(store, s1[0]) is False
+            assert ninth in show(2, episodes=9)
+            _fingerprint(store, s2)
+            assert _due(store, s1[0]) is True
             assert _publish(store, s1[0])[0] == (0, 19)
+        (answer,) = store.get_evidence(store.get_file(s1[0]).id)
+        assert (answer.origin, answer.confidence) == ("2/3", pytest.approx(2 / 3))
+
+    def test_a_season_added_later_is_asked(self, store, show):
+        s1 = show(1, episodes=2)
+        with Audio(points=_talked_over, words=_name_at(17.5)):
+            assert _publish(store, s1[0])[0] is None
+            assert _due(store, s1[0]) is False
+            _fingerprint(store, show(2, episodes=2))
+            assert _publish(store, s1[0])[0] == (0, 19)
+        (answer,) = store.get_evidence(store.get_file(s1[0]).id)
+        assert (answer.origin, answer.confidence) == ("3/3", 1.0)
+
+    @pytest.mark.parametrize(("shown_at", "intro"), [(17.5, (0, 19)), (40.0, None)], ids=["named", "not-named"])
+    def test_an_episode_due_again_isnt_read_again(self, store, show, shown_at, intro):
+        s1 = show(1)
+        with Audio(points=_talked_over, words=_name_at(shown_at)) as audio:
+            assert _publish(store, s1[0])[0] == intro
+            assert len(audio.read) == 1
+            _fingerprint(store, show(2))
+            audio.read.clear()
+            assert _due(store, s1[0]) is (intro is None)
+            assert season.season_audio_needs_worker(store.get_file(s1[0]), _context(store, s1[0])) is False
+            assert _publish(store, s1[0])[0] == intro
+            assert audio.read == [] and _due(store, s1[0]) is False
+
+    def test_titles_named_before_stand_while_a_longer_cut_cant_be_read(self, store, show):
+        """A re-detect after new episodes that share 29 s with this one, past the frames that were read."""
+        s1 = show(1)
+        longer = lambda path: _talked_over(path) if "S01E0" in path and path != s1[0] else _cut(path)  # noqa: E731
+
+        def _cut(path: str) -> np.ndarray:
+            body = _talked_over(path)
+            Plant(TITLES, 24.0, 5.0).into(body, 0)
+            return body
+
+        def unreadable(_path):
+            raise frames.DecodeTimeoutError("timed out")
+
+        with Audio(points=longer, words=_name_at(17.5)) as audio:
+            assert _publish(store, s1[0])[0] == (0, 19)
+            _fingerprint(store, show(2))
+            audio.words = unreadable
+            assert season.season_audio_needs_worker(store.get_file(s1[0]), _context(store, s1[0])) is True
+            assert _publish(store, s1[0], force=True)[0] == (0, 19)
+            audio.words = _name_at(17.5, 27.0)
+            assert _publish(store, s1[0], now=lambda: datetime.now(UTC) + timedelta(days=2))[0] == (0, 29)
 
     def test_a_season_of_two_with_no_other_season_is_never_read(self, store, show):
         episodes = show(1, episodes=2)

@@ -212,6 +212,9 @@ _COMPLETED = "completed"
 # Ends the signature of an answer whose short opening couldn't be read for the show's name, with when that was: the
 # answer is due again a day later (:func:`season_audio_due`), as with a file whose end picture couldn't be read.
 _OPENING_UNREAD = "?"
+# Before it, what the frames read for :func:`opening_pieces` showed (:func:`_name_read_before`), so that an episode due
+# again with its show's next episodes isn't read again.
+_NAME_READ = "|"
 OPENING_RETRY = timedelta(days=1)
 # A file the end-picture check couldn't read (an error, a non-zero exit, a timeout) isn't read for it again for this
 # long while unchanged: a bad partner would otherwise hold a worker for up to 150 s on every sibling's run.
@@ -954,11 +957,13 @@ def _walk(
 
 
 class OpeningPiece(NamedTuple):
-    """A stretch of an opening's sound that other episodes share: where the opening starts, and the stretch itself."""
+    """A stretch of an opening's sound that other episodes share: where the opening starts, the stretch itself, and how
+    many of them end one there."""
 
     start_s: float
     piece_start_s: float
     end_s: float
+    support: int = 1
 
 
 def _head(points: np.ndarray) -> np.ndarray:
@@ -1064,11 +1069,11 @@ def opening_pieces(own: np.ndarray, others: Iterable[np.ndarray]) -> list[Openin
         return sum(any(abs(end_s - p.end_s) <= PIECE_END_TOLERANCE_S for p in pieces) for pieces in shared)
 
     found = {
-        piece
+        piece._replace(support=support)
         for pieces in shared
         for piece in pieces
         if piece.end_s - piece.start_s >= MIN_SHORT_OPENING_S
-        and ending_alike(piece.end_s) >= MIN_SEASON_OPENINGS
+        and (support := ending_alike(piece.end_s)) >= MIN_SEASON_OPENINGS
         and not _mostly_silence(own, IntroSegment(piece.start_s, piece.end_s, 0))
     }
     return sorted(found, key=lambda piece: (-piece.end_s, piece))
@@ -1104,7 +1109,7 @@ def titles_by_name(pieces: Sequence[OpeningPiece], shown: title_text.NameShown) 
         first_s, last_s = piece.piece_start_s - PIECE_NAME_BEFORE_S, piece.end_s + title_text.PAST_END_S
         after_a_gap = piece.piece_start_s > piece.start_s
         if any(first_s <= at_s <= last_s for at_s in (*shown.alone, *(shown.beside_others if after_a_gap else ()))):
-            return IntroSegment(piece.start_s, piece.end_s, MIN_SEASON_OPENINGS)
+            return IntroSegment(piece.start_s, piece.end_s, piece.support)
     return None
 
 
@@ -1806,9 +1811,12 @@ class _SeasonView:
         return self._entry.once(f"other seasons than {_folder_video(self.canonical_path).season}", read)
 
     def other_seasons_signature(self) -> str:
-        """:func:`_signature` of the files asked of the show's other seasons (:func:`_sample`)."""
-        paths = tuple(path for files in self.other_seasons() for path in _sample(files))
-        return _signature(self._ctx, paths, on_disk=self.results().items)
+        """:func:`_signature` of the show's other seasons."""
+        results, key = self.results(), f"other seasons than {_folder_video(self.canonical_path).season}"
+        if key not in results.signatures:
+            paths = tuple(path for files in self.other_seasons() for path in files)
+            results.signatures[key] = _signature(self._ctx, paths, on_disk=results.items)
+        return results.signatures[key]
 
     def guard(self, key: str) -> threading.RLock:
         """The season's lock for one kind of :meth:`results` (``SeasonEntry.guard``)."""
@@ -1977,6 +1985,7 @@ def season_audio_due(rec: FileRecord, ctx: PipelineContext) -> bool:
     )
     if failed_at and ctx.now().timestamp() - int(failed_at) >= OPENING_RETRY.total_seconds():
         return True
+    stored = stored.partition(_NAME_READ)[0]
     of_the_season, asked, of_the_others = stored.partition(_OTHER_SEASONS)
     if asked and of_the_season == current:
         completed = of_the_others == _COMPLETED
@@ -2078,7 +2087,7 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
         if matching.previous:
             return False
         pieces, _signature_of_the_others = _pieces_of_the_show(ctx, view, target, points)
-        return bool(pieces) and (ctx.force or _titles_named_before(ctx, rec, pieces) is None)
+        return bool(pieces) and (ctx.force or _pieces_unread(pieces, _name_read_before(ctx, rec)))
     # The show's other seasons may complete it, and then it isn't read; comparing with them is the worker's job too.
     return _is_unread_opening(ctx, rec, _with_stored_times(ctx, rec, _candidate(segment, 1, matching.source)))
 
@@ -2501,10 +2510,10 @@ def _is_unread_opening(ctx: PipelineContext, rec: FileRecord, found: Candidate) 
     (:mod:`.title_text`): never read by this version, or a re-detect is forced."""
     if found.source is not Source.SEASON_AUDIO or not is_short_opening(found, rec.duration_ms or 0):
         return False
-    return ctx.force or _name_read_before(ctx, rec, found) is None
+    return ctx.force or _shown_in_opening_before(ctx, rec, found) is None
 
 
-def _name_read_before(ctx: PipelineContext, rec: FileRecord, opening: Candidate) -> bool | None:
+def _shown_in_opening_before(ctx: PipelineContext, rec: FileRecord, opening: Candidate) -> bool | None:
     """Whether the show's name is on screen in this opening, from the file's stored answer; None when this version
     hasn't read its frames."""
     if ctx.store.evidence_version(rec.id, opening.source) != SEASON_AUDIO_ANSWER_VERSION:
@@ -2569,7 +2578,7 @@ def _whole_opening(
 
 def _pieces_of_the_show(
     ctx: PipelineContext, view: _SeasonView, target: str, points: Mapping[str, np.ndarray]
-) -> tuple[list[OpeningPiece], str | None]:
+) -> tuple[list[OpeningPiece], str]:
     """:func:`opening_pieces` of an episode against the episodes of its show, one file for each: its season's and every
     fingerprinted one of the other seasons. Few may share them: a presenter talks over each episode's titles anew.
 
@@ -2580,28 +2589,39 @@ def _pieces_of_the_show(
         points: The season's fingerprints as they play, the episode's included.
 
     Returns:
-        The pieces, and what the answer's signature says of the other seasons (:func:`_with_other_seasons`), None when
-        the show has none.
+        The pieces, and what the answer's signature says of the other seasons (:func:`_with_other_seasons`).
     """
-    seasons = view.other_seasons()
-    signature = view.other_seasons_signature() if seasons else None  # first: one fingerprinted since makes this due
-    others = {path: _cached_points(ctx, _current_record(ctx, path)) for files in seasons for path in files}
+    signature = view.other_seasons_signature()  # before the files are read: one fingerprinted since makes this due
+    memo, compared = ctx.run_memo(target), (signature, tuple((path, len(found)) for path, found in points.items()))
+    if "pieces" in memo and memo["pieces"][0] == compared:
+        return memo["pieces"][1], signature
+    others = {path: _cached_points(ctx, _current_record(ctx, path)) for files in view.other_seasons() for path in files}
     show = {**points, **{path: found for path, found in others.items() if found is not None}}
     episodes = {season_and_episode(path) or path: found for path, found in show.items()}
     episodes.pop(season_and_episode(target) or target, None)
-    return opening_pieces(points[target], episodes.values()), signature
+    pieces = opening_pieces(points[target], episodes.values())
+    memo["pieces"] = compared, pieces
+    return pieces, signature
 
 
-def _titles_named_before(ctx: PipelineContext, rec: FileRecord, pieces: Sequence[OpeningPiece]) -> IntroSegment | None:
-    """The stored answer of this version, when it ends with the last of these pieces and the show's name was on screen
-    in it: its frames needn't be read again."""
+def _name_read_before(ctx: PipelineContext, rec: FileRecord) -> tuple[float, title_text.NameShown] | None:
+    """How far into the file this version read its frames for the show's name, and when they showed it. None when it
+    didn't, for :func:`opening_pieces`."""
     if ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) != SEASON_AUDIO_ANSWER_VERSION:
         return None
-    for c in ctx.store.get_evidence(rec.id):
-        if c.source is Source.SEASON_AUDIO and c.shows_name and c.end_ms is not None:
-            if abs(c.end_ms / 1000 - pieces[0].end_s) <= PIECE_END_TOLERANCE_S:
-                return IntroSegment(c.start_ms / 1000, c.end_ms / 1000, MIN_SEASON_OPENINGS)
-    return None
+    stored, _unread, _failed_at = (ctx.store.get_detector_run(rec.id, Source.SEASON_AUDIO) or "").partition(
+        _OPENING_UNREAD
+    )
+    _signature_part, _sep, read = stored.partition(_NAME_READ)
+    if not read:
+        return None
+    end_s, alone, beside_others = json.loads(read)
+    return end_s, title_text.NameShown(alone, beside_others)
+
+
+def _pieces_unread(pieces: Sequence[OpeningPiece], read: tuple[float, title_text.NameShown] | None) -> bool:
+    """Whether the frames of the last of these pieces weren't read for the show's name."""
+    return read is None or read[0] < pieces[0].end_s - PIECE_END_TOLERANCE_S
 
 
 def _completed_before(ctx: PipelineContext, rec: FileRecord) -> bool:
@@ -2868,21 +2888,24 @@ def detect_season_audio(
         except frames.DecodeCancelledError as exc:
             raise DetectorUnavailableError(str(exc)) from exc
 
-    named = False
+    named, read = False, None
     if segment is None and matching is not None and matching.source is Source.SEASON_AUDIO:
-        pieces, asked = _pieces_of_the_show(ctx, view, rec.canonical_path, points)
-        of_the_others = asked if asked is not None else of_the_others
+        pieces, of_the_others = _pieces_of_the_show(ctx, view, rec.canonical_path, points)
         if pieces:
-            before = _titles_named_before(ctx, rec, pieces)
-            shown_at = name_shown_at(pieces[0].end_s) if before is None or ctx.force else None
-            segment = before if shown_at is None else titles_by_name(pieces, shown_at)
+            read = _name_read_before(ctx, rec)
+            unread = _pieces_unread(pieces, read)
+            if unread or ctx.force:
+                shown_at = name_shown_at(pieces[0].end_s)
+                opening_unread = unread and shown_at is None
+                read = read if shown_at is None else (pieces[0].end_s, shown_at)
+            segment = None if read is None else titles_by_name(pieces, read[1])
             named = segment is not None
-            opening_unread = shown_at is None and before is None
             of_the_others = None if named else of_the_others
     if segment is not None:
         segment_match = cast(_Matching, matching)
-        found = _with_stored_times(ctx, rec, _candidate(segment, len(segment_match.files) - 1, segment_match.source))
-        shown = named or _name_read_before(ctx, rec, found)
+        others = max(segment.support, len(segment_match.files) - 1)  # the show's other seasons may support it too
+        found = _with_stored_times(ctx, rec, _candidate(segment, others, segment_match.source))
+        shown = named or _shown_in_opening_before(ctx, rec, found)
         if not named and _is_unread_opening(ctx, rec, found):
             shown_at = name_shown_at(cast(int, found.end_ms) / 1000)
             shown = shown if shown_at is None else bool(shown_at.alone)
@@ -2899,6 +2922,8 @@ def detect_season_audio(
     )
     if of_the_others is not None:
         signature = _with_other_seasons(signature, of_the_others)
+    if read is not None:
+        signature += _NAME_READ + json.dumps([round(read[0], 1), *read[1]], separators=(",", ":"))
     if opening_unread:
         signature += f"{_OPENING_UNREAD}{ctx.now().timestamp():.0f}"
     return DetectorAnswer(tuple(candidates), signature)

@@ -201,6 +201,21 @@ class TestStoredAnswers:
         else:
             assert marker.end_ms == 158_000 and reason.startswith(SHARED_PART_REASON)
 
+    def test_a_source_after_a_short_opening_that_shares_only_a_part_is_still_asked(self, store, media):
+        named = Candidate(T.INTRO, 0, 14_000, Source.SEASON_AUDIO, 1.0, "2/2", shows_name=True)
+        clients = _clients(skipdb=LookupResult("ok", (Candidate(T.INTRO, 0, 30_000, Source.SKIPDB),)))
+        raw = {
+            "sources": [{"id": source, "enabled": True} for source in ("season_audio", "skipdb", "theintrodb")],
+            "detect": {"intro": True, "credits": False},
+        }
+        detectors = (_spec(MagicMock(return_value=[named])),)
+        ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=detectors, settings_raw=raw, clients=clients)
+        _run(ctx, media, _pubs(), stage="process")
+        decision = store.get_decisions(store.get_file(media).id)[T.INTRO]
+        assert decision.status is DecisionStatus.DECIDED and SHARED_PART_REASON in decision.reason
+        assert not decision.reason.startswith(SHARED_PART_REASON)
+        assert len(clients["theintrodb"].calls) == 1
+
     @pytest.mark.parametrize("due", [False, True], ids=["answer-current", "answer-due"])
     @pytest.mark.parametrize("answer", [AUDIO_INTRO, HINT_INTRO], ids=["season-audio", "previous-season-hint"])
     def test_a_type_decided_with_the_detectors_answer_runs_it_again_when_the_answer_is_due(

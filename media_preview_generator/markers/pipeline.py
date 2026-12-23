@@ -1760,7 +1760,7 @@ def _decided_beyond_chapters(decision: TypeDecision) -> bool:
 def _needs_another_source(decision: TypeDecision) -> bool:
     """Whether season audio decided a type alone, where one disagreeing source takes it back, or decided the part it
     shares with a source that disagrees, where one more source can give the whole of it."""
-    return _rests_only_on(decision, _SEASON_AUDIO_AND_SERVERS) or decision.reason.startswith(SHARED_PART_REASON)
+    return _rests_only_on(decision, _SEASON_AUDIO_AND_SERVERS) or SHARED_PART_REASON in decision.reason
 
 
 def _all_decided(decisions: dict[MarkerType, TypeDecision], types: frozenset[MarkerType]) -> bool:

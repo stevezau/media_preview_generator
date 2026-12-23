@@ -2449,8 +2449,8 @@ How a file is decided:
 - Chapters decide on their own, unless two other independent sources agree on something different.
 - An online database's answer is published once an independent source agrees with it: credit text, season audio, another
   database, or a server's own marker. IntroDB and TheIntroDB count as one source.
-- When season audio and another source both have the titles but don't agree on where they end, the intro is the part they
-  share. That part has to be at least 20 seconds long, or 10 when the show's name is on screen during season audio's.
+- When season audio and another source both have the titles but don't agree on where they end, the intro is the part both
+  cover. That part has to be at least 20 seconds long, or 10 when the show's name is on screen in season audio's intro.
 - A single answer decides alone only when it checks your file's own cut: credit text (credits) or season audio (intros). A
   lone IntroDB, TheIntroDB or SkipDB answer never publishes. When season audio finds an opening of 10 to 20 seconds
   at the very start of the file, IntroDB, TheIntroDB or the show's other episodes have to confirm it.
@@ -2524,8 +2524,8 @@ These rules cover what the table and the list above leave open.
 
 #### Agreement and order
 
-- Once a type is settled by anything other than chapters alone or season audio alone, the sources after it are skipped as
-  not needed. Your servers' own markers are always read.
+- Once a type is settled by anything other than chapters alone, season audio alone or the part season audio shares with
+  another source, the sources after it are skipped as not needed. Your servers' own markers are always read.
 - If SkipDB's credits disagree with a credits chapter, credit text is read too. If it agrees with SkipDB, those two decide.
   If not, the chapter stands.
 - If two sources agree on a different end for an intro chapter, season audio settles it. When it agrees with an online
@@ -2544,7 +2544,8 @@ These rules cover what the table and the list above leave open.
 - Once credits are decided, a server's own credits start can move this app's later: when none of that server's markers
   covers the decided start and one starts more than 10 seconds after it. The job log then says "start moved to the
   server's own marker". Intro ends never move this way.
-- Season audio and a server's own marker never confirm each other.
+- Season audio and a server's own marker never confirm each other. When they disagree on where the titles end, the part
+  both cover can still be the intro.
 - Markers a Jellyfin or Emby plugin imported from an online database (an AniSkip importer, say) count with the online
   databases, not as a second opinion.
 - Markers this app wrote never count as the server's own on Jellyfin, or on Emby while the Media Preview Bridge plugin is
@@ -2568,8 +2569,8 @@ Season audio compares an episode with the other episodes of its season.
   intro the next time a job checks it. The opening counts as an intro when one of these is true:
   - IntroDB or TheIntroDB agrees with season audio or SkipDB on where it ends.
   - Season audio finds it, and at least one frame of it, or of the 2 seconds after it, shows the show's name and no other
-    text. A channel's logo that stays in the corner doesn't count as text. The worker reads the frames with the same text
-    detection as credit text.
+    text. A channel's logo that stays on screen for 3 seconds without the name doesn't count as text. The worker reads
+    the frames with the same text detection as credit text.
   - Season audio finds it, and two other episodes of the season have the same opening. Each of those shows the show's name
     on screen, or has it listed by IntroDB or TheIntroDB.
   - Season audio finds it, and IntroDB or TheIntroDB lists an opening for this episode that ends up to 10 seconds later.
@@ -2585,10 +2586,10 @@ Season audio compares an episode with the other episodes of its season.
 - In some shows a presenter talks over the titles, so episodes share only the first and last seconds of the sound. In
   others, a few episodes play a longer version of the titles. When season audio finds no other intro, the worker reads the
   start of the video for the show's name. The titles count as an intro if:
-  - two other episodes of the show share the start and the end of the sound, the same distance apart, with gaps of at
-    most 20 seconds;
-  - the show's name is on screen during the last part they share;
-  - they start in the first 30 seconds of the file and last at least 10 seconds.
+  - they start in the first 30 seconds of the file and last at least 10 seconds;
+  - two other episodes of the show share sound that ends at the same point. The sound can have gaps of up to 20 seconds,
+    as long in every episode;
+  - the show's name is on screen where the shared sound ends. Other text can be beside it only after a gap.
 - Some shows start their titles, play clips of the episode, then finish the titles, so a season's episodes share only
   the first part. When that part starts in the first 10 seconds of the file and lasts 10 to 20 seconds, the show's other
   seasons tell where the titles end. Everything up to there counts as one intro if:
