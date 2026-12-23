@@ -1969,9 +1969,7 @@ class TestFailures:
         [("registered", "available"), ("none", "absent"), ("none", "unknown")],
         ids=["registered", "absent", "unknown"],
     )
-    def test_a_chapter_a_stored_season_audio_answer_overrules_is_never_published(
-        self, store, show, detectors, chromaprint
-    ):
+    def test_a_chapter_a_stored_season_audio_answer_overrules_never_decides(self, store, show, detectors, chromaprint):
         (path,) = show(1, 1)
         rec = store.upsert_file(FileIdentity(path, *_identity(path)), duration_ms=DUR, season_key=None, is_movie=False)
         store.set_frame_rate(rec.id, None, identity=(rec.size, rec.mtime_ns))  # probed as this build probes a file
