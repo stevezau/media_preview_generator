@@ -1,4 +1,4 @@
-"""Plex re-read requests held for Plex's maintenance window, kept in a small sqlite file so a restart keeps them."""
+"""Plex re-read requests waiting for Plex's maintenance window or for room in the queue, in a file a restart keeps."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ _QUEUE_HEADROOM = 32
 
 @dataclass(frozen=True)
 class HeldReread:
-    """One re-read request waiting for its server's maintenance window."""
+    """One re-read request waiting for its server's maintenance window, or for room in the queue."""
 
     server_id: str
     canonical_path: str
@@ -100,7 +100,7 @@ def entries(server_id: str | None = None) -> list[HeldReread]:
 
 
 def is_held(server_id: str, canonical_path: str) -> bool:
-    """Whether a request for this file waits for its server's maintenance window; an unreadable list says no."""
+    """Whether a request for this file is in the held list; an unreadable list says no."""
     try:
         with _lock, _connect() as conn:
             row = conn.execute(
@@ -117,17 +117,9 @@ def held_paths(server_id: str) -> set[str]:
     return {e.canonical_path for e in entries(server_id)}
 
 
-def flush_held_rereads() -> None:
-    """Send the held requests of every server whose maintenance window is open (or whose hold no longer applies).
-
-    Runs on the scheduler. Requests for servers that are gone or disabled are dropped. At most as many requests
-    as the notification queue has room for (minus some headroom) are sent, and files already queued are skipped;
-    the rest wait for the next run. It also re-reads every Plex server's job settings, so the job log can say a
-    preview is held without contacting Plex while publishing.
-    """
+def _enabled_plex_servers() -> dict[str, PlexServer]:
     from ..servers import ServerRegistry, ServerType
     from ..web.settings_manager import get_settings_manager
-    from .plex_refresh import enqueue_plex_refresh, free_plex_refresh_slots, is_plex_refresh_queued
 
     registry = ServerRegistry.from_settings(list(get_settings_manager().get("media_servers") or []))
     servers: dict[str, PlexServer] = {}
@@ -135,10 +127,36 @@ def flush_held_rereads() -> None:
         server = registry.get(config.id)
         if config.enabled and config.type is ServerType.PLEX and server is not None:
             servers[config.id] = cast("PlexServer", server)
-            read_settings(servers[config.id], fresh=True)
+    return servers
+
+
+def flush_held_rereads() -> None:
+    """Re-read every Plex server's job settings, then send the held requests that are due. Runs on the scheduler.
+
+    The settings are read even with nothing held, so the job log can say a preview is held without contacting Plex
+    while publishing.
+    """
+    servers = _enabled_plex_servers()
+    for server in servers.values():
+        read_settings(server, fresh=True)
+    _send_due(entries(), servers)
+
+
+def send_due_rereads() -> None:
+    """Send the held requests that are due. The queue's worker calls it each time the queue runs dry."""
     held = entries()
-    if not held:
-        return
+    if held:
+        _send_due(held, _enabled_plex_servers())
+
+
+def _send_due(held: list[HeldReread], servers: dict[str, PlexServer]) -> None:
+    """Queue the held requests whose server's maintenance window is open, or that only waited for room in the queue.
+
+    Requests for servers that are gone or disabled are dropped. At most as many requests as the queue has room for
+    (minus some headroom) are sent, and files already queued are skipped; the rest wait for the next call.
+    """
+    from .plex_refresh import enqueue_plex_refresh, free_plex_refresh_slots, is_plex_refresh_queued
+
     slots = free_plex_refresh_slots() - _QUEUE_HEADROOM
     ready: dict[str, list[HeldReread]] = {}
     for entry in held:
@@ -154,9 +172,7 @@ def flush_held_rereads() -> None:
         due = due[: max(slots, 0)]
         if not due:
             continue
-        logger.info(
-            "Asking {} to show {} held preview(s) now that its maintenance window is open", server.name, len(due)
-        )
+        logger.info("Asking {} to show {} waiting preview(s)", server.name, len(due))
         for entry in due:
             enqueue_plex_refresh(
                 server,

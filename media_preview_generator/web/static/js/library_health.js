@@ -242,7 +242,7 @@
             ? cellButton(server, lib, feature, `${n(cell.not_showing)} not showing in Plex`, true, 'lh-warn-note')
             : '';
         const waiting = feature === 'previews' && server.type === 'plex' && cell.waiting > 0
-            ? `<span class="lh-note" title="Plex shows these during its maintenance window. Nothing to fix."><i class="bi bi-moon-stars"></i> ${n(cell.waiting)} show in Plex after its maintenance window</span>`
+            ? `<span class="lh-note" title="These previews are made. Plex shows them once it reads the files, which can wait for its maintenance window. Nothing to fix."><i class="bi bi-hourglass-split"></i> ${n(cell.waiting)} waiting to show in Plex</span>`
             : '';
         return `${head}${bar}${noteHtml}${waiting}${warn}`;
     }

@@ -53,6 +53,7 @@ from ..markers.external_ids import ids_from_path, is_extra
 from ..markers.fs import gone_from_disk
 from ..markers.job_log import clock
 from ..markers.missing import disk_roots, library_folders
+from ..markers.ownership import only_in_photo_libraries
 from ..nodes import executor, remote_ops
 from ..output import BifBundle, EmbyBifAdapter, JellyfinTrickplayAdapter, PlexBundleAdapter
 from ..output.base import OutputAdapter
@@ -2792,6 +2793,7 @@ def process_canonical_path(
         and cfg.type is ServerType.PLEX
         and cfg.output.get("chapter_thumbnails") is True
         and _pin_includes(server_id_filter, cfg.id)
+        and not only_in_photo_libraries([(cfg, None, find_library_matches(canonical_path, [cfg]))])
     }
     if not enabled:
         return _process_canonical_path_previews(canonical_path, registry, config, **options)

@@ -98,8 +98,8 @@ def test_an_unreadable_file_counts_as_empty(tmp_path):
     assert held.entries() == []
 
 
-def _flush_with(monkeypatch, *, servers, hold_answers, slots, queued=()):
-    """Run the flush with a registry of ``servers`` ({id: enabled}) and per-server should_hold answers."""
+def _flush_with(monkeypatch, *, servers, hold_answers, slots, queued=(), run=held.flush_held_rereads):
+    """Run the flush (or ``run``) with a registry of ``servers`` ({id: enabled}) and per-server should_hold answers."""
     from media_preview_generator.servers import ServerType
 
     live = {sid: SimpleNamespace(id=sid, name=f"Plex {sid}") for sid in servers}
@@ -122,7 +122,7 @@ def _flush_with(monkeypatch, *, servers, hold_answers, slots, queued=()):
         lambda server_id, path: (server_id, path) in queued,
     )
     monkeypatch.setattr(held, "should_hold", lambda server, _library: hold_answers[server.id])
-    held.flush_held_rereads()
+    run()
     return enqueue
 
 
@@ -216,3 +216,30 @@ def test_flush_reads_settings_of_every_enabled_plex_server_even_with_nothing_hel
 
     assert [call.args[0].id for call in read.call_args_list] == ["plex-1", "plex-2"]
     assert all(call.kwargs == {"fresh": True} for call in read.call_args_list)
+
+
+def test_a_drained_queue_sends_due_files_without_asking_plex_for_its_settings_again(monkeypatch):
+    _hold("plex-1", "/media/a.mkv")
+    _hold("plex-2", "/media/b.mkv")
+    read = MagicMock()
+
+    def run():
+        monkeypatch.setattr(held, "read_settings", read)
+        held.send_due_rereads()
+
+    enqueue = _flush_with(
+        monkeypatch,
+        servers={"plex-1": True, "plex-2": True},
+        hold_answers={"plex-1": False, "plex-2": True},
+        slots=100,
+        run=run,
+    )
+    assert [call.args[1] for call in enqueue.call_args_list] == ["/media/a.mkv"]
+    read.assert_not_called()
+
+
+def test_a_drained_queue_with_nothing_held_reads_no_settings(monkeypatch):
+    load = MagicMock()
+    monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", load)
+    held.send_due_rereads()
+    load.assert_not_called()

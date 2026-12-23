@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import os
 import threading
 import time
 from collections import OrderedDict
@@ -36,14 +37,22 @@ _ANALYZED_MEMORY = 4096
 class PlexRefreshQueue:
     """Coalesce pending file notifications without blocking generation on Plex.
 
-    One daemon worker drains a bounded queue and exits after an idle period.
+    One daemon worker drains a bounded queue and exits after an idle period. Callers keep what a full queue turns
+    away in the held list; ``on_drained`` sends those files on once the queue is empty.
     An in-flight key is removed before its request starts so another write
     during that request schedules a second notification.
     """
 
-    def __init__(self, *, capacity: int = 128, idle_seconds: float = 30.0) -> None:
+    def __init__(
+        self,
+        *,
+        capacity: int = 128,
+        idle_seconds: float = 30.0,
+        on_drained: Callable[[], None] | None = None,
+    ) -> None:
         self._capacity = capacity
         self._idle_seconds = idle_seconds
+        self._on_drained = on_drained
         self._pending: OrderedDict[tuple[str, str], _Refresh] = OrderedDict()
         self._inflight: set[tuple[str, str]] = set()
         self._completed: OrderedDict[tuple[str, str], bool] = OrderedDict()
@@ -83,14 +92,14 @@ class PlexRefreshQueue:
             # A file whose Analyze is running always gets its follow-up: one turned away here would be held, and the
             # running request would then release that newer hold and report a completion the new preview never got.
             if key not in self._pending and key not in self._inflight and queued >= limit:
-                log = logger.debug if quiet else logger.warning
-                log(
-                    "Plex notification queue is full; previews for {} are saved, but {} must scan/analyze "
-                    "the file later to advertise them to clients. {}",
-                    canonical_path,
-                    server.name,
-                    "A later job re-checks it." if quiet else "The app sends it again within about 10 minutes.",
-                )
+                if quiet:
+                    logger.debug("Plex queue is full; a later job asks {} to re-read {}", server.name, canonical_path)
+                else:
+                    logger.info(
+                        "{}: preview saved. {} is still reading earlier files and shows this one after them.",
+                        os.path.basename(canonical_path),
+                        server.name,
+                    )
                 return False
             previous = self._pending.get(key)
             self._pending[key] = _Refresh(
@@ -120,6 +129,11 @@ class PlexRefreshQueue:
         key = (server_id, canonical_path)
         with self._condition:
             return key in self._pending or key in self._inflight
+
+    def queued_paths(self, server_id: str) -> set[str]:
+        """This server's files whose notification is waiting or being sent."""
+        with self._condition:
+            return {path for sid, path in (*self._pending, *self._inflight) if sid == server_id}
 
     def free_slots(self) -> int:
         """How many more files can be queued before the queue is full."""
@@ -159,8 +173,23 @@ class PlexRefreshQueue:
                     return False
                 self._condition.wait(min(remaining, 0.2))
 
+    def _send_waiting(self) -> None:
+        """Let ``on_drained`` refill the empty queue; a failure there must not end the worker."""
+        if self._on_drained is None:
+            return
+        try:
+            self._on_drained()
+        except Exception as exc:
+            logger.warning("Could not send the previews waiting to show in Plex: {}. Trying again shortly.", exc)
+
     def _run(self) -> None:
+        # Refill only after Plex accepted something: a request that fails drops its file from the held list, so an
+        # offline Plex would otherwise empty the list with nothing shown.
+        plex_answered = False
         while True:
+            if plex_answered and self.free_slots() == self._capacity:
+                plex_answered = False
+                self._send_waiting()
             with self._condition:
                 if not self._pending and not self._closed:
                     self._condition.wait(timeout=self._idle_seconds)
@@ -187,6 +216,7 @@ class PlexRefreshQueue:
             finally:
                 if not held:
                     plex_held_rereads.release(request.server.id, request.canonical_path)
+                plex_answered = plex_answered or notified is True
                 with self._condition:
                     self._inflight.discard(key)
                     if notified is True:
@@ -225,7 +255,7 @@ class PlexRefreshQueue:
             self._condition.notify_all()
 
 
-_queue = PlexRefreshQueue()
+_queue = PlexRefreshQueue(on_drained=plex_held_rereads.send_due_rereads)
 atexit.register(_queue.close)
 
 
@@ -249,6 +279,11 @@ def plex_refresh_asked(server_id: str, canonical_path: str, item_id: str) -> boo
 def is_plex_refresh_queued(server_id: str, canonical_path: str) -> bool:
     """Whether a notification for this file is waiting or being sent."""
     return _queue.is_queued(server_id, canonical_path)
+
+
+def queued_plex_refresh_paths(server_id: str) -> set[str]:
+    """This server's files whose notification is waiting or being sent."""
+    return _queue.queued_paths(server_id)
 
 
 def free_plex_refresh_slots() -> int:

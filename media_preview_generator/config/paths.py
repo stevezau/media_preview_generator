@@ -328,7 +328,8 @@ def expand_path_mapping_candidates(path: str, path_mappings: list[dict[str, Any]
         path_mappings: Normalized rows or raw per-server rows (``remote_prefix`` or legacy ``plex_prefix``).
 
     Returns:
-        Ordered unique list of candidate paths. The original input path is first.
+        Ordered unique list of candidate paths. The original input path is first. A mapped name with accents keeps
+        its own spelling, which is how the server stores it, followed by the composed (NFC) one.
 
     """
     if not path:
@@ -351,12 +352,15 @@ def expand_path_mapping_candidates(path: str, path_mappings: list[dict[str, Any]
             return
         if not _path_matches_prefix(cleaned_path, source):
             return
-        rest = nfc_path[len(source) :].lstrip("/")
-        candidate = f"{target.rstrip('/')}/{rest}" if rest else (target or "/")
-        for form in (candidate, windows_native_path(target_prefix, candidate)):
-            if form and form not in seen:
-                seen.add(form)
-                candidates.append(form)
+        # Split by folder, not by length: the prefix may be spelled in another Unicode form than the path.
+        own_rest = "/".join(cleaned_path.split("/")[source.count("/") + 1 :])
+        own_target = target_prefix.replace("\\", "/").rstrip("/")
+        for base, rest in ((own_target, own_rest), (target.rstrip("/"), nfc_path[len(source) :])):
+            candidate = f"{base}/{rest.lstrip('/')}" if rest.strip("/") else (base or "/")
+            for form in (candidate, windows_native_path(target_prefix, candidate)):
+                if form and form not in seen:
+                    seen.add(form)
+                    candidates.append(form)
 
     for mapping in path_mappings:
         plex_prefix = mapping.get("remote_prefix") or mapping.get("plex_prefix") or ""

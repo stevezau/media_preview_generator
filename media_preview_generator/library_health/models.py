@@ -41,7 +41,7 @@ class Cell:
     done: int = 0
     nothing_found: int = 0
     not_showing: int = 0  # Plex previews only
-    waiting: int = 0  # Plex previews only: shown after Plex's maintenance window
+    waiting: int = 0  # Plex previews only: made, and Plex hasn't read them yet
     cant_do: int = 0  # Plex chapters only: files the chapter step can never finish
     reason: str = ""  # shown for OFF / NOT_APPLICABLE / UNAVAILABLE / ERROR
 

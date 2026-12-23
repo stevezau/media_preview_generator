@@ -347,8 +347,8 @@ def _log_messages(level: str):
     return sink_id, messages
 
 
-@pytest.mark.parametrize(("quiet", "level", "other"), [(False, "WARNING", "DEBUG"), (True, "DEBUG", "WARNING")])
-def test_a_full_queue_logs_a_warning_unless_the_enqueue_is_quiet(quiet, level, other):
+@pytest.mark.parametrize(("quiet", "level", "other"), [(False, "INFO", "DEBUG"), (True, "DEBUG", "INFO")])
+def test_a_full_queue_is_told_to_the_user_unless_the_enqueue_is_quiet(quiet, level, other):
     from loguru import logger
 
     server = SimpleNamespace(id="plex", name="Plex", refresh_preview_metadata=MagicMock(return_value=True))
@@ -361,8 +361,8 @@ def test_a_full_queue_logs_a_warning_unless_the_enqueue_is_quiet(quiet, level, o
         logger.remove(expected_id)
         logger.remove(unexpected_id)
         queue.close()
-    assert any("/media/video.mkv" in message for message in expected)
-    assert not any("/media/video.mkv" in message for message in unexpected)
+    assert any("video.mkv" in message for message in expected)
+    assert not any("video.mkv" in message for message in unexpected)
     server.refresh_preview_metadata.assert_not_called()
 
 
@@ -649,6 +649,84 @@ def test_the_job_log_never_says_a_photo_library_waits(monkeypatch, library_id, l
     finally:
         logger.remove(sink)
     assert len(messages) == logged
+
+
+def _drain(outcomes, *, waiting):
+    """Run a queue until it is idle; ``waiting`` holds the batches its refill sends. Returns (refills, paths asked)."""
+    asked, refills = [], []
+
+    def refresh(path, _item_id):
+        asked.append(path)
+        outcome = outcomes.get(path, True)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    server = SimpleNamespace(id="plex", name="Plex", refresh_preview_metadata=refresh)
+
+    def refill():
+        refills.append(len(asked))
+        for path in waiting.pop(0) if waiting else ():
+            assert queue.enqueue(server, path, None)
+
+    queue = PlexRefreshQueue(idle_seconds=0.05, on_drained=refill)
+    try:
+        assert queue.enqueue(server, "/media/first.mkv", None)
+        worker = queue._worker
+        worker.join(3)
+        assert not worker.is_alive()
+    finally:
+        queue.close()
+    return refills, asked
+
+
+def test_a_drained_queue_sends_the_waiting_files_until_none_are_left():
+    refills, asked = _drain({}, waiting=[["/media/b.mkv", "/media/c.mkv"], ["/media/d.mkv"]])
+    assert asked == ["/media/first.mkv", "/media/b.mkv", "/media/c.mkv", "/media/d.mkv"]
+    assert refills == [1, 3, 4]
+
+
+@pytest.mark.parametrize("failure", [False, RuntimeError("offline")])
+def test_an_unreachable_plex_is_not_sent_the_waiting_files(failure):
+    """Each failed request drops its file from the waiting list, so an offline Plex would empty it unshown."""
+    refills, asked = _drain({"/media/first.mkv": failure}, waiting=[["/media/b.mkv"]])
+    assert (refills, asked) == ([], ["/media/first.mkv"])
+
+
+def test_one_failed_file_does_not_stop_the_waiting_files():
+    refills, asked = _drain({"/media/c.mkv": False}, waiting=[["/media/b.mkv", "/media/c.mkv"], ["/media/d.mkv"]])
+    assert asked[-1] == "/media/d.mkv"
+    assert refills == [1, 3, 4]
+
+
+def test_a_failing_refill_does_not_stop_the_queue():
+    finished = Event()
+    server = SimpleNamespace(id="plex", name="Plex", refresh_preview_metadata=MagicMock(return_value=True))
+    queue = PlexRefreshQueue(idle_seconds=2, on_drained=MagicMock(side_effect=OSError("disk full")))
+    try:
+        assert queue.enqueue(server, "/media/a.mkv", None)
+        assert queue.wait("plex", "/media/a.mkv", required=True, timeout=2)
+        server.refresh_preview_metadata = lambda *_a: finished.set() or True
+        assert queue.enqueue(server, "/media/b.mkv", None)
+        assert finished.wait(2)
+    finally:
+        queue.close()
+
+
+def test_the_apps_queue_sends_the_held_list_when_it_drains():
+    from media_preview_generator.processing import plex_held_rereads, plex_refresh
+
+    assert plex_refresh._queue._on_drained is plex_held_rereads.send_due_rereads
+
+
+def test_queued_paths_are_one_servers_pending_and_inflight_files():
+    queue = PlexRefreshQueue()
+    queue._pending[("plex", "/a")] = object()
+    queue._inflight.add(("plex", "/b"))
+    queue._inflight.add(("other", "/c"))
+    assert queue.queued_paths("plex") == {"/a", "/b"}
+    queue._pending.clear()
+    queue.close()
 
 
 def test_is_queued_covers_pending_and_inflight_files():

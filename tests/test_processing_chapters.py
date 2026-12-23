@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shutil
+import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import replace
 from pathlib import Path
@@ -23,6 +24,7 @@ from media_preview_generator.processing import chapters, multi_server
 from media_preview_generator.processing.generator import CancellationError
 from media_preview_generator.processing.multi_server import MultiServerStatus, PublisherStatus, process_canonical_path
 from media_preview_generator.servers import ServerRegistry
+from media_preview_generator.servers.base import Library
 from media_preview_generator.servers.plex_chapters import Chapter, ChapterError, ChapterTarget
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only, change_source
 
@@ -677,6 +679,22 @@ def test_disabled_chapters_never_resolve_metadata(plan, mock_config, monkeypatch
     prepare.assert_not_called()
 
 
+@pytest.mark.parametrize(("kinds", "wanted"), [(["photo"], False), (["photo", "movie"], True), (["movie"], True)])
+def test_a_clip_only_in_photo_libraries_gets_no_chapter_work(plan, mock_config, monkeypatch, kinds, wanted):
+    registry = _registry(plan)
+    folder = str(Path(plan.canonical_path).parent)
+    registry.get_config("plex").libraries[:] = [
+        Library(id=str(number), name=kind, remote_paths=(folder,), enabled=True, kind=kind)
+        for number, kind in enumerate(kinds)
+    ]
+    prepare = MagicMock(return_value=plan)
+    monkeypatch.setattr(chapters, "prepare_chapters", prepare)
+
+    process_canonical_path(plan.canonical_path, registry, mock_config, check_only=True)
+
+    assert prepare.called is wanted
+
+
 @pytest.mark.parametrize(
     "source, webhook_source, webhook_paths, trusted",
     [
@@ -901,6 +919,32 @@ def test_a_library_scan_still_waits_when_plex_indexed_a_different_size(plan, con
     )
     assert result.outcome.status == "waiting"
     probe.assert_not_called()
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+def test_a_mapped_file_is_looked_up_under_the_spelling_plex_stores(plan, config, monkeypatch, form):
+    """A name with accents saved on a Mac is decomposed on disk and in Plex, and Plex's database matches it exactly."""
+    from media_preview_generator.servers.plex_chapters import ChapterError
+
+    stored = f"/data/{unicodedata.normalize(form, 'Café.mkv')}"
+    source = Path(plan.canonical_path).with_name(Path(stored).name)
+    source.write_bytes(Path(plan.canonical_path).read_bytes())
+    plan.server.path_mappings = [{"remote_prefix": "/data", "local_prefix": str(source.parent)}]
+
+    def resolve(_server, path, **_kw):
+        if path != stored:
+            raise ChapterError("Plex has not indexed this source yet", code="pending_index")
+        return plan.target
+
+    monkeypatch.setattr("media_preview_generator.servers.plex_chapters.resolve_chapter_target", resolve)
+    result = chapters.prepare_chapters(
+        plan.server,
+        SimpleNamespace(output={"plex_config_folder": str(plan.folder.parent)}),
+        str(source),
+        config,
+        trust_server_hash=True,
+    )
+    assert result.outcome.status == "queued"
 
 
 @pytest.mark.parametrize("failure", ["timeout", "source_changed", "cancel"])

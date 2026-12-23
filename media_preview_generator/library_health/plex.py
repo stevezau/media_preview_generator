@@ -31,6 +31,7 @@ from ..markers.publishers.plex_remote import RemotePlexDb, plex_database
 from ..markers.settings import load_server
 from ..output.plex_bundle import PlexBundleAdapter
 from ..processing import plex_held_rereads
+from ..processing.plex_refresh import queued_plex_refresh_paths
 from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig
 from ..servers.plex import photo_videos_key, preview_flag_shown
 from ..voice.guard import create_voice_db, read_blob_part_ids
@@ -443,7 +444,7 @@ def _tally_library(
     *,
     folder: str = "",
     parts_per_media: Counter[int] | None = None,
-    held_paths: frozenset[str] = frozenset(),
+    waiting_paths: frozenset[str] = frozenset(),
     unreadable: Mapping[Feature, frozenset[str]] | None = None,
     voice_blobs: frozenset[int] = frozenset(),
     voice_unavailable: str = "",
@@ -466,7 +467,7 @@ def _tally_library(
             if part.bif_ok:
                 cell.done += 1
                 if not preview_flag_shown(part.extra_data):
-                    if unicodedata.normalize("NFC", part.path) in held_paths:
+                    if unicodedata.normalize("NFC", part.path) in waiting_paths:
                         cell.waiting += 1
                     else:
                         cell.not_showing += 1
@@ -574,7 +575,8 @@ def _count_from_db(
         if any(scope.features.get(Feature.VOICE) is None for scope in scopes)
         else (frozenset(), "")
     )
-    held_paths = frozenset(unicodedata.normalize("NFC", path) for path in plex_held_rereads.held_paths(cfg.id))
+    asked = plex_held_rereads.held_paths(cfg.id) | queued_plex_refresh_paths(cfg.id)
+    waiting_paths = frozenset(unicodedata.normalize("NFC", path) for path in asked)
 
     libraries: list[LibraryResult] = []
     todo: list[TodoFile] = []
@@ -587,7 +589,7 @@ def _count_from_db(
                 nothing_found,
                 folder=folder,
                 parts_per_media=parts_per_media,
-                held_paths=held_paths,
+                waiting_paths=waiting_paths,
                 unreadable=unreadable,
                 voice_blobs=voice_blobs,
                 voice_unavailable=voice_unavailable,
