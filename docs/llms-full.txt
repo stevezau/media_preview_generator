@@ -2604,6 +2604,7 @@ Season audio compares an episode with the other episodes of its season.
   10 minutes. A stretch of at least 6 seconds counts as the intro if two other episodes of the show play it in their
   first 75 seconds, and the show's name is on screen during it with no other text. The two stretches that most episodes
   play are read.
+- An intro found by the show's name on screen counts only when the other sources give none. It never changes theirs.
 - Some shows start their titles, play clips of the episode, then finish the titles, so a season's episodes share only
   the first part. When that part starts in the first 10 seconds of the file and lasts 10 to 20 seconds, the show's other
   seasons tell where the titles end. Everything up to there counts as one intro if:

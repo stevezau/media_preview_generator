@@ -120,6 +120,17 @@ class TestListedOpeningHeardInTheSeason:
         _answers(store, paths[0], **{listed: (0, 18_000)})
         assert _intro(store, paths[0]) == []
 
+    def test_it_counts_before_titles_only_the_name_on_screen_told(self, store, episodes):
+        """Curb Your Enthusiasm S05E07: their music runs on into the scene."""
+        paths = episodes(*SIX)
+        _fingerprint(store, paths, _points(_at_the_start(1, 2, 3)))
+        _answers(store, paths[0], theintrodb=(0, 18_000))
+        named = Candidate(MarkerType.INTRO, 0, 33_000, Source.SEASON_AUDIO, 1.0, "2/5", shows_name=True)
+        store.replace_evidence(
+            store.get_file(paths[0]).id, Source.SEASON_AUDIO, [named], version=season.SEASON_AUDIO_ANSWER_VERSION
+        )
+        assert _intro(store, paths[0]) == [(0, 18)]
+
     def test_a_scene_the_others_titles_are_listed_over_gets_none(self, store, episodes):
         paths = episodes(*SIX)
         _fingerprint(store, paths, _points(_at_the_start(2, 3, 4, 5, 6)))

@@ -72,6 +72,7 @@ from .decide import (
     keep_published,
     kept_before_rule_change,
     season_audio_overruled_chapter,
+    told_by_name,
     unusable_server_marker,
     without_audio_openings,
 )
@@ -1377,6 +1378,37 @@ def _decide(
 ) -> dict[MarkerType, TypeDecision]:
     """Decide from everything stored for the enabled sources, so a forced and a normal run always agree.
 
+    Titles only the show's name on screen told (:func:`told_by_name`) give an intro where nothing else does: a type the
+    other answers decide stays as they decide it.
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+        types: The enabled types.
+        intro_chapter_limit: The season's limit on an intro chapter deciding alone (``season_intro_chapter_limit``).
+
+    Returns:
+        A decision for every type.
+    """
+    evidence = ctx.store.get_evidence(rec.id)
+    others = [c for c in evidence if not told_by_name(c, rec.duration_ms or 0)]
+    if len(others) < len(evidence):
+        decisions = _decide_by(ctx, rec, types, others, intro_chapter_limit)
+        intro = decisions[MarkerType.INTRO]
+        if intro.status is not DecisionStatus.NO_EVIDENCE:
+            return decisions
+    return _decide_by(ctx, rec, types, evidence, intro_chapter_limit)
+
+
+def _decide_by(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    types: frozenset[MarkerType],
+    evidence: list[Candidate],
+    intro_chapter_limit: int | None,
+) -> dict[MarkerType, TypeDecision]:
+    """:func:`_decide` by these of the stored answers.
+
     Stored answers of a local detector this job doesn't have can't be produced again by this job (season audio can't be
     re-matched as the season changes; credit text can't be re-read at all), so they may leave a type undecided but never
     help decide it: a type the decision with them decides is decided again without them, and an intro chapter they
@@ -1386,7 +1418,6 @@ def _decide(
     ``intro_chapter_limit`` is the season's limit on an intro chapter deciding alone (``season_intro_chapter_limit``).
     """
     order = _decision_order(ctx.settings)
-    evidence = ctx.store.get_evidence(rec.id)
     # A lock always wins: the editor only ever writes a lock the user asked for, and dropping it here
     # would silently republish over that edit with no way back (the detected answer a lock replaced isn't stored). To
     # let detection decide a type again the user unlocks it.

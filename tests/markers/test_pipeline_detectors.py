@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.markers import decide
+from media_preview_generator.markers import decide, pipeline
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import (
     AUDIO_OVER_CHAPTER_REASON,
@@ -215,6 +215,40 @@ class TestStoredAnswers:
         assert decision.status is DecisionStatus.DECIDED and SHARED_PART_REASON in decision.reason
         assert not decision.reason.startswith(SHARED_PART_REASON)
         assert len(clients["theintrodb"].calls) == 1
+
+    @pytest.mark.parametrize(
+        ("introdb", "skipdb", "intro"),
+        [
+            (None, None, (48_000, 66_000)),
+            ((100_000, 130_000), (100_000, 130_000), (100_000, 130_000)),
+            ((40_000, 67_000), (40_000, 67_000), (40_000, 67_000)),
+            (None, (100_000, 130_000), None),
+        ],
+        ids=["no-other-answer", "others-agree-elsewhere", "others-start-earlier", "one-other-elsewhere"],
+    )
+    def test_titles_the_name_told_give_an_intro_but_never_change_one(self, store, media, introdb, skipdb, intro):
+        """Too few of the season share their sound for them to outweigh what the other sources agree on."""
+        found = {"introdb": introdb, "skipdb": skipdb}
+        clients = _clients(
+            **{
+                name: LookupResult("ok", (Candidate(T.INTRO, *span, Source(name)),))
+                for name, span in found.items()
+                if span
+            }
+        )
+        raw = {
+            "sources": [{"id": source, "enabled": True} for source in ("introdb", "skipdb", "season_audio")],
+            "detect": {"intro": True, "credits": False},
+        }
+        named = Candidate(T.INTRO, 48_000, 66_000, Source.SEASON_AUDIO, 1.0, "4/8", shows_name=True)
+        detectors = (_spec(MagicMock(return_value=[named])),)
+        ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=detectors, settings_raw=raw, clients=clients)
+        _run(ctx, media, _pubs(), stage="process")
+        rec = store.get_file(media)
+        if named not in store.get_evidence(rec.id):  # the others decided it first; a changed season asks it too
+            store.replace_evidence(rec.id, Source.SEASON_AUDIO, [named], version=1)
+        decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
+        assert [(m.start_ms, m.end_ms) for m in decided.markers] == ([intro] if intro else [])
 
     @pytest.mark.parametrize("due", [False, True], ids=["answer-current", "answer-due"])
     @pytest.mark.parametrize("answer", [AUDIO_INTRO, HINT_INTRO], ids=["season-audio", "previous-season-hint"])

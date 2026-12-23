@@ -755,6 +755,12 @@ class TestTitlesEndingAsTheSeasons:
         assert self._titles(noise(5, N_POINTS), self._siblings(3)) is None
         assert self._titles(own, self._siblings(3, start_s=3.0)) is None
 
+    def test_a_sibling_is_compared_with_40_episodes_at_most(self):
+        unlike = [noise(900 + n, N_POINTS) for n in range(39)]
+        own, last = _start_only("/tv/own.mkv"), _talked_over("/tv/other season.mkv")
+        assert self._titles(own, self._siblings(2), *unlike[:38], last) == (0, [[19], [19]])
+        assert self._titles(own, self._siblings(2), *unlike, last) is None
+
     @pytest.mark.parametrize(("count", "found"), [(3, (48, [[67], [67], [67]])), (2, None)])
     def test_three_must_open_as_it_goes_on_after_a_scene(self, count, found):
         """Top Gear S03E01."""

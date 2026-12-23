@@ -551,6 +551,24 @@ def without_audio_openings(candidates: Iterable[Candidate], duration_ms: int) ->
     return [c for c in candidates if not (c.source in _SEASON_AUDIO_GROUP and is_short_opening(c, duration_ms))]
 
 
+def told_by_name(candidate: Candidate, duration_ms: int) -> bool:
+    """Whether season audio found these titles by the show's name on screen: too few of the season's episodes share them
+    for the sound to count on its own.
+
+    Args:
+        candidate: A stored answer.
+        duration_ms: The file's length.
+
+    Returns:
+        True for those; False for a short opening, whose sound the season does share.
+    """
+    return (
+        candidate.source is Source.SEASON_AUDIO
+        and bool(candidate.shows_name)
+        and not is_short_opening(candidate, duration_ms)
+    )
+
+
 def _season_confirms(candidate: Candidate, ctx: DecisionContext) -> bool:
     end = resolve_end_ms(candidate, ctx.duration_ms)
     same = sum(any(abs(end - e) <= SEASON_OPENING_TOLERANCE_MS for e in ends) for ends in ctx.season_opening_ends_ms)

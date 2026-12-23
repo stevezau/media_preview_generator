@@ -84,7 +84,8 @@ class Candidate:
             sections read before it). The origin can't say it (a chapter label, or no words); stored with
             :data:`CREDITS_ROLL_DETAIL` as its detail.
         shows_name: For season audio's short opening: whether the show's name is on screen during it, None when that
-            wasn't read; stored with :data:`NAME_SHOWN_DETAILS` as its detail.
+            wasn't read. True for titles it found by the name (``decide.told_by_name``). Stored with
+            :data:`NAME_SHOWN_DETAILS` as its detail.
     """
 
     type: MarkerType

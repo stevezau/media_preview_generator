@@ -1160,7 +1160,8 @@ def season_titles(
     Args:
         own: The episode's fingerprint, as it plays.
         siblings: Those of the season's other episodes.
-        others: Those of other seasons' episodes, which can end theirs as the siblings do too.
+        others: Those of other seasons' episodes, the nearest first. They can end theirs as the siblings do too, but each
+            sibling is compared with ``MAX_GROUP_EPISODES`` at most.
 
     Returns:
         The place most of them agree on, with the ends of each that has some (:func:`opening_pieces`); None when fewer
@@ -1184,7 +1185,8 @@ def season_titles(
         return None
     _count, minus_start_s, alike = max(places, key=lambda place: place[:2])
     pieces = [
-        opening_pieces(heads[n], [*heads[:n], *heads[n + 1 :], *others]) for n in sorted(alike)[:MAX_SIBLINGS_ASKED]
+        opening_pieces(heads[n], [*heads[:n], *heads[n + 1 :], *others][:MAX_GROUP_EPISODES])
+        for n in sorted(alike)[:MAX_SIBLINGS_ASKED]
     ]
     ends_s = [[piece.end_s - minus_start_s for piece in found if piece.start_s < FILE_START_S] for found in pieces]
     ends_s = [of_one for of_one in ends_s if of_one]
@@ -2778,12 +2780,11 @@ def _frames_to_read(
         return 0.0 if start_s < MAX_NAMED_START_S else start_s - PIECE_NAME_BEFORE_S
 
     def frames() -> Iterator[_ToRead]:
-        show = functools.partial(_other_episodes, ctx, view, target, points)
+        show = functools.cache(lambda: _other_episodes(ctx, view, target, points))
         if pieces := once("pieces", lambda: opening_pieces(own, show())):
             yield _ToRead(0.0, pieces[0].end_s + further_s, functools.partial(titles_by_name, pieces))
-        near = functools.partial(show, seasons=MAX_OTHER_SEASONS)
-        siblings = functools.partial(_of_one_file_each, target, points)
-        if titles := once("season titles", lambda: season_titles(own, siblings(), near()[len(siblings()) :])):
+        siblings = _of_one_file_each(target, points)
+        if titles := once("season titles", lambda: season_titles(own, siblings, show()[len(siblings) :])):
             last_s = max(end_s for ends in titles.ends_s for end_s in ends) + further_s
             yield _ToRead(
                 first_frame_s(titles.start_s), last_s, functools.partial(titles_ending_as_the_seasons, titles)
@@ -2795,16 +2796,11 @@ def _frames_to_read(
 
 
 def _other_episodes(
-    ctx: PipelineContext,
-    view: _SeasonView,
-    target: str,
-    points: Mapping[str, np.ndarray],
-    seasons: int | None = None,
+    ctx: PipelineContext, view: _SeasonView, target: str, points: Mapping[str, np.ndarray]
 ) -> list[np.ndarray]:
-    """The fingerprints of a show's other episodes: the season's as they are given, then those of its other seasons (the
-    nearest ``seasons``)."""
-    files = [path for of_one in view.other_seasons()[:seasons] for path in of_one]
-    others = {path: _cached_points(ctx, _current_record(ctx, path)) for path in files}
+    """The fingerprints of a show's other episodes: the season's as they are given, then those of its other seasons, the
+    nearest first."""
+    others = {path: _cached_points(ctx, _current_record(ctx, path)) for files in view.other_seasons() for path in files}
     return _of_one_file_each(target, {**points, **{path: p for path, p in others.items() if p is not None}})
 
 
