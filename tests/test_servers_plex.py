@@ -3763,3 +3763,46 @@ class TestPhotoLibraries:
         (lib,) = wrapper.list_libraries()
 
         assert lib.enabled is saved
+
+
+class TestSearchForUnderscoredTitle:
+    """Phones name videos ``IMG_5858``, and Plex finds that title only when the underscore is kept."""
+
+    @staticmethod
+    def _plex(titles: list[str]) -> MagicMock:
+        def video(title: str) -> MagicMock:
+            path = f"/photos/{title}.MOV"
+            part = MagicMock(file=path)
+            return MagicMock(
+                title=title,
+                type="clip",
+                METADATA_TYPE="clip",
+                ratingKey=16,
+                librarySectionID=1,
+                year=2024,
+                locations=[path],
+                media=[MagicMock(parts=[part])],
+            )
+
+        def search(query: str, limit: int) -> list[MagicMock]:
+            return [video(title) for title in titles if title.lower().startswith(query.lower())]
+
+        return MagicMock(search=MagicMock(side_effect=search))
+
+    @pytest.mark.parametrize("method", ["search_items", "search_suggestions"])
+    @pytest.mark.parametrize(
+        ("typed", "title", "asked"),
+        [
+            ("IMG_5858", "IMG_5858", ["IMG_5858"]),
+            ("Beach_Day", "Beach Day", ["Beach_Day", "beach day"]),
+            ("Beach Day", "Beach Day", ["beach day"]),
+        ],
+    )
+    def test_finds_it(self, plex_wrapper, method, typed, title, asked):
+        fake_plex = self._plex([title])
+        with patch.object(PlexServer, "_connect", return_value=fake_plex):
+            found = getattr(plex_wrapper, method)(typed, limit=10)
+
+        assert [hit.title for hit in found] == [title]
+        assert method == "search_items" or found[0].kind == "clip"
+        assert [call.kwargs["query"] for call in fake_plex.search.call_args_list] == asked

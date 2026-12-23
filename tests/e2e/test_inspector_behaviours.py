@@ -1393,6 +1393,20 @@ class TestSearchEdges:
             authed_page.locator("#inspScope").select_option("jf-1")
         assert api.search_requests == [{"q": "matrix"}, {"q": "matrix", "server_id": "jf-1"}]
 
+    def test_a_phone_clip_is_a_video_with_its_folder(self, authed_page: Page, app_url: str) -> None:
+        api = fx.install(authed_page)
+        clip = {
+            "kind": "clip",
+            "title": "IMG_0001",
+            "year": 2024,
+            "paths": ["/data/Photos/Mum/IMG_0001.MOV"],
+            "servers": [{"id": "plex-1", "name": "Plex", "type": "plex"}],
+        }
+        api.answers["search"] = (200, {"query": "IMG_0001", "results": [clip], "error": None})
+        authed_page.goto(f"{app_url}/inspector")
+        authed_page.locator("#inspQuery").fill("IMG_0001")
+        expect(authed_page.locator("#inspResults .insp-row-meta")).to_have_text("Video · Mum · Plex")
+
     def test_rows_say_when_a_status_couldnt_be_checked_or_isnt_in_a_library(
         self, authed_page: Page, app_url: str
     ) -> None:

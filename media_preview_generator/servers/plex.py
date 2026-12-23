@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     import xml.etree.ElementTree as ET
 
     from ..config import Config
+    from ..search import SearchQuery
 
 # Each library's own "Intro markers" / "Credits markers" setting (Edit library → Advanced). Plex detects in a library
 # only when this is on AND the server-wide ``Generate…MarkerBehavior`` pref isn't ``never``. While it is off, Plex also
@@ -144,6 +145,18 @@ def photo_videos_key(section_key: str | int, *, sort: str, added_since: int = 0)
         added_since: Unix time the videos must be newer than; 0 lists them all.
     """
     return f"/library/sections/{section_key}/all?type=12&addedAt>>={added_since}&sort={sort},id:asc"
+
+
+def _search_hubs(plex: Any, query: SearchQuery, limit: int) -> list[Any]:
+    """Ask Plex's own search for a query.
+
+    The cleaned-up query has spaces for underscores, but Plex treats ``IMG_5858`` (how phones name videos) as one word
+    and finds it only with the underscore. So a query with one is tried as typed first.
+    """
+    from ..plex_client import retry_plex_call
+
+    as_typed = retry_plex_call(plex.search, query=query.raw.strip(), limit=limit) if "_" in query.raw else []
+    return as_typed or retry_plex_call(plex.search, query=query.title, limit=limit)
 
 
 def _search_in_pages(section: Any, retry: Callable[..., Any], search_kwargs: dict[str, Any]) -> Iterator[Any]:
@@ -1708,7 +1721,7 @@ class PlexServer(MediaServer):
         try:
             # searchHubs returns Hub objects (one per type — movies,
             # shows, episodes, actors…); each hub contains items.
-            hubs = retry_plex_call(plex.search, query=sq.title, limit=limit)
+            hubs = _search_hubs(plex, sq, limit)
         except Exception as exc:
             logger.warning(
                 "Plex search for {!r} failed ({}: {}). Verify Plex is reachable; falling back to "
@@ -1848,7 +1861,7 @@ class PlexServer(MediaServer):
 
         plex = self._connect()
         try:
-            hubs = retry_plex_call(plex.search, query=sq.title, limit=limit)
+            hubs = _search_hubs(plex, sq, limit)
         except Exception as exc:
             logger.warning(
                 "Plex suggestion search for {!r} failed ({}: {}). Returning no results so the "
@@ -1923,7 +1936,7 @@ class PlexServer(MediaServer):
                 )
                 continue
 
-            kind = "episode" if obj_type == "episode" else "movie"
+            kind = obj_type if obj_type in ("episode", "clip") else "movie"
             title = _build_episode_title(m) if kind == "episode" else (getattr(m, "title", "") or "")
             _emit(
                 MediaSuggestion(

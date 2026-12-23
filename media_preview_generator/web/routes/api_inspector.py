@@ -17,6 +17,7 @@ from typing import Any, cast
 from flask import jsonify, request
 from loguru import logger
 
+from ...servers.base import PHOTO_LIBRARY_KIND
 from ..auth import api_token_required
 from . import api
 from ._helpers import MEDIA_ROOT, PATH_NOT_IN_LIBRARY, _safe_resolve_within, limiter
@@ -295,6 +296,10 @@ def inspector_file() -> Any:
     except Exception as exc:
         logger.debug("Inspector: couldn't list the jobs for a file: {}", type(exc).__name__)
     owners = owning_servers(path, registry)
+    libraries = {(cfg.id, match.library_id) for cfg, _server, matches in owners for match in matches}
+    kinds = {lib.kind for cfg, _server, _matches in owners for lib in cfg.libraries if (cfg.id, lib.id) in libraries}
+    if kinds == {PHOTO_LIBRARY_KIND}:
+        payload["kind"] = "clip"
     previews = file_previews(path, owners, plex_config_folder=_get_plex_config_folder())
     payload["previews"] = previews
     payload["loudness"] = file_loudness(path, owners, previews)

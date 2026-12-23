@@ -212,7 +212,7 @@
 
                 <fieldset class="setup-group" id="librariesCard" style="display: none;">
                     <legend>Libraries to monitor</legend>
-                    <p class="setup-helper">Jobs of every kind only touch the libraries you tick. Tick none to monitor all of them. To run one job on other libraries, use Start new job on the Dashboard.</p>
+                    <p class="setup-helper">Jobs of every kind only touch the libraries you tick. To run one job on other libraries, use Start new job on the Dashboard.</p>
 
                     <div id="libraryLoading" class="text-center py-3 d-none">
                         <div class="spinner-border text-primary" role="status">
@@ -1074,8 +1074,22 @@ document.addEventListener('DOMContentLoaded', function() {
     document.getElementById('step2Next').addEventListener('click', async () => {
         // Save selected libraries
         await settingsManager.save({ selected_libraries: selectedLibraries });
+        await saveLibraryDetails();
         goToStep(3);
     });
+
+    // The picks are saved as bare ids. This adds each library's name, type and folders: webhooks match files by the
+    // folders, and a Photo library is kept out of Intro & Credits by its type.
+    async function saveLibraryDetails() {
+        try {
+            const { servers } = await (await fetch('/api/servers')).json();
+            const plex = servers.find(server => server.type === 'plex');
+            await fetch(`/api/servers/${encodeURIComponent(plex.id)}/refresh-libraries`, { method: 'POST' });
+        } catch (err) {
+            // "Refresh libraries" on the Servers page does the same later.
+            console.warn("Couldn't read the library details from Plex", err);
+        }
+    }
 
     // =========================================================================
     // Step 3: Path Configuration

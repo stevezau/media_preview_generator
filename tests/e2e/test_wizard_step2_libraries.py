@@ -12,11 +12,13 @@ Covers the regression that prompted this whole testing effort:
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
 
 from ._mocks import (
+    _fulfill_json,
     capture_settings_save,
     mock_plex_libraries,
+    mock_servers_list,
     mock_setup_status,
 )
 
@@ -108,3 +110,49 @@ class TestLibraryPicker:
         # Library grid exists but has zero cards.
         expect(wizard_page.locator(".library-card")).to_have_count(0)
         expect(wizard_page.locator("#step2Next")).to_be_disabled()
+
+    def test_a_photo_library_is_offered_and_starts_unticked(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_plex_libraries(
+            wizard_page,
+            libs=[
+                {"id": "1", "name": "Films", "type": "movie", "display_type": "movie"},
+                {"id": "2", "name": "Phone", "type": "photo", "display_type": "photo"},
+            ],
+        )
+        capture_settings_save(wizard_page)
+        mock_setup_status(wizard_page, complete=False)
+        _drive_step1_manual_plex(wizard_page, app_url_wizard)
+
+        card = wizard_page.locator(".library-card").filter(has_text="Phone")
+        expect(card).to_contain_text("Photos")
+        expect(card.locator('input[type="checkbox"]')).not_to_be_checked()
+
+    @pytest.mark.parametrize("refresh_status", [200, 502])
+    def test_next_saves_the_picks_then_reads_their_details_from_plex(
+        self, wizard_page: Page, app_url_wizard: str, refresh_status: int
+    ) -> None:
+        """The picks are saved as bare ids. A failed refresh must not keep someone on this step."""
+        calls: list[str] = []
+        mock_plex_libraries(wizard_page)
+        mock_setup_status(wizard_page, complete=False)
+        servers = [{"id": "emby-1", "type": "emby"}, {"id": "plex-1", "type": "plex"}]
+
+        def on_settings(route: Route) -> None:
+            if "selected_libraries" in (route.request.post_data_json or {}):
+                calls.append("save")
+            _fulfill_json(route, {"success": True})
+
+        def on_refresh(route: Route) -> None:
+            calls.append(route.request.url.split("/api")[1])
+            _fulfill_json(route, {}, status=refresh_status)
+
+        mock_servers_list(wizard_page, servers=servers)
+        wizard_page.route("**/api/settings", on_settings)
+        wizard_page.route("**/refresh-libraries", on_refresh)
+        _drive_step1_manual_plex(wizard_page, app_url_wizard)
+
+        wizard_page.locator(".library-card").first.click()
+        wizard_page.locator("#step2Next").click()
+
+        expect(wizard_page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
+        assert calls == ["save", "/servers/plex-1/refresh-libraries"]
