@@ -158,7 +158,8 @@ def test_failed_fresh_read_keeps_the_older_cached_value():
     server = _plex_server({"ButlerStartHour": 1}, [])
     older = jobs.read_settings(server)
     server._fetch_prefs.side_effect = ConnectionError("offline")
-    assert jobs.read_settings(server, fresh=True) is older
+    assert jobs.read_settings(server, fresh=True) is None
+    assert jobs.read_settings(server) is older
     assert jobs.cached_settings("plex-1") is older
     jobs.invalidate("plex-1")
     assert jobs.read_settings(server, fresh=True) is None

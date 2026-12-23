@@ -2307,3 +2307,20 @@ class TestNfdPathMapping:
 
         assert path_to_canonical_local(nfd_path, mappings) == "/media/Film.mkv"
         assert "/media/Film.mkv" in expand_path_mapping_candidates(nfd_path, mappings)
+
+    def test_a_mapped_candidate_keeps_the_names_own_spelling_and_adds_the_composed_one(self):
+        """Plex stores the name as the disk spells it, so an exact lookup needs that spelling first."""
+        import unicodedata
+
+        from media_preview_generator.config import expand_path_mapping_candidates
+
+        nfd, nfc = (unicodedata.normalize(form, "Café (2022)/Café.mkv") for form in ("NFD", "NFC"))
+        mappings = [{"remote_prefix": "/données", "local_prefix": "/mnt/été", "webhook_prefixes": []}]
+        local_nfd = unicodedata.normalize("NFD", "/mnt/été/")
+
+        assert expand_path_mapping_candidates(local_nfd + nfd, mappings) == [
+            local_nfd + nfd,
+            f"/données/{nfd}",
+            f"/données/{nfc}",
+        ]
+        assert expand_path_mapping_candidates(f"/mnt/été/{nfc}", mappings) == [f"/mnt/été/{nfc}", f"/données/{nfc}"]

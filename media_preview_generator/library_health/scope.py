@@ -80,7 +80,7 @@ def library_scopes(cfg: ServerConfig) -> list[LibraryScope]:
         if is_movie:
             features[Feature.INTRO] = Cell(CellState.NOT_APPLICABLE, reason="Films don't get intro markers")
         if lib.kind == PHOTO_LIBRARY_KIND:
-            for feature in (Feature.INTRO, Feature.CREDITS, Feature.LOUDNESS, Feature.VOICE):
+            for feature in (Feature.CHAPTERS, Feature.INTRO, Feature.CREDITS, Feature.LOUDNESS, Feature.VOICE):
                 features[feature] = Cell(CellState.NOT_APPLICABLE, reason="Movies and TV only")
 
         scopes.append(LibraryScope(lib.id, lib.name, lib.kind, is_movie, features))

@@ -164,6 +164,16 @@ def _path_matches_prefix(path: str, prefix: str) -> bool:
     return path == norm or path.startswith(norm + "/")
 
 
+def path_after_prefix(path: str, prefix: str) -> str:
+    """What follows ``prefix``'s folders in a forward-slashed ``path`` under it, spelled as in ``path``.
+
+    Counts folders: the two may be in different Unicode forms, whose lengths differ. The result starts with ``/``
+    unless it is empty.
+    """
+    depth = prefix.rstrip("/").count("/") + 1
+    return "".join(f"/{part}" for part in path.split("/")[depth:])
+
+
 def normalize_exclude_paths(
     raw: list[Any] | None,
 ) -> list[dict[str, str]]:
@@ -328,7 +338,8 @@ def expand_path_mapping_candidates(path: str, path_mappings: list[dict[str, Any]
         path_mappings: Normalized rows or raw per-server rows (``remote_prefix`` or legacy ``plex_prefix``).
 
     Returns:
-        Ordered unique list of candidate paths. The original input path is first.
+        Ordered unique list of candidate paths. The original input path is first. A mapped name with accents keeps
+        its own spelling, which is how the server stores it, followed by the composed (NFC) one.
 
     """
     if not path:
@@ -351,12 +362,14 @@ def expand_path_mapping_candidates(path: str, path_mappings: list[dict[str, Any]
             return
         if not _path_matches_prefix(cleaned_path, source):
             return
-        rest = nfc_path[len(source) :].lstrip("/")
-        candidate = f"{target.rstrip('/')}/{rest}" if rest else (target or "/")
-        for form in (candidate, windows_native_path(target_prefix, candidate)):
-            if form and form not in seen:
-                seen.add(form)
-                candidates.append(form)
+        own_rest = path_after_prefix(cleaned_path, source)
+        own_target = target_prefix.replace("\\", "/").rstrip("/")
+        for base, rest in ((own_target, own_rest), (target.rstrip("/"), nfc_path[len(source) :])):
+            candidate = f"{base}/{rest.lstrip('/')}" if rest.strip("/") else (base or "/")
+            for form in (candidate, windows_native_path(target_prefix, candidate)):
+                if form and form not in seen:
+                    seen.add(form)
+                    candidates.append(form)
 
     for mapping in path_mappings:
         plex_prefix = mapping.get("remote_prefix") or mapping.get("plex_prefix") or ""

@@ -53,6 +53,7 @@ from ..markers.external_ids import ids_from_path, is_extra
 from ..markers.fs import gone_from_disk
 from ..markers.job_log import clock
 from ..markers.missing import disk_roots, library_folders
+from ..markers.ownership import only_in_photo_libraries
 from ..nodes import executor, remote_ops
 from ..output import BifBundle, EmbyBifAdapter, JellyfinTrickplayAdapter, PlexBundleAdapter
 from ..output.base import OutputAdapter
@@ -197,7 +198,7 @@ _PUBLISHED_LIKE_STATUSES: frozenset[PublisherStatus] = frozenset(
 _NON_MEDIA_EXTS: frozenset[str] = frozenset(
     {
         ".bif", ".meta", ".tmp", ".part", ".nfo", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".srt", ".ass",
-        ".ssa", ".sub", ".idx", ".vtt", ".sup", ".smi", ".lrc", ".xml", ".txt", ".json", ".db",
+        ".ssa", ".sub", ".idx", ".vtt", ".sup", ".smi", ".lrc", ".xml", ".txt", ".json", ".db", ".edl", ".mka",
     }
 )  # fmt: skip
 
@@ -443,24 +444,22 @@ def cleanup_orphaned_outputs(
             # canonical_path's basename (covers path-mapping edge cases
             # where the deleted_path is a different mount but resolves
             # to the same file).
-            if candidate_basename == Path(canonical_path).stem:
+            if _name_key(candidate_basename) == _name_key(Path(canonical_path).stem):
                 logger.debug(
                     "Cleanup: skipping deleted_path {!r} because its name matches the "
                     "canonical path's name (in-place upgrade).",
                     old_path,
                 )
                 continue
-            # Build the "live" basename set from the OLD folder's current
-            # video files, *excluding* the candidate basename. If the new
-            # file landed in this same folder under a new name, both
-            # remain in ``live_basenames_for_targeted`` (so unrelated
-            # adapter outputs there are protected).
             try:
-                live_basenames_for_targeted = {
-                    p.stem for p in _list_media_files(old_folder) if p.stem != candidate_basename
-                }
+                live_basenames_for_targeted = {p.stem for p in _list_media_files(old_folder)}
             except OSError as exc:
                 logger.debug("Cleanup: cannot enumerate {} for targeted pass: {}", old_folder, exc)
+                continue
+            # A season pack hands every deleted path to each file's cleanup, so the name can belong to another
+            # episode replaced under a new extension. Its previews are that live file's, maybe just made.
+            if _name_key(candidate_basename) in {_name_key(stem) for stem in live_basenames_for_targeted}:
+                logger.debug("Cleanup: skipping deleted_path {!r} because a video there has its name.", old_path)
                 continue
             for adapter in adapters:
                 try:
@@ -506,6 +505,7 @@ def cleanup_orphaned_outputs(
         return removed
 
     live_basenames = {p.stem for p in live_videos}
+    live_composed = {unicodedata.normalize("NFC", stem) for stem in live_basenames}
     for adapter in adapters:
         try:
             for temp in adapter.sweep_stale_write_temps(media_dir):
@@ -519,6 +519,9 @@ def cleanup_orphaned_outputs(
             for orphan in adapter.list_orphans_in_folder(media_dir, live_basenames):
                 if orphan in removed:
                     # Already taken out by the targeted pass.
+                    continue
+                # A Mac or ZFS disk can list the video's name decomposed and its preview's composed.
+                if unicodedata.normalize("NFC", _orphan_source_basename(orphan, adapter)) in live_composed:
                     continue
                 if _safe_remove(orphan):
                     removed.append(orphan)
@@ -1527,13 +1530,14 @@ def _refresh_after_publish(
         if plex_held_rereads.is_held(server.id, canonical_path):
             return True
         library_id = _plex_library_id(plex, canonical_path)
-        if enqueue_plex_refresh(plex, canonical_path, target, library_id=library_id, quiet=True) and not (
-            _log_held_refresh(plex, canonical_path, library_id)
-        ):
+        queued = enqueue_plex_refresh(plex, canonical_path, target, library_id=library_id, quiet=True)
+        if not queued:
+            plex_held_rereads.hold(plex.id, canonical_path, item_id=target, library_id=library_id)
+        if not _log_held_refresh(plex, canonical_path, library_id) and queued:
             logger.info(
                 "{} isn't showing the previews for {} yet; asking it to re-read the file", server.name, canonical_path
             )
-        # True even when the queue is full: chapters must wait for the Analyze a later job sends.
+        # True for one held because the queue is full too: chapters must wait for that Analyze.
         return True
     try:
         server.trigger_refresh(item_id=item_id, remote_path=canonical_path, deleted_paths=deleted_paths)
@@ -2792,6 +2796,7 @@ def process_canonical_path(
         and cfg.type is ServerType.PLEX
         and cfg.output.get("chapter_thumbnails") is True
         and _pin_includes(server_id_filter, cfg.id)
+        and not only_in_photo_libraries([(cfg, None, find_library_matches(canonical_path, [cfg]))])
     }
     if not enabled:
         return _process_canonical_path_previews(canonical_path, registry, config, **options)

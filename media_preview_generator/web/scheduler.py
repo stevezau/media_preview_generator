@@ -1872,7 +1872,7 @@ class ScheduleManager:
         self._register_markers_check_servers_daily()
 
     def _register_plex_held_rereads(self) -> None:
-        """Add the internal job that sends held Plex re-reads once Plex's maintenance window opens."""
+        """Add the internal job that sends held Plex re-reads, such as those waiting for Plex's maintenance window."""
         try:
             from ..processing.plex_held_rereads import flush_held_rereads
 

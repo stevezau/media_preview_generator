@@ -26,7 +26,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from ..config.paths import windows_native_path
+from ..config.paths import path_after_prefix, windows_native_path
 from .base import PHOTO_LIBRARY_KIND, Library, ServerConfig
 
 
@@ -77,7 +77,7 @@ def _swap_prefix(path_fwd: str, from_prefix: str, to_prefix: str) -> str | None:
     from_fwd = from_prefix.replace("\\", "/")
     if not _normalize(path_fwd).startswith(_normalize(from_fwd)):
         return None
-    return to_prefix.rstrip("/") + path_fwd[len(from_fwd.rstrip("/")) :]
+    return to_prefix.rstrip("/") + path_after_prefix(path_fwd, from_fwd)
 
 
 def apply_webhook_prefixes(webhook_path: str, mappings: list[dict[str, Any]]) -> list[str]:

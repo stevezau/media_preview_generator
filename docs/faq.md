@@ -197,8 +197,8 @@ Yes. On the **Servers** page, click **Edit** on a server and use its **Libraries
 ### Can I make previews for videos in a Plex Photo library?
 
 Yes. Switch on **Previews** for it on the server's **Libraries** tab (**Servers → Edit**). Photo libraries start off.
-The videos get previews and the photos are skipped. Intro & Credits, loudness analysis and voice activity don't run on
-Photo libraries.
+The videos get previews and the photos are skipped. Chapter thumbnails, Intro & Credits, loudness analysis and voice
+activity don't run on Photo libraries.
 
 Phone videos are often short: at the default 10 seconds, a 15-second video gets one or two thumbnails. A lower
 **Thumbnail interval** (**Settings → Processing options**) gives more, and it applies to every library.
