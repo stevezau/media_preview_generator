@@ -2655,12 +2655,12 @@ Season audio compares an episode with the other episodes of its season.
 - When only an online database lists an intro, your files can confirm it in two ways:
   - two other episodes of the show play the same sound: at least half of what is listed, and 6 seconds or more. Titles at
     the very start of the file must share 20 seconds, because a logo or a warning can be listed there. When the titles
-    play another song, it is enough that two episodes' intros end with the same sound at the listed end;
+    play another song, it is enough that two episodes' intros are as long and end with the same sound at the listed end;
   - the show's name is on screen in this episode during what is listed, or just after it. The intro is then that title
     card. The worker reads those frames only when the sound doesn't tell.
 - When nothing else gives an episode an intro, the show's other episodes can. It gets one if two of them already have an
   intro whose sound this episode plays in its first 10 minutes: at least half of it, and 6 seconds or more. A file that
-  opens partway through the titles needs only their last 10 seconds.
+  starts partway through the titles needs less: 6 seconds or more of their end, and a quarter of what it plays until then.
   - An opening of under 20 seconds at the very start of the file doesn't count when it is only the first part of the
     intro in more of those episodes. It is usually a channel's promo.
   - The intros that count are those set by hand, from a chapter, from an online listing another source agrees with, of

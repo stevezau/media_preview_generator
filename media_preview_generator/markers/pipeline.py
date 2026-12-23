@@ -1540,7 +1540,7 @@ def _decide_by(
     ``intro_chapter_limit`` is the season's limit on an intro chapter deciding alone (``season_intro_chapter_limit``).
     With ``heard_to_ms``, a listed opening the season's other episodes play (``listed_opening_heard``) only counts when
     their sound ends at one of these. With ``settle_intro``, an intro that agreeing sources leave contradicted is settled
-    (``decide``).
+    (``decide``), but not by such an opening: it can be the logos before the chapter (Alien: Earth).
     """
     order = _decision_order(ctx.settings)
     # A lock always wins: the editor only ever writes a lock the user asked for, and dropping it here
@@ -1621,7 +1621,7 @@ def _decide_by(
     if undecided and audio in asked and audio not in unavailable:
         if audio in order:
             later = opening_plays_later(ctx, rec, evidence, set(asked))
-        else:  # season audio has no answer to give
+        elif not settle_intro:  # season audio has no answer to give
             heard = listed_opening_heard(ctx, rec, evidence, set(asked))
             if heard is not None and heard_to_ms is not None:
                 heard_ms = resolve_end_ms(heard, rec.duration_ms or 0)

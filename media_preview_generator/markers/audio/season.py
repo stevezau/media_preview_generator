@@ -229,12 +229,15 @@ MAX_GROUP_EPISODES = 40
 UNREADABLE_MEMBER_RETRY = timedelta(days=1)
 # Titles nothing in an episode settles, told by other episodes whose intro plays in it too (:func:`known_titles`): the
 # shortest intro that counts, and how much of it must be heard: a presenter can talk over the rest (Top Gear S13E03).
-# Less is enough to within this of their end in a file that opens partway through them (:func:`_opens_the_file`: of 516
-# titles cut to their last 12-19 s this finds 429, half of theirs alone 92, and it gave none of 5,071 files without an
-# intro one), and where online sources list titles that end there (:func:`_ending_as_known_titles`).
+# Less is enough to within ``THEIR_END_TOLERANCE_S`` of their end where online sources list titles that end there
+# (:func:`_ending_as_known_titles`), and in a file that opens inside them (:func:`_opens_inside`), when it is this share
+# of what the file plays until then. Of 516 titles cut to their last 12-19 s that finds 410 with the right end, half of
+# theirs alone 68; of 5,071 files without an intro it gave four one, none of them wrong. A fifth of it also took a scene
+# before an anime's title card.
 MIN_KNOWN_TITLES_S = 6.0
 KNOWN_TITLES_SHARE = 0.5
 THEIR_END_TOLERANCE_S = 2.0
+OPENS_INSIDE_SHARE = 0.25
 # How far the sound around titles listed online is compared (:func:`listed_titles`): people time them by hand, and
 # IntroDB's and TheIntroDB's times can come from another release.
 LISTED_TITLES_SLACK_MS = 5000
@@ -1948,10 +1951,12 @@ def _tells_others(marker: Marker, reason: str) -> bool:
 
 def _intros_known(ctx: PipelineContext, rec: FileRecord) -> Iterator[tuple[tuple[int, int], str, Marker]]:
     """The files of the show's other episodes whose intro can tell this one's, with their episode: the season's, the
-    nearest first, then the other seasons'."""
+    nearest first, then the other seasons'. All of the season, and not the group its sound is compared in: the titles
+    can change partway through a long one (Pokémon)."""
     own = cast(tuple[int, int], season_and_episode(rec.canonical_path))
     view = _season_view(ctx, rec.canonical_path)
-    for files in (view.group().episodes, *view.other_seasons()):
+    season = tuple(_same_season(_folder_video(rec.canonical_path), view.videos))
+    for files in (season, *view.other_seasons()):
         found = {
             path: marker
             for folder in dict.fromkeys(os.path.dirname(path) for path in files)
@@ -2106,14 +2111,21 @@ def _compared_with_known_titles(ctx: PipelineContext, rec: FileRecord) -> _Known
             if play_alike(theirs, speed):
                 (same_speed if theirs == speed else unsure).append((episode, other, intro))
     known: dict[tuple[int, int], np.ndarray] = {}
-    for episode, other, intro in (*same_speed, *unsure):
-        if episode not in known and (titles := sound_of(other, intro)) is not None:
-            known[episode] = titles
-        if len(known) == MAX_GROUP_EPISODES:
-            break
+    # As many of each: a 59.94 fps file only matches others at 59.94 where the rest play at 25 (Peppa Pig), and a 29.97
+    # fps one the film-rate episodes nearest it (Pokémon).
+    for at_speed in (same_speed, unsure):
+        enough = len(known) + MAX_GROUP_EPISODES
+        for episode, other, intro in at_speed:
+            if len(known) == enough:
+                break
+            if episode not in known and (titles := sound_of(other, intro)) is not None:
+                known[episode] = titles
     if len(known) < MIN_SEASON_OPENINGS:
         return _KnownTitles(len(known), [], [])
-    heard, ends, only_part_of = [], [], 0
+    heard: list[tuple[float, float]] = []
+    inside: list[tuple[float, float]] = []
+    ends: list[tuple[float, float]] = []
+    only_part_of = 0
     for titles in known.values():
         runs, titles_s = _longest_in_step(pair_runs(own, titles, MIN_HEARD_RUN_S)), len(titles) * POINT_S
         if not runs:
@@ -2122,34 +2134,46 @@ def _compared_with_known_titles(ctx: PipelineContext, rec: FileRecord) -> _Known
         to_their_end = titles_s - max(run.b_end_s for run in runs) <= THEIR_END_TOLERANCE_S
         if to_their_end:
             ends.append((max(run.a_end_s for run in runs), titles_s))
-        part = heard_s < KNOWN_TITLES_SHARE * titles_s and not (to_their_end and _opens_the_file(runs))
-        if part and heard_s >= MIN_KNOWN_TITLES_S:
+        if heard_s < MIN_KNOWN_TITLES_S:
+            continue
+        start_s, end_s = min(run.a_start_s for run in runs), max(run.a_end_s for run in runs)
+        if heard_s >= KNOWN_TITLES_SHARE * titles_s:
+            found = heard
+        elif to_their_end and _opens_inside(runs, titles_s):
+            found, start_s = inside, 0.0
+        else:
             only_part_of += 1
-        elif heard_s >= MIN_KNOWN_TITLES_S:
-            start_s, end_s = min(run.a_start_s for run in runs), max(run.a_end_s for run in runs)
-            if not _mostly_silence(own, IntroSegment(start_s, end_s, 0)):
-                heard.append((start_s, end_s))
-    return _KnownTitles(len(known), _without_promo(heard, only_part_of), ends)
+            continue
+        if not _mostly_silence(own, IntroSegment(start_s, end_s, 0)):
+            found.append((start_s, end_s))
+    heard = _without_promo(heard, only_part_of)
+    # Some episodes' intros hold a recap before the titles (Warrior): a file opens inside those too.
+    return _KnownTitles(len(known), heard if _where_two_agree(heard) else [*heard, *inside], ends)
 
 
-def _opens_the_file(runs: Sequence[Run]) -> bool:
-    """Whether what another episode's titles end with opens this file: a copy that starts partway through them. A logo
-    or a channel's promo is the start of theirs instead."""
-    return min(run.a_start_s for run in runs) < FILE_START_S
+def _opens_inside(runs: Sequence[Run], titles_s: float) -> bool:
+    """Whether a file opens inside titles of this length: what it shares with them isn't their start, as a logo or a
+    channel's promo is, and ends sooner than they are long."""
+    end_s, heard_s = max(run.a_end_s for run in runs), sum(run.a_end_s - run.a_start_s for run in runs)
+    return (
+        min(run.b_start_s for run in runs) >= FILE_START_S
+        and end_s <= titles_s + THEIR_END_TOLERANCE_S
+        and heard_s >= OPENS_INSIDE_SHARE * end_s
+    )
 
 
 def _ending_as_known_titles(ends: Sequence[tuple[float, float]], listed: tuple[int, int]) -> tuple[int, int] | None:
-    """Titles listed online, in ms, when at least two other episodes' end where the listing does: another song played
-    over them otherwise (Pokémon S19E49). They start where they are listed to, but for a listing longer than theirs,
-    which holds a recap too. None when no two do."""
-    near = [e for e in ends if abs(e[0] * 1000 - listed[1]) <= INTRO_END_TOLERANCE_MS]
-    alike = max(([e for e in near if abs(e[0] - at) <= PIECE_END_TOLERANCE_S] for at, _ in near), key=len, default=[])
-    if len(alike) < MIN_SEASON_OPENINGS:
-        return None
-    end_ms = round(float(np.median([at for at, _titles_s in alike])) * 1000)
-    longest_ms = round(max(titles_s for _at, titles_s in alike) * 1000)
-    from_ms = end_ms - longest_ms
-    return (listed[0] if from_ms - listed[0] <= INTRO_END_TOLERANCE_MS else from_ms), end_ms
+    """Titles listed online, in ms, when at least two other episodes' are as long and end where the listing does:
+    another song played over them otherwise (Pokémon S19E49). None when no two do."""
+    start_ms, end_ms = listed
+    near = [
+        at_s
+        for at_s, titles_s in ends
+        if abs(at_s * 1000 - end_ms) <= INTRO_END_TOLERANCE_MS
+        and abs(titles_s * 1000 - (end_ms - start_ms)) <= INTRO_END_TOLERANCE_MS
+    ]
+    alike = max(([at for at in near if abs(at - end) <= PIECE_END_TOLERANCE_S] for end in near), key=len, default=[])
+    return (start_ms, round(float(np.median(alike)) * 1000)) if len(alike) >= MIN_SEASON_OPENINGS else None
 
 
 def _longest_in_step(runs: Sequence[Run]) -> list[Run]:
