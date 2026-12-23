@@ -1492,7 +1492,7 @@ def _decide_from_cliques(
         if len(read) != 1:
             return _no_evidence(mtype, ranked[0][0], f"{_SOURCES_CONFLICT}: {names}")
         cliques = read
-        outvoted = f"; agreeing sources conflict ({names}), the ones credit text agrees with decide"
+        outvoted = f"; agreeing sources conflict ({names}), the side credit text agrees with is used"
 
     merged = list({id(c): c for cl in cliques for c in cl}.values())
     marker, winner = _compose_cluster(merged, mtype, ctx, text_start=text_start)
@@ -1817,13 +1817,19 @@ def _story_chapters(of_type: list[Candidate]) -> set[int | None]:
     return {story_chapter_ms(c.start_ms, c.origin) for c in of_type if c.source is Source.CREDITS_TEXT} - {None}
 
 
+def _without_story_chapters(of_type: list[Candidate], sane: list[Candidate]) -> list[Candidate]:
+    """``sane`` without the chapters of :func:`_story_chapters`."""
+    on_story = _story_chapters(of_type)
+    return [c for c in sane if c.source is not Source.CHAPTERS or c.start_ms not in on_story]
+
+
 def _decide_type(
     mtype: MarkerType, of_type: list[Candidate], sane: list[Candidate], ctx: DecisionContext
 ) -> TypeDecision:
     """One type's decision from its candidates (``of_type``) and those of them read on the file's clock (``sane``,
     :func:`_on_file_clock`)."""
-    if on_story := _story_chapters(of_type):
-        sane = [c for c in sane if c.source is not Source.CHAPTERS or c.start_ms not in on_story]
+    if _story_chapters(of_type):
+        sane = _without_story_chapters(of_type, sane)
         if not sane:
             return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, CHAPTER_OVER_STORY_REASON)
     if not sane:
@@ -1866,8 +1872,8 @@ def _settle_a_contradiction(
     decision: TypeDecision, sane: list[Candidate], sections: Sequence[Candidate], ctx: DecisionContext
 ) -> TypeDecision | None:
     """A decision for a type the usual rules left undecided because agreeing sources contradict its chapter or each
-    other. In order: the chapter, where a read of this file agrees with it; the answers the detector that read this file agrees
-    with; another chapter a second source agrees with; else what the sides have in common.
+    other. In order: the chapter, where a read of this file agrees with it; the answers the detector that read this
+    file agrees with; another chapter a second source agrees with; else what the sides have in common.
 
     Args:
         decision: The type's decision by the usual rules.
@@ -1899,9 +1905,9 @@ def _from_the_files_own_read(
     """The decision of the agreeing answers that hold the detector that reads this file (season audio for an intro,
     credit text for credits). None without any.
 
-    Online answers that agree only with each other don't outvote them: two databases can hold the same shorter cut of the
-    titles (Silo S02: TheIntroDB and SkipDB 15 s before the end IntroDB and season audio have), or start on the scene
-    before the roll. Several such groups hold the same reading, so credits start where credit text does.
+    Online answers that agree only with each other don't outvote them: two databases can hold the same shorter cut of
+    the titles (Silo S02: TheIntroDB and SkipDB 15 s before the end IntroDB and season audio have), or start on the
+    scene before the roll. Several such groups hold the same reading, so credits start where credit text does.
     """
     mtype = undecided.type
     if mtype not in _DETECTOR_OF:
@@ -1924,7 +1930,7 @@ def _from_the_files_own_read(
         over = AUDIO_OVER_CHAPTER_REASON if mtype is MarkerType.INTRO else TEXT_OVER_CHAPTER_REASON
         reason = over + names
     else:
-        reason = f"sources agree: {names}; {undecided.reason}, the ones {_READ_LABELS[detector]} agrees with decide"
+        reason = f"sources agree: {names}; {undecided.reason}, the side {_READ_LABELS[detector]} agrees with is used"
     return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
 
 
@@ -2125,9 +2131,9 @@ def _for_the_start_rules(sane: list[Candidate], ctx: DecisionContext) -> list[Ca
 
     The start rules look for one start, so each source supplies one: the reader its roll (the section it flags; the
     earlier sections only matter to :func:`_credit_sections` and :func:`_settle_a_contradiction`) and each server its
-    first credits marker (a server's last section agreeing with an online start is no evidence of where the credits begin when the server has earlier
-    sections). A server's later section that agrees with the reader's roll stays: the reader read credit words there,
-    so the two agree on the roll. Without a reader answer nothing is dropped.
+    first credits marker (a server's last section agreeing with an online start is no evidence of where the credits
+    begin when the server has earlier sections). A server's later section that agrees with the reader's roll stays: the
+    reader read credit words there, so the two agree on the roll. Without a reader answer nothing is dropped.
     """
     sections = _credit_text_sections(sane, ctx)
     if not sections:
@@ -2508,7 +2514,8 @@ def decide(
         moved = _moved_listings(candidates, ctx)
         if moved is None:
             return decide(candidates, as_listed, locked, settle_intro=settle_intro)
-        # An intro the usual rules decide from the times as listed comes before a contradiction settled from the moved ones.
+        # An intro the usual rules decide from the times as listed comes before a contradiction settled from the moved
+        # ones.
         out = decide(moved, as_listed, locked, settle_intro=False)
         if not _decided_unlocked(out[MarkerType.INTRO]):
             listed = decide(candidates, as_listed, locked, settle_intro=False)
@@ -2564,7 +2571,8 @@ def _decide_types(
     """Every type's decision (:func:`decide`), with the intro's when it is already made (``intro``).
 
     Contradictions are settled (:func:`_settle_a_contradiction`) once every type has its usual decision, an intro's only
-    with ``settle_intro``, and only where the answer takes no other type's marker away (:func:`_apply_overlap_demotions`).
+    with ``settle_intro``, and only where the answer takes no other type's marker away
+    (:func:`_apply_overlap_demotions`).
     """
     out: dict[MarkerType, TypeDecision] = {}
     settled: dict[MarkerType, TypeDecision] = {}
@@ -2594,8 +2602,7 @@ def _decide_types(
             made = intro if mtype is MarkerType.INTRO else None
             out[mtype] = made or _decide_type(mtype, of_type, for_start_rules, type_ctx)
             if settle_intro or mtype is not MarkerType.INTRO:
-                on_story = _story_chapters(of_type)
-                weighed = [c for c in for_start_rules if c.source is not Source.CHAPTERS or c.start_ms not in on_story]
+                weighed = _without_story_chapters(of_type, for_start_rules)
                 if answer := _settle_a_contradiction(out[mtype], weighed, sections, type_ctx):
                     settled[mtype] = answer
 

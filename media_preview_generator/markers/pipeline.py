@@ -1963,8 +1963,8 @@ def _detector_pending(
     is due. A normal run runs it when its stored answer is from another version, even for decided types (like an older
     parser's answer), or when its answer is due and a type it can decide is still undecided, holds only what its
     disagreeing sources have in common, or was decided with that answer, or (``checks_chapters``) by chapters alone, or
-    (``reads_every_answer``) whoever decided it, unless the user locked it. A read that only checks a decided file isn't asked again once it failed on the file as it is now
-    (``failed_here``).
+    (``reads_every_answer``) whoever decided it, unless the user locked it. A read that only checks a decided file isn't
+    asked again once it failed on the file as it is now (``failed_here``).
     """
     wanted = spec.types & types
     if spec.reads_every_answer:

@@ -1295,9 +1295,9 @@ Season audio compares an episode with the other episodes of its season.
 
 ### When nothing is found
 
-If the app can't confirm an intro or credits from the file itself, it writes nothing for that type and the file shows **No
-markers found** with the reason. If the job sent the file's other markers, the file shows **Markers written** instead, and
-its reason in the Files panel names the missing marker and why. **Re-detect** in the Inspector asks every source again.
+If the sources can't settle an intro or credits, the app writes nothing for that type and the file shows **No markers
+found** with the reason. If the job sent the file's other markers, the file shows **Markers written** instead, and its
+reason in the Files panel names the missing marker and why. **Re-detect** in the Inspector asks every source again.
 **Adjust** lets you place the marker by hand: **Add intro** or **Add credits** puts one on the timeline for you to drag.
 Saving locks it, so later checks leave it alone.
 

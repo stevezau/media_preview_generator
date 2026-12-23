@@ -697,7 +697,7 @@ class TestAgreement:
         assert d.markers == (Marker(T.INTRO, 60_000, 100_000, ("theintrodb", "season_audio", partner.value)),)
         assert d.reason == (
             f"sources agree: theintrodb, season_audio, {partner.value}; agreeing sources contradict the result: "
-            f"{groups}, the ones season audio agrees with decide"
+            f"{groups}, the side season audio agrees with is used"
         )
 
     @pytest.mark.parametrize(
@@ -750,7 +750,7 @@ class TestAgreement:
         assert d.markers == (Marker(T.INTRO, 120_000, 150_000, ("skipdb", "season_audio")),)
         assert d.reason == (
             "sources agree: skipdb, season_audio; agreeing sources conflict: introdb/theintrodb vs skipdb, "
-            "the ones season audio agrees with decide"
+            "the side season audio agrees with is used"
         )
 
     def test_composed_marker_failing_sanity_decides_nothing(self):
@@ -832,7 +832,7 @@ class TestAgreement:
         )
         assert d.reason == (
             "sources agree: credits_text, server_markers; agreeing sources conflict (introdb/theintrodb vs "
-            "credits_text), the ones credit text agrees with decide"
+            "credits_text), the side credit text agrees with is used"
         )
 
     def test_conflicting_clusters_that_all_hold_credit_text_start_at_its_start(self):
@@ -846,7 +846,7 @@ class TestAgreement:
         d = decide(cands, ctx(), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
         assert next(iter(d.markers)).start_ms == 1_249_000
-        assert "the ones credit text agrees with decide" in d.reason
+        assert "the side credit text agrees with is used" in d.reason
 
     def test_duplicate_candidates_from_one_source_alone_do_not_fake_independence(self):
         cands = [intro(S.THEINTRODB, 127_000, 157_000), intro(S.THEINTRODB, 127_500, 157_500)]
@@ -2716,7 +2716,7 @@ def _ref_settled(mtype, cands, x):
             if _ref_times_sane(Candidate(mtype, won.start_ms, won.end_ms, S.CHAPTERS), x):
                 names = ", ".join(won.decided_by)
                 who = "season audio" if mtype is T.INTRO else "credit text"
-                reason = f"sources agree: {names}; {decision.reason}, the ones {who} agrees with decide"
+                reason = f"sources agree: {names}; {decision.reason}, the side {who} agrees with is used"
                 if chapters:
                     reason = f"{_REF_AUDIO_WINS if mtype is T.INTRO else _REF_TEXT_WINS}: {names}"
                 return TypeDecision(mtype, DecisionStatus.DECIDED, (won,), None, reason)
@@ -3113,7 +3113,7 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
             if len(read) != 1:
                 return no_evidence(ranked[0][0], f"agreeing sources conflict: {names}")
             agreeing_sets = read
-            outvoted = f"; agreeing sources conflict ({names}), the ones credit text agrees with decide"
+            outvoted = f"; agreeing sources conflict ({names}), the side credit text agrees with is used"
         merged = list({id(c): c for members in agreeing_sets for c in members}.values())
         result, winner = _ref_compose(merged, mtype, x)
         if not _ref_times_sane(Candidate(mtype, result.start_ms, result.end_ms, winner.source), x):
@@ -3300,8 +3300,8 @@ _EVERY_REASON = (
     "agreeing sources contradict the result",
     "sources agree",
     "single source",
-    "the ones credit text agrees with decide",
-    "the ones season audio agrees with decide",
+    "the side credit text agrees with is used",
+    "the side season audio agrees with is used",
     "agrees; chapters contradicted by agreeing sources",
     "source disagrees with itself",
     "sources disagree",
