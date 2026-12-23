@@ -27,7 +27,7 @@ from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.markers.sources.server_markers import imported_detail
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
 from media_preview_generator.servers.base import ServerType
-from tests.markers.audio.helpers import DUR, N_POINTS, Audio, Plant, noise, season_spec
+from tests.markers.audio.helpers import DUR, N_POINTS, Audio, Plant, noise, pts, season_spec
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _ctx, _registry, _run
 
@@ -556,6 +556,29 @@ class TestKnownTitles:
             _know(store, paths[episode - 1], (EVERYWHERE[episode], EVERYWHERE[episode] + LENGTH_S))
         assert _intro(store, paths[0]) == found
 
+    def test_all_of_a_long_season_is_asked(self, store, episodes, monkeypatch):
+        """Pokémon S19E49: the episodes with its titles aren't among the season's nearest."""
+        paths = episodes(*SIX)
+        _show(store, paths, {1: 200.0, 2: None, 3: None, 4: None, 5: 40.0, 6: 90.0}, known=(5, 6))
+        monkeypatch.setattr(season, "MAX_GROUP_EPISODES", 3)
+        assert _intro(store, paths[0]) == [(200, 212)]
+
+    def test_the_nearest_are_compared_too_at_a_rate_that_tells_no_speed(self, store, episodes, monkeypatch):
+        """Pokémon S19E49, at 29.97 fps: other seasons' at that rate would fill the number compared."""
+        others, paths = episodes("S02E04", "S02E05"), episodes("S01E01", "S01E02", "S01E03")
+        rates = {**dict.fromkeys([*others, paths[0]], 29.97), **dict.fromkeys(paths[1:], FILM_FPS)}
+        at = {1: (200.0, 0.0), 2: (30.0, 0.0), 3: (50.0, 0.0), 4: None, 5: None}
+        for files in (others, paths):
+            _fingerprint(store, files, _points(at, LENGTH_S), rates=rates)
+        for path in (*others, *paths):
+            rec = store.get_file(path)
+            store.set_frame_rate(rec.id, rates[path], identity=(rec.size, rec.mtime_ns))
+        _answers(store, paths[0])
+        for path, at_s in ((others[0], 60.0), (others[1], 60.0), (paths[1], 30.0), (paths[2], 50.0)):
+            _know(store, path, (at_s, at_s + LENGTH_S))
+        monkeypatch.setattr(season, "MAX_GROUP_EPISODES", 2)
+        assert _intro(store, paths[0]) == [(200, 212)]
+
     def test_episodes_at_its_speed_are_compared_first(self, store, episodes, monkeypatch):
         """Peppa Pig's 25 fps episodes come first and never match a 59.94 fps one: they'd fill the number compared."""
         others, paths = episodes("S02E01", "S02E02"), episodes("S01E01", "S01E02")
@@ -599,6 +622,60 @@ class TestKnownTitles:
         for episode in (4, 5, 6):
             _know(store, paths[episode - 1], (0.0, 60.0))
         assert _intro(store, paths[0]) == []
+
+    @pytest.mark.parametrize(
+        ("parts_s", "at", "known", "found"),
+        [
+            (((26, 40),), 0, (2, 3), [(0, 14)]),
+            (((33, 40),), 13, (2, 3), [(0, 20)]),
+            (((33, 40),), 30, (2, 3), []),
+            (((26, 40),), 30, (2, 3), []),
+            (((0, 14),), 0, (2, 3), []),
+            (((13, 27),), 0, (2, 3), []),
+            (((0, 4), (28, 40)), 0, (2, 3), []),
+            (((32, 40),), 0, (2, 3), []),
+            (((26, 40),), 0, (2,), []),
+        ],
+        ids=[
+            "their-end",
+            "their-end-after-a-voice",
+            "too-little-of-it",
+            "later-than-they-are-long",
+            "their-start",
+            "their-middle",
+            "their-start-and-end",
+            "too-short",
+            "one-other",
+        ],
+    )
+    def test_a_file_that_opens_inside_the_titles(self, store, episodes, parts_s, at, known, found):
+        """Top Gear S22E01: a copy that starts 20 s before they end, with a voice over all but the last 7. A channel's
+        logo is their start instead."""
+        paths, titles = episodes(*SIX), noise(TITLES, pts(40.0))
+
+        def points(path: str) -> np.ndarray:
+            body, episode = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS), paths.index(path) + 1
+            if episode == 1:
+                for from_s, to_s in parts_s:
+                    start = pts(at + from_s - parts_s[0][0])
+                    body[start : start + pts(to_s) - pts(from_s)] = titles[pts(from_s) : pts(to_s)]
+            elif episode in (2, 3):
+                body[: len(titles)] = titles
+            return body
+
+        _fingerprint(store, paths, points)
+        _answers(store, paths[0])
+        for episode in known:
+            _know(store, paths[episode - 1], (0.0, 40.0))
+        assert _intro(store, paths[0]) == found
+
+    def test_titles_others_have_with_a_recap_start_where_they_are_heard(self, store, episodes):
+        """Warrior S03E03: two episodes' intros start with a recap, so this file could open inside those."""
+        paths = episodes(*SIX)
+        _show(store, paths, {1: 30.0, 2: 40.0, 3: 90.0, 4: 60.0, 5: 80.0, 6: None})
+        for episode, at in ((4, 60.0), (5, 80.0)):
+            _know(store, paths[episode - 1], (at - 32.0, at + LENGTH_S))
+        assert _intro(store, paths[0]) == [(30, 42)]
 
     def test_another_file_of_an_episode_counts_when_the_first_cant_be_compared(self, store, episodes):
         paths = episodes("S01E01", "S01E02 1080p", "S01E02 2160p", "S01E03", "S01E04")
@@ -653,6 +730,27 @@ class TestListedTitles:
         span = round(start_s * 1000), round((start_s + length_s) * 1000)
         _listed(store, paths, {1: start_s, 2: 0.0, 3: 0.0, 4: None, 5: None, 6: None}, length_s=length_s, skipdb=span)
         assert _intro(store, paths[0]) == ([(round(start_s), round(start_s + length_s))] if found else [])
+
+    @pytest.mark.parametrize(
+        ("known", "listed_s", "found"),
+        [
+            ((2, 3), (147, 234), [(147, 235)]),
+            ((2, 3), (50, 234), []),
+            ((2, 3), (147, 243), []),
+            ((2,), (147, 234), []),
+            ((), (147, 234), []),
+        ],
+        ids=["as-long-as-theirs", "listed-with-a-recap", "listed-to-later", "one-other", "none-known"],
+    )
+    def test_titles_with_another_song_that_end_as_the_others_do(self, store, episodes, known, listed_s, found):
+        """Pokémon S19E49: only the last seconds sound alike."""
+        paths = episodes(*SIX)
+        at = {1: (231.0, 86.0), 2: (40.0, 0.0), 3: (90.0, 0.0), 4: None, 5: None, 6: None}
+        _fingerprint(store, paths, _points(at, length_s=90.0))
+        _answers(store, paths[0], introdb=(listed_s[0] * 1000, listed_s[1] * 1000))
+        for episode in known:
+            _know(store, paths[episode - 1], (at[episode][0], at[episode][0] + 90.0))
+        assert _intro(store, paths[0]) == found
 
     def test_the_shows_other_seasons_are_asked_too(self, store, episodes):
         others, paths = episodes("S02E01", "S02E02"), episodes("S01E01", "S01E02", "S01E03")

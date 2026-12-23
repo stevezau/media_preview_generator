@@ -464,6 +464,21 @@ class TestAnOpeningListedAsLonger:
             decision = pipeline._decide(_context(store, named[0]), rec, frozenset({MarkerType.INTRO}))[MarkerType.INTRO]
         assert [(m.start_ms, m.end_ms) for m in decision.markers] == [(0, 18_500)]
 
+    def test_titles_showing_the_name_outlast_a_listing_and_what_the_season_plays(self, store, episodes):
+        """Futurama S07E03: listed to 17.6 s, and most episodes share less of it than the few that tell its titles."""
+        with Audio(points=_points(14.0)):
+            for path in episodes:
+                _publish(store, path)
+            rec = store.get_file(episodes[0])
+            _list(store, episodes[0], (0.0, 17.6))
+            titles = Candidate(
+                MarkerType.INTRO, 400, 25_600, Source.SEASON_AUDIO, confidence=0.25, origin="1/4", shows_name=True
+            )
+            version = season.SEASON_AUDIO_ANSWER_VERSION
+            store.replace_evidence(rec.id, Source.SEASON_AUDIO, [titles], version=version)
+            decision = pipeline._decide(_context(store, episodes[0]), rec, frozenset({MarkerType.INTRO}))
+        assert [(m.start_ms, m.end_ms) for m in decision[MarkerType.INTRO].markers] == [(400, 25_600)]
+
     def test_it_doesnt_move_the_end_two_listings_agree_on(self, store, named):
         """However many episodes play a short opening, its name on screen only gives an intro where nothing else does."""
         with Audio(points=_points(18.0)):

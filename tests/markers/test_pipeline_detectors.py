@@ -875,7 +875,7 @@ class TestSeasonAudioChecksAnIntroChapter:
 class TestContradictionsAreSettledLast:
     """What disagreeing sources have in common gives an intro only where no other step of the decision does."""
 
-    ORDER = ("chapters", "theintrodb", "introdb", "skipdb", "season_audio")
+    ORDER = ("chapters", "theintrodb", "introdb", "skipdb", "season_audio", "server_markers")
     A, B = (120_000, 180_000), (132_000, 195_000)
     LISTINGS = {Source.THEINTRODB: [A], Source.INTRODB: [B], Source.SKIPDB: [A, B]}
     CHAPTER = {Source.CHAPTERS: [(120_000, 150_000)], Source.INTRODB: [(120_000, 165_000)]}
@@ -928,6 +928,20 @@ class TestContradictionsAreSettledLast:
         monkeypatch.setattr(pipeline, "_answered_at_this_version", store_answer)
         intro, reason = self._intro(store, media, self.CHAPTER)
         assert intro == [(120_000, 165_000)] and not decide.rests_on_a_disagreement(reason)
+
+    def test_a_listed_opening_the_season_plays_does_not_settle_one(self, store, media, monkeypatch):
+        """Alien: Earth S01E03: the listing holds the channel's logos and the start of the titles in the chapter."""
+        opening = Candidate(T.INTRO, 0, 20_310, Source.SEASON_AUDIO, 1.0, "3/3", shows_name=True)
+        monkeypatch.setattr(pipeline, "listed_opening_heard", lambda *_args: opening)
+        answers = {
+            Source.CHAPTERS: [(16_000, 54_000)],
+            Source.INTRODB: [(0, 21_000)],
+            Source.SERVER_MARKERS: [(1_000, 22_000)],
+            Source.THEINTRODB: [(16_000, 54_000)],
+            Source.SKIPDB: [(32_000, 52_000)],
+        }
+        intro, reason = self._intro(store, media, answers)
+        assert intro == [] and "season_audio" not in reason
 
 
 @pytest.mark.parametrize("node_wording", ["trying again on the next job", "trying again on the next run"])
