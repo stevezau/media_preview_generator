@@ -2438,7 +2438,7 @@ source's ⓘ says what it is and when it's used.
 | IntroDB.app | No key needed. TV only. |
 | SkipDB | Free. Counts only an answer matched to your file's own length, and only once another source agrees with it. |
 | Matching audio across a season | TV intros. Finds the theme tune a season's episodes share and publishes an intro by itself when nothing else answers, so a show no online database has still gets intros. Needs an ffmpeg with chromaprint, which the amd64 Docker image has. Elsewhere Settings shows **Not available** and why. It uses the CPU on the worker that runs the file. |
-| On-screen credit text | Finds where the credit roll starts from text on screen in the last 15 minutes of a movie (7.5 minutes of an episode, or the window you set under Advanced). It publishes credits on its own, and stops the skip at the last credit when a scene follows the roll. When an episode shows names while people are still talking, the skip starts after that scene. When less than 3 seconds of credits or logos follow the scene, those names get no skip, and a credits chapter on that scene isn't used. Names in Japanese, Chinese or Korean often run over an ending song, so they keep their skip when little follows them. A sign or caption in everyday English isn't taken for credits when more than 30 seconds of the episode follow it. It can still skip a closing scene with little talking, or one longer than 75 seconds. A GPU worker uses its GPU when a quick self-test shows it finds the same text as the CPU. A CPU worker uses the CPU. On TV recordings with a channel logo or other on-screen graphics it is about as accurate as Plex's own credits detection. It can miss credits that start more than about 1½ minutes before the search window, and it gives no answer for a file with text on screen through most of its ending (a burnt-in timecode). On TV recordings with channel graphics it can skip into the story, and it can put credits on sports broadcasts, which have none. A file that stops before the length it says it has (a download cut short) has no ending to read: the job log says so, and the file isn't read again until it changes. A file that times out is left alone for a day unless it changes or you **Re-detect** it. |
+| On-screen credit text | Finds where the credit roll starts from text on screen in the last 15 minutes of a movie (7.5 minutes of an episode, or the window you set under Advanced). It publishes credits on its own, and stops the skip at the last credit when a scene follows the roll. When an episode shows names while people are still talking, the skip starts after that scene ([details](https://mediapreviewgenerator.dev/guides/#credits-over-an-episodes-last-scene)). A GPU worker uses its GPU when a quick self-test shows it finds the same text as the CPU. A CPU worker uses the CPU. On TV recordings with a channel logo or other on-screen graphics it is about as accurate as Plex's own credits detection. It can miss credits that start more than about 1½ minutes before the search window, and it gives no answer for a file with text on screen through most of its ending (a burnt-in timecode). On TV recordings with channel graphics it can skip into the story, and it can put credits on sports broadcasts, which have none. A file that stops before the length it says it has (a download cut short) has no ending to read: the job log says so, and the file isn't read again until it changes. A file that times out is left alone for a day unless it changes or you **Re-detect** it. |
 | Markers already on your servers | A second opinion only. See below. |
 
 How a file is decided:
@@ -2530,7 +2530,7 @@ These rules cover what the table and the list above leave open.
   answer, those two replace the chapter. When it agrees with the chapter, the chapter stands. When it agrees with both, the
   one that ends first is used. Otherwise no intro is written.
 - When a credits chapter is off the credit roll, the skip starts at the first credit text and still ends where the chapter
-  ends. When people talk over an episode's credits chapter until it ends, the chapter gives no skip.
+  ends.
 - When sources agree on credits, the start comes from the first one in your order. Credit text supplies the start instead
   when it is more than 5 seconds from that one.
 - An online database's credits may end up to 5 seconds past the end of your file. The skip then stops at the end of the file.
@@ -2548,6 +2548,15 @@ These rules cover what the table and the list above leave open.
 - Markers this app wrote never count as the server's own on Jellyfin, or on Emby while the Media Preview Bridge plugin is
   installed.
 - Emby keeps each version's markers apart, so only the file's own version is read.
+
+#### Credits over an episode's last scene
+
+- When people are still talking behind an episode's names, the skip starts after that scene.
+- When less than 3 seconds of credits or logos follow the scene, those names get no skip, and a credits chapter on that
+  scene isn't used.
+- Names in Japanese, Chinese or Korean often run over an ending song, so they keep their skip when little follows them.
+- A sign or caption in everyday English isn't taken for credits when more than 30 seconds of the episode follow it.
+- A closing scene where people speak in less than a third of it, or one longer than 75 seconds, can still be skipped.
 
 #### Season audio
 

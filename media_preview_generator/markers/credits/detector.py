@@ -690,8 +690,8 @@ def _scene_under(
 
 
 def _speech(path: str, start_s: float, seconds: int, decode: dict[str, Any], *, timeout_s: float) -> list[bool]:
-    """Whether someone speaks, one flag a second from ``start_s``, on the audio stream ffmpeg would play; the next one
-    in its order when it has no decoder for that. Empty without a readable stream.
+    """Whether someone speaks, one flag a second from ``start_s``, on the file's first audio stream, or the next one
+    ffmpeg has a decoder for: people talk in the same places whatever the language. Empty without a readable stream.
 
     Raises:
         frames.DecodeCancelledError: The job was cancelled.

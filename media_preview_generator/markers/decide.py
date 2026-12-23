@@ -1206,7 +1206,7 @@ def read_chapter_hint(label: str) -> tuple[int, bool, int | None] | None:
 
 def chapter_over_story(chapter_start_ms: int, duration_ms: int) -> Candidate:
     """Credit text's answer that a credits chapter sits on story, with no credits to skip after it: the frames move it
-    to the file's end. It starts there too, so no rule reads it as credits; :func:`_chapters_on_story` reads its label.
+    to the file's end. It starts there too, so no rule reads it as credits; :func:`story_chapter_ms` reads it back.
 
     Args:
         chapter_start_ms: The chapter's start.
@@ -1219,10 +1219,19 @@ def chapter_over_story(chapter_start_ms: int, duration_ms: int) -> Candidate:
     return Candidate(MarkerType.CREDITS, duration_ms, duration_ms, Source.CREDITS_TEXT, origin=label)
 
 
-def _chapters_on_story(of_type: list[Candidate], ctx: DecisionContext) -> set[int]:
-    """The starts of the credits chapters credit text found on story (:func:`chapter_over_story`)."""
-    hints = (read_chapter_hint(c.origin) for c in of_type if c.source is Source.CREDITS_TEXT)
-    return {hint[0] for hint in hints if hint is not None and hint[2] == ctx.duration_ms}
+def story_chapter_ms(start_ms: int | None, label: str) -> int | None:
+    """The chapter a :func:`chapter_over_story` answer is about.
+
+    Args:
+        start_ms: The credit text answer's start.
+        label: Its label (``Candidate.origin``, stored as the evidence row's ``label``).
+
+    Returns:
+        The chapter's start, or None for any other answer: only this one names its own start as where the chapter goes
+        (:func:`chapter_hint` leaves that out for a found start).
+    """
+    hint = read_chapter_hint(label)
+    return hint[0] if hint is not None and hint[2] is not None and hint[2] == start_ms else None
 
 
 def credits_chapter_start_ms(
@@ -1676,7 +1685,7 @@ def _decide_type(
 ) -> TypeDecision:
     """One type's decision from its candidates (``of_type``) and those of them read on the file's clock (``sane``,
     :func:`_on_file_clock`)."""
-    on_story = _chapters_on_story(of_type, ctx)
+    on_story = {story_chapter_ms(c.start_ms, c.origin) for c in of_type if c.source is Source.CREDITS_TEXT} - {None}
     if on_story:
         sane = [c for c in sane if c.source is not Source.CHAPTERS or c.start_ms not in on_story]
         if not sane:

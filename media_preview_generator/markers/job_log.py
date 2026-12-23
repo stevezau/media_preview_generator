@@ -51,6 +51,7 @@ from .decide import (
     read_chapter_hint,
     season_audio_overruled_chapter,
     shortened_by,
+    story_chapter_ms,
     took_start_from_text,
 )
 from .external_ids import ids_from_path, is_season_folder
@@ -813,7 +814,7 @@ def _chapter_check(label: str, start_ms: int, chapters: Mapping[MarkerType, Mapp
     chapter_ms, moves, to_ms = hint
     name = (chapters.get(MarkerType.CREDITS) or {}).get(chapter_ms) or _chapter_of(chapters, MarkerType.CREDITS, None)
     chapter = f'the "{name}" chapter' if name else "the credits chapter"
-    if moves and to_ms == start_ms:
+    if story_chapter_ms(start_ms, label) is not None:
         return f"people talk over {chapter} at {clock(chapter_ms)} until it ends"
     if moves and to_ms is not None:
         return f"moves {chapter} at {clock(chapter_ms)} to the first text after it, {clock(to_ms)}"
