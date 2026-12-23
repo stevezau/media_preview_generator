@@ -356,14 +356,17 @@ def _one_edit(word: str) -> set[str]:
     )
 
 
-def has_everyday_word(lines: Sequence[str]) -> bool:
-    """Whether any word of ``EVERYDAY_LINE_MIN_LETTERS`` or more letters on a card is an everyday English one."""
-    words = (word for line in lines for word in _WORD.findall(line))
-    return any(len(word) >= EVERYDAY_LINE_MIN_LETTERS and is_everyday(word) for word in words)
-
-
 # Shorter everyday words turn up by chance in text the reader can't read.
 EVERYDAY_LINE_MIN_LETTERS = 4
+
+
+def has_everyday_word(lines: Sequence[str]) -> bool:
+    """Whether any word of ``EVERYDAY_LINE_MIN_LETTERS`` or more letters on a card is an everyday English one. A card
+    with Japanese, Chinese or Korean on it is no English card, whatever title or studio it names."""
+    if any(is_cjk(line) for line in lines):
+        return False
+    words = (word for line in lines for word in _WORD.findall(line))
+    return any(len(word) >= EVERYDAY_LINE_MIN_LETTERS and is_everyday(word) for word in words)
 
 
 def is_everyday(word: str) -> bool:

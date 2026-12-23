@@ -588,8 +588,8 @@ def _without_scenes(
     An episode often shows names over a scene that is still playing. A section whose names begin over footage people
     talk through (:func:`_scene_under`) starts where that scene gives way to cards or logos. With fewer than
     ``final_scene.MIN_CREDITS_LEFT_S`` left after the scene there is nothing to skip, and the section goes. It stays when
-    no words were read on it, or words in Japanese, Chinese or Korean: such credits run over an ending song, whose
-    singing is heard as talk. When the section holding the roll goes, the last one left stands in for it; with none left
+    no words were read on it. Credits in Japanese, Chinese or Korean often run over an ending song, whose singing is
+    heard as talk: they never go, and their start moves only when at least as much is left as the scene took. When the section holding the roll goes, the last one left stands in for it; with none left
     nothing was found.
 
     The sections share ``FINAL_SCENE_TIMEOUT_S``. A read that fails the way the sections' reading may keeps the
@@ -611,13 +611,15 @@ def _without_scenes(
         try:
             scene_s = _scene_under(path, section.start_s, end_s, decode, show, lambda: deadline - freeze.clock())
         except (frames.GpuDecodeError, frames.ReadStalledError):
-            raise
+            raise  # the file's own failures, not this section's: read again on the CPU, or later
         except (frames.FrameDecodeError, VoiceError, ProbeError) as exc:
             logger.warning("Kept the credits start of {} at {}: checking for a scene under it failed: {}",
                            name, clock(int(section.start_s * 1000)), exc)  # fmt: skip
             scene_s = None
-        stays = scene_s is not None and end_s - section.start_s - scene_s >= final_scene.MIN_CREDITS_LEFT_S
-        may_go = bool(section.words) and not any(credit_words.is_cjk(word) for word in section.words)
+        cjk = any(credit_words.is_cjk(word) for word in section.words)
+        may_go = bool(section.words) and not cjk
+        least_left_s = max(final_scene.MIN_CREDITS_LEFT_S, scene_s if cjk and scene_s is not None else 0)
+        stays = scene_s is not None and end_s - section.start_s - scene_s >= least_left_s
         if scene_s is None or not (stays or may_go):
             kept.append(section)
             continue
@@ -1474,7 +1476,8 @@ class _Proof:
         first_credit_s: The earliest read frame that was a credit card holding a role (None when none was).
         proven: A card with a role over a name, ``SECTION_CREDIT_CARDS`` different cards holding a role, or two
             billing cards (``cards.is_billing``) with no name in common.
-        words: The roles found, then the names, at most ``SECTION_WORDS``.
+        words: The roles found, then the names, at most ``SECTION_WORDS``; with a line in Japanese, Chinese or Korean
+            among them when the cards hold one.
         first_billing_s: The earliest read frame of the two billing cards that proved the stretch (None when they
             didn't).
     """
@@ -1507,6 +1510,7 @@ def _prove(times: Sequence[float], read: Callable[[float], list[str]], reads: in
     role_cards: set[frozenset[str]] = set()
     billed: list[tuple[float, frozenset[str]]] = []
     first_billing: float | None = None
+    cjk_line: str | None = None
     proven = False
     for at_s in _read_picks(times, reads):
         lines = read(at_s)
@@ -1528,6 +1532,7 @@ def _prove(times: Sequence[float], read: Callable[[float], list[str]], reads: in
         # "PREVIOUSLY USED").
         if first_credit is None and credit_words.has_role(lines):
             first_credit = at_s
+        cjk_line = cjk_line or next((line for line in lines if credit_words.is_cjk(line)), None)
         roles.extend(role for role in credit_words.roles_in(lines) if role not in roles)
         names.extend(name for name in credit_words.names_in(lines) if name not in names)
         # Two cards, not two looks at one: a card on screen for 40 s reads the same lines every time.
@@ -1536,7 +1541,10 @@ def _prove(times: Sequence[float], read: Callable[[float], list[str]], reads: in
         if proven or credit_words.role_then_name(lines) or len(role_cards) >= SECTION_CREDIT_CARDS:
             proven = True
             break
-    return _Proof(first_credit, proven, tuple([*roles, *names][:SECTION_WORDS]), first_billing)
+    words = [*roles, *names][:SECTION_WORDS]
+    if cjk_line is not None and not any(credit_words.is_cjk(word) for word in words):
+        words = [*words[: SECTION_WORDS - 1], cjk_line]
+    return _Proof(first_credit, proven, tuple(words), first_billing)
 
 
 def _bills_people(readings: Sequence[list[str]]) -> bool:

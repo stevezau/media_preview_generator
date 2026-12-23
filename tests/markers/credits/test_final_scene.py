@@ -208,6 +208,15 @@ class TestTheDetectorsStep:
         found = CreditsTextResult(step.start_s, None, (), (), (), sections=(Section(step.start_s, None, words),))
         assert step.run(found) == found
 
+    @pytest.mark.parametrize("cards_s, start_s", [(4, 1262.0), (29, 1262.0), (30, 1292.0)])
+    def test_an_ending_song_keeps_its_start_when_little_follows_it(self, monkeypatch, cards_s, start_s) -> None:
+        # Jujutsu Kaisen: a minute of song, then 4 s of names on black. A drama's cards outlast its closing scene.
+        step = Step(monkeypatch, [SCENE] * 30 + [CARD] * cards_s)
+        monkeypatch.setattr(step, "start_s", 1262.0)
+        end_s = 1262.0 + 30 + cards_s
+        found = CreditsTextResult(1262.0, end_s, (), (), (), sections=(Section(1262.0, end_s, ("cast", "虎杖悠仁")),))
+        assert step.run(found).start_s == start_s
+
     def test_just_enough_left_after_the_scene_stays(self, monkeypatch: pytest.MonkeyPatch) -> None:
         step = Step(monkeypatch, [SCENE] * 30 + [CARD] * 3)
         assert step.run().start_s == DURATION_S - 3

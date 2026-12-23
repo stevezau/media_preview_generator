@@ -87,8 +87,8 @@ FEATURES: dict[str, Feature] = {
         Feature(
             "intro_credits",
             "Intro & Credits",
-            "starts an episode's credits after a closing scene where people still talk behind the names, leaves them "
-            "out where people talk to the very end or a sign in the story was taken for credits, and finds short title "
+            "starts an episode's credits after a closing scene where people still talk behind the names, leaves "
+            "credits out where people talk to the very end or a sign in the story was taken for credits, and finds short title "
             "sequences that open an episode, once IntroDB or TheIntroDB confirms them",
             None,
         ),

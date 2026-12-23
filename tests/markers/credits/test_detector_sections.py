@@ -236,6 +236,15 @@ class TestStoryTextTakenForTheRoll:
                         is_episode=True)  # fmt: skip
         assert result.start_s == 700.0 and len(result.sections) == 2
 
+    def test_a_title_in_english_beside_japanese_is_no_sign(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Dragon Ball Super: its logo reads "SUPER" over the Japanese title.
+        result, _ = self._run(monkeypatch, spoken((700, 800, ["SUPER", "ドラゴンボール"]), (980, 1000, DARK_ROLE)))
+        assert result.start_s == 700.0
+
+    def test_a_section_says_its_credits_are_in_japanese(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        result, _ = self._run(monkeypatch, spoken((700, 800, ["CAST", "Yuji Itadori", "榎木淳也"])), end_s=1000.0)
+        assert "榎木淳也" in result.sections[0].words
+
     def test_signs_are_read_apart_from_the_names_over_the_last_scene(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Brooklyn Nine-Nine: a printed shirt all through the last act, then names over its last scene, in one stretch.
         said = spoken((700, 800, self.SIGNS), (802, 1000, ["Dr. Goor", "ARTS"]))
