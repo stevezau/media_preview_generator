@@ -217,14 +217,39 @@ def api_logout():
     return jsonify({"success": True})
 
 
+def _token_env_controlled_response() -> tuple[Response, int] | None:
+    """The 409 for changing a token that ``WEB_AUTH_TOKEN`` sets (the variable always wins); None otherwise."""
+    from ..auth import is_token_env_controlled
+
+    if not is_token_env_controlled():
+        return None
+    return jsonify(
+        {
+            "success": False,
+            "error": (
+                "The access token is currently set by the WEB_AUTH_TOKEN environment variable. "
+                "Remove that variable from your docker-compose / docker run command and restart "
+                "the container before setting a custom access token from the UI."
+            ),
+        }
+    ), 409
+
+
 @api.route("/token/regenerate", methods=["POST"])
 @api_token_required
 def api_regenerate_token():
-    """Regenerate authentication token."""
+    """Replace the access token and answer with the new one, the only time it is shown.
+
+    The session is cleared, so every open tab has to sign in with it. 409 when ``WEB_AUTH_TOKEN`` sets the token.
+    """
+    refused = _token_env_controlled_response()
+    if refused is not None:
+        return refused
     new_token = regenerate_token()
     session.clear()
-    masked = "****" + new_token[-4:] if len(new_token) > 4 else "****"
-    return jsonify({"success": True, "token": masked})
+    response = jsonify({"success": True, "token": new_token})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @api.route("/token/set", methods=["POST"])
@@ -243,19 +268,11 @@ def api_set_token():
     login page and have to re-enter the new token — same behaviour as
     /api/token/regenerate.
     """
-    from ..auth import is_token_env_controlled, set_auth_token
+    from ..auth import set_auth_token
 
-    if is_token_env_controlled():
-        return jsonify(
-            {
-                "success": False,
-                "error": (
-                    "The access token is currently set by the WEB_AUTH_TOKEN environment variable. "
-                    "Remove that variable from your docker-compose / docker run command and restart "
-                    "the container before setting a custom access token from the UI."
-                ),
-            }
-        ), 409
+    refused = _token_env_controlled_response()
+    if refused is not None:
+        return refused
 
     data = read_json_object()
     new_token = str(data.get("token") or "").strip()
