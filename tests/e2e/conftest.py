@@ -12,7 +12,7 @@ Two app subprocesses are exposed:
   wizard hits is mocked client-side via ``page.route()`` — the
   Python-side ``setup_complete`` flag never flips.
 
-Auth bypass: both subprocesses run with ``WEB_AUTH_TOKEN=e2e-test-token``;
+Auth bypass: both subprocesses run with ``WEB_AUTH_TOKEN`` set to ``TOKEN``;
 each session captures the Flask session cookie via a real form POST and
 replays it into Playwright contexts via the ``session_cookie`` /
 ``session_cookie_wizard`` fixtures.
@@ -20,155 +20,40 @@ replays it into Playwright contexts via the ``session_cookie`` /
 
 from __future__ import annotations
 
-import http.cookiejar
 import json
 import os
-import re
-import socket
-import subprocess
-import sys
-import time
-import urllib.parse
-import urllib.request
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import urlparse
 
 import pytest
 from playwright.sync_api import BrowserContext, Page, expect
 
+# app_boot_payload: tests/test_e2e_dotenv_isolation.py takes it from here.
+from .app_harness import app_boot_payload as app_boot_payload
+from .app_harness import complete_setup, login_cookie, reset_app, running_app
+
+TOKEN = "e2e-test-token"
+
+
 # ---------------------------------------------------------------------------
-# Subprocess plumbing
+# App subprocesses
 # ---------------------------------------------------------------------------
 
 
-def wait_for_port(port: int, timeout: float = 10.0, proc: subprocess.Popen | None = None) -> bool:
-    """Wait for a TCP port to become connectable; give up early if ``proc`` has exited."""
-    start = time.time()
-    while time.time() - start < timeout:
-        if proc is not None and proc.poll() is not None:
-            return False
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            if s.connect_ex(("localhost", port)) == 0:
-                return True
-        time.sleep(0.1)
-    return False
-
-
-def get_free_port() -> int:
-    """Allocate an ephemeral localhost port for isolated E2E runs."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        return int(s.getsockname()[1])
-
-
-_REPO_ROOT = str(Path(__file__).resolve().parent.parent.parent)
-
-
-def app_boot_payload(port: int, host: str = "127.0.0.1") -> str:
-    """``python -c`` source that boots the app with dotenv disabled.
-
-    ``tests/conftest.py::_isolate_dotenv_from_tests`` neuters ``load_dotenv``
-    inside the pytest process, but the e2e app runs in a *subprocess* and so
-    escapes it. A developer's untracked repo-root ``.env`` then reaches
-    ``config.load_dotenv()`` and injects real PLEX_URL/PLEX_TOKEN: config
-    validation starts passing instead of failing, and jobs these tests expect
-    to fail fast become 60s retry chains. CI never saw it — runners have no
-    ``.env`` — so it presented as "passes in CI, fails locally".
-
-    Patching ``dotenv.load_dotenv`` here rather than relying on cwd is
-    deliberate: ``find_dotenv()`` only consults ``os.getcwd()`` because
-    ``python -c`` leaves ``__main__`` without a ``__file__``. Under any other
-    launcher it walks up from ``config/__init__.py`` instead, which under the
-    editable install lives *inside* the repo — so a cwd-only fix would go
-    silently decorative the moment this becomes ``python -m``. The patch runs
-    before ``config`` is imported, so its ``from dotenv import load_dotenv``
-    binds the no-op.
-    """
-    return (
-        "import dotenv; dotenv.load_dotenv = lambda *a, **k: None; "
-        # PR_SET_PDEATHSIG=SIGKILL: a force-killed pytest (timeout, OOM, Ctrl-C twice) never runs fixture teardown,
-        # which left hundreds of orphaned servers holding gigabytes of RAM.
-        "import ctypes, signal; ctypes.CDLL('libc.so.6').prctl(1, signal.SIGKILL); "
-        "from media_preview_generator.web.app import run_server; "
-        f"run_server(host='{host}', port={port})"
-    )
-
-
-def _start_app(config_dir: str, port: int, extra_env: dict | None = None) -> subprocess.Popen:
-    env = {
-        **os.environ,
-        "WEB_PORT": str(port),
-        "CONFIG_DIR": config_dir,
-        "WEB_AUTH_TOKEN": "e2e-test-token",
-        # Activates the ``/api/__test/reset`` endpoint inside the Flask
-        # subprocess. The endpoint is the load-bearing piece that lets
-        # the session-scoped wizard fixture (below) reset all in-memory
-        # + on-disk state between tests without spawning a fresh
-        # Flask subprocess each time. Production builds never set this
-        # env var, so the endpoint module is never imported.
-        "MPG_TEST_RESET": "1",
-    }
-    if extra_env:
-        env.update(extra_env)
-    # Output goes to a file: an undrained PIPE fills up and blocks the server mid-run.
-    log_path = Path(config_dir).parent / f"app-{port}.log"
-    with open(log_path, "wb") as log_file:
-        proc = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                app_boot_payload(port),
-            ],
-            env={**env, "PYTHONPATH": _REPO_ROOT},
-            # Defence in depth behind ``app_boot_payload``'s dotenv patch —
-            # a cwd with no ``.env`` in it.
-            cwd=config_dir,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-        )
-    # 60s: under -n auto with 24 workers, the OS scheduler can't give
-    # every concurrent Flask boot enough CPU to finish in 30s. Each
-    # boot involves GPU detection + JobManager DB load + APScheduler
-    # SQLite jobstore + SocketIO + module imports — ~2-3s wall idle,
-    # but contention serialises chunks. 60s is enough headroom for
-    # 32 workers concurrently while still failing fast on real bugs.
-    if not wait_for_port(port, timeout=60, proc=proc):
-        proc.kill()
-        proc.wait(timeout=5)
-        raise RuntimeError(f"App failed to start on port {port}.\n{log_path.read_text(errors='replace')}")
-    return proc
-
-
-def _complete_setup(app_url: str) -> None:
-    """Finish first-run setup, so every page loads instead of sending the browser to the wizard."""
-    req = urllib.request.Request(
-        f"{app_url}/api/setup/complete",
-        method="POST",
-        headers={"X-Auth-Token": "e2e-test-token", "Content-Type": "application/json"},
-        data=b"{}",
-    )
-    with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310 (test-only localhost)
-        assert resp.status == 200
+@contextmanager
+def e2e_app(config_dir: str | Path, extra_env: dict[str, str] | None = None) -> Iterator[str]:
+    """Run the app on a free port for the length of a ``with`` block, signed in to with ``TOKEN`` and resettable."""
+    with running_app(config_dir, TOKEN, allow_reset=True, extra_env=extra_env) as url:
+        yield url
 
 
 @pytest.fixture(scope="session")
 def app_url(tmp_path_factory) -> Generator[str, None, None]:
     """Main app with setup complete (used by non-wizard tests)."""
-    config_dir = tmp_path_factory.mktemp("config_main")
-    port = get_free_port()
-    proc = _start_app(str(config_dir), port)
-    try:
-        url = f"http://localhost:{port}"
-        _complete_setup(url)
+    with e2e_app(tmp_path_factory.mktemp("config_main")) as url:
+        complete_setup(url, TOKEN)
         yield url
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
 
 
 @pytest.fixture(scope="session")
@@ -176,73 +61,23 @@ def app_url_wizard(tmp_path_factory, worker_id) -> Generator[str, None, None]:
     """Session-scoped Flask subprocess for wizard tests, per xdist worker.
 
     Standard pytest-xdist pattern: each worker gets ONE long-lived
-    Flask subprocess that all the worker's wizard tests share.
+    Flask subprocess that all the worker's wizard tests share, because
+    a boot takes seconds.
     Without xdist, ``worker_id`` is "master"; under xdist it's
     "gw0", "gw1", ... so concurrent workers don't share state.
 
-    State isolation between tests on the same worker comes from the
-    ``_reset_wizard_state`` autouse fixture below, which POSTs to
-    ``/api/__test/reset`` before each wizard test. That endpoint
-    (registered only when ``MPG_TEST_RESET=1`` — see ``_start_app``)
-    stops the scheduler, cancels timers, nukes all four global
-    singletons, and deletes on-disk state files. Net effect: each
-    test starts against a clean Flask, but with zero subprocess
-    boot cost.
-
-    Pre-fix: function-scoped — ~120 wizard tests × ~2s boot = 4min
-    of pure overhead, plus subprocess churn that destabilised
-    ``-n auto`` on beefy local boxes (73+ ERRORs from ``wait_for_port``
-    contention).
+    ``_reset_wizard_state`` below puts the app back to first run
+    before each wizard test.
     """
-    config_dir = tmp_path_factory.mktemp(f"config_wizard_{worker_id}")
-    port = get_free_port()
-    proc = _start_app(str(config_dir), port)
-    try:
-        yield f"http://localhost:{port}"
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+    with e2e_app(tmp_path_factory.mktemp(f"config_wizard_{worker_id}")) as url:
+        yield url
 
 
 @pytest.fixture(autouse=True)
-def _reset_wizard_state(request) -> Generator[None, None, None]:
-    """POST to ``/api/__test/reset`` before each wizard test.
-
-    Calls the test-only endpoint registered when ``MPG_TEST_RESET=1``
-    (see ``api_test.py``). The endpoint nukes all global singletons
-    (JobManager, ScheduleManager, SettingsManager, JobGate) and
-    deletes on-disk state files (jobs.db, settings.json,
-    setup_state.json, etc.). Next request on Flask side re-initialises
-    everything from defaults — equivalent to a fresh subprocess but
-    without the 2s boot.
-
-    No-op for tests that don't use ``app_url_wizard``. The autouse
-    is fine because:
-      * The fixturenames check makes this a zero-cost no-op for
-        non-wizard tests.
-      * For wizard tests it's a single ~50ms HTTP POST.
-    """
-    if "app_url_wizard" not in request.fixturenames:
-        yield
-        return
-    url = request.getfixturevalue("app_url_wizard")
-    try:
-        req = urllib.request.Request(
-            f"{url}/api/__test/reset",
-            method="POST",
-            headers={"X-Auth-Token": "e2e-test-token"},
-        )
-        # 10s timeout — the reset is usually <100ms but allow slack
-        # under heavy parallelism. If it ever blocks longer than 10s
-        # the next test will fail loudly rather than silently sharing
-        # state.
-        urllib.request.urlopen(req, timeout=10).close()  # noqa: S310
-    except Exception as exc:
-        pytest.fail(f"wizard state reset failed ({url}/api/__test/reset): {exc}")
-    yield
+def _reset_wizard_state(request) -> None:
+    """Put the wizard app back to first run before each test that uses it; does nothing for the others."""
+    if "app_url_wizard" in request.fixturenames:
+        reset_app(request.getfixturevalue("app_url_wizard"), TOKEN)
 
 
 # ---------------------------------------------------------------------------
@@ -252,45 +87,12 @@ def _reset_wizard_state(request) -> Generator[None, None, None]:
 
 @pytest.fixture
 def auth_token() -> str:
-    return "e2e-test-token"
-
-
-def login_form_csrf_token(opener: urllib.request.OpenerDirector, target_url: str) -> str:
-    """GET /login through ``opener`` (which keeps the session cookie) and return the form's CSRF token."""
-    with opener.open(f"{target_url}/login", timeout=10) as resp:  # noqa: S310 (test-only localhost)
-        html = resp.read().decode()
-    match = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    if not match:
-        raise RuntimeError("The login page has no csrf_token field")
-    return match.group(1)
+    return TOKEN
 
 
 def _capture_session_cookie(target_url: str) -> dict:
-    """Sign in through the real login form + return the Flask session cookie as a Playwright dict."""
-    cookie_jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
-    csrf_token = login_form_csrf_token(opener, target_url)
-    data = urllib.parse.urlencode({"token": "e2e-test-token", "csrf_token": csrf_token}).encode()
-    parsed = urlparse(target_url)
-    req = urllib.request.Request(
-        f"{target_url}/login",
-        data=data,
-        method="POST",
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-    )
-    opener.open(req, timeout=10)  # noqa: S310 (test-only localhost)
-    for c in cookie_jar:
-        if c.name == "session":
-            return {
-                "name": "session",
-                "value": c.value,
-                "domain": parsed.hostname or "localhost",
-                "path": "/",
-                "httpOnly": True,
-                "secure": False,
-                "sameSite": "Lax",
-            }
-    raise RuntimeError("Login form returned no session cookie — did POST /login fail?")
+    """Sign in to an ``e2e_app`` through the real login form + return the session cookie as a Playwright dict."""
+    return login_cookie(target_url, TOKEN)
 
 
 @pytest.fixture(scope="session")
@@ -476,37 +278,20 @@ def _shared_backend_process(tmp_path_factory, request) -> Generator[tuple[str, s
         "CORS_ORIGINS": "*",
         **getattr(request.module, "SHARED_BACKEND_ENV", {}),
     }
-    port = get_free_port()
-    proc = _start_app(str(config_dir), port, extra_env=extra_env)
-    try:
-        yield (f"http://localhost:{port}", str(config_dir))
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+    with e2e_app(config_dir, extra_env) as url:
+        yield (url, str(config_dir))
 
 
 def reset_shared_backend(url: str, settings_overrides: dict | None = None) -> None:
     """Reset the module's shared backend to a clean state holding the seeded settings, in one call."""
-    reset = urllib.request.Request(
-        f"{url}/api/__test/reset",
-        data=json.dumps({"settings": _complete_settings(settings_overrides)}).encode(),
-        method="POST",
-        headers={"X-Auth-Token": "e2e-test-token", "Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(reset, timeout=30) as resp:  # noqa: S310 (test-only localhost)
-        errors = json.load(resp).get("errors")
-    assert not errors, f"backend reset reported errors: {errors}"
+    reset_app(url, TOKEN, _complete_settings(settings_overrides))
 
 
 @pytest.fixture
 def shared_backend_app(_shared_backend_process, request) -> tuple[str, str]:
     """The module's subprocess, reset and re-seeded for each test.
 
-    Yields ``(app_url, config_dir)``. ``request.param`` (indirect parametrize) is a dict of settings overrides. The reset endpoint restarts the scheduler and the job manager (wired to SocketIO), drops the
-    webhook debounce state and the on-disk state, and writes the settings in the same call.
+    Yields ``(app_url, config_dir)``. ``request.param`` (indirect parametrize) is a dict of settings overrides.
     """
     url, config_dir = _shared_backend_process
     reset_shared_backend(url, dict(getattr(request, "param", None) or {}))

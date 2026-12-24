@@ -12,14 +12,13 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import urllib.request
 from collections.abc import Generator
 
 import pytest
 from playwright.sync_api import BrowserContext, Page, expect
 
-from .conftest import _capture_session_cookie, _seed_settings_complete, _start_app, get_free_port
+from .conftest import _capture_session_cookie, _seed_settings_complete, e2e_app
 
 KOFI = "https://ko-fi.com/stevezau"
 REPO = "https://github.com/stevezau/media_preview_generator"
@@ -67,19 +66,10 @@ def dev_app(tmp_path_factory) -> Generator[str, None, None]:
         "https_proxy": dead_proxy,
         "CORS_ORIGINS": "*",
     }
-    port = get_free_port()
-    proc = _start_app(config_dir, port, extra_env=extra_env)
-    url = f"http://localhost:{port}"
-    try:
+    with e2e_app(config_dir, extra_env) as url:
         # Let the startup check finish (it fails fast on the dead proxy) before any test pins the cache.
         _call(f"{url}/api/system/version")
         yield url
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
 
 
 @pytest.fixture(scope="module")

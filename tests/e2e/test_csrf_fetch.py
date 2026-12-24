@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from .conftest import get_free_port
+from .app_harness import get_free_port
 
 # ``fetch`` with no X-CSRFToken header, the way a call site that forgot it would send it.
 _BARE_POST = """async (url) => {

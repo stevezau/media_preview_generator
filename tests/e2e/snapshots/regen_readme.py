@@ -54,24 +54,14 @@ import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-# Put the repo root first so ``media_preview_generator.*`` imports work
-# when this file is invoked as an absolute path (the common case: see
-# scripts/regen_readme_screenshots.sh). Then the parent dir so siblings
-# (collect, readme_fixture) import cleanly.
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+from PIL import Image
+from playwright.sync_api import BrowserContext, Page, sync_playwright
 
-from collect import (  # noqa: E402
-    _get_free_port,
-    _login_and_get_cookie,
-    _mark_setup_complete,
-    _start_app,
-)
-from PIL import Image  # noqa: E402
-from playwright.sync_api import BrowserContext, Page, sync_playwright  # noqa: E402
-from readme_fixture import (  # noqa: E402
+# Run as a script, only this folder is on the import path; the app and its harness live under the repo root.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from tests.e2e.app_harness import login_cookie, running_app
+from tests.e2e.snapshots.readme_fixture import (
     APP_HOST,
     APP_PORT,
     EMBY_HOST,
@@ -84,6 +74,8 @@ from readme_fixture import (  # noqa: E402
     write_settings,
 )
 
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+TOKEN = "regen-readme-token"
 PLACEHOLDER_ORIGIN = f"http://{APP_HOST}:{APP_PORT}"
 # Every fake LAN address the fixture intentionally renders. The init-script
 # IP scrub (below) leaves these alone and only rewrites IPs it doesn't
@@ -886,33 +878,18 @@ def _capture_dashboard(page: Page, app_url: str, out_path: Path, version: str) -
 
 def regenerate(out_dir: Path) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
-    config_dir = tempfile.mkdtemp(prefix="regen_readme_")
-    print(f"[regen_readme] seeding fixture in {config_dir}", file=sys.stderr)
-    write_settings(config_dir)
-    seeded = seed_jobs(config_dir)
-    print(f"[regen_readme] seeded {seeded['count']} jobs", file=sys.stderr)
-
     current_version = _latest_release_tag()
     print(f"[regen_readme] stubbing version as {current_version} (no update banner)", file=sys.stderr)
 
-    port = _get_free_port()
-    print(f"[regen_readme] booting app on :{port}", file=sys.stderr)
-    proc = _start_app(config_dir, port)
-    app_url = f"http://localhost:{port}"
+    with tempfile.TemporaryDirectory(prefix="regen_readme_") as work_dir:
+        config_dir = Path(work_dir) / "config"
+        print(f"[regen_readme] seeding fixture in {config_dir}", file=sys.stderr)
+        write_settings(config_dir)  # its settings mark setup complete
+        seeded = seed_jobs(config_dir)
+        print(f"[regen_readme] seeded {seeded['count']} jobs, booting the app", file=sys.stderr)
 
-    try:
-        # Setup is already complete via settings.json, but the helper is
-        # idempotent and the login flow below assumes the setup gate is
-        # closed. Safe to call either way.
-        try:
-            _mark_setup_complete(app_url)
-        except Exception:
-            # settings.json already sets setup_complete=True so the
-            # endpoint may 204 or noop; ignore.
-            pass
-        cookie = _login_and_get_cookie(app_url)
-
-        with sync_playwright() as p:
+        with running_app(config_dir, TOKEN) as app_url, sync_playwright() as p:
+            cookie = login_cookie(app_url, TOKEN)
             browser = p.chromium.launch()
             try:
                 ctx = browser.new_context(viewport={"width": 1280, "height": 720}, device_scale_factor=2)
@@ -943,17 +920,11 @@ def regenerate(out_dir: Path) -> int:
                 written_pngs.append(publish_png)
 
                 ctx.close()
-
-                for png_path in written_pngs:
-                    _to_webp(png_path)
             finally:
                 browser.close()
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except Exception:
-            proc.kill()
+
+        for png_path in written_pngs:
+            _to_webp(png_path)
 
     return 0
 
