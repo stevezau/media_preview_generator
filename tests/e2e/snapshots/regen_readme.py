@@ -178,33 +178,17 @@ INIT_SCRIPT = (
 
 
 def _latest_release_tag() -> str:
-    """Read the current release version from the latest git tag.
+    """The highest app release among the git tags, ``0.0.0`` without one.
 
-    Excludes the ``plugin-v*`` (Jellyfin and Emby plugin) and ``marker-agent-v*``
-    tags — separate tag namespaces, not app releases — so the dashboard "Version"
-    line matches an actual shipped release instead of a stray dev snapshot
-    like ``4.0.2.dev14``.
+    Release tags are a bare ``X.Y.Z``; the plugin and marker-agent tags carry a prefix. They sit on ``main``'s merge
+    commits, so ``git describe`` from a ``dev`` checkout wouldn't see the newest ones.
     """
     try:
-        result = subprocess.run(
-            [
-                "git",
-                "describe",
-                "--tags",
-                "--abbrev=0",
-                "--exclude",
-                "*plugin-v*",
-                "--exclude",
-                "marker-agent-v*",
-            ],
-            cwd=_REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return result.stdout.strip()
+        result = subprocess.run(["git", "tag", "--list"], cwd=_REPO_ROOT, capture_output=True, text=True, check=True)
     except (subprocess.CalledProcessError, OSError):
         return "0.0.0"
+    releases = [tag for tag in result.stdout.split() if re.fullmatch(r"\d+\.\d+\.\d+", tag)]
+    return max(releases, key=lambda tag: [int(part) for part in tag.split(".")], default="0.0.0")
 
 
 def _fake_library_rows(server_id: str | None = None) -> list[dict]:

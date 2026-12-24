@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 from playwright.sync_api import Error as PlaywrightError
 
-from .snapshots import collect
+from .snapshots import collect, regen_readme
 
 pytestmark = pytest.mark.tooling
 
@@ -45,3 +46,18 @@ def test_collect_reports_a_skipped_page_and_removes_its_config(
     captures = len(collect.THEMES) * len(collect.VIEWPORTS)
     assert page.return_value.screenshot.call_count == len(pages) * captures
     assert [path.exists() or path.parent.exists() for path in config_dirs] == [False]
+
+
+def test_readme_screenshots_show_the_newest_release_wherever_it_was_tagged(monkeypatch: pytest.MonkeyPatch) -> None:
+    tags = "5.5.0\n5.10.0\n5.6.1\n6.0.0rc1\nplugin-v10.11.1.3\nemby-plugin-1.0.0\nmarker-agent-v1.3.1\n"
+    commands: list[list[str]] = []
+
+    def git(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=tags, stderr="")
+
+    monkeypatch.setattr(regen_readme.subprocess, "run", git)
+
+    assert regen_readme._latest_release_tag() == "5.10.0"
+    # ``git describe`` only sees tags reachable from HEAD, and release tags sit on main's merge commits.
+    assert commands == [["git", "tag", "--list"]]
