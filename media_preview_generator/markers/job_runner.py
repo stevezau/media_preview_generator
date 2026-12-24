@@ -86,6 +86,8 @@ from .source_counts import DecidedByTally, stored_groups
 from .store import MarkerStore
 
 _POLL_S = 1.0
+# The progress keys of a retry's countdown (``wait_for_retry_time``), which the visible job of its chain shows too.
+_COUNTDOWN_KEYS = ("retry_eta", "retry_wait_total")
 # Largest retry (or verify) job, and the most files one Check servers run takes; a bigger backlog (a new library's
 # unindexed files, many drifted items) waits for a later run instead.
 MAX_RETRY_FILES = 500
@@ -191,6 +193,7 @@ def _upsert_chain(
     next_run_at: str | None = None,
     wait_seconds: int | None = None,
     reason: str | None = None,
+    **details: int,
 ) -> None:
     """Move the chain head's row through the preview retries' chain states (``upsert_retry_chain_job``). Never raises.
 
@@ -199,10 +202,11 @@ def _upsert_chain(
         head_id: The job whose row the chain is.
         attempt: The retry this state is about.
         max_attempts: The retry count in force.
-        outcome: ``scheduled``, ``running``, ``completed`` or ``exhausted``.
+        outcome: ``scheduled``, ``queued_for_slot``, ``running``, ``completed`` or ``exhausted``.
         next_run_at: When the scheduled retry starts.
         wait_seconds: Its delay (the countdown bar).
         reason: Why the chain is exhausted.
+        details: What only some states take: ``wait_active``, the busy start-up slots, for ``queued_for_slot``.
     """
     try:
         jm.upsert_retry_chain_job(
@@ -215,6 +219,7 @@ def _upsert_chain(
             outcome=outcome,
             originating_job_id=head_id,
             reason=reason,
+            **details,
         )
     except Exception as exc:
         # As the preview runner: the retry still runs, the row just doesn't show it.
@@ -1317,12 +1322,30 @@ def _wait_for_job_slot(
     Returns:
         True with the slot held; False when the job was cancelled while waiting (it is already marked cancelled).
     """
+    chain_head = cfg.get("parent_job_id")
+    head_shows: int | None = None
+
+    def mirror_countdown(**progress) -> None:
+        # Only the countdown: the visible job keeps the counts of its own run, and has no step of its own meanwhile.
+        jm.update_progress(chain_head, **{key: progress[key] for key in _COUNTDOWN_KEYS if key in progress})
 
     def on_wait(active: int) -> None:
+        nonlocal head_shows
         jm.update_progress(job_id, current_item=format_wait_message(active))
         jm.note_slot_wait(job_id)  # JobManager.requeue_interrupted_jobs ages a waiting job by the downtime only
+        # Called every second, and each chain state is saved and announced: only a changed count is worth one.
+        if chain_head and head_shows != active:
+            head_shows = active
+            _upsert_chain(
+                jm,
+                chain_head,
+                attempt=int(cfg.get("retry_attempt") or 0),
+                max_attempts=int(cfg.get("max_retries") or 0),
+                outcome="queued_for_slot",
+                wait_active=active,
+            )
 
-    if not wait_for_retry_time(job_id, cfg, cancel_check):
+    if not wait_for_retry_time(job_id, cfg, cancel_check, mirror=mirror_countdown if chain_head else None):
         jm.add_log(job_id, "WARNING - Job cancelled while waiting to retry")
         jm.cancel_job(job_id)
         return False
@@ -1345,6 +1368,7 @@ def _wait_for_job_slot(
             jm.cancel_job(job_id)
             return False
         jm.note_slot_wait(job_id)
+        head_shows = None  # waiting for open workers may have put its own text on the visible job
         if not get_job_gate().acquire(
             priority=live_priority(),
             cancel_check=cancel_check,

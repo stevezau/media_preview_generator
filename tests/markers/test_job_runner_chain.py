@@ -225,3 +225,51 @@ class TestRetryThatCannotStart:
         )
         assert head.status is JobStatus.FAILED and "weren't found on disk" in head.error
         assert any("couldn't be started" in line for line in world.jm.get_logs(head.id))
+
+
+class TestTheVisibleJobFollowsItsRetrysWait:
+    @pytest.fixture
+    def waiting(self, world):
+        world.files = {**{f"/m/{n}.mkv": WRITTEN for n in range(4)}, "/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        world.jm.update_progress(head.id, percent=100, processed_items=5, total_items=5)
+        return head, world.retries(head)[0]
+
+    def test_a_pause_moves_its_countdown_and_its_own_counts_stay(self, world, waiting, monkeypatch):
+        head, retry = waiting
+        due = datetime.fromisoformat(retry.config["retry_not_before"])
+        now = {"t": due - timedelta(seconds=60)}
+        monkeypatch.setattr(job_runner, "_utcnow", lambda: now["t"])
+        shown = []
+
+        def fake_sleep(_seconds):
+            progress = world.jm.get_job(head.id).progress
+            shown.append((progress.retry_eta, progress.processed_items, progress.total_items))
+            now["t"] += timedelta(seconds=30)
+            world.sm.processing_paused = len(shown) == 1  # paused for the second 30 s
+
+        monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
+        world.run(retry)
+        moved = (due + timedelta(seconds=30)).isoformat()
+        assert shown == [(due.isoformat(), 5, 5), (due.isoformat(), 5, 5), (moved, 5, 5)]
+
+    def test_it_says_its_retry_waits_for_a_start_up_slot(self, world, waiting, monkeypatch):
+        head, retry = waiting
+        seen = []
+
+        def acquire(*, on_wait, **_kwargs):
+            for busy in (3, 3, 2):  # the gate calls this every second
+                on_wait(busy)
+                shown = world.jm.get_job(head.id)
+                seen.append((shown.status, shown.config["last_outcome"], shown.progress.current_item))
+            return True
+
+        world.gate.acquire.side_effect = acquire
+        saves = MagicMock(side_effect=world.jm.upsert_retry_chain_job)
+        monkeypatch.setattr(world.jm, "upsert_retry_chain_job", saves)
+        world.run(retry)
+        assert seen == [
+            (JobStatus.PENDING, "queued_for_slot", job_runner.format_wait_message(busy)) for busy in (3, 3, 2)
+        ]
+        # Saving the job and telling every open Jobs page once per change, not once a second.
+        assert [call.kwargs["wait_active"] for call in saves.call_args_list if "wait_active" in call.kwargs] == [3, 2]
