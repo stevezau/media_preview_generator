@@ -293,19 +293,19 @@ Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](#nvidia-gpu). 
 
 **AMD and Intel** GPUs are not used under Docker on Windows, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run a [worker node](remote-nodes.md) on a Linux machine with the GPU.
 
-**Plex installed on Windows (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Windows folder, run a [Plex database node for Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) beside Plex and add it as `http://host.docker.internal:9494`. See [Plex database node](remote-nodes.md#set-up-a-plex-database-node).
+**Plex installed on Windows (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness, voice activity and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Windows folder, run a [Plex database node for Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) beside Plex and add it as `http://host.docker.internal:9494`. See [Plex database node](remote-nodes.md#set-up-a-plex-database-node).
 
 ### macOS
 
 Docker Desktop on macOS can't use the GPU, on Apple Silicon or Intel, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run the container on a Linux host to use a GPU. Apple Silicon Macs run the native ARM64 image, which is faster than an emulated x86 image.
 
-**Plex installed on the Mac (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Mac folder, run a [Plex database node for macOS](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md) beside Plex and add it as `http://host.docker.internal:9494`. It needs a Mac with Apple silicon. See [Plex database node](remote-nodes.md#set-up-a-plex-database-node).
+**Plex installed on the Mac (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness, voice activity and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Mac folder, run a [Plex database node for macOS](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md) beside Plex and add it as `http://host.docker.internal:9494`. It needs a Mac with Apple silicon. See [Plex database node](remote-nodes.md#set-up-a-plex-database-node).
 
 ### Worker configuration
 
 A **worker** is one slot that processes one file at a time. More workers process more files at once and load the CPU or GPU more.
 
-Set up workers in **worker groups** under **Settings → Workers**. Each group has a name, when it is available (always, or on a weekly schedule) and its devices. Each device is the CPU or a GPU, with a worker count from 1 to 64 and the job types it runs (previews, Intro & Credits, and loudness on the CPU only). For CPU-only, use CPU devices only.
+Set up workers in **worker groups** under **Settings → Workers**. Each group has a name, when it is available (always, or on a weekly schedule) and its devices. Each device is the CPU or a GPU, with a worker count from 1 to 64 and the job types it runs (previews and Intro & Credits, and on the CPU also loudness and voice activity). For CPU-only, use CPU devices only.
 
 **Settings → Processing options → GPU device tuning** sets **FFmpeg threads per worker** for each GPU: how many CPU threads each GPU worker may use. The default is 2, and 0 means no cap.
 
@@ -399,7 +399,7 @@ Where is the media server?
 
 This applies to Plex (port 32400), Emby (port 8096) and Jellyfin (port 8096). With several servers, make sure the container can reach each one. The Servers page shows a red status dot on any server card the app can't reach.
 
-If Plex runs on another machine and you want Intro & Credits, chapter thumbnails or loudness, run a [Plex database node](remote-nodes.md) beside it.
+If Plex runs on another machine and you want Intro & Credits, chapter thumbnails, loudness or voice activity, run a [Plex database node](remote-nodes.md) beside it.
 
 ---
 

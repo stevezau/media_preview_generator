@@ -6,7 +6,8 @@ This file is for coding agents and the people steering them. Every tool reads it
 GPU-accelerated preview thumbnails (BIF files and Jellyfin trickplay) for Plex, Emby and Jellyfin. FFmpeg does
 the work with hardware decoding (CUDA, VAAPI, QSV, VideoToolbox) in parallel workers. Docker is the only way to
 deploy the app; worker nodes may also run natively on macOS, and Plex database nodes on macOS or Windows. The web UI is
-the only interface (no CLI). The app also detects Intro & Credits markers and analyses loudness.
+the only interface (no CLI). The app also detects Intro & Credits markers and, for Plex, analyses loudness and finds
+voice activity.
 
 Before feature work, read [ARCHITECTURE.md](ARCHITECTURE.md) (ten-minute tour: code map, data flow, decisions).
 Environment-specific notes live in the gitignored `CLAUDE.local.md`.

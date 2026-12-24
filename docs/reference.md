@@ -266,8 +266,8 @@ Parallel checks and workers can start or finish files out of order.
 ### Per-job media filters
 
 **Start new job → Filter media** and scheduled **Whole library** jobs can limit the media selected. The filters work for
-Previews, Intro & Credits and Plex loudness. They are optional, default to unrestricted and are stored in the job's or
-schedule's `config`, not in global settings.
+every job type. They are optional, default to unrestricted and are stored in the job's or schedule's `config`, not in
+global settings.
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -540,7 +540,7 @@ An Emby server's block has `"emby": {"on_emby_redetect": "restore"}` in place of
 | `plex.db_write_confirmed_at` | ISO-8601 timestamp or `null` | `null` | Set when you accept the one-time "Send intro & credits markers to Plex?" confirmation. Clearing it while `enabled` stays `true` is refused (`400`). Send `enabled: false` in the same `PUT` to revoke. |
 | `plex.on_plex_redetect` | `"restore"` or `"keep_plex"` | `"restore"` | **When Plex has its own markers.** `restore` ("Use this app's markers") writes this app's markers over Plex's. `keep_plex` ("Keep Plex's") keeps Plex's markers of a type until you switch back to `restore` or Plex has none of that type. |
 | `plex.agent` | object | `{"enabled": false, "node_id": null}` | **Edit → Connection → Plex database.** The [Plex database node](#plex-marker-agent) that opens this Plex's database, for a Plex on another machine, on Windows or on macOS. Address and key are on the node's record in [`nodes`](#nodes). |
-| `plex.agent.enabled` | bool | `false` | `false`: this app opens Plex's database. `true`: the node named by `node_id` does, for Intro & Credits, chapter thumbnails, loudness and Library Health counts. Needs `node_id` (`400`: "Choose the node that opens this Plex server's database before turning it on"). The database write confirmation still applies. |
+| `plex.agent.enabled` | bool | `false` | `false`: this app opens Plex's database. `true`: the node named by `node_id` does, for Intro & Credits, chapter thumbnails, loudness, voice activity and Library Health counts. Needs `node_id` (`400`: "Choose the node that opens this Plex server's database before turning it on"). The database write confirmation still applies. |
 | `plex.agent.node_id` | string or `null` | `null` | The `id` of a node in `nodes`. A newly chosen node must be on the Nodes page and, once it has answered, have its Plex database role on (`400` otherwise). Kept while `enabled` is `false`. |
 
 Notes on the two re-detect settings:
@@ -1698,7 +1698,7 @@ routes also the CSRF token from a browser).
 |--------|----------|-------------|
 | POST | `/api/inspector/status` | Preview and Intro & Credits state for search rows. |
 | POST | `/api/inspector/show` | A show's seasons and episodes, each with its Intro & Credits state. |
-| GET | `/api/inspector/file?path=...` | Where each server keeps one file's preview, its Plex loudness measurements, a job working on the file, other versions. |
+| GET | `/api/inspector/file?path=...` | Where each server keeps one file's preview, its Plex loudness measurements and voice activity, a job working on the file, other versions. |
 | GET | `/api/inspector/frames?path=...&start_ms=...&count=...&width=...` | Exact frames one second apart, read from the video. |
 
 #### POST /api/inspector/status
@@ -1759,6 +1759,7 @@ the marker store), `in_library`, `known` (the marker store has it), `title` (fro
 | `versions` | `[{path, label, current}]` when the server keeps several versions of the item on this disk. |
 | `job` | The pending or running job for this file (`id`, `kind`, `status`, `name`, `percent`), or `null`. |
 | `loudness` | Per-server Plex audio measurements, read without starting analysis or changing metadata. See below. |
+| `voice` | One row per Plex server that has the file: whether Plex has voice activity for it. See below. |
 
 Each `previews` row has `server_id`, `server_name`, `server_type`, `kind` (`bif` or `trickplay`), `path` (Plex's bundle BIF,
 Emby's BIF next to the video, Jellyfin's sheet folder), `exists`, `note` (why there is no path, for example "Plex hasn't
@@ -1774,6 +1775,14 @@ readiness), `source`, `source_note`, `state`, `note` and `streams`. `state` is `
 Measurements are finite JSON numbers or `null`. Silence and very short tracks use the strings `"-inf"` and `"inf"`.
 
 `available` means Plex reports measurements. It doesn't prove Plex measured a replacement file of the same size at the same path. Plex's own values show even when loudness is off in this app.
+
+Each `voice` row has `server_id`, `server_name`, `server_type`, `enabled` (this file's library switch), `state` (`ok` or
+`unavailable`), `note` (why it is unavailable), `database_note` (why Plex's database couldn't be read) and `parts`. Each part
+has `item_id`, `part_id`, `part_file` (basename), `has_voice_activity`, `subtitles`
+(`[{stream_id, language, can_auto_sync}]`, external ones only) and `database`, or `null` when it couldn't be read. `database`
+holds `mark` and `mark_done` (Plex's record that detection ran), `blob_present` (the data is there), `track`
+(`{index, language, why}`, the audio track a job would read) and `written_by_app` (`{version}` when this app wrote the data,
+else `null`).
 
 `400` when `path` isn't an absolute path inside the media folder.
 
@@ -2131,7 +2140,7 @@ The Library Health page (`/library-health`) uses these routes.
 | GET | `/api/library-health` | Cached check results for every server, plus the running check, `last_error`, `next_nightly_at`, `nightly_enabled`, `servers_configured` and `path_job_limit`. |
 | POST | `/api/library-health/check` | Start a check of every server. `202` with `{"started", "progress"}`. `started` is `false` when a check is already running. |
 | POST | `/api/library-health/cancel` | Ask the running check to stop. Returns `{"cancelled": bool}`. |
-| GET | `/api/library-health/files` | One page of a library's to-do files for a feature. Query: `server_id` and `library_id` (required), `feature` (`previews`, `chapters`, `loudness`, `intro` or `credits`), `q` (up to 200 characters), `offset` (0 or more), `limit` (default 100, 1-500), `not_showing` (`1` or `0`). Returns `{"total", "files": [{"path", "title"}]}`. `400` for an invalid parameter. |
+| GET | `/api/library-health/files` | One page of a library's to-do files for a feature. Query: `server_id` and `library_id` (required), `feature` (`previews`, `chapters`, `loudness`, `voice`, `intro` or `credits`), `q` (up to 200 characters), `offset` (0 or more), `limit` (default 100, 1-500), `not_showing` (`1` or `0`). Returns `{"total", "files": [{"path", "title"}]}`. `400` for an invalid parameter. |
 | POST | `/api/library-health/plex-reread` | Ask Plex to re-read the items whose previews exist but aren't showing. Body `{"server_id": "..."}`. `202` with `{"started": true, "progress"}`. `400` without `server_id`. |
 | POST | `/api/library-health/chapters-job` | Start preview jobs for the chapter thumbnails a library still needs. Body `{"server_id", "library_id"}`. Existing previews are skipped. `202` with `{"started": true, "files": n}`. `400` when nothing is left to do or chapter thumbnails are off for the server. `404` for an unknown server. |
 

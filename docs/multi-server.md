@@ -11,7 +11,7 @@ You can add any number of Plex, Emby and Jellyfin servers to one instance of the
 
 1. [Install the container](getting-started.md) where you want the processing to run. Its media paths and output mounts must reach the same files your servers use.
 2. Open **Servers → Add server**, choose Plex, Emby or Jellyfin, and complete the connection flow. Click **Test connection**, then **Save server**. Repeat for each server. The **Connection** tab of **Edit** holds authentication and the Plex database choice.
-3. Click **Edit** on a server card, then open **Libraries** to choose which libraries get previews. Use the **Processing** tab for that server's chapter thumbnails, Intro & Credits and, on a supported Plex server, loudness.
+3. Click **Edit** on a server card, then open **Libraries** to choose which libraries get previews. Use the **Processing** tab for that server's Intro & Credits and, on a Plex server, chapter thumbnails, loudness and voice activity.
 4. Check the **Path mappings** tab when the server and container use different paths. Open **Setup Health** for each server and resolve the output and library checks (see the [Setup Health guide](guides/previews-readiness.md)).
 5. Process one movie or episode that is on several servers with **Process a file or folder** on the Dashboard. Expand **All jobs → Job details** to see the result for each server, then check the preview in each server's player. **Open logs and files** shows the result for each file when one server is waiting or failed.
 

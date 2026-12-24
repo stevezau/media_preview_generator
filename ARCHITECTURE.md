@@ -2,8 +2,8 @@
 
 Media Preview Generator makes the scrubbing previews that Plex, Emby and Jellyfin show when you drag along a video's
 timeline. It runs as one Docker container: a Flask web app, a pool of workers and FFmpeg. The web UI is the only
-interface. The same container also finds Intro & Credits markers and analyses loudness. This page is the ten-minute
-tour. For what the app does and how to run it, see [README.md](README.md).
+interface. The same container also finds Intro & Credits markers and, for Plex, analyses loudness and finds voice
+activity. This page is the ten-minute tour. For what the app does and how to run it, see [README.md](README.md).
 
 ## The main parts and one preview
 

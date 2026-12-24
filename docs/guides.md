@@ -120,9 +120,9 @@ default is **High**, so a freshly imported episode is processed within one file 
 Set it to **Normal** for strict first-come, first-served order.
 
 Manual and scheduled full scans keep the priority you gave them. A new **Previews** job starts at **Normal**.
-**Intro & Credits** and **Plex loudness** jobs start at **Low**. A schedule follows the incoming setting while its **Job
-priority** is **Default (from Settings)**, the value new schedules start on. Pick High, Normal or Low to pin that schedule
-instead.
+**Intro & Credits**, **Plex loudness** and **Plex voice activity** jobs start at **Low**. A schedule follows the incoming
+setting while its **Job priority** is **Default (from Settings)**, the value new schedules start on. Pick High, Normal or
+Low to pin that schedule instead.
 
 ### Process a file or folder
 
@@ -140,8 +140,8 @@ Each pick becomes a removable chip. The start button processes the chips and any
 - Previews: **Publish to** limits both search and publishing. Regeneration applies to previews.
 - Intro & Credits: **Search on** limits search results only. Processing uses the enabled servers that own the file. It can
   re-check completed work.
-- Plex loudness: **Search on** limits search results only. It needs a Plex server and a CPU worker group, and has no
-  force-regeneration option.
+- Plex loudness and Plex voice activity: **Search on** limits search results only. Both need a Plex server and a CPU worker
+  group, and have no force-regeneration option.
 
 ### The jobs list
 
@@ -161,8 +161,8 @@ Row buttons:
 
 To act on many jobs, tick their checkboxes (or the header checkbox for every selectable job shown). The toolbar then shows
 **Cancel (n)** for the ticked waiting and running jobs and **Delete finished (n)** for the ticked completed, failed and
-cancelled jobs. A job waiting to retry is cancelled with its retries. Intro & Credits and loudness jobs started from the
-same request are indented beneath their originating job when both are on the current page.
+cancelled jobs. A job waiting to retry is cancelled with its retries. Intro & Credits, loudness and voice activity jobs
+started from the same request are indented beneath their originating job when both are on the current page.
 
 **View logs** opens **Job details** with **Logs** and **Files** tabs. **Results by server** groups outcomes by server, with
 file issues, detection sources and CPU fallback information when available. **Current activity** shows the current item
@@ -176,7 +176,7 @@ search and pagination). A requested path may not be processed yet. An expanded r
 |---|---|
 | **Pause** in the **Workers** header | Stops all processing. No new jobs start (manual, scheduled or webhook), and files already running stop where they are and carry on when you resume. It survives restarts. |
 | **Resume** in the **Workers** header | Clears your manual pause. A [pause schedule](#pause-schedule) window can still hold processing until it ends. |
-| **Pause** / **Resume** on a job row | Pauses that job only, whether it is Previews, Intro & Credits or loudness. Its running files finish and no new ones start. A schedule's stop time or **Pause** in the Workers header still stops running files where they are. |
+| **Pause** / **Resume** on a job row | Pauses that job only, whatever its type. Its running files finish and no new ones start. A schedule's stop time or **Pause** in the Workers header still stops running files where they are. |
 
 Holds you set by hand and holds a schedule sets are independent. Resuming by hand can't clear a schedule stop, and a
 schedule start can't clear a manual pause. **Resume** in the Workers header does not resume a job you paused on its own.
@@ -246,8 +246,9 @@ hardware. A group has:
 
 - A **Name**.
 - **Devices**: each the CPU or one detected GPU, once per group. Devices are listed under **This app** first,
-  then under the name of each [node](#remote-nodes). Each device has its own **Workers** count (1 to 64) and **Jobs
-  allowed**: **Video previews**, **Intro & Credits**, **Plex loudness**. A worker handles one file at a time.
+  then under the name of each [node](#remote-nodes). Each device has its own **Workers** count (1 to 64) and the **Jobs** it
+  may run: **Previews**, **Intro & Credits**, **Plex loudness** and **Plex voice activity**. A worker handles one file at a
+  time.
 - **Availability**: **Always available**, or **Weekly hours** with one or more time windows. It applies to every device
   in the group.
 
@@ -258,10 +259,10 @@ graph, one lane per device. **Apply group changes** saves all edits at once and 
 Settings session changed the groups first, applying shows a conflict instead of overwriting. Discard and reload before
 editing again.
 
-A CPU device can run **Video previews**, **Intro & Credits**, **Plex loudness** and **Plex voice activity**. GPU devices can
-run previews and Intro & Credits. Loudness and voice activity need CPU workers, so a GPU-only installation does video but
-those wait until you add a CPU device. Chapter thumbnails stay part of Previews. A GPU video job can still use CPU stages or CPU fallback. Set FFmpeg
-threads per GPU worker under **Processing options → GPU device tuning**.
+A CPU device can run every job type. A GPU device can run previews and Intro & Credits. Loudness and voice activity need CPU
+workers, so with only GPU devices they wait until you add a CPU device. Chapter thumbnails stay part of Previews. A GPU
+video job can still use CPU stages or CPU fallback. Set FFmpeg threads per GPU worker under **Processing options → GPU
+device tuning**.
 
 For example, an **Off-hours** group open daily 01:00 to 07:00 can hold 3 NVIDIA workers for previews and Intro & Credits
 plus 10 CPU workers for loudness only. Outside those hours the group is idle. To keep loudness to one analysis at a time,
@@ -307,7 +308,7 @@ hours, or the only GPU worker is on a node that can't see the file. If a GPU can
 
 While files wait, the job card says so, for example `2 files waiting for a GPU (Dolby Vision Profile 5) · 120/340
 completed`. The job log names each file when it starts waiting, and says when a CPU worker took one instead. Changes
-apply to preview jobs started afterwards. Intro & Credits and loudness jobs don't use routing rules.
+apply to preview jobs started afterwards. Other job types don't use routing rules.
 
 ### Pause schedule {#pause-schedule}
 
@@ -440,7 +441,7 @@ The Plex webhook and the Recently added scan are set up under **Servers → Edit
 ### Inspector
 
 **Tools → Inspector** shows one film or episode on one page: its preview frames, where its intro and credits are on each
-server, and the loudness measurements Plex reports for its audio tracks.
+server, the loudness measurements Plex reports for its audio tracks, and whether Plex has its voice activity.
 
 - **Search.** Results appear as you type, from every server (or the one picked in the dropdown). A film several servers have
   is one row. Each row says whether the preview is ready (and how many frames it has) and what Intro & Credits has for it:
@@ -641,10 +642,10 @@ details.
 A **node** is another machine that helps this app. The app keeps the queue, the schedules, your server tokens and every
 write to your servers. A node runs the heavy step it is handed and sends the result back. A node has one or both roles:
 
-- A **worker node** lends its GPU or CPU for video previews, Intro & Credits detection and loudness. It must be able to
-  read your media. It never gets a server token and writes nothing outside its own temp folder.
-- A **Plex database node** runs where Plex runs (Linux, Windows or macOS) and opens Plex's database for Intro & Credits, chapter
-  thumbnails, loudness and Library Health counts.
+- A **worker node** lends its GPU or CPU for every job type. It must be able to read your media. It never gets a server
+  token and writes nothing outside its own temp folder.
+- A **Plex database node** runs where Plex runs (Linux, Windows or macOS) and opens Plex's database for Intro & Credits,
+  chapter thumbnails, loudness, voice activity and Library Health counts.
 
 ### Running a worker node
 
@@ -1584,10 +1585,11 @@ finished. Old Check servers schedules are deleted at startup, with a warning in 
 
 ### Webhook follow-ups
 
-A webhook creates each job its file needs when it arrives: previews, Intro & Credits and Plex loudness, each only where that
-feature is on for the file's library, and none waits for another. A file no library holds (often a missing path mapping) gets
-no job. The webhook history shows it as ignored, and the log says why, with the path mapping it likely needs. Each **Recently
-added** scan also creates an Intro & Credits job for the files it finds.
+A webhook creates each job its file needs when it arrives: previews, Intro & Credits, Plex loudness and Plex voice activity,
+each only where that feature is on for the file's library, and none waits for another. A file no library holds (often a
+missing path mapping) gets no job. The webhook history shows it as ignored, and the log says why, with the path mapping it
+likely needs. Each **Recently added** scan also creates a job of every other type ticked on its schedule, for the files it
+finds.
 
 The Intro & Credits job starts after the webhook delay, so the server can add the file first. A webhook pinned to one server
 (`/api/webhooks/server/<id>`, or `?server_id=`), an Emby or Jellyfin webhook, a file a Recently added scan found on Emby or
@@ -1785,7 +1787,7 @@ to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan pr
 | `GPU permission denied` | The container user can't access the GPU device files. | Set `PUID` and `PGID` to a user with GPU access. On Unraid use `PUID=99` and `PGID=100`. |
 | `Plex config folder does not exist` or unwritable | The mount is wrong, or the Plex config folder path on the **Servers** page doesn't match it. | Confirm the mounted `/plex` path contains `Cache`, `Media` and `Metadata` (`ls -la "/path/to/Library/Application Support/Plex Media Server"`). Setup Health shows this per Plex server. |
 | `Connection failed` on a server card | Wrong URL, unreachable host, or wrong token. | Use the server's IP address (not `localhost` in Docker), check the server is running, and test the URL and token with curl. The job log reports a Plex outage once, then stays quiet until it logs "Plex is reachable again". |
-| Job waits for workers | No compatible enabled group, outside group hours, unavailable GPU, or compatible workers busy. | Read the waiting reason. In **Settings → Workers**, check job permissions, hours and hardware. Loudness needs a CPU device. Busy workers finish their current files, and outside-hours jobs start at the next opening. |
+| Job waits for workers | No compatible enabled group, outside group hours, unavailable GPU, or compatible workers busy. | Read the waiting reason. In **Settings → Workers**, check job permissions, hours and hardware. Loudness and voice activity need a CPU device. Busy workers finish their current files, and outside-hours jobs start at the next opening. |
 | Job shows **Waiting to start** | Three other jobs are loading and listing their files. | It starts as soon as one of them has listed its files. A High-priority job goes first. Also check whether Pause or a job pause is holding it. |
 | Job shows **Waiting for a free worker** | Every worker that handles this job type is busy, or the job is paused. | It starts when one frees up. Add workers or turn on a worker group for this job type under **Settings → Workers**, or **Resume** the job. |
 | Webhook returns `401` | The token is wrong or missing. | In Sonarr or Radarr webhook settings, leave **Username** empty and put your access token or webhook secret in **Password**. |

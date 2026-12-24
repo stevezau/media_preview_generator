@@ -90,16 +90,17 @@ The app finds intros and end credits and sends the markers to each server. Plex 
 for Skip Intro, and Jellyfin and Emby need this app's plugin. It is off until you turn it on. See
 [what each server needs](docs/skip-intro-credits.md).
 
-### Plex chapter thumbnails and loudness
+### Plex chapter thumbnails, loudness and voice activity
 
 Chapter thumbnails fill Plex's chapter menu. Loudness analysis measures each file's audio so Plex can even out volume.
-Both need Plex 1.43.4 or newer and are off until you turn them on. See
-[chapter thumbnails](docs/guides.md#plex-chapter-thumbnails) and [loudness](docs/plex-loudness-normalization.md).
+Voice activity lets Plex Pass sync subtitles to the audio. Chapter thumbnails and loudness need Plex 1.43.4 or newer. All
+three are off until you turn them on. See [chapter thumbnails](docs/guides.md#plex-chapter-thumbnails),
+[loudness](docs/plex-loudness-normalization.md) and [voice activity](docs/plex-subtitle-auto-sync.md).
 
 ### Shows what's missing and why
 
 Setup Health checks each server's settings and offers fixes. Library Health counts the files in each library that still
-need previews, markers, chapter thumbnails or loudness. The Inspector shows one file on every server.
+need previews, markers, chapter thumbnails, loudness or voice activity. The Inspector shows one file on every server.
 
 ### Runs when and where you choose
 
@@ -111,7 +112,7 @@ Everything else is in the [guides](docs/guides.md).
 
 ## Where it fits
 
-Plex Skip Intro and Skip Credits markers, [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails) and [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) write Plex's database, so they need this app on the Plex machine or a [Plex database node](docs/remote-nodes.md) beside it.
+Plex Skip Intro and Skip Credits markers, [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails), [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) and [voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/) write Plex's database, so they need this app on the Plex machine or a [Plex database node](docs/remote-nodes.md) beside it.
 
 This app sits next to Sonarr, Radarr and Tdarr and takes over the server's own preview job. Once it runs, the server's own
 generation is the same work done twice. The [Setup Health](docs/guides/previews-readiness.md) tab says which setting to
