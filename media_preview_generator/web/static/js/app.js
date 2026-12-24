@@ -873,6 +873,26 @@ function _queueReasonShort(text) {
 }
 window._queueReasonShort = _queueReasonShort;
 
+// What a queue row says a job is doing. A pending job's reason is cut to a few words that fit on one line, and
+// ``detail`` then holds the whole sentence.
+function _queuePhase(job) {
+    const progress = job.progress || {};
+    const activity = job.config?.resource_wait?.reason
+        || (['running', 'pending'].includes(job.status) ? progress.current_item : '');
+    const text = _dedupeActivityCount(activity, progress.processed_items, progress.total_items) || '';
+    const notStarted = job.status === 'pending' && !Number(progress.processed_items) && !(Number(progress.percent) > 0);
+    return text && notStarted ? { text: _queueReasonShort(text), detail: text } : { text, detail: '' };
+}
+
+// Every full render of the queue and every live progress event in between write the phase here.
+function _fillQueuePhase(el, { text, detail }) {
+    el.textContent = text;
+    el.classList.toggle('queue-phase-line', !!detail);
+    for (const [name, value] of Object.entries({ title: detail, 'aria-label': detail, tabindex: detail && '0' })) {
+        if (value) el.setAttribute(name, value);
+        else el.removeAttribute(name);
+    }
+}
 
 // ``{force: true}`` re-renders even while the pointer is over the queue: after the user's own Pause/Resume click has
 // landed, the hover guard would otherwise keep the row stale until the pointer moves away.
@@ -2418,14 +2438,11 @@ function updateJobQueue(force) {
             ? `<i class="bi bi-arrow-return-right job-follow-arrow" tabindex="0" data-bs-toggle="tooltip" title="${escapeHtml(followTip)}" aria-label="${escapeHtml(followTip)}"></i>` : '')
             + `<span class="queue-job-title">${escapeHtml(rowTitle) || 'All Libraries'}</span>` + _versionRerunInfoHtml(job);
         const wait = job.config?.resource_wait;
-        const activityText = wait?.reason || (['running', 'pending'].includes(job.status) ? job.progress.current_item : '');
-        const phaseText = _dedupeActivityCount(activityText, job.progress.processed_items, job.progress.total_items);
-        const queuedLine = job.status === 'pending' && !Number(job.progress.processed_items) && !Number(progress);
-        if (queuedLine && phaseText && !isWaitingRetryRow && !isWaitingWebhookRow && !isActiveRetryChain) progressCell = '';
-        const phase = !phaseText ? ''
-            : queuedLine
-                ? `<span class="queue-phase queue-phase-line text-body-secondary" tabindex="0" title="${escapeHtml(phaseText)}" aria-label="${escapeHtml(phaseText)}">${escapeHtml(_queueReasonShort(phaseText))}</span>`
-                : `<span class="queue-phase text-body-secondary">${escapeHtml(phaseText)}</span>`;
+        const phase = _queuePhase(job);
+        if (phase.detail && !isWaitingRetryRow && !isWaitingWebhookRow && !isActiveRetryChain) progressCell = '';
+        const phaseEl = document.createElement('span');
+        phaseEl.className = 'queue-phase text-body-secondary';
+        _fillQueuePhase(phaseEl, phase);
         html += `
             <tr id="job-row-${escapeHtml(job.id)}" class="job-row${followsId ? ' job-row-follow-up' : ''}${isFilesExpanded ? ' open' : ''}">
                 <td class="queue-select" data-label="Select">${_isSelectableJob(job) ? `<input type="checkbox" class="form-check-input job-select-cb" aria-label="Select job ${escapeHtml(job.id.substring(0, 8))}" data-job-id="${escapeHtml(job.id)}" onclick="event.stopPropagation()"${selectedJobIds.has(String(job.id)) ? ' checked' : ''}>` : ''}</td>
@@ -2436,7 +2453,7 @@ function updateJobQueue(force) {
                 </td>
                 <td class="queue-status" data-label="Status">${statusBadge}${retryLabel}</td>
                 <td class="queue-priority" data-label="Priority">${priorityCell}</td>
-                <td class="queue-progress-cell" data-label="Progress">${progressCell}${phase}</td>
+                <td class="queue-progress-cell" data-label="Progress">${progressCell}${phase.text ? phaseEl.outerHTML : ''}</td>
                 <td class="queue-created text-body-secondary" data-label="Created"><time datetime="${escapeHtml(job.created_at)}" title="${escapeHtml(formatDate(job.created_at))}">${created}</time></td>
                 <td class="queue-actions" data-label="Actions">${actionButtons}</td>
             </tr>`;
@@ -2582,7 +2599,7 @@ function updateJobProgress(jobId, progress, publishers) {
         const checked = row.querySelector('[data-queue-checked]');
         if (checked) checked.textContent = `${Number(job.progress.processed_items || 0).toLocaleString()} / ${Number(job.progress.total_items || 0).toLocaleString()} checked`;
         const phase = row.querySelector('.queue-phase:not([data-queue-checked])');
-        if (phase) phase.textContent = job.config?.resource_wait?.reason || _dedupeActivityCount(job.progress.current_item, job.progress.processed_items, job.progress.total_items) || '';
+        if (phase) _fillQueuePhase(phase, _queuePhase(job));
     }
     const detail = document.getElementById('job-detail-' + jobId);
     const activity = detail?.querySelector('.job-current-activity p');
