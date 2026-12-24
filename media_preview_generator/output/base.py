@@ -107,10 +107,6 @@ class OutputAdapter(ABC):
         the server (Emby sidecar, Jellyfin trickplay) accept ``None``
         unconditionally. Plex hashes the local file when it has no server (or the
         bundle isn't trusted to use the server's hash) and also accepts ``None``.
-
-        Implementations may raise ``LibraryNotYetIndexedError`` when the
-        server has not yet ingested the item the adapter needs metadata for;
-        the dispatcher routes such failures into the slow-backoff retry queue.
         """
 
     @abstractmethod
@@ -121,9 +117,7 @@ class OutputAdapter(ABC):
         :meth:`compute_output_paths` and must contain absolute paths. All
         intermediate directories must be created by the implementation.
         ``item_id`` is the same value that was passed to
-        :meth:`compute_output_paths` — adapters whose output format
-        embeds the id (e.g. Jellyfin's manifest, keyed by item id)
-        read it here.
+        :meth:`compute_output_paths`; no current adapter needs it to write.
         """
 
     def sweep_stale_write_temps(self, folder: Path) -> list[Path]:
