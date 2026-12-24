@@ -4824,13 +4824,6 @@ class TestCutShortServerLength:
         assert ours == [Marker(T.CREDITS, 1_000_000, self.PLEX_MS, ("credits_text",))]
         assert [(mtype, end) for mtype, _start, end in _served(db)] == [(T.CREDITS, self.PLEX_MS)]
 
-    def test_a_preview_marker_past_plexs_end_is_not_written(self, tmp_path):
-        past = Marker(T.PREVIEW, 3_000_000, self.FILE_MS, ("chapters",))
-
-        _db, ours = self._write(tmp_path, [INTRO, past])
-
-        assert ours == [INTRO]
-
     def test_the_intro_is_never_clamped(self, tmp_path):
         late_intro = Marker(T.INTRO, 1_100_000, 1_300_000, ("chapters",))
 

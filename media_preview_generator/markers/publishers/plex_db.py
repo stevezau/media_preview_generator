@@ -1091,19 +1091,18 @@ def _fit_to_server_length(
     file_size: int | None,
 ) -> list[Marker]:
     """The markers Plex can show for an item whose file it measured much shorter than the length the file states (a
-    cut-short download): credits and preview markers past Plex's end are left out, and those running past it end there.
-    Plex's end is the longest length among the parts being published, and only where that part's size is the file's
-    size now (Plex's length of a file since replaced is stale). Nothing changes when Plex has no length, can't say
-    which file it measured, or agrees.
+    cut-short download): credits past Plex's end are left out, and those running past it end there. Plex's end is the
+    longest length among the parts being published, and only where that part's size is the file's size now (Plex's
+    length of a file since replaced is stale). Nothing changes when Plex has no length, can't say which file it
+    measured, or agrees.
     """
     if not file_size:
         return wanted
     server_ms = max((p.duration_ms or 0 for p in parts if p.id in calling_part_ids and p.size == file_size), default=0)
     if not server_ms or not is_cut_short(server_ms / 1000.0, (file_duration_ms or 0) / 1000.0):
         return wanted
-    ends_at_server = {MarkerType.CREDITS, MarkerType.PREVIEW}
-    fitted = fit_markers_to_end([m for m in wanted if m.type in ends_at_server], server_ms)
-    return [m for m in wanted if m.type not in ends_at_server] + fitted
+    fitted = fit_markers_to_end([m for m in wanted if m.type is MarkerType.CREDITS], server_ms)
+    return [m for m in wanted if m.type is not MarkerType.CREDITS] + fitted
 
 
 def _same_extra_data(a: str | None, b: str | None) -> bool:
