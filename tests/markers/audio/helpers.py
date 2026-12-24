@@ -3,16 +3,20 @@ the matcher helpers the guard and opening tests share."""
 
 from __future__ import annotations
 
+import os
 import re
 import zlib
 from dataclasses import dataclass
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 
 from media_preview_generator.markers.audio import POINT_S, fingerprint, season
 from media_preview_generator.markers.audio.matcher import IntroSegment, file_hits, intro_for
+from media_preview_generator.markers.models import FileIdentity
 from media_preview_generator.markers.probe import MediaProbe
+from media_preview_generator.markers.store import FileRecord, MarkerStore
 
 DUR = 1_321_472
 # Why an intro only IntroDB answered for is left undecided (``decide._lone_answer_reason``).
@@ -142,6 +146,15 @@ class Audio:
     def __exit__(self, *exc):
         for p in self._patches:
             p.stop()
+
+
+def record(store: MarkerStore, path: str, *, size: int = 100) -> FileRecord:
+    """A stored record of an episode, whose file is written when there is none."""
+    if not os.path.exists(path):
+        Path(path).write_bytes(b"x" * size)
+    st = os.stat(path)
+    identity = FileIdentity(path, st.st_size, st.st_mtime_ns)
+    return store.upsert_file(identity, duration_ms=DUR, season_key=os.path.dirname(path), is_movie=False)
 
 
 def season_spec():

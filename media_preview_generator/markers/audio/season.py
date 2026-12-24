@@ -51,7 +51,10 @@ from ..decide import (
     LISTED_TITLES_REASON,
     LISTING_MOVED_REASON,
     MAX_INTRO_MS,
+    MIN_ONLINE_INTRO_AT_START_MS,
     MIN_SEASON_OPENINGS,
+    MIN_SHORT_OPENING_MS,
+    ONLINE_LOGO_BEFORE_MS,
     PLAYS_LATER_REASON,
     SEASON_CONFIRMED_REASONS,
     DecisionStatus,
@@ -144,13 +147,14 @@ _RETIMED_TO = {FILM_FPS: 1, PAL_FPS: 2}
 # Earth), and 11 of the 12 shorter ones season audio took on the labelled sets were one. One starting in the first 30 s
 # must end on the same picture in the episodes it repeats in (end_picture); and every one needs a dense core: in the
 # median partner, 8 s where the two recordings match with gaps of at most 4 points (an ident followed by a music bed,
-# merged by the matcher's 3.5 s gap bridge, has none).
-FILE_START_S = 2.0
-MIN_FILE_START_LENGTH_S = 20.0
+# merged by the matcher's 3.5 s gap bridge, has none). The decision rules take an online listing for a logo by the same
+# limits (``decide.is_short_opening``).
+FILE_START_S = ONLINE_LOGO_BEFORE_MS / 1000
+MIN_FILE_START_LENGTH_S = MIN_ONLINE_INTRO_AT_START_MS / 1000
 # Some shows do open the file on a title sequence that short (Futurama 16 s, Bob's Burgers 19 s, Peppa Pig 14 s), and
 # nothing in one episode's audio tells it from a logo. One of at least 10 s is answered when the walk finds nothing
 # else; the decision rules never publish it on this answer alone (``decide.without_audio_openings``).
-MIN_SHORT_OPENING_S = 10.0
+MIN_SHORT_OPENING_S = MIN_SHORT_OPENING_MS / 1000
 # Some of those are only the first part of the titles: clips of the episode play over the middle, or over the end, so
 # half the season doesn't share the rest (Top Gear: 0-17 s, clips, 27-32 s; four episodes play them straight through).
 # The show's other seasons tell where the titles end: a season's episodes can share a presenter's introduction after a
@@ -161,8 +165,8 @@ RETURN_MAX_GAP_S = 20.0
 # logos just under 20 s often fades out a second or two later (Gangs of London, Wrong Side of the Tracks).
 MIN_LONGER_S = 5.0
 # An opening that starts later than the file's first 2 s counts on its own, but can be the first part of titles too (Top
-# Gear S22E01, after 3.6 s of a channel's ident): the other seasons end one that starts within this. In a
-# whole library 10 s instead of 2 s changed four files, all of that show.
+# Gear S22E01, after 3.6 s of a channel's ident): the other seasons end one that starts within this, in their own files
+# too. In a whole library 10 s instead of 2 s changed four files, all of that show.
 MAX_COMPLETED_START_S = 10.0
 # An opening the season's own checks turned down (no dense core, no quorum, another end picture) can still be the first
 # part of titles, but only clips tell: with less than this before the rest, it is the next logo.
@@ -192,6 +196,8 @@ PIECE_MAX_END_SHIFT_S = 3.0
 # more episodes must open on them where a scene comes first.
 SEASON_END_TOLERANCE_S = 3.0
 MIN_OPENINGS_AFTER_A_SCENE = 3
+# How much of the other episodes' openings is compared to find those moments, past the ``FILE_START_S`` they start within.
+FIRST_MOMENTS_S = 10.0
 # How far past an opening's end its frames are read: far enough for every rule, so that most openings are read once.
 NAME_READ_FURTHER_S = SEASON_END_TOLERANCE_S - title_text.PAST_END_S
 MAX_SIBLINGS_ASKED = 12
@@ -234,6 +240,10 @@ UNREADABLE_MEMBER_RETRY = timedelta(days=1)
 # before an anime's title card.
 MIN_KNOWN_TITLES_S = 6.0
 KNOWN_TITLES_SHARE = 0.5
+# How far the stretches two files share may move against each other and still be one title sequence talked over in between
+# (:func:`_longest_in_step`). Looser than ``PIECE_MAX_SHIFT_CHANGE_S``: that finds titles nothing else tells, while here
+# the other file's part is an intro already, or people listed this file's.
+IN_STEP_MAX_SHIFT_CHANGE_S = 1.0
 THEIR_END_TOLERANCE_S = 2.0
 OPENS_INSIDE_SHARE = 0.25
 # Where not even that finds an intro, the season's other intros are looked for by their pictures
@@ -258,11 +268,17 @@ _PICTURES_AT_ONCE_S = 60.0
 LISTED_TITLES_SLACK_MS = 5000
 # Titles listed past what the opening's fingerprint covers are fingerprinted where they are listed (:func:`listed_spots`):
 # this far either side, so their real edges are heard (Silo S03E10 plays 14 s past the listed end, Dr. STONE S01E06
-# starts 23 s before the listed start), on a grid this coarse so a listing that moves a little online isn't read again,
-# and no more stretches than this of one file.
+# starts 23 s before the listed start), and no more stretches than this of one file.
 LISTED_SPOT_SLACK_S = 30
-LISTED_SPOT_GRID_S = 30
 MAX_LISTED_SPOTS = 3
+# What is read around listed titles or the season's other intros starts and ends on whole multiples of this
+# (:func:`_on_the_grid`), so that one which moves a little, or another found since, rarely makes it read again.
+READ_GRID_S = 30.0
+# Titles heard to within this of the edge of what was compared may go on past it.
+AT_THE_EDGE_MS = 2_000
+# A listing that shares no more than this with the titles season audio heard is of another part of the file
+# (:func:`_contradicted`): listed times are some seconds off at either end.
+ELSEWHERE_MAX_OVERLAP_MS = 5_000
 # How many other episodes must play titles that start there when they aren't known as those episodes' own intro (:func:`listed_titles`):
 # a scene's music comes back in one or two (Tell Me Lies S01E04).
 MIN_HEARD_PAST_OPENING = 3
@@ -885,6 +901,18 @@ def _block_segment(pieces: Sequence[IntroCandidate]) -> IntroSegment:
     return IntroSegment(pieces[0].segment.start_s, pieces[-1].segment.end_s, min(p.segment.support for p in pieces))
 
 
+def _opens_like_a_logo(start_s: float, end_s: float, titles_from_s: float = MIN_FILE_START_LENGTH_S) -> bool:
+    """Whether a stretch opens the file and is too short for titles there (``titles_from_s``), so that it can be a logo
+    or a promo."""
+    return start_s < FILE_START_S and end_s - start_s < titles_from_s
+
+
+def _told_like_a_logo(told: tuple[int, int]) -> bool:
+    """:func:`_opens_like_a_logo` for titles in whole ms, compared as they are: 20 s exactly can come out just under in
+    seconds."""
+    return told[0] < ONLINE_LOGO_BEFORE_MS and told[1] - told[0] < MIN_ONLINE_INTRO_AT_START_MS
+
+
 def _passes_stretch_guards(
     target: str,
     pieces: Sequence[IntroCandidate],
@@ -898,7 +926,7 @@ def _passes_stretch_guards(
     segment = _block_segment(pieces)
     if end_s is not None:
         segment = segment._replace(end_s=end_s)
-    if segment.start_s < FILE_START_S and segment.end_s - segment.start_s < min_file_start_s:
+    if _opens_like_a_logo(segment.start_s, segment.end_s, min_file_start_s):
         return False
     if cut_by_window(segment, points[target]):
         return False
@@ -1112,7 +1140,7 @@ def titles_end_s(
         start, or nothing after it.
     """
     first, rest = _parts_shared(_head(points), opening, _head(other))
-    if first is None or first.b_start_s > MIN_SHORT_OPENING_S:
+    if first is None or first.b_start_s > MAX_COMPLETED_START_S:
         return None
     if after_clips:
         return rest.a_end_s if rest is not None and rest.a_start_s - opening.end_s >= MIN_CLIPS_S else None
@@ -1137,7 +1165,7 @@ def turned_down_opening(target: str, files: Sequence[str], points: Mapping[str, 
     shared: dict[tuple[int, int] | None, Run] = {}
     for path in files:
         for run in pair_runs(own, _head(points[path]), MIN_SHORT_OPENING_S) if path != target else ():
-            if run.a_start_s < FILE_START_S and run.a_end_s - run.a_start_s < MIN_FILE_START_LENGTH_S:
+            if _opens_like_a_logo(run.a_start_s, run.a_end_s):
                 shared[season_and_episode(path)] = run
     shared.pop(season_and_episode(target), None)
     if len(shared) < MIN_SEASON_OPENINGS:
@@ -1248,7 +1276,7 @@ def season_titles(
         than ``MIN_SEASON_OPENINGS`` do (``MIN_OPENINGS_AFTER_A_SCENE`` where it isn't the file's start) or have one.
     """
     own, heads = own[: round(LATER_TITLES_WITHIN_S / POINT_S)], [_head(sibling) for sibling in siblings]
-    moments = round((FILE_START_S + MIN_SHORT_OPENING_S) / POINT_S)
+    moments = round((FILE_START_S + FIRST_MOMENTS_S) / POINT_S)
     starts = [
         (run.a_start_s - run.b_start_s, n)
         for n, head in enumerate(heads)
@@ -1880,21 +1908,25 @@ def listed_spots(ctx: PipelineContext, rec: FileRecord) -> tuple[tuple[float, fl
     if rec.season_key is None or not rec.duration_ms or season_and_episode(rec.canonical_path) is None:
         return ()
     covered_ms = window_s(rec.duration_ms) * 1000
-    spans: list[list[int]] = []
+    spans: list[list[float]] = []
     for c in _intro_listings(rec, _enabled_evidence(ctx, rec)):
         end_ms = resolve_end_ms(c, rec.duration_ms)
         if end_ms <= covered_ms or end_ms - c.start_ms < MIN_KNOWN_TITLES_S * 1000:
             continue
-        first = math.floor((c.start_ms / 1000 - LISTED_SPOT_SLACK_S) / LISTED_SPOT_GRID_S) * LISTED_SPOT_GRID_S
-        last = math.ceil((end_ms / 1000 + LISTED_SPOT_SLACK_S) / LISTED_SPOT_GRID_S) * LISTED_SPOT_GRID_S
-        spans.append([max(0, first), min(rec.duration_ms // 1000, last)])
-    merged: list[list[int]] = []
+        first, last = _on_the_grid(c.start_ms / 1000 - LISTED_SPOT_SLACK_S, end_ms / 1000 + LISTED_SPOT_SLACK_S)
+        spans.append([max(0.0, first), min(float(rec.duration_ms // 1000), last)])
+    merged: list[list[float]] = []
     for first, last in sorted(spans):
         if merged and first <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], last)
         else:
             merged.append([first, last])
-    return tuple((float(first), float(last - first)) for first, last in merged[:MAX_LISTED_SPOTS])
+    return tuple((first, last - first) for first, last in merged[:MAX_LISTED_SPOTS])
+
+
+def _on_the_grid(first_s: float, last_s: float) -> tuple[float, float]:
+    """A stretch to read, widened to whole multiples of ``READ_GRID_S``."""
+    return READ_GRID_S * math.floor(first_s / READ_GRID_S), READ_GRID_S * math.ceil(last_s / READ_GRID_S)
 
 
 def _listened_mark(ctx: PipelineContext, rec: FileRecord, view: _SeasonView) -> str:
@@ -2286,11 +2318,6 @@ def _compared_by_pictures(
     return _Pictured(compared, shown)
 
 
-def _opens_like_a_logo(start_s: float, end_s: float) -> bool:
-    """Whether a stretch opens the file and is short enough to be a logo or a promo."""
-    return start_s < FILE_START_S and end_s - start_s < MIN_FILE_START_LENGTH_S
-
-
 def pictured_titles(ctx: PipelineContext, rec: FileRecord) -> Candidate | None:
     """The titles of an episode as :func:`known_titles`, told by their pictures: a presenter talks over their sound, or
     this file has other music. They stay as those do.
@@ -2357,7 +2384,7 @@ def _without_promo(heard: list[tuple[float, float]], only_part_of: int) -> list[
     have it as theirs: a channel's promo that people took for the intro of a few episodes opens the longer ones of the
     others (The Simpsons)."""
     told = _where_two_agree(heard)
-    if told is None or told[0] >= FILE_START_S * 1000 or told[1] - told[0] >= MIN_FILE_START_LENGTH_S * 1000:
+    if told is None or not _told_like_a_logo(told):
         return heard
     others = [span for span in heard if abs(span[1] - told[1] / 1000) > PIECE_END_TOLERANCE_S]
     return others if len(heard) - len(others) < only_part_of else heard
@@ -2489,12 +2516,12 @@ def listed_titles(
         if told is None and (late or known_titles(ctx, rec) is None):  # those are an intro before 35% of the file
             told = _where_most_agree(shared, span, own[0])
             # What runs to the edge of what was compared goes on: the listing is timed on another release (Pokémon).
-            at_the_edge = told is not None and min(told[0] - around[0], around[1] - told[1]) < SAME_SHIFT_MS
+            at_the_edge = told is not None and min(told[0] - around[0], around[1] - told[1]) < AT_THE_EDGE_MS
             if at_the_edge and around != wider:
                 told = _where_most_agree(_shared(ctx, rec, wider, paths), span, own[0]) or told
         if told is None and before is not None and len({episode for episode, _ in shared}) < MIN_SEASON_OPENINGS:
             told = before.start_ms, before.end_ms
-        if told is not None and (told[0] >= FILE_START_S * 1000 or told[1] - told[0] >= MIN_FILE_START_LENGTH_S * 1000):
+        if told is not None and not _told_like_a_logo(told):
             return Candidate(MarkerType.INTRO, *told, Source.SEASON_AUDIO, shows_name=True)
     return None
 
@@ -2607,7 +2634,11 @@ def _longest_in_step(runs: Sequence[Run]) -> list[Run]:
     over in between."""
     return max(
         (
-            [run for run in runs if abs((run.a_start_s - run.b_start_s) - (at.a_start_s - at.b_start_s)) <= 1]
+            [
+                run
+                for run in runs
+                if abs((run.a_start_s - run.b_start_s) - (at.a_start_s - at.b_start_s)) <= IN_STEP_MAX_SHIFT_CHANGE_S
+            ]
             for at in runs
         ),
         key=lambda alike: sum(run.a_end_s - run.a_start_s for run in alike),
@@ -3757,7 +3788,7 @@ def _contradicted(ctx: PipelineContext, rec: FileRecord, heard: IntroSegment, fo
         return None
     enabled, duration_ms, end_ms = ctx.settings.ordered_enabled_sources(), rec.duration_ms or 0, cast(int, found.end_ms)
     elsewhere = any(
-        min(resolve_end_ms(c, duration_ms), end_ms) - max(c.start_ms, found.start_ms) <= INTRO_END_TOLERANCE_MS
+        min(resolve_end_ms(c, duration_ms), end_ms) - max(c.start_ms, found.start_ms) <= ELSEWHERE_MAX_OVERLAP_MS
         for c in _listed_now(ctx, rec)
     )
     agrees = any(
@@ -3916,9 +3947,9 @@ def _pictures_wanted(
     if own is None or own[0] > first_s or own[0] + own[1] < last_s:
         if left_out(rec) or last_s <= first_s:
             return None
-        # Whole half minutes, and all that was read before: another intro found since rarely makes it read again.
-        first_s = 30.0 * math.floor(min(first_s, own[0] if own else first_s) / 30)
-        last_s = 30.0 * math.ceil(max(last_s, own[0] + own[1] if own else last_s) / 30)
+        if own is not None:  # all that was read before too
+            first_s, last_s = min(first_s, own[0]), max(last_s, own[0] + own[1])
+        first_s, last_s = _on_the_grid(first_s, last_s)
         return _PicturesWanted(rec, _OPENING_PICTURES, first_s, last_s - first_s)
     if _compared_by_pictures(ctx, rec, intros).told() is not None:
         return None
