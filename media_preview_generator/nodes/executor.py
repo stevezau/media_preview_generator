@@ -1,7 +1,7 @@
 """Runs one heavy step on a node for a remote worker: start, poll, log lines, cancel, pause, errors.
 
-A remote worker is an ordinary worker whose thread carries a :class:`Placement` (:func:`placed_on`). Each of the five
-call sites that run a heavy step asks :func:`current_placement` and either calls the local function or hands the same
+A remote worker is an ordinary worker whose thread carries a :class:`Placement` (:func:`placed_on`). Each call
+site that runs a heavy step asks :func:`current_placement` and either calls the local function or hands the same
 arguments to ``nodes.remote_ops``, which runs the op here with :func:`run_on_node` and turns its answer back into what
 the local function returns.
 
@@ -26,6 +26,7 @@ from typing import Any, NamedTuple
 from loguru import logger
 
 from ..logging_config import per_file_logger
+from ..markers.freeze import Freeze
 from ..processing.generator import FALLBACK_CODEC, FALLBACK_HWACCEL, CodecNotSupportedError
 from ..shutdown import is_shutting_down, request_shutdown
 from . import protocol
@@ -465,10 +466,9 @@ class _TaskRun:
 
     def _add_held(self, seconds: float) -> None:
         # A shared markers Freeze carries the time held, so deadlines the app keeps across steps move out by a pause
-        # that happened on the node, as by one held here.
-        held = getattr(self._pause_check, "held_s", None)
-        if isinstance(held, float):
-            self._pause_check.held_s = held + seconds  # type: ignore[union-attr]
+        # that happened on the node, as by one held here. A plain callable has no deadline to move.
+        if isinstance(self._pause_check, Freeze):
+            self._pause_check.held_s += seconds
 
     def _controls_changed(self) -> bool:
         if self._cancel_seen_at is not None:
@@ -809,7 +809,7 @@ def cancel_running_tasks(budget_s: float = STOP_DELETE_BUDGET_S) -> int:
     threads = [thread for thread in started if thread is not None]
     for thread in threads:
         thread.join(max(0.0, deadline - time.monotonic()))
-    return len(runs)
+    return len(threads)
 
 
 def run_on_node(
