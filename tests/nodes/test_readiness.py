@@ -7,8 +7,9 @@ import dataclasses
 import pytest
 
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
+from media_preview_generator.nodes import mappings as nm
 from media_preview_generator.nodes import registry as reg
-from media_preview_generator.nodes.protocol import ROLE_PLEX_DB, ROLE_WORKER
+from media_preview_generator.nodes.protocol import ROLE_PLEX_DB, ROLE_WORKER, PathMapping
 from media_preview_generator.nodes.readiness import UPDATE_DOCS_URL, node_readiness, to_fix
 from media_preview_generator.nodes.server.plex_db import AGENT_VERSION
 
@@ -236,6 +237,8 @@ def test_no_explanation_carries_library_data():
             {**library, "checked": 1, "ok": False, "suggestion": {"from": evil, "to": evil}},
             {**library, "checked": 0, "ok": False},
             {**library, "checked": 0, "ok": False, "empty": True},
+            {**library, "checked": 0, "ok": False, "mapped": False},
+            {**library, "checked": 1, "ok": False, "unreadable": True},
         ]
     }
     envelope = _envelope(_details(access=access))
@@ -292,6 +295,88 @@ def test_a_skipped_library_with_two_folders_counts_once():
     ]  # fmt: skip
     row = _check(_envelope(_details(access={"libraries": skipped})), "node_access_skipped")
     assert (row["label"], row["reason"]) == ("1 library skipped: this app can't open it", "Home · Kids")
+
+
+class _SeesEverything:
+    """A node that finds every file Test access asks it for."""
+
+    def access_check(self, mappings, files):
+        return {"results": [{"path": f["path"], "ok": True} for f in files], "nearby": {}}
+
+
+def _tested(tmp_path, rows: list[str], *, videos: tuple[str, ...]) -> dict:
+    """What Test access itself answers for Home's Movies and Anime libraries, with a mapping for each of ``rows``."""
+    for video in videos:
+        path = tmp_path / video
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+    server = {
+        "id": "p1",
+        "type": "plex",
+        "name": "Home",
+        "url": "http://plex:32400",
+        "libraries": [
+            {"id": str(i), "name": name, "remote_paths": [str(tmp_path / name)]}
+            for i, name in enumerate(("Movies", "Anime"))
+        ],
+    }
+    mappings = [PathMapping(str(tmp_path / row), f"/mnt/{row}") for row in rows]
+    return nm.run_test_access(_SeesEverything(), mappings, [server], node_name="nuc")
+
+
+def test_a_library_not_mapped_on_the_node_is_not_one_this_app_cant_open(tmp_path):
+    """Anime, left unmapped on purpose, read "skipped: this app can't open it" with a link to fix it on Servers."""
+    access = _tested(tmp_path, ["Movies"], videos=("Movies/a.mkv", "Anime/b.mkv"))
+    envelope = _envelope(_details(access=access))
+    rows = _section(envelope, "node_media_access")["checks"]
+    assert [(r["id"], r["ok"]) for r in rows] == [("node_access_0", True), ("node_access_unmapped", False)]
+    note = rows[1]
+    assert (note["label"], note["severity"], note["informational"], note["reason"]) == (
+        "1 library is not mapped on this node",
+        "info",
+        True,
+        "Home · Anime",
+    )
+    assert not {"help_url", "help_label", "fix_tab", "fix_where"} & set(note)
+    assert envelope["overall_ok"] is True
+
+
+def test_unmapped_libraries_share_one_note_and_a_library_with_two_folders_counts_once():
+    unmapped = [
+        {"server": "Home", "library": library, "app_root": root, "mapped": False, "checked": 0, "ok": False,
+         "files": [], "error": "Not mapped on nuc. Other workers take its files.", "empty": False,
+         "unreadable": False}
+        for library, root in (("Anime", "/a"), ("Anime", "/a-old"), ("Kids", "/k"))
+    ]  # fmt: skip
+    note = _check(_envelope(_details(access={"libraries": unmapped})), "node_access_unmapped")
+    assert (note["label"], note["reason"]) == ("2 libraries are not mapped on this node", "Home · Anime, Home · Kids")
+
+
+@pytest.mark.parametrize(
+    ("videos", "checked"), [((), 0), (("Movies/A/a.mkv",), 1)], ids=["no_file_sampled", "other_folder_gave_files"]
+)
+def test_a_mapped_folder_this_app_cant_open_is_a_must_fix_on_this_apps_side(tmp_path, videos, checked):
+    """Test access fails for it, but Setup Health showed a neutral note, or blamed the node when another folder of
+    the library gave files."""
+    access = _tested(tmp_path, ["Movies/A", "Movies/B", "Anime"], videos=(*videos, "Anime/b.mkv"))
+    movies = access["libraries"][0]
+    assert (movies["checked"], movies["unreadable"]) == (checked, True)
+    assert reg.access_passed(access) is False
+
+    envelope = _envelope(_details(access=access))
+
+    rows = _section(envelope, "node_media_access")["checks"]
+    assert [r["id"] for r in rows] == ["node_access_0", "node_access_1"]
+    row = rows[0]
+    assert (row["ok"], row["severity"], row["label"]) == (
+        False,
+        "critical",
+        "Home · Movies: this app can't read one of its mapped folders",
+    )
+    assert row["reason"] == movies["error"] and row["reason"].startswith("This app can't open ")
+    assert (row["fix_tab"], row["fix_label"]) == ("media", "Open Media")
+    assert not {"suggestion", "help_url"} & set(row)
+    assert envelope["overall_ok"] is False
 
 
 def test_an_empty_library_is_not_a_problem():

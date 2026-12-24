@@ -22,6 +22,11 @@ from ..markers.readiness import CRITICAL, RECOMMENDED
 from ..markers.readiness import _row as readiness_row
 from . import protocol
 from .registry import (
+    ACCESS_EMPTY,
+    ACCESS_OK,
+    ACCESS_SKIPPED,
+    ACCESS_UNMAPPED,
+    ACCESS_UNREADABLE,
     OFFLINE_NOT_A_NODE,
     OFFLINE_RATE_LIMITED,
     OFFLINE_RESTARTING,
@@ -38,6 +43,7 @@ from .registry import (
     STATE_UPDATE_NEEDED,
     NodeDetails,
     NodeView,
+    library_outcome,
     no_id_reason,
 )
 
@@ -324,12 +330,19 @@ def _media_access(details: NodeDetails) -> list[dict[str, Any]]:
             )
         )
         return rows
+    # A result is one folder, so a library with two folders is counted once in each note.
     skipped: list[str] = []
+    unmapped: list[str] = []
     for index, lib in enumerate(result.get("libraries") or []):
         if not isinstance(lib, dict):
             continue
         label = f"{lib.get('server')} · {lib.get('library')}"
-        if not lib.get("checked") and lib.get("empty"):
+        outcome = library_outcome(lib)
+        if outcome in (ACCESS_SKIPPED, ACCESS_UNMAPPED):
+            noted = skipped if outcome == ACCESS_SKIPPED else unmapped
+            if label not in noted:
+                noted.append(label)
+        elif outcome == ACCESS_EMPTY:
             rows.append(
                 _row(
                     f"node_access_{index}",
@@ -340,56 +353,74 @@ def _media_access(details: NodeDetails) -> list[dict[str, Any]]:
                     "nothing to ask the node about.",
                 )
             )
-            continue
-        if not lib.get("checked"):
-            # Nothing was sampled: this app can't open the folder itself or timed out reading it, so the node was
-            # never asked. It isn't the node's problem, so all of them share one neutral line below. A result is one
-            # folder, so a library with two folders is counted once.
-            if label not in skipped:
-                skipped.append(label)
-            continue
-        ok = bool(lib.get("ok"))
-        missing = [f for f in lib.get("files") or [] if isinstance(f, dict) and not f.get("ok")]
-        reason = None
-        if not ok:
-            reason = lib.get("error") or (missing[0].get("message") if missing else None)
-        suggestion = lib.get("suggestion") if isinstance(lib.get("suggestion"), dict) else None
+        elif outcome == ACCESS_UNREADABLE:
+            rows.append(
+                _row(
+                    f"node_access_{index}",
+                    f"{label}: this app can't read one of its mapped folders",
+                    severity=CRITICAL,
+                    ok=False,
+                    explanation="Test access reads a few files in each mapped folder itself before it asks the node "
+                    "for them. Check that the mapping names the right folder and that this app can open it.",
+                    reason=lib.get("error"),
+                    fix_tab=TAB_MEDIA,
+                    fix_label="Open Media",
+                )
+            )
+        else:
+            rows.append(_sampled_library(f"node_access_{index}", label, lib, ok=outcome == ACCESS_OK))
+    if skipped:
+        # This app can't open the folder itself or timed out reading it, so the node was never asked.
+        count = len(skipped)
         rows.append(
-            _row(
-                f"node_access_{index}",
-                f"{label}: the node sees its files" if ok else f"{label}: the node can't see its files",
-                severity=CRITICAL,
-                ok=ok,
-                # The explanation is shown as HTML, so it stays literal; the folder, a media server's path that nobody
-                # escapes, goes in the tooltip, which the page escapes.
-                explanation="Test access checked a few files from this library through this node's folder mappings.",
-                tooltip=f"Checked {lib.get('checked', 0)} file(s) under {lib.get('app_root')}.",
-                current=suggestion.get("from") if suggestion else None,
-                recommended=suggestion.get("to") if suggestion else None,
-                reason=reason,
-                fix_tab=TAB_MEDIA,
-                fix_label="Use the suggested path" if suggestion else "Open Media",
-                suggestion={**suggestion, "app_root": lib.get("app_root")} if suggestion else None,
+            _note(
+                "node_access_skipped",
+                f"{count} {'library' if count == 1 else 'libraries'} skipped: this app can't open "
+                f"{'it' if count == 1 else 'them'}",
+                explanation="Test access needs a file this app sees to ask the node for, so these weren't tested. "
+                "That is about this app's own access to them, not the node: fix it on Servers.",
+                reason=", ".join(skipped),
+                help_url=SERVERS_URL,
+                help_label="Fix on Servers",
             )
         )
-    if skipped:
-        count = len(skipped)
-        row = _row(
-            "node_access_skipped",
-            f"{count} {'library' if count == 1 else 'libraries'} skipped: this app can't open "
-            f"{'it' if count == 1 else 'them'}",
-            severity=INFO,
-            ok=False,
-            explanation="Test access needs a file this app sees to ask the node for, so these weren't tested. That is "
-            "about this app's own access to them, not the node: fix it on Servers.",
-            reason=", ".join(skipped),
-            help_url=SERVERS_URL,
-            help_label="Fix on Servers",
+    if unmapped:
+        count = len(unmapped)
+        rows.append(
+            _note(
+                "node_access_unmapped",
+                f"{count} {'library is' if count == 1 else 'libraries are'} not mapped on this node",
+                explanation="This node is sent no files from a library it has no folder mapping for. Other workers "
+                "take them.",
+                reason=", ".join(unmapped),
+            )
         )
-        # A note, not a problem of the node: shown on its own line, outside the Must fix / Recommended buckets.
-        row["informational"] = True
-        rows.append(row)
     return rows
+
+
+def _sampled_library(check_id: str, label: str, lib: dict[str, Any], *, ok: bool) -> dict[str, Any]:
+    """The row of a library whose files the node was asked for; ``ok`` when it saw them all."""
+    missing = [f for f in lib.get("files") or [] if isinstance(f, dict) and not f.get("ok")]
+    reason = None
+    if not ok:
+        reason = lib.get("error") or (missing[0].get("message") if missing else None)
+    suggestion = lib.get("suggestion") if isinstance(lib.get("suggestion"), dict) else None
+    return _row(
+        check_id,
+        f"{label}: the node sees its files" if ok else f"{label}: the node can't see its files",
+        severity=CRITICAL,
+        ok=ok,
+        # The explanation is shown as HTML, so it stays literal; the folder, a media server's path that nobody
+        # escapes, goes in the tooltip, which the page escapes.
+        explanation="Test access checked a few files from this library through this node's folder mappings.",
+        tooltip=f"Checked {lib.get('checked', 0)} file(s) under {lib.get('app_root')}.",
+        current=suggestion.get("from") if suggestion else None,
+        recommended=suggestion.get("to") if suggestion else None,
+        reason=reason,
+        fix_tab=TAB_MEDIA,
+        fix_label="Use the suggested path" if suggestion else "Open Media",
+        suggestion={**suggestion, "app_root": lib.get("app_root")} if suggestion else None,
+    )
 
 
 def _members_using(node_id: str, groups: object, resource: str | None = None) -> int:

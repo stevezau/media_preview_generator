@@ -58,6 +58,18 @@ OFFLINE_RATE_LIMITED = "rate_limited"
 # Why a worker node needs an update (``NodeView.cause``) when this app is the older side: this app is updated.
 UPDATE_APP_BEHIND = "app_behind"
 
+# What Test access found for one library folder (:func:`library_outcome`). Only "failed" is about the node.
+ACCESS_OK = "ok"
+ACCESS_FAILED = "failed"
+# A folder mapping inside the library names a folder this app itself can't open, or can't read in time.
+ACCESS_UNREADABLE = "unreadable"
+# No folder mapping covers it: other workers take its files.
+ACCESS_UNMAPPED = "unmapped"
+# No video in it yet.
+ACCESS_EMPTY = "empty"
+# This app can't open its folder, or can't read it in time, so the node was never asked.
+ACCESS_SKIPPED = "skipped"
+
 # States that raise a bell notification (``web.notifications``).
 ALERT_STATES = (
     STATE_OFFLINE,
@@ -1724,6 +1736,23 @@ class NodeRegistry:
             self._touch()
 
 
+def library_outcome(library: dict[str, Any]) -> str:
+    """What Test access found for one library folder, one of ``ACCESS_*``.
+
+    Read from the facts in the result, so a result saved by an earlier version of this app gives one too.
+
+    Args:
+        library: One entry of ``mappings.run_test_access``'s ``libraries``.
+    """
+    if library.get("mapped") is False:
+        return ACCESS_UNMAPPED
+    if library.get("unreadable"):
+        return ACCESS_UNREADABLE
+    if library.get("checked"):
+        return ACCESS_OK if library.get("ok") else ACCESS_FAILED
+    return ACCESS_EMPTY if library.get("empty") else ACCESS_SKIPPED
+
+
 def access_passed(result: object) -> bool:
     """Whether a Test access result saw every sampled file (and sampled at least one).
 
@@ -1731,11 +1760,8 @@ def access_passed(result: object) -> bool:
     """
     if not isinstance(result, dict):
         return False
-    libraries = [lib for lib in result.get("libraries") or [] if isinstance(lib, dict)]
-    if any(lib.get("unreadable") for lib in libraries):
-        return False
-    checked = [lib for lib in libraries if lib.get("checked")]
-    return bool(checked) and all(lib.get("ok") for lib in checked)
+    outcomes = {library_outcome(lib) for lib in result.get("libraries") or [] if isinstance(lib, dict)}
+    return ACCESS_OK in outcomes and not outcomes & {ACCESS_FAILED, ACCESS_UNREADABLE}
 
 
 _registry: NodeRegistry | None = None

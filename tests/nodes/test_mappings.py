@@ -807,16 +807,16 @@ class TestInnerRowsOneRule:
         return servers, rows, movies
 
     @pytest.mark.parametrize(
-        ("case", "passes", "error"),
+        ("case", "outcome", "error"),
         [
-            ("both_fine", True, None),
-            ("all_unreadable", False, "This app can't open {A}"),
-            ("one_of_two_unreadable", False, "This app can't open {B}"),
-            ("one_timed_out", False, "Timed out reading {B} (no answer within 0.5 s)"),
-            ("one_the_node_cant_see", False, None),
+            ("both_fine", reg.ACCESS_OK, None),
+            ("all_unreadable", reg.ACCESS_UNREADABLE, "This app can't open {A}"),
+            ("one_of_two_unreadable", reg.ACCESS_UNREADABLE, "This app can't open {B}"),
+            ("one_timed_out", reg.ACCESS_UNREADABLE, "Timed out reading {B} (no answer within 0.5 s)"),
+            ("one_the_node_cant_see", reg.ACCESS_FAILED, None),
         ],
     )
-    def test_both_checks_agree(self, tmp_path, monkeypatch, case, passes, error):
+    def test_both_checks_agree(self, tmp_path, monkeypatch, case, outcome, error):
         import threading
 
         servers, rows, movies = self._setup(tmp_path)
@@ -843,6 +843,8 @@ class TestInnerRowsOneRule:
             release.set()
 
         library = next(lib for lib in result["libraries"] if lib["library"] == "Movies")
+        passes = outcome == reg.ACCESS_OK
+        assert reg.library_outcome(library) == outcome
         assert (reg.access_passed(result), quick) == (passes, passes)
         assert library["ok"] is passes
         expected = error.format(A=movies / "A", B=movies / "B") if error else None
