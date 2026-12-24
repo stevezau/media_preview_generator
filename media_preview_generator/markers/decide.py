@@ -269,6 +269,14 @@ ONLINE_END_PAST_FILE_MS = 5_000
 # the episode's recap), not a contradiction (rule 14). A shift of a few seconds is two answers disagreeing about one
 # segment's edges (two other shows: season audio wrong), so it still disagrees.
 OTHER_RELEASE_MIN_SHIFT_MS = 15_000
+# A season audio intro one other episode supports may be only part of the opening when another source starts more than
+# this before it (:func:`_partial_season_match`). The same length of time as ``OTHER_RELEASE_MIN_SHIFT_MS``, which asks
+# whether two answers are one intro on two clocks.
+PARTIAL_MATCH_EARLIER_START_MS = 15_000
+# The least two sources must share for that part to count as the intro, where they start or end it too far apart to agree
+# (:func:`_part_both_have`, :func:`_part_the_sides_share`): a shorter part can be a logo (the one wrong one in 67 shows
+# was a 13 s logo). The same length as ``MIN_ONLINE_INTRO_AT_START_MS``, which asks whether one answer is a logo.
+MIN_SHARED_INTRO_MS = 20_000
 # Both must be at least this long: a short card matches a stretch of another length by chance (one episode,
 # a 16 s title card beside a 15 s season audio answer elsewhere). The show's name on screen in season audio's rules that
 # out (Top Gear S04E04: 21 s from the file's start, listed 20 s long and 30 s later).
@@ -1238,7 +1246,7 @@ def _text_starts_over(text: Candidate, winner: Candidate, ctx: DecisionContext) 
 def _partial_season_match(candidate: Candidate, confirmed: list[Candidate]) -> bool:
     """Whether a season audio intro may be only part of the opening, so it doesn't set an agreed intro's start (rule 4):
     one other episode supports it (:func:`support_of`), and an agreeing answer of another source that isn't a
-    server's marker starts more than ``OTHER_RELEASE_MIN_SHIFT_MS`` (15 s) before it. Two files can share only part of their
+    server's marker starts more than ``PARTIAL_MATCH_EARLIER_START_MS`` (15 s) before it. Two files can share only part of their
     opening (a season split over three disks left two episodes matched with each other alone, at 63-112 s of a 5-112 s
     title sequence IntroDB had right), where a stretch more episodes share is the opening itself.
     """
@@ -1247,7 +1255,7 @@ def _partial_season_match(candidate: Candidate, confirmed: list[Candidate]) -> b
     return any(
         c.source not in SERVER_SOURCES
         and _group(c) != _group(candidate)
-        and candidate.start_ms - c.start_ms > OTHER_RELEASE_MIN_SHIFT_MS
+        and candidate.start_ms - c.start_ms > PARTIAL_MATCH_EARLIER_START_MS
         for c in confirmed
     )
 
@@ -1778,7 +1786,7 @@ def _decide_from_single_source(mtype: MarkerType, sane: list[Candidate], ctx: De
 
 def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionContext) -> TypeDecision | None:
     """The intro of a file where season audio and another source have the same titles, but start or end them too far
-    apart to agree: the part they share, at least ``MIN_ONLINE_INTRO_AT_START_MS`` long, or ``MIN_SHORT_OPENING_MS`` (or
+    apart to agree: the part they share, at least ``MIN_SHARED_INTRO_MS`` long, or ``MIN_SHORT_OPENING_MS`` (or
     all of season audio's) with the show's name on screen in season audio's. People leave a cast card or a fade out of the titles, and season
     audio stops where a season's episodes stop sounding alike. Whichever of the two is right, what they share lies
     inside the titles. A server's own marker isn't such a source, and nothing is decided where a server has one: with
@@ -1798,7 +1806,7 @@ def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionConte
         return None
     shared = []
     for audio in (c for c in sane if c.source is Source.SEASON_AUDIO):
-        least_ms = MIN_ONLINE_INTRO_AT_START_MS
+        least_ms = MIN_SHARED_INTRO_MS
         if audio.shows_name:  # a title card can be shorter: then all of it must be listed
             least_ms = min(MIN_SHORT_OPENING_MS, resolve_end_ms(audio, ctx.duration_ms) - audio.start_ms)
         for other in (c for c in sane if _group(c) != _group(audio)):
@@ -2199,7 +2207,7 @@ def _part_the_sides_share(
     """An intro or credits whose agreeing sources contradict the file's chapter, or each other, with no read of the file
     to settle it: what the chapter and every answer of an agreeing pair have in common.
 
-    An intro is the part they share, at least ``MIN_ONLINE_INTRO_AT_START_MS`` long. Credits start at the latest start:
+    An intro is the part they share, at least ``MIN_SHARED_INTRO_MS`` long. Credits start at the latest start:
     an early one is on the last scene, a late one is somewhere in the roll. They end at the earliest end after it.
     A lone answer of the detector that reads this file counts too, while enough is left with it (Dark Matter S02E08: the
     chapter and the online answers run on past the titles, season audio stops with them).
@@ -2230,7 +2238,7 @@ def _part_the_sides_share(
         ends = [resolve_end_ms(c, ctx.duration_ms) for c in answers]
         if mtype is MarkerType.CREDITS:
             ends = [end for end in ends if end - start >= MIN_SEGMENT_MS]
-        if not ends or (mtype is MarkerType.INTRO and min(ends) - start < MIN_ONLINE_INTRO_AT_START_MS):
+        if not ends or (mtype is MarkerType.INTRO and min(ends) - start < MIN_SHARED_INTRO_MS):
             continue
         checked, other = (min(ends), start) if mtype is MarkerType.INTRO else (start, min(ends))
         marker = _composed_marker(mtype, checked, other, {c.source for c in answers}, ctx)
