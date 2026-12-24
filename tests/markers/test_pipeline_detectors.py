@@ -610,9 +610,9 @@ class TestAnotherJobsRunOfTheFile:
             release.wait(20)
             return [AUDIO_INTRO]
 
-        def hold(*, frozen: bool) -> None:
+        def hold(*, frozen: bool = False, freeze_check=None) -> None:
             holder = _ctx(store, reg, detectors=(_spec(blocking_detector),), settings_raw=INTRO_ONLY)
-            holder.freeze_check = lambda: frozen
+            holder.freeze_check = freeze_check or (lambda: frozen)
             thread = threading.Thread(
                 target=pipeline.process_item, args=(pipeline_helpers._item(media),), kwargs={"ctx": holder}, daemon=True
             )
@@ -685,6 +685,22 @@ class TestAnotherJobsRunOfTheFile:
         assert not thread.is_alive()
         assert time.monotonic() - started >= 0.6
         self._given_back(out, media, self.NEXT_RUN_ROW)
+
+    def test_a_holder_whose_freeze_check_fails_is_waited_for_and_the_failure_logged_once(
+        self, store, media, scene, monkeypatch, loguru_caplog
+    ):
+        # The waiter asks at every slice of its wait: one line says why it waits on, not one per slice.
+        monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_NO_RETRY_S", 0.5)
+        monkeypatch.setattr(pipeline, "_PATH_LOCK_SLICE_S", 0.05)
+        broken_check = MagicMock(side_effect=RuntimeError("tracker gone"))
+        scene.hold(freeze_check=broken_check)
+        out, thread = scene.wait_for_it(self._waiter(store, scene, retries=False))
+        thread.join(5)
+        assert not thread.is_alive()
+        self._given_back(out, media, self.NEXT_RUN_ROW)
+        assert broken_check.call_count > 1
+        said = [r for r in loguru_caplog.records if "Couldn't tell whether the job running" in r.getMessage()]
+        assert [(r.levelname, r.getMessage().endswith(": RuntimeError")) for r in said] == [("DEBUG", True)]
 
     def test_a_frozen_holder_with_a_retry_gets_the_file_back_at_once_with_the_retry(self, store, media, scene):
         scene.hold(frozen=True)
@@ -999,3 +1015,13 @@ def test_a_busy_message_from_an_older_node_is_reworded_when_this_job_retries_the
     ctx = SimpleNamespace(promise_busy_retry=lambda _path: True)
     message = f"Plex's database is busy; {node_wording}"
     assert _busy_wording(ctx, message, "/m/a.mkv") == f"Plex's database is busy; {RETRY_SOON}"
+
+
+def test_a_node_name_that_cant_be_read_is_left_out_of_the_line_and_the_reason_logged(loguru_caplog):
+    with patch("media_preview_generator.nodes.executor.placement_label", side_effect=RuntimeError("no placement")):
+        assert pipeline._node_label("NVIDIA", "cuda:0") == ""
+    (record,) = [r for r in loguru_caplog.records if "node" in r.getMessage()]
+    assert (record.levelname, record.getMessage()) == (
+        "DEBUG",
+        "Couldn't name the node for a job log line: RuntimeError",
+    )

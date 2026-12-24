@@ -734,13 +734,22 @@ _FILE_RUN_HOLDERS: dict[str, Callable[[], bool]] = {}
 _FILE_RUN_HOLDERS_GUARD = threading.Lock()
 
 
-def _holder_frozen(path: str) -> bool:
-    """Whether the run holding ``path``'s lock is frozen: it keeps the file until its job resumes."""
+def _holder_frozen(path: str, logged: set[str]) -> bool:
+    """Whether the run holding ``path``'s lock is frozen: it keeps the file until its job resumes.
+
+    Args:
+        path: The file.
+        logged: The errors of its freeze check this wait has logged, added to in place: a waiter asks twice a second.
+    """
     with _FILE_RUN_HOLDERS_GUARD:
         frozen = _FILE_RUN_HOLDERS.get(path)
     try:
         return bool(frozen is not None and frozen())
-    except Exception:  # noqa: BLE001 - another job's check failing must not end this job's run
+    except Exception as exc:  # noqa: BLE001 - another job's check failing must not end this job's run
+        error = type(exc).__name__
+        if error not in logged:
+            logged.add(error)
+            logger.debug("Couldn't tell whether the job running {} is paused: {}", os.path.basename(path), error)
         return False
 
 
@@ -3609,7 +3618,8 @@ def _node_label(gpu: str | None, gpu_device_path: str | None) -> str:
 
     try:
         return placement_label(None if gpu is None else (gpu, gpu_device_path or ""))
-    except Exception:  # a log line's wording must never stop the read
+    except Exception as exc:  # a log line's wording must never stop the read
+        logger.debug("Couldn't name the node for a job log line: {}", type(exc).__name__)
         return ""
 
 
@@ -4695,6 +4705,7 @@ def _run(
     # WORKER_FILE_WAIT_S, or at once while its own job is paused or frozen or the holder is frozen; with no retry left
     # it waits on, for the next run, until the holder is frozen or WORKER_FILE_WAIT_NO_RETRY_S. A cancel ends any wait.
     retried = False
+    freeze_check_errors: set[str] = set()
 
     def stop_waiting(waited_s: float) -> bool:
         nonlocal retried
@@ -4702,7 +4713,7 @@ def _run(
             return True
         if not local:
             return False  # the check stage never waits (its ``wait_s`` is 0) and never takes a retry promise
-        holder_frozen = _holder_frozen(path)
+        holder_frozen = _holder_frozen(path, freeze_check_errors)
         paused = bool(job_paused and job_paused()) or bool(pause_check and pause_check())
         if (waited_s >= WORKER_FILE_WAIT_S or paused or holder_frozen) and ctx.promise_busy_retry(path):
             retried = True
