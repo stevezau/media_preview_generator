@@ -5,10 +5,12 @@ Tests configuration loading, validation, path checking,
 FFmpeg detection, and environment-specific behavior.
 """
 
+import os
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from loguru import logger
 
 from media_preview_generator.config import (
     ConfigValidationError,
@@ -25,6 +27,12 @@ from media_preview_generator.config import (
     split_library_selectors,
     thread_totals_from_ui_settings,
     validate_processing_thread_totals,
+)
+from media_preview_generator.config.validation import (
+    PlexFolderLayout,
+    _validate_plex_config,
+    get_setting,
+    plex_folder_layout,
 )
 
 
@@ -1603,27 +1611,17 @@ class TestLoadConfig:
             with pytest.raises(ConfigValidationError):
                 load_config()
 
-    @patch("shutil.which")
-    @patch("subprocess.run")
-    @patch("os.listdir")
-    @patch("os.path.isdir")
-    @patch("os.path.exists")
+    @patch("shutil.which", return_value="/usr/bin/ffmpeg")
+    @patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="ffmpeg version 7.0.0"))
     @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_invalid_plex_structure(
-        self, mock_logging, mock_exists, mock_isdir, mock_listdir, mock_run, mock_which
-    ):
-        """Test error when folder doesn't have Plex structure."""
-        mock_which.return_value = "/usr/bin/ffmpeg"
-        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
-        mock_exists.return_value = True
-        mock_isdir.return_value = True
-        mock_listdir.return_value = ["random", "folders"]  # Missing Cache and Media
-
-        args = _cli_args(plex_url="http://localhost:32400", plex_token="token", plex_config_folder="/wrong/folder")
+    def test_load_config_invalid_plex_structure(self, mock_logging, mock_run, mock_which, tmp_path):
+        """A folder that isn't Plex's stops the load and says what was found there instead."""
+        folder = _plex_folder(tmp_path, inside="random")
+        args = _cli_args(plex_url="http://localhost:32400", plex_token="token", plex_config_folder=folder)
 
         env = _set_test_env(None, args)
         with patch.dict("os.environ", env, clear=False):
-            with pytest.raises(ConfigValidationError):
+            with pytest.raises(ConfigValidationError, match=r"Found: \['random'\]"):
                 load_config()
 
     @patch("shutil.which")
@@ -1962,12 +1960,10 @@ class TestLoadConfig:
         assert config is not None
         assert config.tmp_folder == "/tmp/media_preview_generator"
 
-    @patch("shutil.which")
+    @patch("media_preview_generator.config._resolve_ffmpeg_path", return_value=None)
     @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_ffmpeg_not_found(self, mock_logging, mock_which):
+    def test_load_config_ffmpeg_not_found(self, mock_logging, mock_resolve):
         """Test error when FFmpeg is not found."""
-        mock_which.return_value = None
-
         args = _cli_args(plex_url="http://localhost:32400", plex_token="token", plex_config_folder="/config/plex")
 
         env = _set_test_env(None, args)
@@ -2290,6 +2286,109 @@ class TestWorkerGroupPeakWithinLoadConfigLimits:
         _validate_thread_config(gpu, cpu, 2, errors)
 
         assert any(fragment in e and "between 0 and 64" in e for e in errors)
+
+
+def _plex_folder(root, *hash_folders, inside="Media/localhost"):
+    folder = root / "plex"
+    (folder / inside).mkdir(parents=True)
+    for name in hash_folders:
+        (folder / inside / name).mkdir()
+    return str(folder)
+
+
+class TestPlexFolderLayout:
+    def test_counts_only_plexs_own_hash_folders(self, tmp_path):
+        """Anything else in Media/localhost, such as a NAS's own folders, is not one of the 16."""
+        folder = _plex_folder(tmp_path, "0", "9", "a", "f", "g", "@eaDir", "ab")
+
+        assert plex_folder_layout(folder) == PlexFolderLayout(media=True, localhost=True, hash_folders=4, writable=True)
+
+    @pytest.mark.parametrize(("inside", "media"), [("Metadata", False), ("Media", True)])
+    def test_says_which_folder_is_missing(self, tmp_path, inside, media):
+        layout = plex_folder_layout(_plex_folder(tmp_path, inside=inside))
+
+        assert (layout.media, layout.localhost, layout.hash_folders) == (media, False, 0)
+
+    def test_a_folder_this_app_cant_write_to(self, tmp_path):
+        folder = _plex_folder(tmp_path)
+
+        with patch("os.access", return_value=False) as access:
+            assert plex_folder_layout(folder).writable is False
+
+        access.assert_called_once_with(folder, os.W_OK)
+
+
+class TestPlexConfigFolderCheck:
+    """What load_config says about a Plex config folder that exists."""
+
+    def _errors(self, folder):
+        missing: list[str] = []
+        errors: list[str] = []
+        _validate_plex_config("http://plex:32400", "token", folder, missing, errors)
+        assert missing == []
+        return errors
+
+    def test_a_used_plex_folder_passes(self, tmp_path):
+        assert self._errors(_plex_folder(tmp_path, "0", "f")) == []
+
+    @pytest.mark.parametrize(
+        ("inside", "expected"),
+        [
+            ("Metadata", "Expected a Media folder inside it\nFound: ['Metadata']"),
+            ("Media", "has no Media/localhost folder"),
+        ],
+    )
+    def test_a_missing_folder_is_named(self, tmp_path, inside, expected):
+        [error] = self._errors(_plex_folder(tmp_path, inside=inside))
+
+        assert expected in error
+
+    def test_a_new_plex_with_no_previews_yet_is_a_warning(self, tmp_path):
+        """An error here would stop Emby and Jellyfin jobs too: this runs every time the settings are loaded."""
+        warnings: list[str] = []
+        handler_id = logger.add(warnings.append, level="WARNING", format="{message}")
+        try:
+            assert self._errors(_plex_folder(tmp_path)) == []
+        finally:
+            logger.remove(handler_id)
+
+        assert ["Media/localhost is empty" in line for line in warnings] == [True]
+
+    def test_a_folder_this_app_cant_read_is_an_error(self, tmp_path):
+        folder = _plex_folder(tmp_path)
+
+        with patch("os.listdir", side_effect=PermissionError(13, "Permission denied", folder)):
+            [error] = self._errors(folder)
+
+        assert "Couldn't read the Plex config folder" in error and "Permission denied" in error
+
+
+class TestGetSettingBooleans:
+    """bool("false") is True, so on/off text is read, not cast."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("false", False), ("False", False), ("0", False), ("no", False), ("off", False),
+         ("true", True), ("1", True), ("yes", True), (" ON ", True)],
+    )  # fmt: skip
+    @pytest.mark.parametrize("source", ["settings", "env"])
+    def test_text_is_read(self, monkeypatch, source, text, expected):
+        monkeypatch.delenv("SWITCH", raising=False)
+        settings = {"switch": text} if source == "settings" else {}
+        if source == "env":
+            monkeypatch.setenv("SWITCH", text)
+
+        assert get_setting(settings, "switch", "SWITCH", not expected, bool) is expected
+
+    @pytest.mark.parametrize("default", [True, False])
+    @pytest.mark.parametrize("source", ["settings", "env"])
+    def test_a_typo_keeps_the_default(self, monkeypatch, source, default):
+        monkeypatch.delenv("SWITCH", raising=False)
+        settings = {"switch": "ture"} if source == "settings" else {}
+        if source == "env":
+            monkeypatch.setenv("SWITCH", "ture")
+
+        assert get_setting(settings, "switch", "SWITCH", default, bool) is default
 
 
 class TestNfdPathMapping:

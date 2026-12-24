@@ -24,6 +24,7 @@ from media_preview_generator.utils import (
     is_docker_environment,
     is_windows,
     niced,
+    parse_bool,
     redact_secrets,
     redacted_traceback,
     sanitize_path,
@@ -809,6 +810,30 @@ class TestGetConfigDir:
             monkeypatch.setenv("CONFIG_DIR", value)
 
         assert get_config_dir() == folder
+
+
+class TestParseBool:
+    @pytest.mark.parametrize("default", [True, False])
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (True, True),
+            (False, False),
+            (1, True),
+            (0, False),
+            ("true", True),
+            ("FALSE", False),
+            (" on ", True),
+            ("off", False),
+        ],
+    )
+    def test_a_known_value_beats_the_default(self, value, expected, default):
+        assert parse_bool(value, default) is expected
+
+    @pytest.mark.parametrize("default", [True, False])
+    @pytest.mark.parametrize("value", [None, "", "ture", 2, [], {}])
+    def test_anything_else_is_the_default(self, value, default):
+        assert parse_bool(value, default) is default
 
 
 class TestIsDockerEnvironment:

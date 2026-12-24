@@ -10,9 +10,12 @@ them without dragging in the rest of the config loader.
 """
 
 import os
+from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
+
+from ..utils import parse_bool
 
 
 class ConfigValidationError(Exception):
@@ -33,6 +36,49 @@ VALID_TONEMAP_ALGORITHMS = ("reinhard", "mobius", "hable", "clip", "gamma", "lin
 # Highest CPU worker count load_config accepts; the web routes that save cpu_threads enforce the same limit.
 MAX_CPU_THREADS = 64
 MAX_GPU_THREADS = 64
+
+# Plex keeps its previews in Media/localhost, in one folder per first digit of a file's hash.
+_PLEX_HASH_FOLDERS = frozenset("0123456789abcdef")
+
+
+@dataclass(frozen=True)
+class PlexFolderLayout:
+    """What a folder given as the Plex config folder holds.
+
+    Attributes:
+        media: ``Media`` is in it.
+        localhost: ``Media/localhost`` is in it.
+        hash_folders: How many of Plex's 16 hash folders ``Media/localhost`` holds. A new Plex has none.
+        writable: This app can write to it.
+    """
+
+    media: bool
+    localhost: bool
+    hash_folders: int
+    writable: bool
+
+
+def plex_folder_layout(folder: str) -> PlexFolderLayout:
+    """Look for Plex's own folders in an existing folder; each caller decides what a missing one means.
+
+    Args:
+        folder: The folder to look in.
+
+    Returns:
+        What it holds.
+
+    Raises:
+        OSError: ``Media/localhost`` is there but can't be listed.
+    """
+    media_path = os.path.join(folder, "Media")
+    localhost_path = os.path.join(media_path, "localhost")
+    localhost = os.path.isdir(localhost_path)
+    return PlexFolderLayout(
+        media=os.path.isdir(media_path),
+        localhost=localhost,
+        hash_folders=len(_PLEX_HASH_FOLDERS.intersection(os.listdir(localhost_path))) if localhost else 0,
+        writable=os.access(folder, os.W_OK),
+    )
 
 
 def _validate_plex_config(
@@ -106,91 +152,39 @@ def _validate_plex_config(
 
             validation_errors.append("\n".join(debug_info))
         else:
-            # Config folder exists, validate it contains Plex server structure
-            try:
-                config_contents = os.listdir(plex_config_folder)
-                found_folders = [
-                    item for item in config_contents if os.path.isdir(os.path.join(plex_config_folder, item))
-                ]
+            validation_errors.extend(_plex_structure_errors(plex_config_folder))
 
-                # Check for essential Plex server folders (only require Media)
-                essential_folders = ["Media"]
-                found_essential = [folder for folder in essential_folders if folder in found_folders]
 
-                if len(found_essential) < len(essential_folders):  # Need all essential folders
-                    debug_info = []
-                    debug_info.append("The Plex config folder exists but does not look like a Plex Media Server folder")
-                    debug_info.append("Check that you mounted the right Plex folder.")
-                    debug_info.append("Expected a Media folder inside it")
-                    debug_info.append(f"Found: {sorted(found_folders)}")
-                    debug_info.append(f"Missing: {sorted([f for f in essential_folders if f not in found_folders])}")
-                    debug_info.append(
-                        "Point it at the folder that contains Media, for example "
-                        "/config/plex/Library/Application Support/Plex Media Server"
-                    )
-                    validation_errors.append("\n".join(debug_info))
-                else:
-                    # Config folder looks good, now check Media/localhost
-                    media_path = os.path.join(plex_config_folder, "Media")
-                    localhost_path = os.path.join(media_path, "localhost")
-
-                    if not os.path.exists(media_path):
-                        validation_errors.append(f"The Plex config folder has no Media folder: {media_path}")
-                    elif not os.path.exists(localhost_path):
-                        validation_errors.append(
-                            f"The Plex config folder has no Media/localhost folder: {localhost_path}"
-                        )
-                    else:
-                        # localhost folder exists, validate it contains Plex database structure
-                        try:
-                            localhost_contents = os.listdir(localhost_path)
-                            found_localhost_folders = [
-                                item for item in localhost_contents if os.path.isdir(os.path.join(localhost_path, item))
-                            ]
-
-                            # Check for either hex directories (0-f) or standard Plex folders
-                            hex_folders = [
-                                item for item in localhost_contents if len(item) == 1 and item in "0123456789abcdef"
-                            ]
-                            standard_folders = [
-                                "Metadata",
-                                "Cache",
-                                "Plug-ins",
-                                "Logs",
-                                "Plug-in Support",
-                            ]
-                            found_standard = [
-                                folder for folder in standard_folders if folder in found_localhost_folders
-                            ]
-
-                            # A single hex shard or one standard subfolder is enough
-                            # to call this a real Plex Media/localhost dir. Fresh
-                            # installs with one scanned library legitimately have
-                            # only a handful of shards; the rest populate as
-                            # previews are generated. The previous "need 10+"
-                            # threshold spammed ERROR on every healthy fresh setup.
-                            has_hex_structure = len(hex_folders) >= 1
-                            has_standard_structure = len(found_standard) >= 1
-
-                            if not has_hex_structure and not has_standard_structure:
-                                # Downgraded from error to warning. A legitimately
-                                # fresh Plex install has an empty Media/localhost
-                                # until the first preview lands; the bundle adapter
-                                # creates dirs on demand. Hard-failing here also
-                                # blocked Emby/Jellyfin-only jobs on Plex+E/J
-                                # installs (the validator runs on every load_config
-                                # regardless of which servers the job targets).
-                                logger.warning(
-                                    "Media/localhost is empty in the Plex config folder at {}. "
-                                    "If this Plex has been in use, check the path. If it is a new Plex, or "
-                                    "you only use Emby or Jellyfin, nothing is wrong: this app creates the "
-                                    "folders it needs.",
-                                    localhost_path,
-                                )
-                        except PermissionError:
-                            validation_errors.append(f"Permission denied reading {localhost_path}")
-            except PermissionError:
-                validation_errors.append(f"Permission denied reading the Plex config folder: {plex_config_folder}")
+def _plex_structure_errors(folder: str) -> list[str]:
+    """Why an existing folder can't be the Plex config folder; empty when it can."""
+    try:
+        layout = plex_folder_layout(folder)
+        if not layout.media:
+            found = sorted(item for item in os.listdir(folder) if os.path.isdir(os.path.join(folder, item)))
+            return [
+                "The Plex config folder exists but does not look like a Plex Media Server folder\n"
+                "Check that you mounted the right Plex folder.\n"
+                "Expected a Media folder inside it\n"
+                f"Found: {found}\n"
+                "Point it at the folder that contains Media, for example "
+                "/config/plex/Library/Application Support/Plex Media Server"
+            ]
+    except OSError as exc:
+        return [f"Couldn't read the Plex config folder: {exc}"]
+    localhost_path = os.path.join(folder, "Media", "localhost")
+    if not layout.localhost:
+        return [f"The Plex config folder has no Media/localhost folder: {localhost_path}"]
+    if not layout.hash_folders:
+        # Not an error: a new Plex has an empty Media/localhost until its first preview, the bundle adapter makes the
+        # folders it needs, and this runs on every load_config, so an error would also stop Emby and Jellyfin jobs.
+        logger.warning(
+            "Media/localhost is empty in the Plex config folder at {}. "
+            "If this Plex has been in use, check the path. If it is a new Plex, or "
+            "you only use Emby or Jellyfin, nothing is wrong: this app creates the "
+            "folders it needs.",
+            localhost_path,
+        )
+    return []
 
 
 def _validate_processing_config(
@@ -281,7 +275,7 @@ def get_setting(ui_settings: dict[str, Any], settings_key: str, env_key: str, de
     if settings_key in ui_settings and ui_settings[settings_key] not in (None, ""):
         val = ui_settings[settings_key]
         if value_type is bool:
-            return bool(val)
+            return parse_bool(val, default)
         if value_type is int:
             try:
                 return int(val)
@@ -292,7 +286,7 @@ def get_setting(ui_settings: dict[str, Any], settings_key: str, env_key: str, de
     env_value = os.environ.get(env_key, "")
     if env_value:
         if value_type is bool:
-            return env_value.strip().lower() in ("true", "1", "yes")
+            return parse_bool(env_value, default)
         if value_type is int:
             try:
                 return int(env_value)

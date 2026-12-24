@@ -160,6 +160,26 @@ def get_config_dir() -> str:
     return os.environ.get("CONFIG_DIR", "").strip() or "/config"
 
 
+_TRUE_WORDS = frozenset({"true", "1", "yes", "on"})
+_FALSE_WORDS = frozenset({"false", "0", "no", "off"})
+
+
+def parse_bool(value: object, default: bool) -> bool:
+    """Read an on/off value that may have been stored or sent as text (``bool("false")`` is True).
+
+    Args:
+        value: A bool, or a number or text that stands for one.
+        default: The answer for anything else, so a typo never switches a check off.
+
+    Returns:
+        The value as a bool.
+    """
+    if isinstance(value, bool):
+        return value
+    word = str(value).strip().lower()
+    return word in _TRUE_WORDS or (default and word not in _FALSE_WORDS)
+
+
 def is_docker_environment() -> bool:
     """Check if running inside a Docker container."""
     return (
