@@ -70,23 +70,46 @@ def test_a_ready_worker_that_is_untested_and_unused_has_only_recommendations():
     assert _check(envelope, "node_gpu_cuda:0")["ok"] is True
 
 
-@pytest.mark.parametrize(
-    ("state", "failing"),
-    [
-        (reg.STATE_OFFLINE, "node_reachable"),
-        (reg.STATE_KEY_REFUSED, "node_key"),
-        (reg.STATE_UPDATE_NEEDED, "node_version"),
-        (reg.STATE_NO_FFMPEG, "node_ffmpeg"),
-        (reg.STATE_TEMP_PROBLEM, "node_temp"),
-        (reg.STATE_DUPLICATE, "node_duplicate"),
-    ],
-)
-def test_connection_problems_are_must_fix(state, failing):
+# What each node state shows besides recommendations: (row id, severity, whether the row gives the state's reason).
+STATE_ROWS = {
+    reg.STATE_READY: [],
+    reg.STATE_CONNECTING: [("node_checking", "info", False)],
+    reg.STATE_DISABLED: [("node_disabled", "info", False)],
+    reg.STATE_OFFLINE: [("node_reachable", "critical", True)],
+    reg.STATE_KEY_REFUSED: [("node_key", "critical", True)],
+    reg.STATE_UPDATE_NEEDED: [("node_version", "critical", True)],
+    reg.STATE_NO_FFMPEG: [("node_ffmpeg", "critical", True)],
+    reg.STATE_TEMP_PROBLEM: [("node_temp", "critical", True)],
+    reg.STATE_DUPLICATE: [("node_duplicate", "critical", True)],
+    reg.STATE_ACCESS_PROBLEM: [("node_access_problem", "critical", True)],
+    reg.STATE_GPU_LOST: [("node_gpu_lost", "critical", True)],
+}
+
+
+@pytest.mark.parametrize("state", sorted(value for name, value in vars(reg).items() if name.startswith("STATE_")))
+def test_every_node_state_shows_its_own_row(state):
+    """A node still being checked fell through to "isn't answering": a new state must name its row here."""
     envelope = _envelope(_details(state, reason="why"))
-    row = _check(envelope, failing)
-    assert (row["ok"], row["severity"], row["reason"]) == (False, "critical", "why")
-    assert envelope["overall_ok"] is False
-    assert _section(envelope, "node_connection")["severity"] == "critical"
+    shown = [
+        (c["id"], c["severity"], c["reason"] == "why")
+        for s in envelope["sections"]
+        for c in s["checks"]
+        if c["ok"] is False and c["severity"] != "recommended"
+    ]
+    assert shown == STATE_ROWS[state]
+    must_fix = [row for row in shown if row[1] == "critical"]
+    assert envelope["overall_ok"] is (not must_fix)
+    assert [s["severity"] for s in envelope["sections"]].count("critical") == len(must_fix)
+
+
+def test_a_node_still_being_checked_is_one_neutral_note_and_nothing_else():
+    """It read "nuc isn't answering" (must fix, Check the address) for up to 40 s after every save or app restart."""
+    envelope = _envelope(_details(reg.STATE_CONNECTING, reason="Checking the node"))
+    assert [c["id"] for s in envelope["sections"] for c in s["checks"]] == ["node_checking"]
+    row = _check(envelope, "node_checking")
+    assert (row["label"], row["ok"], row["informational"]) == ("Checking the node", False, True)
+    assert not {"fix_tab", "fix_label", "fix_where", "help_url"} & set(row)
+    assert to_fix(envelope) == {"must_fix": 0, "recommended": 0}
 
 
 def test_a_worker_node_without_ffmpeg_says_so_and_the_fix_is_on_the_node():
@@ -320,12 +343,6 @@ def test_passing_rows_carry_no_fix_pointer():
         row = _check(envelope, check_id)
         assert row["ok"] is True
         assert not {"fix_tab", "fix_where", "fix_label", "help_url", "suggestion"} & set(row), check_id
-
-
-def test_an_access_problem_is_must_fix():
-    envelope = _envelope(_details(reg.STATE_ACCESS_PROBLEM, reason="3 files"))
-    row = _check(envelope, "node_access_problem")
-    assert (row["ok"], row["severity"], row["reason"]) == (False, "critical", "3 files")
 
 
 def test_a_node_used_by_a_group_member_passes_and_a_failed_gpu_is_must_fix():

@@ -49,7 +49,7 @@ TAB_SETTINGS = "settings"
 # The Settings fields a Fix button focuses (``fix_field``): the node's address and its key.
 FIELD_URL = "url"
 FIELD_KEY = "key"
-# A row that is neither a problem nor a pass of the node (the Nodes page shows it as a note).
+# The severity of a row that is neither a problem nor a pass of the node (:func:`_note`).
 INFO = "info"
 WORKERS_URL = "/settings#section-workers"
 # Where this app's own path mappings and library checks live.
@@ -98,6 +98,13 @@ def _row(
     return row
 
 
+def _note(check_id: str, label: str, *, explanation: str, **extra: Any) -> dict[str, Any]:
+    """A row that is neither a problem nor a pass: the Nodes page shows it on its own line, outside the buckets."""
+    row = _row(check_id, label, severity=INFO, ok=False, explanation=explanation, **extra)
+    row["informational"] = True
+    return row
+
+
 def _section(section_id: str, title: str, checks: list[dict[str, Any]]) -> dict[str, Any] | None:
     if not checks:
         return None
@@ -117,17 +124,19 @@ def _connection(
 ) -> list[dict[str, Any]]:
     view = details.view
     if view.state == STATE_DISABLED:
-        row = _row(
-            "node_disabled",
-            "Turned off: no work is sent",
-            severity=INFO,
-            ok=False,
-            explanation="Nothing is checked or sent to it until you turn it on.",
-        )
-        # Neither a problem nor a pass: one neutral note, not an "All good" bucket around "is turned off".
-        row["informational"] = True
-        return [row]
-    reachable = view.state not in (STATE_OFFLINE, STATE_CONNECTING)
+        return [
+            _note(
+                "node_disabled",
+                "Turned off: no work is sent",
+                explanation="Nothing is checked or sent to it until you turn it on.",
+            )
+        ]
+    if view.state == STATE_CONNECTING:
+        # Its first check since it was added, edited or turned on, or since this app started: nothing has failed yet.
+        return [
+            _note("node_checking", "Checking the node", explanation="No work is sent to it until the check is done.")
+        ]
+    reachable = view.state != STATE_OFFLINE
     answered = _ANSWERED_OFFLINE.get(view.cause) if view.state == STATE_OFFLINE else None
     if answered is not None:
         # It answered at this address, so the address is right: "Check the address" would send the user astray.
