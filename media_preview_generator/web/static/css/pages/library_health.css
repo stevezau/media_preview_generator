@@ -121,8 +121,9 @@
     background: var(--accent);
 }
 
+/* The colours of the logos in images/vendors. */
 .lh-logo-emby { background: #52b54b; }
-.lh-logo-jellyfin { background: #8b6fe0; color: #fff; }
+.lh-logo-jellyfin { background: #aa5cc3; }
 
 .lh-chip {
     display: inline-flex;
