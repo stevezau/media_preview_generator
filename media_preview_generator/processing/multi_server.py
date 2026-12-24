@@ -1647,6 +1647,15 @@ def _publish_one(
     replaced_plex_preview = adapter.content_addressed and outputs_have_content(output_paths)
     try:
         adapter.publish(bundle, output_paths, item_id)
+        if not adapter.content_addressed:
+            # Before the check below: the note says which file the output was made from, so a file replaced meanwhile
+            # never matches it and the next run makes the preview again. A missing note would count as current.
+            write_meta(
+                output_paths,
+                bundle.canonical_path,
+                publisher=adapter.name,
+                source_fingerprint=bundle.source_fingerprint,
+            )
         if bundle.source_fingerprint is not None and not same_source(
             get_source_fingerprint(bundle.canonical_path), bundle.source_fingerprint
         ):
@@ -1682,15 +1691,6 @@ def _publish_one(
                 bundle.canonical_path,
                 server.name,
             )
-    else:
-        # Stamp the journal so the next webhook for an unchanged source can
-        # short-circuit. Best-effort — see ``write_meta``.
-        write_meta(
-            output_paths,
-            bundle.canonical_path,
-            publisher=adapter.name,
-            source_fingerprint=bundle.source_fingerprint,
-        )
 
     refresh_requested = _refresh_after_publish(server, item_id, bundle.canonical_path, deleted_paths, new_output=True)
 

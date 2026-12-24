@@ -25,6 +25,7 @@ from loguru import logger
 
 from media_preview_generator.bif_reader import read_bif_metadata
 from media_preview_generator.logging_config import _app_sink_filter
+from media_preview_generator.output import EmbyBifAdapter, JellyfinTrickplayAdapter
 from media_preview_generator.plex_client import VIDEO_EXTENSIONS
 from media_preview_generator.processing.frame_cache import get_frame_cache, reset_frame_cache
 from media_preview_generator.processing.generator import NO_DECODER_SUMMARY, CodecNotSupportedError
@@ -3277,6 +3278,76 @@ class TestSourceChangesMidRun:
 
         assert result.status is MultiServerStatus.FAILED
         assert message in " ".join([result.message or "", *(p.message or "" for p in result.publishers)])
+
+
+class TestReplacedWhileASidecarIsWritten:
+    """The file is replaced while its preview is packed beside it (F1015): the preview left there is the old file's,
+    so the next run has to make it again."""
+
+    @pytest.mark.parametrize(
+        ("server_type", "output"),
+        [
+            (ServerType.EMBY, {"adapter": "emby_sidecar"}),
+            (ServerType.JELLYFIN, {"adapter": "jellyfin_trickplay"}),
+            (ServerType.JELLYFIN, {"adapter": "jellyfin_trickplay", "save_with_media": False}),
+        ],
+        ids=["emby", "jellyfin", "jellyfin-off-media"],
+    )
+    def test_next_run_makes_the_preview_again(
+        self, mock_config_for_processing, tmp_path, monkeypatch, server_type, output
+    ):
+        media_file = _seed_canonical_file(tmp_path / "media")
+        if output.get("save_with_media") is False:
+            output = {**output, "jellyfin_config_folder": str(tmp_path / "jellyfin")}
+        registry = ServerRegistry.from_settings(
+            [
+                _server_config(
+                    server_id="srv-1",
+                    server_type=server_type,
+                    libraries=[Library(id="1", name="Movies", remote_paths=(str(media_file.parent),), enabled=True)],
+                    output=output,
+                )
+            ]
+        )
+        server = registry.get("srv-1")
+        monkeypatch.setattr(server, "trigger_refresh", MagicMock())
+        monkeypatch.setattr(server, "refresh_if_file_changed", MagicMock())
+        adapter_class = EmbyBifAdapter if server_type is ServerType.EMBY else JellyfinTrickplayAdapter
+        real_publish = adapter_class.publish
+        replaced = []
+
+        def publish_then_replace(self, *args, **kwargs):
+            real_publish(self, *args, **kwargs)
+            if not replaced:
+                replaced.append(True)
+                change_source(media_file, SOURCE_CHANGES[0])
+
+        monkeypatch.setattr(adapter_class, "publish", publish_then_replace)
+        extracted = []
+
+        def extract(video_file, output_folder, *args, **kwargs):
+            _populate_frames(output_folder, count=3)
+            extracted.append(True)
+            return (True, 3, "h264", 320, 30.0, None)
+
+        def run():
+            with patch("media_preview_generator.processing.multi_server.generate_images", side_effect=extract):
+                return process_canonical_path(
+                    canonical_path=str(media_file),
+                    registry=registry,
+                    config=mock_config_for_processing,
+                    item_id_by_server={"srv-1": "0123456789abcdef0123456789abcdef"},
+                    use_frame_cache=False,
+                )
+
+        first = run()
+        assert first.status is MultiServerStatus.FAILED
+        assert "Source file changed while publishing previews" in first.publishers[0].message
+        assert first.publishers[0].output_paths[0].exists()
+
+        second = run()
+        assert len(extracted) == 2
+        assert second.publishers[0].status is PublisherStatus.PUBLISHED, second.message
 
 
 class TestOnARemoteNode:
