@@ -15,9 +15,9 @@ from .models import MediaIds
 # "{tmdb-tt0114709}") instead of silently accepting a malformed id.
 # "[-=]" also accepts Emby-style "[tmdbid=862]".
 _ID_RE = re.compile(r"[\{\[](tmdb|tvdb|imdb)(?:id)?[-=]((?:tt)?\d+)[\}\]]", re.IGNORECASE)
-# Season/episode width widened to 4 digits for daily/absolute numbering conventions
-# (e.g. "S2005E01", "S2024E13"); still anchored so a bare digit run never spills over.
-_SXXEYY_RE = re.compile(r"(?<![a-z0-9])s(\d{1,4})e(\d{1,4})(?![0-9])", re.IGNORECASE)
+# The SxxEyy of a file name, title or search: the season is group 1, the episode group 2. Both take up to 4 digits for
+# year seasons and long-running shows ("S2024E13"); anchored so a bare digit run never spills over.
+EPISODE_CODE_RE = re.compile(r"(?<![a-z0-9])s(\d{1,4})e(\d{1,4})(?![0-9])", re.IGNORECASE)
 # Non-English season-folder words: Spanish/Portuguese "Temporada", Italian "Stagione", Dutch "Seizoen",
 # Polish "Sezon", Swedish "Säsong", Danish "Sæson" (accent optional -- some filesystems/muxers drop it),
 # Finnish "Kausi". A bare "S01"-style folder (no word at all) is also a season folder.
@@ -230,7 +230,7 @@ def ids_from_path(canonical_path: str) -> MediaIds:
     if _is_extra(stem, folders):
         return MediaIds()
 
-    m = _SXXEYY_RE.search(stem)
+    m = EPISODE_CODE_RE.search(stem)
     if m:
         season, episode = int(m.group(1)), int(m.group(2))
         show_folder: str | None = None
@@ -332,7 +332,7 @@ _MULTI_EPISODE_RE = re.compile(
 def is_multi_episode_file(canonical_path: str) -> bool:
     """Whether the file name holds more than one episode."""
     stem = os.path.splitext(os.path.basename(canonical_path))[0]
-    if len(_SXXEYY_RE.findall(stem)) > 1:
+    if len(EPISODE_CODE_RE.findall(stem)) > 1:
         return True
     return any(m.group(2) is None or int(m.group(2)) > int(m.group(1)) for m in _MULTI_EPISODE_RE.finditer(stem))
 
