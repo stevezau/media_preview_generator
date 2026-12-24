@@ -11,6 +11,7 @@ permissions:
 jobs:
   cleanup:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Delete PR image tag from GHCR
         env:
@@ -25,9 +26,19 @@ jobs:
 
           # stevezau is a User account, so use the /users/ endpoint.
           # The jq filter selects versions whose container tags include our PR tag.
-          VERSIONS=$(gh api --paginate \
+          # The exit status is checked: after a failed lookup gh prints nothing, or the error body instead of ids.
+          errors="$(mktemp)"
+          if ! VERSIONS=$(gh api --paginate \
             "/users/${OWNER}/packages/container/${PACKAGE}/versions" \
-            --jq ".[] | select(.metadata.container.tags | index(\"${TAG}\")) | .id" || true)
+            --jq ".[] | select(.metadata.container.tags | index(\"${TAG}\")) | .id" 2> "$errors"); then
+            # 404: no package, as in a fork that never built a PR image.
+            if grep -q "HTTP 404" "$errors"; then
+              echo "No ${PACKAGE} package on GHCR, so there is nothing to clean up."
+              exit 0
+            fi
+            echo "::error::Couldn't list the ${PACKAGE} versions, so ${TAG} was not deleted: $(tr '\n' ' ' < "$errors")"
+            exit 1
+          fi
 
           if [ -z "${VERSIONS}" ]; then
             echo "No GHCR versions tagged ${TAG} — nothing to clean up."
