@@ -8,7 +8,8 @@ import os
 import threading
 import time
 import xml.etree.ElementTree
-from collections.abc import Callable
+from collections.abc import Callable, MutableMapping
+from typing import TYPE_CHECKING
 
 import requests
 import urllib3
@@ -20,6 +21,9 @@ from .config import (
     Config,
     expand_path_mapping_candidates,
 )
+
+if TYPE_CHECKING:
+    from requests.sessions import _Settings  # only in the type stubs
 
 # Plex URLs already warned about in this process: the warning is for a choice the user made, so once per start.
 _unchecked_certificate_warned: set[str] = set()
@@ -57,12 +61,12 @@ class _PlexSession(requests.Session):
 
     def merge_environment_settings(
         self,
-        url: str,
-        proxies: dict | None,
+        url: str | bytes | None,
+        proxies: MutableMapping[str, str] | None,
         stream: bool | None,
         verify: bool | str | None,
-        cert: str | tuple | None,
-    ) -> dict:
+        cert: str | tuple[str, str] | None,
+    ) -> "_Settings":
         """Merge request and environment settings, keeping the session's ``verify = False``."""
         settings = super().merge_environment_settings(url, proxies, stream, verify, cert)
         if self.verify is False and verify is None:
