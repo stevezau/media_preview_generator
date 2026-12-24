@@ -935,8 +935,8 @@ library that isn't selected, it is skipped.
 
 ### Batching and the delay
 
-Your media server needs time to add a new file to its library. Process too soon and the file may not be indexed yet, so the
-job can fail or skip it. Files not yet indexed are retried with a backoff (see [Retries and
+The delay gives your media server time to add a new file to its library. Plex and Emby previews are written from the
+file itself. Work that needs the server to list the file first is retried with a backoff (see [Retries and
 attempts](#retries-and-attempts)). Once the retries run out, the job says how many files still need attention, and the next
 scheduled scan picks them up.
 

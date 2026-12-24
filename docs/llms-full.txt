@@ -751,7 +751,7 @@ Before a full library, use **Process a file or folder** on the Dashboard to proc
 ### Limits
 
 - It runs only in Docker and is used through its web UI. There is no command line ([Getting started](https://mediapreviewgenerator.dev/getting-started/#prerequisites)).
-- File and folder jobs and path-based webhooks can make previews before Plex scans a file, including while Plex is offline. Plex has to scan the file before it can serve the preview, so new files are retried ([generation without waiting for Plex](https://mediapreviewgenerator.dev/multi-server/#plex-generation-without-waiting-for-plex), [retry queue](https://mediapreviewgenerator.dev/multi-server/#slow-backoff-retry-queue)).
+- File and folder jobs and path-based webhooks can make previews before Plex scans a file, including while Plex is offline. Plex shows the preview once it has scanned the file ([generation without waiting for Plex](https://mediapreviewgenerator.dev/multi-server/#plex-generation-without-waiting-for-plex)).
 - GPU acceleration applies to previews. Optional [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails) use the CPU, are off by default and support Plex 1.43.4 or newer.
 
 ---
@@ -947,9 +947,9 @@ The app reads the path from `movieFile.path` (Radarr) or `episodeFile.path` (Son
 
 ## Retries for files the server hasn't indexed yet
 
-Sonarr and Radarr often call the webhook before your media server has scanned the new file. Plex in particular can't take a preview until its scan creates the item.
+Sonarr and Radarr often call the webhook before your media server has scanned the new file. Plex and Emby previews are written from the file, and the server shows them once it has scanned it.
 
-A file that isn't in a server's library yet is retried automatically, as follow-up jobs covering only the files still waiting ([retry queue](https://mediapreviewgenerator.dev/multi-server/#slow-backoff-retry-queue)). Files with a current preview are skipped ([skipping work that's already done](https://mediapreviewgenerator.dev/multi-server/#smart-dedup-skipping-work-thats-already-done)).
+A job waits when the file isn't on disk yet, or when a server has to list the file first (Plex chapter thumbnails, Jellyfin trickplay saved in Jellyfin's config folder). It is retried automatically, as follow-up jobs covering only the files still waiting ([retry queue](https://mediapreviewgenerator.dev/multi-server/#slow-backoff-retry-queue)). Files with a current preview are skipped ([skipping work that's already done](https://mediapreviewgenerator.dev/multi-server/#smart-dedup-skipping-work-thats-already-done)).
 
 To shorten the wait, make sure the server notices new files quickly:
 
@@ -2325,8 +2325,8 @@ library that isn't selected, it is skipped.
 
 ### Batching and the delay
 
-Your media server needs time to add a new file to its library. Process too soon and the file may not be indexed yet, so the
-job can fail or skip it. Files not yet indexed are retried with a backoff (see [Retries and
+The delay gives your media server time to add a new file to its library. Plex and Emby previews are written from the
+file itself. Work that needs the server to list the file first is retried with a backoff (see [Retries and
 attempts](https://mediapreviewgenerator.dev/guides/#retries-and-attempts)). Once the retries run out, the job says how many files still need attention, and the next
 scheduled scan picks them up.
 

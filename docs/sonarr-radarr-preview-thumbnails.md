@@ -41,9 +41,9 @@ The app reads the path from `movieFile.path` (Radarr) or `episodeFile.path` (Son
 
 ## Retries for files the server hasn't indexed yet
 
-Sonarr and Radarr often call the webhook before your media server has scanned the new file. Plex in particular can't take a preview until its scan creates the item.
+Sonarr and Radarr often call the webhook before your media server has scanned the new file. Plex and Emby previews are written from the file, and the server shows them once it has scanned it.
 
-A file that isn't in a server's library yet is retried automatically, as follow-up jobs covering only the files still waiting ([retry queue](multi-server.md#slow-backoff-retry-queue)). Files with a current preview are skipped ([skipping work that's already done](multi-server.md#smart-dedup-skipping-work-thats-already-done)).
+A job waits when the file isn't on disk yet, or when a server has to list the file first (Plex chapter thumbnails, Jellyfin trickplay saved in Jellyfin's config folder). It is retried automatically, as follow-up jobs covering only the files still waiting ([retry queue](multi-server.md#slow-backoff-retry-queue)). Files with a current preview are skipped ([skipping work that's already done](multi-server.md#smart-dedup-skipping-work-thats-already-done)).
 
 To shorten the wait, make sure the server notices new files quickly:
 
