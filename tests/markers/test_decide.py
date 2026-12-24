@@ -2962,6 +2962,16 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
 
     if not sane:
         reason = f"{len(of_type)} candidate(s) failed sanity checks" if of_type else "no evidence"
+        # An intro whose answers are all refused for starting after 35% of the file alone needs a second proof.
+        if (
+            mtype is T.INTRO
+            and of_type
+            and all(
+                c.start_ms * 100 > 35 * d and sanity_problem(c, replace(x, intro_anywhere=True)) is None
+                for c in of_type
+            )
+        ):
+            reason = "an intro after 35% of the file needs a second proof"
         return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)
 
     # Rule 14: an IntroDB/TheIntroDB intro (or recap) agreeing with nothing else, of season audio's length (5 s) but
@@ -3292,6 +3302,7 @@ _EVERY_REASON = (
     "detection off",
     "no evidence",
     "failed sanity checks",
+    "an intro after 35% of the file needs a second proof",
     "chapters",
     "chapters contradicted by agreeing sources",
     "agreeing sources conflict",

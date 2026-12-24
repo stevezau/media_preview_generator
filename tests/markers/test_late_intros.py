@@ -1,0 +1,325 @@
+"""Intros that start after 35% of the file (#630): accepted on two separate proofs, ending before the credits."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from media_preview_generator.markers.decide import (
+    END_TITLE_BEFORE_CREDITS_MS,
+    LATE_NAME_REASON,
+    LATE_NEEDS_PROOF_REASON,
+    LATE_SOURCES_REASON,
+    LISTED_CHAPTER_REASON,
+    LISTED_TITLES_REASON,
+    DecisionContext,
+    DecisionStatus,
+    TypeDecision,
+    decide,
+    late_intro,
+    rests_on_an_intro_chapter,
+)
+from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
+from tests.markers.pipeline_helpers import SOURCE_ORDER
+
+T = MarkerType
+S = Source
+DUR = 3_600_000
+
+
+def ctx(*, types=(T.INTRO, T.CREDITS, T.RECAP), order=SOURCE_ORDER, duration=DUR):
+    return DecisionContext(duration, False, "medium", frozenset(types), order)
+
+
+def intro(src, start, end, **kwargs):
+    return Candidate(T.INTRO, start, end, src, **kwargs)
+
+
+def credits(src, start, end=None):
+    return Candidate(T.CREDITS, start, end, src)
+
+
+def recap(src, start, end):
+    return Candidate(T.RECAP, start, end, src)
+
+
+def at(percent: float, length_ms: int = 60_000) -> tuple[int, int]:
+    start = int(DUR * percent / 100)
+    return start, start + length_ms
+
+
+def late(cands, context=None, locked=None, heard=None, named=None):
+    context = context or ctx()
+    decisions = decide(cands, context, locked or {})
+    return late_intro(cands, context, decisions, heard, named)
+
+
+PAIRS = [
+    (S.INTRODB, S.SKIPDB),
+    (S.THEINTRODB, S.CHAPTERS),
+    (S.SKIPDB, S.CHAPTERS),
+    (S.INTRODB, S.SERVER_MARKERS),
+    (S.SKIPDB, S.SERVER_MARKERS),
+    (S.CHAPTERS, S.SERVER_MARKERS),
+]
+
+
+class TestTwoProofs:
+    @pytest.mark.parametrize("percent", [40, 55, 85])
+    @pytest.mark.parametrize(("first", "second"), PAIRS, ids=lambda s: s.value)
+    def test_two_separate_sources_are_accepted_wherever_they_are(self, first, second, percent):
+        start, end = at(percent)
+        found = late([intro(first, start, end), intro(second, start + 500, end + 500)])
+        assert found is not None and found.status is DecisionStatus.DECIDED
+        marker = found.markers[0]
+        assert (marker.start_ms, marker.end_ms) == pytest.approx((start, end), abs=600)
+        assert set(marker.decided_by) == {first.value, second.value}
+        assert found.reason == LATE_SOURCES_REASON + ", ".join(marker.decided_by)
+
+    @pytest.mark.parametrize("source", [S.INTRODB, S.THEINTRODB, S.SKIPDB, S.CHAPTERS, S.SERVER_MARKERS])
+    def test_one_proof_is_refused(self, source):
+        cands = [intro(source, *at(55))]
+        assert late(cands) is None
+        decision = decide(cands, ctx(), {})[T.INTRO]
+        assert (decision.status, decision.reason) == (DecisionStatus.NO_EVIDENCE, LATE_NEEDS_PROOF_REASON)
+
+    def test_introdb_and_theintrodb_are_one_proof(self):
+        start, end = at(55)
+        assert late([intro(S.INTRODB, start, end), intro(S.THEINTRODB, start + 700, end + 700)]) is None
+
+    @pytest.mark.parametrize("apart", [0, 16, 49, 60])
+    def test_copies_are_one_proof(self, apart):
+        start, end = at(55)
+        cands = [intro(S.INTRODB, start, end), intro(S.SKIPDB, start + apart, end + apart)]
+        cands.append(intro(S.SERVER_MARKERS, start, end + apart))
+        assert late(cands) is None
+
+    def test_times_a_little_apart_are_two_proofs(self):
+        start, end = at(55)
+        assert late([intro(S.INTRODB, start, end), intro(S.SKIPDB, start + 200, end + 200)]) is not None
+
+    def test_a_third_independent_source_beside_two_copies_counts(self):
+        start, end = at(55)
+        cands = [intro(S.INTRODB, start, end), intro(S.SKIPDB, start, end), intro(S.CHAPTERS, start + 900, end + 900)]
+        assert late(cands) is not None
+
+    def test_two_conflicting_pairs_decide_nothing(self):
+        (a, b), (c, d) = at(45), at(70)
+        cands = [intro(S.INTRODB, a, b), intro(S.SKIPDB, a + 300, b + 300)]
+        cands += [intro(S.CHAPTERS, c, d), intro(S.SERVER_MARKERS, c + 300, d + 300)]
+        assert late(cands) is None
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            (2_000_000, 2_001_000),  # too short
+            (2_000_000, 2_400_000),  # too long
+            (3_500_000, DUR),  # runs to the end of the file
+        ],
+    )
+    def test_the_other_sanity_checks_stay(self, bad):
+        assert late([intro(S.INTRODB, *bad), intro(S.SKIPDB, bad[0] + 300, bad[1])]) is None
+
+    def test_season_audios_stored_answers_take_no_part(self):
+        start, end = at(55)
+        assert late([intro(S.INTRODB, start, end), intro(S.SEASON_AUDIO, start + 300, end + 300)]) is None
+
+    def test_off_types_stay_off(self):
+        start, end = at(55)
+        cands = [intro(S.INTRODB, start, end), intro(S.SKIPDB, start + 300, end + 300)]
+        assert late(cands, ctx(types=(T.CREDITS,))) is None
+
+    def test_a_user_lock_stays(self):
+        start, end = at(55)
+        cands = [intro(S.INTRODB, start, end), intro(S.SKIPDB, start + 300, end + 300)]
+        locked = {T.INTRO: (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),)}
+        assert late(cands, locked=locked) is None
+
+
+class TestCredits:
+    START, END = at(55)
+    PAIR = [intro(S.INTRODB, START, END), intro(S.SKIPDB, START + 300, END + 300)]
+
+    def _with(self, *extra, context=None, locked=None):
+        return late([*self.PAIR, *extra], context, locked)
+
+    def test_ends_before_the_credits(self):
+        assert self._with(credits(S.CHAPTERS, 3_400_000)) is not None
+
+    def test_touches_the_credits_within_five_seconds(self):
+        locked = {T.CREDITS: (Marker(T.CREDITS, self.END - 4_000, DUR, ("user",), locked=True),)}
+        assert self._with(locked=locked) is not None
+
+    def test_runs_into_the_decided_credits(self):
+        locked = {T.CREDITS: (Marker(T.CREDITS, self.END - 6_000, DUR, ("user",), locked=True),)}
+        assert self._with(locked=locked) is None
+
+    def test_undecided_credits_with_a_sane_start_after_the_intro_count(self):
+        # A lone online credits answer is undecided and ends before the intro does.
+        assert self._with(credits(S.INTRODB, self.END - 20_000), context=ctx()) is not None
+        short = ctx(duration=self.END + 100_000)
+        assert late([*self.PAIR, credits(S.INTRODB, self.END - 20_000)], short) is None
+
+    def test_no_credits_answer(self):
+        assert self._with() is not None
+
+
+class TestEarlyAnswers:
+    PAIR = [intro(S.INTRODB, *at(55)), intro(S.SKIPDB, at(55)[0] + 300, at(55)[1] + 300)]
+
+    def test_two_early_sources_stay(self):
+        cands = [*self.PAIR, intro(S.THEINTRODB, 100_000, 160_000), intro(S.SKIPDB, 100_300, 160_300)]
+        assert late(cands) is None
+
+    def test_season_audios_long_titles_stay(self):
+        assert late([*self.PAIR, intro(S.SEASON_AUDIO, 100_000, 160_000)]) is None
+
+    def test_a_chapter_alone_gives_way(self):
+        found = late([*self.PAIR, intro(S.CHAPTERS, 100_000, 160_000)])
+        assert found is not None and found.markers[0].start_ms > DUR * 0.35
+
+    def test_a_short_opening_season_audio_alone_found_gives_way(self):
+        cands = [*self.PAIR, intro(S.SEASON_AUDIO, 0, 12_000, shows_name=True)]
+        before = decide(cands, ctx(), {})[T.INTRO]
+        assert before.markers and before.markers[0].decided_by == ("season_audio",)
+        assert late(cands) is not None
+
+    def test_a_recap_is_never_accepted_late(self):
+        start, end = at(55)
+        cands = [recap(S.INTRODB, start, end), recap(S.SKIPDB, start + 300, end + 300)]
+        assert late(cands) is None
+        assert decide(cands, ctx(), {})[T.RECAP].status is DecisionStatus.NO_EVIDENCE
+
+    def test_a_recap_over_the_late_intro_refuses_it(self):
+        start, end = at(55)
+        locked = {T.RECAP: (Marker(T.RECAP, start - 10_000, start + 10_000, ("user",), locked=True),)}
+        assert late(self.PAIR, locked=locked) is None
+
+
+class TestHeard:
+    LISTED = at(55)
+
+    @pytest.mark.parametrize("source", [S.INTRODB, S.THEINTRODB, S.SKIPDB, S.CHAPTERS])
+    def test_the_sound_and_one_listing_are_two_proofs(self, source):
+        start, end = self.LISTED
+        heard = intro(S.SEASON_AUDIO, start + 3_000, end + 14_000)
+        found = late([intro(source, start, end)], heard=heard)
+        marker = found.markers[0]
+        assert (marker.start_ms, marker.end_ms) == (start + 3_000, end + 14_000)
+        assert set(marker.decided_by) == {source.value, "season_audio"}
+        reason = LISTED_CHAPTER_REASON if source is S.CHAPTERS else LISTED_TITLES_REASON
+        assert found.reason.startswith(reason)
+
+    def test_the_sound_wins_over_a_pair(self):
+        start, end = self.LISTED
+        cands = [intro(S.INTRODB, start, end), intro(S.SKIPDB, start + 300, end + 300)]
+        heard = intro(S.SEASON_AUDIO, start + 5_000, end + 5_000)
+        assert late(cands, heard=heard).markers[0].start_ms == start + 5_000
+
+    def test_starts_no_earlier_than_a_listing_that_ends_with_the_sound(self):
+        start, end = at(50)
+        heard = intro(S.SEASON_AUDIO, start - 3_000, end - 1_000)
+        marker = late([intro(S.THEINTRODB, start, end)], heard=heard).markers[0]
+        assert (marker.start_ms, marker.end_ms) == (start, end - 1_000)
+
+    def test_starts_where_it_is_heard_when_the_listing_ends_elsewhere(self):
+        start, end = at(50)
+        heard = intro(S.SEASON_AUDIO, start - 20_000, end - 20_000)
+        marker = late([intro(S.THEINTRODB, start, end)], heard=heard).markers[0]
+        assert (marker.start_ms, marker.end_ms) == (start - 20_000, end - 20_000)
+
+    @pytest.mark.parametrize("before_ms", [800, 25_000])
+    def test_sound_that_starts_before_35_percent_is_whole(self, before_ms):
+        # The Good Fight S04E02: heard from 0.8 s before the line, listed from 5 s after it.
+        line = DUR * 35 // 100
+        heard = intro(S.SEASON_AUDIO, line - before_ms, line + 90_000)
+        found = late([intro(S.INTRODB, line + 5_000, line + 101_000)], heard=heard)
+        assert (found.markers[0].start_ms, found.markers[0].end_ms) == (line - before_ms, line + 90_000)
+
+    def test_a_heard_stretch_beside_the_listing_isnt_it(self):
+        start, end = self.LISTED
+        heard = intro(S.SEASON_AUDIO, 100_000, 160_000)
+        assert late([intro(S.INTRODB, start, end)], heard=heard) is None
+
+    def test_a_heard_stretch_longer_than_an_intro_is_refused(self):
+        start, end = self.LISTED
+        heard = intro(S.SEASON_AUDIO, start, start + 301_000)
+        assert late([intro(S.INTRODB, start, end)], heard=heard) is None
+
+    def test_credits_nobody_could_decide_dont_refuse_the_sound(self):
+        # Demon Slayer S05E01: the opening song plays over the end, and the names on it read as credits.
+        start, end = at(90)
+        cands = [intro(S.THEINTRODB, start, end), credits(S.THEINTRODB, start + 5_000)]
+        context = ctx()
+        decisions = decide(cands, context, {})
+        assert decisions[T.CREDITS].status is not DecisionStatus.DECIDED
+        assert late_intro(cands, context, decisions, None) is None
+        found = late_intro(cands, context, decisions, intro(S.SEASON_AUDIO, start, end))
+        assert (found.markers[0].start_ms, found.markers[0].end_ms) == (start, end)
+
+    def test_a_heard_stretch_running_into_the_credits_is_refused(self):
+        start, end = self.LISTED
+        locked = {T.CREDITS: (Marker(T.CREDITS, end, DUR, ("user",), locked=True),)}
+        heard = intro(S.SEASON_AUDIO, start, end + 20_000)
+        assert late([intro(S.INTRODB, start, end)], locked=locked, heard=heard) is None
+
+
+def test_the_reason_for_one_late_answer_beside_an_early_one_is_unchanged():
+    cands = [intro(S.INTRODB, *at(55)), intro(S.SKIPDB, 100_000, 160_000)]
+    assert decide(cands, ctx(), {})[T.INTRO].reason != LATE_NEEDS_PROOF_REASON
+
+
+def test_the_order_of_the_answers_doesnt_matter():
+    start, end = at(55)
+    cands = [intro(S.INTRODB, start, end), intro(S.SKIPDB, start + 300, end + 300)]
+    cands.append(intro(S.CHAPTERS, start + 900, end + 900))
+    assert late(cands) == late(list(reversed(cands)))
+
+
+def test_an_early_intro_untouched_by_a_stale_server_marker():
+    start, end = at(55)
+    stale = intro(S.SERVER_MARKERS, start, end, stale=True)
+    assert late([intro(S.INTRODB, start + 500, end + 500), stale]) is None
+    assert late([intro(S.INTRODB, start + 500, end + 500), replace(stale, stale=False)]) is not None
+
+
+@pytest.mark.parametrize(
+    ("by", "locked", "alone"),
+    [((S.CHAPTERS,), False, True), ((S.CHAPTERS,), True, False), ((S.CHAPTERS, S.SERVER_MARKERS), False, False)],
+    ids=["the chapter alone", "locked", "confirmed by a server"],
+)
+def test_what_rests_on_an_intro_chapter_alone(by, locked, alone):
+    marker = Marker(T.INTRO, 5_000, 90_000, tuple(source.value for source in by), locked)
+    decision = TypeDecision(T.INTRO, DecisionStatus.DECIDED, (marker,), None, "chapters")
+    assert rests_on_an_intro_chapter(decision) is alone
+
+
+class TestTheShowsNameOnScreen:
+    """Scorpion S04E03: one listing, music no other episode has, and the title card in it."""
+
+    START, END = at(40, 10_000)
+    CARD = Candidate(T.INTRO, START + 2_000, END - 1_000, S.SEASON_AUDIO, shows_name=True)
+
+    @pytest.mark.parametrize("source", [S.THEINTRODB, S.SKIPDB, S.CHAPTERS])
+    def test_the_card_and_one_listing_are_two_proofs(self, source):
+        found = late([intro(source, self.START, self.END)], named=self.CARD)
+        assert found.reason.startswith(LATE_NAME_REASON)
+        assert (found.markers[0].start_ms, found.markers[0].end_ms) == (self.CARD.start_ms, self.CARD.end_ms)
+        assert set(found.markers[0].decided_by) == {source.value, "season_audio"}
+
+    def test_a_card_nothing_lists_any_more_is_no_proof(self):
+        assert late([intro(S.THEINTRODB, *at(60))], named=self.CARD) is None
+
+    def test_the_whole_titles_two_sources_list_come_before_the_card(self):
+        both = [intro(S.THEINTRODB, *at(40)), intro(S.SKIPDB, at(40)[0] + 500, at(40)[1])]
+        assert late(both, named=self.CARD).reason.startswith(LATE_SOURCES_REASON)
+
+    @pytest.mark.parametrize(
+        ("gap_ms", "decided"), [(0, False), (-1, False), (35_000, False), (END_TITLE_BEFORE_CREDITS_MS, True)]
+    )
+    def test_the_end_title_isnt_an_intro(self, gap_ms, decided):
+        start, end = at(90, 10_000)
+        card = Candidate(T.INTRO, start, end, S.SEASON_AUDIO, shows_name=True)
+        cands = [intro(S.CHAPTERS, start, end), credits(S.CHAPTERS, end + gap_ms, DUR)]
+        assert (late(cands, named=card) is not None) is decided

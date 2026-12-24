@@ -61,9 +61,15 @@ class Audio:
 
     def __init__(self, fail: set[str] | None = None, points=fake_points, share=lambda *_args: 1.0, rates=None,
                  retimed=None, fail_retimed: set[str] | None = None, cards=lambda *_args: (),
-                 words=lambda _path: [], pictures=lambda *_args: []):  # fmt: skip
+                 words=lambda _path: [], pictures=lambda *_args: [], stretch_points=None,
+                 fail_stretches: set[str] | None = None):  # fmt: skip
         self.computed: list[str] = []
         self.retimes: list[tuple[str, float]] = []
+        self.stretches: list[tuple[str, tuple[float, float]]] = []  # each stretch fingerprinted on its own
+        self.fail_stretches = fail_stretches or set()
+        self.duration_ms = DUR  # what ffprobe says of other episodes
+        # A file's whole sound, a stretch of which is what fingerprinting that stretch gives.
+        self.stretch_points = stretch_points or points
         self.fail = fail or set()
         self.fail_retimed = fail_retimed or set()
         self.points = points
@@ -96,7 +102,7 @@ class Audio:
         return self.words(path)[: round(length_s * season.title_text.FPS) + 1]
 
     def compute(self, path, duration_ms, *, ffmpeg, cancel_check=None, retime=None, pause_check=None,
-                ffmpeg_threads=None, progress=None):  # fmt: skip
+                ffmpeg_threads=None, progress=None, span_s=None):  # fmt: skip
         self.worker.append({"pause_check": pause_check, "ffmpeg_threads": ffmpeg_threads})
         self.progress.append(progress)
         if retime is not None:
@@ -104,6 +110,12 @@ class Audio:
             if path in self.fail_retimed:
                 raise fingerprint.FingerprintError("ffmpeg exited 1")
             return self.retimed(path, retime)
+        if span_s is not None:
+            self.stretches.append((path, span_s))
+            if path in self.fail_stretches:
+                raise fingerprint.FingerprintError("ffmpeg exited 1")
+            first, length = (round(value / POINT_S) for value in span_s)
+            return self.stretch_points(path)[first : first + length]
         self.computed.append(path)
         if path in self.fail:
             raise fingerprint.FingerprintError("ffmpeg exited 1")
@@ -111,7 +123,7 @@ class Audio:
 
     def probe(self, path, **_kwargs):
         """ffprobe of a file: its duration and frame rate, no chapters."""
-        return MediaProbe(DUR, (), frame_rate=self.rates.get(path))
+        return MediaProbe(self.duration_ms, (), frame_rate=self.rates.get(path))
 
     def __enter__(self):
         self._patches = [

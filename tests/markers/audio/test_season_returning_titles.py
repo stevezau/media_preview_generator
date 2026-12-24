@@ -555,7 +555,8 @@ def test_the_detector_hands_the_pipeline_a_signature_it_finds_current(store, sho
         ctx = _context(store, s1[0])
         stored = store.get_detector_run(store.get_file(s1[0]).id, Source.SEASON_AUDIO)
         view = season._season_view(ctx, s1[0])
-        assert stored == f"{view.signature(s1[0])}+{view.other_seasons_signature()}"
+        # Nothing is listed late here: the part for it is there and empty.
+        assert stored == f"{view.signature(s1[0])}+{view.other_seasons_signature()}~"
         assert pipeline._detector_due(ctx, store.get_file(s1[0]), season_spec()) is False
 
 

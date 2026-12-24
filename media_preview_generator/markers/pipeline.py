@@ -44,6 +44,9 @@ from .audio.season import (
     copied_opening_unheard,
     frame_rate_of,
     known_titles,
+    late_listings,
+    late_titles_decided,
+    late_titles_named,
     listed_opening_heard,
     listed_titles,
     listing_shifts,
@@ -83,10 +86,12 @@ from .decide import (
     is_short_opening,
     keep_published,
     kept_before_rule_change,
+    late_intro,
     listed_opening_ends_ms,
     openings,
     resolve_end_ms,
     rests_on_a_disagreement,
+    rests_on_an_intro_chapter,
     season_audio_overruled_chapter,
     unusable_server_marker,
     without_audio_openings,
@@ -387,6 +392,9 @@ class LocalDetectorSpec:
             decided (``reads_every_answer``, nothing waiting on the answer) timed out or stalled. ``failed_here`` then
             holds until the version changes, so the file isn't read again every run, or every day. None: such a read is
             asked again as any other.
+        listing_unheard: ``listing_unheard(file, ctx)``: whether an intro listed after 35% of the file isn't in what the
+            stored answer was made with, so it reads the file even for a type chapters decided alone (season audio: an
+            "Intro" chapter can be the opening scene, with the titles listed later); None: never.
         compared: ``compared(file, ctx)``: whether its answer at this version had something to compare the file with,
             so finding nothing there checked a marker (season audio: another episode of the season has a fingerprint);
             None: always. A marker published before a rule change is taken off only by a detector that did
@@ -407,6 +415,7 @@ class LocalDetectorSpec:
     reads_every_answer: bool = False
     check_gave_up: Callable[[FileRecord, PipelineContext], str] | None = None
     compared: Callable[[FileRecord, PipelineContext], bool] | None = None
+    listing_unheard: Callable[[FileRecord, PipelineContext], bool] | None = None
 
     def answer_version(self, rec: FileRecord, ctx: PipelineContext) -> int:
         """The version a stored answer for ``rec`` must have to count."""
@@ -1394,6 +1403,8 @@ def _decide(
 ) -> dict[MarkerType, TypeDecision]:
     """Decide from everything stored for the enabled sources, so a forced and a normal run always agree.
 
+    An intro after 35% of the file comes last, on two separate proofs (:func:`_with_a_late_intro`).
+
     Titles that count for the show's name on screen (``Candidate.shows_name``) give an intro where nothing else does: too
     few of the season's episodes share them for the sound to outweigh what the other answers decide. Where they don't
     give one either, the show's other episodes can (:func:`_decide_by_other_episodes`). What sources that contradict each
@@ -1408,7 +1419,96 @@ def _decide(
     Returns:
         A decision for every type.
     """
-    evidence = ctx.store.get_evidence(rec.id)
+    decisions = _decide_early(ctx, rec, types, intro_chapter_limit)
+    if MarkerType.INTRO not in types:
+        return decisions
+    return _with_a_late_intro(ctx, rec, types, decisions, intro_chapter_limit)
+
+
+def _with_a_late_intro(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    types: frozenset[MarkerType],
+    decisions: dict[MarkerType, TypeDecision],
+    intro_chapter_limit: int | None,
+) -> dict[MarkerType, TypeDecision]:
+    """:func:`_decide`'s answers with the intro after 35% of the file, where two separate proofs give one
+    (``decide.late_intro``). The sound and the show's name on screen are only where season audio answered; a job without
+    it keeps an intro they already decided and takes no new one."""
+    evidence, order = ctx.store.get_evidence(rec.id), _decision_order(ctx.settings)
+    enabled = [c for c in evidence if c.source.value in order]
+    if not late_listings(rec, enabled):
+        return decisions
+    dctx = _file_context(ctx, rec, types, order, evidence, intro_chapter_limit)
+    fitted = fit_to_readable_end(enabled, _readable_end_ms(rec, ctx)).candidates
+    heard = named = None
+    if Source.SEASON_AUDIO.value in order and _answered_at_this_version(ctx, rec, Source.SEASON_AUDIO):
+        unavailable = Source.SEASON_AUDIO.value in _unavailable_sources(ctx)
+        named = late_titles_named(ctx, rec, fitted, only_decided=unavailable)
+        heard = late_titles_decided(ctx, rec) if unavailable else listed_titles(ctx, rec, fitted, late=True)
+    late = late_intro(fitted, dctx, decisions, heard, named)
+    return decisions if late is None else {**decisions, MarkerType.INTRO: late}
+
+
+def _file_context(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    types: frozenset[MarkerType],
+    order: tuple[str, ...],
+    evidence: list[Candidate],
+    intro_chapter_limit: int | None,
+) -> DecisionContext:
+    """What the decision rules take from the file and the settings, whichever of its answers they weigh."""
+    # The window of the file's kind, chosen the way the detector chooses it (an episode has a season key); the credit
+    # text detector bounds its reads with the same two numbers (``credits.detector._earliest_start_s``).
+    is_episode = rec.season_key is not None
+    credits_window_ms, movie_cap_ms = credits_limits_ms(
+        is_episode=is_episode,
+        tv_window_s=ctx.settings.credits_tv_s,
+        movie_window_s=ctx.settings.credits_movie_s,
+    )
+    # Only episodes can use the scan window as an exception, and only when
+    # credit text independently corroborates an online start (decide.py).
+    credits_scan_window_ms = (
+        int(tail_length_s(is_episode=True, tv_s=ctx.settings.credits_tv_s) * 1000) if is_episode else 0
+    )
+    return DecisionContext(
+        rec.duration_ms or 0,
+        rec.is_movie,
+        APP_PUBLISH_WHEN,
+        types,
+        order,
+        intro_chapter_limit,
+        movie_credits_max_from_end_ms=movie_cap_ms,
+        credits_window_ms=credits_window_ms,
+        frame_rate=_frame_rate(ctx, rec, evidence, order),
+        credits_scan_window_ms=credits_scan_window_ms,
+        episode_parts=episode_parts(rec.canonical_path) if is_episode else 1,
+    )
+
+
+def _unavailable_sources(ctx: PipelineContext) -> set[str]:
+    """The local detectors' sources whose stored answers this job can't produce again (:func:`_decide_by`)."""
+    registered = {source.value for spec in ctx.local_detectors for source in (spec.source, *spec.stored_sources)}
+    unavailable = {source.value for source in _LOCAL_DETECTOR_SOURCES} - registered
+    if ctx.chromaprint is ChromaprintState.UNKNOWN:
+        unavailable -= {Source.SEASON_AUDIO.value, Source.SEASON_AUDIO_PREVIOUS.value}
+    if ctx.credits_text is TextDetState.UNKNOWN:
+        unavailable -= {Source.CREDITS_TEXT.value}
+    return unavailable
+
+
+def _decide_early(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    types: frozenset[MarkerType],
+    intro_chapter_limit: int | None,
+) -> dict[MarkerType, TypeDecision]:
+    """:func:`_decide` by the rules that take an intro only in the first 35% of the file, which a card read after it says
+    nothing about."""
+    stored = ctx.store.get_evidence(rec.id)
+    late_card = late_titles_named(ctx, rec, stored)
+    evidence = [c for c in stored if c is not late_card]
     others = [c for c in evidence if not _told_by_the_name(c, rec)]
     if len(others) < len(evidence):
         heard_to = _ends_heard_first(ctx, rec, evidence)
@@ -1564,22 +1664,8 @@ def _decide_by(
     # would silently republish over that edit with no way back (the detected answer a lock replaced isn't stored). To
     # let detection decide a type again the user unlocks it.
     locked = ctx.store.get_locked(rec.id)
-    frame_rate = _frame_rate(ctx, rec, evidence, order)
+    file_ctx = _file_context(ctx, rec, types, order, evidence, intro_chapter_limit)
     readable_end_ms = _readable_end_ms(rec, ctx)
-
-    # The window of the file's kind, chosen the way the detector chooses it (an episode has a season key); the credit
-    # text detector bounds its reads with the same two numbers (``credits.detector._earliest_start_s``).
-    is_episode = rec.season_key is not None
-    credits_window_ms, movie_cap_ms = credits_limits_ms(
-        is_episode=is_episode,
-        tv_window_s=ctx.settings.credits_tv_s,
-        movie_window_s=ctx.settings.credits_movie_s,
-    )
-    # Only episodes can use the scan window as an exception, and only when
-    # credit text independently corroborates an online start (decide.py).
-    credits_scan_window_ms = (
-        int(tail_length_s(is_episode=True, tv_s=ctx.settings.credits_tv_s) * 1000) if is_episode else 0
-    )
 
     season_openings = season_opening_ends(ctx, rec, evidence, set(order)) if MarkerType.INTRO in types else ()
     unheard = MarkerType.INTRO in types and copied_opening_unheard(ctx, rec, evidence, set(order))
@@ -1589,18 +1675,9 @@ def _decide_by(
 
     def decide_from(sources: tuple[str, ...]) -> dict[MarkerType, TypeDecision]:
         enabled = set(sources)
-        dctx = DecisionContext(
-            rec.duration_ms or 0,
-            rec.is_movie,
-            APP_PUBLISH_WHEN,
-            types,
-            sources,
-            intro_chapter_limit,
-            movie_credits_max_from_end_ms=movie_cap_ms,
-            credits_window_ms=credits_window_ms,
-            frame_rate=frame_rate,
-            credits_scan_window_ms=credits_scan_window_ms,
-            episode_parts=episode_parts(rec.canonical_path) if is_episode else 1,
+        dctx = replace(
+            file_ctx,
+            source_order=sources,
             season_opening_ends_ms=season_openings,
             copied_opening_unheard=unheard,
             opening_plays_later=later,
@@ -1612,12 +1689,7 @@ def _decide_by(
             _log_fitted(rec, fitted, readable_end_ms, ctx)
         return decide(fitted.candidates, dctx, locked, settle_intro=settle_intro)
 
-    registered = {source.value for spec in ctx.local_detectors for source in (spec.source, *spec.stored_sources)}
-    unavailable = {source.value for source in _LOCAL_DETECTOR_SOURCES} - registered
-    if ctx.chromaprint is ChromaprintState.UNKNOWN:
-        unavailable -= {Source.SEASON_AUDIO.value, Source.SEASON_AUDIO_PREVIOUS.value}
-    if ctx.credits_text is TextDetState.UNKNOWN:
-        unavailable -= {Source.CREDITS_TEXT.value}
+    unavailable = _unavailable_sources(ctx)
     # A local detector with nothing stored stays in the order only while it may still answer this file: a rule waiting
     # for its answer (credit text checking a credits chapter SkipDB contradicts) must not wait for
     # a detector that can't run here, that found nothing at its version now, or that failed to read the file as it is
@@ -2058,6 +2130,12 @@ def _detector_pending(
             )
             # The decision stands without the answer: a file the detector failed on isn't read again for it.
             and not (spec.failed_here is not None and spec.failed_here(rec, ctx))
+        )
+        or (
+            spec.listing_unheard is not None
+            and any(rests_on_an_intro_chapter(decisions[t]) for t in wanted)
+            and not (spec.failed_here is not None and spec.failed_here(rec, ctx))
+            and spec.listing_unheard(rec, ctx)
         )
     )
     return asks and _detector_due(ctx, rec, spec)

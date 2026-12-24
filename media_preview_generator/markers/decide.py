@@ -27,7 +27,7 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 21
+DECIDE_RULES_VERSION = 22
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
@@ -232,6 +232,25 @@ KNOWN_PICTURES_REASON = "another episode of the season has the same pictures as 
 LISTED_TITLES_REASON = "two other episodes of the show play the sound of the titles listed online"
 # An intro season audio heard, where people list another part of the file.
 HEARD_OVER_LISTED_REASON = "season audio heard the titles elsewhere, so the times listed online don't count"
+# A late intro (:func:`late_intro`) that season audio heard where only the file's own intro chapter lists it; read back
+# with ``LISTED_TITLES_REASON`` (``audio.season.listed_titles``).
+LISTED_CHAPTER_REASON = "two other episodes of the show play the sound of this file's intro chapter"
+# A late intro two separate sources agree on; the sources follow.
+LATE_SOURCES_REASON = "two separate sources agree on an intro later in the file: "
+# In the reason of every late intro: what tells it from an earlier one decided the same way.
+LATE_INTRO_NOTE = "an intro later in the file"
+# A late intro where season audio read the show's name on a card of its own at a listing.
+LATE_NAME_REASON = "the show's name is on screen where an intro is listed"
+# A title card this close before the credits is the end title (Foe: the name, then the credits; The Bad Guy S01E01: the
+# name, the next episode's trailer, then the credits).
+END_TITLE_BEFORE_CREDITS_MS = 120_000
+# A late intro may run this far into the credits: the sources that say where each is differ by a few seconds.
+LATE_INTRO_PAST_CREDITS_MS = 5_000
+# An intro whose every answer is refused only for starting after 35% of the file, and nothing else proves it.
+LATE_NEEDS_PROOF_REASON = "an intro after 35% of the file needs a second proof"
+# Two answers of different groups whose starts and ends are both this close are one proof: one database copied the
+# other (Watchmen S01E09: IntroDB, SkipDB and Plex's marker are the same wrong scene).
+COPIED_TIMES_MS = 60
 # How many other episodes must play titles after a scene to outweigh a listing when neither shows the show's name: a name
 # in script letters or drawn as a logo can't be read (The Cook of Castamar, ONE PIECE).
 MIN_HEARD_OVER_LISTED = 3
@@ -300,6 +319,7 @@ class DecisionContext:
             season play, as season audio's answer; None when season audio has an answer of its own or they don't.
         listing_shifts_ms: How much later than IntroDB or TheIntroDB lists them this file plays its titles, where at least
             two other episodes of the season do by the same (``audio.season.listing_shifts``).
+        intro_anywhere: An intro may start anywhere in the file: only :func:`late_intro` asks that, with two proofs.
     """
 
     duration_ms: int
@@ -318,6 +338,7 @@ class DecisionContext:
     opening_plays_later: bool = False
     heard_opening: Candidate | None = None
     listing_shifts_ms: Mapping[Source, int] = field(default_factory=dict)
+    intro_anywhere: bool = False
 
 
 # A file holding several episodes, as Sonarr and Plex name one: "S01E04-E05" (a range) or "S01E04E05".
@@ -407,6 +428,21 @@ def sanity_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
             " a logo at the start of the file"
         )
     return problem
+
+
+def starts_late(start_ms: int, duration_ms: int) -> bool:
+    """Whether a time lies after 35% of the file, where an intro or recap isn't sane by itself (:func:`late_intro`).
+
+    Integer cross-multiplication avoids float error at the exact boundary: 0.35 * 1_320_000 == 461999.99999999994 in
+    binary floating point.
+    """
+    return start_ms * 100 > 35 * duration_ms
+
+
+def fits_anywhere(candidate: Candidate, duration_ms: int) -> bool:
+    """Whether an intro passes every sanity check but the one of where it starts."""
+    anywhere = DecisionContext(duration_ms, False, APP_PUBLISH_WHEN, frozenset(), (), intro_anywhere=True)
+    return candidate.type is MarkerType.INTRO and sanity_problem(candidate, anywhere) is None
 
 
 def is_short_opening(candidate: Candidate, duration_ms: int) -> bool:
@@ -643,9 +679,8 @@ def _times_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
         # segment -- reuse the same 2 s-from-end bound as the overshoot clamp above.
         if end >= d - EOF_CLAMP_MS:
             return f"{candidate.type.value} runs to end of file"
-        # Integer cross-multiplication (start/d vs 35/100) avoids float error at the exact boundary
-        # -- 0.35 * 1_320_000 == 461999.99999999994 in binary floating point.
-        if start * 100 > 35 * d:
+        anywhere = ctx.intro_anywhere and candidate.type is MarkerType.INTRO
+        if not anywhere and starts_late(start, d):
             return f"{candidate.type.value} starts after 35% of the file"
         if length > MAX_INTRO_MS:
             return f"{candidate.type.value} too long"
@@ -1845,6 +1880,10 @@ def _without_story_chapters(of_type: list[Candidate], sane: list[Candidate]) -> 
     return [c for c in sane if c.source is not Source.CHAPTERS or c.start_ms not in on_story]
 
 
+def _refused_only_for_starting_late(of_type: list[Candidate], ctx: DecisionContext) -> bool:
+    return all(starts_late(c.start_ms, ctx.duration_ms) and fits_anywhere(c, ctx.duration_ms) for c in of_type)
+
+
 def _decide_type(
     mtype: MarkerType, of_type: list[Candidate], sane: list[Candidate], ctx: DecisionContext
 ) -> TypeDecision:
@@ -1856,6 +1895,8 @@ def _decide_type(
             return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, CHAPTER_OVER_STORY_REASON)
     if not sane:
         reason = NO_EVIDENCE_REASON if not of_type else f"{len(of_type)} candidate(s) failed sanity checks"
+        if mtype is MarkerType.INTRO and of_type and _refused_only_for_starting_late(of_type, ctx):
+            reason = LATE_NEEDS_PROOF_REASON
         return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)
 
     chapters = [c for c in sane if c.source is Source.CHAPTERS]
@@ -2640,3 +2681,149 @@ def _decide_types(
             with_sections = _credit_sections(shortened, on_clock[mtype], type_contexts[mtype])
             out[mtype] = _server_sections_after(with_sections, on_clock[mtype], type_contexts[mtype])
     return out
+
+
+def late_intro(
+    candidates: list[Candidate],
+    ctx: DecisionContext,
+    decisions: Mapping[MarkerType, TypeDecision],
+    heard: Candidate | None,
+    named: Candidate | None = None,
+) -> TypeDecision | None:
+    """The intro that starts after 35% of the file, on two separate proofs, for a file whose usual decision it may
+    replace (:func:`_gives_way_to_a_late_intro`).
+
+    A proof is an independence group's answer, the sound: other episodes of the show play what is listed there
+    (``heard``), or the picture: a card with the show's name (``named``). One listing alone, and databases that copied
+    each other, are one proof. It is refused when it runs into the credits or overlaps the recap, each by more than 5 s.
+    Credits nobody could decide don't refuse the sound: a series can play its opening song over the end of an episode
+    (Demon Slayer S05E01), where the names on screen look like credits.
+    A card told by its name alone must also end ``END_TITLE_BEFORE_CREDITS_MS`` before the credits.
+
+    Args:
+        candidates: The file's stored answers of the enabled sources.
+        ctx: The file's context.
+        decisions: The decisions the usual rules made.
+        heard: Season audio's answer for a listing after 35% of the file (``audio.season.listed_titles``); None when
+            the other episodes don't play it.
+        named: Season audio's stored answer when the show's name is on screen at such a listing
+            (``audio.season.late_titles_named``).
+
+    Returns:
+        The intro's decision, or None to keep the usual one.
+    """
+    if not _gives_way_to_a_late_intro(decisions[MarkerType.INTRO], ctx):
+        return None
+    anywhere = replace(ctx, intro_anywhere=True)
+    of_type = [
+        c for c in candidates if c.type is MarkerType.INTRO and c.source not in _SEASON_AUDIO_GROUP and not c.stale
+    ]
+    pool = _on_file_clock(of_type, anywhere)
+    late = [c for c in pool if starts_late(c.start_ms, ctx.duration_ms)]
+    by_sound = _heard_late_intro(late, heard, ctx)
+    found = by_sound or _paired_late_intro(pool, late, anywhere)
+    past_credits_ms = LATE_INTRO_PAST_CREDITS_MS
+    if found is None:
+        found, past_credits_ms = _heard_late_intro(late, named, ctx, LATE_NAME_REASON), -END_TITLE_BEFORE_CREDITS_MS
+    if found is None:
+        return None
+    marker = _decided_marker(found)
+    credits_at = _credits_start_ms(candidates if by_sound is None else [], ctx, decisions, marker.start_ms)
+    if credits_at is not None and marker.end_ms - credits_at > past_credits_ms:
+        return None
+    recap = decisions[MarkerType.RECAP]
+    if recap.status is DecisionStatus.DECIDED and _overlap_ms(found, recap) > INTRO_RECAP_MAX_OVERLAP_MS:
+        return None
+    return found
+
+
+def rests_on_an_intro_chapter(decision: TypeDecision) -> bool:
+    """Whether an intro was decided by the file's intro chapter alone: it can be the opening scene, so it gives way to a
+    late intro (:func:`late_intro`). Not the user's lock, nor one a server's marker confirmed."""
+    return (
+        decision.type is MarkerType.INTRO
+        and decision.status is DecisionStatus.DECIDED
+        and not _is_locked(decision)
+        and set(_decided_marker(decision).decided_by) == {Source.CHAPTERS.value}
+    )
+
+
+def _gives_way_to_a_late_intro(decision: TypeDecision, ctx: DecisionContext) -> bool:
+    """Whether an intro decision may be replaced by one later in the file: none was made, or it rests on an intro chapter
+    alone (it can be the opening scene: Alice in Borderland S03E01) or on a short opening season audio alone found (a
+    logo: American Horror Story S13E01). A lock and a disabled type stay."""
+    if decision.status is DecisionStatus.NO_EVIDENCE:
+        return True
+    if decision.status is not DecisionStatus.DECIDED or _is_locked(decision):
+        return False
+    marker = _decided_marker(decision)
+    as_answer = Candidate(MarkerType.INTRO, marker.start_ms, marker.end_ms, Source.SEASON_AUDIO)
+    return rests_on_an_intro_chapter(decision) or (
+        set(marker.decided_by) == {Source.SEASON_AUDIO.value} and is_short_opening(as_answer, ctx.duration_ms)
+    )
+
+
+def _heard_late_intro(
+    late: list[Candidate], heard: Candidate | None, ctx: DecisionContext, told_by: str | None = None
+) -> TypeDecision | None:
+    """The intro where the other episodes' sound has it (or the show's name on screen, with ``told_by`` as the reason):
+    that and the listing it overlaps are two proofs. It starts no earlier than a listing that ends where the sound does:
+    the music can start under the scene before the titles."""
+    if heard is None or not fits_anywhere(heard, ctx.duration_ms):
+        return None
+    end_ms = resolve_end_ms(heard, ctx.duration_ms)
+    listed = [c for c in late if c.start_ms < end_ms and resolve_end_ms(c, ctx.duration_ms) > heard.start_ms]
+    if not listed:
+        return None
+    sources = {Source.SEASON_AUDIO, *(c.source for c in listed)}
+    # It can start before 35% of the file, when the listing starts after it (The Good Fight S04E02).
+    start_ms = max([heard.start_ms, *(c.start_ms for c in listed if _agree(c, heard, ctx.duration_ms))])
+    marker = _composed_marker(MarkerType.INTRO, end_ms, start_ms, sources, ctx)
+    only_the_chapter = all(c.source is Source.CHAPTERS for c in listed)
+    reason = told_by or (LISTED_CHAPTER_REASON if only_the_chapter else LISTED_TITLES_REASON)
+    reason += f"; {LATE_INTRO_NOTE}: {', '.join(marker.decided_by)}"
+    return TypeDecision(MarkerType.INTRO, DecisionStatus.DECIDED, (marker,), None, reason)
+
+
+def _paired_late_intro(pool: list[Candidate], late: list[Candidate], ctx: DecisionContext) -> TypeDecision | None:
+    """The intro two separate sources agree on, one of them after 35% of the file. Nothing when two such groups of
+    agreeing answers conflict."""
+    d = ctx.duration_ms
+
+    def copied(a: Candidate, b: Candidate) -> bool:
+        ends_apart = resolve_end_ms(a, d) - resolve_end_ms(b, d)
+        return abs(a.start_ms - b.start_ms) <= COPIED_TIMES_MS and abs(ends_apart) <= COPIED_TIMES_MS
+
+    cliques = [
+        clique
+        for clique in _agreeing_cliques(pool, MarkerType.INTRO, ctx)
+        if any(any(c is other for other in late) for c in clique)
+        and any(_group(a) != _group(b) and not copied(a, b) for a, b in combinations(clique, 2))
+    ]
+    if not cliques:
+        return None
+    decision = _decide_from_cliques(MarkerType.INTRO, cliques, ctx)
+    if decision.status is not DecisionStatus.DECIDED:
+        return None
+    return replace(decision, reason=LATE_SOURCES_REASON + ", ".join(_decided_marker(decision).decided_by))
+
+
+def _credits_start_ms(
+    candidates: list[Candidate],
+    ctx: DecisionContext,
+    decisions: Mapping[MarkerType, TypeDecision],
+    intro_start_ms: int,
+) -> int | None:
+    """Where the credits start: the decided ones', or, undecided, the earliest sane credits answer after the intro
+    starts. None when nothing says."""
+    decided = decisions[MarkerType.CREDITS]
+    if decided.status is DecisionStatus.DECIDED:
+        return decided.markers[0].start_ms
+    return min(
+        (
+            c.start_ms
+            for c in candidates
+            if c.type is MarkerType.CREDITS and c.start_ms > intro_start_ms and sanity_problem(c, ctx) is None
+        ),
+        default=None,
+    )

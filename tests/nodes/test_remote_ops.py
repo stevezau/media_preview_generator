@@ -381,6 +381,22 @@ class TestFingerprint:
             remote_ops.compute_fingerprint(media, 1000, ffmpeg="/app/ffmpeg")
         assert type(raised.value) is cls
 
+    def test_a_stretch_is_sent_and_its_start_comes_back(self, media, monkeypatch):
+        client, _ = _node()
+        monkeypatch.setattr(fingerprint, "chromaprint_ffmpeg", lambda configured: "chroma")
+        asked = []
+
+        def fake(path, duration_ms, **kwargs):
+            asked.append(kwargs["span_s"])
+            return np.array([7], dtype="<u4")
+
+        monkeypatch.setattr(fingerprint, "compute_fingerprint", fake)
+        with _on_node():
+            points = remote_ops.compute_fingerprint(media, 3_600_000, ffmpeg="/app/ffmpeg", span_s=(1380.0, 210.0))
+
+        assert points.tolist() == [7] and asked == [(1380.0, 210.0)]
+        assert client.specs[0]["params"]["span_s"] == [1380.0, 210.0]
+
 
 class TestEndPicture:
     def test_frames_and_fallbacks_come_back_as_locally(self, media, monkeypatch):
