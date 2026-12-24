@@ -46,6 +46,9 @@ class _EmbyishProcessor(_MediaServerProcessor):
         """Walk items added in the last ``lookback_hours``.
 
         Asks each library for its newest items first and stops at the first one older than that.
+
+        Raises:
+            LibrariesNotListedError: After the last library, when any of them couldn't be listed in full.
         """
         client: EmbyApiClient = self._make_client(server_config)
         params: dict[str, Any] = {
@@ -64,9 +67,19 @@ class _EmbyishProcessor(_MediaServerProcessor):
 
         cutoff = datetime.now(UTC) - timedelta(hours=lookback_hours)
 
-        for parent_id in parent_ids:
+        names = {str(library.id): library.name for library in server_config.libraries or []}
+
+        def recent(parent_id: str | None) -> Iterator[ProcessableItem]:
             query = {**params, "ParentId": parent_id} if parent_id else params
-            yield from self._recent_items(client, query, cutoff, server_config, library_id=parent_id)
+            return self._recent_items(client, query, cutoff, server_config, library_id=parent_id)
+
+        yield from self._walk_libraries(
+            server_config,
+            (
+                (names.get(str(parent_id)) or parent_id or "all libraries", recent(parent_id))
+                for parent_id in parent_ids
+            ),
+        )
 
     def _recent_items(
         self,

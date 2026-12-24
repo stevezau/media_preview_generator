@@ -1,0 +1,203 @@
+"""A server or a library that can't be listed must reach the job, and must not cost the libraries that can."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from unittest.mock import MagicMock
+
+import pytest
+import requests
+
+from media_preview_generator.jobs import orchestrator
+from media_preview_generator.processing import get_processor_for
+from media_preview_generator.processing._shared import LibrariesNotListedError
+from media_preview_generator.processing.types import ProcessableItem
+from media_preview_generator.servers import EmbyServer, JellyfinServer, PlexServer
+from media_preview_generator.servers.base import Library, MediaItem, ServerConfig, ServerType
+
+_VENDORS = [ServerType.PLEX, ServerType.EMBY, ServerType.JELLYFIN]
+_CLIENTS = {ServerType.PLEX: PlexServer, ServerType.EMBY: EmbyServer, ServerType.JELLYFIN: JellyfinServer}
+
+
+def _library(name: str, *, enabled: bool = True) -> Library:
+    return Library(id=name.lower(), name=name, remote_paths=(f"/m/{name}",), enabled=enabled)
+
+
+def _config(server_type: ServerType, *libraries: Library) -> ServerConfig:
+    return ServerConfig(
+        id="srv", type=server_type, name="Home", enabled=True, url="http://test", auth={}, libraries=list(libraries)
+    )
+
+
+def _item(library_id: str, name: str) -> MediaItem:
+    return MediaItem(id=name, library_id=library_id, title=name, remote_path=f"/m/{name}.mkv")
+
+
+@pytest.fixture
+def client(monkeypatch: pytest.MonkeyPatch) -> Callable[[ServerType, dict[str, list]], MagicMock]:
+    """Give a vendor's processor a client whose libraries list these items; an exception in a list is raised there."""
+
+    def install(server_type: ServerType, listings: dict[str, list]) -> MagicMock:
+        def list_items(library_id: str, *, sort_by: str | None = None) -> Iterator[MediaItem]:
+            for entry in listings[library_id]:
+                if isinstance(entry, Exception):
+                    raise entry
+                yield _item(library_id, entry)
+
+        fake = MagicMock()
+        fake.list_libraries.return_value = [_library(library_id.title()) for library_id in listings]
+        fake.list_items.side_effect = list_items
+        monkeypatch.setattr(get_processor_for(server_type), "_make_client", lambda _config: fake)
+        return fake
+
+    return install
+
+
+def _drain(items: Iterator[ProcessableItem]) -> tuple[list[str], LibrariesNotListedError | None]:
+    """The titles a listing yields, and the error it ends with."""
+    titles = []
+    try:
+        for item in items:
+            titles.append(item.title)
+    except LibrariesNotListedError as exc:
+        return titles, exc
+    return titles, None
+
+
+@pytest.mark.parametrize("server_type", _VENDORS)
+class TestFullScan:
+    def test_the_other_libraries_are_listed_and_the_failed_ones_are_named_at_the_end(self, server_type, client):
+        client(
+            server_type,
+            {
+                "films": ["film-1", requests.ReadTimeout("page 2 timed out")],
+                "shows": ["episode-1", "episode-2"],
+                "kids": [ValueError("bad answer")],
+            },
+        )
+
+        titles, error = _drain(get_processor_for(server_type).list_canonical_paths(_config(server_type)))
+
+        assert titles == ["film-1", "episode-1", "episode-2"]
+        assert str(error) == "Films (ReadTimeout: page 2 timed out); Kids (ValueError: bad answer)"
+
+    def test_an_empty_library_and_one_switched_off_are_not_failures(self, server_type, client):
+        fake = client(server_type, {"films": []})
+        fake.list_libraries.return_value.append(_library("Off", enabled=False))
+
+        assert _drain(get_processor_for(server_type).list_canonical_paths(_config(server_type))) == ([], None)
+
+    def test_a_failure_never_shows_the_servers_token(self, server_type, client):
+        client(server_type, {"films": [RuntimeError("no route to http://plex/x?X-Plex-Token=s3cret")]})
+
+        _titles, error = _drain(get_processor_for(server_type).list_canonical_paths(_config(server_type)))
+
+        assert "no route to" in str(error)
+        assert "s3cret" not in str(error)
+
+    def test_cancelling_stops_before_the_next_library(self, server_type, client):
+        fake = client(server_type, {"films": [RuntimeError("down")], "shows": ["episode-1"]})
+        answers = iter([False, True])
+
+        result = _drain(
+            get_processor_for(server_type).list_canonical_paths(
+                _config(server_type), cancel_check=lambda: next(answers)
+            )
+        )
+
+        assert result == ([], None)
+        assert [call.args[0] for call in fake.list_items.call_args_list] == ["films"]
+
+    @pytest.mark.parametrize(
+        ("saved", "asked_for", "walked"),
+        [
+            (["Films"], None, ["films"]),
+            (["Films"], ["films", "shows"], ["films"]),
+            ([], None, ["films", "shows"]),
+            ([], [], ["films", "shows"]),
+            ([], ["shows"], ["shows"]),
+        ],
+        ids=["every", "asked-for-both", "no-saved-list", "no-saved-list-empty-ids", "no-saved-list-asked-for-one"],
+    )
+    def test_a_library_missing_from_the_saved_list_is_not_walked(self, server_type, client, saved, asked_for, walked):
+        """No server owns its files, so each would end as a skip. With no saved list every library is walked."""
+        fake = client(server_type, {"films": ["film-1"], "shows": ["episode-1"]})
+        config = _config(server_type, *(_library(name) for name in saved))
+
+        list(get_processor_for(server_type).list_canonical_paths(config, library_ids=asked_for))
+
+        assert [call.args[0] for call in fake.list_items.call_args_list] == walked
+
+
+@pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
+def test_a_recently_added_scan_goes_on_after_a_library_that_cant_be_listed(server_type, monkeypatch):
+    rows = {"shows": [{"Id": "e", "Name": "episode-1", "Path": "/m/e.mkv", "DateCreated": "2999-01-01T00:00:00Z"}]}
+
+    def query_items(params: dict) -> list[dict]:
+        if params["ParentId"] == "films":
+            raise requests.ReadTimeout("too slow")
+        return rows[params["ParentId"]]
+
+    fake = MagicMock()
+    fake.query_items.side_effect = query_items
+    fake.media_item_versions.side_effect = lambda raw: [(raw["Id"], raw["Path"])]
+    processor = get_processor_for(server_type)
+    monkeypatch.setattr(processor, "_make_client", lambda _config: fake)
+
+    titles, error = _drain(
+        processor.scan_recently_added(_config(server_type, _library("Films"), _library("Shows")), lookback_hours=24)
+    )
+
+    assert titles == ["episode-1"]
+    assert str(error) == "Films (ReadTimeout: too slow)"
+
+
+class TestWhatTheJobHears:
+    """Real processors and clients behind the job's own collector, failing at the network call."""
+
+    @staticmethod
+    def _collect(monkeypatch: pytest.MonkeyPatch, config: ServerConfig, client: object) -> tuple[list[str], list]:
+        monkeypatch.setattr(get_processor_for(config.type), "_make_client", lambda _config: client)
+        entries, errors = orchestrator._enumerate_items_for_servers(
+            [config],
+            enumerate_one=lambda processor, server: processor.list_canonical_paths(server),
+            label="full scan",
+        )
+        return [item.title for _server, item in entries], errors
+
+    @pytest.mark.parametrize("server_type", _VENDORS)
+    def test_a_server_that_doesnt_answer_is_reported(self, server_type, monkeypatch):
+        config = _config(server_type, _library("Films"))
+        client = _CLIENTS[server_type](config)
+        call = "_connect" if server_type is ServerType.PLEX else "_request"
+        monkeypatch.setattr(client, call, MagicMock(side_effect=requests.ConnectionError("connection refused")))
+
+        items, errors = self._collect(monkeypatch, config, client)
+
+        assert items == []
+        assert len(errors) == 1
+        assert errors[0][0] == "Home"
+        assert "connection refused" in errors[0][1]
+
+    @pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
+    def test_a_later_page_that_fails_is_reported_and_the_next_library_is_listed(self, server_type, monkeypatch):
+        config = _config(server_type, _library("Films"), _library("Shows"))
+        client = _CLIENTS[server_type](config)
+        monkeypatch.setattr("media_preview_generator.servers._embyish._LIST_ITEMS_PAGE_SIZE", 1)
+        monkeypatch.setattr("media_preview_generator.servers._embyish.time.sleep", lambda _seconds: None)
+        monkeypatch.setattr(client, "list_libraries", lambda: config.libraries)
+
+        def request(_method: str, _path: str, *, params: dict, **_kwargs: object) -> MagicMock:
+            library, start = params["ParentId"], params["StartIndex"]
+            if library == "films" and start:
+                raise requests.ReadTimeout("too slow")
+            page = [] if start else [{"Id": library, "Name": f"{library}-1", "Path": f"/m/{library}.mkv"}]
+            return MagicMock(json=MagicMock(return_value={"Items": page}))
+
+        monkeypatch.setattr(client, "_request", request)
+
+        items, errors = self._collect(monkeypatch, config, client)
+
+        assert items == ["films-1", "shows-1"]
+        assert len(errors) == 1
+        assert "Films (ReadTimeout: too slow)" in errors[0][1]
