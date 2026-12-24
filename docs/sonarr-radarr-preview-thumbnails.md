@@ -47,7 +47,7 @@ A file that isn't in a server's library yet is retried automatically, as follow-
 
 To shorten the wait, make sure the server notices new files quickly:
 
-- Plex: turn on the FSEvent library-update settings.
+- Plex: turn on **Scan my library automatically** and **Run a partial scan when changes are detected**.
 - Emby and Jellyfin: turn on real-time monitoring.
 
 [Setup Health](guides/previews-readiness.md) checks these.

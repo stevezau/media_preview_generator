@@ -157,7 +157,7 @@ Turn off each server's own preview generation, so it doesn't repeat the work on 
 
 - **Plex:** **Settings → Library → Generate video preview thumbnails → Never**.
 - **Emby:** turn off its scan-time thumbnail extraction and chapter-image extraction on each library. The **Setup Health** tab recommends this and turns them off when you click **Disable**. The app never changes them on its own.
-- **Jellyfin:** keep **Trickplay image extraction** on for each library. Jellyfin reads this app's previews only when it is on. For **Extract trickplay images during library scan**, turn it off if the Media Preview Bridge plugin is installed. Without the plugin, keep it on. Otherwise new previews wait for Jellyfin's daily trickplay task (3 AM by default).
+- **Jellyfin:** keep **Enable trickplay image extraction** on for each library. Jellyfin reads this app's previews only when it is on. For **Extract trickplay images during the library scan**, turn it off if the Media Preview Bridge plugin is installed. Without the plugin, keep it on. Otherwise new previews wait for Jellyfin's daily trickplay task (3 AM by default).
 
 The **Setup Health** tab (**Servers → Edit**) checks all of these and can change them for you. See [Setup Health](guides/previews-readiness.md).
 

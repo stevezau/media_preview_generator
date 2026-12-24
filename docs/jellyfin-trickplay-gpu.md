@@ -52,7 +52,7 @@ What that needs:
 
 - Jellyfin 10.10 or newer ([why](guides/previews-readiness.md#version)). Skip Intro and Skip Credits need 10.11 or 12.0 ([requirements](skip-intro-credits.md)).
 - The media folder mounted read-write in the container for the default layout, because the previews are written beside the video. Match `PUID` and `PGID` to the media's owner. Off-media mode needs the Jellyfin config folder mounted read-write instead.
-- In each library, **Enable trickplay image extraction** and **Save trickplay with media** on, and scan-time extraction set as described below.
+- In each library, **Enable trickplay image extraction** and **Save trickplay images next to media** on, and scan-time extraction set as described below.
 - Tile geometry that matches Jellyfin's server trickplay options. **Apply recommended** on the Jellyfin server sets it ([details](guides/previews-readiness.md#trickplay-options)).
 
 > [!WARNING]
@@ -67,9 +67,9 @@ The plugin tells Jellyfin about trickplay that something else wrote ([plugin REA
 Previews next to the media (the default): the plugin is optional.
 
 - With the plugin, new trickplay appears as soon as it is written. Turn scan-time extraction off.
-- Without it, keep **Extract trickplay images during library scan** on. Jellyfin then picks the previews up on its next library scan, or at the latest with its daily trickplay task (3 AM by default).
+- Without it, keep **Extract trickplay images during the library scan** on. Jellyfin then picks the previews up on its next library scan, or at the latest with its daily trickplay task (3 AM by default).
 
-Previews off the media drive: the plugin is required. The app then writes into Jellyfin's config folder instead of next to the video. It needs the **Jellyfin config folder** set to where that folder is mounted read-write in this container, and **Save trickplay with media** off in Jellyfin. The media itself can stay read-only. See [off-media mode](guides/previews-readiness.md#jellyfin-config-folder).
+Previews off the media drive: the plugin is required. The app then writes into Jellyfin's config folder instead of next to the video. It needs the **Jellyfin config folder** set to where that folder is mounted read-write in this container, and **Save trickplay images next to media** off in Jellyfin. The media itself can stay read-only. See [off-media mode](guides/previews-readiness.md#jellyfin-config-folder).
 
 Install it from the server's **Setup Health** tab. Or add this repository in Jellyfin → **Dashboard → Plugins → Repositories**, then install **Media Preview Bridge**:
 

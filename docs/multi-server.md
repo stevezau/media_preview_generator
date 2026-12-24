@@ -57,15 +57,15 @@ Emby and default-layout Jellyfin write next to the video, so this container need
 
 ### Jellyfin off-media mode
 
-Turn on **Store trickplay off the media drive** on the Jellyfin server card to keep previews off the media drive. Previews already written next to the media stay where they are until you delete them. The mode needs the Media Preview Bridge plugin, Jellyfin's config folder mounted read-write in this container, and Jellyfin's **Save trickplay images to media folders** turned off. [Setup Health](guides/previews-readiness.md#jellyfin-config-folder) checks each of these.
+Turn on **Store trickplay off the media drive** on the Jellyfin server card to keep previews off the media drive. Previews already written next to the media stay where they are until you delete them. The mode needs the Media Preview Bridge plugin, Jellyfin's config folder mounted read-write in this container, and Jellyfin's **Save trickplay images next to media** turned off. [Setup Health](guides/previews-readiness.md#jellyfin-config-folder) checks each of these.
 
 ### Jellyfin library settings
 
-Jellyfin reads this app's previews only when each library has trickplay image extraction on, and its **Save trickplay images to media folders** matches the layout the app writes. Setup Health shows the value each setting should have and can change it. See [Library settings](guides/previews-readiness.md#library-settings).
+Jellyfin reads this app's previews only when each library has **Enable trickplay image extraction** on, and its **Save trickplay images next to media** matches the layout the app writes. Setup Health shows the value each setting should have and can change it. See [Library settings](guides/previews-readiness.md#library-settings).
 
 ### Media Preview Bridge plugin
 
-The **Media Preview Bridge** plugin makes new Jellyfin previews appear at once. Install it with one click from the **Setup Health** tab. Without it, previews appear after Jellyfin's next library scan, so keep Jellyfin's scan-time extraction on (see [Scan-time extraction](guides/previews-readiness.md#scan-extraction)). More in the [plugin README](https://github.com/stevezau/media_preview_generator/blob/dev/jellyfin-plugin/README.md).
+The **Media Preview Bridge** plugin makes new Jellyfin previews appear at once. Install it with one click from the **Setup Health** tab. Without it, previews appear after Jellyfin's next library scan, so keep Jellyfin's scan-time extraction on (see [Jellyfin scan-time extraction](guides/previews-readiness.md#scan-extraction)). More in the [plugin README](https://github.com/stevezau/media_preview_generator/blob/dev/jellyfin-plugin/README.md).
 
 To install the plugin by hand, add this URL in Jellyfin under **Dashboard → Plugins → Repositories**, install **Media Preview Bridge** from the Catalogue and restart Jellyfin. Updates then arrive through Jellyfin's normal plugin updates.
 
@@ -162,7 +162,7 @@ Each retry is its own "Retry" job that covers only the files still pending. On t
 
 Setup Health checks each server's settings and fixes the ones that stop previews showing up. Open **Servers**, and click the red **must fix** or amber **recommended** pill next to a server's name. The server's **Edit** dialog opens on the **Setup Health** tab. Every check is listed there with an ⓘ explanation, a link to the [Setup Health guide](guides/previews-readiness.md), and a button to fix it where the app can.
 
-Turning off Jellyfin's trickplay extraction deletes every preview this app has written, so the app asks you to type `disable trickplay` first. See [Trickplay extraction](guides/previews-readiness.md#enable-trickplay).
+Turning off Jellyfin's trickplay extraction deletes every preview this app has written, so the app asks you to type `disable trickplay` first. See [Trickplay enabled in Jellyfin](guides/previews-readiness.md#enable-trickplay).
 
 ## Inspector (multi-server)
 
