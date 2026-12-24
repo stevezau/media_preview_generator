@@ -10,19 +10,19 @@ Plex-format-compatible webhook plugin payload shape.
 from __future__ import annotations
 
 import json
-import threading
 import time
 import urllib.parse
-from typing import Any, cast
+from typing import Any
 
 import requests
 from loguru import logger
 
+from ._answer_cache import AnswerCache
 from ._embyish import EmbyApiClient, is_video_library_folder, library_folder_id
 from .base import FlagTarget, HealthCheckIssue, ServerType, WebhookEvent
 
 # Emby's /Packages answer is its whole public plugin catalog (about 1.4 MB), so whether it lists the Bridge plugin is
-# kept per catalog URL: reused for an hour, and for up to a day while the catalog can't be read.
+# kept per server URL: reused for an hour, and for up to a day while the catalog can't be read.
 CATALOG_TTL_S = 3_600.0
 CATALOG_KEEP_ON_ERROR_S = 86_400.0
 # Whether a server's Emby Premiere key lets viewers skip intros is kept per server URL the same way, for an hour; a
@@ -41,22 +41,33 @@ NOTHING_STORED: dict[str, Any] = {
     "replacing_intro_end_ticks": None,
     "replacing_credits_start_ticks": None,
 }
-# The markers reader pings the Bridge only when an item's store can't be read; on a server whose markers route is
-# broken or hung that would be one ping per item, so the answer is kept per server URL for a few minutes.
+# Every marker write asks which credits format the Bridge takes, and the markers reader asks for the Bridge when an
+# item's store can't be read: one ping per item, so the answer is kept per server URL for a few minutes. A write stops
+# while the Bridge doesn't answer, so a failed ping is kept only as long as a ping can take (get_bridge_info's timeout):
+# a hung server then holds a job up at most half the time, and one that comes back takes markers again within seconds.
 BRIDGE_PING_TTL_S = 300.0
+BRIDGE_PING_ERROR_TTL_S = 10.0
 _monotonic = time.monotonic
-_catalog_answers: dict[str, tuple[float, bool]] = {}
-_registration_answers: dict[str, tuple[float, bool | None]] = {}
-_bridge_answers: dict[str, tuple[float, dict[str, Any] | None]] = {}
-_catalog_guard = threading.Lock()
+
+
+def _now() -> float:
+    """``_monotonic`` looked up on every call, so a test that replaces it moves the caches' clock."""
+    return _monotonic()
+
+
+_catalog_answers: AnswerCache[bool] = AnswerCache(CATALOG_TTL_S, keep_on_failure_s=CATALOG_KEEP_ON_ERROR_S, clock=_now)
+_registration_answers: AnswerCache[bool] = AnswerCache(
+    REGISTRATION_TTL_S, failure_ttl_s=REGISTRATION_ERROR_TTL_S, clock=_now
+)
+_bridge_answers: AnswerCache[dict[str, Any]] = AnswerCache(
+    BRIDGE_PING_TTL_S, failure_ttl_s=BRIDGE_PING_ERROR_TTL_S, clock=_now
+)
 
 
 def clear_catalog_cache() -> None:
     """Forget every cached catalog, Emby Premiere and Bridge ping answer (tests)."""
-    with _catalog_guard:
-        _catalog_answers.clear()
-        _registration_answers.clear()
-        _bridge_answers.clear()
+    for answers in (_catalog_answers, _registration_answers, _bridge_answers):
+        answers.clear()
 
 
 class EmbyServer(EmbyApiClient):
@@ -171,22 +182,29 @@ class EmbyServer(EmbyApiClient):
     def _markers_path(self, item_id: str) -> str:
         return f"/MediaPreviewBridge/Markers/{urllib.parse.quote(str(item_id), safe='')}"
 
+    @property
+    def _url_key(self) -> str:
+        """This server's key in the per-server answer caches."""
+        return self._config.url.rstrip("/")
+
+    def get_bridge_info(self) -> dict[str, Any] | None:
+        """``EmbyApiClient.get_bridge_info``, whose answer also replaces the one kept for ``get_bridge_info_cached``.
+
+        The pages ask here, so a write right after the plugin was installed or updated uses what the page showed.
+        """
+        info = super().get_bridge_info()
+        if info is not None:
+            _bridge_answers.put(self._url_key, info)
+        return info
+
     def get_bridge_info_cached(self) -> dict[str, Any] | None:
-        """``get_bridge_info`` kept per server URL for ``BRIDGE_PING_TTL_S``, for callers that ask it per item.
+        """``get_bridge_info`` for callers that ask it per item.
 
         Returns:
-            The same answer as ``get_bridge_info`` (None when the server couldn't be reached), from this server's
-            last ping while that is recent enough.
+            The same answer as ``get_bridge_info``, reused per server URL for ``BRIDGE_PING_TTL_S``. None when the
+            server couldn't be reached, for ``BRIDGE_PING_ERROR_TTL_S`` before it is asked again.
         """
-        url = self._config.url.rstrip("/")
-        with _catalog_guard:
-            cached = _bridge_answers.get(url)
-        if cached is not None and _monotonic() - cached[0] < BRIDGE_PING_TTL_S:
-            return cached[1]
-        info = self.get_bridge_info()
-        with _catalog_guard:
-            _bridge_answers[url] = (_monotonic(), info)
-        return info
+        return _bridge_answers.get(self._url_key, super().get_bridge_info)
 
     def get_emby_marker_state(self, item_id: str, *, missing_route_is_empty: bool = False) -> dict[str, Any] | None:
         """What the Bridge plugin stores for an item, shown or not.
@@ -293,24 +311,13 @@ class EmbyServer(EmbyApiClient):
     def bridge_catalog_listed(self) -> bool | None:
         """Whether Emby's plugin catalog offers the plugin.
 
-        The answer is reused for ``CATALOG_TTL_S`` per catalog URL; while the catalog can't be read, the last answer
+        The answer is reused for ``CATALOG_TTL_S`` per server URL; while the catalog can't be read, the last answer
         read is used for up to ``CATALOG_KEEP_ON_ERROR_S``.
 
         Returns:
             True or False; None when the catalog couldn't be read and no recent answer is known.
         """
-        url = f"{self._config.url.rstrip('/')}/Packages"
-        with _catalog_guard:
-            cached = _catalog_answers.get(url)
-        if cached is not None and _monotonic() - cached[0] < CATALOG_TTL_S:
-            return cached[1]
-        listed = self._read_catalog()
-        if listed is None:
-            recent = cached is not None and _monotonic() - cached[0] < CATALOG_KEEP_ON_ERROR_S
-            return cast(tuple[float, bool], cached)[1] if recent else None
-        with _catalog_guard:
-            _catalog_answers[url] = (_monotonic(), listed)
-        return listed
+        return _catalog_answers.get(self._url_key, self._read_catalog)
 
     def _read_catalog(self) -> bool | None:
         try:
@@ -326,25 +333,15 @@ class EmbyServer(EmbyApiClient):
     def intro_skip_registered(self) -> bool | None:
         """Whether this server's Emby Premiere key lets viewers skip intros (``GET /Registrations/dvr``).
 
-         Emby's players check the Premiere feature ``dvr`` against the server's registration before they skip an intro
-        ; credits' "Up Next" has no such check. An answer is reused per server URL for
-         ``REGISTRATION_TTL_S``, a failed read for ``REGISTRATION_ERROR_TTL_S``.
+        Emby's players check the Premiere feature ``dvr`` against the server's registration before they skip an intro.
+        Credits' "Up Next" has no such check. An answer is reused per server URL for ``REGISTRATION_TTL_S``, a failed
+        read for ``REGISTRATION_ERROR_TTL_S``.
 
-         Returns:
-             ``IsRegistered``; None when it couldn't be read (a transport error or timeout, an error status, an Emby
-             without the route, an unexpected answer).
+        Returns:
+            ``IsRegistered``; None when it couldn't be read (a transport error or timeout, an error status, an Emby
+            without the route, an unexpected answer).
         """
-        url = self._config.url.rstrip("/")
-        with _catalog_guard:
-            cached = _registration_answers.get(url)
-        if cached is not None:
-            ttl = REGISTRATION_ERROR_TTL_S if cached[1] is None else REGISTRATION_TTL_S
-            if _monotonic() - cached[0] < ttl:
-                return cached[1]
-        registered = self._read_registration()
-        with _catalog_guard:
-            _registration_answers[url] = (_monotonic(), registered)
-        return registered
+        return _registration_answers.get(self._url_key, self._read_registration)
 
     def _read_registration(self) -> bool | None:
         try:
@@ -376,17 +373,21 @@ class EmbyServer(EmbyApiClient):
             result["steps"].append({"step": "catalog", "ok": False, "detail": result["error"]})
             return result
         result["steps"].append({"step": "catalog", "ok": True, "detail": "listed"})
-        for step, path in (
-            ("queue_install", f"/Packages/Installed/{urllib.parse.quote(self.PLUGIN_NAME)}"),
-            ("restart", "/System/Restart"),
-        ):
-            try:
-                self._request("POST", path).raise_for_status()
-            except requests.RequestException as exc:
-                result["error"] = f"{step} failed: {type(exc).__name__}"
-                result["steps"].append({"step": step, "ok": False, "detail": result["error"]})
-                return result
-            result["steps"].append({"step": step, "ok": True, "detail": ""})
+        try:
+            for step, path in (
+                ("queue_install", f"/Packages/Installed/{urllib.parse.quote(self.PLUGIN_NAME)}"),
+                ("restart", "/System/Restart"),
+            ):
+                try:
+                    self._request("POST", path).raise_for_status()
+                except requests.RequestException as exc:
+                    result["error"] = f"{step} failed: {type(exc).__name__}"
+                    result["steps"].append({"step": step, "ok": False, "detail": result["error"]})
+                    return result
+                result["steps"].append({"step": step, "ok": True, "detail": ""})
+        finally:
+            # Emby loads the new plugin as it restarts, also when it went down before answering the restart request.
+            _bridge_answers.forget(self._url_key)
         result["ok"] = True
         return result
 
