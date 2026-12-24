@@ -4311,41 +4311,48 @@ async function refreshBackupsPanel() {
     }
 }
 
-// Load + save retention controls. Hooks into the global Settings
-// save flow (the SaveSettings button in the settings sidebar already
-// POSTs every form input that has a known field name, so just keep the
-// inputs in sync with /api/settings on load).
+// The backup limits save themselves, one at a time: a limit nobody has set here follows the container's environment,
+// and saving the other one must not write a value over it. One that couldn't be read can't be edited.
 async function _initBackupRetentionControls() {
-    const keepInput = document.getElementById('configBackupKeep');
-    const ageInput = document.getElementById('configBackupMaxAgeDays');
-    if (!keepInput || !ageInput) return;
-    try {
-        const data = await apiGet('/api/settings');
-        const keep = parseInt(data.config_backup_keep, 10);
-        const age = parseInt(data.config_backup_max_age_days, 10);
-        keepInput.value = Number.isFinite(keep) ? keep : 10;
-        ageInput.value = Number.isFinite(age) ? age : 0;
-    } catch (e) {
-        keepInput.value = 10;
-        ageInput.value = 0;
-    }
-    const persist = async () => {
-        const keep = Math.min(100, Math.max(1, parseInt(keepInput.value, 10) || 10));
-        const age = Math.min(365, Math.max(0, parseInt(ageInput.value, 10) || 0));
-        keepInput.value = keep;
-        ageInput.value = age;
-        try {
-            await apiPost('/api/settings', {
-                config_backup_keep: keep,
-                config_backup_max_age_days: age,
-            });
-            showToast('Saved', 'Backup settings saved.', 'success');
-        } catch (e) {
-            showFailure('save the backup settings', e);
-        }
+    const fields = [['configBackupKeep', 'config_backup_keep'], ['configBackupMaxAgeDays', 'config_backup_max_age_days']]
+        .map(([id, key]) => [document.getElementById(id), key]);
+    if (fields.some(([input]) => !input)) return;
+    // The input event makes the buttons beside a field follow it.
+    const show = (input, value) => {
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
     };
-    keepInput.addEventListener('change', persist);
-    ageInput.addEventListener('change', persist);
+    fields.forEach(([input]) => {
+        input.disabled = true;
+        show(input, '');
+    });
+    let stored;
+    try {
+        stored = await apiGet('/api/settings');
+    } catch (e) {
+        showFailure('load the backup settings', e);
+        return;
+    }
+    fields.forEach(([input, key]) => {
+        input.disabled = false;
+        show(input, stored[key]);
+        input.addEventListener('change', async () => {
+            const typed = parseInt(input.value, 10);
+            if (!Number.isFinite(typed)) {
+                show(input, stored[key]);
+                return;
+            }
+            const value = Math.min(Number(input.max), Math.max(Number(input.min), typed));
+            show(input, value);
+            try {
+                await apiPost('/api/settings', { [key]: value });
+                stored[key] = value;
+                showToast('Saved', 'Backup settings saved.', 'success');
+            } catch (e) {
+                showFailure('save the backup settings', e);
+            }
+        });
+    });
 }
 
 document.addEventListener('DOMContentLoaded', () => {
