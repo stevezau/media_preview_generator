@@ -8,6 +8,7 @@ temporary directories, and helper functions for mocking FFmpeg and Plex.
 import atexit
 import os
 import shutil
+import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -182,6 +183,9 @@ def _keep_scheduler_jobs_in_memory() -> None:
 _keep_scheduler_jobs_in_memory()
 
 
+_real_getaddrinfo = socket.getaddrinfo
+
+
 def _fail_unmocked_network_fast() -> None:
     """Make an unmocked outbound connection fail instantly instead of stalling.
 
@@ -191,16 +195,14 @@ def _fail_unmocked_network_fast() -> None:
 
     Resolving anything but loopback raises at once, so the same code takes the same branch at the same speed every
     time. Installed once at import, so no test pays for it; a test that patches ``socket.getaddrinfo`` itself gets
-    its patch undone back to this guard. Tests that WANT a network call must mock it.
+    its patch undone back to this guard. Tests that WANT a network call must mock it; only a test whose cassette is
+    being recorded gets through (``_reach_the_server_being_recorded``).
     """
-    import socket
-
-    real_getaddrinfo = socket.getaddrinfo
     loopback = {"localhost", "localhost.localdomain", "127.0.0.1", "0.0.0.0", "::1", "", None}
 
     def guarded_getaddrinfo(host, port, *args, **kwargs):
         if host in loopback:
-            return real_getaddrinfo(host, port, *args, **kwargs)
+            return _real_getaddrinfo(host, port, *args, **kwargs)
         raise socket.gaierror(socket.EAI_NONAME, f"[test sandbox] refusing to resolve {host!r}")
 
     socket.getaddrinfo = guarded_getaddrinfo
@@ -225,6 +227,8 @@ def _isolate_dotenv_from_tests():
     Fix: (a) replace ``load_dotenv`` with a no-op for the test session, and
     (b) pre-clean ``os.environ`` of every migration key (plus the deprecated
     ones, in case a developer shell still sets them).
+
+    Yields the values taken out of the environment, by name.
     """
     import media_preview_generator.config as _config_mod
     from media_preview_generator.upgrade import _DEPRECATED_ENV_VARS, _ENV_MIGRATION_MAP
@@ -233,15 +237,24 @@ def _isolate_dotenv_from_tests():
     _config_mod.load_dotenv = lambda *a, **kw: None
 
     keys_to_clean = [env_name for env_name, *_ in _ENV_MIGRATION_MAP] + list(_DEPRECATED_ENV_VARS)
-    saved = {k: os.environ.pop(k, None) for k in keys_to_clean}
+    saved = {k: os.environ.pop(k) for k in keys_to_clean if k in os.environ}
 
     try:
-        yield
+        yield saved
     finally:
         _config_mod.load_dotenv = original_load_dotenv
-        for k, v in saved.items():
-            if v is not None:
-                os.environ[k] = v
+        os.environ.update(saved)
+
+
+@pytest.fixture(autouse=True)
+def _reach_the_server_being_recorded(request, monkeypatch, _isolate_dotenv_from_tests):
+    """With ``--record-mode``, give a ``vcr`` test the real resolver and the shell's Plex address and token back."""
+    if request.node.get_closest_marker("vcr") is None or request.getfixturevalue("record_mode") == "none":
+        return
+    monkeypatch.setattr(socket, "getaddrinfo", _real_getaddrinfo)
+    for name in ("PLEX_URL", "PLEX_TOKEN"):
+        if name in _isolate_dotenv_from_tests:
+            monkeypatch.setenv(name, _isolate_dotenv_from_tests[name])
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -857,19 +870,8 @@ __all__ = [
 # ---------------------------------------------------------------------------
 # VCR / pytest-recording fixtures for vendor-API contract tests.
 #
-# Cassettes live under ``tests/cassettes/<test_module>/<test_name>.yaml`` and
-# are committed to the repo so CI replays them without needing live
-# Plex/Emby/Jellyfin servers. Re-record by deleting a cassette and running
-# the test with ``--record-mode=once`` against a live server; environment
-# variables ``PLEX_URL`` / ``PLEX_TOKEN`` / ``EMBY_URL`` / ``EMBY_TOKEN`` /
-# ``EMBY_USER_ID`` / ``JELLYFIN_URL`` / ``JELLYFIN_TOKEN`` are consumed by
-# the contract-test fixtures only when recording.
-#
-# Why this exists: the production "Plex 500s when ``type=`` is omitted" bug
-# shipped because the unit test mocked ``plex.fetchItems`` and asserted on
-# a substring of the URL. Cassettes capture the exact API contract — Plex's
-# real response shape, status codes, and parameter requirements — so any
-# future change that strays from the recorded shape fails fast.
+# CI replays the cassettes in ``tests/cassettes/``. Its README.md says why
+# they exist, how to record one and which variables each class needs.
 # ---------------------------------------------------------------------------
 
 
