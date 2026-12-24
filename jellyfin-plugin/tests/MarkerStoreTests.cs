@@ -34,6 +34,40 @@ public sealed class MarkerStoreTests : IDisposable
     /// <inheritdoc />
     public void Dispose() => _plugins.Delete(recursive: true);
 
+    /// <summary>
+    /// Files of saves that never finished go even when Jellyfin is still starting and the clean-up of removed items has
+    /// to be skipped: they need no library lookup.
+    /// </summary>
+    /// <returns>A task.</returns>
+    [Fact]
+    public async Task SweepDeletesUnfinishedFilesWhileJellyfinIsStarting()
+    {
+        var id = Guid.NewGuid();
+        MarkerStore.Save(id, Intro);
+        var unfinished = Path.Combine(_markers, Guid.NewGuid().ToString("N") + ".json.tmp");
+        File.WriteAllText(unfinished, "{\"FileSize\":12");
+        var task = new MarkerStoreSweepTask(
+            Fake<ILibraryManager>.With(new()),
+            Fake<IServerApplicationHost>.With(new() { ["get_CoreStartupHasCompleted"] = _ => false }),
+            _log);
+
+        // Cancelled, so the wait for Jellyfin to finish starting ends at once.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => task.ExecuteAsync(new Progress<double>(), new CancellationToken(canceled: true)));
+
+        Assert.False(File.Exists(unfinished));
+        Assert.Equal(Intro.Segments, MarkerStore.Load(id, _log).Segments);
+        Assert.Equal(new[] { "Media Preview Bridge: removed 1 unfinished marker file(s)" }, _log.Lines);
+    }
+
+    /// <summary>A server that never stored markers has no folder to look in.</summary>
+    [Fact]
+    public void DeleteTempFilesWithoutAStoreDoesNothing()
+    {
+        Assert.Equal(0, MarkerStore.DeleteTempFiles());
+        Assert.False(Directory.Exists(_markers));
+    }
+
     /// <summary>A path in the exception's message stays out of the server log.</summary>
     /// <returns>A task.</returns>
     [Fact]

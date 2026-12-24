@@ -44,6 +44,8 @@ public static class MarkerStore
         MediaSegmentType.Intro, MediaSegmentType.Outro, MediaSegmentType.Recap, MediaSegmentType.Preview,
     };
 
+    private const string TempSuffix = ".tmp";
+
     private static readonly object Gate = new();
 
     private static string Dir => Path.Combine(Plugin.Instance!.DataFolderPath, "markers");
@@ -76,7 +78,7 @@ public static class MarkerStore
             // Write-then-rename so a crash mid-write never leaves a half file behind, and on disk before the rename:
             // after a power cut the renamed file must not come back empty, which reads as no markers and makes the
             // provider drop the item's segments at the next scan.
-            var tmp = FileFor(itemId) + ".tmp";
+            var tmp = FileFor(itemId) + TempSuffix;
             using (var stream = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
             {
                 JsonSerializer.Serialize(stream, markers);
@@ -170,6 +172,30 @@ public static class MarkerStore
 
             File.Delete(path);
             return true;
+        }
+    }
+
+    /// <summary>
+    /// Remove the temp files of saves that never finished (Jellyfin stopped, the disk was full). Under the store lock,
+    /// so never the file of a save under way.
+    /// </summary>
+    /// <returns>How many were removed.</returns>
+    public static int DeleteTempFiles()
+    {
+        lock (Gate)
+        {
+            if (!Directory.Exists(Dir))
+            {
+                return 0;
+            }
+
+            var unfinished = Directory.GetFiles(Dir, "*.json" + TempSuffix);
+            foreach (var tmp in unfinished)
+            {
+                File.Delete(tmp);
+            }
+
+            return unfinished.Length;
         }
     }
 }
