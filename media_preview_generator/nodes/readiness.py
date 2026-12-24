@@ -688,6 +688,6 @@ def to_fix(envelope: dict[str, Any]) -> dict[str, int]:
                 continue
             if check.get("severity") == CRITICAL:
                 must_fix += 1
-            elif check.get("severity") == RECOMMENDED and check.get("dismissed") is not True:
+            elif check.get("severity") == RECOMMENDED:
                 recommended += 1
     return {"must_fix": must_fix, "recommended": recommended}
