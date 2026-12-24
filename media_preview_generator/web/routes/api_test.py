@@ -1,7 +1,7 @@
 """Test-only endpoint to reset Flask in-memory + on-disk state.
 
 ONLY registered when the ``MPG_TEST_RESET`` environment variable is
-set (the e2e test harness sets this in ``tests/e2e/conftest.py``).
+``1`` (the e2e test harness sets this in ``tests/e2e/conftest.py``).
 Production builds never load this module's routes.
 
 The endpoint exists to make the e2e test suite's wizard subprocess
@@ -32,7 +32,7 @@ from typing import Any
 from flask import jsonify, request
 from loguru import logger
 
-from . import api
+from . import api, reset_routes_enabled
 
 
 @api.route("/__test/version-cache", methods=["POST"])
@@ -42,7 +42,7 @@ def __test_version_cache():
     The navbar's update dot comes from this cache, and the real check asks GitHub, so e2e tests
     pin the answer here instead.
     """
-    if not os.environ.get("MPG_TEST_RESET"):
+    if not reset_routes_enabled():
         return jsonify({"error": "test reset is disabled"}), 403
 
     from . import api_system
@@ -57,11 +57,8 @@ def __test_version_cache():
 @api.route("/__test/reset", methods=["POST"])
 def __test_reset() -> Any:
     """Nuke all in-memory + on-disk state, then seed the posted ``settings`` if any. Test-only."""
-    # Hard gate: refuse to do anything unless the env var that's
-    # required to even REGISTER this endpoint is still set. Double
-    # check so a misconfigured prod build that somehow loaded this
-    # module still can't execute the reset.
-    if not os.environ.get("MPG_TEST_RESET"):
+    # Checked again here, so an app that somehow loaded this module still can't run the reset.
+    if not reset_routes_enabled():
         return jsonify({"error": "test reset is disabled"}), 403
 
     body = request.get_json(silent=True) or {}
