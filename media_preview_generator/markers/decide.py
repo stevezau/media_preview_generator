@@ -123,7 +123,7 @@ SEASON_INTRO_CHAPTER_MIN_MARGIN_MS = 30_000
 LONG_INTRO_CHAPTER_REASON = "Intro chapter is much longer than the rest of the season's"
 # Rule 3 for credits: a SkipDB answer against a credits chapter nothing else
 # agrees with has credit text read the file's frames; credit text with an independent source outvotes the chapter.
-TEXT_CHECKS_CHAPTER_REASON = "chapters contradicted by skipdb; waiting for credit text to check them"
+TEXT_CHECKS_CHAPTER_REASON = "chapters contradicted by SkipDB; waiting for credit text to check them"
 TEXT_OVER_CHAPTER_REASON = "credit text and agreeing sources contradict the chapters: "
 TEXT_MOVES_CHAPTER_REASON = "chapters, the start moved to the credit roll the frames show"
 # Why a credits chapter gives no credits when people talk behind the names on it until they end
@@ -189,7 +189,7 @@ SEASON_AUDIO_WITH_SERVER_REASON = (
 # (always two agreeing sources) left most of a library undecided and was removed from Settings; ``DecisionContext`` still
 # takes it, for measurements and tests.
 APP_PUBLISH_WHEN = "medium"
-# How a reason names a source (the words Settings uses for it).
+# How a reason names a source, mid-sentence.
 _SOURCE_LABELS = {
     Source.CHAPTERS: "chapters",
     Source.THEINTRODB: "TheIntroDB",
@@ -197,7 +197,7 @@ _SOURCE_LABELS = {
     Source.SKIPDB: "SkipDB",
     Source.SEASON_AUDIO: "season audio",
     Source.SEASON_AUDIO_PREVIOUS: "the previous season's audio",
-    Source.CREDITS_TEXT: "on-screen text",
+    Source.CREDITS_TEXT: "credit text",
     Source.SERVER_MARKERS: "a server's own marker",
     Source.SERVER_MARKERS_IMPORTED: "a server's imported marker",
 }
@@ -212,7 +212,6 @@ _READS_THE_FILE = frozenset({Source.CHAPTERS, Source.SEASON_AUDIO, Source.SEASON
 _WINS_A_DISAGREEMENT = frozenset({Source.CREDITS_TEXT})
 # The detector that reads the file for a type agreeing sources can leave contradicted (:func:`_settle_a_contradiction`).
 _DETECTOR_OF = {MarkerType.INTRO: Source.SEASON_AUDIO, MarkerType.CREDITS: Source.CREDITS_TEXT}
-_READ_LABELS = {Source.SEASON_AUDIO: "season audio", Source.CREDITS_TEXT: "credit text"}
 _NEEDS_ANOTHER_SOURCE = "it needs another source to agree"
 _ONLINE_ALONE = "an online answer needs a check against the file"
 _SERVER_ALONE = "a server's marker needs another source to agree"
@@ -978,6 +977,11 @@ def _group(candidate: Candidate) -> str:
     return _INDEPENDENCE_GROUP.get(candidate.source, candidate.source.value)
 
 
+def _group_label(group: str) -> str:
+    """How a reason names an independence group (:func:`_group`)."""
+    return "IntroDB/TheIntroDB" if group == _INTRODB_GROUP else _SOURCE_LABELS[Source(group)]
+
+
 def _tolerance_ms(mtype: MarkerType) -> int:
     return INTRO_END_TOLERANCE_MS if mtype in _START_SEGMENTS else CREDITS_START_TOLERANCE_MS
 
@@ -1655,7 +1659,7 @@ def _decide_from_cliques(
         rank = _sort_key(ctx)
         # Stable sort: clusters sharing a winner keep ascending compared-value order.
         ranked = sorted(composed, key=lambda mw: rank(mw[1]))
-        names = " vs ".join(dict.fromkeys(_group(winner) for _, winner in ranked))
+        names = " vs ".join(dict.fromkeys(_group_label(_group(winner)) for _, winner in ranked))
         read = [cl for cl in cliques if any(c.source in _WINS_A_DISAGREEMENT for c in cl)]
         if len(read) != 1:
             return _no_evidence(mtype, ranked[0][0], f"{_SOURCES_CONFLICT}: {names}")
@@ -2017,6 +2021,12 @@ def _refused_only_for_starting_late(of_type: list[Candidate], ctx: DecisionConte
     return all(starts_late(c.start_ms, ctx.duration_ms) and fits_anywhere(c, ctx.duration_ms) for c in of_type)
 
 
+def _failed_sanity_reason(count: int) -> str:
+    """Why a type has nothing: each of the ``count`` answers it had failed :func:`sanity_problem`."""
+    answers, their = ("answer", "its") if count == 1 else ("answers", "their")
+    return f"{count} {answers} failed the sanity checks: {their} times can't be right for this file"
+
+
 def _decide_type(
     mtype: MarkerType, of_type: list[Candidate], sane: list[Candidate], ctx: DecisionContext
 ) -> TypeDecision:
@@ -2027,7 +2037,7 @@ def _decide_type(
         if not sane:
             return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, CHAPTER_OVER_STORY_REASON)
     if not sane:
-        reason = NO_EVIDENCE_REASON if not of_type else f"{len(of_type)} candidate(s) failed sanity checks"
+        reason = NO_EVIDENCE_REASON if not of_type else _failed_sanity_reason(len(of_type))
         if mtype is MarkerType.INTRO and of_type and _refused_only_for_starting_late(of_type, ctx):
             reason = LATE_NEEDS_PROOF_REASON
         return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)
@@ -2060,7 +2070,7 @@ def _undone_if_contradicted(
     contradicting = _contradicting_groups(_decided_marker(decision), pool, ctx)
     if not contradicting:
         return decision
-    reason = f"{_RESULT_CONTRADICTED}: {', '.join(contradicting)}"
+    reason = f"{_RESULT_CONTRADICTED}: {', '.join(_group_label(g) for g in contradicting)}"
     return _no_evidence(decision.type, _decided_marker(decision), reason)
 
 
@@ -2126,7 +2136,7 @@ def _from_the_files_own_read(
         over = AUDIO_OVER_CHAPTER_REASON if mtype is MarkerType.INTRO else TEXT_OVER_CHAPTER_REASON
         reason = over + names
     else:
-        reason = f"sources agree: {names}; {undecided.reason}, the side {_READ_LABELS[detector]} agrees with is used"
+        reason = f"sources agree: {names}; {undecided.reason}, the side {_SOURCE_LABELS[detector]} agrees with is used"
     return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
 
 

@@ -346,7 +346,7 @@ class TestChapters:
                 None,
             )
             assert d.reason == (
-                "chapters, on-screen text agrees; chapters contradicted by agreeing sources: theintrodb, skipdb"
+                "chapters, credit text agrees; chapters contradicted by agreeing sources: theintrodb, skipdb"
             )
 
     def test_chapters_contradicted_by_a_cluster_that_includes_a_server_marker(self):
@@ -456,7 +456,7 @@ class TestChapters:
             (
                 S.SERVER_MARKERS,
                 None,
-                "agreeing sources contradict the result: introdb/theintrodb, server_markers",
+                "agreeing sources contradict the result: IntroDB/TheIntroDB, a server's own marker",
             ),
         ],
     )
@@ -689,7 +689,7 @@ class TestAgreement:
 
     @pytest.mark.parametrize(
         ("partner", "groups"),
-        [(S.CREDITS_TEXT, "credits_text, season_audio"), (S.SERVER_MARKERS, "season_audio, server_markers")],
+        [(S.CREDITS_TEXT, "credit text, season audio"), (S.SERVER_MARKERS, "season audio, a server's own marker")],
     )
     def test_season_audio_ends_an_intro_whose_result_it_only_gave_the_start_of(self, partner, groups):
         # TheIntroDB (104s) agrees with both SkipDB (108s) and the pair (100s), so SkipDB wins the merged cluster.
@@ -729,7 +729,7 @@ class TestAgreement:
             assert d.reason == "sources agree: skipdb, theintrodb, introdb, server_markers"
         else:
             assert (next(iter(d.markers), None), d.proposed) == (None, marker)
-            assert d.reason == "agreeing sources contradict the result: introdb/theintrodb, server_markers"
+            assert d.reason == "agreeing sources contradict the result: IntroDB/TheIntroDB, a server's own marker"
 
     @pytest.mark.parametrize("partner", [S.INTRODB, S.CREDITS_TEXT])
     def test_a_pair_behind_a_bridge_does_not_undo_an_intro_season_audio_agrees_with(self, partner):
@@ -757,7 +757,7 @@ class TestAgreement:
         assert d.status is DecisionStatus.DECIDED
         assert d.markers == (Marker(T.INTRO, 120_000, 150_000, ("skipdb", "season_audio")),)
         assert d.reason == (
-            "sources agree: skipdb, season_audio; agreeing sources conflict: introdb/theintrodb vs skipdb, "
+            "sources agree: skipdb, season_audio; agreeing sources conflict: IntroDB/TheIntroDB vs SkipDB, "
             "the side season audio agrees with is used"
         )
 
@@ -821,7 +821,7 @@ class TestAgreement:
             assert d.markers == (Marker(T.INTRO, 82_000, 110_000, ("introdb", "season_audio", "server_markers")),)
         else:
             assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
-            assert d.reason == "agreeing sources conflict: introdb/theintrodb"
+            assert d.reason == "agreeing sources conflict: IntroDB/TheIntroDB"
 
     def test_two_conflicting_clusters_decide_with_the_one_that_holds_credit_text(self):
         # Credit text read this file's frames: its cluster decides, composed as it would be alone (the server's later
@@ -839,8 +839,8 @@ class TestAgreement:
             None,
         )
         assert d.reason == (
-            "sources agree: credits_text, server_markers; agreeing sources conflict (introdb/theintrodb vs "
-            "credits_text), the side credit text agrees with is used"
+            "sources agree: credits_text, server_markers; agreeing sources conflict (IntroDB/TheIntroDB vs "
+            "credit text), the side credit text agrees with is used"
         )
 
     def test_conflicting_clusters_that_all_hold_credit_text_start_at_its_start(self):
@@ -1005,7 +1005,7 @@ class TestAgreement:
         ("order", "reason"),
         [
             (tuple(s for s in ORDER if s != "season_audio"), "agreeing sources contradict the result: "
-             "introdb/theintrodb, server_markers"),
+             "IntroDB/TheIntroDB, a server's own marker"),
             # The imported copy ends inside the chapter: season audio, among the sources, checks it first (rule 3).
             (ORDER, "chapters contradicted by an online answer; waiting for season audio to check them"),
         ],
@@ -1037,7 +1037,7 @@ class TestSingleSource:
             (
                 [intro(S.CREDITS_TEXT, 127_000, 157_000)],
                 DecisionStatus.DECIDED,
-                'only on-screen text found the intro; at "high" a second source must agree',
+                'only credit text found the intro; at "high" a second source must agree',
             ),
             # season audio decides an intro alone; the previous season's is a hint
             (
@@ -2324,7 +2324,7 @@ class TestAgreementSearch:
         d = decide([*cands, intro(S.SERVER_MARKERS, 200_000, 230_000, "plex-1")], ctx(), {})[T.INTRO]
         assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
         assert d.proposed == Marker(T.INTRO, 60_000, 119_000, ("theintrodb", "skipdb"))
-        assert d.reason == "agreeing sources conflict: introdb/theintrodb"
+        assert d.reason == "agreeing sources conflict: IntroDB/TheIntroDB"
 
     def test_chapter_contradiction_behind_a_neighbour_is_found(self):
         # server (106) + SkipDB (110) agree and their cluster's winner, SkipDB, is 10s from the
@@ -2355,7 +2355,7 @@ class TestAgreementSearch:
         d = decide(cands, ctx(order=order), {})[T.INTRO]
         assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
         assert d.proposed == Marker(T.INTRO, 121_000, 150_000, ("theintrodb", "server_markers"))
-        assert d.reason == "agreeing sources conflict: introdb/theintrodb vs skipdb"
+        assert d.reason == "agreeing sources conflict: IntroDB/TheIntroDB vs SkipDB"
 
     def test_permutation_invariance_of_overlapping_windows(self):
         # Two overlapping windows (sharing the server marker and one credits_text candidate) that
@@ -2391,7 +2391,7 @@ _REF_SERVER = (S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED)
 # edges), or (the previous season's audio) are a hint. This season's audio decides
 # an intro alone.
 _REF_AGREEMENT_ONLY = (*_REF_SERVER, S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SEASON_AUDIO_PREVIOUS)
-_REF_TEXT_WAITS = "chapters contradicted by skipdb; waiting for credit text to check them"
+_REF_TEXT_WAITS = "chapters contradicted by SkipDB; waiting for credit text to check them"
 _REF_TEXT_WINS = "credit text and agreeing sources contradict the chapters"
 _REF_AUDIO_WINS = "season audio and agreeing sources contradict the chapters"
 _REF_AUDIO_WAITS = "chapters contradicted by an online answer; waiting for season audio to check them"
@@ -2413,7 +2413,7 @@ _REF_LABEL = {
     S.SKIPDB: "SkipDB",
     S.SEASON_AUDIO: "season audio",
     S.SEASON_AUDIO_PREVIOUS: "the previous season's audio",
-    S.CREDITS_TEXT: "on-screen text",
+    S.CREDITS_TEXT: "credit text",
     S.SERVER_MARKERS: "a server's own marker",
     S.SERVER_MARKERS_IMPORTED: "a server's imported marker",
 }
@@ -2421,6 +2421,10 @@ _REF_ONLINE_WHY = "; an online answer needs a check against the file"
 _REF_AUDIO_WHY = "; matching audio needs another source to agree"
 _REF_SERVER_WHY = "; a server's marker needs another source to agree"
 _REF_HIGH_WHY = '; at "high" a second source must agree'
+
+
+def _ref_group_label(group):
+    return "IntroDB/TheIntroDB" if group == "introdb/theintrodb" else _REF_LABEL[S(group)]
 
 
 def _ref_lone_reason(mtype, sources, best, *, high_held_it):
@@ -2982,7 +2986,12 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
         return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
 
     if not sane:
-        reason = f"{len(of_type)} candidate(s) failed sanity checks" if of_type else "no evidence"
+        failed = {
+            0: "no evidence",
+            1: "1 answer failed the sanity checks: its times can't be right for this file",
+        }
+        many = f"{len(of_type)} answers failed the sanity checks: their times can't be right for this file"
+        reason = failed.get(len(of_type), many)
         # An intro whose answers are all refused for starting after 35% of the file alone needs a second proof.
         if (
             mtype is T.INTRO
@@ -3138,7 +3147,7 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
             ranked = [
                 composed[i] for i in sorted(range(len(composed)), key=lambda i: (_ref_rank(composed[i][1], x), i))
             ]
-            names = " vs ".join(dict.fromkeys(_ref_group(winner) for _, winner in ranked))
+            names = " vs ".join(dict.fromkeys(_ref_group_label(_ref_group(winner)) for _, winner in ranked))
             # Exactly one of the conflicting sets holds credit text: that set decides.
             read = [members for members in agreeing_sets if any(c.source in _REF_WINS_A_DISAGREEMENT for c in members)]
             if len(read) != 1:
@@ -3176,7 +3185,9 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
         for c in (a, b)
     }
     if contradicting and not _ref_rests_on_a_file_read(result, sane, x):
-        return no_evidence(result, "agreeing sources contradict the result: " + ", ".join(sorted(contradicting)))
+        return no_evidence(
+            result, "agreeing sources contradict the result: " + ", ".join(map(_ref_group_label, sorted(contradicting)))
+        )
 
     return decided(result, reason)
 
@@ -3322,7 +3333,7 @@ _EVERY_REASON = (
     "locked by user",
     "detection off",
     "no evidence",
-    "failed sanity checks",
+    "failed the sanity checks",
     "an intro after 35% of the file needs a second proof",
     "chapters",
     "chapters contradicted by agreeing sources",
@@ -5353,7 +5364,7 @@ class TestAnOnlineCreditsEndJustPastTheFile:
         assert file_clock_may_matter(cands, DUR) is may_matter
 
 
-_TEXT_WAITS = "chapters contradicted by skipdb; waiting for credit text to check them"
+_TEXT_WAITS = "chapters contradicted by SkipDB; waiting for credit text to check them"
 
 
 def _text_wins(names):
@@ -6091,7 +6102,7 @@ class TestAgreeingSourcesContradictAChapter:
         d = self._credits(cands)
         assert d.markers == (Marker(T.CREDITS, 1_260_000, DUR, ("chapters", "credits_text")),)
         assert d.reason == (
-            "chapters, on-screen text agrees; agreeing sources contradict the result: introdb/theintrodb, skipdb"
+            "chapters, credit text agrees; agreeing sources contradict the result: IntroDB/TheIntroDB, SkipDB"
         )
 
     def test_a_chapter_season_audio_agrees_with_keeps_its_end_against_a_shorter_agreeing_answer(self):

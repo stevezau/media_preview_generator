@@ -19,16 +19,19 @@ from loguru import logger
 
 from media_preview_generator.markers import job_runner, pipeline, titles
 from media_preview_generator.markers.decide import (
+    APP_PUBLISH_WHEN,
     AUDIO_OVER_CHAPTER_REASON,
     KEPT_BEFORE_RULE_CHANGE,
     LATEST_START_REASON,
     SHARED_PART_REASON,
     TEXT_MOVES_CHAPTER_REASON,
     TEXT_OVER_CHAPTER_REASON,
+    DecisionContext,
     DecisionStatus,
     TypeDecision,
     chapter_hint,
     chapter_over_story,
+    decide,
 )
 from media_preview_generator.markers.job_log import (
     ALREADY_DECIDED,
@@ -1494,8 +1497,8 @@ class TestDecidedLine:
             (TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "sources disagree: chapters, introdb"),
              "intro nothing found (sources disagree: chapters, introdb)"),
             (NONE_DECIDED[T.INTRO], "intro nothing found"),
-            (TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "2 candidate(s) failed sanity checks"),
-             "credits nothing found (2 candidate(s) failed sanity checks)"),
+            (TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "source disagrees with itself"),
+             "credits nothing found (source disagrees with itself)"),
             (TypeDecision(T.CREDITS, DecisionStatus.DISABLED, (), None, "kept Plex's and Emby's own markers"),
              "credits kept Plex's and Emby's own"),
             (TypeDecision(T.RECAP, DecisionStatus.DISABLED, (), None, "detection off"), "recap: detection off"),
@@ -1506,6 +1509,39 @@ class TestDecidedLine:
     )  # fmt: skip
     def test_type_phrase(self, decision, expected):
         assert type_phrase(decision) == expected
+
+    @pytest.mark.parametrize(
+        ("candidates", "why"),
+        [
+            (
+                [
+                    Candidate(T.INTRO, 60_000, 104_000, Source.THEINTRODB),
+                    Candidate(T.INTRO, 60_000, 108_000, Source.SKIPDB),
+                    Candidate(T.INTRO, 60_000, 102_999, Source.INTRODB),
+                    Candidate(T.INTRO, 60_000, 102_999, Source.SERVER_MARKERS, origin="plex-1"),
+                ],
+                "agreeing sources contradict the result: IntroDB/TheIntroDB, a server's own marker",
+            ),
+            (
+                [Candidate(T.CREDITS, 2_300_000, None, Source.CHAPTERS), Candidate(T.CREDITS, 2_400_000, None, Source.SKIPDB)],
+                "chapters contradicted by SkipDB; waiting for credit text to check them",
+            ),
+            (
+                [Candidate(T.CREDITS, 100_000, None, Source.SKIPDB)],
+                "1 answer failed the sanity checks: its times can't be right for this file",
+            ),
+            (
+                [Candidate(T.CREDITS, 100_000, None, Source.SKIPDB), Candidate(T.CREDITS, 90_000, None, Source.INTRODB)],
+                "2 answers failed the sanity checks: their times can't be right for this file",
+            ),
+        ],
+        ids=["result-contradicted", "waits-for-credit-text", "one-insane-answer", "two-insane-answers"],
+    )  # fmt: skip
+    def test_an_undecided_types_reason_reads_in_plain_words(self, candidates, why):
+        order = ("skipdb", "theintrodb", "introdb", "chapters", "credits_text", "server_markers")
+        mtype = candidates[0].type
+        ctx = DecisionContext(2_600_000, False, APP_PUBLISH_WHEN, frozenset({mtype}), order)
+        assert type_phrase(decide(candidates, ctx, {})[mtype]) == f"{mtype.value} nothing found ({why})"
 
     def test_two_credits_spans_are_listed_in_order(self):
         two = TypeDecision(

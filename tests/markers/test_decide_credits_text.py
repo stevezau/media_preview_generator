@@ -99,7 +99,7 @@ class TestAlone:
     def test_high_needs_a_second_source(self):
         # "high" is never set by the app, which decides at "medium".
         d = credits([text(5_700_000)], level="high")[T.CREDITS]
-        why = 'only on-screen text found the credits; at "high" a second source must agree'
+        why = 'only credit text found the credits; at "high" a second source must agree'
         assert (d.status, d.reason, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, why, None)
         assert (d.proposed.start_ms, d.proposed.end_ms, d.proposed.decided_by) == (
             5_700_000,
@@ -140,7 +140,10 @@ class TestSanity:
     )  # fmt: skip
     def test_fails_sanity(self, start_ms, duration, is_movie):
         d = credits([text(start_ms)], level="medium", duration=duration, is_movie=is_movie)[T.CREDITS]
-        assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, "1 candidate(s) failed sanity checks")
+        assert (d.status, d.reason) == (
+            DecisionStatus.NO_EVIDENCE,
+            "1 answer failed the sanity checks: its times can't be right for this file",
+        )
         assert (next(iter(d.markers), None), d.proposed) == (None, None)
 
 
