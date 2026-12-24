@@ -326,7 +326,9 @@ def gone_from_disk(
         exists (with ``trust_roots``, or the nearest existing folder above one holds entries).
     """
     folders = {} if folders is None else folders
-    stat = os.stat if (not trust_roots if follow_links is None else follow_links) else os.lstat
+    if follow_links is None:
+        follow_links = not trust_roots
+    read_entry = os.stat if follow_links else os.lstat
     folder_there = False
     for path in paths:
         folder = os.path.dirname(path)
@@ -340,7 +342,7 @@ def gone_from_disk(
         if folders.get(folder) is False and not trusted:
             continue
         try:
-            stat(path)
+            read_entry(path)
             return False
         except FileNotFoundError:
             pass
