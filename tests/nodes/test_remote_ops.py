@@ -20,7 +20,7 @@ from media_preview_generator.loudness import analyze
 from media_preview_generator.markers.audio import end_picture, fingerprint, title_text
 from media_preview_generator.markers.credits import detector, frames, textdet_helper
 from media_preview_generator.nodes import executor, protocol, remote_ops
-from media_preview_generator.nodes.executor import NodeTaskError, Placement, placed_on
+from media_preview_generator.nodes.executor import Placement, placed_on
 from media_preview_generator.nodes.registry import set_registry
 from media_preview_generator.nodes.server import ops
 from media_preview_generator.processing import generator
@@ -381,7 +381,7 @@ class TestFingerprint:
             remote_ops.compute_fingerprint(media, 1000, ffmpeg="/app/ffmpeg")
         assert type(raised.value) is cls
 
-    def test_a_stretch_is_sent_and_its_start_comes_back(self, media, monkeypatch):
+    def test_a_stretch_is_sent(self, media, monkeypatch):
         client, _ = _node()
         monkeypatch.setattr(fingerprint, "chromaprint_ffmpeg", lambda configured: "chroma")
         asked = []
@@ -481,20 +481,6 @@ class TestReadOpening:
 
         monkeypatch.setattr(title_text, "read_opening", fake)
         with _on_node(), pytest.raises(cls):
-            remote_ops.read_opening(media, 14.5, **self.ASKED)
-
-    def test_a_node_from_before_this_step_is_a_file_that_cant_be_read(self, media, monkeypatch):
-        def refuse(*_args, **_kwargs):
-            raise NodeTaskError(protocol.KIND_REQUEST, "NAS refused the task: this node has no op 'intro.title_text'")
-
-        monkeypatch.setattr(remote_ops, "run_on_node", refuse)
-        with (
-            _on_node(),
-            pytest.raises(
-                frames.FrameDecodeError,
-                match=r"NAS refused the task: .* \(if the node runs an older version, update it\)",
-            ),
-        ):
             remote_ops.read_opening(media, 14.5, **self.ASKED)
 
 

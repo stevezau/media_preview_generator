@@ -1358,22 +1358,3 @@ def test_a_file_with_only_a_stretch_has_no_opening(store, tmp_path):
         fpmod.ensure_fingerprint(store, rec, ffmpeg="ffmpeg", span_s=(150.0, 60.0))
     assert fpmod.cached_fingerprint(store, rec) is None
     assert [c.file_id for c in store.fingerprint_checks(10)] == [rec.id]
-
-
-def test_an_old_nodes_answer_is_neither_cached_nor_blamed_on_the_file(store, tmp_path, monkeypatch):
-    from media_preview_generator.nodes import protocol, remote_ops
-    from media_preview_generator.nodes.executor import Placement, placed_on
-
-    rec = _record(store, tmp_path)
-    # A node that ignores the stretch answers with the file's opening and echoes no start.
-    monkeypatch.setattr(
-        remote_ops,
-        "run_on_node",
-        lambda *args, **kwargs: {"points": protocol.encode_array(np.array([5], dtype="<u4"), "uint32")},
-    )
-    failures: list[int] = []
-    with placed_on(Placement("n1", "NAS")), pytest.raises(fpmod.FingerprintStretchUnsupportedError):
-        fpmod.ensure_fingerprint(
-            store, rec, ffmpeg="ffmpeg", span_s=(150.0, 60.0), on_failure=lambda: failures.append(1)
-        )
-    assert failures == [] and store.fingerprint_stretches(rec.id, algorithm=1) == []

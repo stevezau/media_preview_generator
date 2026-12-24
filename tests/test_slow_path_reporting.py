@@ -150,12 +150,8 @@ class TestResultCarriesTheInterval:
         assert len(result.publishers) == 2
         assert result.slow_path_interval == (6 if slow else None)
 
-    @pytest.mark.parametrize(
-        ("node_fields", "expected"),
-        [({"slow_path": True}, 6), ({"slow_path": False}, None), ({}, None)],
-        ids=["slow", "fast", "older-node-without-the-field"],
-    )
-    def test_node_extraction(self, config, tmp_path, node_fields, expected):
+    @pytest.mark.parametrize(("slow", "expected"), [(True, 6), (False, None)], ids=["slow", "fast"])
+    def test_node_extraction(self, config, tmp_path, slow, expected):
         from media_preview_generator.nodes import remote_ops
         from media_preview_generator.nodes.executor import Placement, placed_on
 
@@ -163,7 +159,7 @@ class TestResultCarriesTheInterval:
 
         def run_on_node(op, app_path, params, *, gpu, artifact_to, **kwargs):
             _populate_frames(artifact_to, count=5)
-            return {"generate_images": [True, 5, False, 1.0, "1.0x", None], "failures": [], **node_fields}
+            return {"generate_images": [True, 5, False, 1.0, "1.0x", None], "failures": [], "slow_path": slow}
 
         with (
             patch.object(remote_ops, "run_on_node", side_effect=run_on_node),

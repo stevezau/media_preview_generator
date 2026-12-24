@@ -137,11 +137,6 @@ class FingerprintSkippedError(Exception):
     """The caller's ``skip`` said not to run ffmpeg on the file (season audio: it failed on it lately)."""
 
 
-class FingerprintStretchUnsupportedError(Exception):
-    """A worker node too old to fingerprint a stretch answered with the file's opening. Nothing about the file: nothing
-    is cached and nothing is recorded against it."""
-
-
 def window_s(duration_ms: int) -> float:
     """Seconds fingerprinted from the start: 35% of the file, at most 900 s."""
     return min(MAX_WINDOW_S, WINDOW_FRACTION * duration_ms / 1000.0)
@@ -621,7 +616,6 @@ def ensure_fingerprint(
         FingerprintBusyError: Another job's run of the file held it past ``LOCK_WAIT_S``.
         FingerprintError: The file has no known duration, ffmpeg failed, or the job was cancelled.
         FingerprintSkippedError: ``skip`` said not to run ffmpeg.
-        FingerprintStretchUnsupportedError: ``span_s`` was asked of a worker node too old to read one.
     """
     name = os.path.basename(rec.canonical_path)
     freeze = Freeze.of(pause_check)

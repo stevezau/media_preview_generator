@@ -84,7 +84,6 @@ from .fingerprint import (
     FingerprintError,
     FingerprintSkippedError,
     FingerprintStalledError,
-    FingerprintStretchUnsupportedError,
     cached_fingerprint,
     cached_stretches,
     chromaprint_ffmpeg,
@@ -4210,9 +4209,6 @@ def detect_season_audio(
                     progress=lambda total_s, clock: StepProgress.maybe(progress_callback, total_s, clock=clock),
                     span_s=span_s,
                 )
-        except FingerprintStretchUnsupportedError as exc:
-            logger.info("Season audio goes on without it: {}", exc)
-            return None
         except FileNotVisibleError as exc:
             if own_file:
                 raise  # the worker hands the episode back for a worker that can see it

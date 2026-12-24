@@ -323,8 +323,7 @@ def intro_fingerprint(ctx: TaskContext, node_path: str, params: dict) -> dict:
         )
     except fingerprint.FingerprintError as exc:
         raise _op_error(ctx, exc) from exc
-    echo = {} if span_s is None else {"start_s": span_s[0]}
-    return {"points": protocol.encode_array(points, "uint32"), **echo}
+    return {"points": protocol.encode_array(points, "uint32")}
 
 
 def intro_end_picture(ctx: TaskContext, node_path: str, params: dict) -> dict:

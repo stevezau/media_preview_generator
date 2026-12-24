@@ -3258,7 +3258,7 @@ class TestOnARemoteNode:
         def run_on_node(op, app_path, params, *, gpu, artifact_to, **kwargs):
             calls.append((op, app_path, gpu))
             _populate_frames(artifact_to, count=5)
-            return {"generate_images": [True, 5, False, 1.0, "1.0x", None], "failures": []}
+            return {"generate_images": [True, 5, False, 1.0, "1.0x", None], "failures": [], "slow_path": False}
 
         with (
             patch.object(remote_ops, "run_on_node", side_effect=run_on_node),

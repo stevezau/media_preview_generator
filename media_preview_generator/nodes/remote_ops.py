@@ -182,8 +182,7 @@ def generate_images(
             protocol.relayed_text(str(failure.get("reason") or "")),
             protocol.relayed_text(str(failure.get("worker_type") or "")),
         )
-    # A node older than this field never sends it: the file counts as fast.
-    if result.get("slow_path") and slow_path_callback is not None:
+    if result["slow_path"] and slow_path_callback is not None:
         slow_path_callback()
     success, image_count, hw_used, seconds, speed, error_summary = result["generate_images"]
     return (
@@ -385,7 +384,6 @@ def compute_fingerprint(
 
     Raises:
         FingerprintError: ffmpeg failed, timed out or the job was cancelled (a ``FingerprintStalledError`` too).
-        FingerprintStretchUnsupportedError: ``span_s`` was asked and the node didn't say it read that stretch.
     """
     import time
 
@@ -426,11 +424,6 @@ def compute_fingerprint(
         raise fingerprint.FingerprintError(f"Couldn't read {name}: {exc}") from exc
     except NodeTaskError as exc:
         raise _rebuilt(exc, errors, lambda: fingerprint.FingerprintError(f"Fingerprinting {name} cancelled")) from exc
-    # A node from before stretches ignores the parameter and answers with the file's opening.
-    if span_s is not None and result.get("start_s") != span_s[0]:
-        raise fingerprint.FingerprintStretchUnsupportedError(
-            f"Couldn't read the later part of {name}: the worker node only reads the start of a file. Update the worker node."
-        )
     return protocol.decode_array(result["points"])
 
 
@@ -535,8 +528,7 @@ def read_opening(
     fallback_callback: Callable[[str], None] | None = None,
     progress_callback: Callable[..., None] | None = None,
 ) -> list[list[str]]:
-    """``markers.audio.title_text.read_opening`` on the node, with the node's own text-detection pool. A node from
-    before this step refuses it, which is reported as a file that can't be read (``FrameDecodeError``)."""
+    """``markers.audio.title_text.read_opening`` on the node, with the node's own text-detection pool."""
     from ..markers.credits import frames
 
     relay = _Relay(
@@ -563,8 +555,6 @@ def read_opening(
     except OSError as exc:
         raise frames.FrameDecodeError(f"Couldn't read {os.path.basename(path)}: {exc}") from exc
     except NodeTaskError as exc:
-        if exc.kind == protocol.KIND_REQUEST:
-            raise frames.FrameDecodeError(f"{exc.message} (if the node runs an older version, update it)") from exc
         raise _rebuilt(exc, _frame_errors(), lambda: frames.DecodeCancelledError("cancelled")) from exc
     return [[str(line) for line in lines] for lines in result["words"]]
 
