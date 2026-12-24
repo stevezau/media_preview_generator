@@ -37,6 +37,7 @@ from media_preview_generator.nodes.client import (
     NodeTimeoutError,
     NodeUnreachableError,
 )
+from tests.nodes.fake_answers import fake_answer
 from tests.nodes.slow_answers import answering_late, dripping_server, headers_dripping_server
 
 
@@ -186,7 +187,7 @@ class TestAFramesDownloadThatStopsPartway:
         """The node sends a tar it already wrote, so its bytes come at once: 300 s for the next one held the worker
         (and the node's slot) five minutes after its job was cancelled, against ~30 s for a stalled poll."""
         session = MagicMock(spec=requests.Session)
-        session.request.return_value = _Streamed(200, b"tar bytes")
+        session.request.return_value = fake_answer(200, b"tar bytes")
         NodeClient(NodeAddress("http://node:9494", "k"), session=session).fetch_artifact("t1")
 
         assert session.request.call_args.kwargs["timeout"] == (
@@ -279,14 +280,6 @@ class TestAnAnswerSentSlowlyIsGivenUpOn:
                 registry.stop()
         assert (view.state, view.cause) == (reg.STATE_OFFLINE, reg.OFFLINE_STUCK)
         assert took < reg.CHECK_ATTEMPTS * (self.CONNECT_S + self.READ_S + 1.0)
-
-
-def _response(status: int, body: bytes) -> requests.Response:
-    response = requests.Response()
-    response.status_code = status
-    response._content = body
-    response._content_consumed = True
-    return response
 
 
 def _self_signed_certificate(tmp_path: Path) -> tuple[str, str]:
@@ -454,7 +447,7 @@ class TestEveryFailureIsANodeError:
         # The 503's body is read to tell a stopping node from a gateway error; its RecursionError ended the file as a
         # crash instead of queueing it again (the executor catches NodeError only).
         session = MagicMock(spec=requests.Session)
-        session.request.return_value = _response(503, b"[" * 100_000 + b"]" * 100_000)
+        session.request.return_value = fake_answer(503, b"[" * 100_000 + b"]" * 100_000)
         client = NodeClient(NodeAddress("http://node:9494", "k"), session=session)
         with pytest.raises(NodeError):
             if call == "start":
@@ -481,7 +474,7 @@ class TestA404:
     def test_says_what_the_node_hasnt(self, error, raised, message):
         body = {"ok": False, **({"error": error} if error else {})}
         session = MagicMock(spec=requests.Session)
-        session.request.return_value = _response(404, json.dumps(body).encode())
+        session.request.return_value = fake_answer(404, json.dumps(body).encode())
         with pytest.raises(raised) as caught:
             NodeClient(NodeAddress("http://node:9494", "k"), session=session).fetch_artifact("t1")
         assert type(caught.value) is raised and str(caught.value) == message
@@ -490,7 +483,7 @@ class TestA404:
 class TestAStartAfterItsDelete:
     def test_is_its_own_error(self):
         session = MagicMock(spec=requests.Session)
-        session.request.return_value = _response(
+        session.request.return_value = fake_answer(
             409, b'{"ok": false, "error": {"kind": "task_deleted", "message": "deleted"}}'
         )
         client = NodeClient(NodeAddress("http://node:9494", "k"), session=session)
@@ -576,32 +569,15 @@ def _local(url: str) -> NodeClient:
 
 def _json_of(size: int) -> bytes:
     """A node's JSON answer exactly ``size`` bytes long (padded with whitespace, which JSON allows)."""
-    body = json.dumps({"ok": True, "id": "t1", "status": "running", "lines": [], "results": []}).encode()
+    answer = {"ok": True, "id": "t1", "status": "running", "lines": [], "results": []}
+    body = json.dumps(answer).encode()
     return body + b" " * (size - len(body))
 
 
-class _Streamed:
-    """A streamed ``requests`` answer of ``body`` (no socket: a server that doesn't read a POST's body resets it)."""
-
-    def __init__(self, status: int, body: bytes) -> None:
-        self.status_code = status
-        self.headers = {"Content-Type": "application/json"}
-        self._body = body
-
-    def iter_content(self, chunk_size: int = 1):
-        for start in range(0, len(self._body), chunk_size):
-            yield self._body[start : start + chunk_size]
-
-    def __enter__(self) -> _Streamed:
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        return None
-
-
 def _answering(status: int, body: bytes) -> NodeClient:
+    """A client whose every request gets this answer (no server: one that doesn't read a POST's body resets it)."""
     session = MagicMock(spec=requests.Session)
-    session.request.side_effect = lambda *args, **kwargs: _Streamed(status, body)
+    session.request.side_effect = lambda *args, **kwargs: fake_answer(status, body)
     return NodeClient(NodeAddress("http://node:9494", "k"), session=session)
 
 
@@ -686,31 +662,18 @@ class TestAnswersAreBounded:
 _PARSE_COST_CHILD = r"""
 import json, resource, sys
 from media_preview_generator.nodes.client import NodeAddress, NodeClient, NodeError
+from tests.nodes.fake_answers import fake_answer
 
 route, size = sys.argv[1], int(sys.argv[2])
 
 def peak_mb():
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
 
-class Answer:
-    status_code = 200
-    headers = {"Content-Type": "application/json"}
-    def __init__(self):
-        head = b'{"ok": true, "id": "t1", "status": "running", "filler": ['
-        tail = b"[]]}"
-        self.parts = [head, b"[]," * ((size - len(head) - len(tail)) // 3), tail]
-    def iter_content(self, chunk_size=1):
-        for part in self.parts:
-            for start in range(0, len(part), chunk_size):
-                yield part[start:start + chunk_size]
-    def __enter__(self):
-        return self
-    def __exit__(self, *exc):
-        return False
-
 class Session:
     def request(self, *args, **kwargs):
-        return Answer()
+        head = b'{"ok": true, "id": "t1", "status": "running", "filler": ['
+        tail = b"[]]}"
+        return fake_answer(200, head + b"[]," * ((size - len(head) - len(tail)) // 3) + tail)
 
 before = peak_mb()
 client = NodeClient(NodeAddress("http://node.lan:9494", "k" * 24), session=Session())

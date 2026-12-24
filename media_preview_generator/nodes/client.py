@@ -249,7 +249,8 @@ def _answer_lost(exc: requests.ConnectionError) -> bool:
 def _set_body_timeout(response: Any, seconds: float) -> None:
     """Make the wait for the next byte of the body ``seconds`` (the request's timeout covered the headers).
 
-    urllib3 keeps the connection of a streamed answer on ``raw``; a stand-in answer has none, and keeps its timeout.
+    urllib3 keeps the connection of a streamed answer on ``raw``. One the node closes after its answer (``Connection:
+    close``) has no socket left on it once the headers are read, so its body keeps the request's timeout.
     """
     sock = getattr(getattr(getattr(response, "raw", None), "_connection", None), "sock", None)
     if sock is not None:
