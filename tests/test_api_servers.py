@@ -458,6 +458,30 @@ class TestRefreshLibraries:
         {"id": "2", "name": "Kids", "remote_paths": ["/k"], "enabled": False},
     ]
 
+    def test_a_refresh_learns_the_kinds_and_leaves_a_photo_library_off(self, client, auth_headers, monkeypatch):
+        """A switch saved without the kind was no choice for a Photo library; one saved with it is."""
+        from unittest.mock import MagicMock
+
+        saved = [
+            {"id": "1", "name": "1", "remote_paths": [], "enabled": True},
+            {"id": "2", "name": "2", "remote_paths": [], "enabled": False},
+            {"id": "5", "name": "5", "remote_paths": [], "enabled": True},
+            {"id": "6", "name": "Drone", "remote_paths": [], "enabled": True, "kind": "photo"},
+        ]
+        self._seed_one("plex", saved)
+        kinds = {"1": "movie", "2": "episode", "5": "photo", "6": "photo"}
+        self._server_answers(
+            monkeypatch,
+            [MagicMock(key=key, title=f"L{key}", locations=[f"/{key}"], METADATA_TYPE=k) for key, k in kinds.items()],
+        )
+
+        response = client.post("/api/servers/srv-1/refresh-libraries", headers=auth_headers)
+
+        assert response.status_code == 200
+        libraries = _read_media_servers()[0]["libraries"]
+        assert {lib["id"]: lib["kind"] for lib in libraries} == kinds
+        assert {lib["id"]: lib["enabled"] for lib in libraries} == {"1": True, "2": False, "5": False, "6": True}
+
     @pytest.mark.parametrize("server_type", ["plex", "emby", "jellyfin"])
     def test_a_server_that_cant_answer_keeps_the_saved_list(self, client, auth_headers, monkeypatch, server_type):
         self._seed_one(server_type, self.SAVED)

@@ -1960,6 +1960,55 @@ class TestSettingsAPI:
         assert "selected_libraries" not in raw
         assert "path_mappings" not in raw
 
+    def test_the_wizards_library_picks_are_saved_with_their_name_and_kind(self, client):
+        """A Photo library ticked there stays on once its folders are read (``Library.enabled_as``)."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        picks = [
+            {"id": 1, "name": "Films", "type": "movie"},
+            {"id": "2", "name": "Shows", "type": "show"},
+            {"id": "5", "name": "Phone", "type": "photo"},
+        ]
+        plex = {"plex_url": "http://plex.example:32400", "plex_token": "secret-token-123"}
+        response = client.post("/api/settings", headers=_api_headers(), json={**plex, "selected_libraries": picks})
+
+        assert response.status_code == 200
+        (server,) = get_settings_manager().get("media_servers")
+        assert sorted(server["libraries"], key=lambda lib: lib["id"]) == [
+            {"id": "1", "name": "Films", "remote_paths": [], "enabled": True, "kind": "movie"},
+            {"id": "2", "name": "Shows", "remote_paths": [], "enabled": True, "kind": "episode"},
+            {"id": "5", "name": "Phone", "remote_paths": [], "enabled": True, "kind": "photo"},
+        ]
+        assert sorted(client.get("/api/settings", headers=_api_headers()).get_json()["selected_libraries"]) == [
+            "1",
+            "2",
+            "5",
+        ]
+
+        # Going back and picking others switches the saved ones and adds the new one.
+        again = [picks[0], {"id": "7", "name": "Drone", "type": "photo"}]
+        client.post("/api/settings", headers=_api_headers(), json={"selected_libraries": again})
+
+        (server,) = get_settings_manager().get("media_servers")
+        saved = {lib["id"]: (lib["name"], lib["kind"], lib["enabled"]) for lib in server["libraries"]}
+        assert saved == {
+            "1": ("Films", "movie", True),
+            "2": ("Shows", "episode", False),
+            "5": ("Phone", "photo", False),
+            "7": ("Drone", "photo", True),
+        }
+
+    def test_picking_a_library_saved_without_its_kind_adds_the_kind(self, client):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        plex = {"plex_url": "http://plex.example:32400", "plex_token": "secret-token-123"}
+        client.post("/api/settings", headers=_api_headers(), json={**plex, "selected_libraries": ["5"]})
+        pick = {"id": "5", "name": "Phone", "type": "photo"}
+        client.post("/api/settings", headers=_api_headers(), json={"selected_libraries": [pick]})
+
+        (server,) = get_settings_manager().get("media_servers")
+        assert [(lib["id"], lib["kind"], lib["enabled"]) for lib in server["libraries"]] == [("5", "photo", True)]
+
     def test_save_settings_preserves_existing_token_when_redacted(self, client):
         """POSTing token='****' (the placeholder GET returns) keeps the existing token."""
         from media_preview_generator.web.settings_manager import get_settings_manager

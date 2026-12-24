@@ -4938,6 +4938,9 @@ configured). A bad value returns `400` with `error` and saves nothing. The accep
 - `gpu_config` entries with only tuning fields (`ffmpeg_threads`) merge into the stored device settings.
 - Zero workers make jobs wait until a worker is enabled. Saving worker counts never clears Pause all or the pause
   schedule.
+- `selected_libraries` turns previews on for the libraries it lists on the first Plex server and off for its others. List
+  each by its id, or as an object with the `id`, `name` and `type` that `GET /api/plex/libraries` returns. A Photo
+  library that isn't saved yet needs its `type`: listed by id alone, it stays off.
 - `markers` (the Intro & Credits block) may be partial. Posted keys merge over the stored block: `detect` key by key,
   `sources` by `id` (a list naming every source sets their order, a shorter one updates those sources where they are, and
   naming a source twice is a `400`). `api_key: "****"` keeps the stored TheIntroDB key and `""` clears it.

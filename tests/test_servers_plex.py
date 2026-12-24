@@ -325,6 +325,30 @@ class TestListLibraries:
         # a new library MPG hasn't seen yet.
         assert by_name["Anime"] is False
 
+    @pytest.mark.parametrize(
+        ("saved_kind", "kind", "enabled"),
+        [("photo", "photo", True), (None, "photo", False), (None, "movie", True), (None, "episode", True)],
+        ids=["photo-switched-on", "photo-saved-without-its-kind", "films-without-a-kind", "tv-without-a-kind"],
+    )
+    def test_a_switch_saved_without_the_kind_says_nothing_about_a_photo_library(self, saved_kind, kind, enabled):
+        """Settings step 26 couldn't tell such an entry was a Photo library, so it left it on."""
+        from media_preview_generator.servers.base import Library as LibCfg
+        from media_preview_generator.servers.base import ServerConfig, ServerType
+
+        saved = LibCfg(id="5", name="5", remote_paths=(), enabled=True, kind=saved_kind)
+        wrapper = PlexServer(
+            ServerConfig(
+                id="p", type=ServerType.PLEX, name="P", enabled=True, url="http://x", auth={}, libraries=[saved]
+            )
+        )
+        section = MagicMock(key=5, title="Phone", locations=["/p"], METADATA_TYPE=kind)
+        wrapper._plex = MagicMock()
+        wrapper._plex.library.sections.return_value = [section]
+
+        (library,) = wrapper.list_libraries()
+
+        assert (library.enabled, library.kind) == (enabled, kind)
+
     def test_all_libraries_unticked_means_all_disabled(self, mock_config):
         """If every per-library tick is False, no library is enabled — full stop.
 

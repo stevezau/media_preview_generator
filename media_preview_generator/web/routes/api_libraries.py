@@ -24,7 +24,7 @@ import urllib3
 from flask import jsonify, request
 from loguru import logger
 
-from ...servers.base import PHOTO_LIBRARY_KIND
+from ...servers.base import PLEX_SECTION_KINDS
 from ...servers.connection_messages import timed_out_message, unreachable_message
 from ..auth import api_token_required
 from . import api
@@ -33,7 +33,7 @@ from ._helpers import PLEX_NOT_CONFIGURED, SERVER_CLIENT_FAILED, _param_to_bool,
 _SPORTS_AGENT_PATTERNS = ("sportarr", "sportscanner")
 
 # The Plex library types with videos to make previews for.
-_VIDEO_SECTION_TYPES = ("movie", "show", PHOTO_LIBRARY_KIND)
+_VIDEO_SECTION_TYPES = tuple(PLEX_SECTION_KINDS)
 
 # Plex library list is cached for 5 minutes so the dashboard, Schedules
 # picker, and Start-Job modal don't each issue an HTTP request to Plex on

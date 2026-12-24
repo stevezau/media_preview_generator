@@ -810,18 +810,14 @@ def refresh_server_libraries(server_id: str):
 
     def apply_refresh(entry: dict) -> None:
         # Libraries that survive the refresh keep the user's per-library 'enabled' toggle (matched by id).
-        existing_enabled = {
-            str(lib.get("id")): bool(lib.get("enabled", True))
-            for lib in entry.get("libraries") or []
-            if isinstance(lib, dict) and lib.get("id")
-        }
+        saved = {str(lib.id): lib for lib in server_config_from_dict(entry).libraries}
         serialised_libraries.clear()
         serialised_libraries.extend(
             {
                 "id": lib.id,
                 "name": lib.name,
                 "remote_paths": list(lib.remote_paths),
-                "enabled": existing_enabled.get(lib.id, lib.enabled),
+                "enabled": saved[lib.id].enabled_as(lib.kind) if lib.id in saved else lib.enabled,
                 "kind": lib.kind,
             }
             for lib in new_libraries

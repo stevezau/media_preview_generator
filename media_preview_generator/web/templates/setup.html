@@ -544,6 +544,7 @@ document.addEventListener('DOMContentLoaded', function() {
     let isAuthenticated = false;
     let selectedServer = null;
     let selectedLibraries = [];
+    let offeredLibraries = [];
     // Tracks the vendor the user picked on Step 1 ("plex" | "emby" | "jellyfin").
     // Plex flows visit Steps 2–3 (libraries + Plex paths); Emby/Jellyfin flows
     // skip Step 2 (Plex library multi-select) and visit Step 3 only for
@@ -1005,6 +1006,7 @@ document.addEventListener('DOMContentLoaded', function() {
             const libraries = await serverManager.getLibraries(url, token, verifySsl);
 
             loading.classList.add('d-none');
+            offeredLibraries = libraries;
 
             libraries.forEach(lib => {
                 // The card itself is a <label for="lib-X"> so the browser
@@ -1073,13 +1075,15 @@ document.addEventListener('DOMContentLoaded', function() {
     document.getElementById('step2Back').addEventListener('click', () => goToStep(1));
     document.getElementById('step2Next').addEventListener('click', async () => {
         // Save selected libraries
-        await settingsManager.save({ selected_libraries: selectedLibraries });
+        const picks = offeredLibraries
+            .filter(lib => selectedLibraries.includes(String(lib.id)))
+            .map(({ id, name, type }) => ({ id, name, type }));
+        await settingsManager.save({ selected_libraries: picks });
         await saveLibraryDetails();
         goToStep(3);
     });
 
-    // The picks are saved as bare ids. This adds each library's name, type and folders: webhooks match files by the
-    // folders, and a Photo library is kept out of Intro & Credits by its type.
+    // The picks are saved with their name and type. This adds each library's folders, which webhooks match files by.
     async function saveLibraryDetails() {
         try {
             const { servers } = await (await fetch('/api/servers')).json();

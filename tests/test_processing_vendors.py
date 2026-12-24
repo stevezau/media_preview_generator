@@ -495,16 +495,20 @@ class TestPlexRecentlyAddedPhotoLibraries:
         assert any("Library 5" in w and "boom" in w for w in warnings)
         movies.search.assert_called_once()
 
-    def test_a_server_with_no_saved_library_list_leaves_photo_libraries_out(self):
-        """They start off, and with no saved list nobody has switched one on."""
+    @pytest.mark.parametrize(
+        "saved",
+        [[], [Library(id=i, name=i, remote_paths=(), enabled=True) for i in ("5", "2")]],
+        ids=["no-saved-list", "saved-without-kinds"],
+    )
+    def test_photo_libraries_nobody_switched_on_are_left_out(self, saved):
+        """They start off. A saved list without kinds can't tell that someone switched one on."""
         movies = self._section("2", "movie")
         movies.search.return_value = []
+        config = replace(_config("srv-plex", ServerType.PLEX), libraries=saved)
         with patch("media_preview_generator.processing.plex.PlexServer") as klass:
             plex_obj = klass.return_value._connect.return_value
             plex_obj.library.sections.return_value = [self._section("5", "photo"), movies]
-            assert (
-                list(PlexProcessor().scan_recently_added(_config("srv-plex", ServerType.PLEX), lookback_hours=1)) == []
-            )
+            assert list(PlexProcessor().scan_recently_added(config, lookback_hours=1)) == []
 
         plex_obj.fetchItems.assert_not_called()
         movies.search.assert_called_once()

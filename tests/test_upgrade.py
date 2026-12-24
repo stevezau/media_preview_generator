@@ -5,7 +5,7 @@ Tests env var migration, schema migrations, and GPU config building.
 
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -4068,6 +4068,28 @@ class TestMigrateToV26:
 
         assert _migrate_to_v26(settings_manager) == []
         assert settings_manager.get("media_servers") == servers
+
+    @pytest.mark.parametrize("schema", [25, 26])
+    def test_a_photo_library_saved_without_its_kind_is_off_once_plex_names_it(self, settings_manager, schema):
+        """The file alone can't tell what such an entry is, whether this step runs now or ran before."""
+        from media_preview_generator.servers.plex import PlexServer
+        from media_preview_generator.servers.registry import server_config_from_dict
+        from media_preview_generator.upgrade import _migrate_schema
+
+        saved = [{"id": i, "name": i, "remote_paths": [], "enabled": True} for i in ("1", "5")]
+        settings_manager.apply_changes(
+            updates={"_schema_version": schema, "media_servers": [_server_with_libraries("plex", saved)]}
+        )
+
+        _migrate_schema(settings_manager)
+
+        plex = PlexServer(server_config_from_dict(settings_manager.get("media_servers")[0]))
+        plex._plex = MagicMock()
+        plex._plex.library.sections.return_value = [
+            MagicMock(key=1, title="Films", locations=[], METADATA_TYPE="movie"),
+            MagicMock(key=5, title="Phone", locations=[], METADATA_TYPE="photo"),
+        ]
+        assert {lib.name: lib.enabled for lib in plex.list_libraries()} == {"Films": True, "Phone": False}
 
     @pytest.mark.parametrize("server_type", ["emby", "jellyfin"])
     def test_emby_and_jellyfin_are_untouched(self, settings_manager, server_type):

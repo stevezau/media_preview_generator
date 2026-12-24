@@ -74,6 +74,7 @@ class PlexProcessor(_MediaServerProcessor):
         if wanted == []:
             return
         wanted_ids: set[str] | None = set(wanted) if wanted is not None else None
+        saved = {str(lib.id): lib for lib in server_config.libraries}
         cutoff = datetime.now(UTC) - timedelta(hours=lookback_hours)
         cutoff_naive = cutoff.replace(tzinfo=None)
 
@@ -85,9 +86,10 @@ class PlexProcessor(_MediaServerProcessor):
             metadata_type = getattr(section, "METADATA_TYPE", "")
             if metadata_type not in {"movie", "episode", PHOTO_LIBRARY_KIND}:
                 continue
-            if metadata_type == PHOTO_LIBRARY_KIND and wanted_ids is None:
-                # Photo libraries start off, and with no saved library list nobody has switched one on.
-                continue
+            if metadata_type == PHOTO_LIBRARY_KIND and not (
+                section_id in saved and saved[section_id].enabled_as(metadata_type)
+            ):
+                continue  # nobody has switched it on
             libtype = "movie" if metadata_type == "movie" else "episode"
             if metadata_type == PHOTO_LIBRARY_KIND:
                 # One request already filters and sorts, so the fallback below only repeats it.
