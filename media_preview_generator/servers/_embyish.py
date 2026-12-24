@@ -518,11 +518,8 @@ class EmbyApiClient(MediaServer):
             logger.debug("Version probe failed for {!r}: {}", self.name, exc)
             return "", f"Could not read /System/Info: {exc}"
 
-    def _video_library_folders(self) -> list[tuple[str, dict]]:
-        """Fetch ``/Library/VirtualFolders`` and return ``(library_id, raw)`` for each video library.
-
-        Music/photo/book libraries are skipped: they carry no preview options
-        (issue #237).
+    def _virtual_folders(self) -> list[dict]:
+        """Every library as ``/Library/VirtualFolders`` lists it.
 
         Raises:
             _VirtualFoldersShapeError: The response wasn't a list.
@@ -532,10 +529,16 @@ class EmbyApiClient(MediaServer):
         response.raise_for_status()
         folders = response.json()
         if not isinstance(folders, list):
-            raise _VirtualFoldersShapeError("unexpected VirtualFolders response shape")
-        return [
-            (library_folder_id(raw), raw) for raw in folders if isinstance(raw, dict) and is_video_library_folder(raw)
-        ]
+            raise _VirtualFoldersShapeError(f"{self.vendor_name} sent its library list in a format this app can't read")
+        return [raw for raw in folders if isinstance(raw, dict)]
+
+    def _video_library_folders(self) -> list[tuple[str, dict]]:
+        """``(library_id, raw)`` of each video library (:meth:`_virtual_folders`, which says what it raises).
+
+        Music/photo/book libraries are skipped: they carry no preview options
+        (issue #237).
+        """
+        return [(library_folder_id(raw), raw) for raw in self._virtual_folders() if is_video_library_folder(raw)]
 
     def _update_video_library_options(
         self,
@@ -606,38 +609,13 @@ class EmbyApiClient(MediaServer):
         paths). Per-library ``enabled`` is sourced from the existing
         snapshot in ``self._config.libraries`` so the user's toggle
         survives a refresh.
+
+        Raises:
+            Exception: The server couldn't be reached, refused, or sent something other than a list.
         """
-        try:
-            response = self._request("GET", "/Library/VirtualFolders")
-            response.raise_for_status()
-            data = response.json()
-        except Exception as exc:
-            logger.warning(
-                "Could not fetch the library list from {} server {!r}: {}. "
-                "Verify the server is running and your access token / API key in "
-                "the Servers page is still valid.",
-                self.vendor_name,
-                self.name,
-                exc,
-            )
-            return []
-
-        if not isinstance(data, list):
-            logger.warning(
-                "{} server {!r} returned an unexpected library list: the response wasn't in the expected format. "
-                "This usually means the server is misconfigured or running a version this app doesn't support. "
-                "Library scanning is paused for this server; other servers continue normally. "
-                "Check the server's version, then restart it and try again.",
-                self.vendor_name,
-                self.name,
-            )
-            return []
-
         existing_enabled = {lib.id: lib.enabled for lib in self._config.libraries}
         libraries: list[Library] = []
-        for raw in data:
-            if not isinstance(raw, dict):
-                continue
+        for raw in self._virtual_folders():
             lib_id = library_folder_id(raw)
             name = str(raw.get("Name") or "")
             locations = tuple(str(loc) for loc in (raw.get("Locations") or []))

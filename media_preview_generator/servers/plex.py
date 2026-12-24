@@ -463,20 +463,13 @@ class PlexServer(MediaServer):
         every library. Empty list was misread as "no filter" → ``enabled=True``
         for every section, so a Plex-pinned scan happily walked all
         libraries the user thought they had disabled.
+
+        Raises:
+            Exception: Plex couldn't be reached, or refused.
         """
         from ..plex_client import retry_plex_call
 
-        try:
-            sections = retry_plex_call(self._connect().library.sections)
-        except Exception as exc:
-            logger.warning(
-                "Could not list libraries on Plex server {!r} after retries: {}. "
-                "Plex may be offline, restarting, or the token may have expired: "
-                "test the connection on the Servers page.",
-                self.name,
-                exc,
-            )
-            return []
+        sections = retry_plex_call(self._connect().library.sections)
 
         # Modern path: an explicit per-library snapshot exists on ServerConfig.
         # Honour it directly so unticking ALL libraries means "none enabled".

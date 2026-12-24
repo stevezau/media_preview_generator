@@ -314,6 +314,10 @@ class MediaServer(ABC):
         The returned list is the *cached snapshot* the rest of the system uses
         for ownership resolution. Each library's ``enabled`` flag reflects the
         user's per-library toggle from settings.
+
+        Raises:
+            Exception: The server couldn't be reached or its answer couldn't be read. An empty list means the
+                server has no libraries.
         """
 
     @abstractmethod

@@ -369,13 +369,16 @@ class TestListLibraries:
             f"Every library must be disabled when all are unticked; got: {[(lib.name, lib.enabled) for lib in libs]}"
         )
 
-    def test_returns_empty_list_on_failure(self, plex_wrapper):
+    def test_a_failure_is_not_a_plex_without_libraries(self, plex_wrapper):
         plex = MagicMock()
-        plex.library.sections.side_effect = RuntimeError("boom")
         plex_wrapper._plex = plex
 
-        libs = plex_wrapper.list_libraries()
-        assert libs == []
+        plex.library.sections.return_value = []
+        assert plex_wrapper.list_libraries() == []
+
+        plex.library.sections.side_effect = RuntimeError("boom")
+        with pytest.raises(RuntimeError, match="boom"):
+            plex_wrapper.list_libraries()
 
 
 class TestListItems:

@@ -792,21 +792,8 @@ def refresh_server_libraries(server_id: str):
             type(exc).__name__,
             exc,
         )
-        return jsonify({"error": f"server query failed: {exc}"}), 502
-
-    # The clients answer [] when they can't reach the server. Saving that would leave no file matching this server, and
-    # the next refresh would switch every movie and TV library back on.
-    if not new_libraries and cast(dict, target_entry).get("libraries"):
         name = target_cfg.name or server_id
-        logger.warning(
-            "Refresh Libraries: media server {!r} returned no libraries, so the saved list is kept. "
-            "Check the server is reachable on the Servers page, then try again.",
-            name,
-        )
-        error = (
-            f"{name} returned no libraries, so the saved list is kept. Check the server is reachable, then try again."
-        )
-        return jsonify({"error": error}), 502
+        return jsonify({"error": f"Couldn't read the libraries of {name}, so the saved list is kept: {exc}"}), 502
 
     # Identity is captured here too: list_libraries having succeeded means the connection works, which closes the gap
     # for servers added while offline. Probed before taking the settings lock because it is a network call.

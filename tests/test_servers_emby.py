@@ -386,18 +386,23 @@ class TestListLibraries:
         # New library defaults to enabled.
         assert by_id["2"].enabled is True
 
-    def test_empty_on_failure(self, family):
-        with patch.object(family.cls, "_request", side_effect=RuntimeError("boom")):
+    def test_a_server_without_libraries_answers_none(self, family):
+        with patch.object(family.cls, "_request") as req:
+            req.return_value.json.return_value = []
             assert family().list_libraries() == []
 
-    def test_empty_on_unexpected_shape(self, emby):
-        with patch.object(EmbyServer, "_request") as req:
-            response = MagicMock()
-            response.json.return_value = {"not": "a list"}
-            response.raise_for_status.return_value = None
-            req.return_value = response
+    def test_a_failure_is_not_a_server_without_libraries(self, family):
+        with (
+            patch.object(family.cls, "_request", side_effect=RuntimeError("boom")),
+            pytest.raises(RuntimeError, match="boom"),
+        ):
+            family().list_libraries()
 
-            assert emby.list_libraries() == []
+    def test_an_answer_that_is_no_list_is_a_failure(self, family):
+        with patch.object(family.cls, "_request") as req:
+            req.return_value.json.return_value = {"not": "a list"}
+            with pytest.raises(ValueError, match="library list"):
+                family().list_libraries()
 
 
 class TestListItems:

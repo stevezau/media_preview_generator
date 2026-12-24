@@ -433,35 +433,50 @@ class TestRefreshLibraries:
         )
 
     @staticmethod
-    def _answer(monkeypatch, libraries: list) -> None:
+    def _server_answers(monkeypatch, sections: list | Exception) -> None:
+        """Each server's own answer to the library list request, below its client."""
+        from unittest.mock import MagicMock
+
         from media_preview_generator.servers.emby import EmbyServer
         from media_preview_generator.servers.jellyfin import JellyfinServer
         from media_preview_generator.servers.plex import PlexServer
 
-        for cls in (PlexServer, EmbyServer, JellyfinServer):
-            monkeypatch.setattr(cls, "list_libraries", lambda self: list(libraries))
+        def answer(*_args, **_kwargs):
+            if isinstance(sections, Exception):
+                raise sections
+            plex_or_response = MagicMock()
+            plex_or_response.library.sections.return_value = sections
+            plex_or_response.json.return_value = sections
+            return plex_or_response
+
+        monkeypatch.setattr(PlexServer, "_connect", answer)
+        for cls in (EmbyServer, JellyfinServer):
+            monkeypatch.setattr(cls, "_request", answer)
+
+    SAVED = [
+        {"id": "1", "name": "Movies", "remote_paths": ["/m"], "enabled": True},
+        {"id": "2", "name": "Kids", "remote_paths": ["/k"], "enabled": False},
+    ]
 
     @pytest.mark.parametrize("server_type", ["plex", "emby", "jellyfin"])
-    def test_keeps_saved_list_when_server_returns_none(self, client, auth_headers, monkeypatch, server_type):
-        saved = [
-            {"id": "1", "name": "Movies", "remote_paths": ["/m"], "enabled": True},
-            {"id": "2", "name": "Kids", "remote_paths": ["/k"], "enabled": False},
-        ]
-        self._seed_one(server_type, saved)
-        self._answer(monkeypatch, [])
+    def test_a_server_that_cant_answer_keeps_the_saved_list(self, client, auth_headers, monkeypatch, server_type):
+        self._seed_one(server_type, self.SAVED)
+        self._server_answers(monkeypatch, ConnectionError("connection refused"))
 
         response = client.post("/api/servers/srv-1/refresh-libraries", headers=auth_headers)
 
         assert response.status_code == 502
         assert response.get_json()["error"] == (
-            "Home Server returned no libraries, so the saved list is kept. "
-            "Check the server is reachable, then try again."
+            "Couldn't read the libraries of Home Server, so the saved list is kept: connection refused"
         )
-        assert _read_media_servers()[0]["libraries"] == saved
+        assert _read_media_servers()[0]["libraries"] == self.SAVED
 
-    def test_empty_answer_is_accepted_when_nothing_is_saved(self, client, auth_headers, monkeypatch):
-        self._seed_one("plex", [])
-        self._answer(monkeypatch, [])
+    @pytest.mark.parametrize("server_type", ["plex", "emby", "jellyfin"])
+    def test_a_server_whose_libraries_were_all_deleted_clears_the_list(
+        self, client, auth_headers, monkeypatch, server_type
+    ):
+        self._seed_one(server_type, self.SAVED)
+        self._server_answers(monkeypatch, [])
 
         response = client.post("/api/servers/srv-1/refresh-libraries", headers=auth_headers)
 
