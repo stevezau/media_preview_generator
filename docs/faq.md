@@ -70,7 +70,7 @@ Yes, for Plex, if you turn on voice activity. Auto-Sync Subtitles is a Plex Pass
 
 ### Does it make chapter thumbnails too?<a id="does-this-generate-chapter-thumbnails"></a>
 
-Yes, optionally, for Plex Media Server **1.43.4 or newer**. It is off by default and uses the CPU, not the GPU. It needs one media version and one part per item. See [Plex chapter thumbnails](guides.md#plex-chapter-thumbnails).
+Yes, optionally, for Plex Media Server **1.43.4 or newer**. It is off by default and uses the CPU, not the GPU. A version split into several files is skipped. See [Plex chapter thumbnails](guides.md#plex-chapter-thumbnails).
 
 ### Do I need a GPU to use Media Preview Generator?<a id="can-i-use-this-without-a-gpu"></a>
 
