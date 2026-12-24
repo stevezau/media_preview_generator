@@ -21,8 +21,8 @@ from loguru import logger
 # the tonemap_opencl Jellyfin patch, etc.).
 MIN_FFMPEG_VERSION = (7, 0, 0)
 
-# A first start can read FFmpeg and its libraries from a slow disk.
-_HWACCELS_TIMEOUT_S = 30
+# How long FFmpeg gets to answer a question about itself: a first start can read it and its libraries from a slow disk.
+_FFMPEG_ANSWER_TIMEOUT_S = 30
 _NO_ANSWER_RETRY_WAITS_S = (60, 300, 900)
 
 
@@ -60,65 +60,35 @@ def _get_ffmpeg_version() -> tuple[int, int, int] | None:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=5,
+            timeout=_FFMPEG_ANSWER_TIMEOUT_S,
         )
-        if result.returncode != 0:
-            logger.debug("Failed to get FFmpeg version: {}", result.stderr)
-            return None
+    except Exception as e:
+        logger.warning("Couldn't ask FFmpeg for its version: {}", e)
+        return None
+    if result.returncode != 0:
+        logger.warning(
+            "Couldn't ask FFmpeg for its version: it exited with code {}: {}",
+            result.returncode,
+            str(result.stderr or "").strip(),
+        )
+        return None
 
-        # Extract version from first line: "ffmpeg version 7.1.1-1ubuntu1.2 Copyright..."
-        version_line = result.stdout.split("\n")[0] if result.stdout else ""
-        logger.debug("FFmpeg version string: '{}'", version_line)
+    # The first line, e.g. "ffmpeg version 7.1.1-1ubuntu1.2 Copyright..." (a git build of a release says "n7.1").
+    version_line = result.stdout.split("\n")[0] if result.stdout else ""
+    logger.debug("FFmpeg version string: '{}'", version_line)
 
-        # Special-case date-based git builds (e.g., "ffmpeg version 2025-10-12-git-...")
-        # These are not semantic versions; treat as "unknown version" so we don't
-        # incorrectly parse the year as the major version.
-        if re.search(r"ffmpeg version \d{4}-\d{2}-\d{2}-", version_line):
-            logger.debug("Detected date-based FFmpeg git build; skipping semantic version parsing")
-            return None
+    # A date-named git build ("ffmpeg version 2025-10-12-git-...") has no version number; its year isn't one.
+    if re.search(r"ffmpeg version \d{4}-\d{2}-\d{2}-", version_line):
+        logger.debug("Date-named FFmpeg git build; no version number to read")
+        return None
 
-        # Try multiple patterns to handle different FFmpeg version formats
-        # Patterns ordered from most specific to least specific
-        patterns = [
-            (
-                r"ffmpeg version (\d+)\.(\d+)\.(\d+)",
-                3,
-            ),  # Standard: ffmpeg version 7.1.1
-            (r"version (\d+)\.(\d+)\.(\d+)", 3),  # Alternate: version 7.1.1
-            (
-                r"ffmpeg[^\d]*(\d+)\.(\d+)\.(\d+)",
-                3,
-            ),  # Flexible: any text between ffmpeg and version
-            (r"ffmpeg version (\d+)\.(\d+)", 2),  # Two-part version: ffmpeg version 8.0
-            (r"version (\d+)\.(\d+)", 2),  # Alternate: version 8.0
-            (
-                r"ffmpeg[^\d]*(\d+)\.(\d+)",
-                2,
-            ),  # Flexible: any text between ffmpeg and version
-            (r"ffmpeg version (\d+)", 1),  # Single version: ffmpeg version 8
-            (r"version (\d+)", 1),  # Alternate: version 8
-        ]
-
-        for pattern, num_groups in patterns:
-            version_match = re.search(pattern, version_line)
-            if version_match:
-                groups = version_match.groups()
-                # Pad with zeros if fewer than 3 components
-                major = int(groups[0])
-                minor = int(groups[1]) if num_groups >= 2 else 0
-                patch = int(groups[2]) if num_groups >= 3 else 0
-                logger.debug("FFmpeg version detected: {}.{}.{}", major, minor, patch)
-                return (major, minor, patch)
-
+    match = re.search(r"version n?(\d+)(?:\.(\d+))?(?:\.(\d+))?", version_line)
+    if not match:
         logger.debug("Could not parse FFmpeg version from: '{}'", version_line)
         return None
-
-    except Exception:
-        logger.warning(
-            "Couldn't read the FFmpeg version. Version-dependent GPU features assume the oldest supported version.",
-            exc_info=True,
-        )
-        return None
+    major, minor, patch = (int(part or 0) for part in match.groups())
+    logger.debug("FFmpeg version detected: {}.{}.{}", major, minor, patch)
+    return major, minor, patch
 
 
 def _check_ffmpeg_version() -> bool:
@@ -130,9 +100,6 @@ def _check_ffmpeg_version() -> bool:
     """
     version = _get_ffmpeg_version()
     if version is None:
-        logger.warning(
-            "Couldn't read FFmpeg's version. Run `ffmpeg -version` in the container to check that it is installed."
-        )
         return True  # Don't fail if we can't determine version
 
     if version >= MIN_FFMPEG_VERSION:
@@ -194,10 +161,10 @@ def _ask_ffmpeg_hwaccels() -> list[str]:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=_HWACCELS_TIMEOUT_S,
+            timeout=_FFMPEG_ANSWER_TIMEOUT_S,
         )
     except subprocess.TimeoutExpired as exc:
-        raise FFmpegNoAnswerError(f"didn't answer within {_HWACCELS_TIMEOUT_S} seconds") from exc
+        raise FFmpegNoAnswerError(f"didn't answer within {_FFMPEG_ANSWER_TIMEOUT_S} seconds") from exc
     except Exception as exc:
         raise FFmpegNoAnswerError(f"couldn't start: {exc}") from exc
     if result.returncode != 0:
@@ -290,7 +257,7 @@ def _probe_dovi_filter(filter_name: str, tone_mapper: str, until_answered: str) 
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=5,
+            timeout=_FFMPEG_ANSWER_TIMEOUT_S,
         )
     except Exception as e:
         logger.warning("{} ({}). {}", cant_check, e, until_answered)
