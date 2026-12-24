@@ -42,4 +42,4 @@ class TestTheDetectors:
         # long name read as the name, v19 the frames of titles read that people list elsewhere, v20 titles told by
         # their pictures, and no promo that names other shows) with end-picture check 5 (2 the one scaler, 3 the end card, 4 a flat frame beside one that isn't compared by
         # correlation, 5 the partner's pictures tried a little earlier and later).
-        assert (SEASON_AUDIO_VERSION, end_picture.CHECK_VERSION, SEASON_AUDIO_ANSWER_VERSION) == (20, 5, 4020)
+        assert (SEASON_AUDIO_VERSION, end_picture.CHECK_VERSION, SEASON_AUDIO_ANSWER_VERSION) == (21, 5, 4021)

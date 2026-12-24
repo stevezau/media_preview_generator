@@ -46,6 +46,7 @@ from .audio.season import (
     known_titles,
     late_listings,
     late_titles_decided,
+    late_titles_named,
     listed_opening_heard,
     listed_titles,
     listing_shifts,
@@ -1440,13 +1441,14 @@ def _with_a_late_intro(
         return decisions
     dctx = _file_context(ctx, rec, types, order, evidence, intro_chapter_limit)
     fitted = fit_to_readable_end(enabled, _readable_end_ms(rec, ctx)).candidates
-    heard = None
+    heard = named = None
     if Source.SEASON_AUDIO.value in order and _answered_at_this_version(ctx, rec, Source.SEASON_AUDIO):
+        named = late_titles_named(rec, fitted)
         if Source.SEASON_AUDIO.value in _unavailable_sources(ctx):
             heard = late_titles_decided(ctx, rec)
         else:
             heard = listed_titles(ctx, rec, fitted, late=True)
-    late = late_intro(fitted, dctx, decisions, heard)
+    late = late_intro(fitted, dctx, decisions, heard, named)
     return decisions if late is None else {**decisions, MarkerType.INTRO: late}
 
 

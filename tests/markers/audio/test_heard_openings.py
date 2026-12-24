@@ -19,6 +19,7 @@ from media_preview_generator.markers.audio import fingerprint, season
 from media_preview_generator.markers.audio.matcher import pair_runs
 from media_preview_generator.markers.decide import (
     HEARD_OPENING_REASON,
+    LATE_NAME_REASON,
     LISTED_CHAPTER_REASON,
     LISTED_TITLES_REASON,
     LISTING_MOVED_REASON,
@@ -1225,6 +1226,76 @@ class TestIntroListedAfter35Percent:
 
         first = run((1, 2, 3, 4))
         assert first == [[(600, 700)]] * 4
+
+
+class TestAShortTitleSoundMostOfTheSeasonPlays:
+    """The League S06E12's 5 s card, and Scorpion S04E09's 8 s one in a listing that holds the scene before it."""
+
+    SIX = tuple(f"Show - S01E0{n}" for n in range(1, 7))
+
+    def _answer(self, late, playing, listed, length_s, at_s=300.0):
+        at = {n: at_s if n == 1 else 200.0 + 40 * n if n <= playing + 1 else None for n in range(1, 7)}
+        season_ = late(_whole(at, length_s), self.SIX)
+        season_.lists(1, at_s=listed, source="theintrodb")
+        season_.detect()
+        rec = season_.store.get_file(season_.paths[0])
+        ctx = _context(season_.store, season_.paths[0])
+        return season.listed_titles(ctx, rec, season._enabled_evidence(ctx, rec))
+
+    @pytest.mark.parametrize(
+        ("listed", "length_s"), [((300.0, 305.5), 5.5), ((290.0, 309.0), 8.0)], ids=["a-5-s-card", "a-longer-listing"]
+    )
+    def test_tells_the_titles(self, late, listed, length_s):
+        found = self._answer(late, 5, listed, length_s)
+        assert (found.start_ms / 1000, found.end_ms / 1000) == pytest.approx((300.0, 300.0 + length_s), abs=1.0)
+
+    def test_is_not_enough_from_fewer_than_most(self, late):
+        assert self._answer(late, 2, (290.0, 309.0), 8.0) is None
+
+    @pytest.mark.parametrize("listed", [(280.0, 308.0), (322.0, 350.0)], ids=["listed-early", "listed-late"])
+    def test_the_whole_titles_are_heard_where_the_listing_is_of_another_release(self, late, listed):
+        """Pokémon: 30 s of titles listed 22 s off, so only 8 s of them are in what is listed."""
+        found = self._answer(late, 5, listed, 30.0)
+        assert (found.start_ms / 1000, found.end_ms / 1000) == pytest.approx((300.0, 330.0), abs=1.0)
+
+    def test_a_logo_at_the_start_of_the_file_isnt_the_titles(self, late):
+        assert self._answer(late, 5, (0.0, 19.0), 5.0, at_s=8.0) is None
+
+
+class TestTheNameWhereAnIntroIsListedLate:
+    """Scorpion S04E03: no other episode has the sound of what is listed after 35% of the file."""
+
+    LISTED = (600.0, 610.0)
+
+    def _detect(self, late, words, source="theintrodb"):
+        season_ = late(_whole(dict.fromkeys(range(1, 5))))
+        if source == "chapters":
+            chapter = Candidate(MarkerType.INTRO, 600_000, 610_000, Source.CHAPTERS)
+            file_id = season_.store.get_file(season_.paths[0]).id
+            season_.store.replace_evidence(file_id, Source.CHAPTERS, [chapter], version=CHAPTER_RULES_VERSION)
+        else:
+            season_.lists(1, at_s=self.LISTED, source=source)
+        self.sources = (*ONLINE, "chapters", "season_audio")
+        season_.detect(audio=season_.audio(words=words), sources=self.sources)
+        return season_
+
+    @pytest.mark.parametrize("source", ["theintrodb", "chapters"])
+    def test_a_card_with_only_the_name_tells_it(self, late, source):
+        season_ = self._detect(late, lambda _path: [[]] * 4 + [["SHOW"]] * 5, source)
+        decision = _decide(season_.store, season_.paths[0], sources=self.sources)[MarkerType.INTRO]
+        assert decision.reason.startswith(LATE_NAME_REASON)
+        marker = decision.markers[0]
+        assert self.LISTED[0] * 1000 <= marker.start_ms < marker.end_ms <= self.LISTED[1] * 1000
+
+    @pytest.mark.parametrize("words", [[], [["SHOW", "CITY POLICE DEPARTMENT"]] * 5], ids=["nothing", "on a sign"])
+    def test_without_such_a_card_it_stays_undecided(self, late, words):
+        season_ = self._detect(late, lambda _path: words)
+        assert _decide(season_.store, season_.paths[0], sources=self.sources)[MarkerType.INTRO].markers == ()
+
+    def test_the_frames_arent_read_when_the_sound_tells(self, late):
+        season_ = late()
+        season_.lists(1, 2, 3, 4, at_s=(603.0, 690.0))
+        assert season_.detect().read == []
 
 
 class TestListeningWhereListed:

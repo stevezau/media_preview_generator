@@ -237,6 +237,10 @@ HEARD_OVER_LISTED_REASON = "season audio heard the titles elsewhere, so the time
 LISTED_CHAPTER_REASON = "two other episodes of the show play the sound of this file's intro chapter"
 # A late intro two separate sources agree on; the sources follow.
 LATE_SOURCES_REASON = "two separate sources agree on an intro later in the file: "
+# A late intro where season audio read the show's name on a card of its own at a listing.
+LATE_NAME_REASON = "the show's name is on screen where an intro is listed"
+# A title card this close before the credits is the end title (Foe: the name, then the credits).
+END_TITLE_BEFORE_CREDITS_MS = 30_000
 # An intro whose every answer is refused only for starting after 35% of the file, and nothing else proves it.
 LATE_NEEDS_PROOF_REASON = "an intro after 35% of the file needs a second proof"
 # Two answers of different groups whose starts and ends are both this close are one proof: one database copied the
@@ -2679,13 +2683,17 @@ def late_intro(
     ctx: DecisionContext,
     decisions: Mapping[MarkerType, TypeDecision],
     heard: Candidate | None,
+    named: Candidate | None = None,
 ) -> TypeDecision | None:
     """The intro that starts after 35% of the file, on two separate proofs, for a file whose usual decision it may
     replace (:func:`_gives_way_to_a_late_intro`).
 
-    A proof is an independence group's answer, or the sound: at least two other episodes of the show play what is
-    listed there (``heard``). One listing alone, and databases that copied each other, are one proof. It is refused when
-    it runs into the credits or overlaps the recap, each by more than 5 s.
+    A proof is an independence group's answer, the sound: other episodes of the show play what is listed there
+    (``heard``), or the picture: a card with the show's name (``named``). One listing alone, and databases that copied
+    each other, are one proof. It is refused when it runs into the credits or overlaps the recap, each by more than 5 s.
+    Credits nobody could decide don't refuse the sound: a series can play its opening song over the end of an episode
+    (Demon Slayer S05E01), where the names on screen look like credits.
+    A card told by its name alone must also end ``END_TITLE_BEFORE_CREDITS_MS`` before the credits.
 
     Args:
         candidates: The file's stored answers of the enabled sources.
@@ -2693,6 +2701,8 @@ def late_intro(
         decisions: The decisions the usual rules made.
         heard: Season audio's answer for a listing after 35% of the file (``audio.season.listed_titles``); None when
             the other episodes don't play it.
+        named: Season audio's stored answer when the show's name is on screen at such a listing
+            (``audio.season.late_titles_named``).
 
     Returns:
         The intro's decision, or None to keep the usual one.
@@ -2705,12 +2715,16 @@ def late_intro(
     ]
     pool = _on_file_clock(of_type, anywhere)
     late = [c for c in pool if starts_late(c.start_ms, ctx.duration_ms)]
-    found = _heard_late_intro(late, heard, ctx) or _paired_late_intro(pool, late, anywhere)
+    by_sound = _heard_late_intro(late, heard, ctx)
+    found = by_sound or _paired_late_intro(pool, late, anywhere)
+    past_credits_ms = INTRO_RECAP_MAX_OVERLAP_MS
+    if found is None:
+        found, past_credits_ms = _heard_late_intro(late, named, ctx, LATE_NAME_REASON), -END_TITLE_BEFORE_CREDITS_MS
     if found is None:
         return None
     marker = _decided_marker(found)
-    credits_at = _credits_start_ms(candidates, ctx, decisions, marker.start_ms)
-    if credits_at is not None and marker.end_ms - credits_at > INTRO_RECAP_MAX_OVERLAP_MS:
+    credits_at = _credits_start_ms(candidates if by_sound is None else [], ctx, decisions, marker.start_ms)
+    if credits_at is not None and marker.end_ms - credits_at > past_credits_ms:
         return None
     recap = decisions[MarkerType.RECAP]
     if recap.status is DecisionStatus.DECIDED and _overlap_ms(found, recap) > INTRO_RECAP_MAX_OVERLAP_MS:
@@ -2744,20 +2758,27 @@ def _gives_way_to_a_late_intro(decision: TypeDecision, ctx: DecisionContext) -> 
     )
 
 
-def _heard_late_intro(late: list[Candidate], heard: Candidate | None, ctx: DecisionContext) -> TypeDecision | None:
-    """The intro where the other episodes' sound has it: that and the listing it overlaps are two proofs. It starts no
-    earlier than a listing that ends where the sound does: the music can start under the scene before the titles."""
-    if heard is None or not starts_late(heard.start_ms, ctx.duration_ms) or not fits_anywhere(heard, ctx.duration_ms):
+def _heard_late_intro(
+    late: list[Candidate], heard: Candidate | None, ctx: DecisionContext, told_by: str | None = None
+) -> TypeDecision | None:
+    """The intro where the other episodes' sound has it (or the show's name on screen, with ``told_by`` as the reason):
+    that and the listing it overlaps are two proofs. It starts no earlier than a listing that ends where the sound does:
+    the music can start under the scene before the titles."""
+    if heard is None or not fits_anywhere(heard, ctx.duration_ms):
         return None
     end_ms = resolve_end_ms(heard, ctx.duration_ms)
     listed = [c for c in late if c.start_ms < end_ms and resolve_end_ms(c, ctx.duration_ms) > heard.start_ms]
     if not listed:
         return None
     sources = {Source.SEASON_AUDIO, *(c.source for c in listed)}
-    start_ms = max([heard.start_ms, *(c.start_ms for c in listed if _agree(c, heard, ctx.duration_ms))])
+    # Sound that starts just before 35% of the file is still of a listing after it (The Good Fight S04E02). What is
+    # stored starts after it, no later than what is listed: season audio finds its earlier answer again by that.
+    late_from_ms = 35 * ctx.duration_ms // 100 + 1
+    agreeing = [c.start_ms for c in listed if _agree(c, heard, ctx.duration_ms)]
+    start_ms = max([heard.start_ms, late_from_ms, *agreeing])
     marker = _composed_marker(MarkerType.INTRO, end_ms, start_ms, sources, ctx)
     only_the_chapter = all(c.source is Source.CHAPTERS for c in listed)
-    reason = LISTED_CHAPTER_REASON if only_the_chapter else LISTED_TITLES_REASON
+    reason = told_by or (LISTED_CHAPTER_REASON if only_the_chapter else LISTED_TITLES_REASON)
     reason += f"; an intro later in the file: {', '.join(marker.decided_by)}"
     return TypeDecision(MarkerType.INTRO, DecisionStatus.DECIDED, (marker,), None, reason)
 

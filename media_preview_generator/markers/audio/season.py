@@ -131,9 +131,9 @@ if TYPE_CHECKING:
 # on screen, which may stand beside a channel's mark or have one letter misread, at the file's start or after a scene, and
 # v18 most of a long name read as the name, and an opening listed from its title card on read to where that ends, and v19
 # the frames of titles read that people list elsewhere, and v20 titles told by their pictures, and a promo that names
-# other shows too no longer the titles):
+# other shows too no longer the titles, and v21 the show's name read where an intro is listed after 35% of the file):
 # stored with its answers, so a change to any of them is decided again.
-SEASON_AUDIO_VERSION = 20
+SEASON_AUDIO_VERSION = 21
 # What a pair's cached runs are versioned by (with the speeds, below): the runs themselves (``season_pair_runs``) last
 # changed with season audio v9, so the pairs matched since stay cached through v11's new picking rules. Bump it with any
 # change to what a pair's runs are.
@@ -2384,6 +2384,19 @@ def _decided_listed(ctx: PipelineContext, rec: FileRecord, *, late: bool) -> Mar
     return before
 
 
+def late_titles_named(rec: FileRecord, evidence: Iterable[Candidate]) -> Candidate | None:
+    """Season audio's stored answer when it is a card with the show's name where an intro is listed after 35% of the
+    file: it finds nothing else there."""
+    return next(
+        (
+            c
+            for c in evidence
+            if c.source is Source.SEASON_AUDIO and c.shows_name and starts_late(c.start_ms, rec.duration_ms or 0)
+        ),
+        None,
+    )
+
+
 def late_titles_decided(ctx: PipelineContext, rec: FileRecord) -> Candidate | None:
     """Season audio's answer as the file's stored intro after 35% of it has it, for a job without season audio."""
     before = _decided_listed(ctx, rec, late=True)
@@ -2393,16 +2406,33 @@ def late_titles_decided(ctx: PipelineContext, rec: FileRecord) -> Candidate | No
 
 
 def _where_heard(
-    shared: Iterable[tuple[tuple[int, int], list[Run]]], span: tuple[int, int]
+    shared: Iterable[tuple[tuple[int, int], list[Run]]], span: tuple[int, int], at_least_s: float | None = None
 ) -> list[tuple[float, float]]:
-    """Where each other episode that shares at least half of a listing (in ms) plays it here, in seconds."""
+    """Where each other episode that shares at least half of a listing (in ms), or ``at_least_s`` of it, plays it here,
+    in seconds."""
+    if at_least_s is None:
+        at_least_s = max(MIN_KNOWN_TITLES_S, KNOWN_TITLES_SHARE * (span[1] - span[0]) / 1000)
     heard: dict[tuple[int, int], tuple[float, float]] = {}
     for episode, runs in shared:
         alike = _longest_in_step(runs)
         inside_s = sum(max(0.0, min(r.a_end_s, span[1] / 1000) - max(r.a_start_s, span[0] / 1000)) for r in alike)
-        if inside_s >= max(MIN_KNOWN_TITLES_S, KNOWN_TITLES_SHARE * (span[1] - span[0]) / 1000):
+        if inside_s >= at_least_s:
             heard[episode] = min(r.a_start_s for r in alike), max(r.a_end_s for r in alike)
     return list(heard.values())
+
+
+def _where_most_agree(
+    shared: Iterable[tuple[tuple[int, int], list[Run]]], span: tuple[int, int], season: int
+) -> tuple[int, int] | None:
+    """A short title sound in a listing (in ms), as most of the season's other episodes play it, at least
+    ``MIN_HEARD_PAST_OPENING`` of them: a title card of 5 s (The League S06E12), or one in a listing that holds the
+    scene before it too (Scorpion S04E09). None when they don't, or for a listing at the file's start, where logos play."""
+    if span[0] < MIN_OPENING_SCENE_S * 1000:
+        return None
+    of_the_season = [(episode, runs) for episode, runs in shared if episode[0] == season]
+    most = len({episode for episode, _runs in of_the_season}) // 2 + 1
+    heard = _where_heard(of_the_season, span, MIN_HEARD_RUN_S)
+    return _where_two_agree(heard, max(MIN_HEARD_PAST_OPENING, most))
 
 
 def listed_titles(
@@ -2420,6 +2450,7 @@ def listed_titles(
     Titles listed past what the opening's fingerprint covers are compared where they are listed (:func:`listed_spots`),
     wider around the listing. Half of what is listed must still be shared; where it starts past the opening's fingerprint,
     by ``MIN_HEARD_PAST_OPENING`` other episodes or by two that play it as their own intro (:func:`_is_their_intro`).
+    Less of it is enough where most of the season plays the same (:func:`_where_most_agree`).
 
     Args:
         ctx: The job's context.
@@ -2431,7 +2462,8 @@ def listed_titles(
     Returns:
         Season audio's answer for the part they share; None when they share none.
     """
-    if rec.season_key is None or season_and_episode(rec.canonical_path) is None:
+    own = season_and_episode(rec.canonical_path)
+    if rec.season_key is None or own is None:
         return None
     d = rec.duration_ms or 0
     if late:
@@ -2460,6 +2492,10 @@ def listed_titles(
         elif (told := _where_two_agree(heard, MIN_HEARD_PAST_OPENING)) is None and heard:
             as_intro = _shared(ctx, rec, around, paths, past_opening=past_opening, as_their_intro=True)
             told = _where_two_agree(_where_heard(as_intro, span))
+        if told is None and (told := _where_most_agree(shared, span, own[0])) is not None and around != wider:
+            # What runs to the edge of what was compared goes on: the listing is timed on another release (Pokémon).
+            if told[0] - around[0] < SAME_SHIFT_MS or around[1] - told[1] < SAME_SHIFT_MS:
+                told = _where_most_agree(_shared(ctx, rec, wider, paths), span, own[0]) or told
         if told is None:
             told = _ending_as_known_titles(_known_titles_heard(ctx, rec).ends, span)
         if told is None and before is not None and len({episode for episode, _ in shared}) < MIN_SEASON_OPENINGS:
@@ -3614,11 +3650,18 @@ def _listed_now(ctx: PipelineContext, rec: FileRecord) -> list[Candidate]:
     return _listed_online(rec, (c for c in ctx.store.get_evidence(rec.id) if c.source.value in enabled))
 
 
+def _listed_to_read(ctx: PipelineContext, rec: FileRecord) -> list[Candidate]:
+    """The listings whose frames can show the show's name: the online ones, and the file's own intro chapters after 35%
+    of it."""
+    online = _listed_now(ctx, rec)
+    return online + [c for c in late_listings(rec, _enabled_evidence(ctx, rec)) if c.source is Source.CHAPTERS]
+
+
 def _looked_for_with(ctx: PipelineContext, rec: FileRecord, view: _SeasonView) -> str:
     """What an answer that found no titles was looked for with, besides the season: the show's other seasons, the times
     listed online, and the season's other intros and openings, whose pictures are compared. It is due again when one of
     them changes (:func:`_with_other_seasons`)."""
-    listed = sorted((c.start_ms, resolve_end_ms(c, rec.duration_ms or 0)) for c in _listed_now(ctx, rec))
+    listed = sorted((c.start_ms, resolve_end_ms(c, rec.duration_ms or 0)) for c in _listed_to_read(ctx, rec))
     looked_for: list[Any] = [listed] if listed else []
     if intros := _season_intros(ctx, rec):
         looked_for.append([[path, intro.start_ms, intro.end_ms] for path, intro in sorted(intros, key=lambda i: i[0])])
@@ -3637,7 +3680,9 @@ def _pictured_openings(ctx: PipelineContext, rec: FileRecord) -> list[str]:
     ]
 
 
-def titles_listed(listed: IntroSegment, shown: title_text.NameShown, *, recaps: bool = True) -> IntroSegment | None:
+def titles_listed(
+    listed: IntroSegment, shown: title_text.NameShown, *, recaps: bool = True, alone: bool = False
+) -> IntroSegment | None:
     """The title card in the titles an online source lists: the show's name over a scene, or with music of its own in each
     episode, which no other episode can tell. Listed times can be some seconds off, and hold the scene before the card
     or after it (Love Story, The King of Queens), so the card tells its own.
@@ -3646,13 +3691,15 @@ def titles_listed(listed: IntroSegment, shown: title_text.NameShown, *, recaps: 
         listed: The titles as listed.
         shown: When their frames, and the ones just after them, show the name.
         recaps: Whether what is listed may hold a recap.
+        alone: Only a card without other words tells (after 35% of the file, where a sign in a scene or the credits can
+            hold the name).
 
     Returns:
         From just before the first frame with the name to just after the last, within what is listed but for the name
         itself; None when it isn't shown.
     """
     near = shown.between(listed.start_s - PIECE_NAME_BEFORE_S, listed.end_s + SEASON_END_TOLERANCE_S)
-    times = [*near.alone, *near.beside_others]
+    times = [*near.alone, *(() if alone else near.beside_others)]
     if not times or (near.recap and not recaps):
         return None
     start_s = min(max(listed.start_s, min(times) - CARD_FADES_IN_S), min(times))
@@ -3795,13 +3842,16 @@ def _frames_to_read(
             )
         for piece in once("later titles", lambda: titles_after_a_scene(own, show())):
             yield _ToRead(first_frame_s(piece.start_s), piece.end_s, functools.partial(titles_by_name, [piece]))
-        online = _listed_now(ctx, rec)
-        if online and listed_titles(ctx, rec, online) is None and known_titles(ctx, rec) is None:
-            for listed in online:
+        for late in (False, True):
+            listings = [c for c in _listed_to_read(ctx, rec) if starts_late(c.start_ms, rec.duration_ms or 0) == late]
+            if not listings or listed_titles(ctx, rec, listings, late=late) or known_titles(ctx, rec):
+                continue
+            for listed in listings[:MAX_LISTED_SPOTS]:
                 titles = IntroSegment(listed.start_ms / 1000, resolve_end_ms(listed, rec.duration_ms or 0) / 1000, 0)
                 first_s = max(0.0, titles.start_s - PIECE_NAME_BEFORE_S)
                 last_s = titles.end_s + NAME_READ_FURTHER_S
-                yield _ToRead(first_s, last_s, functools.partial(titles_listed, titles, recaps=not heard), listed=True)
+                told = functools.partial(titles_listed, titles, recaps=not heard, alone=late)
+                yield _ToRead(first_s, last_s, told, listed=True)
 
     return frames(), signature
 
