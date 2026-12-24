@@ -13,6 +13,7 @@ from ..builtin_jobs import LIBRARY_HEALTH_ID, load_builtin_jobs
 from ..scheduler import _LIBRARY_HEALTH_NIGHTLY, job_next_run
 from . import api
 from ._helpers import SERVER_NOT_FOUND
+from ._request import int_arg, json_object
 
 # Above this many files the page runs a library job instead of a path job.
 PATH_JOB_LIMIT = 1000
@@ -28,17 +29,6 @@ def _server_sort_key(server: ServerResult) -> tuple[int, str]:
 def _next_nightly_iso() -> str | None:
     next_run = job_next_run(_LIBRARY_HEALTH_NIGHTLY)
     return next_run.isoformat() if next_run else None
-
-
-def _int_param(name: str, default: int) -> int | None:
-    """An integer query param, or None when it isn't one."""
-    raw = request.args.get(name)
-    if raw is None or raw == "":
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        return None
 
 
 def _configured_server_count() -> int | None:
@@ -118,8 +108,8 @@ def list_library_health_files():
     query = request.args.get("q", "")
     if len(query) > _MAX_QUERY_LENGTH:
         return jsonify({"error": f"q must be at most {_MAX_QUERY_LENGTH} characters"}), 400
-    offset = _int_param("offset", 0)
-    limit = _int_param("limit", 100)
+    offset = int_arg("offset", 0)
+    limit = int_arg("limit", 100)
     if offset is None or offset < 0:
         return jsonify({"error": "offset must be a non-negative integer"}), 400
     if limit is None:
@@ -139,7 +129,7 @@ def list_library_health_files():
 @api_token_required
 def start_plex_reread():
     """Ask Plex to re-read the items whose previews exist but aren't showing."""
-    data = request.get_json(silent=True) or {}
+    data = json_object()
     server_id = data.get("server_id")
     if not isinstance(server_id, str) or not server_id:
         return jsonify({"error": "server_id is required"}), 400
@@ -163,7 +153,7 @@ def start_chapters_job():
     """
     from ...library_health.runner import _settings_registry, start_files_job
 
-    data = request.get_json(silent=True) or {}
+    data = json_object()
     server_id = data.get("server_id")
     library_id = data.get("library_id")
     if not isinstance(server_id, str) or not server_id or not isinstance(library_id, str) or not library_id:

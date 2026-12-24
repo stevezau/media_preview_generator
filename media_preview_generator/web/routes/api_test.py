@@ -33,6 +33,7 @@ from flask import jsonify, request
 from loguru import logger
 
 from . import api, reset_routes_enabled
+from ._request import json_object
 
 
 @api.route("/__test/version-cache", methods=["POST"])
@@ -61,8 +62,7 @@ def __test_reset() -> Any:
     if not reset_routes_enabled():
         return jsonify({"error": "test reset is disabled"}), 403
 
-    body = request.get_json(silent=True) or {}
-    seed_settings = body.get("settings")
+    seed_settings = json_object(may_be_empty=True).get("settings")
     if seed_settings is not None and not isinstance(seed_settings, dict):
         return jsonify({"error": "settings must be an object"}), 400
 

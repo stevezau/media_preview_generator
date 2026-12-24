@@ -24,6 +24,7 @@ from ..scheduler import (
 )
 from ..settings_manager import get_settings_manager
 from . import api
+from ._request import json_object
 
 
 def _normalised_config(raw_config):
@@ -89,7 +90,7 @@ def get_schedule(schedule_id):
 @api_token_required
 def create_schedule():
     """Create a new schedule."""
-    data = request.get_json() or {}
+    data = json_object()
     if "config" in data and data["config"] is not None:
         try:
             data["config"] = _normalised_config(data["config"])
@@ -170,7 +171,7 @@ def create_schedule():
 @api_token_required
 def update_schedule(schedule_id):
     """Update a schedule."""
-    data = request.get_json() or {}
+    data = json_object()
     if "config" in data and data["config"] is not None:
         try:
             data["config"] = _normalised_config(data["config"])
@@ -411,7 +412,7 @@ def update_quiet_hours():
     and treated as a single all-week window (so old front-ends keep
     working through a deploy gap).
     """
-    data = request.get_json() or {}
+    data = json_object()
     enabled = bool(data.get("enabled"))
 
     raw_windows = data.get("windows")

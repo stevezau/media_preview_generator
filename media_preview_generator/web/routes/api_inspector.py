@@ -22,6 +22,7 @@ from ..auth import api_token_required
 from . import api
 from ._helpers import MEDIA_ROOT, PATH_NOT_IN_LIBRARY, _safe_resolve_within, limiter
 from ._paths import clean_absolute_path, library_roots, path_under_roots
+from ._request import int_arg, json_object
 from .api_bif import _get_plex_config_folder
 from .api_markers import _library_file, _registry, _without_secrets
 
@@ -46,10 +47,7 @@ _ACTIVE_STATUSES = ("pending", "running")
 
 
 def _json_paths(limit: int) -> tuple[list[str] | None, tuple[Any, int] | None]:
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return None, (jsonify({"error": "The request body must be a JSON object with paths"}), 400)
-    paths = data.get("paths")
+    paths = json_object().get("paths")
     if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p.strip() for p in paths):
         return None, (jsonify({"error": "paths must be a non-empty list of paths"}), 400)
     if len(paths) > limit:
@@ -313,9 +311,9 @@ def inspector_delete_preview() -> Any:
     from ...markers.ownership import owning_servers
     from ...output.delete_preview import delete_file_previews
 
-    data = request.get_json(silent=True)
+    data = json_object()
     registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
-    path = _library_file(data.get("path") if isinstance(data, dict) else None, registry)
+    path = _library_file(data.get("path"), registry)
     if path is None:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
     if active_job_for(path) is not None:
@@ -367,16 +365,6 @@ def _tonemap_setting() -> str:
     return curve if curve in VALID_TONEMAP_ALGORITHMS else "hable"
 
 
-def _int_arg(name: str, default: int) -> int | None:
-    raw = request.args.get(name)
-    if raw is None or raw == "":
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        return None
-
-
 @api.route("/inspector/frames", methods=["GET"])
 @api_token_required
 @limiter.limit("120 per minute")
@@ -408,9 +396,9 @@ def inspector_frames():
     safe = _library_file(request.args.get("path"), registry)
     if safe is None or os.path.splitext(safe)[1].lower() not in VIDEO_EXTENSIONS:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
-    start_ms = _int_arg("start_ms", 0)
-    count = _int_arg("count", DEFAULT_FRAME_COUNT)
-    width = _int_arg("width", DEFAULT_WIDTH)
+    start_ms = int_arg("start_ms", 0)
+    count = int_arg("count", DEFAULT_FRAME_COUNT)
+    width = int_arg("width", DEFAULT_WIDTH)
     if start_ms is None or count is None or width is None:
         return jsonify({"error": "start_ms, count and width must be whole numbers"}), 400
     if not 0 <= start_ms <= _MAX_START_MS or not 1 <= count <= MAX_FRAMES or width not in WIDTHS:

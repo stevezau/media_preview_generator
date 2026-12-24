@@ -30,6 +30,7 @@ from ._helpers import (
     _safe_resolve_within,
 )
 from ._paths import clean_absolute_path
+from ._request import json_object
 
 _FULL_PATH_NEEDED = "Enter the full path, starting with /."
 _INVALID_PATH = f"Invalid path. {_FULL_PATH_NEEDED}"
@@ -466,12 +467,6 @@ _SAVE_SETTINGS_ALLOWED_FIELDS = (
     "config_backup_max_age_days",
     "markers",
 )
-
-
-def _json_object() -> dict:
-    """Return the request's JSON body, or ``{}`` when it is empty or not an object (e.g. a list)."""
-    data = request.get_json()
-    return data if isinstance(data, dict) else {}
 
 
 _SAVE_SETTINGS_INT_RANGES = {
@@ -1019,7 +1014,7 @@ def save_settings():
     from ..settings_manager import get_settings_manager
 
     settings = get_settings_manager()
-    data = _json_object()
+    data = json_object()
 
     updates, error_response = _validate_and_coerce_settings_updates(
         data, settings.get("markers"), settings.get("routing_rules")
@@ -1062,7 +1057,7 @@ def update_log_level():
     from ...logging_config import setup_logging
     from ..settings_manager import get_settings_manager
 
-    data = _json_object()
+    data = json_object()
     raw_level = data.get("log_level")
     if raw_level is not None and not isinstance(raw_level, str):
         return jsonify({"error": "log_level must be a string"}), 400
@@ -1097,7 +1092,7 @@ def validate_local_path():
         ``{"exists": bool, "readable": bool, "error": str|null}``
 
     """
-    data = _json_object()
+    data = json_object()
     raw_path = (data.get("path") or "").strip()
     if not raw_path:
         return jsonify({"exists": False, "readable": False, "error": None})
@@ -1214,7 +1209,7 @@ def validate_plex_config_folder():
         ``{"exists": bool, "valid_plex_structure": bool, "shard_count": int,
            "writable": bool, "detail": str, "error": str|null}``
     """
-    data = _json_object()
+    data = json_object()
     raw_path = (data.get("path") or "").strip()
     if not raw_path:
         return jsonify(
@@ -1391,7 +1386,7 @@ def validate_jellyfin_config_folder():
             }
         )
 
-    data = _json_object()
+    data = json_object()
     raw_path = (data.get("path") or "").strip()
     if not raw_path:
         return _resp()
@@ -1471,7 +1466,7 @@ def save_setup_state():
     from ..settings_manager import get_settings_manager
 
     settings = get_settings_manager()
-    data = _json_object()
+    data = json_object()
 
     step = data.get("step", 1)
     step_data = data.get("data", {})
@@ -1524,7 +1519,7 @@ def set_setup_token():
     """Set a custom authentication token during setup."""
     from ..auth import set_auth_token
 
-    data = _json_object()
+    data = json_object()
     new_token = data.get("token", "")
     confirm_token = data.get("confirm_token", "")
 
@@ -1668,7 +1663,7 @@ def validate_paths():
     """Validate path configuration (path_mappings or legacy plex/local pair)."""
     from ...config import normalize_path_mappings
 
-    data = _json_object()
+    data = json_object()
     plex_data_path = data.get("plex_config_folder", "/plex")
     path_mappings = normalize_path_mappings(data)
     plex_media_path = data.get("plex_videos_path_mapping", "")
@@ -2128,7 +2123,7 @@ def restore_backup():
     For backwards compatibility, ``backup`` is optional — if omitted, the
     newest available backup (timestamped or legacy) is restored.
     """
-    data = _json_object()
+    data = json_object()
     requested = (data.get("file") or "").strip()
     backup_filename = (data.get("backup") or "").strip()
 

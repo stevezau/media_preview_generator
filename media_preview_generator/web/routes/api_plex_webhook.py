@@ -25,6 +25,7 @@ from loguru import logger
 
 from ..auth import is_authenticated, setup_or_auth_required
 from . import api
+from ._request import json_object
 from .api_settings import _loopback_in_docker_warning
 from .api_vendor_webhook import find_server_entry, webhook_url
 
@@ -234,7 +235,7 @@ def plex_webhook_register():
     from .. import plex_webhook_registration as pwh
     from ..settings_manager import get_settings_manager
 
-    data = request.get_json() or {}
+    data = json_object(may_be_empty=True)
     server_id = (data.get("server_id") or request.args.get("server_id") or "").strip() or None
     server_entry, err, status = _resolve_plex_server_for_webhook(server_id)
     if err:
@@ -336,7 +337,7 @@ def plex_webhook_unregister():
     """Remove the Plex direct webhook from the user's plex.tv account."""
     from .. import plex_webhook_registration as pwh
 
-    data = request.get_json() or {}
+    data = json_object(may_be_empty=True)
     server_id = (data.get("server_id") or request.args.get("server_id") or "").strip() or None
     server_entry, err, status = _resolve_plex_server_for_webhook(server_id)
     if err:

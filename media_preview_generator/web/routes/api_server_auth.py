@@ -14,7 +14,7 @@ POSTs to ``/api/servers`` to save.
 
 from __future__ import annotations
 
-from flask import jsonify, request
+from flask import jsonify
 from loguru import logger
 
 from ...servers.emby_auth import authenticate_emby_with_password
@@ -26,6 +26,7 @@ from ...servers.jellyfin_auth import (
 )
 from ..auth import setup_or_auth_required
 from . import api
+from ._request import json_object
 
 
 def _required_string(payload: dict, key: str) -> tuple[str | None, str]:
@@ -55,7 +56,7 @@ def emby_password_auth():
     drops it into the ``auth`` field of the subsequent
     ``POST /api/servers`` call.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = json_object()
     url, err = _required_string(payload, "url")
     if err:
         return jsonify({"ok": False, "message": err}), 400
@@ -103,7 +104,7 @@ def jellyfin_password_auth():
     ``/Users/AuthenticateByName``. Wizard chooses one based on the
     server type the user picked.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = json_object()
     url, err = _required_string(payload, "url")
     if err:
         return jsonify({"ok": False, "message": err}), 400
@@ -159,7 +160,7 @@ def jellyfin_quick_connect_initiate():
     means the admin needs to enable it under Server → Quick Connect.
     The error message surfaces that hint.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = json_object()
     url, err = _required_string(payload, "url")
     if err:
         return jsonify({"ok": False, "message": err}), 400
@@ -191,7 +192,7 @@ def jellyfin_quick_connect_poll():
     seconds) until ``authenticated`` becomes ``true``, then exchanges
     via :func:`jellyfin_quick_connect_exchange`.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = json_object()
     url, err = _required_string(payload, "url")
     if err:
         return jsonify({"ok": False, "message": err}), 400
@@ -218,7 +219,7 @@ def jellyfin_quick_connect_exchange():
     Returns the same shape as the password-auth endpoint — wizard uses
     it identically.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = json_object()
     url, err = _required_string(payload, "url")
     if err:
         return jsonify({"ok": False, "message": err}), 400
