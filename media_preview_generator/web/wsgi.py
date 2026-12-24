@@ -16,6 +16,7 @@ import sys
 from loguru import logger
 
 from ..shutdown import install_shutdown_hooks
+from ..upgrade import SchemaDowngradeError
 from .app import create_app
 from .auth import ProxyAuthConfigError
 
@@ -25,7 +26,7 @@ WORKER_BOOT_ERROR = 3
 install_shutdown_hooks()
 try:
     app = create_app()
-except ProxyAuthConfigError as exc:
+except (ProxyAuthConfigError, SchemaDowngradeError) as exc:
     # One plain line: a traceback buries the fix above gunicorn's own "Worker failed to boot".
     logger.error("Couldn't start: {}", exc)
     sys.exit(WORKER_BOOT_ERROR)
