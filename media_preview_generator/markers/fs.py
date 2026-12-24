@@ -15,7 +15,8 @@ from typing import NamedTuple
 _DARWIN = sys.platform == "darwin"
 PROC_MOUNTINFO = "/proc/self/mountinfo"
 
-# Docker Desktop shares (fakeowner, grpcfuse, virtiofs) and WSL 9p are network-backed even when they look local.
+# Docker Desktop shares (fakeowner, grpcfuse, virtiofs) and WSL 9p are network-backed even when they look local. FUSE
+# drivers are named one by one, never by the ``fuse.`` prefix: shfs and mergerfs are FUSE over local disks.
 NETWORK_FS_TYPES: frozenset[str] = frozenset(
     {
         "nfs",
@@ -23,23 +24,36 @@ NETWORK_FS_TYPES: frozenset[str] = frozenset(
         "cifs",
         "smb3",
         "smbfs",
+        "fuse.smbnetfs",
+        "ncpfs",
         "9p",
         "fuse.sshfs",
         "sshfs",
+        "fuse.ftpfs",
+        "fuse.curlftpfs",
         "fuse.rclone",
         "virtiofs",
         "fakeowner",
         "fuse.grpcfuse",
         "ceph",
         "fuse.ceph",
+        "fuse.ceph-fuse",
         "glusterfs",
         "fuse.glusterfs",
         "afs",
+        "beegfs",
         "davfs",
         "fuse.davfs",
-        "fuse.s3fs",
+        "fuse.davfs2",
         "lustre",
+        "fuse.mfs",
+        "fuse.moosefs",
+        "fuse.seaweedfs",
         "fuse.juicefs",
+        "fuse.s3fs",
+        "fuse.gcsfuse",
+        "fuse.blobfuse",
+        "fuse.ossfs",
         # macOS names for an AFP share and a WebDAV mount (its SMB and NFS shares are smbfs and nfs).
         "afpfs",
         "webdav",

@@ -7,6 +7,8 @@ import shutil
 import pytest
 
 from media_preview_generator.markers.fs import (
+    LOCAL_FS_TYPES,
+    NETWORK_FS_TYPES,
     filesystem_type,
     gone_from_disk,
     is_local_filesystem,
@@ -77,17 +79,36 @@ def test_a_mounts_root_is_the_folder_of_its_filesystem_it_shows(tmp_path):
         ("fakeowner", True),
         ("fuse.grpcfuse", True),
         ("fuse.rclone", True),
+        ("beegfs", True),
+        ("ncpfs", True),
+        ("fuse.blobfuse", True),
+        ("fuse.ceph-fuse", True),
+        ("fuse.curlftpfs", True),
+        ("fuse.davfs2", True),
+        ("fuse.ftpfs", True),
+        ("fuse.gcsfuse", True),
+        ("fuse.mfs", True),
+        ("fuse.moosefs", True),
+        ("fuse.ossfs", True),
+        ("fuse.seaweedfs", True),
+        ("fuse.smbnetfs", True),
         ("ext4", False),
         ("zfs", False),
         ("xfs", False),
         ("btrfs", False),
         ("fuse.shfs", False),
+        ("fuse.mergerfs", False),
+        ("fuse.somethingelse", False),
         ("overlay", False),
         (None, False),
     ],
 )
 def test_network_matrix(fs, network):
     assert is_network_filesystem(fs) is network
+
+
+def test_no_filesystem_type_is_both_local_and_network():
+    assert not LOCAL_FS_TYPES & NETWORK_FS_TYPES
 
 
 # Stacks: an overmount's parent id is the mount it covers (same mount point). A mount attached inside a covered mount
