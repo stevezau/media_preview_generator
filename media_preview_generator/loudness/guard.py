@@ -41,18 +41,28 @@ from .plex_db import (
 )
 
 if TYPE_CHECKING:
+    from xml.etree.ElementTree import Element
+
     from ..markers.publishers.plex_remote import RemotePlexDb
     from ..servers.base import ServerConfig
     from .plex_db import AudioStream, SourceFingerprint
 
 # How long a read-only check trusts the Plex identity and database schema it just proved. Writes always prove them
-# again. Checks run on several threads: each stamp is one assignment, so two threads meeting an expired stamp both
-# prove it again, which is harmless.
+# again.
 TRUST_S = 60.0
 # How long a node write waits after a busy slice before sending the next, so Plex can take the library lock between them.
 BUSY_SLICE_PAUSE_S = 0.4
 # The Plex helper build that first runs loudness on Plex's machine; named in the "update the helper" message.
 LOUDNESS_AGENT_VERSION = "1.2.0"
+
+
+def _recent(proven_at: float | None) -> bool:
+    """Whether a proof made then still holds for a read.
+
+    Checks run on several threads and any of them clears a stamp to prove it again, so a caller hands over the value it
+    read, once. Two threads that meet an expired stamp both prove it again, which is harmless.
+    """
+    return proven_at is not None and time.monotonic() - proven_at < TRUST_S
 
 
 def plex_identity(server: Any) -> tuple[object, object]:
@@ -109,11 +119,7 @@ class LoudnessPlexDb(LocalPlexDb):
         super().__init__(lambda: plex_db_path(folder), label=label, mountinfo_path=mountinfo_path)
 
     def _identity(self, *, trust_recent: bool = False) -> None:
-        if (
-            trust_recent
-            and self._identity_proven_at is not None
-            and time.monotonic() - self._identity_proven_at < TRUST_S
-        ):
+        if trust_recent and _recent(self._identity_proven_at):
             return
         self._identity_proven_at = None
         machine, version = self._read_identity()
@@ -129,7 +135,7 @@ class LoudnessPlexDb(LocalPlexDb):
 
     def check_schema_for_read(self, conn: sqlite3.Connection) -> None:
         """``check_schema`` for a read, skipped when it passed in the last ``TRUST_S``."""
-        if self._schema_proven_at is not None and time.monotonic() - self._schema_proven_at < TRUST_S:
+        if _recent(self._schema_proven_at):
             return
         self._schema_proven_at = None
         check_schema(conn)
@@ -175,60 +181,76 @@ class LoudnessPlexDb(LocalPlexDb):
         return CapabilityReport(Capability.READY, "Plex loudness analysis is ready")
 
 
+def _unconfirmed(why: str) -> PublishError:
+    return PublishError(
+        f"Couldn't confirm the loudness in Plex: {why}. It is checked again on the next job.",
+        state=Capability.UNREACHABLE,
+    )
+
+
+def _ask_for_item(server: Any, item_id: int) -> Element:
+    """The item as Plex's API serves it.
+
+    Raises:
+        PublishError: UNREACHABLE when Plex didn't answer, or answered with nothing. Only the error's type is named:
+            its text can hold the server's address with the token.
+    """
+    try:
+        metadata = server._connect().query(f"/library/metadata/{item_id}")
+    except Exception as exc:
+        raise _unconfirmed(f"Plex didn't answer ({type(exc).__name__})") from exc
+    if metadata is None:  # plexapi's answer for an empty body
+        raise _unconfirmed("Plex sent an empty answer")
+    return metadata
+
+
+def _same_number(shown: str | None, written: str | None) -> bool:
+    try:
+        return shown is not None and written is not None and float(shown) == float(written)
+    except ValueError:
+        return False
+
+
+def _difference(metadata: Element, stream: AudioStream) -> str | None:
+    """What Plex's API shows of a stream that isn't what its database holds, or None when they agree."""
+    matches = [
+        audio
+        for part in metadata.findall(".//Part")
+        if part.get("id") == str(stream.part_id) and part.get("file") == stream.file
+        for audio in part.findall("Stream")
+        if audio.get("id") == str(stream.id)
+        and audio.get("index") == str(stream.index)
+        and audio.get("streamType") == "2"
+    ]
+    track = f"audio track {stream.index}"
+    if len(matches) != 1:
+        return f"Plex doesn't list {track} yet"
+    audio = matches[0]
+    fields = decode_extra_data(stream.extra_data)[0]
+    if (
+        audio.get("loudnessAnalysisVersion") != ANALYSIS_VERSION
+        or fields.get("ln:loudnessAnalysisVersion") != ANALYSIS_VERSION
+    ):
+        return f"Plex shows another loudness analysis version for {track}"
+    # Plex can't level a silent track (-inf loudness), so it reports canNormalizeLoudness="0" for one.
+    silent = fields.get("ln:loudness") == "-inf"
+    if audio.get("canNormalizeLoudness") not in (("0", "1") if silent else ("1",)):
+        return f"Plex hasn't turned on loudness for {track}"
+    for key in ("loudness", "peak", "lra", "threshold", "gainOffset"):
+        if not _same_number(audio.get(key), fields.get(f"ln:{key}")):
+            return f"Plex shows a different {key} for {track}"
+    return None
+
+
 def _verify_streams(server: Any, streams: list[AudioStream]) -> None:
     by_item: dict[int, list[AudioStream]] = {}
     for stream in streams:
         by_item.setdefault(stream.metadata_item_id, []).append(stream)
     for item_id, expected in by_item.items():
-        try:
-            metadata = server._connect().query(f"/library/metadata/{item_id}")
-            for stream in expected:
-                parts = [
-                    part
-                    for part in metadata.findall(".//Part")
-                    if part.get("id") == str(stream.part_id) and part.get("file") == stream.file
-                ]
-                matches = [
-                    audio
-                    for part in parts
-                    for audio in part.findall("Stream")
-                    if audio.get("id") == str(stream.id)
-                    and audio.get("index") == str(stream.index)
-                    and audio.get("streamType") == "2"
-                ]
-                track = f"audio track {stream.index}"
-                if len(matches) != 1:
-                    raise ValueError(f"Plex doesn't list {track} yet")
-                audio = matches[0]
-                fields = decode_extra_data(stream.extra_data)[0]
-                if (
-                    audio.get("loudnessAnalysisVersion") != ANALYSIS_VERSION
-                    or fields.get("ln:loudnessAnalysisVersion") != ANALYSIS_VERSION
-                ):
-                    raise ValueError(f"Plex shows another loudness analysis version for {track}")
-                # Plex can't level a silent track (-inf loudness), so it reports canNormalizeLoudness="0" for one.
-                silent = fields.get("ln:loudness") == "-inf"
-                if audio.get("canNormalizeLoudness") not in (("0", "1") if silent else ("1",)):
-                    raise ValueError(f"Plex hasn't turned on loudness for {track}")
-                for key in ("loudness", "peak", "lra", "threshold", "gainOffset"):
-                    shown, written = audio.get(key), fields.get(f"ln:{key}")
-                    try:
-                        same = shown is not None and written is not None and float(shown) == float(written)
-                    except ValueError:
-                        same = False
-                    if not same:
-                        raise ValueError(f"Plex shows a different {key} for {track}")
-        except ValueError as exc:
-            raise PublishError(
-                f"Couldn't confirm the loudness in Plex: {exc}. It is checked again on the next job.",
-                state=Capability.UNREACHABLE,
-            ) from exc
-        except Exception as exc:
-            raise PublishError(
-                f"Couldn't confirm the loudness in Plex: Plex didn't answer ({type(exc).__name__}). "
-                "It is checked again on the next job.",
-                state=Capability.UNREACHABLE,
-            ) from exc
+        metadata = _ask_for_item(server, item_id)
+        for stream in expected:
+            if difference := _difference(metadata, stream):
+                raise _unconfirmed(difference)
 
 
 class GuardedLoudnessDb(LoudnessPlexDb):
@@ -258,9 +280,12 @@ class GuardedLoudnessDb(LoudnessPlexDb):
         _verify_streams(self.server, streams)
 
 
-def flag(
-    result: dict, key: str, unreadable: str = "The Plex database node sent a loudness answer this app can't read"
-) -> bool:
+def flag(result: dict, key: str, unreadable: str) -> bool:
+    """A yes or no in a node's answer.
+
+    Raises:
+        PublishError: AGENT_UNAVAILABLE, saying ``unreadable``, when the answer has anything else there.
+    """
     value = result.get(key)
     if not isinstance(value, bool):
         raise PublishError(unreadable, state=Capability.AGENT_UNAVAILABLE)
@@ -301,7 +326,7 @@ class RemoteNodeDb:
         self._read: tuple[object, object] = (None, None)
 
     def _identity(self, *, trust_recent: bool = False) -> tuple[object, object]:
-        if trust_recent and self._identity_read_at is not None and time.monotonic() - self._identity_read_at < TRUST_S:
+        if trust_recent and _recent(self._identity_read_at):
             return self._read
         self._identity_read_at = None
         self._read = plex_identity(self.server)
@@ -462,11 +487,9 @@ class RemoteLoudnessDb(RemoteNodeDb):
             raw = result["streams"]
             if not isinstance(raw, list):
                 raise ValueError("streams must be a list")
-            return [stream_from_json(stream) for stream in raw], flag(result, "in_plex")
+            return [stream_from_json(stream) for stream in raw], flag(result, "in_plex", self.UNREADABLE)
         except (KeyError, ValueError) as exc:
-            raise PublishError(
-                "The Plex database node sent a loudness answer this app can't read", state=Capability.AGENT_UNAVAILABLE
-            ) from exc
+            raise PublishError(self.UNREADABLE, state=Capability.AGENT_UNAVAILABLE) from exc
 
     def read_item_snapshot(self, metadata_item_id: int, *, deadline: float) -> tuple:
         """``plex_db.read_item_snapshot``, run on the node."""
@@ -474,9 +497,7 @@ class RemoteLoudnessDb(RemoteNodeDb):
         try:
             return snapshot_from_json(result.get("snapshot"))
         except ValueError as exc:
-            raise PublishError(
-                "The Plex database node sent a loudness answer this app can't read", state=Capability.AGENT_UNAVAILABLE
-            ) from exc
+            raise PublishError(self.UNREADABLE, state=Capability.AGENT_UNAVAILABLE) from exc
 
     def write_stream(
         self,
@@ -503,7 +524,7 @@ class RemoteLoudnessDb(RemoteNodeDb):
             cancel_check=cancel_check,
             cancelled="Loudness analysis cancelled before publication",
         )
-        return flag(result, "written")
+        return flag(result, "written", self.UNREADABLE)
 
     def mark_item(
         self,
@@ -530,7 +551,7 @@ class RemoteLoudnessDb(RemoteNodeDb):
             cancel_check=cancel_check,
             cancelled="Loudness analysis cancelled before marking the item",
         )
-        return flag(result, "marked")
+        return flag(result, "marked", self.UNREADABLE)
 
     def verify_streams(self, streams: list[AudioStream]) -> None:
         """Require Plex's API to serve the streams just written (see :meth:`GuardedLoudnessDb.verify_streams`)."""
