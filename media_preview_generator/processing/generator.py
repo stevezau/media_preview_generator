@@ -609,9 +609,6 @@ def log_failure_summary() -> None:
 
 try:
     from pymediainfo import MediaInfo
-
-    # Test that native library is available
-    MediaInfo.can_parse()
 except ImportError:
     logger.error(
         "The pymediainfo package is missing, so the app can't read video metadata and will exit. "
@@ -619,26 +616,34 @@ except ImportError:
         "For local development, run: pip install pymediainfo"
     )
     sys.exit(1)
-except OSError as e:
-    if "libmediainfo" in str(e).lower():
-        logger.error(
-            "The MediaInfo library is missing, so the app can't read video metadata and will exit. "
-            "With the official Docker image this is a broken build; please report it. "
-            "For local installs, install MediaInfo with:"
+
+
+def _exit_without_mediainfo() -> None:
+    """Stop the app or the node when pymediainfo can't load the MediaInfo library: every file would fail.
+
+    Raises:
+        SystemExit: The library is missing or can't be loaded.
+    """
+    if MediaInfo.can_parse():
+        return
+    if sys.platform == "darwin":
+        install = "run: brew install media-info"
+    elif sys.platform.startswith("linux"):
+        install = (
+            "run: sudo apt-get install mediainfo libmediainfo-dev (Ubuntu, Debian) or "
+            "sudo dnf install mediainfo mediainfo-devel (Fedora, RHEL)"
         )
-        if sys.platform == "darwin":
-            logger.error("  macOS: brew install media-info")
-        elif sys.platform.startswith("linux"):
-            logger.error("  Ubuntu/Debian: sudo apt-get install mediainfo libmediainfo-dev")
-            logger.error("  Fedora/RHEL: sudo dnf install mediainfo mediainfo-devel")
-        else:
-            logger.error("  See: https://mediaarea.net/en/MediaInfo/Download")
-        sys.exit(1)
-except Exception:
-    logger.exception(
-        "Couldn't check the MediaInfo library at startup. Continuing. "
-        "If files fail with metadata errors, reinstall MediaInfo."
+    else:
+        install = "see https://mediaarea.net/en/MediaInfo/Download"
+    logger.error(
+        "The MediaInfo library is missing, so the app can't read video metadata and will exit. "
+        "With the official Docker image this is a broken build; please report it. For local installs, {}",
+        install,
     )
+    sys.exit(1)
+
+
+_exit_without_mediainfo()
 
 
 def _refuse_profile_5_on_a_mac(
