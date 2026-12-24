@@ -922,14 +922,20 @@ def _is_final_entry(entry: dict) -> bool:
     return final is True or (type(final) is int and final == 1)
 
 
+def _row_served(row: _TaggingRow, mtype: MarkerType) -> tuple[int, int, bool]:
+    """``(start, end, final)`` of one taggings row of a type, in served times."""
+    final = _row_is_final(row.extra_data)
+    return *_served_times(mtype, row.time_offset, row.end_time_offset, final), final
+
+
 def _rows_served_with_final(rows: list[_TaggingRow], mtype: MarkerType) -> list[tuple[int, int, bool]]:
     """``(start, end, final)`` per taggings row of a type, in served times."""
-    out = []
-    for r in rows:
-        if r.text == _TYPE_TEXT[mtype]:
-            final = _row_is_final(r.extra_data)
-            out.append((*_served_times(mtype, r.time_offset, r.end_time_offset, final), final))
-    return sorted(out)
+    return sorted(_row_served(r, mtype) for r in rows if r.text == _TYPE_TEXT[mtype])
+
+
+def _rows_served(rows: list[_TaggingRow], mtype: MarkerType) -> list[tuple[int, int]]:
+    """``(start, end)`` per taggings row of a type, in served times."""
+    return [(start, end) for start, end, _final in _rows_served_with_final(rows, mtype)]
 
 
 def _served_of(markers: list[Marker] | tuple[Marker, ...], mtype: MarkerType) -> list[tuple[int, int]]:
@@ -1228,12 +1234,8 @@ def _kept_types(
     if not keep_plex:
         return frozenset()
     kept = set()
-    for mtype, text in _TYPE_TEXT.items():
-        current = sorted(
-            _served_times(mtype, r.time_offset, r.end_time_offset, _row_is_final(r.extra_data))
-            for r in rows
-            if r.text == text
-        )
+    for mtype in _TYPE_TEXT:
+        current = _rows_served(rows, mtype)
         if not current:
             continue
         would_show = _served_of(wanted, mtype)
@@ -1257,7 +1259,7 @@ def _borrowed_markers(
     """
     borrowed: list[Marker] = []
     for mtype in {m.type for m in plex_markers} - kept:
-        current = [(s, e) for s, e, _final in _rows_served_with_final(rows, mtype)]
+        current = _rows_served(rows, mtype)
         if not current or current == _served_of(prior, mtype):
             borrowed.extend(m for m in plex_markers if m.type is mtype)
     return borrowed
@@ -1993,12 +1995,7 @@ class LocalPlexDb(PlexDatabase):
             if mtype not in request.types or any(m.locked and m.type is mtype for m in prior):
                 continue
             ours = set(_served_of(prior, mtype))
-            foreign = [
-                r.id
-                for r in rows
-                if r.text == text
-                and _served_times(mtype, r.time_offset, r.end_time_offset, _row_is_final(r.extra_data)) not in ours
-            ]
+            foreign = [r.id for r in rows if r.text == text and _row_served(r, mtype)[:2] not in ours]
             if foreign:
                 removed.add(mtype)
                 gone.update(foreign)
@@ -2207,23 +2204,16 @@ class LocalPlexDb(PlexDatabase):
         replaced: set[str] = set()
         for mtype in wanted_types:
             # Rows already serving exactly the wanted times stay as they are, unless only their final flag is stale.
-            text = _TYPE_TEXT[mtype]
-            current = _rows_served_with_final(rows, mtype)
-            if [(start, end) for start, end, _final in current] != _served_of(wanted, mtype):
-                replaced.add(text)
-            elif mtype in refresh_final and current != _served_with_final(wanted, mtype, duration_ms):
-                replaced.add(text)
+            if _rows_served(rows, mtype) != _served_of(wanted, mtype) or (
+                mtype in refresh_final
+                and _rows_served_with_final(rows, mtype) != _served_with_final(wanted, mtype, duration_ms)
+            ):
+                replaced.add(_TYPE_TEXT[mtype])
         for mtype in {m.type for m in prior} - wanted_types:
             # A type we no longer show: its rows go only while they still serve exactly what we published. Compared
             # in served time (each row with its own pv:final), so a file whose duration changed since still matches.
-            text = _TYPE_TEXT[mtype]
-            served_now = sorted(
-                _served_times(mtype, r.time_offset, r.end_time_offset, _row_is_final(r.extra_data))
-                for r in rows
-                if r.text == text
-            )
-            if served_now == _served_of(prior, mtype):
-                replaced.add(text)
+            if _rows_served(rows, mtype) == _served_of(prior, mtype):
+                replaced.add(_TYPE_TEXT[mtype])
         ours = [(_TYPE_TEXT[m.type], *_stored_row(m, duration_ms)) for m in wanted if _TYPE_TEXT[m.type] in replaced]
         kept = [r for r in rows if r.text not in replaced]
         # Plex numbers all marker rows of an item by text, then start (as every native row does).
@@ -2389,22 +2379,6 @@ class LocalPlexDb(PlexDatabase):
         conn.executemany("UPDATE taggings SET [index]=? WHERE id=?", plan.reindex)
         conn.executemany("UPDATE media_parts SET extra_data=? WHERE id=?", plan.part_updates)
 
-    @staticmethod
-    def _served_on(conn: sqlite3.Connection, tag_id: int, rating_key: int) -> dict[MarkerType, list[tuple[int, int]]]:
-        """Per type, the served times of the item's marker rows."""
-        rows = conn.execute(
-            "SELECT text, time_offset, end_time_offset, extra_data FROM taggings WHERE metadata_item_id=? AND +tag_id=?",
-            (rating_key, tag_id),
-        ).fetchall()
-        return {
-            mtype: [
-                _served_times(mtype, start, end, _row_is_final(extra))
-                for text, start, end, extra in rows
-                if text == name
-            ]
-            for mtype, name in _TYPE_TEXT.items()
-        }
-
     def _shown_in(
         self,
         conn: sqlite3.Connection,
@@ -2420,7 +2394,8 @@ class LocalPlexDb(PlexDatabase):
         """
         if not self._item_exists(conn, rating_key):
             return Shown.GONE, []
-        served = self._served_on(conn, tag_id, rating_key)
+        rows = self._item_rows(conn, rating_key, tag_id)
+        served = {mtype: _rows_served(rows, mtype) for mtype in _TYPE_TEXT}
         parts = self._item_parts(conn, rating_key)
         if item_files is not None and _version_files(parts) != tuple(item_files):
             return Shown.VERSIONS_CHANGED, parts
