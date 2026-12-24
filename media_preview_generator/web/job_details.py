@@ -15,7 +15,7 @@ from loguru import logger
 from ..job_kinds import JOB_KIND_PREVIEWS
 from ..servers.base import ServerConfig
 from ..servers.ownership import OwnershipMatch, apply_path_mappings, find_library_matches, webhook_path_candidates
-from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
+from ..servers.registry import server_config_from_dict
 from .jobs import Job, JobStatus, is_user_visible_job
 
 # A job's files looked up for its libraries: a webhook batch is one show or film, so its first files name them all.
@@ -70,7 +70,8 @@ def job_file_paths(job: Job) -> list[str]:
 
 
 def saved_server_configs(entries: object) -> list[ServerConfig]:
-    """The server configs in the ``media_servers`` setting, skipping a server type this app can't run.
+    """The server configs in the ``media_servers`` setting, skipping an entry that can't be read, as a job does
+    (``ServerRegistry.from_settings``): one bad entry must not cost the other servers' jobs their libraries.
 
     Args:
         entries: The setting's value.
@@ -84,8 +85,9 @@ def saved_server_configs(entries: object) -> list[ServerConfig]:
             continue
         try:
             configs.append(server_config_from_dict(entry))
-        except UnsupportedServerTypeError:
-            continue
+        except Exception as exc:
+            # The Jobs page comes here on every refresh; the warning is the registry's, once per job.
+            logger.debug("Skipped media server {!r}: {}: {}", entry.get("name"), type(exc).__name__, exc)
     return configs
 
 

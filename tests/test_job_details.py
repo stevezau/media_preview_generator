@@ -120,6 +120,25 @@ class TestJobLibraryNames:
         configs = saved_server_configs([{**SERVERS[0], "type": "kodi"}, SERVERS[1], "not-a-server"])
         assert [c.id for c in configs] == ["jf-1"]
 
+    def test_a_server_entry_that_cannot_be_read_leaves_the_others_usable(self, loguru_caplog):
+        from media_preview_generator.web import job_details
+
+        read = job_details.server_config_from_dict
+
+        def read_all_but_emby(entry: dict):
+            if entry["id"] == "emby-1":
+                raise TypeError("bad output")
+            return read(entry)
+
+        with patch.object(job_details, "server_config_from_dict", side_effect=read_all_but_emby):
+            configs = saved_server_configs(SERVERS)
+
+        assert [c.id for c in configs] == ["plex-1", "jf-1"]
+        skipped = [r for r in loguru_caplog.records if "bad output" in r.message]
+        # The Jobs page reads the servers on every refresh, so this stays out of the default log.
+        assert [r.levelname for r in skipped] == ["DEBUG"]
+        assert "'EMBY-1'" in skipped[0].message
+
 
 class TestJobLibraryScope:
     def test_origin_is_not_a_target_pin(self, configs):
