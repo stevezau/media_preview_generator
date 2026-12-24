@@ -26,6 +26,7 @@ from urllib3.exceptions import HTTPError, NameResolutionError, NewConnectionErro
 from urllib3.poolmanager import PoolManager
 from urllib3.response import BaseHTTPResponse
 
+from .. import __version__
 from . import protocol
 
 # Connect fast (a LAN node either answers or it doesn't); read long enough for a busy node to answer a poll.
@@ -213,6 +214,11 @@ class NodeCantStartError(NodeError):
 
 class NodeTaskDeletedError(NodeError):
     """The node refused a start whose task id this app had already deleted (409 ``task_deleted``): nothing ran."""
+
+
+class NodeVersionError(NodeError):
+    """The node took the task but runs another version or build than this app: it was replaced since its last health
+    check, which would hold it. The task runs there until it is deleted, and other code may give another result."""
 
 
 def _unreachable(base: str, exc: requests.RequestException) -> NodeUnreachableError:
@@ -646,12 +652,36 @@ class NodeClient:
         )
 
     def start_task(self, spec: dict) -> str:
-        """``POST /v1/tasks``; returns the task id (the spec's ``client_task_id`` when it carries one)."""
+        """``POST /v1/tasks``; returns the task id (the spec's ``client_task_id`` when it carries one).
+
+        Raises:
+            NodeVersionError: The node took the task but doesn't run this app's version and build. The caller deletes
+                the task by the ``client_task_id`` it sent.
+            NodeError: The node didn't take the task, or didn't answer.
+        """
         body = self._call("POST", protocol.ROUTE_TASKS, json=spec)
         task_id = body.get("id")
         if not isinstance(task_id, str) or not task_id:
             raise NodeProtocolError(f"{self._address.base} started a task without an id")
+        self._refuse_another_version(body)
         return task_id
+
+    def _refuse_another_version(self, answer: dict) -> None:
+        """Hold a worker to the health check's version and build rule (``NodeRegistry._read_info``), by the ``node``
+        block each of its answers carries."""
+        block = answer.get("node")
+        node: dict = block if isinstance(block, dict) else {}
+        version, build = protocol.relayed_text(node.get("version")), protocol.relayed_text(node.get("build"))
+        if version != __version__:
+            raise NodeVersionError(
+                f"{self._address.base} runs version {version or 'unknown'} and this app runs {__version__}"
+            )
+        app_build = protocol.build_sha()
+        if not protocol.same_build(build, app_build):
+            raise NodeVersionError(
+                f"{self._address.base} runs another build of version {version} ({build[:7]}) than this app "
+                f"({app_build[:7]})"
+            )
 
     def poll_task(self, task_id: str, *, log_from: int = 0) -> dict:
         """``GET /v1/tasks/<id>?log_from=N``: the task state with log lines from ``log_from`` on."""

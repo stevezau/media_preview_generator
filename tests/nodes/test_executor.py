@@ -35,6 +35,7 @@ from media_preview_generator.nodes.client import (
     NodeTimeoutError,
     NodeUnknownTaskError,
     NodeUnreachableError,
+    NodeVersionError,
 )
 from media_preview_generator.nodes.executor import (
     FileNotVisibleError,
@@ -783,6 +784,22 @@ class TestNodeDrops:
         assert raised.value.started is False
         assert executor.requeue_for(raised.value).reason == executor.REQUEUE_NODE_NOT_STARTED
         assert client.deleted == [] and client.named("poll") == []
+
+    def test_a_start_a_node_of_another_version_took_is_freed_and_the_node_checked_now(self, media):
+        client = ScriptedClient(
+            [finished(protocol.STATUS_DONE, result={"from": "other code"})],
+            start_error=NodeVersionError("http://n runs version 5.2.0 and this app runs 5.7.0"),
+        )
+        registry = _install(client)
+
+        with pytest.raises(NodeUnavailableError, match="runs version 5.2.0 and this app runs 5.7.0") as raised:
+            _run(media)
+
+        # Back in the queue with no drop counted; the check this starts then holds the node.
+        assert executor.requeue_for(raised.value).reason == executor.REQUEUE_NODE_NOT_STARTED
+        assert registry.reports == [("unavailable", NODE_ID)]
+        assert client.named("poll") == []
+        assert _wait_until(lambda: client.deleted == [client.started_with["client_task_id"]])
 
     def test_each_task_gets_its_own_client_id(self, media):
         ids = []

@@ -319,7 +319,7 @@ def _start_may_have_reached(exc: NodeError) -> bool:
     Not when the connection was never made (the client names why: refused, no such machine, TLS, a connect timeout)
     or the node answered that it took nothing (it refused the key or asked this address to wait, the task id was
     already deleted, its temp folder can't be used, or it is stopping). Anything else may have: no answer in time, a
-    dropped connection, a 5xx from a gateway in front of the node.
+    dropped connection, a 5xx from a gateway in front of the node. A node of another version did take the task.
     """
     if isinstance(
         exc, NodeAuthError | NodeRateLimitedError | NodeTaskDeletedError | NodeCantStartError | NodeStoppingError
@@ -400,12 +400,12 @@ class _TaskRun:
         except NodeRequestError as exc:
             raise NodeTaskError(protocol.KIND_REQUEST, f"{name} refused the task: {exc}") from exc
         except NodeError as exc:
-            # No answer, NodeCantStartError (its temp folder can't be used) or NodeStoppingError: the file goes back in
-            # the queue and the node is checked now, whose /v1/info then names the folder, or says it is stopping, and
-            # stops its work.
+            # No answer, NodeCantStartError (its temp folder can't be used), NodeStoppingError or NodeVersionError
+            # (replaced since its last check): the file goes back in the queue and the node is checked now, whose
+            # /v1/info then names the folder, says it is stopping, or gives its version, and stops its work.
             if _start_may_have_reached(exc):
-                # The node may have started it without the answer reaching us: stop it now rather than leave FFmpeg
-                # running there beside the file's next try until the node's unpolled-task expiry.
+                # The node may be running it (the answer didn't reach us, or came from another version): stop it now
+                # rather than leave FFmpeg there beside the file's next try until the node's unpolled-task expiry.
                 self._free_later(spec[protocol.CLIENT_TASK_ID_FIELD])
             raise self._unavailable(f"{name} couldn't start the task: {exc}", started=False) from exc
         # Live, as the node takes it: the step's own lines and progress follow under the same prefix.

@@ -21,6 +21,7 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
+from media_preview_generator import __version__
 from media_preview_generator.nodes import client as client_mod
 from media_preview_generator.nodes import executor, protocol
 from media_preview_generator.nodes import registry as reg
@@ -37,6 +38,7 @@ from media_preview_generator.nodes.client import (
     NodeTaskDeletedError,
     NodeTimeoutError,
     NodeUnreachableError,
+    NodeVersionError,
     unreachable_advice,
 )
 from tests.nodes.fake_answers import fake_answer
@@ -502,6 +504,50 @@ class TestAnAddressHeldBack:
         assert advice.startswith("The node is holding back requests from this address after too many wrong keys.")
 
 
+class TestAStartOnAWorkerSwappedSinceItsLastCheck:
+    """The health check holds a worker that runs another version or build, but one replaced between two checks took
+    files for up to 30 s, and what other code made of them was stored."""
+
+    BUILD = "0123456789abcdef0123456789abcdef01234567"
+
+    def _start(self, node: object) -> str:
+        return _answering(202, json.dumps({"ok": True, "id": "t1", "node": node}).encode()).start_task({"op": "x"})
+
+    @pytest.mark.parametrize("app_build", [BUILD, ""], ids=["same-build", "app-without-a-build"])
+    @pytest.mark.parametrize("node_build", [BUILD, BUILD[:7], ""], ids=["full", "short", "none"])
+    def test_this_apps_version_and_build_is_given_the_task(self, monkeypatch, app_build, node_build):
+        monkeypatch.setenv("GIT_SHA", app_build)
+        assert self._start({"version": __version__, "build": node_build, "roles": ["worker"]}) == "t1"
+
+    def test_both_roles_are_judged_by_the_workers_version(self, monkeypatch):
+        monkeypatch.setenv("GIT_SHA", "")
+        assert self._start({"version": __version__, "roles": ["worker", "plex_db"]}) == "t1"
+
+    @pytest.mark.parametrize(
+        ("node", "says"),
+        [
+            ({"version": "5.2.0", "roles": ["worker"]}, f"runs version 5.2.0 and this app runs {__version__}"),
+            ({"roles": ["worker"]}, f"runs version unknown and this app runs {__version__}"),
+            (None, f"runs version unknown and this app runs {__version__}"),
+            (
+                {"version": __version__, "build": "fedcba9876543210", "roles": ["worker"]},
+                f"runs another build of version {__version__} (fedcba9) than this app (0123456)",
+            ),
+        ],
+        ids=["another-version", "no-version", "no-node-block", "another-build"],
+    )
+    def test_any_other_is_refused_and_says_what_it_runs(self, monkeypatch, node, says):
+        monkeypatch.setenv("GIT_SHA", self.BUILD)
+        with pytest.raises(NodeVersionError) as raised:
+            self._start(node)
+        assert str(raised.value) == f"http://node:9494 {says}"
+
+    def test_what_it_calls_its_version_cant_add_a_line_to_the_log(self):
+        with pytest.raises(NodeVersionError) as raised:
+            self._start({"version": "1\n2026-12-25 | ERROR | forged", "roles": ["worker"]})
+        assert "\n" not in str(raised.value)
+
+
 class _Answer(BaseHTTPRequestHandler):
     """Answers every request with the class's ``status``, ``headers_out`` and ``body``; records the paths asked."""
 
@@ -580,7 +626,7 @@ def _local(url: str) -> NodeClient:
 
 def _json_of(size: int) -> bytes:
     """A node's JSON answer exactly ``size`` bytes long (padded with whitespace, which JSON allows)."""
-    answer = {"ok": True, "id": "t1", "status": "running", "lines": [], "results": []}
+    answer = {"ok": True, "node": {"version": __version__}, "id": "t1", "status": "running", "lines": [], "results": []}
     body = json.dumps(answer).encode()
     return body + b" " * (size - len(body))
 
