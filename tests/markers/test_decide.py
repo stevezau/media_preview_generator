@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.markers import decide as decide_module
-from media_preview_generator.markers.audio import season
+from media_preview_generator.markers.audio import fingerprint, season
 from media_preview_generator.markers.decide import (
     AUDIO_OVER_CHAPTER_REASON,
     COPIED_OPENING_REASON,
@@ -1685,6 +1685,20 @@ def test_shortened_by_reads_back_the_reason_decide_writes(reason, expected):
 
 
 class TestSanity:
+    def test_season_audio_listens_up_to_where_an_intro_may_start(self):
+        assert fingerprint.WINDOW_FRACTION * 100 == decide_module.LATEST_INTRO_START_PERCENT
+
+    def test_the_stored_reasons_built_from_the_limits_keep_their_wording(self):
+        assert decide_module.LATE_NEEDS_PROOF_REASON == "an intro after 35% of the file needs a second proof"
+        assert UNCONFIRMED_OPENING_REASON == (
+            "only season audio found an intro, 10 to 20 s at the very start of the file, which can be a logo; the show's"
+            " name on screen, IntroDB, TheIntroDB or the show's other episodes need to confirm it"
+        )
+        logo = sanity_problem(
+            intro(S.INTRODB, 0, 7_000), DecisionContext(DUR, False, "medium", frozenset({T.INTRO}), ())
+        )
+        assert logo == "online intro shorter than 20 s from the file's first 2 s: a logo at the start of the file"
+
     @pytest.mark.parametrize(
         ("cand", "is_movie", "duration", "problem"),
         [

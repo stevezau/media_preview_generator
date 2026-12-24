@@ -110,6 +110,14 @@ MAX_INTRO_MS = 300_000
 # How far before its end a movie's credits can start. In 102 movies with credits chapters the longest ran 852 s, and 95 %
 # of them 563 s or less.
 MOVIE_CREDITS_MAX_FROM_END_MS = 900_000
+# Where in the file an intro or recap can start at the latest without a second proof, and credits or a preview at the
+# earliest (rule 2). Season audio listens to the part before the first one (``audio.fingerprint.WINDOW_FRACTION``, which a
+# test keeps equal to it). A credits window the user chose moves the second one, but never before the middle of the file:
+# a window longer than a short file can't switch the rule off. Whole percents, so comparing is exact
+# (0.35 * 1_320_000 == 461999.99999999994 in binary floating point).
+LATEST_INTRO_START_PERCENT = 35
+EARLIEST_CREDITS_PERCENT = 75
+EARLIEST_CHOSEN_CREDITS_PERCENT = 50
 # How far an intro may run into a recap, and a preview into the credits (rules 9 and 10). Conventions, not measured: the
 # distances at which two answers for the same edge still agree (rule 4).
 INTRO_RECAP_MAX_OVERLAP_MS = 5_000
@@ -275,8 +283,9 @@ LATER_SECTIONS_REASON = "plus {n} later {sections} from server markers"
 NO_EVIDENCE_REASON = "no evidence"
 # The same, for a file whose only answer is season audio's short opening (:func:`without_audio_openings`).
 UNCONFIRMED_OPENING_REASON = (
-    "only season audio found an intro, 10 to 20 s at the very start of the file, which can be a logo;"
-    " the show's name on screen, IntroDB, TheIntroDB or the show's other episodes need to confirm it"
+    f"only season audio found an intro, {MIN_SHORT_OPENING_MS // 1000} to {MIN_ONLINE_INTRO_AT_START_MS // 1000} s at the"
+    " very start of the file, which can be a logo; the show's name on screen, IntroDB, TheIntroDB or the show's other"
+    " episodes need to confirm it"
 )
 # A short opening decided by the season's other episodes (:func:`_season_confirms`); the reason starts with this, so it
 # stays confirmed when they are deleted or can't be read (``audio.season``). The second is how builds that only counted
@@ -320,7 +329,7 @@ END_TITLE_BEFORE_CREDITS_MS = 120_000
 # A late intro may run this far into the credits: the sources that say where each is differ by a few seconds.
 LATE_INTRO_PAST_CREDITS_MS = 5_000
 # An intro whose every answer is refused only for starting after 35% of the file, and nothing else proves it.
-LATE_NEEDS_PROOF_REASON = "an intro after 35% of the file needs a second proof"
+LATE_NEEDS_PROOF_REASON = f"an intro after {LATEST_INTRO_START_PERCENT}% of the file needs a second proof"
 # Two answers of different groups whose starts and ends are both this close are one proof: one database copied the
 # other (Watchmen S01E09: IntroDB, SkipDB and Plex's marker are the same wrong scene).
 COPIED_TIMES_MS = 60
@@ -502,19 +511,16 @@ def sanity_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
     problem = _times_problem(candidate, ctx)
     if problem is None and timed_on_any_release(candidate) and is_short_opening(candidate, ctx.duration_ms):
         return (
-            f"online intro shorter than {MIN_ONLINE_INTRO_AT_START_MS // 1000} s from the file's first 2 s:"
-            " a logo at the start of the file"
+            f"online intro shorter than {MIN_ONLINE_INTRO_AT_START_MS // 1000} s from the file's first"
+            f" {ONLINE_LOGO_BEFORE_MS // 1000} s: a logo at the start of the file"
         )
     return problem
 
 
 def starts_late(start_ms: int, duration_ms: int) -> bool:
-    """Whether a time lies after 35% of the file, where an intro or recap isn't sane by itself (:func:`late_intro`).
-
-    Integer cross-multiplication avoids float error at the exact boundary: 0.35 * 1_320_000 == 461999.99999999994 in
-    binary floating point.
-    """
-    return start_ms * 100 > 35 * duration_ms
+    """Whether a time lies after 35% of the file (``LATEST_INTRO_START_PERCENT``), where an intro or recap isn't sane by
+    itself (:func:`late_intro`)."""
+    return start_ms * 100 > LATEST_INTRO_START_PERCENT * duration_ms
 
 
 def fits_anywhere(candidate: Candidate, duration_ms: int) -> bool:
@@ -768,7 +774,7 @@ def _times_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
             return f"{candidate.type.value} runs to end of file"
         anywhere = ctx.intro_anywhere and candidate.type is MarkerType.INTRO
         if not anywhere and starts_late(start, d):
-            return f"{candidate.type.value} starts after 35% of the file"
+            return f"{candidate.type.value} starts after {LATEST_INTRO_START_PERCENT}% of the file"
         if length > MAX_INTRO_MS:
             return f"{candidate.type.value} too long"
     else:
@@ -780,7 +786,7 @@ def _times_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
         if at_part_edge:
             return None
         if start < _earliest_placed_ms(d, window_ms):
-            return f"{candidate.type.value} starts before the last 25% of the file"
+            return f"{candidate.type.value} starts before the last {100 - EARLIEST_CREDITS_PERCENT}% of the file"
         if candidate.type is MarkerType.CREDITS and start < earliest_credits_start_ms(
             d,
             is_movie=ctx.is_movie,
@@ -918,16 +924,17 @@ def fit_markers_to_end(markers: Sequence[Marker], end_ms: int | None) -> list[Ma
 
 
 def _earliest_placed_ms(duration_ms: int, window_ms: int) -> int:
-    """The earliest credits or preview start the position rule keeps: the last 25 % of the file, or anywhere inside a
-    window the user chose (0 for none) that doesn't reach before the middle of the file -- so a window longer than a
-    short file can't switch the rule off.
-
-    Integer ceilings, so ``start >= this`` is exactly the cross-multiplication ``start * 100 >= 75 * d`` (and
-    ``start * 2 >= d``), with no float rounding at the boundary.
+    """The earliest credits or preview start the position rule keeps: the last 25 % of the file
+    (``EARLIEST_CREDITS_PERCENT``), or anywhere inside a window the user chose (0 for none) that doesn't reach before the
+    middle of the file (``EARLIEST_CHOSEN_CREDITS_PERCENT``).
     """
-    last_quarter = -(-75 * duration_ms // 100)
-    inside_window = max(duration_ms - window_ms, -(-duration_ms // 2))
-    return min(last_quarter, inside_window)
+
+    def percent_of_file(percent: int) -> int:
+        """Rounded up, so ``start >= this`` is exactly ``start * 100 >= percent * duration_ms``."""
+        return -(-percent * duration_ms // 100)
+
+    inside_window = max(duration_ms - window_ms, percent_of_file(EARLIEST_CHOSEN_CREDITS_PERCENT))
+    return min(percent_of_file(EARLIEST_CREDITS_PERCENT), inside_window)
 
 
 def earliest_credits_start_ms(
