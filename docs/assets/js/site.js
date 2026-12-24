@@ -173,7 +173,7 @@
      added after the observer exists and the first panel is already marked
      active. A thrown error, a blocked script or an old
      browser therefore leaves every step and every picture on the page rather
-     than stranding six of them at nothing-opacity. */
+     than hiding all but one. */
   var reduceMotion =
     window.matchMedia &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -211,8 +211,8 @@
       tourObserver.observe(step);
     });
 
-    /* Last, not first: this is the line that lets CSS hide four of the five
-       pictures, so nothing above it may be able to throw after it has run. */
+    /* Last, not first: this is the line that lets CSS hide every picture
+       but the active one, so nothing above it may be able to throw after it has run. */
     root.classList.add("js-tour-ready");
 
     /* The rail fills to wherever the middle of the viewport has reached in the
@@ -427,8 +427,9 @@
       });
     };
 
-    /* Deliberately simple: every term must appear somewhere in the page. With
-       six pages, ranking cleverness buys nothing a substring match doesn't. */
+    /* Deliberately simple: every term must appear somewhere in the page or section.
+       The index is small enough that ranking cleverness buys nothing a substring
+       match doesn't. */
     var search = function (query) {
       var terms = query.toLowerCase().split(/\s+/).filter(Boolean);
       if (!terms.length || !index) return [];

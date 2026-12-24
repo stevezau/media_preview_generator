@@ -652,7 +652,7 @@ hr {
 /* --------------------------------------------------------- media frames -- */
 
 /* Screenshots need a container or they read as loose rectangles on the page.
-   The Plex row shot gets a plain frame; app shots get a faux title bar. */
+   Player captures get a plain frame; app captures get a faux title bar. */
 .frame {
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -782,8 +782,8 @@ figcaption {
 
 /* --------------------------------------------------------- works with -- */
 
-/* Capped at three columns so the six groups land as two even rows. The plain
-   .grid--3 stretches to four on a wide screen and leaves two orphans. */
+/* Capped at three columns, so cards in multiples of three fill their rows. The
+   plain .grid--3 stretches to four on a wide screen and leaves orphans. */
 .grid--trio {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
   max-width: 68rem;
@@ -823,7 +823,7 @@ figcaption {
      wide, with script every picture moves into one pinned frame that changes
    Only the third is scoped under .js-tour-ready, and only site.js adds that class
    (after proving it can drive it). Nothing here is hidden or dimmed by CSS alone, so a blocked script leaves
-   five readable steps and five visible pictures instead of a page of grey. */
+   every step readable and every picture visible instead of a page of grey. */
 
 /* `minmax(0, 1fr)`, not the implicit `auto`: an auto column is at least as wide
    as its widest item's min-content, and at 320 the address bar's monospace path
@@ -895,8 +895,8 @@ figcaption {
 }
 
 @media (min-width: 901px) {
-  /* Wider pictures than Shortlist's 0.92fr / 1.08fr: four of the five captures are strips four to
-     five times as wide as they are tall, and at Shortlist's split their text came out half size. */
+  /* Wider pictures than Shortlist's 0.92fr / 1.08fr: the captures are much wider than they are
+     tall, and at Shortlist's split their text came out too small to read. */
   .tour {
     grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
     column-gap: clamp(2rem, 1rem + 3.5vw, 4rem);
@@ -960,10 +960,10 @@ figcaption {
   /* Every panel occupies the whole second column and sticks inside it. `1 / -1`
      needs the rows to be explicit, which is what --tour-steps is for. */
   /* Stacked in one grid area, so each is its own box and none of them affects
-     any other's size. Giving them all ONE fixed shape is the trap: these five
-     run from 1.13:1 (the webhook page) to 5.2:1 (the server cards), and one
-     shared frame would either shrink the tallest until the app's text is
-     unreadable or leave the strips floating in a box of empty space.
+     any other's size. Giving them all ONE fixed shape is the trap: the
+     captures differ in shape, and one shared frame would either shrink the
+     tallest until the app's text is unreadable or leave the widest floating in
+     a box of empty space.
      `object-fit: contain` stops a picture being cropped, not being shrunk. Each
      panel keeps its own shape instead; only the height cap below ever makes one
      letterbox, and only on a viewport too short to show it whole. */
@@ -973,7 +973,7 @@ figcaption {
     align-self: start;
     position: sticky;
     top: calc(var(--nav-h) + 7vh);
-    /* One box for all five, with the picture centred in it, so the frame stops
+    /* One box for every panel, with the picture centred in it, so the frame stops
        jumping up and down the viewport as the pictures swap. */
     height: calc(100vh - var(--nav-h) - 14vh);
     display: flex;
@@ -1276,8 +1276,8 @@ figcaption {
 }
 
 .footer__heading a {
-  /* "Plex how-to" is both a column heading and a real page, so its heading is a link. It must still
-     read as a heading rather than as the first item in its own list. */
+  /* A column heading that is also a page is a link. It must still read as a heading rather than as
+     the first item in its own list. */
   color: inherit;
   text-decoration: none;
 }
@@ -2079,8 +2079,8 @@ figcaption {
   }
 }
 
-/* The hero's requirement is a link to the mounts it means. Laid out like the ticks beside it: the
-   base rule makes every svg a block, which would put the icon on a line of its own. */
+/* The hero's requirement is a link to the mounts it means. A flex row, because the base rule makes
+   every svg a block, which would put the icon on a line of its own. */
 .hero__meta a {
   display: inline-flex;
   align-items: center;
@@ -2109,7 +2109,7 @@ figcaption {
   }
 }
 
-/* One column (phones, small tablets): fitted to the width, a strip's app text came out a third of
+/* One column (phones, small tablets): fitted to the width, a capture's app text came out a third of
    its size and couldn't be read. Below 901px each picture is shown at 0.6 of its own size or the
    column width, whichever is larger, and scrolls sideways inside its frame. The cut-off edge shows
    there is more; a tap opens the whole capture. --shot-w is the capture's CSS width (tour.yml). */
