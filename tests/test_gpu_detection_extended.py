@@ -1045,6 +1045,27 @@ class TestBuildGpuErrorDetail:
         assert "not found" in error.lower()
         assert "--device" in detail
 
+    @patch("media_preview_generator.gpu.detect._check_device_access", return_value=(True, "accessible"))
+    def test_vaapi_device_accessible(self, _access):
+        """A device the app can open failed in FFmpeg, so the advice is about the driver, not permissions."""
+        error, detail = _build_gpu_error_detail(
+            "VAAPI", "/dev/dri/renderD128", "/dev/dri/renderD128", self.VAAPI_CONFIG
+        )
+        assert error == "VAAPI test failed on /dev/dri/renderD128 (device accessible)"
+        assert "vainfo --display drm --device /dev/dri/renderD128" in detail
+
+    def test_cuda_points_at_the_container_toolkit(self):
+        error, detail = _build_gpu_error_detail(
+            "CUDA", "cuda", "/dev/dri/renderD128", {"primary": "CUDA", "requires_runtime": True}
+        )
+        assert error == "CUDA acceleration test failed"
+        assert "NVIDIA Container Toolkit" in detail
+
+    def test_any_other_method_is_named_and_points_at_the_log(self):
+        error, detail = _build_gpu_error_detail("VIDEOTOOLBOX", None, "", {"primary": "VIDEOTOOLBOX"})
+        assert error == "VIDEOTOOLBOX acceleration test failed"
+        assert "container logs" in detail
+
 
 class TestCheckFFmpegVersion:
     """Test FFmpeg version validation."""

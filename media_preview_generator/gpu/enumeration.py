@@ -20,6 +20,8 @@ from loguru import logger
 from ..utils import gpu_settings_hint
 from .vaapi_probe import _format_driver_label
 
+_DEV_DRI = "/dev/dri"
+
 # Driver name → GPU vendor mapping.  Linux kernel drivers appear in
 # ``/sys/class/drm/<node>/device/driver`` (symlink target); we map them
 # to the vendor buckets that the rest of the codebase uses
@@ -182,17 +184,16 @@ def _scan_dev_dri_render_devices() -> list[str]:
         List[str]: Sorted list of render device paths (e.g. ['/dev/dri/renderD128'])
 
     """
-    dev_dri = "/dev/dri"
-    if not os.path.isdir(dev_dri):
+    if not os.path.isdir(_DEV_DRI):
         return []
     try:
         return sorted(
-            os.path.join(dev_dri, entry)
-            for entry in os.listdir(dev_dri)
-            if entry.startswith("renderD") and os.access(os.path.join(dev_dri, entry), os.R_OK)
+            os.path.join(_DEV_DRI, entry)
+            for entry in os.listdir(_DEV_DRI)
+            if entry.startswith("renderD") and os.access(os.path.join(_DEV_DRI, entry), os.R_OK)
         )
     except OSError as e:
-        logger.debug("Error scanning {}: {}", dev_dri, e)
+        logger.debug("Error scanning {}: {}", _DEV_DRI, e)
         return []
 
 
