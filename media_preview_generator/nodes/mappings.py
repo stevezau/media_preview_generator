@@ -18,7 +18,7 @@ from typing import Any
 
 from loguru import logger
 
-from .client import NodeClient
+from .client import NodeClient, NodeError
 from .protocol import NOT_VISIBLE_MISSING, PathMapping, map_app_path
 from .settings import MAX_MAPPINGS
 
@@ -557,7 +557,8 @@ def quick_access_check(client: NodeClient, mappings: list[PathMapping], servers:
         servers: The stored ``media_servers`` list.
 
     Returns:
-        Whether every sampled file was visible (from every library a row covers or holds a row inside).
+        Whether every sampled file was visible (from every library a row covers or holds a row inside); False when the
+        node couldn't be asked.
     """
     roots = library_roots(servers)
     inner = list(dict.fromkeys(folder for root in roots for folder in _rows_inside(root.app_root, mappings)))
@@ -576,17 +577,41 @@ def quick_access_check(client: NodeClient, mappings: list[PathMapping], servers:
         return False
     try:
         results, _ = _check(client, mappings, files)
-    except Exception as exc:
+    except NodeError as exc:
         logger.debug("Quick access check failed: {}", exc)
         return False
     return all(bool((results.get(f["path"]) or {}).get("ok")) for f in files)
+
+
+def _stat_files(paths: list[str], budget_s: float) -> list[dict] | None:
+    """Each of ``paths`` this app still has, with its size and ``mtime_ns``; None when they weren't all read in time.
+
+    On a daemon thread, as the library folders are read: a stat on a stalled mount blocks where no timeout reaches it.
+    """
+    files: list[dict] = []
+    done = threading.Event()
+
+    def run() -> None:
+        for path in paths:
+            try:
+                st = os.stat(path)
+            except OSError:
+                # Gone here too (a replaced file's old name): there is nothing left for the node to see.
+                continue
+            files.append({"path": path, "size": st.st_size, "mtime_ns": st.st_mtime_ns})
+        done.set()
+
+    threading.Thread(target=run, name="access-recheck-stat", daemon=True).start()
+    return files if done.wait(budget_s) else None
 
 
 def files_visible(client: NodeClient, mappings: list[PathMapping], paths: list[str]) -> bool:
     """True when the node now sees each of ``paths`` this app still has, as this app sees it.
 
     The files a node couldn't see, checked again before its pause is lifted: one file per library passing says
-    nothing about the folder that failed, and lifting the pause on it alone paused the node again minutes later.
+    nothing about the folder that failed, and lifting the pause on it alone paused the node again minutes later. Reading
+    them here has the same budget as the library folders, so a stalled mount fails the check instead of holding up the
+    node's check.
 
     Args:
         client: The node.
@@ -594,16 +619,13 @@ def files_visible(client: NodeClient, mappings: list[PathMapping], paths: list[s
         paths: The files it couldn't see, by this app's paths.
 
     Returns:
-        Whether every one this app can still read was visible (True when none is left to check).
+        Whether every one this app can still read was visible (True when none is left to check); False when this app's
+        own mount, or the node, didn't answer.
     """
-    files: list[dict] = []
-    for path in paths:
-        try:
-            st = os.stat(path)
-        except OSError:
-            # Gone here too (a replaced file's old name): there is nothing left for the node to see.
-            continue
-        files.append({"path": path, "size": st.st_size, "mtime_ns": st.st_mtime_ns})
+    files = _stat_files(paths, SAMPLE_BUDGET_S)
+    if files is None:
+        logger.debug("Re-check of the files a node couldn't see gave up: this app's own copy didn't answer")
+        return False
     if not files:
         return True
     try:
