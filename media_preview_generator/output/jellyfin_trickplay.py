@@ -159,7 +159,7 @@ def looks_like_jellyfin_config_dir(folder: str, trickplay_root: str = _DEFAULT_T
     return any(os.path.exists(os.path.join(folder, marker)) for marker in markers)
 
 
-def _normalize_item_guid(item_id: str) -> str:
+def normalize_item_guid(item_id: str) -> str:
     """Normalise a Jellyfin item id to its dashed-lowercase ``"D"`` form.
 
     Jellyfin's REST API returns dashless 32-hex ids while the on-disk
@@ -289,7 +289,7 @@ class JellyfinTrickplayAdapter(OutputAdapter):
             raise ValueError("off-media Jellyfin trickplay requires a configured jellyfin_config_folder")
         if not item_id:
             raise ValueError("off-media Jellyfin trickplay requires the item GUID")
-        guid = _normalize_item_guid(item_id)
+        guid = normalize_item_guid(item_id)
         return (
             Path(self._jellyfin_config_folder)
             / normalize_trickplay_root(trickplay_root or self._trickplay_root)

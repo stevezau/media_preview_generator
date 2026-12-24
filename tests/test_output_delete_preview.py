@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.inspector.previews import NO_JELLYFIN_FOLDER_NOTE, NOT_LISTED_NOTE
 from media_preview_generator.output import delete_preview as dp
 from media_preview_generator.output.emby_sidecar import EmbyBifAdapter
 from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
@@ -269,6 +270,54 @@ def test_jellyfin_symlinked_trickplay_folder_is_left(video, tmp_path):
     assert (real / "320 - 10x10" / "0.jpg").exists()
 
 
+def test_jellyfin_trickplay_folder_linked_to_another_video_in_the_same_folder_is_left(video):
+    other = JellyfinTrickplayAdapter.sheet_dir(str(Path(video).with_name("Other.mkv")), width=320)
+    _sheet(other)
+    os.symlink(other.parent, JellyfinTrickplayAdapter.trickplay_dir(video))
+
+    rows = _run(video, [_jf_owner()])
+
+    assert [r["status"] for r in rows] == ["left"]
+    assert (other / "0.jpg").read_bytes() == b"jpg"
+    assert (other / "0.jpg.meta").exists()
+
+
+def test_plex_bundle_linked_to_another_bundle_in_the_config_folder_is_left(video, plex_folder):
+    other = _plex_bif(plex_folder, bundle_hash="d4" + "4" * 38)
+    bundle = PlexBundleAdapter.bundle_bif_path(plex_folder, HASH).parents[2]
+    bundle.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(other.parents[2], bundle)
+
+    rows = _run(video, [_plex_owner(plex_folder, video_path=video)])
+
+    assert [r["status"] for r in rows] == ["left"]
+    assert other.exists()
+
+
+def test_a_linked_media_folder_still_deletes(video, tmp_path):
+    linked = tmp_path / "linked-media"
+    os.symlink(Path(video).parent, linked)
+    through_link = str(linked / "Film.mkv")
+    sheet = JellyfinTrickplayAdapter.sheet_dir(through_link, width=320)
+    _sheet(sheet)
+
+    rows = _run(through_link, [_jf_owner()])
+
+    assert [r["status"] for r in rows] == ["deleted"]
+    assert not sheet.exists()
+
+
+def test_a_linked_plex_config_folder_still_deletes(video, plex_folder, tmp_path):
+    linked = tmp_path / "linked-plex"
+    os.symlink(plex_folder, linked)
+    path = _plex_bif(str(linked))
+
+    rows = _run(video, [_plex_owner(str(linked), video_path=video)])
+
+    assert [r["status"] for r in rows] == ["deleted"]
+    assert not path.exists()
+
+
 def test_jellyfin_without_a_preview_says_none(video):
     rows = _run(video, [_jf_owner()])
 
@@ -304,6 +353,14 @@ def test_jellyfin_off_media_without_a_guid_says_none(tmp_path, video):
     rows = _run(video, [owner])
 
     assert [r["status"] for r in rows] == ["none"]
+    assert rows[0]["message"] == NOT_LISTED_NOTE.format(name="Jf")
+
+
+def test_jellyfin_off_media_without_a_config_folder_says_how_to_set_it(video):
+    rows = _run(video, [_jf_owner(save_with_media=False)])
+
+    assert [r["status"] for r in rows] == ["none"]
+    assert rows[0]["message"] == NO_JELLYFIN_FOLDER_NOTE
 
 
 def test_jellyfin_off_media_without_meta_is_left(tmp_path, video):
