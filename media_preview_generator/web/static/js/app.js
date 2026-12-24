@@ -635,6 +635,39 @@ function apiPost(url, data = {}, options) { return _apiCall('POST', url, data, o
 function apiPut(url, data = {}, options) { return _apiCall('PUT', url, data, options); }
 function apiDelete(url, options) { return _apiCall('DELETE', url, undefined, options); }
 
+// Jellyfin and Emby restart to load a plugin, usually within 30 s and slower on a busy machine.
+const PLUGIN_RESTART_DEADLINE_MS = 90000;
+const PLUGIN_RESTART_POLL_MS = 3000;
+
+/**
+ * Install (or update) this app's plugin on a server, then wait for the server to come back with it.
+ *
+ * @param {string} serverId
+ * @param {object} options
+ * @param {function(): Promise<*>} options.probe - Reads the server's state; null or a throw while it can't be read.
+ * @param {function(*): boolean} options.done - True when the probe's answer shows the plugin working.
+ * @param {function()} [options.onRestarting] - The server took the install and the wait begins.
+ * @param {function(): boolean} [options.stillWanted] - False stops the wait (the user moved on).
+ * @returns {Promise<{ok: boolean, error: string, manual: boolean}>} ``ok`` once the server took the install;
+ *     ``manual`` when the plugin has to be installed by hand.
+ */
+async function installPluginAndWait(serverId, { probe, done, onRestarting = () => {}, stillWanted = () => true }) {
+    const { ok, status, data } = await apiRequest('POST', `/api/servers/${encodeURIComponent(serverId)}/install-plugin`);
+    if (!ok || !data?.ok) {
+        const error = data?.error || data?.message || `Couldn't install the plugin${status ? ` (HTTP ${status})` : ''}.`;
+        return { ok: false, error, manual: !!data?.manual };
+    }
+    onRestarting();
+    const deadline = Date.now() + PLUGIN_RESTART_DEADLINE_MS;
+    while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, PLUGIN_RESTART_POLL_MS));
+        if (!stillWanted()) break;
+        const answer = await probe().catch(() => null);
+        if (answer && done(answer)) break;
+    }
+    return { ok: true, error: '', manual: false };
+}
+
 // Load Functions
 async function refreshStatus() {
     // Each of these handles its own failure, so one that can't be read leaves the others alone.
@@ -3767,16 +3800,20 @@ function _syncElapsedTimer() {
 }
 
 // A dialog opened over another one (an ⓘ or a confirmation inside Start job) must own the keyboard: Bootstrap's focus
-// trap on the dialog underneath pulls focus back into it, so Escape would close the wrong one. The underlying traps
-// are paused until the top dialog is gone (same private-API step as markers_server_tab.js confirmPlexMarkers()).
+// trap on the dialog underneath pulls focus back into it, so Escape would close the wrong one. Bootstrap has no public
+// API for stacked dialogs, so the underlying traps (private, Bootstrap 5.3.2) are paused until the top one is gone;
+// test_escape_closes_only_the_confirmation catches a break on upgrade.
 function _pauseUnderlyingFocusTraps(topEl) {
     const paused = [];
     document.querySelectorAll('.modal.show').forEach((el) => {
         if (el === topEl) return;
         const trap = window.bootstrap.Modal.getInstance(el)?._focustrap;
-        if (trap && typeof trap.deactivate === 'function') { trap.deactivate(); paused.push(trap); }
+        if (trap && typeof trap.deactivate === 'function') { trap.deactivate(); paused.push({ el, trap }); }
     });
-    topEl.addEventListener('hidden.bs.modal', () => paused.forEach(trap => trap.activate()), { once: true });
+    // A dialog that closed meanwhile must not take the keyboard back.
+    topEl.addEventListener('hidden.bs.modal', () => paused.forEach(({ el, trap }) => {
+        if (el.classList.contains('show')) trap.activate();
+    }), { once: true });
 }
 
 /**
