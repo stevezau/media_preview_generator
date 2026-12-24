@@ -716,6 +716,7 @@
         state.busy = null;
         state.publishing = null;
         timeline = null;
+        dropWaitingFrames();
         exactCache.clear();
         exactDone.clear();
     }
@@ -2725,27 +2726,53 @@
     let framesRunning = 0;
     const framesWaiting = [];
 
-    function limited(task) {
-        return new Promise(function (resolve, reject) {
-            const run = function () {
-                framesRunning++;
-                task().then(resolve, reject).finally(function () {
-                    framesRunning--;
-                    const next = framesWaiting.shift();
-                    if (next) next();
-                });
-            };
-            if (framesRunning < FRAME_FETCHES) run();
-            else framesWaiting.push(run);
+    // Whether a strip on the page still shows these frames. Every redraw makes new rows, so they are matched by what
+    // they ask for, not by the row that asked first.
+    function framesWanted(key) {
+        return Array.from(document.querySelectorAll('.insp-frames')).some(function (row) { return row.dataset.key === key; });
+    }
+
+    // Forgets a read that never ran, so that its frames are asked for afresh the next time.
+    function dropFrames(read) {
+        exactCache.delete(read.key);
+        read.reject(new Error('Frames no longer shown'));
+    }
+
+    function dropWaitingFrames() {
+        framesWaiting.splice(0).forEach(dropFrames);
+    }
+
+    function runFrames(read) {
+        framesRunning++;
+        read.task().then(read.resolve, read.reject).finally(function () {
+            framesRunning--;
+            // Nudging an edge queues a strip per step: only the ones still on the page are worth decoding.
+            while (framesWaiting.length) {
+                const next = framesWaiting.shift();
+                if (framesWanted(next.key)) {
+                    runFrames(next);
+                    return;
+                }
+                dropFrames(next);
+            }
         });
     }
 
-    async function fetchFrames(url) {
+    function limited(key, task) {
+        return new Promise(function (resolve, reject) {
+            const read = { key: key, task: task, resolve: resolve, reject: reject };
+            if (framesRunning < FRAME_FETCHES) runFrames(read);
+            else framesWaiting.push(read);
+        });
+    }
+
+    async function fetchFrames(key, url) {
         for (let attempt = 1; ; attempt++) {
             const res = await getJson(url);
             if (res.ok) return res.data.frames || [];
             if (res.status !== 503 || attempt >= FRAME_RETRIES) throw new Error((res.data && res.data.error) || `HTTP ${res.status}`);
             await new Promise(function (r) { setTimeout(r, 700 * attempt); });
+            if (!framesWanted(key)) throw new Error('Frames no longer shown');
         }
     }
 
@@ -2753,8 +2780,11 @@
         const key = exactKey(start, count);
         if (!exactCache.has(key)) {
             const params = new URLSearchParams({ path: state.path, start_ms: String(start), count: String(count), width: '320' });
-            const promise = limited(function () { return fetchFrames('/api/inspector/frames?' + params.toString()); });
-            promise.then(function (frames) { exactDone.set(key, frames); }, function () { exactCache.delete(key); });
+            const promise = limited(key, function () { return fetchFrames(key, '/api/inspector/frames?' + params.toString()); });
+            promise.then(function (frames) { exactDone.set(key, frames); }, function () {
+                // A dropped read is already gone, and a newer one may stand in its place.
+                if (exactCache.get(key) === promise) exactCache.delete(key);
+            });
             exactCache.set(key, promise);
         }
         return exactCache.get(key);
@@ -2821,6 +2851,7 @@
             row.replaceChildren.apply(row, nodes);
         };
         const key = exactKey(start, count);
+        row.dataset.key = key;
         if (exactDone.has(key)) {
             draw(exactDone.get(key), false);
             return row;
@@ -2832,6 +2863,8 @@
             if (!row.isConnected) return;
             draw(frames, false);
         }).catch(function (e) {
+            // A read is dropped only once no row shows it.
+            if (!row.isConnected) return;
             row.replaceChildren(el('div', 'insp-frames-error', `Couldn't read frames here: ${e.message}`));
         });
         return row;
