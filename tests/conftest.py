@@ -114,18 +114,13 @@ def _reset_process_state():
     from media_preview_generator import plex_client, shutdown
     from media_preview_generator.jobs.gpu_fallback import get_gpu_fallback_tracker
     from media_preview_generator.markers.publishers import plex_db
+    from media_preview_generator.processing.frame_cache import reset_frame_cache
     from media_preview_generator.servers import jellyfin
-
-    try:
-        from media_preview_generator.processing.frame_cache import reset_frame_cache
-    except Exception:  # noqa: BLE001 - a broken import must not stop every test
-        reset_frame_cache = None
 
     def reset() -> None:
         get_gpu_fallback_tracker().reset()
         shutdown._shutting_down = False
-        if reset_frame_cache is not None:
-            reset_frame_cache()
+        reset_frame_cache()
         plex_client._partial_scan_sent_at.clear()
         jellyfin._full_refresh_sent_at.clear()
         plex_db._ready_file_checks.clear()
@@ -170,32 +165,24 @@ def pytest_configure(config: pytest.Config) -> None:
     config.args[:] = _grouped_by_folder(list(config.args), config.invocation_params.dir)
 
 
-# ---------------------------------------------------------------------------
-# Session-wide: swap APScheduler's SQLAlchemyJobStore for MemoryJobStore.
-#
-# ScheduleManager.__init__ instantiates SQLAlchemyJobStore(url=...) which
-# creates a sqlite DB per test (hot path in the Flask-app suites that
-# re-create the app per test). MemoryJobStore is a drop-in for our tests
-# because no test exercises cross-restart jobstore persistence — schedule
-# metadata is persisted via schedules.json, not the APScheduler jobstore.
-#
-# We replace the class reference at import time (before any test runs) so
-# the swap is in effect for every subsequent import of web.scheduler.
-# A small wrapper absorbs the ``url=...`` kwarg that MemoryJobStore
-# doesn't accept.
-# ---------------------------------------------------------------------------
-try:
-    from apscheduler.jobstores.memory import MemoryJobStore as _MemoryJobStore
+def _keep_scheduler_jobs_in_memory() -> None:
+    """Swap the scheduler's SQLite job store for APScheduler's in-memory one, for the whole run.
 
-    import media_preview_generator.web.scheduler as _sched_mod
+    Every ``ScheduleManager`` would otherwise create a SQLite database, in each of the tests that build the Flask app.
+    No test restarts a scheduler on a saved job store: schedules persist in ``schedules.json``.
+    """
+    from apscheduler.jobstores.memory import MemoryJobStore
 
-    class _TestMemoryJobStore(_MemoryJobStore):
-        def __init__(self, *args, **kwargs):  # noqa: D401
+    from media_preview_generator.web import scheduler
+
+    class UrlIgnoringMemoryJobStore(MemoryJobStore):
+        def __init__(self, url: str) -> None:
             super().__init__()
 
-    _sched_mod.SQLAlchemyJobStore = _TestMemoryJobStore
-except ImportError:  # pragma: no cover
-    pass
+    scheduler.SQLAlchemyJobStore = UrlIgnoringMemoryJobStore
+
+
+_keep_scheduler_jobs_in_memory()
 
 
 def _fail_unmocked_network_fast() -> None:
@@ -585,13 +572,10 @@ def _neutralize_create_app(monkeypatch):
     - ``_start_node_registry`` starts the nodes' health loop, a daemon thread that would read whichever settings
       manager the next test builds. Tests of the registry build their own ``NodeRegistry`` and start it themselves.
     """
-    try:
-        import media_preview_generator.logging_config as lc_mod
-        import media_preview_generator.web.app as app_mod
-        from media_preview_generator.nodes import registry as registry_mod
-    except ImportError:
-        yield
-        return
+    import media_preview_generator.logging_config as lc_mod
+    import media_preview_generator.web.app as app_mod
+    from media_preview_generator.nodes import registry as registry_mod
+
     noop = lambda *a, **kw: None  # noqa: E731
     monkeypatch.setattr(app_mod, "_prewarm_caches", noop)
     monkeypatch.setattr(app_mod, "_start_node_registry", noop)
@@ -620,12 +604,9 @@ def _reset_shared_dispatcher():
     its singleton after dispatch has stopped so mocked startup runners cannot
     leave reservations referring to another test's jobs.
     """
-    try:
-        from media_preview_generator.jobs.dispatcher import reset_dispatcher
-        from media_preview_generator.web.job_gate import reset_job_gate
-    except ImportError:
-        yield
-        return
+    from media_preview_generator.jobs.dispatcher import reset_dispatcher
+    from media_preview_generator.web.job_gate import reset_job_gate
+
     reset_dispatcher()
     reset_job_gate()
     yield
@@ -641,11 +622,8 @@ def _close_job_managers(monkeypatch):
     whose thread holds the manager, so a test that just drops one leaks both for the rest of the xdist worker's
     run. A few hundred of those pushed a worker past fd 1024, where ``select.select`` raises ValueError.
     """
-    try:
-        from media_preview_generator.web import jobs as jobs_mod
-    except ImportError:
-        yield
-        return
+    from media_preview_generator.web import jobs as jobs_mod
+
     created = []
     real_init = jobs_mod.JobManager.__init__
 
@@ -681,7 +659,8 @@ def _neutralize_real_world_calls(request, monkeypatch):
     integration suite) opt out by marking themselves ``real_plex_server`` or
     ``real_gpu_detection``.
     """
-    from media_preview_generator.gpu import ffmpeg_capabilities
+    from media_preview_generator import plex_client
+    from media_preview_generator.gpu import detect, ffmpeg_capabilities
 
     # The ``tonemap_cuda`` and ``tonemap_videotoolbox`` probes run FFmpeg; no test wants the host's answer. Every test
     # starts with both "not available", so NVIDIA Dolby Vision Profile 5 takes the libplacebo path unless the test
@@ -693,14 +672,9 @@ def _neutralize_real_world_calls(request, monkeypatch):
     monkeypatch.setattr(ffmpeg_capabilities, "_NVIDIA_DV5_PATH_LOGGED", True)
 
     if request.node.get_closest_marker("real_plex_server") is None:
-        try:
-            import media_preview_generator.plex_client as pc_mod
-
-            mock_server = MagicMock()
-            mock_server.library.sections.return_value = []
-            monkeypatch.setattr(pc_mod, "plex_server", lambda *a, **kw: mock_server, raising=True)
-        except ImportError:
-            pass
+        mock_server = MagicMock()
+        mock_server.library.sections.return_value = []
+        monkeypatch.setattr(plex_client, "plex_server", lambda *a, **kw: mock_server)
 
     if request.node.get_closest_marker("real_gpu_detection") is None:
         # Replace ``detect_all_gpus`` at its source so every lazy import
@@ -710,12 +684,7 @@ def _neutralize_real_world_calls(request, monkeypatch):
         # → ``clear_gpu_cache``) wipe the cache before our value can be
         # read, which sends ``_ensure_gpu_cache`` back to the real ffmpeg
         # subprocess probes.
-        try:
-            import media_preview_generator.gpu.detect as gd_mod
-
-            monkeypatch.setattr(gd_mod, "detect_all_gpus", lambda *a, **kw: [], raising=True)
-        except ImportError:
-            pass
+        monkeypatch.setattr(detect, "detect_all_gpus", lambda *a, **kw: [])
 
 
 @pytest.fixture(autouse=True)
@@ -747,12 +716,11 @@ def _sync_start_job_async(request, monkeypatch):
     """
     if request.node.get_closest_marker("real_job_async"):
         return
-    try:
-        import media_preview_generator.web.routes.job_runner as jr_mod
-    except ImportError:
-        return
 
     import threading as _real_threading
+
+    from media_preview_generator.markers import job_runner as markers_job_runner
+    from media_preview_generator.web.routes import job_runner
 
     class _SyncThread:
         """Drop-in for ``threading.Thread`` that runs ``target`` inline."""
@@ -783,13 +751,8 @@ def _sync_start_job_async(request, monkeypatch):
         def __getattr__(self, name):
             return getattr(_real_threading, name)
 
-    monkeypatch.setattr(jr_mod, "threading", _ThreadingShim(), raising=True)
-    try:
-        import media_preview_generator.markers.job_runner as markers_jr
-    except ImportError:
-        markers_jr = None
-    if markers_jr is not None:
-        monkeypatch.setattr(markers_jr, "threading", _ThreadingShim(), raising=True)
+    for module in (job_runner, markers_job_runner):
+        monkeypatch.setattr(module, "threading", _ThreadingShim())
 
 
 # ---------------------------------------------------------------------------
