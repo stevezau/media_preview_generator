@@ -4,6 +4,7 @@ Tests for the SettingsManager class.
 Tests persistent settings storage and configuration status.
 """
 
+import copy
 import json
 from pathlib import Path
 
@@ -44,13 +45,6 @@ class TestSettingsManager:
         assert settings_manager.get("key1") == "value1"
         assert settings_manager.get("key2") == "value2"
         assert settings_manager.get("key3") == 123
-
-    def test_delete(self, settings_manager):
-        """Test deleting a setting."""
-        settings_manager.set("to_delete", "value")
-        assert settings_manager.get("to_delete") == "value"
-        settings_manager.delete("to_delete")
-        assert settings_manager.get("to_delete") is None
 
     def test_persistence(self, temp_config_dir):
         """Test that settings persist across instances."""
@@ -129,15 +123,62 @@ class TestUnreadableSettingsMessage:
         assert "A backup is at" not in self._load_error(tmp_path)
 
 
+class TestAFailedSaveChangesNothing:
+    """The user is told the save failed, so the app must not act on the value, nor write it with the next save."""
+
+    SAVED = {
+        "kept": 1,
+        "dismissed_notifications": ["old"],
+        "gpu_config": [{"device": "/a", "enabled": True, "workers": 1}],
+    }
+    SETUP_STATE = {"step": 2, "data": {"name": "Home"}}
+
+    @pytest.mark.parametrize(
+        ("write", "error"),
+        [
+            pytest.param(lambda sm: sm.set("kept", 2), OSError, id="set"),
+            pytest.param(lambda sm: sm.update({"kept": 2, "gpu_threads": 4}), OSError, id="update"),
+            pytest.param(lambda sm: sm.update({"kept": 2, "gpu_threads": "abc"}), ValueError, id="update-bad-value"),
+            pytest.param(lambda sm: sm.apply_changes({"new": 2}, ["kept"]), OSError, id="apply_changes"),
+            pytest.param(lambda sm: sm.dismiss_notification_permanent("new"), OSError, id="dismiss-notification"),
+            pytest.param(lambda sm: sm.reset_dismissed_notifications(), OSError, id="reset-dismissed"),
+            pytest.param(lambda sm: sm.set_setup_state(3, {"name": "Other"}), OSError, id="setup-state"),
+        ],
+    )
+    def test_memory_and_the_next_save_hold_the_previous_values(self, tmp_path, monkeypatch, write, error):
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        def disk_full(*args, **kwargs):
+            raise OSError("No space left on device")
+
+        sm = SettingsManager(config_dir=str(tmp_path))
+        sm.apply_changes(updates=copy.deepcopy(self.SAVED))
+        sm.set_setup_state(**self.SETUP_STATE)
+
+        with monkeypatch.context() as patched:
+            patched.setattr("media_preview_generator.utils.atomic_json_save_with_backup", disk_full)
+            with pytest.raises(error):
+                write(sm)
+
+        assert sm.get_all() == self.SAVED
+        assert sm.get_setup_state() == self.SETUP_STATE
+        sm.set("unrelated", True)
+        assert json.loads((tmp_path / "settings.json").read_text()) == {**self.SAVED, "unrelated": True}
+        assert json.loads((tmp_path / "setup_state.json").read_text()) == self.SETUP_STATE
+
+
 class TestGpuThreadsUpdate:
     def test_gpu_threads_distribution_first_gpus_get_extras(self, tmp_path):
         from media_preview_generator.web.settings_manager import SettingsManager
 
         sm = SettingsManager(config_dir=str(tmp_path))
-        sm.gpu_config = [
-            {"device": "/a", "enabled": True, "workers": 1, "ffmpeg_threads": 2},
-            {"device": "/b", "enabled": True, "workers": 1, "ffmpeg_threads": 2},
-        ]
+        sm.set(
+            "gpu_config",
+            [
+                {"device": "/a", "enabled": True, "workers": 1, "ffmpeg_threads": 2},
+                {"device": "/b", "enabled": True, "workers": 1, "ffmpeg_threads": 2},
+            ],
+        )
         sm.update({"gpu_threads": 3})
         assert [e["workers"] for e in sm.gpu_config] == [2, 1]
 
@@ -154,7 +195,7 @@ class TestSettingsManagerProperties:
 
     def test_plex_url_property(self, settings_manager):
         """Test plex_url property."""
-        settings_manager.plex_url = "http://localhost:32400"
+        settings_manager.set("plex_url", "http://localhost:32400")
         assert settings_manager.plex_url == "http://localhost:32400"
 
     def test_plex_token_property(self, settings_manager):
@@ -163,48 +204,39 @@ class TestSettingsManagerProperties:
         assert settings_manager.plex_token == "test-token-123"
 
     def test_gpu_threads_property(self, settings_manager):
-        """gpu_threads sums enabled-GPU workers, setter distributes evenly.
-
-        Audit fix — original test set gpu_threads=4 and asserted the
-        getter returned 4. That's a partial passthrough check that misses
-        the actual non-trivial behaviour: the setter calls
-        ``_distribute_gpu_threads_into_dict`` (settings_manager.py:19-44)
-        which does ``per_gpu = value // len(enabled)`` plus a remainder
-        round-robin. With 2 enabled GPUs and value=4, each GPU must end
-        up with workers=2. With value=5, one gets 3 and the other 2.
-        Pin the per-entry distribution so a regression in the
-        even-distribution math gets caught (e.g. dumping all workers
-        onto the first GPU).
-        """
-        settings_manager.gpu_config = [
-            {
-                "device": "/dev/dri/renderD128",
-                "name": "GPU 0",
-                "type": "vaapi",
-                "enabled": True,
-                "workers": 1,
-                "ffmpeg_threads": 2,
-            },
-            {
-                "device": "/dev/dri/renderD129",
-                "name": "GPU 1",
-                "type": "vaapi",
-                "enabled": True,
-                "workers": 1,
-                "ffmpeg_threads": 2,
-            },
-        ]
-        settings_manager.gpu_threads = 4
+        """gpu_threads sums the enabled GPUs' workers; update() spreads a new total evenly, first GPUs taking the rest."""
+        settings_manager.set(
+            "gpu_config",
+            [
+                {
+                    "device": "/dev/dri/renderD128",
+                    "name": "GPU 0",
+                    "type": "vaapi",
+                    "enabled": True,
+                    "workers": 1,
+                    "ffmpeg_threads": 2,
+                },
+                {
+                    "device": "/dev/dri/renderD129",
+                    "name": "GPU 1",
+                    "type": "vaapi",
+                    "enabled": True,
+                    "workers": 1,
+                    "ffmpeg_threads": 2,
+                },
+            ],
+        )
+        settings_manager.update({"gpu_threads": 4})
         assert settings_manager.gpu_threads == 4
         # Even distribution: 4 // 2 = 2 each, remainder 0.
         per_gpu_workers = [entry.get("workers") for entry in settings_manager.gpu_config]
         assert per_gpu_workers == [2, 2], (
             f"gpu_threads=4 across 2 enabled GPUs must distribute evenly to [2, 2]; "
-            f"got {per_gpu_workers!r}. Regression in _distribute_gpu_threads math."
+            f"got {per_gpu_workers!r}. Regression in the split."
         )
 
         # Round-robin remainder: 5 // 2 = 2 base, remainder 1 → first GPU gets +1.
-        settings_manager.gpu_threads = 5
+        settings_manager.update({"gpu_threads": 5})
         assert settings_manager.gpu_threads == 5
         per_gpu_workers = [entry.get("workers") for entry in settings_manager.gpu_config]
         assert per_gpu_workers == [3, 2], (
@@ -212,10 +244,8 @@ class TestSettingsManagerProperties:
             f"got {per_gpu_workers!r}."
         )
 
-        # Type coercion: string-shaped int must be accepted (the setter
-        # does ``int(value)`` defensively because the web form delivers
-        # strings). Pin so a refactor that drops the cast surfaces.
-        settings_manager.gpu_threads = "6"
+        # The web form delivers strings.
+        settings_manager.update({"gpu_threads": "6"})
         assert settings_manager.gpu_threads == 6
         per_gpu_workers = [entry.get("workers") for entry in settings_manager.gpu_config]
         assert per_gpu_workers == [3, 3], f"String '6' must coerce and distribute as [3, 3]; got {per_gpu_workers!r}."
@@ -229,14 +259,14 @@ class TestSettingsManagerProperties:
         """Test plex_verify_ssl persists True across a reload."""
         from media_preview_generator.web.settings_manager import SettingsManager
 
-        settings_manager.plex_verify_ssl = True
+        settings_manager.set("plex_verify_ssl", True)
         assert SettingsManager(config_dir=str(settings_manager.config_dir)).plex_verify_ssl is True
 
     def test_plex_verify_ssl_saved_false(self, settings_manager):
         """Test plex_verify_ssl persists False across a reload (default is True)."""
         from media_preview_generator.web.settings_manager import SettingsManager
 
-        settings_manager.plex_verify_ssl = False
+        settings_manager.set("plex_verify_ssl", False)
         assert settings_manager.plex_verify_ssl is False
         assert SettingsManager(config_dir=str(settings_manager.config_dir)).plex_verify_ssl is False
 
@@ -261,11 +291,14 @@ class TestSettingsManagerProperties:
 
     def test_gpu_threads_zero_preserved(self, settings_manager):
         """Test gpu_threads=0 overwrites a non-zero distribution and survives a reload."""
-        settings_manager.gpu_config = [
-            {"device": "/dev/dri/renderD128", "name": "GPU 0", "type": "vaapi", "enabled": True, "workers": 3},
-        ]
+        settings_manager.set(
+            "gpu_config",
+            [
+                {"device": "/dev/dri/renderD128", "name": "GPU 0", "type": "vaapi", "enabled": True, "workers": 3},
+            ],
+        )
         assert settings_manager.gpu_threads == 3
-        settings_manager.gpu_threads = 0
+        settings_manager.update({"gpu_threads": 0})
         assert settings_manager.gpu_threads == 0
         from media_preview_generator.web.settings_manager import SettingsManager
 
@@ -273,7 +306,7 @@ class TestSettingsManagerProperties:
 
     def test_thumbnail_interval_property(self, settings_manager):
         """Test thumbnail_interval property."""
-        settings_manager.thumbnail_interval = 5
+        settings_manager.set("thumbnail_interval", 5)
         assert settings_manager.thumbnail_interval == 5
 
 
@@ -289,8 +322,7 @@ class TestGpuConfig:
         monkeypatch.delenv("FFMPEG_THREADS", raising=False)
         return SettingsManager(config_dir=str(tmp_path))
 
-    def test_gpu_config_getter_setter_roundtrip(self, settings_manager):
-        """Test gpu_config persists through getter/setter."""
+    def test_gpu_config_returns_the_saved_list(self, settings_manager):
         config = [
             {
                 "device": "/dev/dri/renderD128",
@@ -301,87 +333,94 @@ class TestGpuConfig:
                 "ffmpeg_threads": 4,
             },
         ]
-        settings_manager.gpu_config = config
+        settings_manager.set("gpu_config", config)
         assert settings_manager.gpu_config == config
 
     def test_gpu_threads_computed_from_gpu_config(self, settings_manager):
         """Test gpu_threads is the sum of workers across enabled GPUs."""
-        settings_manager.gpu_config = [
-            {
-                "device": "/dev/gpu0",
-                "name": "GPU 0",
-                "type": "vaapi",
-                "enabled": True,
-                "workers": 3,
-                "ffmpeg_threads": 2,
-            },
-            {
-                "device": "/dev/gpu1",
-                "name": "GPU 1",
-                "type": "vaapi",
-                "enabled": True,
-                "workers": 2,
-                "ffmpeg_threads": 2,
-            },
-            {
-                "device": "/dev/gpu2",
-                "name": "GPU 2",
-                "type": "vaapi",
-                "enabled": False,
-                "workers": 5,
-                "ffmpeg_threads": 2,
-            },
-        ]
+        settings_manager.set(
+            "gpu_config",
+            [
+                {
+                    "device": "/dev/gpu0",
+                    "name": "GPU 0",
+                    "type": "vaapi",
+                    "enabled": True,
+                    "workers": 3,
+                    "ffmpeg_threads": 2,
+                },
+                {
+                    "device": "/dev/gpu1",
+                    "name": "GPU 1",
+                    "type": "vaapi",
+                    "enabled": True,
+                    "workers": 2,
+                    "ffmpeg_threads": 2,
+                },
+                {
+                    "device": "/dev/gpu2",
+                    "name": "GPU 2",
+                    "type": "vaapi",
+                    "enabled": False,
+                    "workers": 5,
+                    "ffmpeg_threads": 2,
+                },
+            ],
+        )
         assert settings_manager.gpu_threads == 5
 
-    def test_gpu_threads_setter_distributes_across_enabled(self, settings_manager):
-        """Test gpu_threads setter distributes workers evenly across enabled GPUs."""
-        settings_manager.gpu_config = [
-            {
-                "device": "/dev/gpu0",
-                "name": "GPU 0",
-                "type": "vaapi",
-                "enabled": True,
-                "workers": 0,
-                "ffmpeg_threads": 2,
-            },
-            {
-                "device": "/dev/gpu1",
-                "name": "GPU 1",
-                "type": "vaapi",
-                "enabled": True,
-                "workers": 0,
-                "ffmpeg_threads": 2,
-            },
-            {
-                "device": "/dev/gpu2",
-                "name": "GPU 2",
-                "type": "vaapi",
-                "enabled": False,
-                "workers": 0,
-                "ffmpeg_threads": 2,
-            },
-        ]
-        settings_manager.gpu_threads = 5
+    def test_a_gpu_threads_update_is_spread_across_enabled_gpus_only(self, settings_manager):
+        settings_manager.set(
+            "gpu_config",
+            [
+                {
+                    "device": "/dev/gpu0",
+                    "name": "GPU 0",
+                    "type": "vaapi",
+                    "enabled": True,
+                    "workers": 0,
+                    "ffmpeg_threads": 2,
+                },
+                {
+                    "device": "/dev/gpu1",
+                    "name": "GPU 1",
+                    "type": "vaapi",
+                    "enabled": True,
+                    "workers": 0,
+                    "ffmpeg_threads": 2,
+                },
+                {
+                    "device": "/dev/gpu2",
+                    "name": "GPU 2",
+                    "type": "vaapi",
+                    "enabled": False,
+                    "workers": 0,
+                    "ffmpeg_threads": 2,
+                },
+            ],
+        )
+        settings_manager.update({"gpu_threads": 5})
         config = settings_manager.gpu_config
         enabled_workers = [e["workers"] for e in config if e["enabled"]]
         assert sum(enabled_workers) == 5
         assert enabled_workers == [3, 2]
         assert config[2]["workers"] == 0
 
-    def test_gpu_threads_setter_noop_when_no_enabled(self, settings_manager):
-        """Test gpu_threads setter does nothing when no enabled GPUs."""
-        settings_manager.gpu_config = [
-            {
-                "device": "/dev/gpu0",
-                "name": "GPU 0",
-                "type": "vaapi",
-                "enabled": False,
-                "workers": 0,
-                "ffmpeg_threads": 2,
-            },
-        ]
-        settings_manager.gpu_threads = 4
+    def test_a_gpu_threads_update_does_nothing_when_no_gpu_is_enabled(self, settings_manager):
+        settings_manager.set(
+            "gpu_config",
+            [
+                {
+                    "device": "/dev/gpu0",
+                    "name": "GPU 0",
+                    "type": "vaapi",
+                    "enabled": False,
+                    "workers": 0,
+                    "ffmpeg_threads": 2,
+                },
+            ],
+        )
+        settings_manager.update({"gpu_threads": 4})
         assert settings_manager.gpu_threads == 0
 
     def test_gpu_threads_zero_with_empty_config(self, settings_manager):
@@ -389,18 +428,20 @@ class TestGpuConfig:
         assert settings_manager.gpu_config == []
         assert settings_manager.gpu_threads == 0
 
-    def test_update_routes_gpu_threads_through_setter(self, settings_manager):
-        """Test that update() distributes gpu_threads via setter logic."""
-        settings_manager.gpu_config = [
-            {
-                "device": "/dev/gpu0",
-                "name": "GPU 0",
-                "type": "vaapi",
-                "enabled": True,
-                "workers": 1,
-                "ffmpeg_threads": 2,
-            },
-        ]
+    def test_update_spreads_gpu_threads_and_stores_the_other_keys(self, settings_manager):
+        settings_manager.set(
+            "gpu_config",
+            [
+                {
+                    "device": "/dev/gpu0",
+                    "name": "GPU 0",
+                    "type": "vaapi",
+                    "enabled": True,
+                    "workers": 1,
+                    "ffmpeg_threads": 2,
+                },
+            ],
+        )
         settings_manager.update({"gpu_threads": 3, "cpu_threads": 2})
         assert settings_manager.gpu_threads == 3
         assert settings_manager.cpu_threads == 2
@@ -797,19 +838,19 @@ class TestGpuConfigEdgeCases:
         assert settings_manager.gpu_threads == 0
 
     def test_distribute_gpu_threads_with_none_config(self, settings_manager):
-        """_distribute_gpu_threads does nothing when gpu_config is None."""
+        """A gpu_threads update does nothing when gpu_config is None."""
         settings_manager.set("gpu_config", None)
-        settings_manager.gpu_threads = 5
+        settings_manager.update({"gpu_threads": 5})
         assert settings_manager.get("gpu_config") is None
 
     def test_distribute_gpu_threads_with_non_list_config(self, settings_manager):
-        """_distribute_gpu_threads does nothing when gpu_config is not a list."""
+        """A gpu_threads update does nothing when gpu_config is not a list."""
         settings_manager.set("gpu_config", "invalid")
-        settings_manager.gpu_threads = 5
+        settings_manager.update({"gpu_threads": 5})
         assert settings_manager.get("gpu_config") == "invalid"
 
     def test_distribute_gpu_threads_with_malformed_entries(self, settings_manager):
-        """_distribute_gpu_threads filters out non-dict entries."""
+        """A gpu_threads update drops non-dict entries."""
         settings_manager.set(
             "gpu_config",
             [
@@ -818,40 +859,43 @@ class TestGpuConfigEdgeCases:
                 None,
             ],
         )
-        settings_manager.gpu_threads = 3
+        settings_manager.update({"gpu_threads": 3})
         config = settings_manager.gpu_config
         assert len(config) == 1
         assert config[0]["workers"] == 3
 
     def test_distribute_fewer_threads_than_gpus(self, settings_manager):
         """2 threads across 3 enabled GPUs: first 2 get 1 each, third gets 0."""
-        settings_manager.gpu_config = [
-            {
-                "device": "g0",
-                "type": "t",
-                "name": "G0",
-                "enabled": True,
-                "workers": 0,
-                "ffmpeg_threads": 2,
-            },
-            {
-                "device": "g1",
-                "type": "t",
-                "name": "G1",
-                "enabled": True,
-                "workers": 0,
-                "ffmpeg_threads": 2,
-            },
-            {
-                "device": "g2",
-                "type": "t",
-                "name": "G2",
-                "enabled": True,
-                "workers": 0,
-                "ffmpeg_threads": 2,
-            },
-        ]
-        settings_manager.gpu_threads = 2
+        settings_manager.set(
+            "gpu_config",
+            [
+                {
+                    "device": "g0",
+                    "type": "t",
+                    "name": "G0",
+                    "enabled": True,
+                    "workers": 0,
+                    "ffmpeg_threads": 2,
+                },
+                {
+                    "device": "g1",
+                    "type": "t",
+                    "name": "G1",
+                    "enabled": True,
+                    "workers": 0,
+                    "ffmpeg_threads": 2,
+                },
+                {
+                    "device": "g2",
+                    "type": "t",
+                    "name": "G2",
+                    "enabled": True,
+                    "workers": 0,
+                    "ffmpeg_threads": 2,
+                },
+            ],
+        )
+        settings_manager.update({"gpu_threads": 2})
         config = settings_manager.gpu_config
         workers = [e["workers"] for e in config]
         assert sum(workers) == 2
@@ -859,16 +903,19 @@ class TestGpuConfigEdgeCases:
 
     def test_update_does_not_mutate_caller_dict(self, settings_manager):
         """update() should not modify the dict passed to it."""
-        settings_manager.gpu_config = [
-            {
-                "device": "cuda",
-                "type": "nvidia",
-                "name": "GPU",
-                "enabled": True,
-                "workers": 0,
-                "ffmpeg_threads": 2,
-            },
-        ]
+        settings_manager.set(
+            "gpu_config",
+            [
+                {
+                    "device": "cuda",
+                    "type": "nvidia",
+                    "name": "GPU",
+                    "enabled": True,
+                    "workers": 0,
+                    "ffmpeg_threads": 2,
+                },
+            ],
+        )
         payload = {"gpu_threads": 3, "cpu_threads": 2}
         settings_manager.update(payload)
         assert "gpu_threads" in payload

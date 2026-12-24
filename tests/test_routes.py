@@ -4808,8 +4808,7 @@ class TestLibrariesAPI:
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
-        sm.delete("plex_url")
-        sm.delete("plex_token")
+        sm.apply_changes(deletes=["plex_url", "plex_token"])
         sm.set("media_servers", [])
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PLEX_URL", None)
@@ -4859,8 +4858,7 @@ class TestPlexTestConnection:
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
-        sm.delete("plex_url")
-        sm.delete("plex_token")
+        sm.apply_changes(deletes=["plex_url", "plex_token"])
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PLEX_URL", None)
             os.environ.pop("PLEX_TOKEN", None)
@@ -5120,8 +5118,7 @@ class TestPlexLibrariesAPI:
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
-        sm.delete("plex_url")
-        sm.delete("plex_token")
+        sm.apply_changes(deletes=["plex_url", "plex_token"])
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PLEX_URL", None)
             os.environ.pop("PLEX_TOKEN", None)
@@ -5778,7 +5775,7 @@ class TestGetPlexServersConnectionList:
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
-        sm.delete("plex_token")
+        sm.apply_changes(deletes=["plex_token"])
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PLEX_TOKEN", None)
             resp = client.get("/api/plex/servers", headers=_api_headers())
@@ -5987,8 +5984,7 @@ class TestBifSearchPhases:
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
-        sm.delete("plex_url")
-        sm.delete("plex_token")
+        sm.apply_changes(deletes=["plex_url", "plex_token"])
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PLEX_URL", None)
             os.environ.pop("PLEX_TOKEN", None)
@@ -8567,8 +8563,7 @@ class TestSettingsDefaultsAndPlexRoutesWithoutConfig:
         monkeypatch.delenv("PLEX_TOKEN", raising=False)
         monkeypatch.delenv("PLEX_URL", raising=False)
         sm = get_settings_manager()
-        sm.delete("plex_token")
-        sm.delete("plex_url")
+        sm.apply_changes(deletes=["plex_token", "plex_url"])
 
         resp = client.get("/api/plex/servers", headers=_api_headers())
 
@@ -8583,8 +8578,7 @@ class TestSettingsDefaultsAndPlexRoutesWithoutConfig:
         monkeypatch.delenv("PLEX_TOKEN", raising=False)
         monkeypatch.delenv("PLEX_URL", raising=False)
         sm = get_settings_manager()
-        sm.delete("plex_token")
-        sm.delete("plex_url")
+        sm.apply_changes(deletes=["plex_token", "plex_url"])
 
         resp = client.get("/api/plex/libraries", headers=_api_headers())
 
