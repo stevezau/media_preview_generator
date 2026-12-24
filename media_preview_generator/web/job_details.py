@@ -18,8 +18,9 @@ from ..servers.ownership import OwnershipMatch, apply_path_mappings, find_librar
 from ..servers.registry import server_config_from_dict
 from .jobs import Job, JobStatus, is_user_visible_job
 
-# A job's files looked up for its libraries: a webhook batch is one show or film, so its first files name them all.
-_PATHS_FOR_LIBRARIES = 20
+# The files of a saved list (over 500) looked up for its library names. The Jobs page works out the job's scope beside
+# them, so naming every file's library would walk a list of thousands twice on every refresh.
+_SAVED_LIST_NAMED_FILES = 20
 LibraryIndex = list[list[tuple[str, OwnershipMatch]]]
 
 
@@ -94,8 +95,7 @@ def saved_server_configs(entries: object) -> list[ServerConfig]:
 def job_library_names(
     job: Job, configs: Sequence[ServerConfig], requested_paths: Sequence[str] | None = None
 ) -> list[str]:
-    """The names of the libraries a job covers, where its config says: the libraries it was started on, else the
-    libraries holding the files it lists.
+    """The names of the libraries in a job's :func:`job_library_scope`, for the library tag of its row.
 
     Args:
         job: The job.
@@ -104,23 +104,21 @@ def job_library_names(
 
     Returns:
         Distinct library names in the order found; empty when the job names neither libraries nor files (a whole-
-        server scan, a re-check that lists its files when it runs) or none of them is in a saved library.
+        server scan) or none of them is in a saved library.
     """
-    cfg = job.config or {}
-    pin = str(cfg.get("server_id") or "") or None
-    named = _started_on(cfg, job, configs, pin)
-    if named:
-        return _distinct(named)
-    given = job_file_paths(job) if requested_paths is None else requested_paths
-    paths = [str(p) for p in [*given, *(cfg.get("webhook_paths") or [])] if p]
-    index = _library_index(configs)
-    held = [
-        match.library_name
-        for path in paths[:_PATHS_FOR_LIBRARIES]
-        for match in _library_matches(path, list(configs), index)
-        if pin is None or match.server_id == pin
-    ]
-    return _distinct(held)
+    paths = job_file_paths(job) if requested_paths is None else requested_paths
+    if (job.config or {}).get("file_paths_ref"):
+        paths = paths[:_SAVED_LIST_NAMED_FILES]
+    return scope_library_names(job_library_scope(job, configs, requested_paths=paths), configs)
+
+
+def scope_library_names(scope: Iterable[dict[str, str]], configs: Sequence[ServerConfig]) -> list[str]:
+    """The distinct names of the saved libraries among :func:`job_library_scope` rows, in the rows' order.
+
+    A row for a library that is no longer saved carries its id where the name would be, so it gives no name.
+    """
+    saved = {(server.id, str(library.id)) for server in configs for library in server.libraries}
+    return _distinct(row["library_name"] for row in scope if (row["server_id"], row["library_id"]) in saved)
 
 
 def job_library_scope(
@@ -169,7 +167,8 @@ def job_library_scope(
     ids = [str(value) for value in cfg.get("selected_library_ids") or [] if value]
     if not ids and job.library_id:
         ids = [str(job.library_id)]
-    selected_names = cfg.get("selected_libraries") or []
+    # A webhook job also carries the whole library list of its server; the files it holds say which ones it covers.
+    selected_names = [] if cfg.get("webhook_paths") else cfg.get("selected_libraries") or []
     selection_server = pin or str(job.server_id or "")
     for library_id in ids:
         if selection_server:
@@ -274,38 +273,6 @@ def _indexed_matches(path: str, index: LibraryIndex) -> list[OwnershipMatch]:
                 matches.append(match)
                 break
     return matches
-
-
-def _started_on(cfg: dict, job: Job, configs: Sequence[ServerConfig], pin: str | None) -> list[str]:
-    """Names of the libraries a job was started on: Intro & Credits ``libraries`` pairs, or a preview job's library
-    ids on its server. Library ids repeat across servers, so an id with no known server names a library only when one
-    server has it."""
-    names: list[str] = []
-    for pair in cfg.get("libraries") or []:
-        if isinstance(pair, dict):
-            names.extend(_names_of(configs, str(pair.get("library_id") or ""), str(pair.get("server_id") or "")))
-    if names:
-        return names
-    ids = [str(i) for i in cfg.get("selected_library_ids") or [] if i]
-    if not ids and job.library_id:
-        ids = [str(job.library_id)]
-    server_id = pin or str(job.server_id or "")
-    for library_id in ids:
-        names.extend(_names_of(configs, library_id, server_id))
-    return names
-
-
-def _names_of(configs: Sequence[ServerConfig], library_id: str, server_id: str) -> list[str]:
-    if not library_id:
-        return []
-    found = [
-        lib.name
-        for cfg in configs
-        if not server_id or cfg.id == server_id
-        for lib in cfg.libraries
-        if str(lib.id) == library_id and lib.name
-    ]
-    return found if server_id or len(found) == 1 else []
 
 
 def _distinct(names: Iterable[str]) -> list[str]:
