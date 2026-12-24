@@ -1019,6 +1019,9 @@ def trickplay_frame():
             sheet_w, sheet_h = sheet.size
             thumb_w = sheet_w // tile_w
             thumb_h = sheet_h // tile_h
+            if not thumb_w or not thumb_h:
+                message = f"A sheet of {sheet_w}x{sheet_h} pixels can't hold {tile_w}x{tile_h} thumbnails"
+                return jsonify({"error": message}), 400
             box = (col * thumb_w, row * thumb_h, (col + 1) * thumb_w, (row + 1) * thumb_h)
             tile = sheet.crop(box)
             buf = BytesIO()
