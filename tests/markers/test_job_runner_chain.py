@@ -184,6 +184,176 @@ def world(tmp_path, monkeypatch):
     reset_settings_manager()
 
 
+class TestHowAChainEnds:
+    """The visible job says what a job without a retry would: red when nothing worked, amber when something didn't."""
+
+    STILL_WAITING = (
+        "1 file(s) still not in a server's library after 3 retries. Check the Files panel for the affected paths."
+    )
+
+    def test_every_file_published_ends_clean(self, world):
+        world.files = {"/m/a.mkv": WRITTEN, "/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        assert head.status is JobStatus.PENDING
+        world.files["/m/b.mkv"] = WRITTEN
+        head = world.run_retries(head)
+        assert (head.status, head.error) == (JobStatus.COMPLETED, None)
+        assert world.outcome(head) == {PUBLISHED: 2}
+
+    def test_failures_of_the_first_run_stay_on_the_job_when_its_retry_works(self, world):
+        world.files = {"/m/1.mkv": BROKEN, "/m/2.mkv": BROKEN, "/m/3.mkv": BROKEN, "/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        world.files["/m/b.mkv"] = WRITTEN
+        head = world.run_retries(head)
+        assert (head.status, head.error) == (JobStatus.COMPLETED, "3 file(s) failed")
+        assert world.outcome(head) == {FAILED: 3, PUBLISHED: 1}
+
+    def test_one_file_never_indexed_among_many_published_is_a_warning(self, world):
+        world.files = {**{f"/m/{n}.mkv": WRITTEN for n in range(4)}, "/m/b.mkv": NOT_INDEXED}
+        head = world.run_retries(world.run(world.job(world.files)))
+        assert len(world.retries(head)) == 3
+        assert (head.status, head.error) == (JobStatus.COMPLETED, self.STILL_WAITING)
+        assert world.outcome(head) == {PUBLISHED: 4, WAITING: 1}
+
+    def test_a_job_whose_only_file_is_never_indexed_fails(self, world):
+        world.files = {"/m/b.mkv": NOT_INDEXED}
+        head = world.run_retries(world.run(world.job(world.files)))
+        assert (head.status, head.error) == (JobStatus.FAILED, self.STILL_WAITING)
+
+    def test_nothing_published_and_a_failure_is_red_and_names_both(self, world):
+        world.files = {"/m/1.mkv": BROKEN, "/m/b.mkv": NOT_INDEXED}
+        head = world.run_retries(world.run(world.job(world.files)))
+        assert (head.status, head.error) == (JobStatus.FAILED, f"{self.STILL_WAITING} | 1 file(s) failed")
+
+    def test_a_retry_that_fails_its_file_makes_a_job_with_no_success_red(self, world):
+        world.files = {"/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        world.files["/m/b.mkv"] = BROKEN
+        head = world.run_retries(head)
+        assert (head.status, head.error) == (JobStatus.FAILED, "All 1 file(s) failed. See the Files panel.")
+        assert world.outcome(head) == {FAILED: 1}
+
+    def test_a_write_the_busy_database_refused_to_the_end_is_told_once(self, world):
+        world.files = {"/m/a.mkv": WRITTEN, "/m/b.mkv": BUSY_DATABASE}
+        head = world.run_retries(world.run(world.job(world.files)))
+        assert head.status is JobStatus.COMPLETED
+        assert head.error == (
+            "1 file(s) still not written to Plex's busy database after 3 retries. "
+            "Check the Files panel for the affected paths."
+        )
+
+    def test_warnings_of_every_run_are_kept_once(self, world):
+        world.listing, world.listing_warnings = ["/m/a.mkv", "/m/b.mkv"], ["Couldn't list Emby: timed out"]
+        world.budget_warnings = ["TheIntroDB's limit was reached"]
+        world.files = {"/m/a.mkv": WRITTEN, "/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(source="schedule"))
+        head = world.run_retries(head)
+        assert head.status is JobStatus.COMPLETED
+        assert head.error == f"{self.STILL_WAITING} | Couldn't list Emby: timed out | TheIntroDB's limit was reached"
+
+    def test_a_first_runs_warning_outlives_a_chain_that_ends_well(self, world):
+        world.listing, world.listing_warnings = ["/m/b.mkv"], ["Couldn't list Emby: timed out"]
+        world.files = {"/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(source="schedule"))
+        world.files["/m/b.mkv"] = WRITTEN
+        head = world.run_retries(head)
+        assert (head.status, head.error) == (JobStatus.COMPLETED, "Couldn't list Emby: timed out")
+
+    def test_a_chain_whose_next_retry_cannot_start_ends(self, world):
+        world.files = {"/m/a.mkv": WRITTEN, "/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        world.started.side_effect = RuntimeError("can't start new thread")
+        world.run(world.retries(head)[0])
+        head = world.jm.get_job(head.id)
+        assert [job.status for job in world.retries(head)] == [JobStatus.COMPLETED, JobStatus.FAILED]
+        assert head.status is JobStatus.COMPLETED
+        assert head.error.startswith("1 file(s) still not in a server's library after 1 retry.")
+
+    def test_running_the_job_again_inherits_nothing_of_its_chain(self, world):
+        from media_preview_generator.markers.job_results import CHAIN_BASELINE
+        from media_preview_generator.web.jobs import RETRY_STATE_CONFIG_KEYS
+
+        world.files = {"/m/a.mkv": WRITTEN, "/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        assert CHAIN_BASELINE in world.retries(head)[0].config
+        assert CHAIN_BASELINE in RETRY_STATE_CONFIG_KEYS
+
+    def test_a_cancel_while_sharing_leaves_no_retry_behind(self, world, monkeypatch):
+        # Sharing can take minutes; a retry queued for a job cancelled meanwhile would run with nothing to show it.
+        world.files = {"/m/b.mkv": NOT_INDEXED}
+        head = world.job(world.files)
+
+        def cancelled_meanwhile(**_kwargs):
+            world.jm.request_cancellation(head.id)
+            return []
+
+        monkeypatch.setattr(job_runner.share, "send_ready", cancelled_meanwhile)
+        assert world.run(head).status is JobStatus.CANCELLED
+        assert world.retries(head) == []
+
+
+class TestWhatAChainCounts:
+    """Each file once, by its latest run, whatever the Files panel's rows say."""
+
+    def test_decided_by_follows_the_retried_file(self, world):
+        world.files = {"/m/a.mkv": WRITTEN, "/m/b.mkv": NOT_INDEXED}
+        world.groups = {"/m/a.mkv": CHAPTERS, "/m/b.mkv": CHAPTERS}
+        head = world.run(world.job(world.files))
+        assert head.progress.marker_sources == {"intro": {"chapters": 2}}
+        world.files["/m/b.mkv"], world.groups["/m/b.mkv"] = WRITTEN, ONLINE
+        head = world.run_retries(head)
+        assert head.progress.marker_sources == {"intro": {"chapters": 1, "theintrodb": 1}}
+
+    def test_a_file_another_job_held_was_never_counted_and_takes_nothing_off(self, world):
+        # markers.db can hold what an earlier job decided for it; this job's first run counted nothing for it.
+        world.files = {"/m/a.mkv": WRITTEN, "/m/b.mkv": BUSY_FILE}
+        world.groups = {"/m/a.mkv": CHAPTERS, "/m/b.mkv": CHAPTERS}
+        head = world.run(world.job(world.files))
+        world.files["/m/b.mkv"] = WRITTEN
+        head = world.run_retries(head)
+        assert head.progress.marker_sources == {"intro": {"chapters": 2}}
+
+    def test_a_job_past_the_files_panels_row_limit_counts_its_retried_file(self, world, monkeypatch):
+        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 2)
+        world.files = {**{f"/m/{n}.mkv": WRITTEN for n in range(4)}, "/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        world.files["/m/b.mkv"] = WRITTEN
+        head = world.run_retries(head)
+        assert (head.status, head.error) == (JobStatus.COMPLETED, None)
+        assert world.outcome(head) == {PUBLISHED: 5}
+
+    def test_a_file_its_retry_finds_on_another_disk_counts_once(self, world):
+        world.local = {"/tv/b.mkv": "/disk1/b.mkv"}
+        world.files = {"/disk1/b.mkv": NOT_FOUND}
+        head = world.run(world.job(["/tv/b.mkv"]))
+        assert world.outcome(head) == {MISSING: 1}
+        world.local, world.files = {"/tv/b.mkv": "/disk2/b.mkv"}, {"/disk2/b.mkv": WRITTEN}
+        head = world.run_retries(head)
+        assert (head.status, head.error) == (JobStatus.COMPLETED, None)
+        assert world.outcome(head) == {PUBLISHED: 1}
+
+    def test_files_past_a_retrys_limit_stay_counted_as_they_are(self, world, monkeypatch):
+        monkeypatch.setattr(job_runner, "MAX_RETRY_FILES", 1)
+        world.files = {"/m/a.mkv": NOT_INDEXED, "/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        assert world.retries(head)[0].config["file_paths"] == ["/m/a.mkv"]
+        world.files["/m/a.mkv"] = WRITTEN
+        assert world.outcome(world.run_retries(head)) == {PUBLISHED: 1, WAITING: 1}
+
+    def test_a_retry_queued_by_an_older_version_counts_from_the_files_panel(self, world):
+        from media_preview_generator.markers.job_results import CHAIN_BASELINE
+
+        world.files = {"/m/1.mkv": BROKEN, "/m/a.mkv": WRITTEN, "/m/b.mkv": NOT_INDEXED}
+        world.groups = {"/m/a.mkv": CHAPTERS, "/m/b.mkv": CHAPTERS}
+        head = world.run(world.job(world.files))
+        world.jm.merge_job_config(world.retries(head)[0].id, {}, remove=(CHAIN_BASELINE,))
+        world.files["/m/b.mkv"] = WRITTEN
+        head = world.run_retries(head)
+        assert (head.status, head.error) == (JobStatus.COMPLETED, "1 file(s) failed")
+        assert world.outcome(head) == {FAILED: 1, PUBLISHED: 2}
+        assert head.progress.marker_sources == {"intro": {"chapters": 2}}
+
+
 class TestForcedRetry:
     """A forced job's retry is forced only for a file its run never reached: another job was running it."""
 

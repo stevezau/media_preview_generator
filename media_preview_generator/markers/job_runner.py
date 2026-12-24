@@ -54,6 +54,7 @@ from .audio.fingerprint import start_fingerprint_sweep
 from .audio.season import SeasonReadAhead
 from .credits import decode_check
 from .job_log import start_line
+from .job_results import CHAIN_BASELINE, NOT_DECIDED_OUTCOMES, ChainResults, CountedFile, job_verdict
 from .job_sources import RECENTLY_ADDED_SOURCE as RECENTLY_ADDED_SOURCE  # ``jobs.orchestrator`` reads it from here
 from .job_sources import sent_by_a_sender, source_words
 from .missing import MISSING_LINE
@@ -205,8 +206,9 @@ def _upsert_chain(
         outcome: ``scheduled``, ``queued_for_slot``, ``running``, ``completed`` or ``exhausted``.
         next_run_at: When the scheduled retry starts.
         wait_seconds: Its delay (the countdown bar).
-        reason: Why the chain is exhausted.
-        details: What only some states take: ``wait_active``, the busy start-up slots, for ``queued_for_slot``.
+        reason: What to say about a chain that ended with something left to say.
+        details: What only some states take: ``wait_active``, the busy start-up slots, for ``queued_for_slot``;
+            ``successes``, the chain's files that ended well, for its end.
     """
     try:
         jm.upsert_retry_chain_job(
@@ -232,59 +234,105 @@ def _upsert_chain(
         )
 
 
-# File outcomes whose markers a run doesn't count in "Decided by" (``pipeline`` counts a file unless it failed; no
-# owner or no file means nothing was decided).
-_NOT_DECIDED_OUTCOMES = frozenset(
-    {
-        FileOutcome.FAILED.value,
-        FileOutcome.NO_OWNERS.value,
-        FileOutcome.FILE_NOT_FOUND.value,
-        FileOutcome.SOURCE_GONE.value,
-    }
-)
+def _results_from_rows(jm, head_id: str, store) -> ChainResults:
+    """A chain's results as the chain head's Files-panel rows say, which its retries update: for a retry queued before
+    retries carried what the chain's other files came to (``CHAIN_BASELINE``).
 
-
-def _recount_chain_head(jm, head_id: str, store) -> None:
-    """Count the chain head's outcome and "Decided by" again from its Files-panel rows, which its retries update.
-
-    A retry counts only its own files; the head's row shows every file's latest result. Rows capped by the Files
-    panel's per-outcome limit no longer list every file, so the counts are left as they are then. Never raises; the
-    next chain state (``_upsert_chain``) stores them.
+    Rows capped by the panel's per-outcome limit don't list every file, so the head's own counts are kept then.
     """
+    rows = jm.get_file_results(head_id, dedup_by_path=True)
+    if any(not row.get("file") for row in rows):
+        progress = jm.get_job(head_id).progress
+        return ChainResults(dict(progress.outcome or {}), dict(progress.marker_sources or {}))
+    sources = DecidedByTally()
+    for row in rows:
+        if row.get("outcome") not in NOT_DECIDED_OUTCOMES:
+            sources.add(stored_groups(store, row["file"]))
+    return ChainResults(dict(Counter(row.get("outcome") for row in rows)), sources.snapshot())
+
+
+def _count_chain(jm, cfg: dict, own: ChainResults, store) -> ChainResults:
+    """What the whole chain of a retry came to, now that the retry ran, shown on the chain head. Never raises; the next
+    chain state (``_upsert_chain``) stores the counts.
+
+    Args:
+        jm: The job manager.
+        cfg: The retry's config.
+        own: What its own files came to.
+        store: The markers store.
+
+    Returns:
+        The chain's results; the retry's own when they can't be told.
+    """
+    head_id = cfg["parent_job_id"]
     try:
-        rows = jm.get_file_results(head_id, dedup_by_path=True)
-        if any(not row.get("file") for row in rows):
-            return
-        sources = DecidedByTally()
-        for row in rows:
-            if row.get("outcome") not in _NOT_DECIDED_OUTCOMES:
-                sources.add(stored_groups(store, row["file"]))
-        jm.set_job_outcome(head_id, dict(Counter(row.get("outcome") for row in rows)))
-        jm.set_marker_sources(head_id, sources.snapshot())
+        baseline = cfg.get(CHAIN_BASELINE)
+        if baseline:
+            results = ChainResults.from_baseline(baseline).plus(own)
+        else:
+            results = _results_from_rows(jm, head_id, store)
+        jm.set_job_outcome(head_id, results.outcome)
+        jm.set_marker_sources(head_id, results.sources)
+        return results
     except Exception as exc:
         logger.warning("Couldn't count the results of Intro & Credits job {} again: {}", head_id, type(exc).__name__)
+        return own
 
 
-def _end_chain(jm, cfg: dict, waiting: dict[str, set[str]]) -> None:
-    """Give the chain head of a retry that queued no further retry its final status, as a preview chain ends.
+def _counted_files(waiting: dict[str, set[str]], ended_as: dict[str, str], store) -> dict[str, CountedFile]:
+    """How this run counted each file still waiting: its outcome, and the source groups it decided it by.
 
-    Completed once no file waits; failed ("exhausted") while some still do.
+    Args:
+        waiting: Local paths per reason.
+        ended_as: Their outcomes (``_file_result_callback``).
+        store: The markers store.
+
+    Returns:
+        The files by local path.
+    """
+    # A file another job was running wasn't run here: what markers.db holds for it was never counted.
+    busy = waiting.get(FILE_BUSY, set())
+    counted = {}
+    for path in {path for files in waiting.values() for path in files}:
+        outcome = ended_as.get(path, FileOutcome.WAITING.value)
+        decided = outcome not in NOT_DECIDED_OUTCOMES and path not in busy
+        counted[path] = CountedFile(outcome, stored_groups(store, path) if decided else {})
+    return counted
+
+
+def _end_chain(jm, cfg: dict, results: ChainResults, waiting: dict[str, set[str]], ended_as: dict[str, str]) -> None:
+    """Give the chain head of a retry that queued no further retry its final status, by the rule for any job
+    (``job_verdict``): "completed" once no file waits, "exhausted" while some still do.
+
+    Args:
+        jm: The job manager.
+        cfg: The retry's config.
+        results: What the whole chain came to.
+        waiting: Local paths still waiting, per reason.
+        ended_as: Their outcomes.
     """
     attempt = int(cfg.get("retry_attempt") or 0)
     left = {path for files in waiting.values() for path in files}
-    reason = None
+    left_text = ""
     if left:
-        reason = (
+        left_text = (
             f"{len(left)} file(s) still {_retry_reason(waiting).removesuffix(' yet')} after {attempt} "
             f"retr{'y' if attempt == 1 else 'ies'}. Check the Files panel for the affected paths."
         )
+    verdict = job_verdict(
+        results.outcome,
+        results.warnings,
+        left=Counter(ended_as.get(path, FileOutcome.WAITING.value) for path in left),
+        left_text=left_text,
+    )
     _upsert_chain(
         jm,
         cfg["parent_job_id"],
         attempt=attempt,
         max_attempts=int(cfg.get("max_retries") or attempt),
         outcome="exhausted" if left else "completed",
-        reason=reason,
+        reason=verdict.text,
+        successes=verdict.successes,
     )
 
 
@@ -315,6 +363,9 @@ def _queue_retry(
     waiting: dict[str, set[str]],
     sender_paths: dict[str, str],
     promised: Collection[str] = frozenset(),
+    *,
+    results: ChainResults | None = None,
+    counted: dict[str, CountedFile] | None = None,
 ) -> list[str]:
     """Create the delayed retry job for files that weren't on disk yet, that a server could take later, or whose write
     gave up waiting for Plex's busy database (a few minutes later it is usually free).
@@ -334,6 +385,8 @@ def _queue_retry(
         sender_paths: The path each local path was given as (``build_items``); a missing entry is retried as is.
         promised: Local paths whose row said this job tries again (``PipelineContext.busy_promised``, at most
             ``MAX_RETRY_FILES``): taken first when more files wait than a retry job takes.
+        results: What the chain came to so far, this run included; the retry carries it less its own files.
+        counted: How each waiting file is counted in ``results`` (``_counted_files``).
 
     Returns:
         The paths the retry job lists (as sent); empty when no retry will run.
@@ -394,6 +447,11 @@ def _queue_retry(
                 **_redo_older_of(cfg),
                 **_pinned_to(cfg),
             )
+            if results is not None:
+                again_counted = [
+                    file for path, file in (counted or {}).items() if sender_paths.get(path, path) in listed
+                ]
+                jm.merge_job_config(retry.id, {CHAIN_BASELINE: results.without(again_counted).to_baseline()})
         # Started outside the slot: starting takes the job gate's lock, and the gate calls back into the manager.
         if not start_created_job(jm, retry.id, start_intro_credits_job_async):
             jm.add_log(job.id, f"WARNING - {len(paths)} file(s) {reason}; their retry couldn't be started, so {again}")
@@ -1010,20 +1068,11 @@ def finish_job(
     """
     if ctx is not None:
         _log_summary(jm, job_id, outcome, ctx)
-    failed = outcome.get(FileOutcome.FAILED.value, 0)
-    missing = 0 if retried else outcome.get(FileOutcome.FILE_NOT_FOUND.value, 0)
-    succeeded = sum(outcome.values()) - failed - missing
-    if (failed or missing) and not succeeded:
-        if not missing:
-            message = f"All {failed} file(s) failed. See the Files panel."
-        elif not failed:
-            message = f"All {missing} file(s) weren't found on disk. See each file's reason in the Files panel."
-        else:
-            message = f"All {failed + missing} file(s) failed or weren't found on disk. See the Files panel."
-        jm.complete_job(job_id, error=" | ".join([message, *warnings]))
-        return
-    parts = ([f"{failed} file(s) failed"] if failed else []) + warnings
-    jm.complete_job(job_id, warning=" | ".join(parts) or None)
+    verdict = job_verdict(outcome, warnings, retried=retried)
+    if verdict.failed:
+        jm.complete_job(job_id, error=verdict.text)
+    else:
+        jm.complete_job(job_id, warning=verdict.text)
 
 
 def wait_for_tracker(
@@ -1470,6 +1519,7 @@ def _file_result_callback(
     replaced: set[str],
     unchecked: dict[str, set[str]],
     gone_items: dict[str, set[tuple]],
+    ended_as: dict[str, str],
     cancel_check: Callable[[], bool],
 ) -> Callable:
     """Build the callback that records each finished file: its Files-panel row and what the job must come back to.
@@ -1486,6 +1536,7 @@ def _file_result_callback(
         replaced: Files whose replacement a later check must verify (filled in).
         unchecked: Files a server couldn't be read back for, by server name (filled in).
         gone_items: Items a server confirmed gone, by file (filled in).
+        ended_as: The outcome of each file waiting for a retry (filled in).
         cancel_check: True once the job is cancelled.
 
     Returns:
@@ -1521,6 +1572,8 @@ def _file_result_callback(
         if listing is not None and (gone := _confirmed_gone_items(listing, registry, file_path, servers)):
             gone_items[file_path] = gone
             waiting.setdefault(NOT_IN_LIBRARY, set()).add(file_path)
+        if any(file_path in files for files in waiting.values()):
+            ended_as[file_path] = outcome
 
     return on_file_result
 
@@ -1678,16 +1731,17 @@ def _run_job(
     if carried_outcomes:
         # The pipeline never decides for a file without an owner; the store may still hold an old run's.
         for path, file_outcome in sorted(carried_outcomes.items()):
-            if file_outcome != FileOutcome.NO_OWNERS.value:
+            if file_outcome not in NOT_DECIDED_OUTCOMES:
                 ctx.decided_by.add(stored_groups(ctx.store, path))
         jm.set_marker_sources(job_id, ctx.decided_by.snapshot())
     if not items:
         jm.set_job_outcome(job_id, carried)
-        finish_job(jm, job_id, carried, [*warnings, *_share_step(jm, job_id, ctx, cancel_check)], ctx)
+        completion_warnings = [*warnings, *_share_step(jm, job_id, ctx, cancel_check)]
+        finish_job(jm, job_id, carried, completion_warnings, ctx)
         if chain_head:
             # A retry revived after a restart that had settled all its files: nothing is left to wait.
-            _recount_chain_head(jm, chain_head, ctx.store)
-            _end_chain(jm, cfg, {})
+            own = ChainResults(carried, ctx.decided_by.snapshot(), completion_warnings)
+            _end_chain(jm, cfg, _count_chain(jm, cfg, own, ctx.store), {}, {})
         if replaced_before_restart and checks_replaced_later:
             _queue_verify(job, cfg, replaced_before_restart, sender_paths)
         state.sweep_store = ctx.store
@@ -1696,6 +1750,7 @@ def _run_job(
     replaced = set(saved.get("replaced", replaced_before_restart))
     unchecked = {key: set(values) for key, values in saved.get("unchecked", {}).items()}
     gone_items = {key: {tuple(value) for value in values} for key, values in saved.get("gone_items", {}).items()}
+    ended_as = dict(saved.get("ended_as", {}))
 
     set_file_result_callback(
         _file_result_callback(
@@ -1710,6 +1765,7 @@ def _run_job(
             replaced=replaced,
             unchecked=unchecked,
             gone_items=gone_items,
+            ended_as=ended_as,
             cancel_check=cancel_check,
         ),
         job_id=job_id,
@@ -1758,6 +1814,7 @@ def _run_job(
                 "replaced": sorted(replaced),
                 "unchecked": {key: sorted(values) for key, values in unchecked.items()},
                 "gone_items": {key: sorted(values) for key, values in gone_items.items()},
+                "ended_as": dict(ended_as),
             },
         )
 
@@ -1765,41 +1822,59 @@ def _run_job(
     result = tracker.get_result()
     _log_missing(ctx)
     outcome = dict(result["outcome"])  # includes the carried counts
-    jm.set_job_outcome(job_id, outcome)
     # Worker threads store their snapshots in any order; the last one stored may not be the newest.
-    jm.set_marker_sources(job_id, ctx.decided_by.snapshot())
-    if chain_head and not (result["cancelled"] or cancel_check()):
-        _recount_chain_head(jm, chain_head, ctx.store)
+    results = own = ChainResults(outcome, ctx.decided_by.snapshot())
+    jm.set_job_outcome(job_id, own.outcome)
+    jm.set_marker_sources(job_id, own.sources)
     if result["cancelled"] or cancel_check():
         jm.cancel_job(job_id)
         return
-    # Those files stay "Up to date": a read failure mustn't rewrite them, but it mustn't go unseen either.
-    unchecked_warnings = [
-        f"Couldn't check what {len(files)} file(s) show on {name}" for name, files in sorted(unchecked.items())
-    ]
-    # The retry is queued before completing, as the preview runner does: its chain keeps the chain head's
-    # row pending, so completing the head only settles its run's bookkeeping.
-    # Check servers only waits for files whose old item a server confirmed gone: they get the retry a normal
-    # job queues (once from here, the retry job counts on), and only then leave Check servers. Any other
-    # file still waiting keeps its item and is listed again by a later run.
+    if chain_head:
+        results = _count_chain(jm, cfg, own, ctx.store)
     # A stop kills this run's files: no retry is queued and the job isn't finished. It stays RUNNING, with its chain
     # head open, and the next start revives it and settles them.
     # A failed file counts too: the stop's own kill makes FFmpeg fail, so it is unfinished work, not a result.
     if is_shutting_down() and (waiting or outcome.get(FileOutcome.FAILED.value, 0)):
         jm.leave_for_revive(job_id)
         return
-    retried = _queue_retry(job, cfg, waiting, sender_paths, ctx.busy_promised()) if waiting else []
-    _mark_retried_items_gone(ctx.store, gone_items, retried, sender_paths)
-    finish_job(
-        jm,
-        job_id,
-        outcome,
-        [*warnings, *unchecked_warnings, *budget_exhausted_warnings(ctx), *_share_step(jm, job_id, ctx, cancel_check)],
-        ctx,
-        retried=bool(retried),
+    # Those files stay "Up to date": a read failure mustn't rewrite them, but it mustn't go unseen either.
+    unchecked_warnings = [
+        f"Couldn't check what {len(files)} file(s) show on {name}" for name, files in sorted(unchecked.items())
+    ]
+    # Before the retry is queued: it carries them to the end of the chain, where the visible job shows them.
+    completion_warnings = [
+        *warnings,
+        *unchecked_warnings,
+        *budget_exhausted_warnings(ctx),
+        *_share_step(jm, job_id, ctx, cancel_check),
+    ]
+    results = dataclasses.replace(results, warnings=[*results.warnings, *completion_warnings])
+    # Sharing can take a while, and a retry queued for a job cancelled meanwhile would run with nothing to show it.
+    if cancel_check():
+        jm.cancel_job(job_id)
+        return
+    # The retry is queued before completing, as the preview runner does: its chain keeps the chain head's
+    # row pending, so completing the head only settles its run's bookkeeping.
+    # Check servers only waits for files whose old item a server confirmed gone: they get the retry a normal
+    # job queues (once from here, the retry job counts on), and only then leave Check servers. Any other
+    # file still waiting keeps its item and is listed again by a later run.
+    retried = (
+        _queue_retry(
+            job,
+            cfg,
+            waiting,
+            sender_paths,
+            ctx.busy_promised(),
+            results=results,
+            counted=_counted_files(waiting, ended_as, ctx.store),
+        )
+        if waiting
+        else []
     )
+    _mark_retried_items_gone(ctx.store, gone_items, retried, sender_paths)
+    finish_job(jm, job_id, outcome, completion_warnings, ctx, retried=bool(retried))
     if chain_head and not retried:
-        _end_chain(jm, cfg, waiting)
+        _end_chain(jm, cfg, results, waiting, ended_as)
     if replaced and checks_replaced_later:
         _queue_verify(job, cfg, replaced, sender_paths)
     state.sweep_store = ctx.store
