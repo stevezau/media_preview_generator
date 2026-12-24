@@ -738,6 +738,17 @@ def _jellyfin_plugin_cached_installed(server: MediaServer) -> bool:
     return False
 
 
+def _looks_up_item_id(server: MediaServer) -> bool:
+    """Whether ``server`` is asked for an item id by path.
+
+    Plex and Emby publish without one. Jellyfin is asked only with the Media Preview Bridge plugin installed: without
+    it the lookup is slow and registers nothing.
+    """
+    if server.type in (ServerType.PLEX, ServerType.EMBY):
+        return False
+    return server.type is not ServerType.JELLYFIN or _jellyfin_plugin_cached_installed(server)
+
+
 def _make_item_id_resolver(canonical_path: str, phase_callback=None):
     """Per-dispatch memoising resolver with per-vendor lookup policy.
 
@@ -783,10 +794,7 @@ def _make_item_id_resolver(canonical_path: str, phase_callback=None):
             return hint
 
         # Per-vendor lookup policy. See docstring.
-        if server.type in (ServerType.PLEX, ServerType.EMBY):
-            cache[server.id] = None
-            return None
-        if server.type is ServerType.JELLYFIN and not _jellyfin_plugin_cached_installed(server):
+        if not _looks_up_item_id(server):
             cache[server.id] = None
             return None
 
@@ -1371,39 +1379,13 @@ def _summarise_results(results: list[PublisherResult], status: MultiServerStatus
 def _server_needs_item_registration(server: MediaServer) -> bool:
     """Return True when ``server`` MUST resolve an item id to fully publish.
 
-    Two conditions both need to hold:
-
-    1. The server class overrides :meth:`MediaServer._trigger_item_refresh`
-       — i.e. it has a per-item refresh endpoint at all.
-    2. The dispatcher's resolver policy will actually attempt to look up
-       an item id for this server. ``_make_item_id_resolver`` hard-codes
-       ``None`` for Emby unconditionally (Sonarr/Radarr never carry Emby
-       ids and the lookup is slow), and for Jellyfin it returns ``None``
-       when the Media Preview Bridge plugin isn't installed (the lookup
-       costs ~30s cold and buys nothing without the plugin). When the
-       resolver is guaranteed to return ``None``, classifying the result
-       as ``PUBLISHED_PENDING_REGISTRATION`` creates an unsatisfiable
-       retry — the chain runs all 5 attempts and exhausts because the
-       id will NEVER resolve.
-
-    Without this, an Emby server would stay ``PUBLISHED_PENDING_REGISTRATION``
-    forever (``Emby`` is in the resolver's no-lookup list): the path-based
-    ``/Library/Media/Updated`` partial scan works, but the
-    ``any(... PENDING_REGISTRATION ...)`` continuation condition would
-    keep every retry chain running until it exhausted.
-
-    Plex reads BIFs from disk and does not require per-item registration.
+    The server needs a per-item refresh endpoint, and the resolver has to look an id up for it
+    (:func:`_looks_up_item_id`). Where the resolver always answers None, ``PUBLISHED_PENDING_REGISTRATION`` would be a
+    retry that can never be satisfied.
     """
     if type(server)._trigger_item_refresh is MediaServer._trigger_item_refresh:
         return False
-    # Mirror the resolver's no-lookup policy in ``_make_item_id_resolver``.
-    # Without this guard, Emby (always) and Jellyfin-without-plugin chains
-    # exhaust at attempt 5 with no path to terminate.
-    if server.type in (ServerType.PLEX, ServerType.EMBY):
-        return False
-    if server.type is ServerType.JELLYFIN and not _jellyfin_plugin_cached_installed(server):
-        return False
-    return True
+    return _looks_up_item_id(server)
 
 
 def _plex_library_id(server: PlexServer, canonical_path: str) -> str | None:
