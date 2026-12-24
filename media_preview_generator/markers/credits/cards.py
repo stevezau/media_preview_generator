@@ -23,6 +23,12 @@ FIRST_CARD_WINDOW_S = 30.0
 # How far after the start the cards are read: twice the longest epilogue measured (Gandhari's cards run 46 s from the
 # start to the first credit card). A start whose cards are still prose there stays where it was.
 CARD_WINDOW_S = 90.0
+# A tail whose 320x180 frames give no answer is read once more at this many times the size, 640x360
+# (``detector.find_credits``). Small credit cards can box nothing at 320x180 ("PRODUCER / DIRECTOR", "COLORIST" read as
+# 4-11 boxes a frame at 640x360, none at 320x180), and the roll is then no run at all, or story captions become the last
+# run and are refused. So is the rest of the file after a 320x180 answer that ends in a scene (a roll invisible at
+# 320x180 may follow it); an answer that runs to the end of the file is never read again and stays exactly as it was.
+RETRY_SCALE = 2
 # A card is read at this many times 320x180 (1280x720): through the app's own decode it calls every one of M2's 84
 # cards as 1920x1080 does (10 of 11 epilogue cards prose, 1 of 41 first credit cards), at under half the CPU time.
 READ_SCALE = 4

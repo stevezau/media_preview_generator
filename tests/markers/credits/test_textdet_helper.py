@@ -1232,12 +1232,6 @@ def test_the_self_test_compares_the_boxes_at_640x360_too(large_shift, use_gpu):
         assert result.cpu_reason() == "the GPU got 1 of 5 test pictures wrong"
 
 
-def test_the_self_tests_larger_frames_are_the_detectors_larger_reading():
-    from media_preview_generator.markers.credits import detector
-
-    assert th.SELFTEST_LARGE_SCALE == detector.RETRY_SCALE
-
-
 def test_the_self_test_warms_both_detectors_before_timing():
     clock = FakeClock()
     frames = np.zeros((6, 180, 320), np.uint8)
@@ -1663,9 +1657,8 @@ class TestHelperProcessBackendChoice:
             },
             "reason": "",
         }
-        # 20 frames at 320x180 timed, 8 at 640x360 compared, and 3 at the size a card is read at read.
-        assert stub.frame_sizes == [(th.SELFTEST_FRAMES, 1), (th.SELFTEST_LARGE_FRAMES, th.SELFTEST_LARGE_SCALE),
-                                    (th.SELFTEST_READ_FRAMES, th.READ_SCALE)]  # fmt: skip
+        # 20 frames at 320x180 timed, 8 at 640x360 compared, and 3 at the 1280x720 a card is read at read.
+        assert stub.frame_sizes == [(20, 1), (8, 2), (3, 4)]
 
     def test_a_slower_gpu_still_serves_from_the_gpu(self, clock):
         # The worker is a GPU worker: its text detection runs on its GPU when the GPU finds the CPU's boxes.
@@ -2345,6 +2338,7 @@ class TestSelfTestCounts:
     def test_a_gpu_that_shifts_the_boxes_is_not_a_driver_suspect(self):
         result = self._run(FakeDetector(self.COUNTS, 0.01, None, shift=40))
         assert (result.pictures, result.wrong, result.blank) == (5, 5, 0)
+        assert [(e["size"], e["frame"]) for e in result.examples] == [("320x180", 0), ("320x180", 1), ("320x180", 2)]
         assert result.driver_suspect is False
         assert result.cpu_reason() == "the GPU got 5 of 5 test pictures wrong"
 
@@ -2375,6 +2369,10 @@ class TestSelfTestCounts:
         result = th.self_test(gpu, cpu, frames, clock=clock, warmup=1, large_frames=large, read_frames=card)
         assert (result.same_boxes, result.same_boxes_large, result.same_text) == (True, False, False)
         assert (result.pictures, result.wrong, result.blank) == (8, 3, 0)
+        # The bug report names each wrong picture by the size it was compared at.
+        assert [(e["size"], e["frame"]) for e in result.examples] == [
+            ("640x360", 0), ("640x360", 1), ("card words", 0)
+        ]  # fmt: skip
 
 
 def _debugs_in(caplog) -> list[str]:

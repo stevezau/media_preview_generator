@@ -25,13 +25,11 @@ import numpy as np
 import onnxruntime as ort
 import pyclipper
 
-from .rule_j import Box
+from .rule_j import FRAME_H, FRAME_W, Box
 
 MODEL_FILE = "ch_PP-OCRv4_det_infer.onnx"
 MODEL_SHA256 = "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9"
 MODEL_SIZE = 4_745_517
-FRAME_HEIGHT = 180
-FRAME_WIDTH = 320
 INTRA_OP_THREADS = 2
 MEAN = (0.5, 0.5, 0.5)
 STD = (0.5, 0.5, 0.5)
@@ -369,8 +367,8 @@ class TextDetector:
 def synthetic_frames(count: int = 20, scale: int = 1) -> np.ndarray:
     """Deterministic luma frames for the GPU self-test, ``scale`` times 320×180: dark cards with white names, bright
     gradients with and without a caption, the same picture drawn larger at a larger scale. No real footage."""
-    width = FRAME_WIDTH * scale
-    frames = np.zeros((count, FRAME_HEIGHT * scale, width), dtype=np.uint8)
+    width = FRAME_W * scale
+    frames = np.zeros((count, FRAME_H * scale, width), dtype=np.uint8)
     for i in range(count):
         frame = frames[i]
         if i % 2 == 0:

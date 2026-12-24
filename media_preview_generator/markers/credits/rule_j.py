@@ -57,6 +57,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from statistics import median
 
+# The size of the frames credits are read at. A larger reading's frames are a whole multiple of it (``cards.RETRY_SCALE``,
+# ``cards.READ_SCALE``), and its boxes come back in these pixels.
+FRAME_W = 320
+FRAME_H = 180
 # One text box's place in its frame: left, top, right, bottom as **inclusive** pixel indices of the frame's own
 # 320x180 -- 0 to 319 across and 0 to 179 down, so a box across the whole frame reads 0..319 and is 320 wide
 # (``right - left + 1``). ``textdet.postprocess`` has already rounded every corner and clipped it to those ranges, so

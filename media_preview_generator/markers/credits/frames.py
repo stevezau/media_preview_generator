@@ -41,10 +41,8 @@ from ..probe import (
     video_packets,
 )
 from ..progress import StepProgress, WorkerProgress
-from .rule_j import Box, Row
+from .rule_j import FRAME_H, FRAME_W, Box, Row
 
-FRAME_W = 320
-FRAME_H = 180
 MOVIE_TAIL_S = 900.0
 EPISODE_TAIL_S = 450.0
 CHUNK_FRAMES = 64

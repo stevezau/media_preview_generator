@@ -385,17 +385,8 @@ class TestModel:
         assert isinstance(caught.value.__cause__, PermissionError)
 
 
-def test_the_self_test_frames_are_the_size_the_decoder_hands_over():
-    # textdet can't import frames (it would pull loguru and the probe into the helper process), so the two size
-    # constants are kept apart; a self-test timed at another size would measure a workload the app never runs.
-    from media_preview_generator.markers.credits import frames
-
-    assert (textdet.FRAME_HEIGHT, textdet.FRAME_WIDTH) == (frames.FRAME_H, frames.FRAME_W)
-    assert textdet.synthetic_frames(1).shape[1:] == (frames.FRAME_H, frames.FRAME_W)
-
-
 def test_synthetic_frames_at_twice_the_size_are_the_same_frames_drawn_larger():
-    # The self-test's check of the detector's larger reading (textdet_helper.SELFTEST_LARGE_SCALE): the same cards and
+    # The self-test's check of the detector's larger reading (``cards.RETRY_SCALE``): the same cards and
     # captions at 640x360, so a GPU is compared on the text that reading is for.
     small, large = textdet.synthetic_frames(4), textdet.synthetic_frames(4, scale=2)
     assert large.shape == (4, 360, 640) and large.dtype == np.uint8

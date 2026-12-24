@@ -46,6 +46,7 @@ from ..probe import AudioStream, ProbeError, ProbeStalledError, audio_streams, f
 from ..progress import WorkerProgress
 from ..speed import online_time_scale
 from . import cards, credit_words, final_scene, frames, rule_j
+from .cards import RETRY_SCALE
 from .textdet_helper import TextDetCancelledError, TextDetShuttingDownError, TextDetUnavailableError, get_textdet_pool
 
 if TYPE_CHECKING:
@@ -109,24 +110,19 @@ LOOK_BACK_BASIS = "steps back to the earliest kept start"
 # it, or runs past it, is a timeout like any decode's: the file is asked again the next day. Time paused
 # (:class:`..freeze.Freeze`) doesn't count, as it doesn't for one decode's own limit.
 LOOK_BACK_TIMEOUT_S = frames.DECODE_TIMEOUT_S
-# A tail whose 320x180 frames give no answer is read once more at this many times the size, 640x360. Small credit
-# cards can box nothing at 320x180 ("PRODUCER / DIRECTOR", "COLORIST" read as 4-11 boxes a frame at 640x360, none at
-# 320x180), and the roll is then no run at all, or story captions become the last run and are refused. So
-# does the rest of the file after a 320x180 answer that ends in a scene (a roll invisible at 320x180 may follow it);
-# an answer that runs to the end of the file is never read again and stays exactly as it was.
-RETRY_SCALE = 2
 # An episode whose tail gave no roll is read again around the online sources' credits start
 # (:func:`_read_at_online_start`): from this long before it (30 s of story for rule J, the 10 s agreement tolerance,
 # 5 s of slack) to this long after it (enough of the roll for a run), at this many frames a second.
 ONLINE_READ_BEFORE_S = 45.0
 ONLINE_READ_AFTER_S = 80.0
 ONLINE_READ_FPS = 2
-# ... where a box more than this many pixels tall (in 320x180 pixels) is not the small text that reading is for, and
-# is dropped unless the 320x180 reading boxed it too (a keyframe's logo or title, text either way): small text makes
-# boxes 4-11 px tall there (2,054 of the 2,084 boxes only the larger frame found on 18 real rolls; 20 more are 12-15
-# px), while at 640x360 the model also boxes dark footage -- blobs up to the frame's height -- which on a dark frame
-# (one box makes a credit frame) join into runs. Measured on the files the larger reading answered: 11 px loses a real
-# roll, 19 px lets a making-of's blobs back in as a run 336 s before its credits, 15 px has neither.
+# In the 640x360 reading (``cards.RETRY_SCALE``) a box more than this many pixels tall (in 320x180 pixels) is not the
+# small text that reading is for, and is dropped unless the 320x180 reading boxed it too (a keyframe's logo or title,
+# text either way): small text makes boxes 4-11 px tall there (2,054 of the 2,084 boxes only the larger frame found on
+# 18 real rolls; 20 more are 12-15 px), while at 640x360 the model also boxes dark footage -- blobs up to the frame's
+# height -- which on a dark frame (one box makes a credit frame) join into runs. Measured on the files the larger
+# reading answered: 11 px loses a real roll, 19 px lets a making-of's blobs back in as a run 336 s before its credits,
+# 15 px has neither.
 SMALL_TEXT_MAX_HEIGHT_PX = 15
 # ... and whose roll starts on a frame this dense (``rule_j.start_on_dense_text``): a dark credit frame, or a lit one
 # with this many boxes, twice the 3 a lit credit frame needs. Swept at 4, 5, 6 and 8 over a set of real rolls: 4 and 5
@@ -1441,8 +1437,7 @@ def _past_prose(
     if text_at_start is None or text_at_start[2] >= rule_j.RULE_J.dark:
         return found
     name = os.path.basename(path)
-    reading = {key: decode[key] for key in ("ffmpeg", "gpu", "gpu_device_path", "cancel_check", "start_time_s",
-                                            "download_format", "pause_check", "ffmpeg_threads", "progress_callback")}  # fmt: skip
+    reading = _reading_args(decode)
 
     def one_fps(start_s: float, end_s: float, scale: int = 1) -> list[rule_j.Row]:
         return frames.decode_rows(path, **decode, start_s=start_s, length_s=end_s - start_s, keyframes_only=False,

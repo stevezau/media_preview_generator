@@ -57,7 +57,7 @@ from loguru import logger
 from ...shutdown import is_shutting_down, on_shutdown
 from ...utils import redact_secrets, scratch_dir
 from ..locks import KeyedLocks
-from .cards import READ_SCALE
+from .cards import READ_SCALE, RETRY_SCALE
 from .devices import (
     choose_ep_device,
     drm_pci_bus_id,
@@ -87,9 +87,8 @@ CREDITS_VULKAN_UNKNOWN = f"{CREDITS_ON_CPU_PREFIX}: {VULKAN_CHECK_UNFINISHED}"
 # total in line with the worker count the user chose.
 THREADS = 2
 SELFTEST_FRAMES = 20
-# The detector reads a tail with no answer at 320x180 again at this many times the size (``detector.RETRY_SCALE``;
-# this module can't import the detector), so the self-test also compares the boxes on these many frames of that size.
-SELFTEST_LARGE_SCALE = 2
+# The detector reads a tail with no answer at 320x180 again at a larger size (``cards.RETRY_SCALE``), so the self-test
+# also compares the boxes on this many frames of that size.
 SELFTEST_LARGE_FRAMES = 8
 # ... and reads this many frames of the size a card at a credits start is read at (``cards.READ_SCALE``), whose words
 # must match too: the recognition model runs on the same device.
@@ -301,7 +300,7 @@ class SelfTest:
         cpu_ms: The CPU's median milliseconds per frame (logged, not used to decide).
         ratio: The median of each round's own GPU/CPU time ratio (logged, not used to decide).
         same_boxes: Every frame's boxes matched, corner for corner, in every round.
-        same_boxes_large: Every larger frame's boxes matched too (``SELFTEST_LARGE_SCALE``), or none were compared.
+        same_boxes_large: Every larger frame's boxes matched too (``cards.RETRY_SCALE``), or none were compared.
         same_text: Every card-sized frame read the same words (``SELFTEST_READ_FRAMES``), or none were compared.
         pictures: How many frames were compared (small, larger and card-sized).
         wrong: How many of them the GPU answered differently from the CPU, in at least one round.
@@ -382,6 +381,12 @@ def _compare_frames(
     return wrong, blank
 
 
+def _frame_size(planes: np.ndarray) -> str:
+    """The size of (n, H, W) frames as an example's label ("320x180")."""
+    _, height, width = planes.shape
+    return f"{width}x{height}"
+
+
 def self_test(
     gpu: Any,
     cpu: Any,
@@ -440,7 +445,7 @@ def self_test(
         cpu_boxes, cpu_ms = timed(cpu)
         gpu_times.append(gpu_ms)
         cpu_times.append(cpu_ms)
-        wrong, blank = _compare_frames(gpu_boxes, cpu_boxes, size="320x180", examples=examples)
+        wrong, blank = _compare_frames(gpu_boxes, cpu_boxes, size=_frame_size(frames), examples=examples)
         wrong_small |= wrong
         blank_small |= blank
     ratios = [g / c if c > 0 else math.inf for g, c in zip(gpu_times, cpu_times, strict=True)]
@@ -448,7 +453,7 @@ def self_test(
     blank_large: set[int] = set()
     if large_frames is not None:
         wrong_large, blank_large = _compare_frames(
-            gpu.detect(large_frames), cpu.detect(large_frames), size="640x360", examples=examples
+            gpu.detect(large_frames), cpu.detect(large_frames), size=_frame_size(large_frames), examples=examples
         )
     wrong_read: set[int] = set()
     blank_read: set[int] = set()
@@ -1821,7 +1826,7 @@ def _start_detector(textdet: Any, textrec: Any, args: argparse.Namespace) -> tup
             gpu,
             cpu(),
             textdet.synthetic_frames(SELFTEST_FRAMES),
-            large_frames=textdet.synthetic_frames(SELFTEST_LARGE_FRAMES, scale=SELFTEST_LARGE_SCALE),
+            large_frames=textdet.synthetic_frames(SELFTEST_LARGE_FRAMES, scale=RETRY_SCALE),
             read_frames=textdet.synthetic_frames(SELFTEST_READ_FRAMES, scale=READ_SCALE),
         )
     except textdet.ModelError:
@@ -1904,7 +1909,7 @@ def main(argv: list[str] | None = None) -> int:
                 textrec.cpu_session(args.rec_model, args.threads),
                 [textrec.script_cpu_session(path, args.threads) for path in paths],
             )
-            card = textdet.synthetic_frames(1, scale=SELFTEST_LARGE_SCALE)
+            card = textdet.synthetic_frames(1, scale=RETRY_SCALE)
             reader.read(card)
             reader.read_scripts(card)
             return 0
