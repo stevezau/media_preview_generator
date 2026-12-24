@@ -128,8 +128,7 @@ class JellyfinTrickplayAdapter(OutputAdapter):
     Args:
         width: Pixel width of each thumbnail. Encoded in the sheet
             sub-directory name (Jellyfin's tile-picker reads it from
-            there). Must match the width the FFmpeg frame-extraction
-            stage produced.
+            there), so every tile is made exactly this wide.
         frame_interval: Seconds between successive frames. Not encoded
             into the layout at all (Jellyfin tracks interval per-item
             in its DB and recomputes from the file count + duration if
@@ -407,7 +406,7 @@ class JellyfinTrickplayAdapter(OutputAdapter):
             raise
 
         try:
-            thumb_w, thumb_h = _measure_first_frame(Path(bundle.frame_dir) / frames[0])
+            thumb_w, thumb_h = _tile_size(Path(bundle.frame_dir) / frames[0], self._width)
             sheets_written = _pack_sheets_into_dir(
                 frames=frames,
                 frame_dir=Path(bundle.frame_dir),
@@ -485,10 +484,16 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         )
 
 
-def _measure_first_frame(frame_path: Path) -> tuple[int, int]:
-    """Read the first frame's dimensions to size each tile in the sheet."""
-    with Image.open(frame_path) as img:
-        return img.size
+def _tile_size(first_frame: Path, width: int) -> tuple[int, int]:
+    """The size of every tile in a sheet: exactly ``width`` wide, at the first frame's aspect ratio.
+
+    Jellyfin's player steps ``width`` pixels per column. A frame scaled to fit inside a box comes out narrower than
+    that for any picture taller than the box (a 720x576 DVD gives 300x240), and packing it as it is would shift every
+    thumbnail after the first.
+    """
+    with Image.open(first_frame) as img:
+        frame_w, frame_h = img.size
+    return width, max(1, round(frame_h * width / frame_w))
 
 
 def _pack_sheets_into_dir(

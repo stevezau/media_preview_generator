@@ -358,6 +358,43 @@ class TestPublish:
             assert sheet.size == (3200, 1800)
 
 
+class TestTileWidthMatchesTheRegisteredWidth:
+    """Jellyfin steps through a sheet by the width in the folder name, so every tile must be exactly that wide."""
+
+    @pytest.mark.parametrize(
+        ("width", "frame_size", "tile_size"),
+        [
+            (320, (320, 180), (320, 180)),  # 16:9: already the right width
+            (320, (300, 240), (320, 256)),  # PAL DVD (720x576), scaled to fit a 320x240 box
+            (320, (135, 240), (320, 569)),  # portrait
+            (480, (320, 180), (480, 270)),  # a configured width the frames were not made at
+        ],
+        ids=["16x9", "pal-dvd", "portrait", "wider-setting"],
+    )
+    def test_tiles_take_the_configured_width_whatever_the_frame_shape(self, tmp_path, width, frame_size, tile_size):
+        frame_dir = tmp_path / "frames"
+        frame_dir.mkdir()
+        for name, colour in (("00000.jpg", (200, 0, 0)), ("00001.jpg", (0, 0, 200))):
+            Image.new("RGB", frame_size, colour).save(frame_dir / name, "JPEG", quality=95)
+        media_file = tmp_path / "Foo.mkv"
+        media_file.write_bytes(b"")
+        adapter = JellyfinTrickplayAdapter(width=width)
+        bundle = _make_bundle(str(media_file), frame_dir, frame_count=2)
+        sheet0 = adapter.compute_output_paths(bundle, None, item_id=None)[0]
+
+        adapter.publish(bundle, [sheet0])
+
+        assert sheet0.parent.name == f"{width} - 10x10"
+        tile_w, tile_h = tile_size
+        with Image.open(sheet0) as sheet:
+            assert sheet.size == (tile_w * 10, tile_h * 10)
+            # The player cuts column n at n * width: the last pixels of each column belong to its own thumbnail.
+            red, _, blue = sheet.getpixel((tile_w - 8, tile_h // 2))
+            assert red > 150 and blue < 50
+            red, _, blue = sheet.getpixel((tile_w * 2 - 8, tile_h // 2))
+            assert blue > 150 and red < 50
+
+
 # A real Jellyfin item GUID (dashed, lowercase "D" form == item.Id.ToString("D")).
 _GUID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
 _GUID_DASHLESS = "a1b2c3d4e5f64a7b8c9d0e1f2a3b4c5d"
