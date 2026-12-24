@@ -1407,8 +1407,8 @@ def set_vendor_extraction(server_id: str):
     #   - wrong types (int, dict) would bypass the server-side method's
     #     internal filter and apply server-wide (surprising scope
     #     blow-up).
-    #   - an empty list is falsy at ``plex.py:349`` (``set(library_ids)
-    #     if library_ids else None``), so ``set_vendor_extraction``
+    #   - an empty list is falsy (``set(library_ids) if library_ids
+    #     else None`` in the Plex client), so ``set_vendor_extraction``
     #     interprets it as "every library" — the OPPOSITE of "no
     #     libraries". A client posting ``[]`` would mass-toggle every
     #     library when it meant the intent was "none of them". Reject

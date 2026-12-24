@@ -1,20 +1,8 @@
 """Library discovery API.
 
-Hosts the ``GET /api/libraries`` endpoint and the helpers that back it.
-Split out of ``api_system.py`` so library-specific code (multi-server
-aggregation, Plex-specific HTTP fast-path, in-process result cache, type
-classification) lives next to the route that uses it instead of being
-mixed in with status / config / health / log-history endpoints.
-
-Public re-exports kept for backwards compatibility with callers that
-imported these names from ``api_system``:
-
-- :func:`clear_library_cache` — used by ``api_settings`` whenever a Plex
-  URL/token change invalidates the cached library list.
-- :func:`_fetch_libraries_via_http` — used by ``api_plex`` for the
-  unauthenticated setup-wizard probe.
-- :func:`classify_library_type` — used by tests and by the Plex section
-  enumerator inside :func:`get_libraries` to derive a display label.
+Hosts the ``GET /api/libraries`` endpoint and the helpers that back it: multi-server
+aggregation, the Plex HTTP fast path, the in-process result cache and type classification.
+:func:`clear_library_cache` is for callers that change a Plex URL or token.
 """
 
 import threading
@@ -170,9 +158,8 @@ def _libraries_for_configured_server(server_id: str) -> tuple[list[dict] | None,
     rows: list[dict] = []
     try:
         for lib in server.list_libraries():
-            # Disabled libraries can't be scanned (the downstream
-            # enumerator at processing/_shared.py:94 filters them out
-            # via lib.enabled), so showing them in pickers /
+            # Disabled libraries can't be scanned (the enumerators filter
+            # them out via lib.enabled), so showing them in pickers /
             # dashboards just produces silent "no libraries to scan"
             # surprises when a user ticks one. The Edit Server modal
             # uses /api/servers/<id> (which returns the full list with
@@ -267,15 +254,9 @@ def get_libraries():
         plex_url = request.args.get("url")
         plex_token = request.args.get("token")
         verify_ssl = _param_to_bool(request.args.get("verify_ssl"), settings.plex_verify_ssl)
-        # No explicit overrides → aggregate across every configured server
-        # (Plex + Emby + Jellyfin). The dashboard and Start-Job modal both
-        # call /api/libraries with no params and expect the full list. The
-        # old "Plex-only when Plex is configured" path silently dropped
-        # Emby/Jellyfin libraries.
-        #
-        # The legacy single-Plex install (``plex_url``/``plex_token`` set
-        # but ``media_servers`` empty) falls through to the Plex-only
-        # branch below so existing behaviour is preserved.
+        # No explicit overrides: list every configured server (Plex, Emby and Jellyfin), which is what the
+        # dashboard and the Start job dialog ask for. A config with only the flat ``plex_url``/``plex_token``
+        # keys and no ``media_servers`` falls through to the Plex-only branch below.
         if not plex_url and not plex_token:
             raw_servers = settings.get("media_servers") or []
             if isinstance(raw_servers, list) and raw_servers:

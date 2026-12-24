@@ -58,19 +58,13 @@ def _parse_worker_request(data: dict) -> tuple[str, int] | tuple[None, tuple]:
     """Parse worker_type + count from a worker-scaling request body.
 
     Returns ``(worker_type, count)`` on success, or ``(None, (error_body, status))``
-    on validation failure. Handles non-string/non-numeric inputs without
-    raising — returning a 400 response shape instead so a malformed UI POST
-    doesn't surface as an opaque 500.
+    on validation failure.
     """
-    raw_type = data.get("worker_type", "CPU")
+    worker_type = str(data.get("worker_type", "CPU")).upper()
     raw_count = data.get("count", 1)
     try:
-        worker_type = str(raw_type).upper()
-    except Exception:
-        return None, ({"error": "worker_type must be a string"}, 400)
-    try:
         count = int(raw_count)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None, ({"error": f"count must be an integer (got {raw_count!r})"}, 400)
     if count <= 0:
         return None, ({"error": "count must be greater than 0"}, 400)
@@ -107,15 +101,12 @@ def _infer_server_from_library_id(library_id: str) -> tuple[str | None, str | No
     when the id matches no configured library OR when two or more
     enabled servers share the same library id (Plex assigns library
     ids sequentially per-server starting at "1", so multi-Plex installs
-    almost always have id collisions — silently picking the first
-    match was the cause of issue #244's wrong-server scans).
+    almost always have id collisions, and picking the first match would
+    scan the wrong server).
 
-    Used by the manual job creation path to attribute single-library
-    jobs to their server even when the caller didn't pass server_id
-    (older /Start New Job submissions and any external API caller
-    that sends only library_ids). Modern UI sends ``server_id``
-    explicitly; the inference is a fallback for un-updated clients and
-    must refuse rather than guess when it can't disambiguate.
+    Used to attribute a job to its server when the caller sends only
+    library ids, so it must refuse rather than guess when it can't
+    disambiguate.
 
     Disabled servers don't compete for the id — they're off-air and
     can't satisfy a job either way.
@@ -164,13 +155,8 @@ def _infer_server_from_library_ids(
     servers (mixed selection → unpinned peer-equal dispatch is the
     correct fall-back behaviour).
 
-    This is the multi-library generalisation of
-    :func:`_infer_server_from_library_id`. Without it, picking three
-    Plex libraries (e.g. Movies + Sports + TV Shows) leaves
-    ``server_id`` unset, ``server_id_filter`` propagates as ``None``,
-    and the multi-server dispatcher fans out every file to Emby and
-    Jellyfin too — which surprised a user who expected
-    "selected Plex libraries" to mean "only touch Plex".
+    Without this, picking several libraries of one Plex server would leave ``server_id`` unset, and the
+    multi-server dispatcher would publish every file to Emby and Jellyfin too.
     """
     if not library_ids:
         return None, None, None
@@ -463,9 +449,7 @@ def get_jobs() -> Any:
             # Hide retry firings — they're visible only via the chain
             # Job's modal Attempts dropdown. The visibility rule lives
             # in ``jobs.is_user_visible_job`` so the Job Statistics KPI
-            # tile (``JobManager.get_stats``) and this list stay in lock-step;
-            # otherwise discussion #239 repeats — the queue collapses
-            # children but the KPI keeps counting them.
+            # tile (``JobManager.get_stats``) and this list stay in lock-step.
             all_jobs = [j for j in all_jobs if is_user_visible_job(j)]
 
         # This is a history notice, independent of the current page or queue filters.
@@ -611,12 +595,8 @@ def get_chain_attempts(chain_id: str) -> Any:
     if chain is None or not chain.config.get("is_retry_chain"):
         return jsonify({"error": "Not a retry-chain job"}), 404
 
-    # Post-2026-05-13 retry children: ``is_retry=True`` + ``parent_job_id``.
-    # Legacy children (created by the deleted per-file retry queue):
-    # ``is_retry_attempt=True`` + ``parent_chain_id``. Walk both so the
-    # Attempts modal still works for chains created before the refactor.
-    # Dedup by Job ID guards against a row that happens to carry both
-    # flag pairs (migration path overlap).
+    # A retry child has ``is_retry`` + ``parent_job_id``; rows saved by older versions have
+    # ``is_retry_attempt`` + ``parent_chain_id``. Walk both, deduped by id for a row carrying both pairs.
     def _is_child(j):
         cfg = j.config or {}
         if cfg.get("is_retry") and cfg.get("parent_job_id") == chain_id:
@@ -1985,22 +1965,9 @@ def get_worker_statuses():
        workers from the saved config using the SAME 1-based ID
        scheme the dispatcher will use. When the real force-emit
        lands, same keys are updated in place; no DOM swap.
-    3. No job running — fall back to the legacy dispatcher pool
-       (which itself falls through to ``_build_idle_workers_from_config``
-       when no pool exists).
-
-    History:
-    * Commit 49dcd7b added a "return [] during running job" gate
-      to avoid mixing legacy 0-based fallback IDs with multi-server
-      1-based IDs at dispatch start (the "cards jumping" symptom).
-    * That gate left the panel BLANK for
-      tens of seconds during enumeration of large libraries. The
-      user reported "kick off a jelly full lib scan on shows, the
-      workers disappear, cancel the job and they come back."
-    * This rewrite resolves both: synth idle uses the same 1-based
-      IDs the dispatcher emits, so no flip; the panel is never
-      blank during a running job; legacy fallback still serves the
-      idle-app case identically.
+    3. No job running — ask the dispatcher's pool (which itself falls
+       through to ``_build_idle_workers_from_config`` when no pool
+       exists).
     """
     try:
         job_manager = get_job_manager()
