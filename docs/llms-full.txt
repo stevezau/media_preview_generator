@@ -2479,7 +2479,7 @@ How a file is decided:
   - A proof is one of these: IntroDB or TheIntroDB (they count as one), SkipDB, the file's own "Intro" chapter, a
     server's own marker, the same sound in the show's other episodes (in at least three, or in two that have it as
     their own intro), or a title card with only the show's name on screen. An intro that rests on the card has to end
-    at least 30 seconds before the credits.
+    at least 2 minutes before the credits.
   - Two answers whose starts and ends are both within 0.06 seconds count as one, because one database copied the other.
   - Such an intro also replaces an earlier one that rests on an intro chapter alone, or on a 10 to 20 second opening
     that season audio alone found.

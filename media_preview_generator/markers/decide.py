@@ -241,8 +241,9 @@ LATE_SOURCES_REASON = "two separate sources agree on an intro later in the file:
 LATE_INTRO_NOTE = "an intro later in the file"
 # A late intro where season audio read the show's name on a card of its own at a listing.
 LATE_NAME_REASON = "the show's name is on screen where an intro is listed"
-# A title card this close before the credits is the end title (Foe: the name, then the credits).
-END_TITLE_BEFORE_CREDITS_MS = 30_000
+# A title card this close before the credits is the end title (Foe: the name, then the credits; The Bad Guy S01E01: the
+# name, the next episode's trailer, then the credits).
+END_TITLE_BEFORE_CREDITS_MS = 120_000
 # An intro whose every answer is refused only for starting after 35% of the file, and nothing else proves it.
 LATE_NEEDS_PROOF_REASON = "an intro after 35% of the file needs a second proof"
 # Two answers of different groups whose starts and ends are both this close are one proof: one database copied the

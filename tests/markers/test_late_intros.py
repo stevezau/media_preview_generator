@@ -315,7 +315,9 @@ class TestTheShowsNameOnScreen:
         both = [intro(S.THEINTRODB, *at(40)), intro(S.SKIPDB, at(40)[0] + 500, at(40)[1])]
         assert late(both, named=self.CARD).reason.startswith(LATE_SOURCES_REASON)
 
-    @pytest.mark.parametrize(("gap_ms", "decided"), [(0, False), (-1, False), (END_TITLE_BEFORE_CREDITS_MS, True)])
+    @pytest.mark.parametrize(
+        ("gap_ms", "decided"), [(0, False), (-1, False), (35_000, False), (END_TITLE_BEFORE_CREDITS_MS, True)]
+    )
     def test_the_end_title_isnt_an_intro(self, gap_ms, decided):
         start, end = at(90, 10_000)
         card = Candidate(T.INTRO, start, end, S.SEASON_AUDIO, shows_name=True)
