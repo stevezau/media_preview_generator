@@ -403,17 +403,14 @@ def cleanup_orphaned_outputs(
             # basename would wipe the previews we just published. The
             # canonical_path equality check below catches the most
             # common case (Radarr's payload echoes movieFile.path);
-            # the exists() check covers path-mapping edge cases.
-            try:
-                if os.path.exists(old_path):
-                    logger.debug(
-                        "Cleanup: skipping deleted_path {!r} because it still exists on disk "
-                        "(in-place upgrade, not a true deletion).",
-                        old_path,
-                    )
-                    continue
-            except OSError as exc:
-                logger.debug("Cleanup: stat({!r}) failed: {}", old_path, exc)
+            # the lexists() check covers path-mapping edge cases, and
+            # a link whose target is offline.
+            if os.path.lexists(old_path):
+                logger.debug(
+                    "Cleanup: skipping deleted_path {!r} because it still exists on disk "
+                    "(in-place upgrade, not a true deletion).",
+                    old_path,
+                )
                 continue
             old_folder = Path(old_path).parent
             candidate_basename = Path(old_path).stem
@@ -518,14 +515,30 @@ def cleanup_orphaned_outputs(
 
 
 def _list_media_files(folder: Path) -> list[Path]:
-    """Return regular files directly under ``folder`` that could be a source video (no recursion).
+    """Return everything directly under ``folder`` that could be a source video (no recursion).
 
-    Deny-list on purpose: a file with an unrecognised extension counts as media, so the
-    orphan sweep never deletes the sidecars of a video format it has not heard of.
+    Only the folder's own listing decides. Asking for each file would call a video gone when it can't be reached right
+    now (a link whose target is offline, a stale network handle, an I/O error), and its previews would be deleted.
+    Deny-list on purpose too: a file with an unrecognised extension counts as media, so the orphan sweep never deletes
+    the sidecars of a video format it has not heard of.
+
+    Raises:
+        OSError: The folder can't be listed.
     """
-    if not folder.exists():
-        return []
-    return [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() not in _NON_MEDIA_EXTS]
+    with os.scandir(folder) as entries:
+        return [
+            Path(entry.path)
+            for entry in entries
+            if os.path.splitext(entry.name)[1].lower() not in _NON_MEDIA_EXTS and not _is_folder(entry)
+        ]
+
+
+def _is_folder(entry: os.DirEntry[str]) -> bool:
+    """Whether a listed entry is itself a folder; a link to one, or an entry whose kind can't be read, isn't."""
+    try:
+        return entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
 
 
 def _orphan_source_basename(artifact: Path, adapter: OutputAdapter) -> str:

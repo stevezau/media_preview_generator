@@ -12,14 +12,16 @@ Matrix coverage per .claude/rules/testing.md:
 
 from __future__ import annotations
 
+import errno
 import unicodedata
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.processing.multi_server import cleanup_orphaned_outputs
+from media_preview_generator.processing.multi_server import _list_media_files, cleanup_orphaned_outputs
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
 
@@ -661,3 +663,84 @@ class TestCleanupBuildsOnlySidecarFormats:
 
         assert removed == [orphan], "the Emby server's own cleanup must still run"
         assert [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"] == []
+
+
+class TestUnreachableVideosKeepTheirPreviews:
+    """A symlink library (debrid, rclone) can lose some targets for a while, and a stale network handle or an I/O error
+    makes an ordinary file unreadable: each is still listed in its folder, so its previews stay."""
+
+    @staticmethod
+    def _season(tmp_path: Path) -> tuple[Path, list[Path]]:
+        """E01 with its target on disk, E02 without, and E02's previews."""
+        season = _mkdir(tmp_path / "Show" / "Season 01")
+        (season / "Show E01.mkv").symlink_to(_touch(tmp_path / "cloud" / "Show E01.mkv"))
+        (season / "Show E02.mkv").symlink_to(tmp_path / "cloud" / "offline" / "Show E02.mkv")
+        previews = [
+            _touch(season / "Show E02-320-10.bif"),
+            _touch(season / "Show E02-320-10.bif.meta"),
+            _mkdir(season / "Show E02.trickplay"),
+        ]
+        return season, previews
+
+    def test_the_sweep_keeps_the_previews_of_a_link_whose_target_is_offline(self, tmp_path, mock_config):
+        season, previews = self._season(tmp_path)
+        orphan = _mkdir(season / "Gone.trickplay")
+
+        removed = cleanup_orphaned_outputs(
+            str(season / "Show E01.mkv"),
+            deleted_paths=None,
+            registry=_make_registry_with_servers(["emby", "jellyfin"]),
+            config=mock_config,
+        )
+
+        assert removed == [orphan]
+        assert all(path.exists() for path in previews)
+
+    @pytest.mark.parametrize("deleted", ["Show E02.mkv", "Show E02.avi"], ids=["the-link-itself", "older-container"])
+    def test_a_deleted_path_never_costs_an_offline_link_its_previews(self, tmp_path, mock_config, deleted):
+        season, previews = self._season(tmp_path)
+        elsewhere = _touch(tmp_path / "Show" / "Season 02" / "Show E09.mkv")
+
+        removed = cleanup_orphaned_outputs(
+            str(elsewhere),
+            deleted_paths=[str(season / deleted)],
+            registry=_make_registry_with_servers(["emby", "jellyfin"], library=tmp_path / "Show"),
+            config=mock_config,
+        )
+
+        assert removed == []
+        assert all(path.exists() for path in previews)
+
+    def test_a_file_that_cannot_be_read_still_counts_as_there(self, tmp_path, mock_config, monkeypatch):
+        """``is_file`` answers False for a stale handle or an I/O error (every error from Python 3.14 on)."""
+        _touch(tmp_path / "Show E01.mkv")
+        _touch(tmp_path / "Show E02.mkv")
+        preview = _touch(tmp_path / "Show E02-320-10.bif")
+        real_is_file = Path.is_file
+        monkeypatch.setattr(
+            Path, "is_file", lambda self, **kw: self.name != "Show E02.mkv" and real_is_file(self, **kw)
+        )
+
+        removed = cleanup_orphaned_outputs(
+            str(tmp_path / "Show E01.mkv"),
+            deleted_paths=None,
+            registry=_make_registry_with_servers(["emby"]),
+            config=mock_config,
+        )
+
+        assert removed == []
+        assert preview.exists()
+
+    def test_an_entry_whose_kind_cannot_be_told_counts_as_a_video(self, tmp_path, monkeypatch):
+        """Some network folders list names without their kind, so telling a folder from a file asks the server."""
+        listing = MagicMock()
+        listing.__enter__.return_value = [
+            SimpleNamespace(
+                name="Show E02.mkv",
+                path=str(tmp_path / "Show E02.mkv"),
+                is_dir=MagicMock(side_effect=OSError(errno.ESTALE, "Stale file handle")),
+            )
+        ]
+        monkeypatch.setattr("media_preview_generator.processing.multi_server.os.scandir", lambda folder: listing)
+
+        assert _list_media_files(tmp_path) == [tmp_path / "Show E02.mkv"]
