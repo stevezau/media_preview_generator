@@ -687,7 +687,7 @@ def _fsync_tree(root: Path) -> None:
 
     Ensures a crash after the rename leaves durable files on disk.
     Non-fatal on filesystems without fsync support (e.g. Windows, some
-    FUSE mounts) — a warning gets logged and publish proceeds.
+    FUSE mounts): the failure is logged at debug and publish proceeds.
     """
     try:
         for dirpath, _dirnames, filenames in os.walk(root):

@@ -2,12 +2,11 @@
 
 Background — what problem this solves:
 
-The frame cache (process-wide, 10-min TTL) coalesces *concurrent* webhooks
-for the same file. But when webhooks for the same file arrive *minutes
-apart* (Sonarr fires immediately on import; Plex's own webhook fires
-after its periodic library scan, often 30+ minutes later), the second
-webhook arrives after the cache has expired. Today we re-extract frames
-even though all publishers' outputs already exist on disk — wasted work.
+The process-wide frame cache coalesces *concurrent* webhooks for the same
+file. Webhooks for one file can also arrive far apart (Sonarr fires on import;
+Plex's own webhook fires after its periodic library scan). A webhook that
+arrives after the frame cache expired skips FFmpeg because the outputs exist
+and their notes match the file.
 
 Worse, if a user *replaces* the source file (Sonarr "upgrade" pulls a
 higher-quality copy), the existing outputs are now stale. Plain
