@@ -969,7 +969,7 @@ def test_unchanged_pause_reason_writes_no_file_or_backup(tmp_path):
     assert timestamped_backups(str(path)) == backups
 
 
-def test_a_global_pause_change_logs_one_app_line_and_a_repeat_none(tmp_path):
+def test_a_pause_change_logs_one_line_in_the_apps_own_words_and_a_repeat_none(tmp_path):
     from loguru import logger
 
     from media_preview_generator.web.settings_manager import SettingsManager
@@ -982,13 +982,21 @@ def test_a_global_pause_change_logs_one_app_line_and_a_repeat_none(tmp_path):
         sm.set_processing_pause_reason("manual", True)
         sm.set_processing_pause_reason("manual", False)
         sm.set_processing_pause_reason("quiet_hours", True)
+        sm.set_processing_pause_reason("manual", True)
+        sm.set_processing_pause_reason("quiet_hours", False)
+        sm.set_processing_pause_reason("quiet_hours", True)
+        sm.set_processing_pause_reason("manual", False)
         sm.set_processing_pause_reason("quiet_hours", False)
     finally:
         logger.remove(sink)
 
     assert [line for line in lines if "rocessing" in line] == [
-        "Processing paused (manual hold added)",
-        "Processing resumed (manual hold cleared)",
-        "Processing paused (quiet_hours hold added)",
-        "Processing resumed (quiet_hours hold cleared)",
+        "Processing paused (Pause all)",
+        "Processing resumed (Pause all ended)",
+        "Processing paused (Pause schedule)",
+        "Processing stays paused (Pause all; Pause schedule is still on)",
+        "Processing stays paused (Pause schedule ended; Pause all is still on)",
+        "Processing stays paused (Pause schedule; Pause all is still on)",
+        "Processing stays paused (Pause all ended; Pause schedule is still on)",
+        "Processing resumed (Pause schedule ended)",
     ]
