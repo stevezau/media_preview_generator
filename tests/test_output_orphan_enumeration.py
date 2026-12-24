@@ -15,8 +15,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from media_preview_generator.output.base import BifBundle, OutputAdapter
-from media_preview_generator.output.emby_sidecar import EmbyBifAdapter
+from media_preview_generator.output.emby_sidecar import EmbyBifAdapter, parse_sidecar_name
 from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
 
 
@@ -173,6 +175,55 @@ class TestEmbySidecarOrphanEnumeration:
         adapter2 = EmbyBifAdapter()
         assert adapter2.list_orphans_in_folder(tmp_path, {"Movie-Title-Sub"}) == []
 
+    @pytest.mark.parametrize("name", ["clip-²-10.bif", "clip-320-²0.bif", "clip-٣٢٠-10.bif"])
+    def test_a_size_in_other_digits_is_someone_elses_file(self, tmp_path, name):
+        """``str.isdigit`` accepts these; this app only ever writes 0 to 9."""
+        _touch(tmp_path / name)
+        assert EmbyBifAdapter().list_orphans_in_folder(tmp_path, set()) == []
+
+
+class TestSidecarNames:
+    @pytest.mark.parametrize(
+        ("name", "parsed"),
+        [
+            ("Movie-320-10.bif", ("Movie", 320, 10)),
+            ("Movie-Title-Sub-320-10.bif", ("Movie-Title-Sub", 320, 10)),
+            ("Movie-2-320-10.bif", ("Movie-2", 320, 10)),
+            ("Movie.bif", None),
+            ("Movie-320.bif", None),
+            ("-320-10.bif", None),
+            ("Movie-320-10.bif.meta", None),
+            ("Movie-320-10.bif.bak", None),
+            ("Movie-²-10.bif", None),
+            ("Movie-٣-10.bif", None),
+        ],
+    )
+    def test_parses_only_the_names_this_app_writes(self, name, parsed):
+        assert parse_sidecar_name(name) == parsed
+
+    def test_parsing_reverses_the_name_the_adapter_builds(self):
+        path = EmbyBifAdapter.sidecar_path("/m/Movie - 1-2 (2024).mkv", width=480, frame_interval=5)
+        assert parse_sidecar_name(path.name) == ("Movie - 1-2 (2024)", 480, 5)
+
+
+class TestSourceStem:
+    """Which video an artifact was made for. A clean-up compares this with the videos it can see before it deletes."""
+
+    @pytest.mark.parametrize(
+        ("adapter", "name", "stem"),
+        [
+            (EmbyBifAdapter(), "Movie-A-320-10.bif", "Movie-A"),
+            (EmbyBifAdapter(), "Movie-A-320-10.bif.meta", "Movie-A"),
+            (EmbyBifAdapter(), "Movie-A.bif", ""),
+            (EmbyBifAdapter(), "Movie-A.trickplay", ""),
+            (JellyfinTrickplayAdapter(), "Movie.A.trickplay", "Movie.A"),
+            (JellyfinTrickplayAdapter(), "Movie-A-320-10.bif", ""),
+            (JellyfinTrickplayAdapter(), ".Movie.trickplay.staging", ""),
+        ],
+    )
+    def test_names_the_video_or_nothing(self, adapter, name, stem):
+        assert adapter.source_stem(Path("/m") / name) == stem
+
 
 # ---------------------------------------------------------------------------
 # Base class default
@@ -207,3 +258,4 @@ class TestBaseAdapterDefault:
 
         adapter = _BareAdapter()
         assert adapter.list_orphans_in_folder(tmp_path, set()) == []
+        assert adapter.source_stem(tmp_path / "Movie.trickplay") == ""

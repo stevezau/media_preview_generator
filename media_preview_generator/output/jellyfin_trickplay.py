@@ -318,6 +318,10 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         """
         return JellyfinTrickplayAdapter.trickplay_dir(canonical_path) / f"{int(width)} - {int(tile_w)}x{int(tile_h)}"
 
+    def source_stem(self, artifact: Path) -> str:
+        """Return ``<basename>`` of a ``<basename>.trickplay`` folder, ``""`` for any other name."""
+        return artifact.stem if artifact.suffix == ".trickplay" else ""
+
     def list_orphans_in_folder(self, folder: Path, live_basenames: set[str]) -> list[Path]:
         """Enumerate ``<stem>.trickplay/`` directories whose source video is gone.
 
@@ -346,7 +350,7 @@ class JellyfinTrickplayAdapter(OutputAdapter):
             # like SMB / FAT that don't honour the ``.`` convention).
             if path.name.startswith("."):
                 continue
-            if path.stem in live_basenames:
+            if self.source_stem(path) in live_basenames:
                 continue
             orphans.append(path)
         return orphans

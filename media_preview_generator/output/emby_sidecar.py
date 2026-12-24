@@ -27,6 +27,10 @@ from ..servers.base import MediaServer
 from .base import BifBundle, OutputAdapter
 from .journal import _meta_path_for
 
+# ``<basename>-<width>-<interval>.bif``. The basename may hold dashes and numbers of its own, so the last two numbers
+# are the size. ASCII digits only: that is all this app writes, and a name with others belongs to someone else.
+_SIDECAR_NAME = re.compile(r"(?P<stem>.+)-(?P<width>[0-9]+)-(?P<interval>[0-9]+)\.bif", re.DOTALL)
+
 # Short hashed staging names, with an optional 32-hex UUID for concurrent writes.
 # Keep accepting the legacy fixed name so interrupted writes from older releases are swept.
 _BIF_TEMP_NAME = re.compile(r"\.[0-9a-f]{16}(?:\.[0-9a-f]{32})?\.bif-tmp")
@@ -34,6 +38,19 @@ _BIF_TEMP_NAME = re.compile(r"\.[0-9a-f]{16}(?:\.[0-9a-f]{32})?\.bif-tmp")
 # A write updates its temp file's mtime as it goes and finishes in seconds, so one untouched this long was left by a
 # crash. Younger ones may belong to another worker writing a sibling video's BIF in the same folder right now.
 _STALE_WRITE_TEMP_SECONDS = 3600
+
+
+def parse_sidecar_name(name: str) -> tuple[str, int, int] | None:
+    """Take a sidecar file name apart: the reverse of :meth:`EmbyBifAdapter.sidecar_path`.
+
+    Args:
+        name: A file name, without its folder.
+
+    Returns:
+        ``(basename of the video, width, interval)``, or ``None`` when this app doesn't write such a name.
+    """
+    match = _SIDECAR_NAME.fullmatch(name)
+    return (match["stem"], int(match["width"]), int(match["interval"])) if match else None
 
 
 class EmbyBifAdapter(OutputAdapter):
@@ -75,10 +92,7 @@ class EmbyBifAdapter(OutputAdapter):
         item_id: str | None,
     ) -> list[Path]:
         """Return ``[<media_dir>/<basename>-<width>-<interval>.bif]``."""
-        media_path = Path(bundle.canonical_path)
-        basename = media_path.stem  # without extension
-        sidecar = media_path.parent / f"{basename}-{self._width}-{self._frame_interval}.bif"
-        return [sidecar]
+        return [self.sidecar_path(bundle.canonical_path, width=self._width, frame_interval=self._frame_interval)]
 
     def publish(self, bundle: BifBundle, output_paths: list[Path], item_id: str | None = None) -> None:
         """Pack ``bundle.frame_dir`` into a BIF at the sidecar path.
@@ -157,16 +171,16 @@ class EmbyBifAdapter(OutputAdapter):
         Only on publish: the folder is being written anyway, while listing it for every already-current file during
         a scan would cost a network round trip each.
         """
-        prefix = f"{basename}-"
         try:
-            candidates = list(sidecar.parent.glob(f"{glob.escape(prefix)}*.bif"))
+            candidates = list(sidecar.parent.glob(f"{glob.escape(basename)}-*.bif"))
         except OSError:
             return
         for path in candidates:
-            size = path.name[len(prefix) : -len(".bif")].split("-")
-            if len(size) != 2 or not all(part.isascii() and part.isdecimal() for part in size):
+            parsed = parse_sidecar_name(path.name)
+            if parsed is None:
                 continue
-            if (int(size[0]), int(size[1])) in self._keep_sizes:
+            stem, width, interval = parsed
+            if stem != basename or (width, interval) in self._keep_sizes:
                 continue
             meta = _meta_path_for(path)
             if not meta.is_file():
@@ -185,14 +199,19 @@ class EmbyBifAdapter(OutputAdapter):
 
     @staticmethod
     def sidecar_path(canonical_path: str, *, width: int, frame_interval: int) -> Path:
-        """Public helper used by tests + future read-side code (BIF viewer).
+        """Return the sidecar path for the given media path, width and interval.
 
-        Returns the Emby sidecar path that *would* be written for the given
-        media path / width / interval, without instantiating an adapter.
+        The one place the name is built: the adapter publishes to it, and the code that shows, counts or deletes
+        previews looks there. :func:`parse_sidecar_name` is its reverse.
         """
         media_path = Path(canonical_path)
         basename = media_path.stem
         return media_path.parent / f"{basename}-{int(width)}-{int(frame_interval)}.bif"
+
+    def source_stem(self, artifact: Path) -> str:
+        """Return the video's basename from a sidecar's name or its ``.meta`` note's, ``""`` for any other name."""
+        parsed = parse_sidecar_name(artifact.name.removesuffix(".meta"))
+        return parsed[0] if parsed else ""
 
     def list_orphans_in_folder(self, folder: Path, live_basenames: set[str]) -> list[Path]:
         """Enumerate ``<basename>-<W>-<I>.bif`` (and ``.bif.meta``) sidecars
@@ -217,22 +236,14 @@ class EmbyBifAdapter(OutputAdapter):
         for path in entries:
             if not path.is_file():
                 continue
-            # Filename pattern: ``<basename>-<W>-<I>.bif``. Strip the
-            # ``-<W>-<I>.bif`` suffix to recover the original media
-            # basename. Two trailing ``-NUMBER`` segments before ``.bif``
-            # signal a managed sidecar; anything else is a foreign file
-            # and we leave it alone.
-            stem = path.stem  # ``<basename>-<W>-<I>``
-            parts = stem.rsplit("-", 2)
-            if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
-                continue
-            base = parts[0]
-            if not base or base in live_basenames:
+            # A name that doesn't end in a size is a foreign file: leave it alone.
+            stem = self.source_stem(path)
+            if not stem or stem in live_basenames:
                 continue
             orphans.append(path)
             # Sibling .meta journal — only return it if it actually
             # exists (the journal is best-effort and may be missing).
-            meta = path.with_suffix(path.suffix + ".meta")
+            meta = _meta_path_for(path)
             if meta.exists():
                 orphans.append(meta)
         return orphans

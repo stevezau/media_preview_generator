@@ -125,6 +125,16 @@ class OutputAdapter(ABC):
         del folder
         return []
 
+    def source_stem(self, artifact: Path) -> str:
+        """Return the name, without extension, of the video ``artifact`` was made for.
+
+        The reverse of the name an adapter builds beside the media, so whatever deletes an artifact can check first
+        that its video is really gone. ``""`` for a name this adapter doesn't write there, which is the default:
+        an adapter that writes elsewhere has no such names.
+        """
+        del artifact
+        return ""
+
     def list_orphans_in_folder(self, folder: Path, live_basenames: set[str]) -> list[Path]:
         """Return adapter-owned artifact paths in ``folder`` whose source
         media basename is no longer in ``live_basenames``.
