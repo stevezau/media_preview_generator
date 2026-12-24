@@ -521,7 +521,7 @@ docker rm media-preview-generator
 # Re-run your docker run command
 ```
 
-`/config/settings.json` is kept, so server connections, worker groups and schedules come back when you re-run the container.
+The `/config` folder is kept, so server connections, worker groups and schedules come back when you re-run the container.
 
 ### Image tags
 
