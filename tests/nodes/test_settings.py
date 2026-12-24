@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from media_preview_generator.nodes import settings as ns
+from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, SchemaDowngradeError, run_migrations
 from media_preview_generator.web.settings_manager import NodesConflict, SettingsManager
 
 
@@ -277,6 +280,13 @@ class TestValidateNodes:
         assert err == "" and nodes == [a]
 
 
+def _settings_json(nodes, *, revision=3, schema_version=_CURRENT_SCHEMA_VERSION):
+    """A settings.json as this app version writes it, holding nodes edited by hand."""
+    return json.dumps(
+        {"_schema_version": schema_version, "_env_migrated": True, "nodes": nodes, "nodes_revision": revision}
+    )
+
+
 class TestSettingsManagerNodes:
     def test_update_nodes_bumps_the_revision_and_refuses_a_stale_editor(self, tmp_path):
         sm = SettingsManager(str(tmp_path))
@@ -290,8 +300,6 @@ class TestSettingsManagerNodes:
 
     @pytest.mark.parametrize("hand_edited", [None, "3", 2.5, True, []])
     def test_a_hand_edited_revision_that_isnt_a_whole_number_counts_as_zero(self, tmp_path, hand_edited):
-        import json
-
         (tmp_path / "settings.json").write_text(json.dumps({"nodes_revision": hand_edited}))
         sm = SettingsManager(str(tmp_path))
         record, _ = ns.validate_node(_post(), existing=None, others=[])
@@ -301,10 +309,8 @@ class TestSettingsManagerNodes:
         assert sm.update_nodes([record], expected_revision=1) == 2
 
     def test_a_node_written_by_hand_without_an_id_is_given_one_that_is_saved(self, tmp_path):
-        import json
-
         hand_written = {"name": "nuc", "url": "http://nuc.lan:9494", "key": "k" * 24, "enabled": True}
-        (tmp_path / "settings.json").write_text(json.dumps({"nodes": [hand_written], "nodes_revision": 4}))
+        (tmp_path / "settings.json").write_text(_settings_json([hand_written], revision=4))
 
         sm = SettingsManager(str(tmp_path))
 
@@ -316,15 +322,36 @@ class TestSettingsManagerNodes:
         other, _ = ns.validate_node(_post(name="other"), existing=None, others=sm.nodes)
         assert sm.update_nodes([*sm.nodes, other]) == 6
 
+    def test_a_newer_versions_file_is_refused_without_being_changed(self, tmp_path):
+        """A node record this version finds wrong can be right for the version that wrote it."""
+        written = _settings_json([{"name": "nuc", "url": 5}], schema_version=_CURRENT_SCHEMA_VERSION + 1)
+        (tmp_path / "settings.json").write_text(written)
+
+        with pytest.raises(SchemaDowngradeError):
+            run_migrations(SettingsManager(str(tmp_path)))
+
+        assert (tmp_path / "settings.json").read_text() == written
+        assert [path.name for path in tmp_path.iterdir()] == ["settings.json"]
+
+    def test_an_older_versions_file_is_copied_as_it_was_and_its_upgrade_saves_the_repair(self, tmp_path):
+        older = _CURRENT_SCHEMA_VERSION - 1
+        written = _settings_json([{"name": "nuc", "url": "http://nuc.lan:9494", "key": "k"}], schema_version=older)
+        (tmp_path / "settings.json").write_text(written)
+
+        sm = SettingsManager(str(tmp_path))
+        run_migrations(sm)
+
+        assert (tmp_path / f"settings.json.pre-v{older}.bak").read_text() == written
+        assert len(sm.nodes[0]["id"]) == 32
+        assert SettingsManager(str(tmp_path)).nodes == sm.nodes  # the same id after a restart
+
     def test_a_node_copied_by_hand_with_the_same_id_gets_its_own_that_is_saved(self, tmp_path):
         """The copy kept the first record's id: the registry listed only the first, and every save of the node list
         was refused "Node id ... is used twice"."""
-        import json
-
         first, _ = ns.validate_node(_post(), existing=None, others=[])
         first["node_uid"] = "uid-of-nuc"
         copied = {**first, "name": "nas", "url": "http://nas.lan:9494", "key": "k-456"}
-        (tmp_path / "settings.json").write_text(json.dumps({"nodes": [first, copied], "nodes_revision": 3}))
+        (tmp_path / "settings.json").write_text(_settings_json([first, copied]))
 
         sm = SettingsManager(str(tmp_path))
 
@@ -340,12 +367,8 @@ class TestSettingsManagerNodes:
     @pytest.mark.parametrize("hand_written", ["false", "true", "off", 0, None])
     def test_a_hand_written_switch_that_isnt_true_or_false_turns_the_node_off(self, tmp_path, hand_written):
         """Read as it was, "false" in quotes counted as on: a node meant to be off was checked and sent work."""
-        import json
-
         first, _ = ns.validate_node(_post(), existing=None, others=[])
-        (tmp_path / "settings.json").write_text(
-            json.dumps({"nodes": [{**first, "enabled": hand_written}], "nodes_revision": 3})
-        )
+        (tmp_path / "settings.json").write_text(_settings_json([{**first, "enabled": hand_written}]))
 
         sm = SettingsManager(str(tmp_path))
 
@@ -356,13 +379,11 @@ class TestSettingsManagerNodes:
     @pytest.mark.parametrize("hand_written", [9494, None, "missing"])
     def test_a_hand_written_address_that_isnt_text_is_cleared(self, tmp_path, hand_written):
         """Read as it was, asking the node anything (its log, a Test access) failed with an error page."""
-        import json
-
         first, _ = ns.validate_node(_post(), existing=None, others=[])
         record = {**first, "url": hand_written}
         if hand_written == "missing":
             del record["url"]
-        (tmp_path / "settings.json").write_text(json.dumps({"nodes": [record], "nodes_revision": 3}))
+        (tmp_path / "settings.json").write_text(_settings_json([record]))
 
         sm = SettingsManager(str(tmp_path))
 
@@ -373,13 +394,11 @@ class TestSettingsManagerNodes:
     @pytest.mark.parametrize("hand_written", [9494, None, "missing"], ids=["number", "null", "missing"])
     def test_a_hand_written_key_that_isnt_text_is_cleared(self, tmp_path, hand_written, monkeypatch):
         """Read as it was, asking the node for its log failed with an error page."""
-        import json
-
         first, _ = ns.validate_node(_post(), existing=None, others=[])
         record = {**first, "key": hand_written}
         if hand_written == "missing":
             del record["key"]
-        (tmp_path / "settings.json").write_text(json.dumps({"nodes": [record], "nodes_revision": 3}))
+        (tmp_path / "settings.json").write_text(_settings_json([record]))
 
         sm = SettingsManager(str(tmp_path))
 
@@ -394,12 +413,8 @@ class TestSettingsManagerNodes:
     def test_hand_written_folder_mappings_that_arent_a_list_are_cleared(self, tmp_path, hand_written):
         """Read as they were, the Nodes page showed text as one mapping per character, and every save of the node was
         refused "path_mappings must be a list"."""
-        import json
-
         first, _ = ns.validate_node(_post(), existing=None, others=[])
-        (tmp_path / "settings.json").write_text(
-            json.dumps({"nodes": [{**first, "path_mappings": hand_written}], "nodes_revision": 3})
-        )
+        (tmp_path / "settings.json").write_text(_settings_json([{**first, "path_mappings": hand_written}]))
 
         sm = SettingsManager(str(tmp_path))
 
@@ -409,8 +424,6 @@ class TestSettingsManagerNodes:
         assert err == "" and record["path_mappings"] == []
 
     def test_a_switch_that_is_true_or_false_is_left_alone(self, tmp_path):
-        import json
-
         first, _ = ns.validate_node(_post(), existing=None, others=[])
         (tmp_path / "settings.json").write_text(json.dumps({"nodes": [first], "nodes_revision": 3}))
 
@@ -419,8 +432,6 @@ class TestSettingsManagerNodes:
         assert sm.nodes == [first] and sm.nodes_revision == 3
 
     def test_a_bad_record_written_by_hand_holds_up_only_a_change_to_itself(self, tmp_path):
-        import json
-
         bad = {"id": "bad1", "name": "nas", "url": "not an address", "key": "k" * 24, "enabled": True}
         (tmp_path / "settings.json").write_text(json.dumps({"nodes": [bad]}))
         sm = SettingsManager(str(tmp_path))
@@ -435,8 +446,6 @@ class TestSettingsManagerNodes:
     def test_the_id_the_node_reports_is_still_recorded_on_a_bad_record_written_by_hand(self, tmp_path):
         """Without it a Plex database node's requests never name the saved id, so another machine at the address
         isn't refused."""
-        import json
-
         bad = {"id": "bad1", "node_uid": None, "name": "nas‏", "url": "http://nas:9494", "key": "k" * 24}
         (tmp_path / "settings.json").write_text(json.dumps({"nodes": [bad]}))
         sm = SettingsManager(str(tmp_path))

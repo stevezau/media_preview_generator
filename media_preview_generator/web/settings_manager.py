@@ -125,13 +125,12 @@ class SettingsManager:
         self._repair_hand_written_nodes()
 
     def _repair_hand_written_nodes(self) -> None:
-        """Repair node records written into settings.json by hand that would otherwise misbehave, and save them.
+        """Repair node records written into settings.json by hand that would otherwise misbehave.
 
         A record without an ``id``, or with one an earlier record has (a block copied by hand), gets an id of its own:
         without one the record is never checked or listed on the Nodes page, and every save of the node list is
-        refused. The id is saved at once so it stays the same across restarts (worker group members and Plex servers
-        point at it). A copy's recorded node id is dropped too: it was learnt at the record it was copied from, and
-        is recorded again when the node answers.
+        refused. A copy's recorded node id is dropped too: it was learnt at the record it was copied from, and is
+        recorded again when the node answers.
 
         An on/off switch that isn't ``true`` or ``false`` (``"false"`` typed in quotes) is turned off: read as it
         was, any text counted as on, so a node meant to be off was checked and sent work.
@@ -142,6 +141,11 @@ class SettingsManager:
 
         Folder mappings that aren't a list are cleared to none, to be entered again: read as they were, the Nodes page
         showed text as one mapping per character, and no save of the node was accepted.
+
+        The repairs are saved at once, so an id stays the same across restarts (worker group members and Plex servers
+        point at it), but only into a file of this app version's schema. An older file is saved by its upgrade, after
+        the pre-upgrade copy of the file as the old version wrote it; a newer one is refused and stays as it is
+        (``upgrade.run_migrations``).
         """
         raw = self._settings.get("nodes")
         if not isinstance(raw, list):
@@ -207,6 +211,10 @@ class SettingsManager:
                 "Nodes page.",
                 ", ".join(unmapped),
             )
+        from ..upgrade import _CURRENT_SCHEMA_VERSION
+
+        if self._settings.get("_schema_version") != _CURRENT_SCHEMA_VERSION:
+            return
         try:
             self._save()
         except Exception:
