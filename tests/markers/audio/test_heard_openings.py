@@ -1261,6 +1261,12 @@ class TestAShortTitleSoundMostOfTheSeasonPlays:
     def test_a_logo_at_the_start_of_the_file_isnt_the_titles(self, late):
         assert self._answer(late, 5, (0.0, 19.0), 5.0, at_s=8.0) is None
 
+    def test_the_other_episodes_own_intros_go_first(self, late, monkeypatch):
+        """The White Lotus S03E03: they tell the whole titles, of which the listing holds the second half."""
+        whole = Candidate(MarkerType.INTRO, 270_000, 308_000, Source.SEASON_AUDIO)
+        monkeypatch.setattr(season, "known_titles", lambda *_args: whole)
+        assert self._answer(late, 5, (290.0, 309.0), 8.0) is None
+
 
 class TestTheNameWhereAnIntroIsListedLate:
     """Scorpion S04E03: no other episode has the sound of what is listed after 35% of the file."""

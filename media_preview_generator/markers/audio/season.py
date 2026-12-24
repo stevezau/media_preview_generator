@@ -2498,12 +2498,14 @@ def listed_titles(
         elif (told := _where_two_agree(heard, MIN_HEARD_PAST_OPENING)) is None and heard:
             as_intro = _shared(ctx, rec, around, paths, past_opening=past_opening, as_their_intro=True)
             told = _where_two_agree(_where_heard(as_intro, span))
-        if told is None and (told := _where_most_agree(shared, span, own[0])) is not None and around != wider:
-            # What runs to the edge of what was compared goes on: the listing is timed on another release (Pokémon).
-            if told[0] - around[0] < SAME_SHIFT_MS or around[1] - told[1] < SAME_SHIFT_MS:
-                told = _where_most_agree(_shared(ctx, rec, wider, paths), span, own[0]) or told
         if told is None:
             told = _ending_as_known_titles(_known_titles_heard(ctx, rec).ends, span)
+        if told is None and known_titles(ctx, rec) is None:
+            told = _where_most_agree(shared, span, own[0])
+            # What runs to the edge of what was compared goes on: the listing is timed on another release (Pokémon).
+            at_the_edge = told is not None and min(told[0] - around[0], around[1] - told[1]) < SAME_SHIFT_MS
+            if at_the_edge and around != wider:
+                told = _where_most_agree(_shared(ctx, rec, wider, paths), span, own[0]) or told
         if told is None and before is not None and len({episode for episode, _ in shared}) < MIN_SEASON_OPENINGS:
             told = before.start_ms, before.end_ms
         if told is not None and (told[0] >= FILE_START_S * 1000 or told[1] - told[0] >= MIN_FILE_START_LENGTH_S * 1000):
