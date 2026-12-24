@@ -149,6 +149,37 @@ class TestPerServerExcludePaths:
         assert result.status is MultiServerStatus.NO_OWNERS
 
 
+class TestPublisherOrder:
+    """The order servers are published in, logged in and tried for a preview to reuse is the configured one."""
+
+    def test_matched_and_hinted_servers_come_in_configured_order(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _resolve_publishers
+
+        holds_it = [Library(id="1", name="Movies", remote_paths=(str(tmp_path / "movies"),), enabled=True)]
+        elsewhere = [Library(id="1", name="Movies", remote_paths=("/elsewhere",), enabled=True)]
+        # Enough servers that a set's order can't match by luck; every other one is known only from the caller's hint.
+        ids = [f"server-{n}" for n in range(12)]
+        registry = ServerRegistry.from_settings(
+            [
+                _server_config(
+                    server_id=server_id,
+                    server_type=ServerType.EMBY if n % 3 else ServerType.JELLYFIN,
+                    libraries=elsewhere if n % 2 else holds_it,
+                )
+                for n, server_id in enumerate(ids)
+            ]
+        )
+
+        publishers = _resolve_publishers(
+            str(tmp_path / "movies" / "Movie (2024)" / "Movie (2024).mkv"),
+            registry,
+            item_id_by_server={**{server_id: "7" for server_id in reversed(ids[1::2])}, "deleted-server": "9"},
+        )
+
+        assert [server.id for server, _adapter, _hint in publishers] == ids
+        assert [hint for _server, _adapter, hint in publishers] == [None, "7"] * 6
+
+
 class TestSiblingMountProbe:
     """When Plex's indexed path is stale (file moved to a sibling
     disk after a post-import script), probe the other configured local

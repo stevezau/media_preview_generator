@@ -614,19 +614,14 @@ def _resolve_publishers(
     hinted_ids = set(item_id_hints.keys()) - matched_ids
     if hinted_ids:
         hinted_ids -= {match.server_id for match in find_library_matches(canonical_path, registry.configs())}
-    candidate_ids = list(matched_ids | hinted_ids)
 
-    for sid in candidate_ids:
-        server = registry.get(sid)
-        if server is None:
-            logger.debug(
-                "Publisher candidate {} has no live client; skipping",
-                sid,
-            )
+    # Configured order, so the order servers publish in and lend their previews in is the same on every run.
+    for cfg in registry.configs():
+        if cfg.id not in matched_ids and cfg.id not in hinted_ids:
             continue
-
-        cfg = registry.get_config(sid)
-        if cfg is None:
+        server = registry.get(cfg.id)
+        if server is None:
+            logger.debug("Publisher candidate {} has no live client; skipping", cfg.id)
             continue
 
         # Defense in depth: matched_ids is already gated by
@@ -637,7 +632,7 @@ def _resolve_publishers(
             logger.debug(
                 "Publisher candidate {!r} ({}) is disabled. Skipping it, although a hint named it.",
                 cfg.name,
-                sid,
+                cfg.id,
             )
             continue
 
@@ -659,7 +654,7 @@ def _resolve_publishers(
         if adapter is None:
             continue
 
-        publishers.append((server, adapter, item_id_hints.get(sid)))
+        publishers.append((server, adapter, item_id_hints.get(cfg.id)))
 
     return publishers
 
