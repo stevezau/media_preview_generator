@@ -2018,15 +2018,9 @@ class PlexServer(MediaServer):
         Uses Plex's per-section ``type=<media_type>&file=<basename>``
         filter — an indexed equality lookup against MediaPart.file
         scoped to a single Plex media type, sub-second on libraries
-        of any size. The ``type=`` parameter is REQUIRED: omitting it
-        makes Plex return HTTP 500 silently (the legacy
-        ``section.all()`` walk this replaced burned 30-90s on large
-        libraries because it streamed every item's metadata just to
-        filter client-side; the legacy ``_search_by_file_path`` in
-        plex_client.py always sent ``type=``, but a copy of the URL
-        without it bricks every reverse-lookup. ``type=`` is 1 for
-        movies, 4 for episodes — derived from the section's
-        ``METADATA_TYPE``.)
+        of any size. The ``type=`` parameter is REQUIRED: without it
+        Plex answers HTTP 500 and no path resolves. It is 1 for movies
+        and 4 for episodes, derived from the section's ``METADATA_TYPE``.
 
         Verifies via the trailing two path components (parent dir +
         basename) so two unrelated files with the same basename don't
@@ -2071,10 +2065,8 @@ class PlexServer(MediaServer):
             "episode": 4,
             PHOTO_LIBRARY_KIND: 12,
         }
-        # Respect the user's enabled-library selection. The
-        # legacy ``_search_by_file_path`` in plex_client.py honours
-        # this; the new resolver must too. Without it, a same-basename
-        # collision in a user-disabled library (e.g. a 4K mirror of a
+        # Respect the user's enabled-library selection. Without it, a
+        # same-basename collision in a user-disabled library (e.g. a 4K mirror of a
         # movie also in the enabled HD library) returns the disabled
         # library's id → downstream ``server_owns_path`` re-check
         # drops the publisher → silent no-publish for the file the

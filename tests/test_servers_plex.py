@@ -842,8 +842,7 @@ class TestResolveOnePath:
     def test_disabled_library_is_skipped_when_plex_library_ids_set(self, plex_wrapper):
         """When ``Config.plex_library_ids`` filters libraries
         the user has disabled, the resolver must NOT walk the disabled
-        sections. Legacy ``_search_by_file_path`` honours this filter;
-        the new ``_resolve_one_path`` must too.
+        sections.
 
         Regression scenario: a user disables their 4K library (uses
         their HD library only). A movie with the same basename exists

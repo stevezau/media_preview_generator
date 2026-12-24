@@ -20,7 +20,7 @@ from loguru import logger
 from ..config.paths import _normalize_prefix
 from ._answer_cache import AnswerCache
 from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting, library_options
-from .base import ServerType, WebhookEvent
+from .base import ServerConfig, ServerType, WebhookEvent
 
 # Emby's /Packages answer is its whole public plugin catalog (about 1.4 MB), so whether it lists the Bridge plugin is
 # kept per server URL: reused for an hour, and for up to a day while the catalog can't be read.
@@ -31,7 +31,8 @@ CATALOG_KEEP_ON_ERROR_S = 86_400.0
 REGISTRATION_TTL_S = 3_600.0
 REGISTRATION_ERROR_TTL_S = 300.0
 REGISTRATION_TIMEOUT_S = 10
-# The library option for making trickplay during scans. Libraries of an Emby older than 4.8 don't have it.
+# Jellyfin's library option for making trickplay during scans. The Emby 4.9 libraries recorded for the tests don't have
+# it, so a library without it is left alone.
 _SCAN_TRICKPLAY_FLAG = "ExtractTrickplayImagesDuringLibraryScan"
 # A Bridge marker store with nothing in it (see EmbyServer.get_emby_marker_state).
 NOTHING_STORED: dict[str, Any] = {
@@ -78,7 +79,7 @@ class EmbyServer(EmbyishHealthClient):
 
     vendor_name = "Emby"
 
-    def __init__(self, config) -> None:
+    def __init__(self, config: ServerConfig) -> None:
         super().__init__(config, default_name="Emby")
 
     @property
@@ -119,9 +120,7 @@ class EmbyServer(EmbyishHealthClient):
                     # item indexed at the same Path (e.g. an audiobook
                     # mistakenly classified as Audio with overlapping
                     # path layout) can't return a non-preview-worthy
-                    # item id. The legacy ``_search_by_file_path`` in
-                    # plex_client.py applies the same filter for the
-                    # exact same reason.
+                    # item id.
                     "IncludeItemTypes": "Movie,Episode",
                     "Fields": "Path",
                     "Limit": 1,
@@ -225,8 +224,9 @@ class EmbyServer(EmbyishHealthClient):
             ``"replacing_intro_start_ticks"``, ``"replacing_intro_end_ticks"`` and ``"replacing_credits_start_ticks"``:
             the markers of ours the item's rows showed before a write still under way, which the item can still show
             (None when nothing is stored, and always on a plugin build older than the one that answers them; Emby
-            leaves null fields out). None when unknown (unknown item, no plugin route unless
-            ``missing_route_is_empty``, the plugin's error answer, a transport error).
+            leaves null fields out). ``"credits_end_ticks"`` and ``"replacing_credits_end_ticks"`` are there only when
+            the plugin answered them, which a build that stores no credits end never does. None when unknown (unknown
+            item, no plugin route unless ``missing_route_is_empty``, the plugin's error answer, a transport error).
         """
         try:
             resp = self._request("GET", self._markers_path(item_id))
@@ -535,17 +535,19 @@ class EmbyServer(EmbyishHealthClient):
         Returns the envelope documented on
         :meth:`MediaServer.previews_readiness`. Emby sections:
         ``connection``, ``version``, ``library_settings``,
-        ``vendor_extraction``. Emby previews need no plugin and Emby has
+        ``vendor_extraction``, and ``scheduled_trickplay`` when the
+        server has that task. Emby previews need no plugin and Emby has
         no server-wide trickplay geometry knob, so those sections are
         absent — except that a server set to receive intro and credits
         markers gains a ``plugin`` section for the Media Preview Bridge
         the markers go through, and a server with the feature off gains
         the one ``markers`` row that says so.
 
-        Emby's sidecar auto-discovery works purely by filename
-        convention — every library-flag issue is advisory (wasted-CPU
-        warning) and nothing blocks preview playback, so
-        ``overall_ok`` is always True.
+        A library option that isn't as recommended costs CPU or time and
+        never stops previews from showing, so it leaves ``overall_ok``
+        True. A failed connection, library settings that couldn't be
+        read, a trickplay task without triggers and a missing markers
+        plugin make it False.
         """
         sections, connection_ok = self._connection_version_sections()
         libraries = self._read_libraries()
@@ -563,10 +565,6 @@ class EmbyServer(EmbyishHealthClient):
 
         return {
             "vendor": "emby",
-            # Emby library-flag issues are advisory, but settings that
-            # couldn't be read aren't known to be fine. A scheduled task that
-            # can't run breaks registration entirely, so it counts too, as
-            # does a missing markers plugin on a server set to receive markers.
             "overall_ok": connection_ok and libraries.error is None and sched_section_ok and markers_section_ok,
             "sections": sections,
         }
@@ -743,13 +741,9 @@ class EmbyServer(EmbyishHealthClient):
         Returns:
             The section dict, or ``None`` when the task isn't present.
         """
-        # --- Scheduled "Generate Trickplay Images" task --------------
-        # Emby has no Bridge-plugin equivalent — this app publishes
-        # sidecar tile files and relies on Emby's filename-based
-        # auto-discovery (the daily scheduled task is what wires that
-        # discovery up). Disabling the task breaks the registration
-        # path entirely, so the recommendation here is always "keep
-        # enabled" — purely informational on Emby.
+        # The recommendation is always "keep enabled": an "info" row
+        # while the task has a trigger, a "critical" one with a button
+        # that restores it when it has none.
         sched_state = self.get_scheduled_trickplay_state()
         if not sched_state.get("found"):
             return None

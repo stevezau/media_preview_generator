@@ -33,7 +33,7 @@ from loguru import logger
 from ..config import resolve_frame_interval
 from ._embyish import NO_ANSWER_ERRORS
 from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting, library_options
-from .base import ServerType, WebhookEvent
+from .base import ServerConfig, ServerType, WebhookEvent
 from .ownership import apply_inverse_path_mappings
 
 # Floor on how often a single Jellyfin server may receive a full
@@ -97,7 +97,7 @@ class JellyfinServer(EmbyishHealthClient):
 
     vendor_name = "Jellyfin"
 
-    def __init__(self, config) -> None:
+    def __init__(self, config: ServerConfig) -> None:
         super().__init__(config, default_name="Jellyfin")
         # Per-instance cache of Media Preview Bridge plugin presence —
         # read by the dispatcher to decide whether an item-id lookup is
