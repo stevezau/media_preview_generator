@@ -1494,6 +1494,17 @@ class TestAccessResultSurvivesRestart:
         Harness(access_store=store).registry.record_access_result("n1", self.RESULT, tested_mappings=MAPPINGS)
         assert set(json.loads((tmp_path / "node_access_results.json").read_text())) == {"n1"}
 
+    def test_a_result_is_on_disk_before_it_replaces_the_last_ones(self, store, monkeypatch):
+        """Renamed into place unsynced, a power cut left an empty file and every node asked for a new Test access."""
+        steps: list[str] = []
+        real_fsync, real_replace = os.fsync, os.replace
+        monkeypatch.setattr(os, "fsync", lambda fd: steps.append("synced") or real_fsync(fd))
+        monkeypatch.setattr(os, "replace", lambda src, dst: steps.append("renamed") or real_replace(src, dst))
+
+        store.save("n1", "http://nuc:9494", MAPPINGS, self.RESULT, 1.0)
+
+        assert steps[:2] == ["synced", "renamed"]
+
     def test_an_unreadable_file_reads_as_untested(self, store, tmp_path):
         (tmp_path / "node_access_results.json").write_text("{not json")
         assert Harness(access_store=store).registry.details("n1").access_result is None

@@ -24,6 +24,7 @@ from typing import Any
 
 from loguru import logger
 
+from ...utils import atomic_json_save
 from ..protocol import KEY_MAX_LEN, sendable_key
 from .nodelog import SECRET_EXTRA
 
@@ -222,21 +223,8 @@ def _check_key(key: str, source: str, *, min_length: int = 0) -> str:
 
 
 def _write_private(path: str, data: dict[str, Any]) -> None:
-    tmp = f"{path}.tmp-{os.getpid()}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    """Write ``node.json`` so that only this node's user can read its key."""
+    atomic_json_save(path, data, permissions=0o600)
 
 
 def node_user() -> str:
@@ -295,7 +283,6 @@ def _load_or_create(config_dir: str) -> tuple[dict[str, Any], bool]:
         return {"id": stored["id"], "key": stored["key"], "announced": stored.get("announced") is True}, False
     data = {"id": uuid.uuid4().hex, "key": secrets.token_urlsafe(32), "announced": False}
     try:
-        os.makedirs(config_dir, exist_ok=True)
         _write_private(path, data)
     except OSError as exc:
         raise SystemExit(
