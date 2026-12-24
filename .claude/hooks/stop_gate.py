@@ -68,11 +68,16 @@ def is_test_file(relative: Path) -> bool:
     )
 
 
+NODE_TESTS = "tests/nodes"
 # Tooling sources and the tests that cover them, besides `scripts/<name>.py` -> `tests/test_<name>.py`.
 # The default selection leaves tooling tests out, but the `-m` in pytest_command puts them back.
 TOOLING_TESTS = {
     ".claude/hooks/review_paths.py": ["tests/test_review_paths.py"],
+    "scripts/fetch_textdet_model.py": ["tests/test_dockerfile_textdet_model.py", f"{NODE_TESTS}/test_macos_models.py"],
+    "scripts/fetch_voice_model.py": ["tests/test_dockerfile_voice_model.py", f"{NODE_TESTS}/test_macos_models.py"],
     "scripts/generate_llms_full.py": ["tests/test_llms_full.py"],
+    "scripts/issue_context.py": ["tests/test_issue_bot.py"],
+    "scripts/plex_db_node_fixture.py": [f"{NODE_TESTS}/test_plex_db_image_fixture.py"],
     "tests/conftest.py": ["tests/test_collection_order.py", "tests/test_suite_config_isolation.py"],
     "tests/docs_toolchain.py": ["tests/test_docs_site.py"],
     "tests/helpers/vcr_scrub.py": ["tests/test_vcr_scrub.py"],
