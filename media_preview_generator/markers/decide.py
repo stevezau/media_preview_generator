@@ -85,6 +85,9 @@ DECIDE_RULES_VERSION = 24
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
+# How far apart two answers for an intro or recap may end and still agree (rule 4). It is how near the titles' end an
+# answer had to be to count as right when season audio was measured on 118 episodes with studio chapters (91 right, 13
+# wrong, 14 missed).
 INTRO_END_TOLERANCE_MS = 5_000
 # How near another source's start has to be to back an agreed intro's start (:func:`_backed_starts`).
 INTRO_START_BACKED_MS = 5_000
@@ -93,11 +96,22 @@ INTRO_START_BACKED_MS = 5_000
 SCALED_START_SLACK_MS = 2_000
 # Season audio and an online listing with the same titles at another time are this close in length.
 SAME_TITLES_LENGTH_MS = 3_000
+# How far apart two answers for credits or a preview may start and still agree (rule 4): what counted as right when
+# credit text was measured on 80 files (its version 3: 66 right, 1 early, 5 late).
 CREDITS_START_TOLERANCE_MS = 10_000
+# An end this near the file's end is the file's end: a source's idea of the file's length can be a little off. A
+# convention, not measured.
 EOF_CLAMP_MS = 2_000
+# The shortest marker worth a skip button. A convention, not measured.
 MIN_SEGMENT_MS = 3_000
+# The longest an intro or recap can be: a longer one is a mislabelled chapter, such as a film's whole opening. A
+# convention, not measured.
 MAX_INTRO_MS = 300_000
+# How far before its end a movie's credits can start. In 102 movies with credits chapters the longest ran 852 s, and 95 %
+# of them 563 s or less.
 MOVIE_CREDITS_MAX_FROM_END_MS = 900_000
+# How far an intro may run into a recap, and a preview into the credits (rules 9 and 10). Conventions, not measured: the
+# distances at which two answers for the same edge still agree (rule 4).
 INTRO_RECAP_MAX_OVERLAP_MS = 5_000
 INTRO_RECAP_OVERLAP_REASON = "intro and recap overlap"
 PREVIEW_CREDITS_MAX_OVERLAP_MS = 10_000
@@ -301,7 +315,8 @@ LATE_INTRO_NOTE = "an intro later in the file"
 # A late intro where season audio read the show's name on a card of its own at a listing.
 LATE_NAME_REASON = "the show's name is on screen where an intro is listed"
 # A title card this close before the credits is the end title (Foe: the name, then the credits; The Bad Guy S01E01: the
-# name, the next episode's trailer, then the credits).
+# name, the next episode's trailer, then the credits). False cards ended up to 35 s before the credits, the real ones
+# found so far nine minutes or more, so the limit sits between the two.
 END_TITLE_BEFORE_CREDITS_MS = 120_000
 # A late intro may run this far into the credits: the sources that say where each is differ by a few seconds.
 LATE_INTRO_PAST_CREDITS_MS = 5_000
