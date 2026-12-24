@@ -247,7 +247,7 @@ Add these to the Step 1 command:
   -e NVIDIA_DRIVER_CAPABILITIES=all \
 ```
 
-Use `all` for `NVIDIA_DRIVER_CAPABILITIES`. It gives the container NVIDIA's Vulkan driver, which Dolby Vision Profile 5 falls back on. See [HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md#nvidia-and-dolby-vision-profile-5).
+Use `all` for `NVIDIA_DRIVER_CAPABILITIES`. NVIDIA's default leaves out video decoding, and the Vulkan driver that Dolby Vision Profile 5 falls back on. See [HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md#nvidia-and-dolby-vision-profile-5).
 
 Use `--gpus all` or the NVIDIA runtime (`runtime: nvidia` in Compose). Passing `/dev/nvidia*` as devices gives the container the GPU but not the driver, so the GPU isn't detected and the log warns that the NVIDIA driver isn't in the container.
 
@@ -259,6 +259,9 @@ In Docker Compose:
 services:
   media-preview-generator:
     image: stevezzau/media_preview_generator:latest
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=all
     deploy:
       resources:
         reservations:
