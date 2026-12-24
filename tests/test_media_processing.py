@@ -205,163 +205,57 @@ class TestFFmpegProgressParsing:
         expected = 3600 + (23 * 60) + 45.67
         assert abs(duration - expected) < 0.1
 
-    def test_parse_ffmpeg_progress_line_progress(self):
-        """Test parsing progress line with time=."""
-        line = "frame= 1234 fps=45.6 q=28.0 size=  12345kB time=00:12:34.56 bitrate= 123.4kbits/s speed=1.23x"
+    # The size unit changed: "kB" up to FFmpeg 6, "KiB" since 7.
+    @pytest.mark.parametrize(
+        ("line", "expected"),
+        [
+            (
+                "frame= 1234 fps=45.6 q=28.0 size=  12345kB time=00:12:34.56 bitrate= 123.4kbits/s speed=1.23x",
+                (41.9, 754.56, 1800.0, "1.23x", pytest.approx(849.95, abs=0.01)),
+            ),
+            (
+                "frame=   10 fps=0.0 q=4.0 size=    1024KiB time=00:15:00.00 bitrate=N/A speed= 100x elapsed=0:00:09.00",
+                (50.0, 900.0, 1800.0, "100x", 9.0),
+            ),
+            # No speed yet: the time left is the video's own, as at 1x.
+            (
+                "frame=    1 fps=0.0 q=4.0 size=N/A time=00:15:00.00 bitrate=N/A speed=N/A",
+                (50.0, 900.0, 1800.0, None, 900.0),
+            ),
+            (
+                "frame= 9 fps=1.0 q=4.0 size=N/A time=00:31:00.00 bitrate=N/A speed=2.0x",
+                (100.0, 1860.0, 1800.0, "2.0x", 0),
+            ),
+        ],
+        ids=["ffmpeg-6", "ffmpeg-7", "no-speed-yet", "past-the-stated-length"],
+    )
+    def test_progress_line_reports_position_speed_and_time_left(self, line, expected):
+        calls = []
 
-        callback_data = {}
+        assert parse_ffmpeg_progress_line(line, 1800.0, lambda *values: calls.append(values)) == 1800.0
 
-        def callback(
-            progress,
-            current,
-            total,
-            speed,
-            remaining=None,
-            frame=0,
-            fps=0,
-            q=0,
-            size=0,
-            time_str="",
-            bitrate=0,
-        ):
-            callback_data["progress"] = progress
-            callback_data["current"] = current
-            callback_data["speed"] = speed
-            callback_data["frame"] = frame
-            callback_data["fps"] = fps
-            callback_data["time_str"] = time_str
+        assert calls == [expected]
 
-        total_duration = 1800.0  # 30 minutes
-        parse_ffmpeg_progress_line(line, total_duration, callback)
+    def test_progress_without_a_known_length_reports_the_position(self):
+        calls = []
 
-        # Verify callback was called with correct data
-        assert "progress" in callback_data
-        assert callback_data["frame"] == 1234
-        assert abs(callback_data["fps"] - 45.6) < 0.1
-        assert callback_data["speed"] == "1.23x"
-        assert callback_data["time_str"] == "00:12:34.56"
+        parse_ffmpeg_progress_line("frame=1 time=00:00:10.00 speed=1.0x", None, lambda *values: calls.append(values))
 
-    def test_parse_ffmpeg_progress_line_with_callback(self):
-        """Test that progress callback is invoked correctly."""
-        line = "frame= 100 fps=30.0 q=28.0 size=  1000kB time=00:00:10.00 bitrate= 800.0kbits/s speed=1.0x"
+        assert calls == [(0, 10.0, None, "1.0x", 0)]
 
-        callback_called = False
+    @pytest.mark.parametrize("line", ["frame=1 time=N/A speed=N/A", "[mjpeg @ 0x1] Warning"], ids=["no-time", "other"])
+    def test_a_line_without_a_position_reports_nothing(self, line):
+        calls = []
 
-        def callback(*args, **kwargs):
-            nonlocal callback_called
-            callback_called = True
+        parse_ffmpeg_progress_line(line, 100.0, lambda *values: calls.append(values))
 
-        parse_ffmpeg_progress_line(line, 100.0, callback)
-        assert callback_called
-
-    def test_parse_ffmpeg_progress_line_progress_decimal_precision(self):
-        """Progress percent uses one decimal place for UI (Issue #144)."""
-        line = "frame= 100 fps=30.0 q=28.0 size=  1000kB time=00:00:33.33 bitrate= 800.0kbits/s speed=1.0x"
-        progress_seen = []
-
-        def callback(
-            progress,
-            current,
-            total,
-            speed,
-            remaining=None,
-            frame=0,
-            fps=0,
-            q=0,
-            size=0,
-            time_str="",
-            bitrate=0,
-        ):
-            progress_seen.append(progress)
-
-        parse_ffmpeg_progress_line(line, 100.0, callback)
-        assert len(progress_seen) == 1
-        # 33.33/100*100 = 33.33 -> round(33.33, 1) = 33.3
-        assert progress_seen[0] == 33.3
-        assert isinstance(progress_seen[0], float)
+        assert calls == []
 
     def test_parse_ffmpeg_progress_line_no_callback(self):
         """Test parsing without callback doesn't crash."""
         line = "frame= 100 fps=30.0 q=28.0 size=  1000kB time=00:00:10.00 bitrate= 800.0kbits/s speed=1.0x"
         result = parse_ffmpeg_progress_line(line, 100.0, None)
         assert result == 100.0
-
-    def test_remaining_time_accounts_for_speed(self):
-        """remaining_time should be wall-clock ETA, not raw media remaining."""
-        line = "frame= 5000 fps=120 q=28.0 size=  50000kB time=00:05:00.00 bitrate= 1000.0kbits/s speed=100.0x"
-        captured = {}
-
-        def callback(
-            progress,
-            current,
-            total,
-            speed,
-            remaining,
-            frame,
-            fps,
-            q,
-            size,
-            time_str,
-            bitrate,
-        ):
-            captured["remaining"] = remaining
-            captured["speed"] = speed
-
-        total_duration = 600.0  # 10 minutes
-        parse_ffmpeg_progress_line(line, total_duration, callback)
-
-        # current_time = 300s, remaining media = 300s, speed = 100x
-        # wall-clock ETA = 300 / 100 = 3 seconds
-        assert captured["speed"] == "100.0x"
-        assert abs(captured["remaining"] - 3.0) < 0.1
-
-    def test_remaining_time_at_1x_speed(self):
-        """At 1x speed, wall-clock ETA equals remaining media duration."""
-        line = "frame= 100 fps=30.0 q=28.0 size=  1000kB time=00:00:10.00 bitrate= 800.0kbits/s speed=1.0x"
-        captured = {}
-
-        def callback(
-            progress,
-            current,
-            total,
-            speed,
-            remaining,
-            frame,
-            fps,
-            q,
-            size,
-            time_str,
-            bitrate,
-        ):
-            captured["remaining"] = remaining
-
-        parse_ffmpeg_progress_line(line, 100.0, callback)
-        # remaining media = 90s, speed = 1x -> wall-clock = 90s
-        assert abs(captured["remaining"] - 90.0) < 0.1
-
-    def test_remaining_time_no_speed_falls_back(self):
-        """When speed is not parseable, remaining_time falls back to raw media remaining."""
-        line = "frame= 100 fps=30.0 q=28.0 size=  1000kB time=00:00:10.00 bitrate= 800.0kbits/s speed=N/Ax"
-        captured = {}
-
-        def callback(
-            progress,
-            current,
-            total,
-            speed,
-            remaining,
-            frame,
-            fps,
-            q,
-            size,
-            time_str,
-            bitrate,
-        ):
-            captured["remaining"] = remaining
-
-        parse_ffmpeg_progress_line(line, 100.0, callback)
-        # speed not parseable -> falls back to raw remaining = 90s
-        assert abs(captured["remaining"] - 90.0) < 0.1
 
 
 class TestDetectCodecError:

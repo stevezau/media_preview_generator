@@ -1386,84 +1386,51 @@ def _verify_tmp_folder_health(path: str, min_free_mb: int = 512) -> tuple[bool, 
     return True, messages
 
 
-def parse_ffmpeg_progress_line(line: str, total_duration: float | None, progress_callback=None) -> float | None:
-    """Parse a single FFmpeg progress line and call progress callback if provided.
+def parse_ffmpeg_progress_line(
+    line: str,
+    total_duration: float | None,
+    progress_callback: Callable[[float, float, float | None, str | None, float], None] | None = None,
+) -> float | None:
+    """Read the video's length or the position from one FFmpeg line, and report a position to the callback.
 
     Args:
-        line: FFmpeg output line to parse
-        total_duration: Total video duration in seconds
-        progress_callback: Callback function for progress updates
+        line: FFmpeg output line to parse.
+        total_duration: The video's length in seconds as known so far.
+        progress_callback: Called with the percent done, the position and the length in seconds, FFmpeg's speed
+            (``"1.23x"``) and the seconds left at that speed. The speed is None while FFmpeg prints ``speed=N/A``
+            (a GPU decoder warming up, a very fast run), so the worker keeps showing the last one it had.
 
+    Returns:
+        The video's length in seconds: from this line when it states one, else ``total_duration``.
     """
-    # Parse duration
     if "Duration:" in line:
-        duration_match = re.search(r"Duration: (\d{2}):(\d{2}):(\d{2}\.\d{2})", line)
-        if duration_match:
-            hours, minutes, seconds = duration_match.groups()
-            return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+        stated = re.search(r"Duration: (\d{2}):(\d{2}):(\d{2}\.\d{2})", line)
+        return _clock_seconds(stated) if stated else total_duration
+
+    position = re.search(r"time=(\d{2}):(\d{2}):(\d{2}\.\d{2})", line)
+    if position is None or progress_callback is None:
         return total_duration
 
-    # Parse FFmpeg progress line with all data
-    elif "time=" in line:
-        # Extract all FFmpeg data fields
-        frame_match = re.search(r"frame=\s*(\d+)", line)
-        fps_match = re.search(r"fps=\s*([0-9.]+)", line)
-        q_match = re.search(r"q=([0-9.]+)", line)
-        size_match = re.search(r"size=\s*(\d+)kB", line)
-        time_match = re.search(r"time=(\d{2}):(\d{2}):(\d{2}\.\d{2})", line)
-        bitrate_match = re.search(r"bitrate=\s*([0-9.]+)kbits/s", line)
-        speed_match = re.search(r"speed=\s*([0-9]+\.?[0-9]*|\.[0-9]+)x", line)
-
-        # Extract values
-        frame = int(frame_match.group(1)) if frame_match else 0
-        fps = float(fps_match.group(1)) if fps_match else 0
-        q = float(q_match.group(1)) if q_match else 0
-        size = int(size_match.group(1)) if size_match else 0
-        bitrate = float(bitrate_match.group(1)) if bitrate_match else 0
-        speed = speed_match.group(1) + "x" if speed_match else None
-
-        if time_match:
-            hours, minutes, seconds = time_match.groups()
-            current_time = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
-            time_str = f"{hours}:{minutes}:{seconds}"
-
-            # Update progress (1 decimal place for UI; Issue #144)
-            progress_percent: float = 0
-            if total_duration and total_duration > 0:
-                progress_percent = min(100.0, round((current_time / total_duration) * 100, 1))
-
-            # Calculate remaining wall-clock time using ffmpeg speed
-            remaining_time: float = 0
-            if total_duration and total_duration > 0 and current_time < total_duration:
-                remaining_media = total_duration - current_time
-                speed_val = float(speed_match.group(1)) if speed_match else 0
-                remaining_time = remaining_media / speed_val if speed_val > 0 else remaining_media
-
-            # Call progress callback with all FFmpeg data.
-            #
-            # Pass speed as ``None`` (not "0.0x") when FFmpeg emitted
-            # ``speed=N/A`` — common during hwaccel warm-up and on very
-            # fast runs where FFmpeg's measurement window can't resolve
-            # a number. The downstream worker keeps its last-known-good
-            # speed when the callback receives None; substituting "0.0x"
-            # here would clobber that and freeze the UI display at 0.0x
-            # for the rest of the run.
-            if progress_callback:
-                progress_callback(
-                    progress_percent,
-                    current_time,
-                    total_duration,
-                    speed,
-                    remaining_time,
-                    frame,
-                    fps,
-                    q,
-                    size,
-                    time_str,
-                    bitrate,
-                )
-
+    speed_match = re.search(r"speed=\s*([0-9]+\.?[0-9]*|\.[0-9]+)x", line)
+    current_time = _clock_seconds(position)
+    percent: float = 0
+    remaining_time: float = 0
+    if total_duration and total_duration > 0:
+        # One decimal: a whole percent of a long film moves too rarely to look alive (issue #144).
+        percent = min(100.0, round((current_time / total_duration) * 100, 1))
+        speed = float(speed_match.group(1)) if speed_match else 0
+        remaining_media = max(0, total_duration - current_time)
+        remaining_time = remaining_media / speed if speed > 0 else remaining_media
+    progress_callback(
+        percent, current_time, total_duration, speed_match.group(1) + "x" if speed_match else None, remaining_time
+    )
     return total_duration
+
+
+def _clock_seconds(clock: re.Match[str]) -> float:
+    """Seconds of a matched ``HH:MM:SS.ss``."""
+    hours, minutes, seconds = clock.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
 
 
 def _detect_codec_error(returncode: int, stderr_lines: list[str]) -> bool:
