@@ -7,7 +7,7 @@ from loguru import logger
 from ...servers.connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 from ..auth import setup_or_auth_required
 from . import api
-from ._helpers import _param_to_bool, resolve_plex_credentials
+from ._helpers import _param_to_bool, read_json_object, resolve_plex_credentials
 
 PLEX_HEADERS = {
     "X-Plex-Product": "Plex Preview Generator",
@@ -223,7 +223,7 @@ def get_plex_libraries():
 
     settings = get_settings_manager()
 
-    params = (request.get_json(silent=True) or {}) if request.method == "POST" else request.args
+    params = read_json_object(may_be_empty=True) if request.method == "POST" else request.args
     plex_url, plex_token = resolve_plex_credentials(params.get("url"), params.get("token"), settings)
     verify_ssl = _param_to_bool(params.get("verify_ssl"), settings.plex_verify_ssl)
 
@@ -321,7 +321,7 @@ def test_plex_connection():
     from ..settings_manager import get_settings_manager
 
     settings = get_settings_manager()
-    data = request.get_json() or {}
+    data = read_json_object()
 
     plex_url, plex_token = resolve_plex_credentials(data.get("url"), data.get("token"), settings)
     verify_ssl = _param_to_bool(data.get("verify_ssl"), settings.plex_verify_ssl)

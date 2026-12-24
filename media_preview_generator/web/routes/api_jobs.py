@@ -31,7 +31,6 @@ from ..jobs import (
     chapter_artifact_statuses,
     get_job_manager,
     is_user_visible_job,
-    parse_priority,
 )
 from . import api
 from ._helpers import (
@@ -42,18 +41,15 @@ from ._helpers import (
     _param_to_bool,
     _safe_resolve_within,
     limiter,
+    read_json_object,
+    read_priority,
+    refuse,
 )
 from .job_runner import _start_job_async
 
 if TYPE_CHECKING:
     from ...markers.reconcile import ReconcileQueued
     from ..jobs import Job
-
-
-def _json_object() -> dict:
-    """Return the request's JSON body, or ``{}`` when it is empty or not an object (e.g. a list)."""
-    data = request.get_json()
-    return data if isinstance(data, dict) else {}
 
 
 def _parse_worker_request(data: dict) -> tuple[str, int] | tuple[None, tuple]:
@@ -207,7 +203,7 @@ def auth_status():
 @limiter.limit("10 per minute")
 def api_login():
     """API login endpoint. Rate limited to 10 requests per minute."""
-    data = _json_object()
+    data = read_json_object()
     token = data.get("token", "")
 
     if isinstance(token, str) and validate_token(token):
@@ -264,7 +260,7 @@ def api_set_token():
             }
         ), 409
 
-    data = _json_object()
+    data = read_json_object()
     new_token = str(data.get("token") or "").strip()
     confirm_token = str(data.get("confirm_token") or "").strip()
 
@@ -859,7 +855,7 @@ def create_job() -> Any:
     if blocked is not None:
         return blocked
 
-    data = _json_object()
+    data = read_json_object()
     try:
         raw_config = normalize_scan_filter_config(data.get("config"))
     except ValueError as exc:
@@ -890,8 +886,8 @@ def create_job() -> Any:
             job = _create_scan_job(data, raw_config, [], None, [], "", picks=picks)
             return jsonify(job.to_dict()), 201
 
-    library_ids = list(data.get("library_ids") or [])
-    library_names = list(data.get("library_names") or [])
+    library_ids = _text_list(data, "library_ids")
+    library_names = _text_list(data, "library_names")
     if not library_ids and not library_names:
         single = data.get("library_id")
         if single:
@@ -901,6 +897,16 @@ def create_job() -> Any:
         data, raw_config, library_names, data.get("server_id"), library_ids, data.get("library_name", "")
     )
     return jsonify(job.to_dict()), 201
+
+
+def _text_list(data: dict, field: str) -> list[str]:
+    """A body field that holds a list of text values, empty when it isn't sent; a JSON 400 for anything else."""
+    values = data.get(field)
+    if values is None:
+        return []
+    if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+        refuse(f"{field} must be a list of text values")
+    return values
 
 
 def _create_scan_job(
@@ -917,7 +923,7 @@ def _create_scan_job(
     ``picks`` (exact ``{server_id, library_id}`` pairs on several servers) make an unpinned job that scans each
     server's own libraries.
     """
-    priority = data.get("priority", PRIORITY_NORMAL)
+    priority = read_priority(data, PRIORITY_NORMAL)
     server_id, server_name, server_type = _resolve_server_context(requested_server_id)
 
     # With no server_id but libraries from a single server, infer it so the Jobs row gets a server chip and
@@ -997,13 +1003,13 @@ def create_manual_job() -> Any:
     if blocked is not None:
         return blocked
 
-    data = _json_object()
+    data = read_json_object()
     raw_paths = data.get("file_paths") or []
     if not isinstance(raw_paths, list):
         return jsonify({"error": "file_paths must be a list of paths"}), 400
     force_regenerate = _param_to_bool(data.get("force_regenerate"), False)
     redo_older = redo_scope(data.get("redo_older"))
-    priority = data.get("priority", PRIORITY_NORMAL)
+    priority = read_priority(data, PRIORITY_NORMAL)
 
     if not raw_paths:
         return jsonify({"error": "file_paths is required and must not be empty"}), 400
@@ -1295,7 +1301,7 @@ def cancel_jobs_bulk() -> Any:
     Returns:
         ``{"cancelled": [ids], "skipped": [{"id": id, "reason": str}]}``
     """
-    data = request.get_json(silent=True) or {}
+    data = read_json_object()
     job_ids = data.get("job_ids")
     if not isinstance(job_ids, list) or not job_ids or not all(isinstance(i, str) for i in job_ids):
         return jsonify({"error": "job_ids must be a non-empty list of job id strings"}), 400
@@ -1472,14 +1478,12 @@ def set_job_priority(job_id):
     """Update the dispatch priority of a job.
 
     Accepts JSON body: {"priority": "high"|"normal"|"low"} or {"priority": 1|2|3}.
-    Updates the job model and, if the job is running, the dispatcher tracker.
+    Anything else is a 400. Updates the job model and, if the job is running, the dispatcher tracker.
     """
-    data = _json_object()
-    raw = data.get("priority")
-    if raw is None:
+    data = read_json_object()
+    if "priority" not in data:
         return jsonify({"error": "priority is required"}), 400
-
-    priority = parse_priority(raw)
+    priority = read_priority(data, PRIORITY_NORMAL)
 
     job_manager = get_job_manager()
     job = job_manager.update_job_priority(job_id, priority)
@@ -1648,7 +1652,7 @@ def _scale_group_for_legacy_request(data: dict, worker_type: str, delta: int):
 @api_token_required
 def add_workers_global():
     """Add workers to the shared pool (not scoped to any job); a CPU change is saved as the CPU worker count."""
-    data = request.get_json(silent=True) or {}
+    data = read_json_object(may_be_empty=True)
     parsed_type, parsed_count = _parse_worker_request(data)
     if parsed_type is None:
         body, status = parsed_count
@@ -1692,7 +1696,7 @@ def add_workers_global():
 @api_token_required
 def remove_workers_global():
     """Remove workers from the shared pool (not scoped to any job); a CPU change is saved as the CPU worker count."""
-    data = request.get_json(silent=True) or {}
+    data = read_json_object(may_be_empty=True)
     parsed_type, parsed_count = _parse_worker_request(data)
     if parsed_type is None:
         body, status = parsed_count
@@ -2338,7 +2342,7 @@ def clear_jobs():
     running and queued ones come back in ``skipped``.
     """
     job_manager = get_job_manager()
-    data = request.get_json(silent=True) or {}
+    data = read_json_object(may_be_empty=True)
     job_ids = data.get("job_ids")
     if job_ids is not None:
         if not isinstance(job_ids, list) or not all(isinstance(j, str) for j in job_ids):

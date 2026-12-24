@@ -49,6 +49,7 @@ from ...nodes.settings import (
 from ..auth import api_token_required
 from ..settings_manager import get_settings_manager
 from . import api
+from ._helpers import read_json_object
 
 LOG_LINES_MAX = 2000
 # The probe error kind beyond the protocol's request-level ones: nothing answered (or a node held this address back).
@@ -366,11 +367,6 @@ def _in_app_time(ts: object, node_time: str) -> str:
         return node_time
 
 
-def _json_body() -> dict:
-    data = request.get_json(silent=True)
-    return data if isinstance(data, dict) else {}
-
-
 def _local_cores() -> int:
     try:
         return len(os.sched_getaffinity(0))
@@ -439,7 +435,7 @@ def check_all_nodes():
 @api_token_required
 def probe_node():
     """Add node step 1: what answers at this address with this key. Nothing is saved."""
-    data = _json_body()
+    data = read_json_object()
     url, err = normalise_url(data.get("url"))
     if url is None:
         return jsonify({"error": err}), 400
@@ -503,7 +499,7 @@ def _already_added(twin: dict) -> tuple[Any, int]:
 @api_token_required
 def create_node():
     """Add a node. 409 when the node answering at that address is already added."""
-    data = _json_body()
+    data = read_json_object()
     sm = get_settings_manager()
     record, err = validate_node({**data, "node_uid": None}, existing=None, others=sm.nodes)
     if record is None:
@@ -535,7 +531,7 @@ def update_node(node_id: str):
 
     With ``edit_tag`` (the row's, as the dialog opened it), a node saved elsewhere since is a 409, not overwritten.
     """
-    body = _json_body()
+    body = read_json_object()
     data = {k: v for k, v in body.items() if k in ("name", "url", "key", "enabled", "path_mappings")}
     loaded_tag = body.get("edit_tag")
     sm = get_settings_manager()
@@ -642,7 +638,7 @@ def test_node_access(node_id: str):
     no_address = _no_address(record)
     if no_address:
         return no_address
-    data = _json_body()
+    data = read_json_object(may_be_empty=True)
     stored = record.get("path_mappings") or []
     rows, err = normalise_mappings(data["path_mappings"]) if "path_mappings" in data else (stored, "")
     if rows is None:

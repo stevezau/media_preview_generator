@@ -34,7 +34,7 @@ from ...servers import (
 from ..auth import setup_or_auth_required
 from ..settings_manager import get_settings_manager
 from . import api
-from ._helpers import SERVER_CLIENT_FAILED, SERVER_NOT_FOUND
+from ._helpers import SERVER_CLIENT_FAILED, SERVER_NOT_FOUND, read_json_object
 
 LOUDNESS_NO_LIBRARIES = "Choose at least one movie or TV library for loudness analysis first."
 LOUDNESS_NO_CPU_GROUP = "Add a CPU worker group for loudness analysis with hours outside the Pause schedule first."
@@ -412,9 +412,6 @@ def _validate_server_payload(
     we can fill in fields the client didn't send (typical "patch"
     semantics) and merge auth without dropping secrets.
     """
-    if not isinstance(data, dict):
-        return None, "request body must be a JSON object"
-
     base = dict(existing) if existing else {}
 
     type_value = str(data.get("type") or base.get("type") or "").strip().lower()
@@ -863,7 +860,7 @@ def create_server():
     the wizard typically calls first. Saving an unreachable server is
     deliberately allowed so users can prepare config offline.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = read_json_object()
     entry, error = _validate_server_payload(payload, is_update=False)
     if entry is None:
         return jsonify({"error": error}), 400
@@ -918,7 +915,7 @@ def update_server(server_id: str):
     "leave alone" so the UI can safely send back the form payload
     after a redacted GET.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = read_json_object()
 
     entry = _find_server(server_id)
     if entry is None:
@@ -1022,7 +1019,7 @@ def test_server_connection():
     :meth:`test_connection`. Always returns 200 with a JSON
     ``ConnectionResult``; the actual probe outcome lives in ``ok``.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = read_json_object()
     entry, error = _validate_server_payload(payload, is_update=False)
     if entry is None:
         return jsonify({"ok": False, "message": error}), 400
@@ -1292,9 +1289,7 @@ def dismiss_previews_readiness_check(server_id: str):
     back into the mustFix bucket on the frontend, so dismissing one is
     a harmless no-op rather than a safety hole. Issue #237.
     """
-    from flask import request
-
-    body = request.get_json(silent=True) or {}
+    body = read_json_object()
     check_id = str(body.get("check_id") or "").strip()
     if not check_id:
         return jsonify({"ok": False, "error": "check_id is required"}), 400
@@ -1310,9 +1305,7 @@ def undismiss_previews_readiness_check(server_id: str):
 
     Body: ``{"check_id": "<id>"}``. Idempotent.
     """
-    from flask import request
-
-    body = request.get_json(silent=True) or {}
+    body = read_json_object()
     check_id = str(body.get("check_id") or "").strip()
     if not check_id:
         return jsonify({"ok": False, "error": "check_id is required"}), 400
@@ -1334,6 +1327,8 @@ def jellyfin_trickplay_fix_all(server_id: str):
     as ``install_plugin`` so the UI's step-list progress component can
     render both flows identically.
     """
+    install_plugin = bool(read_json_object(may_be_empty=True).get("install_plugin", True))
+
     target, cfg, refused = _enabled_target(server_id)
     if refused is not None:
         return refused
@@ -1344,9 +1339,6 @@ def jellyfin_trickplay_fix_all(server_id: str):
     live = _instantiate_for_probe(cfg)
     if live is None or not hasattr(live, "trickplay_fix_all"):
         return jsonify({"ok": False, "error": "this Jellyfin client doesn't support fix-all"}), 400
-
-    payload = request.get_json(silent=True) or {}
-    install_plugin = bool(payload.get("install_plugin", True))
 
     try:
         result = live.trickplay_fix_all(install_plugin=install_plugin)
@@ -1365,7 +1357,7 @@ def set_server_enabled(server_id: str):
     Drives the on/off switch on the /servers page server cards.
     Body: ``{"enabled": bool}``.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = read_json_object()
     if "enabled" not in payload or not isinstance(payload["enabled"], bool):
         return jsonify({"error": "body must be {enabled: bool}"}), 400
 
@@ -1403,7 +1395,7 @@ def set_vendor_extraction(server_id: str):
         see a disable button because clearing the task there silently
         breaks tile registration entirely.
     """
-    request_body = request.get_json(silent=True) or {}
+    request_body = read_json_object()
     if "scan_extraction" not in request_body or not isinstance(request_body["scan_extraction"], bool):
         return jsonify({"error": "body must be {scan_extraction: bool}"}), 400
 
@@ -1536,7 +1528,7 @@ def turn_on_plex_library_markers(server_id: str):
     from ...markers.ownership import marker_libraries
     from ...servers.plex import LIBRARY_MARKER_DETECTION_PREFS
 
-    body = request.get_json(silent=True) or {}
+    body = read_json_object()
     library_id = body.get("library_id")
     prefs = body.get("prefs")
     allowed = sorted(LIBRARY_MARKER_DETECTION_PREFS.values())
@@ -1582,7 +1574,7 @@ def set_plex_marker_detection_never(server_id: str):
     from ...markers.ownership import marker_libraries
     from ...servers.plex import SERVER_MARKER_DETECTION_PREFS
 
-    body = request.get_json(silent=True) or {}
+    body = read_json_object()
     types = body.get("types")
     allowed = list(SERVER_MARKER_DETECTION_PREFS)
     if not isinstance(types, list) or not types or not all(isinstance(t, str) and t in allowed for t in types):
@@ -1722,7 +1714,7 @@ def _run_plex_native_job_setter(cfg: ServerConfig, log_line: str, call: Callable
 
 def _library_ids_from_body() -> list[str] | None:
     """The request's ``library_ids`` when it is a non-empty list of non-blank strings, else None."""
-    library_ids = (request.get_json(silent=True) or {}).get("library_ids")
+    library_ids = read_json_object().get("library_ids")
     if (
         not isinstance(library_ids, list)
         or not library_ids
@@ -1835,7 +1827,7 @@ def set_scheduled_trickplay(server_id: str):
     ``{"ok": bool, "error": str}`` — the readiness card's standard
     failure-surfacing pattern.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = read_json_object()
     if "enabled" not in payload or not isinstance(payload["enabled"], bool):
         return jsonify({"error": "body must be {enabled: bool}"}), 400
 
@@ -1996,6 +1988,8 @@ def apply_server_health_fixes(server_id: str):
 
     Returns ``{"ok": bool, "results": {"<lib_id>:<flag>": "ok"|...}}``.
     """
+    body = read_json_object(may_be_empty=True)
+
     target, cfg, refused = _enabled_target(server_id)
     if refused is not None:
         return refused
@@ -2003,10 +1997,6 @@ def apply_server_health_fixes(server_id: str):
     live = _instantiate_for_probe(cfg)
     if live is None:
         return jsonify({"error": SERVER_CLIENT_FAILED}), 500
-
-    body = request.get_json(silent=True) or {}
-    if not isinstance(body, dict):
-        return jsonify({"error": "request body must be a JSON object"}), 400
 
     set_rows = body.get("set")
     flags = body.get("flags")

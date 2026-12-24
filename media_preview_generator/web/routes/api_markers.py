@@ -13,7 +13,7 @@ from loguru import logger
 
 from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config, pick_filter_config
 from ..auth import api_token_required
-from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_LABELS, PRIORITY_LOW
+from ..jobs import PRIORITY_LOW
 from . import api
 from ._helpers import (
     MEDIA_ROOT,
@@ -22,6 +22,8 @@ from ._helpers import (
     SERVER_NOT_FOUND,
     _param_to_bool,
     _safe_resolve_within,
+    read_json_object,
+    read_priority,
 )
 from .api_bif import _validate_path_under_any_server
 from .api_jobs import _check_servers_answer, _config_unwritable_response
@@ -38,17 +40,6 @@ _PLEX_ITEM_ID_RE = re.compile(r"[0-9]+")
 _EMBYISH_ITEM_ID_RE = re.compile(r"[0-9a-fA-F][0-9a-fA-F-]{0,35}|[0-9]+")
 
 
-def _parse_job_priority(raw: object) -> int | None:
-    """A priority from 1/2/3 or high/normal/low; None when it is anything else (bools included)."""
-    if isinstance(raw, bool):
-        return None
-    if isinstance(raw, int):
-        return raw if raw in PRIORITY_LABELS else None
-    if isinstance(raw, str):
-        return PRIORITY_FROM_LABEL.get(raw.strip().lower())
-    return None
-
-
 def job_title(label: str, library_name: str | None, libraries: list, resolved_paths: list) -> str:
     """A started job's title: the one sent, else ``<label>: N files``, ``<label>: N libraries`` or all libraries."""
     if (library_name or "").strip():
@@ -62,24 +53,6 @@ def job_title(label: str, library_name: str | None, libraries: list, resolved_pa
     return f"{label}: all libraries"
 
 
-def _optional_json_object() -> tuple[dict | None, tuple | None]:
-    """Read a request body that may be empty: ``({}, None)`` when empty, else the JSON object.
-
-    Returns:
-        ``(data, None)``, or ``(None, error_response)`` for a body that isn't a JSON object.
-    """
-    data = request.get_json(silent=True)
-    if data is None:
-        # get_json answers None both for no body and for a body it can't read (no JSON content type, a trailing
-        # comma); only an empty body means "no options".
-        if request.content_length or request.get_data(cache=True):
-            return None, (jsonify({"error": "The request body must be JSON"}), 400)
-        return {}, None
-    if not isinstance(data, dict):
-        return None, (jsonify({"error": "The request body must be a JSON object"}), 400)
-    return data, None
-
-
 def parse_job_request():
     """Read a "start a job" body: ``libraries`` or ``file_paths``, ``priority`` and ``library_name``.
 
@@ -90,9 +63,7 @@ def parse_job_request():
     blocked = _config_unwritable_response()
     if blocked is not None:
         return None, blocked
-    data, bad_body = _optional_json_object()
-    if bad_body is not None:
-        return None, bad_body
+    data = read_json_object(may_be_empty=True)
     libraries = data.get("libraries") or []
     file_paths = data.get("file_paths") or []
     if not isinstance(libraries, list) or not all(
@@ -104,9 +75,7 @@ def parse_job_request():
         return None, (jsonify({"error": "file_paths must be a list of paths"}), 400)
     if libraries and file_paths:
         return None, (jsonify({"error": "Choose libraries or file_paths, not both"}), 400)
-    priority = _parse_job_priority(data["priority"]) if "priority" in data else PRIORITY_LOW
-    if priority is None:
-        return None, (jsonify({"error": "priority must be 1, 2, 3, high, normal or low"}), 400)
+    priority = read_priority(data, PRIORITY_LOW)
     library_name = data.get("library_name")
     if library_name is not None and not isinstance(library_name, str):
         return None, (jsonify({"error": "library_name must be a string"}), 400)
@@ -194,12 +163,7 @@ def marker_reconcile():
     blocked = _config_unwritable_response()
     if blocked is not None:
         return blocked
-    data, bad_body = _optional_json_object()
-    if bad_body is not None:
-        return bad_body
-    priority = _parse_job_priority(data["priority"]) if "priority" in data else PRIORITY_LOW
-    if priority is None:
-        return jsonify({"error": "priority must be 1, 2, 3, high, normal or low"}), 400
+    priority = read_priority(read_json_object(may_be_empty=True), PRIORITY_LOW)
     return _check_servers_answer(run_markers_reconcile(priority=priority))
 
 
@@ -449,9 +413,7 @@ def marker_item_redetect():
     """
     from ...markers.triggers import submit_redetect
 
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return jsonify({"error": "The request body must be a JSON object with a path"}), 400
+    data = read_json_object(needs="a path")
     safe = _library_file(data.get("path"), _registry())
     if safe is None:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
@@ -470,11 +432,11 @@ class _ResetTarget:
     file_id: int
 
 
-def _reset_target(data: object, *, needs_idle: bool = True) -> _ResetTarget | tuple[Any, int]:
+def _reset_target(data: dict, *, needs_idle: bool = True) -> _ResetTarget | tuple[Any, int]:
     """What the Reset menu's routes share: the file and its stored id, or the refusal to answer with.
 
     Args:
-        data: The parsed request body.
+        data: The request body.
         needs_idle: Refuse a file a job is working on (switching a preference off is the one exception).
 
     Returns:
@@ -483,8 +445,6 @@ def _reset_target(data: object, *, needs_idle: bool = True) -> _ResetTarget | tu
     from ...markers.store import get_marker_store
     from . import api_inspector
 
-    if not isinstance(data, dict):
-        return (jsonify({"error": "The request body must be a JSON object with a path"}), 400)
     safe = _library_file(data.get("path"), _registry())
     if safe is None:
         return (jsonify({"error": PATH_NOT_IN_LIBRARY}), 400)
@@ -516,9 +476,9 @@ def marker_item_use_ours():
     from ...markers.store import get_marker_store
     from ...markers.triggers import submit_redetect
 
-    data = request.get_json(silent=True)
-    on = data.get("on") if isinstance(data, dict) else None
-    if isinstance(data, dict) and not isinstance(on, bool):
+    data = read_json_object(needs="a path")
+    on = data.get("on")
+    if not isinstance(on, bool):
         return jsonify({"error": "on must be true or false"}), 400
     target = _reset_target(data, needs_idle=on is not False)
     if not isinstance(target, _ResetTarget):
@@ -544,7 +504,7 @@ def marker_item_forget():
     from ...markers.store import get_marker_store
     from ...markers.triggers import submit_redetect
 
-    target = _reset_target(request.get_json(silent=True))
+    target = _reset_target(read_json_object(needs="a path"))
     if not isinstance(target, _ResetTarget):
         return target
     get_marker_store().forget_file(target.file_id)
@@ -608,7 +568,7 @@ def marker_item_remove_server_markers():
     from ...markers.store import get_marker_store
     from ...markers.triggers import submit_redetect
 
-    data = request.get_json(silent=True)
+    data = read_json_object(needs="a path")
     target = _reset_target(data)
     if not isinstance(target, _ResetTarget):
         return target
@@ -829,9 +789,7 @@ def marker_item_save():
     from ...markers.settings import get_global_settings
     from ...markers.store import get_marker_store
 
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return jsonify({"error": "The request body must be a JSON object"}), 400
+    data = read_json_object()
     # One registry for the whole request: resolving the item already opens a session to the server the publish then
     # reuses, and the shortened timeout is as right for the lookup as it is for the write.
     registry = _registry(timeout_s=PUBLISH_NOW_SERVER_TIMEOUT_S)
@@ -932,9 +890,7 @@ def marker_item_unlock():
     """
     from ...markers.store import get_marker_store
 
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return jsonify({"error": "The request body must be a JSON object"}), 400
+    data = read_json_object()
     registry = _registry()
     path, refused = _resolve_item_path(data.get, registry)
     if refused is not None:
@@ -1019,9 +975,7 @@ def marker_season_publish():
     """
     from ...markers.triggers import submit_season_publish
 
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return jsonify({"error": "The request body must be a JSON object with a path"}), 400
+    data = read_json_object(needs="a path")
     safe, refused = _library_episode(data.get("path"), _registry())
     if refused is not None:
         return refused

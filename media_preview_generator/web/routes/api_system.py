@@ -18,6 +18,7 @@ from . import api
 from ._helpers import (
     _ensure_gpu_cache,
     gpu_check_unfinished,
+    read_json_object,
     rescan_gpu_cache,
 )
 
@@ -361,7 +362,7 @@ def dismiss_config_health_warning():
     from ..config_health import DISMISSED_WARNINGS_SETTING, DISMISSIBLE_WARNING_KINDS
     from ..settings_manager import get_settings_manager
 
-    kind = (request.get_json(silent=True) or {}).get("kind")
+    kind = read_json_object().get("kind")
     # isinstance first: ``x in frozenset`` raises TypeError on an unhashable
     # body value (``{"kind": ["network_fs"]}``), and this route is reachable
     # unauthenticated before setup — a 500 there is a bad-input bug, not a 400.

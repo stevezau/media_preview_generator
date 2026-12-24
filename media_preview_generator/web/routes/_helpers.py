@@ -1,6 +1,6 @@
 """Shared helpers for route modules.
 
-Provides path validation, GPU cache, and utility functions used across
+Provides request parsing, path validation, GPU cache, and utility functions used across
 the routes package.
 """
 
@@ -9,12 +9,15 @@ import os
 import threading
 import time
 from collections.abc import Callable
+from typing import NoReturn
 
+from flask import abort, jsonify, make_response, request
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from loguru import logger
 
 from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError, no_answer_wait_s
+from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_LABELS
 
 # One wording per failure, reused by every route that can hit it.
 SERVER_NOT_FOUND = "Server not found. Check the Servers page."
@@ -67,6 +70,58 @@ def _param_to_bool(value, default: bool) -> bool:
     if isinstance(value, bool):
         return value
     return str(value).strip().lower() in ("true", "1", "yes")
+
+
+def refuse(message: str, status: int = 400) -> NoReturn:
+    """End this request with ``{"error": message}``."""
+    abort(make_response(jsonify({"error": message}), status))
+
+
+def read_json_object(*, may_be_empty: bool = False, needs: str = "") -> dict:
+    """The request's JSON body, which has to be an object; anything else ends the request with a JSON 400.
+
+    Not for webhook receivers: other apps send those bodies, with and without a JSON content type.
+
+    Args:
+        may_be_empty: Read an empty body as ``{}``, for a route that has a default for every field.
+        needs: What the object has to hold ("a path"), named when the body isn't an object.
+
+    Returns:
+        The body.
+    """
+    data = request.get_json(silent=True)
+    if isinstance(data, dict):
+        return data
+    if data is not None:
+        refuse(f"The request body must be a JSON object{f' with {needs}' if needs else ''}")
+    # get_json answers None both for no body and for a body it can't read (no JSON content type, a trailing comma).
+    # The length covers a form body that something already read.
+    if may_be_empty and not request.content_length and not request.get_data(cache=True):
+        return {}
+    refuse("The request body must be JSON")
+
+
+def read_priority(data: dict, default: int) -> int:
+    """The body's ``priority`` (1, 2, 3, high, normal or low); a JSON 400 for anything else.
+
+    ``web.jobs.parse_priority`` reads stored values and falls back to Normal; a caller asking for a priority that
+    doesn't exist has to hear about it.
+
+    Args:
+        data: The request body.
+        default: The priority when the body names none.
+    """
+    if "priority" not in data:
+        return default
+    raw = data["priority"]
+    priority = None
+    if isinstance(raw, str):
+        priority = PRIORITY_FROM_LABEL.get(raw.strip().lower())
+    elif type(raw) is int and raw in PRIORITY_LABELS:  # a bool is an int too, and true isn't a priority
+        priority = raw
+    if priority is None:
+        refuse("priority must be 1, 2, 3, high, normal or low")
+    return priority
 
 
 def resolve_plex_credentials(url: str | None, token: str | None, settings) -> tuple[str | None, str | None]:
