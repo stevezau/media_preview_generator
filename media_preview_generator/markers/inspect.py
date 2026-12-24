@@ -21,7 +21,7 @@ from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch, apply_path_mappings
 from . import share
 from .audio.season import season_group, season_size, season_videos
-from .decide import CHAPTER_OVER_STORY_DETAIL, DecisionStatus, shortened_by
+from .decide import CHAPTER_OVER_STORY_DETAIL, EOF_CLAMP_MS, DecisionStatus, shortened_by
 from .external_ids import ids_from_path, is_season_folder
 from .models import SERVER_SOURCES, Marker, MarkerType, Source
 from .outcomes import is_kept_own, kept_note, kept_own_reason, lock_overrides_note, with_kept_note, with_sentence
@@ -54,9 +54,8 @@ SERVER_OFF_REASON = "Intro & Credits is off for this server"
 LIBRARY_OFF_REASON = "This library isn't selected for Intro & Credits on this server"
 # Servers report "credits to the end" differently (Plex leaves out the end of final credits, Emby has no end at all),
 # and a file's runtime can differ slightly between servers, so shown times are compared within a second and an end
-# within 2 s of the file's end counts as the end.
+# within ``EOF_CLAMP_MS`` of the file's end counts as the end.
 _SAME_TOLERANCE_MS = 1_000
-_END_OF_FILE_MS = 2_000
 CAPABILITY_TTL_S = 60.0
 # Problems (plugin missing, server restarting after a plugin install) usually clear up soon.
 NOT_READY_TTL_S = 5.0
@@ -589,11 +588,13 @@ def _version_count(server: Any, cfg: ServerConfig, item_id: str | None) -> int |
 
 
 def _same_end(shown_end: int | None, wanted_end: int, duration_ms: int, server_type: ServerType) -> bool:
-    to_the_end = wanted_end >= duration_ms - _END_OF_FILE_MS
+    """Whether a shown end is the wanted one. ``duration_ms`` is 0 when the file's length isn't known."""
+    end_of_file_from = duration_ms - EOF_CLAMP_MS
     if shown_end is None:
-        # Plex leaves out the end of credits that run to the end; Emby's markers never have an end to compare.
-        return server_type is ServerType.EMBY or to_the_end
-    if to_the_end and shown_end >= duration_ms - _END_OF_FILE_MS:
+        # Plex leaves out the end of credits that run to the end, so without the file's length the wanted end is taken
+        # as that; Emby's markers never have an end to compare.
+        return server_type is ServerType.EMBY or wanted_end >= end_of_file_from
+    if duration_ms > 0 and min(shown_end, wanted_end) >= end_of_file_from:
         return True
     return abs(shown_end - wanted_end) <= _SAME_TOLERANCE_MS
 
