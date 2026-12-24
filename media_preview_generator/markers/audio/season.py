@@ -119,25 +119,12 @@ if TYPE_CHECKING:
     from ..pipeline import DetectorAnswer, LocalDetectorSpec, PipelineContext
     from ..store import FileRecord, StoredFingerprint
 
-# The season step's own version (matcher v3 plus the silence guard, the provable pair skip, the group rule, the guards
-# against idents and music beds with where a stretch needs no dense core, matching a season of 25 fps and film-rate
-# releases at one speed, v8 with the end-picture check's move to one scaler for every vendor, v9 a file retimed only
-# when its audio says so, and v10 a season's folders on every disk of the library, the quorum of a second opening, a
-# bumper at the file start giving way to the title sequence and a stretch cut by the fingerprint window passed over,
-# v11 the pieces of an opening split by a stretch that differs between episodes, judged as one block, v12 a
-# stretch at the file start at least 20 s long, v13 one of 10-20 s there where nothing else is found, v14 the whole of one
-# whose titles go on after clips, and v15 where the show's other seasons end them, one this season's checks turned down
-# included, and v16 one whose music runs on past its last shared card cut there, one that starts within 10 s completed
-# too, and a short one's frames read for the show's name, and v17 titles that sound alike only in part, told by the name
-# on screen, which may stand beside a channel's mark or have one letter misread, at the file's start or after a scene, and
-# v18 most of a long name read as the name, and an opening listed from its title card on read to where that ends, and v19
-# the frames of titles read that people list elsewhere, and v20 titles told by their pictures, and a promo that names
-# other shows too no longer the titles, and v21 the show's name read where an intro is listed after 35% of the file):
-# stored with its answers, so a change to any of them is decided again.
+# The season step's own version, stored with its answers: raise it with any change that can alter an answer (the matcher,
+# the guards, how a group is picked or retimed, what is read for the show's name), so older answers can be told apart.
 SEASON_AUDIO_VERSION = 21
-# What a pair's cached runs are versioned by (with the speeds, below): the runs themselves (``season_pair_runs``) last
-# changed with season audio v9, so the pairs matched since stay cached through v11's new picking rules. Bump it with any
-# change to what a pair's runs are.
+# What a pair's cached runs are versioned by (with the speeds, below). Apart from the season step's own version, so a
+# change to how runs are picked keeps the cached pairs: raise it only with a change to what a pair's runs are
+# (:func:`season_pair_runs`).
 PAIR_RUNS_VERSION = 9
 # What an answer is stored under: this version, and the end-picture check's (the guard's ``end_picture.CHECK_VERSION``)
 # past its first, so a new check makes every stored answer older too, for its next run and for the re-run of answers
@@ -148,7 +135,6 @@ SEASON_AUDIO_ANSWER_VERSION = SEASON_AUDIO_VERSION + (end_picture.CHECK_VERSION 
 # A pair's runs are cached under a version naming the speed each side was matched at (its own, or retimed to film or
 # to 25 fps), so runs matched from one pair of fingerprints never stand in for another pair's. A file's cached pairs
 # also go when its stored frame rate changes (``MarkerStore.set_frame_rate``).
-_PAIR_VERSION_STEP = PAIR_VERSION_STEP
 _RETIMED_TO = {FILM_FPS: 1, PAL_FPS: 2}
 # Guards on the repeated stretches season audio takes for the intro: a network ident at the
 # very start of the file, or a music bed under the cold open, repeats in every episode as well as the theme does
@@ -175,7 +161,8 @@ RETURN_MAX_GAP_S = 20.0
 # logos just under 20 s often fades out a second or two later (Gangs of London, Wrong Side of the Tracks).
 MIN_LONGER_S = 5.0
 # An opening that starts later than the file's first 2 s counts on its own, but can be the first part of titles too (Top
-# Gear S22E01, after 3.6 s of a channel's ident): the other seasons end one that starts within this.
+# Gear S22E01, after 3.6 s of a channel's ident): the other seasons end one that starts within this. In a
+# whole library 10 s instead of 2 s changed four files, all of that show.
 MAX_COMPLETED_START_S = 10.0
 # An opening the season's own checks turned down (no dense core, no quorum, another end picture) can still be the first
 # part of titles, but only clips tell: with less than this before the rest, it is the next logo.
@@ -1428,7 +1415,7 @@ class SeasonClock:
 
 
 def _pair_version(first_side: int, second_side: int) -> int:
-    return PAIR_RUNS_VERSION + _PAIR_VERSION_STEP * (3 * first_side + second_side)
+    return PAIR_RUNS_VERSION + PAIR_VERSION_STEP * (3 * first_side + second_side)
 
 
 def season_clock(speeds: Mapping[str, float | None]) -> SeasonClock:
@@ -4145,7 +4132,7 @@ def detect_season_audio(
     A sibling ffmpeg can't fingerprint is remembered, and other episodes' steps leave it out for a day while it stays
     unchanged; this episode's own fingerprint is always tried. A cluster starting in the first 30 s whose end picture
     isn't checked yet is decoded here (:class:`_EndPictures`), and a short opening's frames are read for the show's name
-    (:func:`_name_on_screen`).
+    (:func:`.title_text.look_for_name`).
 
     Args:
         rec: The episode (its identity matches the disk: the pipeline just checked).
