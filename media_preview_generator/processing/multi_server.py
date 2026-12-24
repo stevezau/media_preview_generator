@@ -65,6 +65,7 @@ from ..output.journal import (
     write_meta,
 )
 from ..output.plex_hash import SourceFileChangedError, SourceFingerprint, get_source_fingerprint, same_source
+from ..plex_client import VIDEO_EXTENSIONS
 from ..results_versions.registry import PREVIEWS_VERSION
 from ..servers.base import LibraryNotYetIndexedError, MediaServer, ServerConfig, ServerType
 from ..servers.ownership import find_library_matches, only_in_photo_libraries
@@ -201,10 +202,8 @@ _NON_MEDIA_EXTS: frozenset[str] = frozenset(
     }
 )  # fmt: skip
 
-# Video extensions the missing-source rebind scan looks at.
-_VIDEO_EXTS: frozenset[str] = frozenset(
-    {".mkv", ".mp4", ".m4v", ".mov", ".avi", ".ts", ".m2ts", ".wmv", ".webm", ".mpg", ".mpeg"}
-)
+# Video extensions a file that replaced a missing one can have.
+_VIDEO_EXTS: frozenset[str] = VIDEO_EXTENSIONS | {".m2ts", ".mpg", ".mpeg"}
 
 # Library kinds that hold movies: Plex's section METADATA_TYPE and Emby/Jellyfin's CollectionType.
 MOVIE_LIBRARY_KINDS: frozenset[str] = frozenset({"movie", "movies"})
@@ -1923,9 +1922,9 @@ def _process_canonical_path_previews(
         # video file, and no retry will turn a folder into one.
         if os.path.isdir(canonical_path):
             logger.warning(
-                "{} is a folder with no video files (looked for .mkv, .mp4, .avi, .m4v, .ts, .wmv, .mov, .flv, "
-                ".webm). Pick a video file, or a folder that holds videos.",
+                "{} is a folder with no video files (looked for {}). Pick a video file, or a folder that holds videos.",
                 canonical_path,
+                ", ".join(sorted(VIDEO_EXTENSIONS)),
             )
             return MultiServerResult(
                 canonical_path=canonical_path,

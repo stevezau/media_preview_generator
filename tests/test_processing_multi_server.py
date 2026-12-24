@@ -25,6 +25,7 @@ from loguru import logger
 
 from media_preview_generator.bif_reader import read_bif_metadata
 from media_preview_generator.logging_config import _app_sink_filter
+from media_preview_generator.plex_client import VIDEO_EXTENSIONS
 from media_preview_generator.processing.frame_cache import get_frame_cache, reset_frame_cache
 from media_preview_generator.processing.generator import NO_DECODER_SUMMARY, CodecNotSupportedError
 from media_preview_generator.processing.multi_server import (
@@ -342,7 +343,7 @@ class TestSourceMissing:
         )
         assert "not found" in result.message.lower()
 
-    def test_directory_path_reports_folder_not_missing_file(self, mock_config_for_processing, tmp_path):
+    def test_directory_path_reports_folder_not_missing_file(self, mock_config_for_processing, tmp_path, loguru_caplog):
         """A folder reaching the worker is reported as a folder, NOT as a
         missing file with a retry.
 
@@ -376,6 +377,9 @@ class TestSourceMissing:
             f"got {result.status} — a folder must not be classified as a retryable missing file"
         )
         assert "folder" in result.message.lower()
+        warning = next(r.getMessage() for r in loguru_caplog.records if "folder with no video files" in r.getMessage())
+        looked_for = warning.split("(looked for ", 1)[1].split(")", 1)[0].split(", ")
+        assert sorted(looked_for) == sorted(VIDEO_EXTENSIONS), "the message must list what a folder job looks for"
 
 
 def _video(path: Path, *, mtime: float | None = None) -> Path:
@@ -467,6 +471,18 @@ class TestSourceGoneFromDisk:
         assert result.message == "Skipped: replaced by a newer file (Slow Horses (2022) - S06E02 - Old Scores.mkv)"
         assert result.canonical_path == str(stale)
         assert result.publishers == []
+
+    @pytest.mark.parametrize("extension", [".flv", ".m2ts", ".mpg", ".webm"])
+    def test_a_replacement_of_any_video_format_is_named(self, mock_config_for_processing, tmp_path, extension):
+        root = self._tv_root(tmp_path)
+        season = root / "Slow Horses (2022)" / "Season 06"
+        _video(season / f"Slow Horses (2022) - S06E02{extension}")
+        stale = season / "Slow Horses (2022) - S06E02-CAKES.mkv"
+
+        result = self._run(stale, _emby_registry(root), mock_config_for_processing)
+
+        assert result.status is MultiServerStatus.SKIPPED_SOURCE_GONE
+        assert result.message == f"Skipped: replaced by a newer file (Slow Horses (2022) - S06E02{extension})"
 
     def test_newest_of_several_same_episode_files_is_named(self, mock_config_for_processing, tmp_path):
         root = self._tv_root(tmp_path)
