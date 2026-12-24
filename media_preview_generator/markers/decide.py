@@ -352,7 +352,8 @@ COPIED_OPENING_REASON = (
     "SkipDB has exactly the same intro times as IntroDB or TheIntroDB, so one copied the other,"
     " and no other episode of the season has that sound"
 )
-_SHORTENED_RE = re.compile(r"; start shortened to the server's own marker(?: \(([^)]*)\))?$")
+# A later stage can add its own note after it (:func:`_server_sections_after`).
+_SHORTENED_RE = re.compile(r"; start shortened to the server's own marker(?: \(([^)]*)\))?(?=; |$)")
 # :func:`chapter_hint`'s label, read back.
 _CHAPTER_HINT_RE = re.compile(r"^the frames (move|keep) the credits chapter at (\d+) ms(?: to (\d+) ms)?$")
 _ENUM_ORDER = {source: i for i, source in enumerate(Source)}

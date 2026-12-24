@@ -955,11 +955,16 @@ def test_missing_client_is_not_listed(store, factory):
             "sources agree: skipdb, introdb; start shortened to the server's own marker (gone, plex)",
             {"servers": ["gone", "PLEX"]},
         ),
+        (
+            DecisionStatus.DECIDED,
+            "chapters; start shortened to the server's own marker (plex); plus 1 later section from server markers",
+            {"servers": ["PLEX"]},
+        ),
         (DecisionStatus.DECIDED, "chapters", None),
         # an undecided type names no server, whatever its reason says
         (DecisionStatus.NO_EVIDENCE, "agreeing sources disagree on the other edge", None),
     ],
-    ids=["one-server", "removed-server", "not-shortened", "undecided"],
+    ids=["one-server", "removed-server", "and-a-later-section", "not-shortened", "undecided"],
 )
 def test_decisions_name_the_servers_whose_own_markers_shortened_them(store, factory, status, reason, expected):
     rec = _known_file(store)

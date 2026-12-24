@@ -13,6 +13,7 @@ from media_preview_generator.markers.decide import (
     shortened_by,
     took_start_from_text,
 )
+from media_preview_generator.markers.job_log import type_phrase
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from tests.markers.pipeline_helpers import SOURCE_ORDER
 
@@ -298,6 +299,17 @@ class TestServerSectionsAfter:
         decision = decide(candidates, ctx(), {})[T.CREDITS]
 
         assert spans(decision)[-1] == (sec(8100.0), DUR)
+
+    def test_a_start_the_same_server_shortened_is_still_told_beside_its_later_section(self):
+        candidates = [credits(S.INTRODB, 5500.0, 5700.0), credits(S.SKIPDB, 5501.0, 5700.0)]
+        candidates += [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in [(5560.0, 5700.0), (5800.0, 5950.0)]]
+
+        decision = decide(candidates, ctx(duration=6_000_000), {})[T.CREDITS]
+
+        assert spans(decision) == [(sec(5560.0), sec(5700.0)), (sec(5800.0), sec(5950.0))]
+        assert decision.reason.endswith("; plus 1 later section from server markers")
+        assert shortened_by(decision.reason) == ("plex-1",)
+        assert type_phrase(decision).endswith("start moved to the server's own marker)")
 
     def test_without_a_later_server_section_nothing_is_added(self):
         candidates = [text(7900.0, None, "Directed by", roll=True), credits(S.SERVER_MARKERS, 7902.0, None, "plex-1")]
