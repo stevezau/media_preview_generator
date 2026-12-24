@@ -2,7 +2,8 @@
 
 A small container you run **next to Plex**. It lets Media Preview Generator write into the database of a Plex that
 runs on a different machine: Intro & Credits markers, chapter thumbnails (1.1.0 and newer), loudness measurements and
-Library Health's database counts (1.2.0 and newer), and voice activity (1.3.0 and newer).
+Library Health's database counts (1.2.0 and newer, 1.3.2 and newer for Photo libraries), and voice activity (1.3.0
+and newer).
 
 The image and container are named `plex-marker-agent`. `AGENT_TOKEN` still works as the key.
 
@@ -61,7 +62,7 @@ docker run -d --name plex-marker-agent --restart unless-stopped \
   -v plex-db-node-config:/config \
   -p 9494:9494 \
   --security-opt no-new-privileges:true --cap-drop ALL \
-  ghcr.io/stevezau/plex-marker-agent:1.3.1
+  ghcr.io/stevezau/plex-marker-agent:1.3.2
 ```
 
 ## Add it in the app

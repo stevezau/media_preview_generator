@@ -49,6 +49,8 @@ NEEDS_DATABASE = "Needs access to Plex's database"
 _DB_WAIT_S = 30.0
 # The Plex helper build that first runs these counts on Plex's machine; named in the "update the helper" message.
 LIBRARY_HEALTH_AGENT_VERSION = "1.2.0"
+# The node build whose counts first include a Photo library's videos; an older one answers with none of them.
+PHOTO_LIBRARY_AGENT_VERSION = "1.3.2"
 _BIF_THREADS = 8
 _BIF_CHUNK = 2000
 _MOVIE = 1
@@ -203,6 +205,11 @@ def _fixed_cells(scope: LibraryScope, counted: Callable[[], Cell]) -> dict[Featu
 
 def _error_library(scope: LibraryScope, message: str) -> LibraryResult:
     cells = _fixed_cells(scope, lambda: Cell(CellState.ERROR, reason=message[:200]))
+    return LibraryResult(scope.library_id, scope.name, scope.kind, 0, cells)
+
+
+def _unavailable_library(scope: LibraryScope, reason: str) -> LibraryResult:
+    cells = _fixed_cells(scope, lambda: Cell(CellState.UNAVAILABLE, reason=reason))
     return LibraryResult(scope.library_id, scope.name, scope.kind, 0, cells)
 
 
@@ -578,9 +585,15 @@ def _count_from_db(
     asked = plex_held_rereads.held_paths(cfg.id) | queued_plex_refresh_paths(cfg.id)
     waiting_paths = frozenset(unicodedata.normalize("NFC", path) for path in asked)
 
+    # Read after the rows: their answer carries the node's version.
+    photo_needs_newer_node = isinstance(db, RemotePlexDb) and db.older_than(PHOTO_LIBRARY_AGENT_VERSION)
     libraries: list[LibraryResult] = []
     todo: list[TodoFile] = []
     for scope in scopes:
+        if photo_needs_newer_node and scope.kind == PHOTO_LIBRARY_KIND:
+            reason = f"Update the Plex database node to {PHOTO_LIBRARY_AGENT_VERSION} to count this library"
+            libraries.append(_unavailable_library(scope, reason))
+            continue
         try:
             result, library_todo = _tally_library(
                 scope,

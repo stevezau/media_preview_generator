@@ -442,6 +442,17 @@ def _library_health_rows(remote: RemotePlexDb) -> dict:
     return remote.library_health_rows([1], want_markers=False, want_chapters=False, deadline=_deadline(), needs="1")
 
 
+def test_older_than_goes_by_the_version_in_the_nodes_last_answer():
+    rows = {"capability": "library_health_v1", "rows": {"parts": []}}
+    remote = _answering(_answer_of(0, rows))  # the node answers as version 1.2.0
+
+    assert not remote.older_than("1.3.2")  # nothing answered yet, so there is no version to compare
+    _library_health_rows(remote)
+
+    assert remote.older_than("1.3.2")
+    assert not remote.older_than("1.2.0")
+
+
 _REPORT = {"report": {"state": "ok", "message": "", "details": {}}}
 _SMALL_ANSWER_CALLS = [
     pytest.param(lambda r: r.read_item(7, deadline=_deadline()), {"item": {"exists": True, "parts": []}}, id="read"),
