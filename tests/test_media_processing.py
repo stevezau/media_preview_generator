@@ -18,12 +18,15 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.gpu import VulkanProbeResult
-from media_preview_generator.processing import (
+from media_preview_generator.processing.filter_chain import (
     DV5_PATH_APPLE_VIDEOTOOLBOX,
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
     DV5_PATH_NVIDIA_CUDA,
     DV5_PATH_VAAPI_VULKAN,
+    build_dv5_vf,
+)
+from media_preview_generator.processing.generator import (
     FFMPEG_STALL_TIMEOUT_SEC,
     CancellationError,
     CodecNotSupportedError,
@@ -32,16 +35,16 @@ from media_preview_generator.processing import (
     _diagnose_ffmpeg_exit_code,
     _save_ffmpeg_failure_log,
     _verify_tmp_folder_health,
-    build_dv5_vf,
+    _video_details_from_ffprobe,
     clear_failures,
     failure_scope,
     generate_bif,
     generate_images,
     get_failures,
     parse_ffmpeg_progress_line,
+    read_media_info,
     record_failure,
 )
-from media_preview_generator.processing.generator import _video_details_from_ffprobe, read_media_info
 from media_preview_generator.processing.hdr_detection import (
     detect_dolby_vision_rpu_error as _detect_dolby_vision_rpu_error,
 )

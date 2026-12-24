@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterator
 from typing import Protocol
 
 from ..scan_filters import ScanFilters
-from ..servers.base import Library, ServerConfig
+from ..servers.base import ServerConfig
 from .types import ProcessableItem
 
 
@@ -31,15 +31,6 @@ class VendorProcessor(Protocol):
     vendor-specific construction logic — the orchestrator only sees
     ``ServerConfig`` and ``ProcessableItem``.
     """
-
-    def list_libraries(self, server_config: ServerConfig) -> list[Library]:
-        """Return the library snapshot the vendor exposes.
-
-        Should round-trip every library the configured credentials can see,
-        with the per-library ``enabled`` flag respecting the user's settings.
-        Empty list on transport / auth failure (logged by the implementation).
-        """
-        ...
 
     def list_canonical_paths(
         self,
@@ -85,19 +76,5 @@ class VendorProcessor(Protocol):
         vendor's "sort by date added" endpoint (Plex: ``/library/recentlyAdded``,
         Emby/Jellyfin: ``/Users/{userId}/Items?SortBy=DateCreated``) and filter
         client-side to the lookback window.
-        """
-        ...
-
-    def resolve_canonical_path(
-        self,
-        server_config: ServerConfig,
-        *,
-        item_id: str,
-    ) -> str | None:
-        """Vendor item-id → local canonical path. Used by webhooks.
-
-        Returns ``None`` when the item is not yet indexed by the vendor
-        (a typical race for webhook-driven flows where the source system
-        publishes before the media server has finished its own scan).
         """
         ...

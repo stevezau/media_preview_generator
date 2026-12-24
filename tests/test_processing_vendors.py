@@ -18,7 +18,7 @@ import pytest
 from media_preview_generator.processing.emby import EmbyProcessor
 from media_preview_generator.processing.jellyfin import JellyfinProcessor
 from media_preview_generator.processing.plex import PlexProcessor
-from media_preview_generator.processing.registry import get_processor_for, registered_types
+from media_preview_generator.processing.registry import get_processor_for
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, MediaItem, ServerConfig, ServerType
 
@@ -68,11 +68,6 @@ class _ProcessorContractTests:
 
     def test_registry_has_this_vendor(self):
         assert isinstance(get_processor_for(self.server_type), self.vendor)
-
-    def test_list_libraries_empty_on_failure(self, processor, mock_client):
-        mock_client.list_libraries.side_effect = RuntimeError("boom")
-        cfg = _config("srv-x", self.server_type)
-        assert processor.list_libraries(cfg) == []
 
     def test_list_canonical_paths_yields_per_item_with_path_mapping(self, processor, mock_client):
         mock_client.list_libraries.return_value = [_LIB]
@@ -155,20 +150,6 @@ class _ProcessorContractTests:
             f"{len(items)} of {len(_ITEMS)} items — cancel was ignored"
         )
 
-    def test_resolve_canonical_path_applies_mappings(self, processor, mock_client):
-        mock_client.resolve_item_to_remote_path.return_value = "/remote/movie.mkv"
-        cfg = _config(
-            "srv-x",
-            self.server_type,
-            mappings=[{"remote_prefix": "/remote", "local_prefix": "/local"}],
-        )
-        assert processor.resolve_canonical_path(cfg, item_id="m-1") == "/local/movie.mkv"
-
-    def test_resolve_canonical_path_returns_none_when_not_indexed(self, processor, mock_client):
-        mock_client.resolve_item_to_remote_path.return_value = None
-        cfg = _config("srv-x", self.server_type)
-        assert processor.resolve_canonical_path(cfg, item_id="missing") is None
-
 
 class TestEmbyProcessor(_ProcessorContractTests):
     vendor = EmbyProcessor
@@ -186,11 +167,6 @@ class TestPlexProcessor(_ProcessorContractTests):
     vendor = PlexProcessor
     server_type = ServerType.PLEX
     client_class_path = "media_preview_generator.processing.plex.PlexServer"
-
-
-class TestRegistryHasAllVendors:
-    def test_three_vendors_registered_at_import(self):
-        assert sorted(t.value for t in registered_types()) == ["emby", "jellyfin", "plex"]
 
 
 class TestEmbyishRecentlyAdded:
