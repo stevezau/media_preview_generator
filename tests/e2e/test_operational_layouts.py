@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from .test_operational_followup import _activity, _logs, _resume
+from ._helpers import _activity, _logs, _resume
 
 pytestmark = pytest.mark.e2e
 SIZES = [(1440, "dark"), (1440, "light"), (390, "dark"), (390, "light")]

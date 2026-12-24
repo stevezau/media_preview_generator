@@ -9,227 +9,23 @@ from __future__ import annotations
 import json
 import re
 from datetime import UTC, datetime, timedelta
-from urllib.parse import parse_qs, urlparse
 
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status, pick_job_kind
-from .conftest import expect_modal_shown, watch_modal_shown
-
-_SERVERS = [
-    {"id": "plex-1", "name": "Home Plex", "type": "plex", "enabled": True, "status": "connected", "url": "http://p"},
-    {
-        "id": "jf-1",
-        "name": "Home Jellyfin",
-        "type": "jellyfin",
-        "enabled": True,
-        "status": "connected",
-        "url": "http://j",
-    },
-]
-# Library ids repeat across servers (Plex and Jellyfin both have a "1"), so the body must carry server + library pairs.
-_LIBRARIES = [
-    {
-        "id": "1",
-        "name": "Movies",
-        "type": "movie",
-        "server_id": "plex-1",
-        "server_name": "Home Plex",
-        "server_type": "plex",
-    },
-    {
-        "id": "2",
-        "name": "TV Shows",
-        "type": "show",
-        "server_id": "plex-1",
-        "server_name": "Home Plex",
-        "server_type": "plex",
-    },
-    {
-        "id": "1",
-        "name": "Anime",
-        "type": "show",
-        "server_id": "jf-1",
-        "server_name": "Home Jellyfin",
-        "server_type": "jellyfin",
-    },
-]
-
-
-def _job(job_id: str, **overrides) -> dict:
-    job = {
-        "id": job_id,
-        "status": "completed",
-        "created_at": "2026-09-14T01:00:00+00:00",
-        "started_at": "2026-09-14T01:00:01+00:00",
-        "completed_at": "2026-09-14T01:05:00+00:00",
-        "library_id": None,
-        "library_name": "Rick and Morty S01",
-        "server_id": None,
-        "server_name": None,
-        "server_type": None,
-        "publishers": [],
-        "progress": {
-            "percent": 100.0,
-            "current_item": "",
-            "total_items": 11,
-            "processed_items": 11,
-            "speed": "0.0x",
-            "current_file": "",
-            "workers": [],
-            "outcome": None,
-            "retry_eta": None,
-            "retry_wait_total": None,
-        },
-        "error": None,
-        "config": {},
-        "paused": False,
-        "priority": 2,
-        "parent_schedule_id": "",
-        "kind": "previews",
-    }
-    for key, value in overrides.items():
-        if key == "progress":
-            job["progress"].update(value)
-        else:
-            job[key] = value
-    return job
-
-
-def _preview_job() -> dict:
-    return _job(
-        "e64567e1-0000-4000-8000-000000000001",
-        config={"source": "sonarr"},
-        publishers=[
-            {
-                "server_id": "plex-1",
-                "server_name": "Home Plex",
-                "server_type": "plex",
-                "counts": {"published": 11},
-                "frame_sources": {"extracted": 11},
-            }
-        ],
-        progress={"outcome": {"generated": 11}},
-    )
-
+from ._helpers import (
+    _capture_posts,
+    _files_response,
+    _job,
+    _markers_job,
+    _preview_job,
+    expect_modal_shown,
+    watch_modal_shown,
+)
+from ._mocks import _fulfill_json, pick_job_kind
 
 # Runs the dashboard's 1 s countdown ticker once and reads the element straight after, before any re-render.
 _TICK_AND_READ = "(selector) => { _updateElapsedTimers(); return document.querySelector(selector).textContent.trim(); }"
-
-
-def _markers_job(job_id: str = "7c1f09aa-0000-4000-8000-000000000002", **overrides) -> dict:
-    base = {
-        "library_name": "Intro & Credits · Rick and Morty S01",
-        "kind": "intro_credits",
-        "priority": 3,
-        "config": {
-            "kind": "intro_credits",
-            "source": "sonarr",
-            "libraries": [],
-            "file_paths": ["/data/tv/Rick and Morty/Season 01/e01.mkv"],
-            "follows_job_id": "e64567e1-0000-4000-8000-000000000001",
-            "force": False,
-        },
-        "publishers": [
-            {
-                "server_id": "plex-1",
-                "server_name": "Home Plex",
-                "server_type": "plex",
-                "counts": {"markers_written": 8, "markers_none": 3},
-            },
-            {
-                "server_id": "jf-1",
-                "server_name": "Home Jellyfin",
-                "server_type": "jellyfin",
-                "counts": {"markers_written": 8, "markers_up_to_date": 3},
-            },
-            {
-                "server_id": "emby-1",
-                "server_name": "Home Emby",
-                "server_type": "emby",
-                "counts": {"markers_skipped": 11},
-                "messages": {"markers_skipped": "Emby plugin not installed"},
-            },
-        ],
-        "progress": {"outcome": {"markers_published": 8, "markers_none": 3}},
-    }
-    base.update(overrides)
-    return _job(job_id, **base)
-
-
-def _serve_jobs(page: Page, jobs_ref: dict) -> None:
-    """GET /api/jobs?... returns ``jobs_ref["jobs"]`` at call time, so a test can change the queue mid-test."""
-
-    def handler(route: Route) -> None:
-        selected = jobs_ref["jobs"]
-        status = parse_qs(urlparse(route.request.url).query).get("status", [""])[0]
-        if status in {"active", "paused"}:
-            selected = [job for job in selected if job["status"] in {"pending", "running"}]
-            if status == "paused":
-                selected = [job for job in selected if job.get("paused")]
-        elif status and status != "all":
-            selected = [job for job in selected if job["status"] == status]
-        _fulfill_json(route, {"jobs": selected, "total": len(selected), "page": 1, "pages": 1})
-
-    page.route("**/api/jobs?**", handler)
-
-
-def _serve_file_lists(page: Page, file_lists: dict, asked: list[str]) -> None:
-    """GET /api/jobs/<id>/file-list answers ``file_lists[id]`` (no files by default) and records each id asked."""
-
-    def handler(route: Route) -> None:
-        job_id = route.request.url.split("/api/jobs/", 1)[1].split("/", 1)[0]
-        asked.append(job_id)
-        _fulfill_json(route, file_lists.get(job_id, {"files": [], "total": 0}))
-
-    page.route("**/api/jobs/*/file-list*", handler)
-
-
-@pytest.fixture
-def dashboard(authed_page: Page, app_url: str):
-    """Dashboard with two servers' libraries, and a ``load(jobs, processing_paused=False, file_lists=None)`` helper."""
-    mock_dashboard_defaults(authed_page)
-    mock_media_servers_status(authed_page, servers=_SERVERS)
-    authed_page.route("**/api/libraries", lambda r: _fulfill_json(r, {"libraries": _LIBRARIES}))
-    jobs_ref: dict = {"jobs": []}
-    state = {"paused": False}
-    file_lists: dict = {}
-    asked: list[str] = []
-    _serve_jobs(authed_page, jobs_ref)
-    _serve_file_lists(authed_page, file_lists, asked)
-    authed_page.route("**/api/processing/state", lambda r: _fulfill_json(r, {"paused": state["paused"]}))
-
-    def load(
-        jobs: list[dict] | None = None, processing_paused: bool = False, file_lists_by_id: dict | None = None
-    ) -> Page:
-        jobs_ref["jobs"] = list(jobs or [])
-        state["paused"] = processing_paused
-        file_lists.clear()
-        file_lists.update(file_lists_by_id or {})
-        authed_page.goto(f"{app_url}/")
-        authed_page.wait_for_load_state("domcontentloaded")
-        if any(job["status"] not in {"pending", "running"} for job in jobs_ref["jobs"]):
-            authed_page.locator("#jobStatusFilter").select_option(label="All jobs and history")
-        return authed_page
-
-    load.jobs_ref = jobs_ref  # type: ignore[attr-defined]
-    load.file_lists_asked = asked  # type: ignore[attr-defined]
-    return load
-
-
-def _capture_posts(page: Page, pattern: str, response: dict, status: int = 201) -> list[dict]:
-    captured: list[dict] = []
-
-    def handler(route: Route) -> None:
-        if route.request.method != "POST":
-            route.continue_()
-            return
-        captured.append(route.request.post_data_json or {})
-        _fulfill_json(route, response, status=status)
-
-    page.route(pattern, handler)
-    return captured
 
 
 def _open_start_modal(page: Page) -> None:
@@ -1154,18 +950,6 @@ class TestDecidedByCounts:
 
         expect(card.locator(".marker-sources-line")).to_have_text("Credits: chapters 3 · credit text 1")
         expect(card).to_contain_text("Markers written × 8")
-
-
-def _files_response(files: list[dict]) -> dict:
-    return {
-        "files": files,
-        "page": 1,
-        "total_pages": 1,
-        "filtered_count": len(files),
-        "total": len(files),
-        "processed_total": len(files),
-        "list_truncated": False,
-    }
 
 
 @pytest.mark.e2e

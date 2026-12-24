@@ -20,14 +20,19 @@ replays it into Playwright contexts via the ``session_cookie`` /
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
-from playwright.sync_api import BrowserContext, Page, expect
+from playwright.sync_api import BrowserContext, Page, Route, expect
+
+from ._helpers import _LIBRARIES, _MANUAL_SERVERS, _SERVERS, _serve_file_lists, _serve_jobs
+from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status
 
 # app_boot_payload: tests/test_e2e_dotenv_isolation.py takes it from here.
 from .app_harness import app_boot_payload as app_boot_payload
@@ -153,39 +158,6 @@ def accept_app_confirm(page: Page, timeout: int = 3000) -> None:
     btn.click()
 
 
-def watch_modal_shown(page: Page, modal_id: str) -> None:
-    """Start listening for a Bootstrap modal's ``shown.bs.modal`` before the click that opens it.
-
-    Bootstrap ignores a close (its ✕, a ``data-bs-dismiss`` button, Escape, ``hide()``) while a dialog is still opening
-    (until its ``.modal-dialog`` has slid in, after the fade), and Playwright's "visible" is true from the fade's first
-    frame, so a test that closes a dialog it just opened pairs this with :func:`expect_modal_shown`. The listener is on
-    the document (Bootstrap's events bubble), so it also catches a dialog the click creates (the folder picker).
-    """
-    page.evaluate(
-        "(id) => { const el = document.getElementById(id); if (el) delete el.dataset.e2eShown;"
-        " const mark = (event) => { if (event.target.id !== id) return; event.target.dataset.e2eShown = '1';"
-        " document.removeEventListener('shown.bs.modal', mark); };"
-        " document.addEventListener('shown.bs.modal', mark); }",
-        modal_id,
-    )
-
-
-def expect_modal_shown(page: Page, modal_id: str, timeout: int = 5000) -> None:
-    """Wait until the modal :func:`watch_modal_shown` armed has finished opening."""
-    expect(page.locator(f'#{modal_id}[data-e2e-shown="1"]')).to_be_attached(timeout=timeout)
-
-
-def touch_edit_form(page: Page) -> None:
-    """Mark the open Edit Server dialog as edited without changing a value.
-
-    Save stays disabled until the form is edited, so a test that saves exactly what was loaded first re-enters one
-    field the way a user retyping it would (an ``input`` event on the display name). Works from any tab.
-    """
-    page.evaluate(
-        "() => document.getElementById('editServerDisplayName').dispatchEvent(new Event('input', { bubbles: true }))"
-    )
-
-
 # ---------------------------------------------------------------------------
 # Browser config
 # ---------------------------------------------------------------------------
@@ -308,3 +280,179 @@ def shared_backend_page(page: Page, context: BrowserContext, shared_backend_app,
     """Authenticated page for ``shared_backend_app``, no API mocks installed."""
     context.add_cookies([_shared_backend_cookie])
     return page
+
+
+# ---------------------------------------------------------------------------
+# Fixtures several test files share
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def dashboard(authed_page: Page, app_url: str):
+    """Dashboard with two servers' libraries, and a ``load(jobs, processing_paused=False, file_lists=None)`` helper."""
+    mock_dashboard_defaults(authed_page)
+    mock_media_servers_status(authed_page, servers=_SERVERS)
+    authed_page.route("**/api/libraries", lambda r: _fulfill_json(r, {"libraries": _LIBRARIES}))
+    jobs_ref: dict = {"jobs": []}
+    state = {"paused": False}
+    file_lists: dict = {}
+    asked: list[str] = []
+    _serve_jobs(authed_page, jobs_ref)
+    _serve_file_lists(authed_page, file_lists, asked)
+    authed_page.route("**/api/processing/state", lambda r: _fulfill_json(r, {"paused": state["paused"]}))
+
+    def load(
+        jobs: list[dict] | None = None, processing_paused: bool = False, file_lists_by_id: dict | None = None
+    ) -> Page:
+        jobs_ref["jobs"] = list(jobs or [])
+        state["paused"] = processing_paused
+        file_lists.clear()
+        file_lists.update(file_lists_by_id or {})
+        authed_page.goto(f"{app_url}/")
+        authed_page.wait_for_load_state("domcontentloaded")
+        if any(job["status"] not in {"pending", "running"} for job in jobs_ref["jobs"]):
+            authed_page.locator("#jobStatusFilter").select_option(label="All jobs and history")
+        return authed_page
+
+    load.jobs_ref = jobs_ref  # type: ignore[attr-defined]
+    load.file_lists_asked = asked  # type: ignore[attr-defined]
+    return load
+
+
+@pytest.fixture
+def creation_page(authed_page: Page, app_url: str) -> tuple[Page, list[dict]]:
+    page = authed_page
+    mock_dashboard_defaults(page)
+    mock_media_servers_status(page, servers=_MANUAL_SERVERS)
+    page.route("**/api/servers", lambda route: _fulfill_json(route, {"servers": _MANUAL_SERVERS}))
+    page.route(
+        "**/api/libraries**",
+        lambda route: _fulfill_json(
+            route,
+            {"libraries": [{"id": "1", "name": "Movies", "type": "movie", "server_id": "plex-1"}]},
+        ),
+    )
+    writes: list[dict] = []
+
+    def capture_write(route: Route) -> None:
+        if route.request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            writes.append({"path": urlparse(route.request.url).path, "body": route.request.post_data_json})
+            _fulfill_json(route, {"id": "sample-created-job", "status": "pending"})
+        else:
+            route.fallback()
+
+    page.route("**/api/**", capture_write)
+    page.goto(f"{app_url}/")
+    expect(page.get_by_role("button", name="Process a file or folder", exact=True)).to_be_visible()
+    return page, writes
+
+
+@pytest.fixture
+def group_api(authed_page: Page) -> dict:
+    state = {
+        "groups": [
+            {
+                "id": "cpu-night",
+                "name": "Overnight loudness",
+                "enabled": True,
+                "members": [{"id": "m-cpu", "resource": "cpu", "device": None, "count": 2, "job_types": ["loudness"]}],
+                "availability": {"mode": "scheduled", "windows": [{"days": [0], "start": "23:00", "end": "07:00"}]},
+            },
+            {
+                "id": "gpu-video",
+                "name": 'Video <img src=x onerror="window.injected=1">',
+                "enabled": True,
+                "members": [
+                    {
+                        "id": "m-gpu",
+                        "resource": "gpu",
+                        "device": "nvidia0",
+                        "count": 2,
+                        "job_types": ["previews", "intro_credits"],
+                    }
+                ],
+                "availability": {"mode": "always", "windows": []},
+            },
+        ],
+        "revision": 7,
+        "timezone": "Australia/Sydney",
+        "limits": {"cpu": 64, "gpu": 64},
+        "hardware": [{"device": "nvidia0", "name": "NVIDIA card", "type": "nvidia", "status": "ok"}],
+        "capacity": {
+            "groups": [
+                {
+                    "id": "cpu-night",
+                    "desired": 2,
+                    "available": 0,
+                    "busy": 2,
+                    "finishing": 0,
+                    "state": "busy",
+                    "next_available_at": None,
+                    "members": [
+                        {
+                            "id": "m-cpu",
+                            "resource": "cpu",
+                            "device": None,
+                            "desired": 2,
+                            "target": 2,
+                            "available": 0,
+                            "busy": 2,
+                        }
+                    ],
+                },
+                {
+                    "id": "gpu-video",
+                    "desired": 2,
+                    "available": 1,
+                    "busy": 1,
+                    "finishing": 0,
+                    "state": "available",
+                    "next_available_at": None,
+                    "members": [
+                        {
+                            "id": "m-gpu",
+                            "resource": "gpu",
+                            "device": "nvidia0",
+                            "desired": 2,
+                            "target": 2,
+                            "available": 1,
+                            "busy": 1,
+                        }
+                    ],
+                },
+            ]
+        },
+        "warnings": [],
+    }
+    control = {"state": state, "writes": [], "conflict": False, "error": None}
+
+    def route(request):
+        method = request.request.method
+        if method == "GET":
+            request.fulfill(json=control["state"])
+            return
+        body = request.request.post_data_json
+        control["writes"].append((method, request.request.url, body))
+        if control["error"]:
+            request.fulfill(status=400, json={"error": control["error"]})
+            return
+        if control["conflict"] or method == "PUT" and body["revision"] != state["revision"]:
+            request.fulfill(status=409, json={"error": "Groups changed elsewhere"})
+            return
+        if method == "PUT":
+            state["groups"] = copy.deepcopy(body["groups"])
+        elif "/members/" in request.request.url:
+            tail = request.request.url.split("/api/worker-groups/")[1]
+            group_id, _, rest = tail.partition("/members/")
+            group = next(g for g in state["groups"] if g["id"] == group_id)
+            member = next(m for m in group["members"] if m["id"] == rest.split("/")[0])
+            member["count"] += body["delta"]
+        else:
+            group_id = request.request.url.split("/")[-2]
+            group = next(g for g in state["groups"] if g["id"] == group_id)
+            group["enabled"] = body["enabled"]
+        state["revision"] += 1
+        request.fulfill(json=state)
+
+    authed_page.route("**/api/worker-groups**", route)
+    return control

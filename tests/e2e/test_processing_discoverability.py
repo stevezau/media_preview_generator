@@ -5,22 +5,19 @@ from collections.abc import Callable
 import pytest
 from playwright.sync_api import Page, expect
 
-from . import test_intro_credits_jobs_ui as jobs_ui
-from ._mocks import capture_evidence
-from .test_intro_credits_jobs_ui import _preview_job
-from .test_intro_credits_server_tab import (
+from ._helpers import (
     _mock_server_page,
     _open_tab,
     _plex_markers_on,
     _plex_ready_details,
     _plex_server,
+    _preview_job,
     _save_and_read_put,
     _status,
     _switch_tab,
     _vendor_server,
 )
-
-dashboard = jobs_ui.dashboard
+from ._mocks import capture_evidence
 
 
 def _fits(page: Page) -> None:

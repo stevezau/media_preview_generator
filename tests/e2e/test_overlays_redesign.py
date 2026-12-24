@@ -9,8 +9,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from ._helpers import expect_modal_shown, watch_modal_shown
 from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status, mock_servers_list, pick_job_kind
-from .conftest import expect_modal_shown, watch_modal_shown
 
 pytestmark = pytest.mark.e2e
 

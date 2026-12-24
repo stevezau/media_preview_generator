@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from .test_intro_credits_server_tab import (
+from ._helpers import (
     _mock_server_page,
     _open_tab,
     _plex_markers_on,

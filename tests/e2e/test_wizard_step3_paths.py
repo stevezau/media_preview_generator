@@ -16,6 +16,7 @@ import json
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from ._helpers import _drive_to_step3
 from ._mocks import (
     capture_settings_save,
     mock_browse_directories,
@@ -24,26 +25,6 @@ from ._mocks import (
     mock_validate_local_path,
     mock_validate_plex_config_folder,
 )
-
-
-def _drive_to_step3(page: Page, app_url: str) -> None:
-    """Walk through step 1 + 2 (mocked) to land on step 3."""
-    page.goto(f"{app_url}/setup")
-    page.wait_for_load_state("domcontentloaded")
-    page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
-    page.evaluate("document.getElementById('manualConnectDetails').open = true")
-    page.locator("#manualPlexUrl").fill("http://plex.local:32400")
-    page.locator("#manualPlexToken").fill("tok")
-    page.locator("#manualPlexTestBtn").click()
-    expect(page.locator("#manualPlexResult")).to_contain_text("Connected", timeout=5000)
-    expect(page.locator("#step1Next")).to_be_visible()
-    expect(page.locator("#step1Next")).to_be_enabled()
-    page.locator("#step1Next").click()
-    expect(page.locator('div.setup-step[data-step="2"]')).to_have_class("setup-step active")
-    # Tick the first library so step 2's Next enables.
-    page.locator(".library-card").first.click()
-    page.locator("#step2Next").click()
-    expect(page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
 
 
 @pytest.mark.e2e

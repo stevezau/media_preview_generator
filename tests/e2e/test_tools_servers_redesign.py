@@ -5,12 +5,13 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from ._helpers import _logs
 from ._mocks import (
+    _fulfill_json,
     mock_server_connection_probe,
     mock_server_previews_readiness,
     mock_servers_list,
 )
-from .test_operational_followup import _fulfill_json, _logs
 
 pytestmark = pytest.mark.e2e
 

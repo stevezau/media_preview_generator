@@ -5,13 +5,13 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from ._helpers import expect_modal_shown, watch_modal_shown
 from ._mocks import (
     capture_settings_save,
     mock_browse_directories,
     mock_setup_status,
     mock_validate_plex_config_folder,
 )
-from .conftest import expect_modal_shown, watch_modal_shown
 
 
 def _open_picker_via_wizard(page: Page, app_url: str) -> None:

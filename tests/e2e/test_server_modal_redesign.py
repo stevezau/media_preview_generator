@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from .conftest import expect_modal_shown, touch_edit_form, watch_modal_shown
+from ._helpers import expect_modal_shown, touch_edit_form, watch_modal_shown
 
 pytestmark = pytest.mark.e2e
 

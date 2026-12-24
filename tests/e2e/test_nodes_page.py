@@ -1,7 +1,7 @@
 """E2E: the Nodes page (list, Add node, node dialog) and the Plex server's "Plex database" selector.
 
-Every /api/nodes* route is mocked with ``page.route``, so these run against the page alone. Screenshots are saved only when
-``MPG_UX_EVIDENCE_DIR`` is set.
+Every /api/nodes* route is mocked with ``page.route``, so these run against the page alone. Screenshots are saved
+only when ``MPG_UX_EVIDENCE_DIR`` is set.
 """
 
 from __future__ import annotations
@@ -15,17 +15,20 @@ from playwright.sync_api import Locator, Page, Route, expect
 
 from media_preview_generator.nodes.client import unreachable_advice
 
-from ._mocks import capture_evidence
-from .conftest import accept_app_confirm, expect_modal_shown, watch_modal_shown
-from .test_info_icons import _AUDIT_JS, MORE
-from .test_intro_credits_server_tab import (
+from ._helpers import (
+    _AUDIT_JS,
+    MORE,
     _mock_server_page,
     _open_tab,
     _plex_ready_details,
     _plex_server,
     _save_and_read_put,
     _status,
+    expect_modal_shown,
+    watch_modal_shown,
 )
+from ._mocks import capture_evidence
+from .conftest import accept_app_confirm
 
 APP_VERSION = "5.2.0"
 CHANGED_ELSEWHERE = "This node was changed in another tab. Reload the page, then make your change again."

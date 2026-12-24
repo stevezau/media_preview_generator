@@ -25,15 +25,9 @@ from flask import Flask, jsonify, request
 from playwright.sync_api import BrowserContext, Locator, Page, expect
 from werkzeug.serving import make_server
 
+from ._helpers import _switch_tab, expect_modal_shown, watch_modal_shown
 from ._mocks import capture_evidence
-from .conftest import (
-    _capture_session_cookie,
-    accept_app_confirm,
-    expect_modal_shown,
-    reset_shared_backend,
-    watch_modal_shown,
-)
-from .test_intro_credits_server_tab import _switch_tab
+from .conftest import _capture_session_cookie, accept_app_confirm, reset_shared_backend
 
 NODE_KEY = "e2e-node-key-0123456789"
 HELPER_KEY = "e2e-helper-key-0123456789"

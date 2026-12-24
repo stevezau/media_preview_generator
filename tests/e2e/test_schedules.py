@@ -16,84 +16,15 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status, mock_servers_list
-from .conftest import expect_modal_shown, watch_modal_shown
-
-
-def _seed_servers_for_schedule_modal(page: Page) -> None:
-    """Common setup for the schedule modal: dashboard defaults + server list +
-    /api/schedules with one Jellyfin schedule and one Plex schedule already in
-    place so the table renders with vendor badges."""
-    mock_dashboard_defaults(page)
-    servers = [
-        {
-            "id": "plex-1",
-            "name": "Home Plex",
-            "type": "plex",
-            "enabled": True,
-            "status": "connected",
-            "url": "http://plex.local:32400",
-        },
-        {
-            "id": "jf-1",
-            "name": "Home Jellyfin",
-            "type": "jellyfin",
-            "enabled": True,
-            "status": "connected",
-            "url": "http://jf.local:8096",
-        },
-        {
-            "id": "emby-1",
-            "name": "Home Emby",
-            "type": "emby",
-            "enabled": True,
-            "status": "connected",
-            "url": "http://emby.local:8096",
-        },
-    ]
-    mock_media_servers_status(page, servers=servers)
-    mock_servers_list(page, servers=servers)
-    # Libraries endpoint: one library per server, grouped by server in the dialog.
-    page.route(
-        "**/api/libraries**",
-        lambda r: _fulfill_json(
-            r,
-            {
-                "libraries": [
-                    {
-                        "id": "1",
-                        "name": "TV Shows",
-                        "type": "show",
-                        "server_id": "plex-1",
-                        "server_name": "Home Plex",
-                        "server_type": "plex",
-                    },
-                    {
-                        "id": "lib-1",
-                        "name": "Movies",
-                        "type": "movie",
-                        "server_id": "jf-1",
-                        "server_name": "Home Jellyfin",
-                        "server_type": "jellyfin",
-                    },
-                    {
-                        "id": "lib-2",
-                        "name": "Films",
-                        "type": "movie",
-                        "server_id": "emby-1",
-                        "server_name": "Home Emby",
-                        "server_type": "emby",
-                    },
-                ]
-            },
-        ),
-    )
-    # Schedules list (empty initially so the table renders without
-    # cluttering up the assertions).
-    page.route(
-        "**/api/schedules",
-        lambda r: _fulfill_json(r, {"schedules": []}) if r.request.method == "GET" else r.continue_(),
-    )
+from ._helpers import (
+    _capture_schedule_writes,
+    _open_new_schedule,
+    _save_schedule,
+    _seed_servers_for_schedule_modal,
+    expect_modal_shown,
+    watch_modal_shown,
+)
+from ._mocks import _fulfill_json
 
 
 def _tick_library(page: Page, server_id: str) -> None:
@@ -101,13 +32,6 @@ def _tick_library(page: Page, server_id: str) -> None:
     expect(page.locator(f'.schedule-library-checkbox[data-server-id="{server_id}"]')).to_be_attached(timeout=3000)
     page.locator("#scheduleLibraryAll").uncheck()
     page.locator(f'.schedule-library-checkbox[data-server-id="{server_id}"]').check()
-
-
-def _open_new_schedule(page: Page, app_url: str) -> None:
-    page.goto(f"{app_url}/automation#schedules")
-    page.wait_for_load_state("domcontentloaded")
-    page.locator('button:has-text("Add schedule")').first.click()
-    expect(page.locator("#newScheduleForm")).to_be_visible(timeout=2000)
 
 
 @pytest.mark.e2e
@@ -325,30 +249,6 @@ _INTRO_SCHEDULE = {
 }
 
 _ALL_KINDS = ["previews", "intro_credits", "loudness"]
-
-
-def _capture_schedule_writes(page: Page, schedules: list[dict]) -> list[tuple[str, dict]]:
-    """GET /api/schedules serves ``schedules``; POST and PUT bodies are captured as ``(method, body)``."""
-    captured: list[tuple[str, dict]] = []
-
-    def handler(route: Route) -> None:
-        method = route.request.method
-        if method in ("POST", "PUT"):
-            captured.append((method, route.request.post_data_json or {}))
-            _fulfill_json(route, {"id": "sch-ic", "enabled": True}, status=201 if method == "POST" else 200)
-        else:
-            _fulfill_json(route, {"schedules": schedules})
-
-    page.route("**/api/schedules", handler)
-    page.route("**/api/schedules/*", handler)
-    return captured
-
-
-def _save_schedule(page: Page, path: str, method: str = "POST") -> None:
-    """Click Save and wait for the write's RESPONSE: waiting for the request would let a caller's assertion run
-    before ``_capture_schedule_writes`` recorded the body (it flakes under ``-n 8``)."""
-    with page.expect_response(lambda r: r.request.method == method and r.url.endswith(path), timeout=5000):
-        page.locator("#scheduleSubmitBtn").click()
 
 
 @pytest.mark.e2e

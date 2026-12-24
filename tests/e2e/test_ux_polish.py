@@ -9,6 +9,15 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from . import _inspector_fixtures as fx
+from ._helpers import (
+    _drive_to_step3,
+    _expect_landed,
+    _mock_server_page,
+    _plex_server,
+    _status,
+    expect_modal_shown,
+    watch_modal_shown,
+)
 from ._mocks import (
     capture_settings_save,
     mock_plex_libraries,
@@ -17,10 +26,6 @@ from ._mocks import (
     mock_setup_status,
     mock_system_status,
 )
-from .conftest import expect_modal_shown, watch_modal_shown
-from .test_intro_credits_server_tab import _mock_server_page, _plex_server, _status
-from .test_navbar_menus import _expect_landed
-from .test_wizard_step3_paths import _drive_to_step3
 
 pytestmark = pytest.mark.e2e
 PHONE = {"width": 390, "height": 844}

@@ -10,8 +10,8 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from . import _inspector_fixtures as fx
+from ._helpers import _SOCKET_STUB, _emit
 from ._mocks import _fulfill_json
-from .test_inspector_behaviours import _SOCKET_STUB, _emit
 
 
 def _stream(**overrides: object) -> dict:

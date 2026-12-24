@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from ._helpers import _SOCKET_STUB
 from ._mocks import mock_dashboard_defaults
-from .test_inspector_behaviours import _SOCKET_STUB
 
 pytestmark = pytest.mark.e2e
 

@@ -9,11 +9,8 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from . import test_intro_credits_jobs_ui as jobs_ui
+from ._helpers import _files_response, _job, _preview_job
 from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_worker_groups
-from .test_intro_credits_jobs_ui import _job
-
-dashboard = jobs_ui.dashboard
 
 
 @pytest.mark.e2e
@@ -238,7 +235,7 @@ def test_hidden_occupied_group_remains_discoverable_and_keeps_paused_state(authe
 
 @pytest.mark.e2e
 def test_phone_files_and_server_results_remain_keyboard_accessible(dashboard: Callable[..., Page]) -> None:
-    job = jobs_ui._preview_job()
+    job = _preview_job()
     job["library_name"] = "Archive sample"
     job["publishers"].append(
         {"server_id": "jf-1", "server_name": "Home Jellyfin", "server_type": "jellyfin", "counts": {"published": 2}}
@@ -250,7 +247,7 @@ def test_phone_files_and_server_results_remain_keyboard_accessible(dashboard: Ca
         "**/api/jobs/*/files**",
         lambda route: _fulfill_json(
             route,
-            jobs_ui._files_response([{"file": "/media/Movies/film.mkv", "outcome": "generated", "worker": "GPU 1"}]),
+            _files_response([{"file": "/media/Movies/film.mkv", "outcome": "generated", "worker": "GPU 1"}]),
         ),
     )
     page.locator(f'#job-row-{job["id"]} button[aria-label="View logs"]').click()

@@ -19,36 +19,10 @@ import pytest
 import requests
 from playwright.sync_api import expect
 
+from ._helpers import _seeded_server
+
 _AUTH_HEADERS = {"X-Auth-Token": "e2e-test-token"}
 _API_TIMEOUT = 60
-
-
-def _seeded_server() -> dict:
-    """A Plex server entry in the on-disk shape (matches settings.json schema)."""
-    return {
-        "id": "plex-edit-test",
-        "type": "plex",
-        "name": "Original Plex",
-        "enabled": True,
-        "url": "http://plex.invalid:32400",
-        "auth": {"method": "token", "token": "x" * 20},
-        "verify_ssl": True,
-        "timeout": 60,
-        "libraries": [
-            {"id": "1", "name": "Movies", "remote_paths": [], "enabled": True},
-            {"id": "2", "name": "TV Shows", "remote_paths": [], "enabled": True},
-            {"id": "3", "name": "Music", "remote_paths": [], "enabled": False},
-        ],
-        "path_mappings": [],
-        "exclude_paths": [],
-        "output": {
-            "adapter": "plex_bundle",
-            # Use /tmp because it always exists in CI; the server-payload
-            # validator rejects nonexistent paths with HTTP 400.
-            "plex_config_folder": "/tmp",
-            "frame_interval": 10,
-        },
-    }
 
 
 @pytest.mark.e2e

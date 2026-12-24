@@ -19,7 +19,7 @@ import pytest
 import requests
 from playwright.sync_api import Page, expect
 
-from .test_journey_edit_existing_server import _seeded_server
+from ._helpers import _seeded_server
 
 _AUTH_JSON_HEADERS = {"X-Auth-Token": "e2e-test-token", "Content-Type": "application/json"}
 _API_TIMEOUT = 60

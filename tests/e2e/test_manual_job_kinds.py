@@ -7,59 +7,16 @@ from urllib.parse import parse_qs, quote, urlparse
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status, pick_job_kind
+from ._helpers import _open_manual, _paste_paths
+from ._mocks import _fulfill_json, pick_job_kind
 
 pytestmark = pytest.mark.e2e
 
-_SERVERS = [
-    {"id": "plex-1", "name": "Home Plex", "type": "plex", "enabled": True},
-    {"id": "jf-1", "name": "Home Jellyfin", "type": "jellyfin", "enabled": True},
-]
 _KINDS = [
     ("previews", "manualKindPreviews", "/api/jobs/manual", "2"),
     ("intro_credits", "manualKindMarkers", "/api/markers/jobs", "3"),
     ("loudness", "manualKindLoudness", "/api/loudness/jobs", "3"),
 ]
-
-
-@pytest.fixture
-def creation_page(authed_page: Page, app_url: str) -> tuple[Page, list[dict]]:
-    page = authed_page
-    mock_dashboard_defaults(page)
-    mock_media_servers_status(page, servers=_SERVERS)
-    page.route("**/api/servers", lambda route: _fulfill_json(route, {"servers": _SERVERS}))
-    page.route(
-        "**/api/libraries**",
-        lambda route: _fulfill_json(
-            route,
-            {"libraries": [{"id": "1", "name": "Movies", "type": "movie", "server_id": "plex-1"}]},
-        ),
-    )
-    writes: list[dict] = []
-
-    def capture_write(route: Route) -> None:
-        if route.request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-            writes.append({"path": urlparse(route.request.url).path, "body": route.request.post_data_json})
-            _fulfill_json(route, {"id": "sample-created-job", "status": "pending"})
-        else:
-            route.fallback()
-
-    page.route("**/api/**", capture_write)
-    page.goto(f"{app_url}/")
-    expect(page.get_by_role("button", name="Process a file or folder", exact=True)).to_be_visible()
-    return page, writes
-
-
-def _open_manual(page: Page, radio: str = "manualKindPreviews") -> None:
-    page.get_by_role("button", name="Process a file or folder", exact=True).click()
-    expect(page.locator("#manualTriggerModal")).to_be_visible()
-    expect(page.locator("#manualServerScope option")).to_have_count(3)
-    page.locator("#" + radio).check()
-
-
-def _paste_paths(page: Page, paths: str) -> None:
-    page.locator("#manualAdvanced summary").click()
-    page.locator("#manualFilePaths").fill(paths)
 
 
 @pytest.mark.parametrize(("kind", "radio", "endpoint", "priority"), _KINDS)

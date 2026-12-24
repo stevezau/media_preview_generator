@@ -17,177 +17,31 @@ from datetime import datetime
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._mocks import mock_server_connection_probe, mock_server_previews_readiness, mock_servers_refresh_libraries
-from .conftest import expect_modal_shown, touch_edit_form, watch_modal_shown
+from ._helpers import (
+    CONFIRMED_AT,
+    PLEX_DB,
+    _fulfill,
+    _mock_server_page,
+    _open_tab,
+    _plex_markers_on,
+    _plex_ready_details,
+    _plex_server,
+    _save_and_read_put,
+    _status,
+    _switch_tab,
+    _vendor_server,
+    expect_modal_shown,
+    settle,
+    touch_edit_form,
+    watch_modal_shown,
+)
+from ._mocks import mock_servers_refresh_libraries
 
-CONFIRMED_AT = "2026-09-01T10:00:00+00:00"
-PLEX_DB = "/plex/Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db"
 PLEX_DB_DIR = "/plex/Library/Application Support/Plex Media Server/Plug-in Support/Databases"
 SAME_HOST_HINT = (
     "Map Plex's config folder into both containers from the identical host path "
     "(on unRAID, don't mix /mnt/user and /mnt/cache)."
 )
-
-
-def _libraries() -> list[dict]:
-    return [
-        {"id": "1", "name": "Movies", "kind": "movie", "enabled": True, "remote_paths": []},
-        {"id": "2", "name": "TV Shows", "kind": "show", "enabled": True, "remote_paths": []},
-        {"id": "3", "name": "Sports", "kind": "show", "enabled": True, "remote_paths": []},
-    ]
-
-
-def _plex_server(markers: dict | None = None) -> dict:
-    return {
-        "id": "plex-1",
-        "type": "plex",
-        "name": "Plex Lab",
-        "enabled": True,
-        "url": "http://plex.invalid:32400",
-        "auth": {"method": "token"},
-        "verify_ssl": True,
-        "timeout": 30,
-        "libraries": _libraries(),
-        "path_mappings": [],
-        "exclude_paths": [],
-        "output": {"adapter": "plex_bundle", "plex_config_folder": "/tmp"},
-        "markers": markers
-        or {
-            "enabled": False,
-            "library_ids": None,
-            "plex": {"db_write_confirmed_at": None, "on_plex_redetect": "restore"},
-        },
-    }
-
-
-def _plex_markers_on(library_ids: list[str] | None = None, redetect: str = "restore") -> dict:
-    return {
-        "enabled": True,
-        "library_ids": library_ids,
-        "plex": {"db_write_confirmed_at": CONFIRMED_AT, "on_plex_redetect": redetect},
-    }
-
-
-def _vendor_server(vendor: str, server_id: str, markers: dict | None = None) -> dict:
-    return {
-        "id": server_id,
-        "type": vendor,
-        "name": f"{vendor.title()} Lab",
-        "enabled": True,
-        "url": f"http://{vendor}.invalid:8096",
-        "auth": {"method": "api_key"},
-        "verify_ssl": True,
-        "timeout": 30,
-        "libraries": _libraries(),
-        "path_mappings": [],
-        "exclude_paths": [],
-        "output": {},
-        "markers": markers or {"enabled": False, "library_ids": None},
-    }
-
-
-def _status(server: dict, state: str, message: str = "", details: dict | None = None) -> dict:
-    can_show = {
-        "plex": ["intro", "credits"],
-        "jellyfin": ["intro", "credits", "recap", "preview"],
-        "emby": ["intro", "credits"],
-    }[server["type"]]
-    return {
-        "server_id": server["id"],
-        "server_type": server["type"],
-        "enabled": server["markers"]["enabled"],
-        "settings": server["markers"],
-        "capability": {"state": state, "message": message, "details": details or {}, "warning": ""},
-        "can_show": can_show,
-        "libraries": [
-            {"id": lib["id"], "name": lib["name"], "kind": lib["kind"], "default_selected": lib["name"] != "Sports"}
-            for lib in server["libraries"]
-        ],
-    }
-
-
-def _plex_ready_details(**overrides) -> dict:
-    details = {
-        "db_path": PLEX_DB,
-        "fs_type": "ext4",
-        "lock_holder": True,
-        "plex_pass": True,
-        "plex_version": "1.43.0.10162",
-        "detection": {"intro": "scheduled", "credits": "scheduled"},
-    }
-    details.update(overrides)
-    return details
-
-
-def _fulfill(route: Route, body: object, status: int = 200) -> None:
-    route.fulfill(status=status, content_type="application/json", body=json.dumps(body))
-
-
-def _mock_server_page(page: Page, server: dict, status: dict | None, *, status_code: int = 200) -> dict:
-    """Route the Servers page + Edit dialog for one server; returns the captured requests."""
-    captured: dict = {"puts": [], "installs": [], "status_calls": 0}
-    state = {"status": status, "status_code": status_code}
-
-    def list_handler(route: Route) -> None:
-        if route.request.method == "GET":
-            _fulfill(route, {"servers": [server]})
-        else:
-            route.continue_()
-
-    def single_handler(route: Route) -> None:
-        if route.request.method == "GET":
-            _fulfill(route, server)
-        elif route.request.method == "PUT":
-            captured["puts"].append(route.request.post_data_json)
-            _fulfill(route, server)
-        else:
-            route.continue_()
-
-    def status_handler(route: Route) -> None:
-        captured["status_calls"] += 1
-        if state["status_code"] != 200:
-            _fulfill(route, {"error": "Couldn't check this server's Intro & Credits status"}, state["status_code"])
-        else:
-            _fulfill(route, state["status"])
-
-    captured["install_answer"] = {"ok": True, "steps": []}
-
-    def install_handler(route: Route) -> None:
-        captured["installs"].append({"method": route.request.method, "url": route.request.url})
-        _fulfill(route, captured["install_answer"])
-
-    mock_server_connection_probe(page, ok=True, server_name=server["name"])
-    mock_server_previews_readiness(page, vendor=server["type"], critical_count=0)
-    page.route("**/api/servers", list_handler)
-    page.route(f"**/api/servers/{server['id']}", single_handler)
-    page.route(f"**/api/markers/servers/{server['id']}/status", status_handler)
-    page.route(f"**/api/servers/{server['id']}/install-plugin", install_handler)
-    captured["state"] = state
-    return captured
-
-
-def _open_tab(page: Page, app_url: str, server: dict, tab: str = "markers") -> None:
-    page.goto(f"{app_url}/servers")
-    page.wait_for_load_state("domcontentloaded")
-    edit_btn = page.locator(f".edit-server-btn[data-id='{server['id']}']")
-    edit_btn.wait_for(state="visible", timeout=10000)
-    # Opened, not just visible: its focus trap starts when it has, and would take the focus from a dialog opened
-    # over it before then.
-    watch_modal_shown(page, "editServerModal")
-    edit_btn.click()
-    expect(page.locator("#editServerModal")).to_be_visible(timeout=5000)
-    expect_modal_shown(page, "editServerModal")
-    _switch_tab(page, tab)
-
-
-def _switch_tab(page: Page, tab: str) -> None:
-    tab = "processing" if tab in {"markers", "loudness"} else tab
-    section = page.locator("#editServerSectionSelect")
-    if section.is_visible():
-        section.select_option(f"edit-tab-{tab}")
-    else:
-        page.locator(f'#editServerModal [data-bs-target="#edit-tab-{tab}"]').click()
-    expect(page.locator(f"#edit-tab-{tab}")).to_be_visible(timeout=5000)
 
 
 def _lib_toggle(page: Page, lib_id: str):
@@ -206,17 +60,6 @@ def _markers_column_header(page: Page):
 def _wait_for_status(page: Page) -> None:
     # The status answer re-renders an untouched Intro & Credits column; wait for it so a click can't race it.
     expect(page.locator("#markersStatusBlock")).to_contain_text("How markers get here", timeout=5000)
-
-
-def _save_and_read_put(page: Page, server_id: str) -> dict:
-    """Click Save and return the body of the PUT the page sent, read off its answered request."""
-    touch_edit_form(page)
-    with page.expect_response(
-        lambda r: r.url.endswith(f"/api/servers/{server_id}") and r.request.method == "PUT"
-    ) as answered:
-        page.locator("#editServerSave").click()
-    expect(page.locator("#editServerModal")).to_be_hidden(timeout=10000)
-    return answered.value.request.post_data_json
 
 
 def _flip_switch_on(page: Page) -> None:
@@ -457,7 +300,7 @@ class TestPlexTab:
         authed_page.locator("#markersPlexConfirmCancel").click()
         expect(modal).to_be_hidden(timeout=5000)
         expect(authed_page.locator("#markersEnabled")).not_to_be_checked()
-        authed_page.evaluate("fetch('/login').then((r) => r.status)")  # let any stray request reach the route
+        settle(authed_page)  # let any stray request reach the route
         assert captured["puts"] == []
 
     def test_escape_closes_only_the_confirmation(self, authed_page: Page, app_url: str) -> None:
@@ -526,7 +369,7 @@ class TestPlexTab:
         _plex_confirmation_open(authed_page)
         authed_page.locator("#markersPlexConfirmCancel").click()
         expect(authed_page.locator("#markersPlexConfirmModal")).to_be_hidden(timeout=5000)
-        authed_page.evaluate("fetch('/login').then((r) => r.status)")  # let any stray request reach the route
+        settle(authed_page)  # let any stray request reach the route
         assert captured["puts"] == []
         expect(authed_page.locator("#editServerModal")).to_be_visible()
         expect(authed_page.locator("#editServerSave")).to_be_enabled()
@@ -867,7 +710,7 @@ class TestPlexTab:
         touch_edit_form(authed_page)
         held[0].fulfill(status=200, content_type="application/json", body=json.dumps(server))
         authed_page.wait_for_function("() => !document.querySelector('#editServerSave').disabled")
-        authed_page.evaluate("fetch('/login').then((r) => r.status)")  # let any stray request reach the route
+        settle(authed_page)  # let any stray request reach the route
 
         expect(modal).to_be_visible()
 

@@ -25,8 +25,8 @@ from media_preview_generator.library_health.models import (
 from media_preview_generator.library_health.store import HealthStore
 from media_preview_generator.servers.plex_scheduled_jobs import HOLD_PREVIEWS_CHECK_ID, readiness_check
 
+from ._helpers import expect_modal_shown, watch_modal_shown
 from ._mocks import mock_server_connection_probe
-from .conftest import expect_modal_shown, watch_modal_shown
 
 SERVER_ID = "plex-1"
 LIBRARY_HEALTH_SERVER_ID = "e2e-plex"

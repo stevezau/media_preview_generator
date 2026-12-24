@@ -19,30 +19,7 @@ import pytest
 from playwright.sync_api import Page, Response, expect
 
 from . import _inspector_fixtures as fx
-
-# The socket.io client script sets window.io as it loads; this stub keeps its place, records the handlers the
-# Inspector registers on '/jobs', and lets a test call them as if the server had sent the event.
-_SOCKET_STUB = """
-(() => {
-    const sockets = [];
-    const io = function (namespace, options) {
-        const handlers = {};
-        const socket = {
-            namespace: namespace,
-            options: options,
-            handlers: handlers,
-            on(name, fn) { (handlers[name] = handlers[name] || []).push(fn); return socket; },
-            off() { return socket; },
-            emit() { return socket; },
-            disconnect() { return socket; },
-        };
-        sockets.push(socket);
-        return socket;
-    };
-    window.__inspectorSockets = sockets;
-    Object.defineProperty(window, 'io', { configurable: true, get() { return io; }, set(_ignored) {} });
-})();
-"""
+from ._helpers import _SOCKET_STUB, _emit, settle, wait_until
 
 
 def _open(page: Page, app_url: str, path: str, *, view: str = "") -> None:
@@ -64,28 +41,10 @@ def _is_unlock(r: Response) -> bool:
     return r.url.endswith("/api/markers/item/markers") and r.request.method == "DELETE"
 
 
-def _wait_until(page: Page, condition: Callable[[], bool], timeout_ms: int = 5000) -> None:
-    """Wait for ``condition`` while letting Playwright run the route handlers (they only run while the page waits)."""
-    waited = 0
-    while not condition():
-        assert waited < timeout_ms, "timed out waiting for the mocked API"
-        page.wait_for_timeout(50)
-        waited += 50
-
-
-def _emit(page: Page, name: str, payload: dict) -> None:
-    page.evaluate(
-        """([name, payload]) => window.__inspectorSockets
-            .filter((s) => s.namespace === '/jobs')
-            .forEach((s) => (s.handlers[name] || []).forEach((fn) => fn(payload)))""",
-        [name, payload],
-    )
-
-
 def _let_debounce_pass(page: Page, ms: int = 1000) -> None:
     """Fast-forward the page's timers past a debounce, then round-trip a request so any read it started is recorded."""
     page.clock.run_for(ms)
-    page.evaluate("fetch('/login').then((r) => r.status)")
+    settle(page)
 
 
 def _no_preview(file: dict) -> dict:
@@ -153,7 +112,7 @@ class TestSaving:
 
         expect(save).to_have_text("Sending…")
         expect(save).to_be_disabled()
-        _wait_until(authed_page, lambda: len(api.saves) == 1)
+        wait_until(authed_page, lambda: len(api.saves) == 1)
         api.release_writes()
         expect(authed_page.locator("#inspAdjustPanel")).to_have_count(0)
         assert len(api.saves) == 1
@@ -781,7 +740,7 @@ class TestHeaderActions:
 
         expect(authed_page.locator("#inspRegenerate")).to_be_disabled()
         expect(authed_page.locator("#inspRedetect")).to_be_disabled()
-        _wait_until(authed_page, lambda: len(api.held_writes) == 1)
+        wait_until(authed_page, lambda: len(api.held_writes) == 1)
         api.release_writes()
         expect(authed_page.locator("#inspRegenerate")).to_be_enabled()
         expect(authed_page.locator("#inspRedetect")).to_be_enabled()
@@ -795,7 +754,7 @@ class TestHeaderActions:
         api.hold_writes = {key}
         _open(authed_page, app_url, fx.EPISODE)
         authed_page.locator(button).click()
-        _wait_until(authed_page, lambda: len(api.held_writes) == 1)
+        wait_until(authed_page, lambda: len(api.held_writes) == 1)
 
         authed_page.locator("#inspShowResults").click()
         authed_page.locator("#inspQuery").fill(fx.FILM)
@@ -977,7 +936,7 @@ class TestReadFailures:
         api.hold_paths = {fx.FILM}
         authed_page.goto(f"{app_url}/inspector?path={quote(fx.FILM)}")
         expect(authed_page.locator("#inspLoading")).to_be_visible()
-        _wait_until(authed_page, lambda: fx.FILM in api.held_paths)
+        wait_until(authed_page, lambda: fx.FILM in api.held_paths)
 
         authed_page.locator("#inspShowResults").click()
         authed_page.locator("#inspQuery").fill(fx.EPISODE)

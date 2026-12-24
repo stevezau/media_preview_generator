@@ -17,7 +17,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+from ._helpers import _box, _expect_landed
 
 ACTIVE = re.compile(r"(^|\s)active(\s|$)")
 DESKTOP = {"width": 1440, "height": 900}
@@ -85,15 +86,6 @@ HOVER_MENUS = {**MENUS, "tools": TOOLS}
 # Opened for real below; not the setup wizard, which the session's shared, already set-up app should stay out of.
 TOOLS_PAGES = [(text, href) for text, href, _ in TOOLS["items"] if not href.startswith("/setup")]
 
-# True once the section sits right under the pinned navbar (at the page's scroll-padding-top), or, for a section too
-# near the end to get there, once the page is scrolled to its end with the section on screen.
-_LANDED = """(id) => {
-    const top = document.getElementById(id).getBoundingClientRect().top;
-    const pad = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
-    const atEnd = Math.ceil(window.scrollY + window.innerHeight) >= document.documentElement.scrollHeight - 1;
-    return Math.abs(top - pad) <= 2 || (atEnd && top >= pad - 2 && top < window.innerHeight - 100);
-}"""
-
 
 @pytest.fixture
 def nav_page(authed_page: Page) -> Generator[Page, None, None]:
@@ -123,12 +115,6 @@ def _open(page: Page, app_url: str, path: str = "/", viewport: dict = DESKTOP, f
     expect(page.locator("nav.navbar")).to_be_visible()
     if font == "wide-font":
         page.add_style_tag(content=WIDE_FONT)
-
-
-def _box(page: Page, selector: str) -> dict:
-    box = page.locator(selector).bounding_box()
-    assert box is not None, f"{selector} has no box"
-    return box
 
 
 def _items(page: Page, name: str) -> Locator:
@@ -180,18 +166,6 @@ def _expect_pointer_over(page: Page, name: str, part: str | None) -> None:
     for candidate in ("toggle", "list"):
         hovered = page.locator(f"{HOVER_MENUS[name][candidate]}:hover")
         expect(hovered).to_have_count(1 if candidate == part else 0)
-
-
-def _expect_landed(page: Page, anchor: str) -> None:
-    page.wait_for_function(_LANDED, arg=anchor, timeout=10_000)
-    nav = _box(page, "nav.navbar")
-    assert _box(page, f"#{anchor}")["y"] >= nav["y"] + nav["height"]
-    # And stays there while the page fills in from its API calls (which once pushed Settings sections off screen).
-    try:
-        page.wait_for_load_state("networkidle", timeout=2000)
-    except PlaywrightTimeoutError:
-        pass  # A page that keeps polling is never idle; the API calls it makes at load have long finished.
-    assert page.evaluate(_LANDED, anchor)
 
 
 def _expect_current(page: Page, name: str, anchor: str | None) -> None:
