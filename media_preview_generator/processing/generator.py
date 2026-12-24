@@ -274,6 +274,20 @@ _GPU_LACKS_CODEC_VERDICTS = (
     "no support for codec",
     "not supported for hardware decode",
 )
+# FFmpeg's words for a decoder that is missing or can't take the codec, lowercase as matched. The GPU decoder's own
+# verdicts are among them: FFmpeg prints the generic "hwaccel initialisation returned error" right after one, so they
+# have to win over that driver error.
+_CODEC_ERROR_PATTERNS = (
+    "no decoder for",
+    "unknown decoder",
+    "decoder not found",
+    "hardware decoder unavailable",
+    "hwaccel decoder unavailable",
+    *_GPU_LACKS_CODEC_VERDICTS,
+)
+# AVERROR(EINVAL), raw and as the process exit code, and FFmpeg's "error rate" exit: a decoder that refused the stream
+# or failed on most of its packets.
+_CODEC_ERROR_EXITS = frozenset({-22, 234, 69})
 # FFmpeg's line after any GPU decoder set-up that failed, the decoder's own verdict that it lacks the codec included.
 _HWACCEL_INIT_FAILED = "hwaccel initialisation returned error"
 # The input's video codec and pixel format as FFmpeg lists them:
@@ -1066,6 +1080,22 @@ def hwaccel_in(args: Sequence[str]) -> str | None:
     return None
 
 
+def _fails_on_every_device(rc: int, stderr_lines: list[str], *, stopped_part_way: bool) -> bool:
+    """Whether a run that wrote nothing would end the same way on another GPU or the CPU.
+
+    Args:
+        rc: The run's exit code.
+        stderr_lines: The run's stderr.
+        stopped_part_way: A run's frames were discarded, or a run was cut off, so the file can be read.
+
+    Returns:
+        True when FFmpeg has no decoder for the video, or couldn't open or parse the file.
+    """
+    return video_has_no_decoder(stderr_lines) or (
+        not stopped_part_way and video_input_unreadable(rc, stderr_lines, frames_written=False)
+    )
+
+
 def _gpu_hand_off(
     rc: int, stderr_lines: list[str], stderr_lines_all: list[str], *, stopped_part_way: bool, hwaccel: str | None
 ) -> tuple[str, str] | None:
@@ -1079,7 +1109,8 @@ def _gpu_hand_off(
         hwaccel: The GPU decoder the run asked for (``hwaccel_in``).
 
     Returns:
-        ``(kind, reason)`` for the hand-off (``FALLBACK_*``), or None when the CPU wouldn't do better.
+        ``(kind, reason)`` for the hand-off (``FALLBACK_*``), or None when the app is stopping, when every device
+        would fail the same way, or when the failure has no cause known here.
     """
     if is_shutting_down():
         # A stop kills FFmpeg (SIGTERM, exit 143): the app ending, not the GPU failing. The file is dropped unrecorded.
@@ -1088,9 +1119,7 @@ def _gpu_hand_off(
         return FALLBACK_STALL, f"FFmpeg stopped making progress for {FFMPEG_STALL_TIMEOUT_SEC} s"
     if rc != 0 and GPU_CANT_DECODE_LINE in stderr_lines:
         return FALLBACK_CODEC, "the GPU can't decode this video's codec"
-    if video_has_no_decoder(stderr_lines) or (
-        not stopped_part_way and video_input_unreadable(rc, stderr_lines, frames_written=False)
-    ):
+    if _fails_on_every_device(rc, stderr_lines, stopped_part_way=stopped_part_way):
         return None
     should_fallback, reason = classify_cpu_fallback_reason(
         rc,
@@ -1434,63 +1463,26 @@ def _clock_seconds(clock: re.Match[str]) -> float:
 
 
 def _detect_codec_error(returncode: int, stderr_lines: list[str]) -> bool:
-    """Detect if FFmpeg failure is due to unsupported codec/hardware decoder error.
+    """Whether a failed run says its decoder can't handle the video's codec.
 
-    Checks exit codes and stderr patterns to identify codec-related errors.
-    Based on FFmpeg documentation: exit code -22 (EINVAL) and 69 (max error rate)
-    are common for unsupported codecs, but stderr parsing is more reliable.
+    Judged line by line: "Could not find codec parameters for stream 2 (Subtitle: ...)" is a warning FFmpeg prints
+    about a picture subtitle or an unknown audio track of a file whose video decodes fine, so it counts only about a
+    video stream.
 
     Args:
-        returncode: FFmpeg exit code
-        stderr_lines: List of stderr output lines (case-insensitive matching)
+        returncode: FFmpeg exit code.
+        stderr_lines: That run's stderr lines.
 
     Returns:
-        bool: True if codec/decoder error detected, False otherwise
-
+        True for a codec or decoder error, by the stderr or by an exit code FFmpeg uses for one.
     """
-    # Combine all stderr lines into a single lowercase string for pattern matching
-    stderr_text = " ".join(stderr_lines).lower()
-
-    # Pattern list for codec/decoder errors (based on FFmpeg documentation and common error messages)
-    # Focus ONLY on errors that indicate the codec is not supported by the hardware decoder
-    # Avoid patterns that could indicate other issues (corruption, memory, permissions, etc.)
-    codec_error_patterns = [
-        # Specific decoder errors (indicate codec not available for hardware decoder)
-        "no decoder for",
-        "unknown decoder",
-        "decoder not found",
-        "could not find codec",
-        # Hardware decoder specific errors (clearly indicate hardware decoder limitations)
-        "hardware decoder not found",
-        "hardware decoder unavailable",
-        "hwaccel decoder not found",
-        "hwaccel decoder unavailable",
-        # The GPU decoder's own verdicts. FFmpeg prints the generic "hwaccel initialisation returned error" right after
-        # them, so they have to win over that driver error.
-        *_GPU_LACKS_CODEC_VERDICTS,
-        # Generic codec errors (check these carefully - only in GPU context after failure)
-        "unsupported codec",
-        "codec not supported",
-    ]
-
-    # Check for codec error patterns in stderr (primary detection method)
-    for pattern in codec_error_patterns:
-        if pattern in stderr_text:
+    for line in stderr_lines:
+        said = line.lower()
+        if any(pattern in said for pattern in _CODEC_ERROR_PATTERNS):
             return True
-
-    # Check exit codes that may indicate codec issues
-    # -22 (EINVAL) - invalid argument, often codec-related
-    # 234 (wrapped -22 on Unix systems)
-    # 69 (max error rate) - FFmpeg hits error rate limit, often due to decode failures
-    # 1 (generic error) when combined with codec error patterns in stderr
-    # Note: We check returncode != 0 to avoid false positives on success
-    if returncode != 0:
-        # Primary codes for codec errors
-        if returncode in [-22, 234, 69]:
+        if "could not find codec parameters" in said and "(video:" in said:
             return True
-        # For other non-zero codes, rely on stderr patterns (already checked above)
-
-    return False
+    return returncode in _CODEC_ERROR_EXITS
 
 
 def _detect_hwaccel_runtime_error(stderr_lines: list[str]) -> bool:
@@ -3103,9 +3095,9 @@ def generate_images(
 
     # Check for codec errors or crash signals after every prior retry tier
     # has had a chance: skip-frame retry, libplacebo retry (NVIDIA's after
-    # tonemap_cuda, or software decode), and DV-safe fps+scale retry. If this is still a GPU context and a
-    # codec/crash error is detected, raise CodecNotSupportedError so the
-    # worker retries the file on the CPU itself (jobs/worker.py).
+    # tonemap_cuda, or software decode), and DV-safe fps+scale retry. If this is still a GPU context, raise
+    # CodecNotSupportedError so the worker hands the file to another GPU or retries it on the CPU itself
+    # (jobs/worker.py), unless that would fail the same way.
 
     if rc != 0 and image_count == 0 and gpu is not None:
         if cancel_check and cancel_check():
@@ -3113,6 +3105,12 @@ def generate_images(
         hand_off = _gpu_hand_off(
             rc, stderr_lines, stderr_lines_all, stopped_part_way=partial_discarded, hwaccel=hwaccel_in(last_command)
         )
+        if (
+            hand_off is None
+            and not is_shutting_down()
+            and not _fails_on_every_device(rc, stderr_lines, stopped_part_way=partial_discarded)
+        ):
+            hand_off = FALLBACK_HWACCEL, "FFmpeg failed without writing a thumbnail"
         if hand_off is not None:
             fallback_kind, fallback_reason = hand_off
             if fallback_kind == FALLBACK_CODEC and gpu_lacks_the_format(stderr_lines, stderr_lines_all):

@@ -261,21 +261,35 @@ class TestFFmpegProgressParsing:
 class TestDetectCodecError:
     """Test codec error detection for CPU fallback."""
 
-    def test_detect_codec_error_stderr_patterns(self):
-        """Test detection of codec error patterns in stderr."""
-        # Test various codec error patterns
-        patterns = [
-            ["Codec not supported"],
-            ["Unsupported codec with id 123"],
-            ["Unknown decoder 'av1'"],
-            ["Decoder not found for codec"],
-            ["Could not find codec"],
-            ["No decoder for codec av1"],
-        ]
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "Unknown decoder 'av1'",
+            "Decoder not found for codec",
+            "No decoder for codec av1",
+            "[hevc @ 0x55] No support for codec hevc profile 4.",
+            "[AVHWDeviceContext @ 0x55] Unsupported codec id: 225",
+            "[matroska @ 0x55] Could not find codec parameters for stream 0 (Video: hevc, none): unspecified size",
+            "HARDWARE IS LACKING REQUIRED CAPABILITIES",
+        ],
+    )
+    def test_detect_codec_error_stderr_patterns(self, line):
+        assert _detect_codec_error(1, ["Input #0, matroska,webm, from 'a.mkv':", line]) is True
 
-        for stderr_lines in patterns:
-            result = _detect_codec_error(1, stderr_lines)
-            assert result is True, f"Should detect codec error in: {stderr_lines}"
+    @pytest.mark.parametrize(
+        "lines",
+        [
+            [
+                "[mov @ 0x55] Could not find codec parameters for stream 1 (Audio: none (av3a / 0x61337661)): unknown codec"
+            ],
+            ["[matroska @ 0x55] Could not find codec parameters for stream 2 (Subtitle: hdmv_pgs_subtitle (pgssub))"],
+            # Two lines that would read as one phrase if they were joined.
+            ["Error: could not find codec", "parameters for stream 0 (Video: hevc)"],
+        ],
+        ids=["audio", "subtitle", "split-over-two-lines"],
+    )
+    def test_a_line_about_another_stream_is_no_codec_error(self, lines):
+        assert _detect_codec_error(1, lines) is False
 
     def test_detect_codec_error_exit_code_69(self):
         """Test detection via exit code 69 (max error rate)."""
@@ -301,25 +315,11 @@ class TestDetectCodecError:
         result = _detect_codec_error(1, stderr_lines)
         assert result is False
 
-    def test_detect_codec_error_success_exit(self):
-        """Test that stderr patterns are checked even with success exit code."""
-        # Even if exit code is 0, if stderr contains codec error, it should be detected
-        stderr_lines = ["Unsupported codec"]
-        result = _detect_codec_error(0, stderr_lines)
-        assert result is True  # Stderr pattern takes precedence
-
     def test_detect_codec_error_success_exit_no_codec_error(self):
         """Test that success exit code doesn't trigger detection when no codec error in stderr."""
         stderr_lines = ["File processed successfully"]
         result = _detect_codec_error(0, stderr_lines)
         assert result is False
-
-    def test_detect_codec_error_case_insensitive(self):
-        """Test that detection is case-insensitive."""
-        stderr_lines = ["UNSUPPORTED CODEC", "Codec Not Supported", "unsupported codec"]
-        for line in stderr_lines:
-            result = _detect_codec_error(1, [line])
-            assert result is True, f"Should detect codec error case-insensitively: {line}"
 
 
 class TestDetectHwaccelRuntimeError:
@@ -1037,7 +1037,7 @@ class TestGenerateImages:
     @patch("time.sleep")
     @patch("media_preview_generator.processing.generator.glob.glob")
     @patch("media_preview_generator.processing.generator._detect_codec_error")
-    def test_generate_images_no_cpu_fallback_when_no_codec_error(
+    def test_generate_images_hands_an_unnamed_gpu_failure_to_the_cpu(
         self,
         mock_detect,
         mock_glob,
@@ -1052,7 +1052,7 @@ class TestGenerateImages:
         temp_dir,
         mock_config,
     ):
-        """Test that CPU fallback doesn't trigger when error is not codec-related."""
+        """A GPU failure with no codec error behind it still gets its try on the CPU."""
         # Mock heuristic check - returns True to use skip_frame initially
         mock_run.return_value = MagicMock(returncode=0)
 
@@ -1090,14 +1090,11 @@ class TestGenerateImages:
         # Enable CPU threads
         mock_config.cpu_threads = 1
 
-        success, image_count, hw_used, seconds, speed, *_ = generate_images(
-            "/test/video.mp4", temp_dir, "NVIDIA", None, mock_config
-        )
+        with pytest.raises(CodecNotSupportedError) as handed_off:
+            generate_images("/test/video.mp4", temp_dir, "NVIDIA", None, mock_config)
 
-        # Should fail (no fallback since not codec error)
-        assert success is False
-        assert image_count == 0
-        assert mock_detect.call_count >= 1
+        assert handed_off.value.kind == "hwaccel"
+        assert mock_popen.call_count == 2, "the keyframe-only run and the full decode, both on the GPU"
         assert mock_popen.call_count == 2  # Initial attempt + skip_frame retry, no CPU fallback
 
     @patch("media_preview_generator.processing.generator.MediaInfo")
