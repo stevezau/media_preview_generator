@@ -15,14 +15,14 @@ let _manualChecked = new Set();
 
 let _manualOpeningSequence = 0;
 let _manualSubmitting = false;
-// help is the one visible line under the type cards; the long version lives in each type's (i) dialog.
-const _MANUAL_KINDS = {
-    previews: { label: 'Previews', icon: 'bi-film', start: 'Start previews job', endpoint: '/api/jobs/manual', help: 'Creates previews on every server that has these files.' },
-    intro_credits: { label: 'Intro & Credits', icon: 'bi-skip-forward', start: 'Start Intro & Credits job', endpoint: '/api/markers/jobs', help: 'Finds Intro & Credits markers on enabled servers that have these files.' },
-    loudness: { label: 'Plex loudness', icon: 'bi-soundwave', start: 'Start loudness job', endpoint: '/api/loudness/jobs', help: 'Analyzes audio loudness on Plex servers that have these files.' },
-    voice: { label: 'Plex voice activity', icon: 'bi-chat-quote', start: 'Start voice activity job', endpoint: '/api/voice/jobs', help: 'Speech map for subtitle auto-sync, stored in Plex.' },
+// The one visible line under the type cards; the long version lives in each type's (i) dialog. The rest of what a
+// type is called and looks like is JOB_KINDS (app.js).
+const _MANUAL_KIND_HELP = {
+    previews: 'Creates previews on every server that has these files.',
+    intro_credits: 'Finds Intro & Credits markers on enabled servers that have these files.',
+    loudness: 'Analyzes audio loudness on Plex servers that have these files.',
+    voice: 'Speech map for subtitle auto-sync, stored in Plex.',
 };
-const _MANUAL_PRIORITY_NAMES = { 1: 'High', 2: 'Normal', 3: 'Low' };
 
 function _manualJobKind() {
     return document.querySelector('input[name="manualJobKind"]:checked')?.value || 'previews';
@@ -45,7 +45,7 @@ function _manualUpdateStartState() {
     const paths = _manualPaths();
     const button = document.getElementById('manualStartButton');
     const pathError = _manualPathError(paths);
-    if (button) button.disabled = _manualSubmitting || !!pathError || !_MANUAL_KINDS[_manualJobKind()];
+    if (button) button.disabled = _manualSubmitting || !!pathError || !JOB_KINDS[_manualJobKind()];
     document.getElementById('manualPathValidation').textContent = paths.length ? pathError : '';
     const clearAll = document.getElementById('manualClearAll');
     if (clearAll) clearAll.classList.toggle('d-none', !paths.length);
@@ -56,8 +56,8 @@ function _manualUpdateStartState() {
 function _manualSyncSummary(paths = _manualPaths()) {
     const summary = document.getElementById('manualSummary');
     if (!summary) return;
-    const spec = _MANUAL_KINDS[_manualJobKind()];
-    const priority = _MANUAL_PRIORITY_NAMES[Number(document.getElementById('manualPriority').value)] || 'Normal';
+    const spec = JOB_KINDS[_manualJobKind()];
+    const priority = PRIORITY_LABELS[Number(document.getElementById('manualPriority').value)] || 'Normal';
     const picked = _manualSelections.length || paths.length;
     summary.textContent = '';
     const chip = document.createElement('span');
@@ -78,13 +78,13 @@ function _showManualKindControls(resetDefaults = false) {
     document.getElementById('manualPublishServerGroup').hidden = !previews;
     document.getElementById('manualProcessingModeGroup').hidden = !previews;
     document.getElementById('manualMarkersForceGroup').hidden = kind !== 'intro_credits';
-    document.getElementById('manualKindHelp').textContent = _MANUAL_KINDS[kind]?.help || '';
+    document.getElementById('manualKindHelp').textContent = _MANUAL_KIND_HELP[kind] || '';
     document.getElementById('manualTriggerModal').dataset.kind = kind;
-    document.getElementById('manualStartLabel').textContent = _MANUAL_KINDS[kind]?.start || 'Start job';
+    document.getElementById('manualStartLabel').textContent = JOB_KINDS[kind]?.start || 'Start job';
     const priority = document.getElementById('manualPriority');
-    priority.dataset.segDefault = previews ? '2' : '3';
+    priority.dataset.segDefault = JOB_KINDS[kind].defaultPriority;
     if (resetDefaults) {
-        document.getElementById('manualPriority').value = previews ? '2' : '3';
+        document.getElementById('manualPriority').value = JOB_KINDS[kind].defaultPriority;
         document.getElementById('manualMissingOnly').checked = true;
         document.getElementById('manualMarkersForce').checked = false;
         document.getElementById('manualSubmissionError').textContent = '';
@@ -403,7 +403,7 @@ async function startManualJob() {
     const openingSequence = _manualOpeningSequence;
     const paths = _manualPaths();
     const kind = _manualJobKind();
-    const spec = _MANUAL_KINDS[kind];
+    const spec = JOB_KINDS[kind];
     if (!spec) return;
     const errorText = document.getElementById('manualSubmissionError');
     const invalid = _manualPathError(paths);
@@ -433,7 +433,7 @@ async function startManualJob() {
     errorText.textContent = '';
     _manualUpdateStartState();
     try {
-        await apiPost(spec.endpoint, payload);
+        await apiPost(spec.manualEndpoint || spec.endpoint, payload);
         hideModalSafely(modal, opening);
         loadJobs();
         loadJobStats();

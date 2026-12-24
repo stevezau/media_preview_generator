@@ -1553,17 +1553,36 @@ window._hasOwnRunner = _hasOwnRunner;
 
 // job_kinds.parse_job_kind defaults a missing/unknown kind to previews server-side, so this mirrors that default.
 const JOB_KIND_PREVIEWS = 'previews';
-const JOB_KIND_LABELS = {
-    [JOB_KIND_PREVIEWS]: 'Previews',
-    [JOB_KIND_INTRO_CREDITS]: 'Intro & Credits',
-    [JOB_KIND_LOUDNESS]: 'Plex loudness',
-    [JOB_KIND_VOICE]: 'Plex voice activity',
+
+// What each job type is called, how it looks and where it is started, for every place that names one. `force` and
+// `sorted` say which of the dialog's options that type's library job takes.
+const JOB_KINDS = {
+    [JOB_KIND_PREVIEWS]: {
+        label: 'Previews', icon: 'bi-film', tone: 'previews', start: 'Start previews job', defaultPriority: '2',
+        endpoint: '/api/jobs', manualEndpoint: '/api/jobs/manual',
+    },
+    [JOB_KIND_INTRO_CREDITS]: {
+        label: 'Intro & Credits', icon: 'bi-skip-forward', tone: 'intro', start: 'Start Intro & Credits job',
+        defaultPriority: '3', endpoint: '/api/markers/jobs', started: 'Started the Intro & Credits job.', force: true,
+    },
+    [JOB_KIND_LOUDNESS]: {
+        label: 'Plex loudness', icon: 'bi-soundwave', tone: 'loud', start: 'Start loudness job',
+        defaultPriority: '3', endpoint: '/api/loudness/jobs', started: 'Started the loudness job.', sorted: true,
+    },
+    [JOB_KIND_VOICE]: {
+        label: 'Plex voice activity', icon: 'bi-chat-quote', tone: 'voice', start: 'Start voice activity job',
+        defaultPriority: '3', endpoint: '/api/voice/jobs', started: 'Started the voice activity job.', sorted: true,
+    },
 };
+const JOB_KIND_LABELS = Object.fromEntries(Object.entries(JOB_KINDS).map(([kind, spec]) => [kind, spec.label]));
+
+function _jobKindSpec(job) {
+    return JOB_KINDS[job && job.kind] || JOB_KINDS[JOB_KIND_PREVIEWS];
+}
 
 // The one place every job's kind tag is built: the queue table row and the modal header (job_modal.js) both call it.
 function _jobKindBadgeHtml(job) {
-    const label = JOB_KIND_LABELS[job && job.kind] || JOB_KIND_LABELS[JOB_KIND_PREVIEWS];
-    const icon = ({previews: 'bi-film', intro_credits: 'bi-skip-forward', loudness: 'bi-soundwave', voice: 'bi-chat-quote'})[job?.kind] || 'bi-film';
+    const { label, icon } = _jobKindSpec(job);
     return `<span class="badge text-bg-dark me-1 job-kind-badge"><i class="bi ${icon} me-1" aria-hidden="true"></i>${escapeHtml(label)}</span>`;
 }
 window._jobKindBadgeHtml = _jobKindBadgeHtml;
@@ -1598,12 +1617,10 @@ function _queueMetadataHtml(job, title) {
 // The 30px tile left of a job's title: its type colour, or a red warning once it failed.
 function _jobTypeTileHtml(job) {
     const failed = job.status === 'failed';
-    const tone = ({intro_credits: 'intro', loudness: 'loud', voice: 'voice'})[job.kind] || 'previews';
-    const icon = failed ? 'bi-exclamation-triangle-fill'
-        : ({intro_credits: 'bi-skip-forward', loudness: 'bi-soundwave', voice: 'bi-chat-quote'})[job.kind] || 'bi-film';
-    const kind = JOB_KIND_LABELS[job.kind] || JOB_KIND_LABELS[JOB_KIND_PREVIEWS];
+    const spec = _jobKindSpec(job);
+    const icon = failed ? 'bi-exclamation-triangle-fill' : spec.icon;
     const server = job.server_name ? ` · ${job.server_name}` : '';
-    return `<span class="tico ${failed ? 'bad' : tone}" title="${escapeHtml(kind + server)}" aria-hidden="true"><i class="bi ${icon}"></i></span>`;
+    return `<span class="tico ${failed ? 'bad' : spec.tone}" title="${escapeHtml(spec.label + server)}" aria-hidden="true"><i class="bi ${icon}"></i></span>`;
 }
 
 // 'own' = paused on its own (it has handed its job slot back), 'all' = held by Pause all (keeps its slot), '' = neither.
@@ -2800,10 +2817,9 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     const kind = col.querySelector('[data-worker-kind]');
     kind.textContent = isProcessing && worker.job_kind ? (JOB_KIND_LABELS[worker.job_kind] || worker.job_kind) : '';
     kind.parentElement.hidden = !kind.textContent;
-    col.querySelector('[data-kind-icon]').className = 'bi ' +
-        (worker.job_kind === 'loudness' ? 'bi-soundwave' : worker.job_kind === 'voice' ? 'bi-chat-quote' : worker.job_kind === 'intro_credits' ? 'bi-skip-forward' : 'bi-film');
-    col.querySelector('[data-kind-chip]').className = 'worker-job-type task ' +
-        (worker.job_kind === 'loudness' ? 'loud' : worker.job_kind === 'voice' ? 'voice' : worker.job_kind === 'intro_credits' ? 'intro' : 'previews');
+    const spec = JOB_KINDS[worker.job_kind] || JOB_KINDS[JOB_KIND_PREVIEWS];
+    col.querySelector('[data-kind-icon]').className = 'bi ' + spec.icon;
+    col.querySelector('[data-kind-chip]').className = 'worker-job-type task ' + spec.tone;
     col.querySelector('[data-idle-note]').hidden = isProcessing;
     card.classList.toggle('busy', isProcessing);
     card.classList.toggle('idle', !isProcessing);
@@ -3221,19 +3237,11 @@ function _updateJobScopeBadge(prefix = 'job') {
 
 // The dialog's type-driven chrome: header tile and card colour (data-kind), the Start button's label, the footer
 // summary, the Regenerate warning and which priority carries the "default" tag.
-const _JOB_DIALOG_TYPES = {
-    previews: { icon: 'bi-film', name: 'Previews', start: 'Start previews job', defaultPriority: '2' },
-    intro_credits: { icon: 'bi-skip-forward', name: 'Intro & Credits', start: 'Start Intro & Credits job', defaultPriority: '3' },
-    loudness: { icon: 'bi-soundwave', name: 'Plex loudness', start: 'Start loudness job', defaultPriority: '3' },
-    voice: { icon: 'bi-chat-quote', name: 'Plex voice activity', start: 'Start voice activity job', defaultPriority: '3' },
-};
-const _JOB_PRIORITY_NAMES = { 1: 'High', 2: 'Normal', 3: 'Low' };
-
 function _syncJobDialog(prefix = 'job') {
     const modal = document.getElementById(_JOB_DIALOG_IDS[prefix].modal);
     if (!modal) return;
     const kinds = _jobKinds(prefix);
-    const types = kinds.map(kind => _JOB_DIALOG_TYPES[kind]);
+    const types = kinds.map(kind => JOB_KINDS[kind]);
     modal.dataset.kind = kinds[0];
 
     const priority = document.getElementById(`${prefix}Priority`);
@@ -3261,14 +3269,14 @@ function _syncJobDialog(prefix = 'job') {
         const all = document.getElementById(`${prefix}LibraryAll`)?.checked;
         const picked = _libraryCheckboxes(prefix, true).length;
         const scope = all ? 'All libraries' : countNoun(picked, 'library', 'libraries');
-        const priorityName = _JOB_PRIORITY_NAMES[parseInt(priority?.value, 10)] || (prefix === 'schedule' ? 'Default priority' : 'Normal');
+        const priorityName = PRIORITY_LABELS[parseInt(priority?.value, 10)] || (prefix === 'schedule' ? 'Default priority' : 'Normal');
         const parts = [scope];
         if (prefix === 'schedule') {
             const lookback = document.getElementById('scheduleLookback');
             const lookbackText = lookback?.options[lookback.selectedIndex]?.text.toLowerCase() || '';
             parts.unshift(document.getElementById('scheduleFilesRecent')?.checked ? `Recently added, ${lookbackText}` : 'Whole library');
         }
-        const taskChips = types.map(type => `<span class="ov-task"><i class="bi ${type.icon}" aria-hidden="true"></i>${escapeHtml(type.name)}</span>`).join('');
+        const taskChips = types.map(type => `<span class="ov-task"><i class="bi ${type.icon}" aria-hidden="true"></i>${escapeHtml(type.label)}</span>`).join('');
         summary.innerHTML = taskChips
             + `<span>${parts.map(escapeHtml).join(' · ')} · <b>${priorityName}</b></span>`;
     }
@@ -3319,9 +3327,9 @@ function _jobKinds(prefix = 'job') {
     return kinds;
 }
 
-// Previews run at Normal; a dialog with only Intro & Credits and/or loudness defaults to Low.
+// The first ticked type decides (previews come first), so only a dialog without Previews defaults to Low.
 function _jobDefaultPriority() {
-    return _jobKindIsPreviews() ? '2' : '3';
+    return JOB_KINDS[_jobKinds()[0] || JOB_KIND_PREVIEWS].defaultPriority;
 }
 
 // Processing mode belongs to Previews alone (Intro & Credits has a "re-check" switch instead). Order is for Previews
@@ -3417,84 +3425,41 @@ async function _submitNewJobs(jobs) {
     showToast('Job started', jobs.length === 1 ? jobs[0].message : `Started ${jobs.length} jobs.`, 'success');
 }
 
-// Intro & Credits: libraries go as server + library pairs, because library ids repeat across servers (Plex numbers
-// its libraries from "1" on every server). An empty list means every library with Intro & Credits turned on.
-// The media filters (added date, seasons, release year) go along as scan_filters.
-function _buildMarkersJob() {
-    const allTicked = document.getElementById('jobLibraryAll').checked;
-    const ticked = allTicked ? [] : Array.from(document.querySelectorAll('.job-library-checkbox:checked'));
-    if (!allTicked && ticked.length === 0) {
+// The libraries ticked in Start new job as {server_id, library_id} pairs, and the job title's name for them. Library
+// ids repeat across servers (Plex numbers its libraries from "1" on every server, #244), so each tick carries its
+// server. No pairs means All libraries. Null, with the reason shown, when nothing is ticked.
+function _pickedLibraries() {
+    if (document.getElementById('jobLibraryAll').checked) return { pairs: [], label: 'All Libraries' };
+    const ticked = Array.from(document.querySelectorAll('.job-library-checkbox:checked'));
+    if (!ticked.length) {
         _jobLibrariesMissing();
         return null;
     }
-    const picked = ticked.map(cb => ({ server_id: cb.dataset.serverId || '', library_id: cb.value }));
-    const names = picked
+    const pairs = ticked.map(cb => ({ server_id: (cb.dataset.serverId || '').trim(), library_id: cb.value }));
+    const names = pairs
         .map(p => (libraries.find(l => String(l.id) === p.library_id && (l.server_id || '') === p.server_id) || {}).name)
         .filter(Boolean);
-    const label = allTicked ? 'All Libraries' : _jobLibraryLabel(names, picked.length);
-    const scanFilters = MediaScanFilters.read('job');
-    if (scanFilters === null) return null;
-    const payload = {
-        libraries: picked,
-        priority: parseInt(document.getElementById('jobPriority').value, 10) || 3,
-        force: document.getElementById('jobMarkersForce').checked,
-        library_name: `Intro & Credits: ${label}`,
-    };
-    if (Object.keys(scanFilters).length) payload.scan_filters = scanFilters;
-    return { url: '/api/markers/jobs', payload, message: 'Started the Intro & Credits job.', name: 'Intro & Credits' };
+    return { pairs, label: _jobLibraryLabel(names, pairs.length) };
 }
 
-// Plex loudness: libraries go as server + library pairs like Intro & Credits; an empty list means every library with
-// Loudness turned on. Libraries without it are skipped by the server (named in the job's warning).
-function _buildLoudnessJob() {
-    const allTicked = document.getElementById('jobLibraryAll').checked;
-    const ticked = allTicked ? [] : Array.from(document.querySelectorAll('.job-library-checkbox:checked'));
-    if (!allTicked && ticked.length === 0) {
-        _jobLibrariesMissing();
-        return null;
-    }
-    const picked = ticked.map(cb => ({ server_id: cb.dataset.serverId || '', library_id: cb.value }));
-    const names = picked
-        .map(p => (libraries.find(l => String(l.id) === p.library_id && (l.server_id || '') === p.server_id) || {}).name)
-        .filter(Boolean);
-    const label = allTicked ? 'All Libraries' : _jobLibraryLabel(names, picked.length);
+// An Intro & Credits, loudness or voice activity job. An empty library list means every library with that feature
+// turned on. The media filters (added date, seasons, release year) go along as scan_filters.
+function _buildLibraryKindJob(kind) {
+    const spec = JOB_KINDS[kind];
+    const picked = _pickedLibraries();
+    if (!picked) return null;
     const scanFilters = MediaScanFilters.read('job');
     if (scanFilters === null) return null;
     const payload = {
-        libraries: picked,
-        priority: parseInt(document.getElementById('jobPriority').value, 10) || 3,
-        library_name: `Plex loudness: ${label}`,
+        libraries: picked.pairs,
+        priority: parseInt(document.getElementById('jobPriority').value, 10) || Number(spec.defaultPriority),
+        library_name: `${spec.label}: ${picked.label}`,
     };
-    const sortBy = document.getElementById('jobSortBy')?.value;
+    if (spec.force) payload.force = document.getElementById('jobMarkersForce').checked;
+    const sortBy = spec.sorted ? document.getElementById('jobSortBy')?.value : '';
     if (sortBy && sortBy !== 'default') payload.sort_by = sortBy;
     if (Object.keys(scanFilters).length) payload.scan_filters = scanFilters;
-    return { url: '/api/loudness/jobs', payload, message: 'Started the loudness job.', name: 'Plex loudness' };
-}
-
-// Plex voice activity: same library rules as loudness. An empty list means every library with Voice activity turned on.
-function _buildVoiceJob() {
-    const allTicked = document.getElementById('jobLibraryAll').checked;
-    const ticked = allTicked ? [] : Array.from(document.querySelectorAll('.job-library-checkbox:checked'));
-    if (!allTicked && ticked.length === 0) {
-        _jobLibrariesMissing();
-        return null;
-    }
-    const picked = ticked.map(cb => ({ server_id: cb.dataset.serverId || '', library_id: cb.value }));
-    const names = picked
-        .map(p => (libraries.find(l => String(l.id) === p.library_id && (l.server_id || '') === p.server_id) || {}).name)
-        .filter(Boolean);
-    const label = allTicked ? 'All Libraries' : _jobLibraryLabel(names, picked.length);
-    const scanFilters = MediaScanFilters.read('job');
-    if (scanFilters === null) return null;
-    const payload = {
-        libraries: picked,
-        priority: parseInt(document.getElementById('jobPriority').value, 10) || 3,
-        library_name: `Plex voice activity: ${label}`,
-    };
-    const sortBy = document.getElementById('jobSortBy')?.value;
-    if (sortBy && sortBy !== 'default') payload.sort_by = sortBy;
-    if (Object.keys(scanFilters).length) payload.scan_filters = scanFilters;
-    return { url: '/api/voice/jobs', payload, message: 'Started the voice activity job.', name: 'Plex voice activity' };
+    return { url: spec.endpoint, payload, message: spec.started, name: spec.label };
 }
 
 // The answer to a Check servers request (Re-run on a Check servers job): job_id is
@@ -3519,16 +3484,9 @@ function _showCheckServersAnswer(result) {
 
 // Validates every ticked type first, then starts one job per type (previews, Intro & Credits, loudness, voice activity).
 async function startNewJob() {
-    const builders = [
-        [_jobKindIsPreviews, _buildPreviewsJob],
-        [_jobKindIsMarkers, _buildMarkersJob],
-        [_jobKindIsLoudness, _buildLoudnessJob],
-        [_jobKindIsVoice, _buildVoiceJob],
-    ];
     const jobs = [];
-    for (const [isTicked, build] of builders) {
-        if (!isTicked()) continue;
-        const job = build();
+    for (const kind of _jobKinds()) {
+        const job = kind === JOB_KIND_PREVIEWS ? _buildPreviewsJob() : _buildLibraryKindJob(kind);
         if (!job) return;
         jobs.push(job);
     }
@@ -3536,40 +3494,15 @@ async function startNewJob() {
 }
 
 function _buildPreviewsJob() {
-    const allLibrariesCheckbox = document.getElementById('jobLibraryAll');
     const forceRegenerate = document.getElementById('jobRegenerateAll').checked;
-
-    let selectedLibraryIds = [];
-    let libraryName = 'All Libraries';
-    // Pin ``server_id`` when every tick belongs to one server (#244): Plex numbers libraries from "1" on each
-    // server, so the backend cannot infer the server from library ids alone.
-    const selectedServerIds = new Set();
-    // Exact {server_id, library_id} pairs, so library "1" on one server never selects library "1" on another.
-    let libraryPairs = [];
-
-    if (!allLibrariesCheckbox.checked) {
-        const selectedCheckboxes = Array.from(document.querySelectorAll('.job-library-checkbox:checked'));
-        if (selectedCheckboxes.length === 0) {
-            _jobLibrariesMissing();
-            return null;
-        }
-
-        selectedLibraryIds = [...new Set(selectedCheckboxes.map(cb => cb.value))];
-        for (const cb of selectedCheckboxes) {
-            const sid = (cb.getAttribute('data-server-id') || '').trim();
-            if (sid) selectedServerIds.add(sid);
-        }
-        libraryPairs = selectedCheckboxes
-            .map(cb => ({ server_id: (cb.getAttribute('data-server-id') || '').trim(), library_id: cb.value }))
-            .filter(pair => pair.server_id);
-        // A tick with no server can't be paired; fall back to flat ids for the whole request.
-        if (libraryPairs.length !== selectedCheckboxes.length) libraryPairs = [];
-        // Name lookup is by server + id so same-numbered libraries on two servers are not mixed up.
-        const pickedNames = selectedCheckboxes
-            .map(cb => (libraries.find(l => String(l.id) === cb.value && (l.server_id || '') === (cb.dataset.serverId || '')) || {}).name)
-            .filter(Boolean);
-        libraryName = _jobLibraryLabel(pickedNames, selectedCheckboxes.length);
-    }
+    const picked = _pickedLibraries();
+    if (!picked) return null;
+    const libraryName = picked.label;
+    const selectedLibraryIds = [...new Set(picked.pairs.map(pair => pair.library_id))];
+    // Pin ``server_id`` when every tick belongs to one server (#244): the backend can't infer it from library ids.
+    const selectedServerIds = new Set(picked.pairs.map(pair => pair.server_id).filter(Boolean));
+    // A tick with no server can't be paired; fall back to flat ids for the whole request.
+    const libraryPairs = picked.pairs.every(pair => pair.server_id) ? picked.pairs : [];
 
     const priority = parseInt(document.getElementById('jobPriority').value, 10) || 2;
     const sortByEl = document.getElementById('jobSortBy');
