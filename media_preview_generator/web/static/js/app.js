@@ -3395,38 +3395,32 @@ function _jobLibraryLabel(names, pickedCount) {
     return joined.length <= 60 ? joined : `${names.slice(0, 2).join(', ')} + ${names.length - 2} more`;
 }
 
-// Posts one job, retrying once on a transient network error ("Failed to fetch" from server congestion).
-async function _postNewJob(url, payload) {
-    try {
-        await apiPost(url, payload);
-    } catch (error) {
-        if (error.message !== 'Failed to fetch') throw error;
-        await new Promise(r => setTimeout(r, 500));
-        await apiPost(url, payload);
-    }
-}
-
 // Starts each built job ({url, payload, message, name}) in order. The dialog closes once any job has started, so a
-// later failure never invites a resubmit of the ones already queued.
+// later failure never invites a resubmit of the ones already queued. Each is sent once: without an answer the app may
+// still have created the job, and a second request would start it twice.
 async function _submitNewJobs(jobs) {
-    const opening = modalOpening(document.getElementById('newJobModal'));
+    const modalEl = document.getElementById('newJobModal');
+    const opening = modalOpening(modalEl);
     let started = 0;
-    const finish = () => {
-        hideModalSafely(document.getElementById('newJobModal'), opening);
-        loadJobs();
-        loadJobStats();
-    };
+    let failure = null;
     for (const job of jobs) {
         try {
-            await _postNewJob(job.url, job.payload);
+            await apiPost(job.url, job.payload);
             started += 1;
         } catch (error) {
-            if (started) finish();
-            showFailure(`start the ${job.name} job`, error);
-            return;
+            failure = { job, error };
+            break;
         }
     }
-    finish();
+    if (started) hideModalSafely(modalEl, opening);
+    loadJobs({ force: true });
+    loadJobStats();
+    if (failure) {
+        showFailure(`start the ${failure.job.name} job`, failure.error.status === 0
+            ? "The app didn't answer, so the job may have started. Check the queue before you try again."
+            : failure.error);
+        return;
+    }
     showToast('Job started', jobs.length === 1 ? jobs[0].message : `Started ${jobs.length} jobs.`, 'success');
 }
 
