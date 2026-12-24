@@ -249,6 +249,87 @@ class TestShowsPages:
         assert not final_scene.shows_pages([(), ()]) and not final_scene.shows_pages([])
 
 
+class TestOnPanels:
+    """Names on a ground of their own beside a picture are cards; on a flat part of footage they aren't for long."""
+
+    NAMES = ((20, 60, 110, 68), (20, 80, 120, 88))
+
+    def panel(self, seed: int = 1, *, ground: int = 90, edge: int = 160, names: bool = True) -> np.ndarray:
+        """A plain panel up to ``edge``, with lettering, and moving footage beside it."""
+        plane = footage(seed)
+        plane[:, :edge] = ground
+        for left, top, right, bottom in self.NAMES if names else ():
+            plane[top : bottom + 1, left : right + 1 : 2] = 255
+        return plane
+
+    @pytest.mark.parametrize("ground", [0, 16, 90, 235])
+    def test_names_on_a_panel_beside_a_picture(self, ground: int) -> None:
+        planes = [self.panel(seed, ground=ground) for seed in range(3)]
+        assert final_scene.on_panels(planes, [self.NAMES] * 3) == [True] * 3
+
+    def test_names_over_footage(self) -> None:
+        assert final_scene.on_panels([footage(1), footage(2)], [self.NAMES] * 2) == [False, False]
+
+    def test_names_mostly_on_the_picture(self) -> None:
+        beside = ((180, 20, 300, 28), (180, 60, 300, 68), (180, 90, 300, 98))
+        assert final_scene.on_panels([self.panel()], [(self.NAMES[0], *beside)]) == [False]
+
+    @pytest.mark.parametrize("edge, expected", [(36, False), (52, True)])
+    def test_a_patch_around_one_name_is_no_panel(self, edge: int, expected: bool) -> None:
+        # A wall or a sleeve behind a caption covers less than a seventh of the picture.
+        plane = self.panel(edge=edge, names=False)
+        assert final_scene.on_panels([plane], [((6, 60, 30, 68),)]) == [expected]
+
+    def test_a_panel_between_two_names_is_still_one(self) -> None:
+        planes = [self.panel(1), self.panel(2, names=False), self.panel(3)]
+        assert final_scene.on_panels(planes, [self.NAMES, (), self.NAMES]) == [True] * 3
+
+    def test_a_cut_from_the_panel_ends_it(self) -> None:
+        # Without names nothing says the new picture has a panel, even one that comes back.
+        planes = [self.panel(1), footage(2), self.panel(3, names=False), self.panel(4)]
+        assert final_scene.on_panels(planes, [self.NAMES, (), (), self.NAMES]) == [True, False, False, True]
+
+    def test_no_names_before_the_first_is_no_panel(self) -> None:
+        assert final_scene.on_panels([self.panel(names=False)], [()]) == [False]
+
+    def test_text_over_the_whole_picture_has_no_ground(self) -> None:
+        assert final_scene.on_panels([footage()], [((0, 0, 319, 179),)]) == [False]
+
+
+class TestPanelStart:
+    """A panel is laid out for the credits, so it stays; a dark shot that passes for one is gone at the next cut."""
+
+    FOOTAGE, PANEL = False, True
+
+    def test_credits_laid_out_beside_a_picture_from_the_start(self) -> None:
+        assert final_scene.panel_start([self.PANEL] * 36) == 0
+
+    def test_a_short_stretch_all_on_a_panel(self) -> None:
+        assert final_scene.panel_start([self.PANEL] * 8) == 0
+
+    def test_a_scene_and_then_a_panel(self) -> None:
+        assert final_scene.panel_start([self.FOOTAGE] * 18 + [self.PANEL] * 20) == 18
+
+    @pytest.mark.parametrize("panel_s, expected", [(14, None), (15, 20)])
+    def test_the_last_shot_is_too_short_to_be_a_panel(self, panel_s: int, expected: int | None) -> None:
+        assert final_scene.panel_start([self.FOOTAGE] * 20 + [self.PANEL] * panel_s) == expected
+
+    def test_a_dark_shot_among_others_is_no_panel(self) -> None:
+        # How Not to Get Rid of a Body S01E02: an interview on black, then the rest of the story.
+        assert final_scene.panel_start([self.PANEL] * 12 + [self.FOOTAGE] * 40) is None
+
+    @pytest.mark.parametrize("lost, expected", [(8, 0), (9, None)])
+    def test_the_panel_holds_for_most_of_what_is_left(self, lost: int, expected: int | None) -> None:
+        # The drawing beside Bob's Burgers' names crosses them now and then.
+        assert final_scene.panel_start([self.PANEL] * 12 + [self.FOOTAGE] * lost) == expected
+
+    def test_one_second_on_a_plain_ground_starts_nothing(self) -> None:
+        assert final_scene.panel_start([self.PANEL, self.FOOTAGE] + [self.PANEL] * 20) == 2
+
+    def test_nothing_read(self) -> None:
+        assert final_scene.panel_start([]) is None
+
+
 class Step:
     """:func:`detector._without_scenes` over what each second shows (``True``: a card) from ``start_s`` on. ``before``:
     the place the seconds before the names show; the names' own scene is place 0."""
@@ -259,6 +340,7 @@ class Step:
         self.plain = plain
         self.before = before
         self.dark = range(0)
+        self.panel = range(0)
         self.decodes: list[tuple[float, float]] = []
         self.heard: list[tuple[int, int, float]] = []
         self.scales: list[int] = []
@@ -298,7 +380,10 @@ class Step:
         if at in self.dark:
             return np.concatenate([night(), np.full((90, 320), 128, np.uint8)])
         if 0 <= at < len(self.plain) and self.plain[at] is SCENE:
-            return shot(0, 4 + at // 2 % 4)
+            frame = shot(0, 4 + at // 2 % 4)
+            if at in self.panel:
+                frame[:180, :160] = 90
+            return frame
         return np.concatenate([card(), np.full((90, 320), 128, np.uint8)])
 
     def _listen(self, ffmpeg: str, path: str, index: int, seconds: int, *, start_s: float, **limits: Any) -> list[bool]:
@@ -367,7 +452,28 @@ class TestTheDetectorsStep:
         step = Step(monkeypatch, [SCENE] * 24 + [CARD] * 8, talk=0.0, before=0)
         step.text = TestShowsPages.PAGE
         assert step.run() == step.found()
-        assert step.decodes[-1] == (step.start_s, 24)
+
+    @pytest.mark.parametrize("talk, cards_s", [(1.0, 0), (1.0, 8), (0.5, 0), (0.0, 8)])
+    def test_names_on_a_panel_beside_the_picture_are_credits(self, monkeypatch, talk: float, cards_s: int) -> None:
+        # Bob's Burgers S09E06 and S09E08: the ending song beside a drawing is heard as talk.
+        step = Step(monkeypatch, [SCENE] * 36 + [CARD] * cards_s, talk=talk, before=0)
+        step.panel = range(36)
+        assert step.run() == step.found()
+        assert step.heard == []
+
+    def test_the_credits_start_at_the_panel_after_a_scene(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Trust Me, I'm a Doctor S08E06: the presenter talks for 18 s, then the names scroll beside the next programme.
+        step = Step(monkeypatch, [SCENE] * 38)
+        step.panel = range(18, 38)
+        result = step.run()
+        assert (result.start_s, result.scene_start_s, result.story_start_s) == (step.start_s + 18, step.start_s, None)
+        assert step.heard == [(1, 18, step.start_s)]
+
+    def test_a_shot_that_passes_for_a_panel_is_still_the_scene(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Mayday S21E02: names on the dark side of an interview.
+        step = Step(monkeypatch, [SCENE] * 38)
+        step.panel = range(8, 20)
+        assert step.run().sections == ()
 
     @pytest.mark.parametrize("scale, moves", [(1, False), (detector.RETRY_SCALE, True)])
     def test_the_names_are_read_at_the_size_the_credits_were_found_at(self, monkeypatch, scale: int, moves) -> None:

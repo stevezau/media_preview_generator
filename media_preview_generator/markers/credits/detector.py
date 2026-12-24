@@ -94,7 +94,9 @@ if TYPE_CHECKING:
 # the story's own (:func:`_prove_roll`, :func:`_all_in_latin_letters`), and no longer takes a dark scene for black
 # cards.
 # Version 17 no longer takes a night scene for black cards either when all of it lies just above black.
-CREDITS_TEXT_VERSION = 17
+# Version 18 takes names on a panel beside a picture for credits, whoever talks or sings in the picture
+# (``final_scene.on_panels``).
+CREDITS_TEXT_VERSION = 18
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
 # for a window the user chose; a version bump reads every file again. The smallest window
 # (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
@@ -674,19 +676,19 @@ def _scene_under(
 ) -> _Scene | None:
     """The story the names from ``start_s`` to ``end_s`` are shown over, or None for none.
 
-    The picture is read at 1 fps for where footage gives way to cards (``final_scene.scene_end``), then the sound up
-    to there for people talking (``final_scene.is_spoken``). With little talk, the seconds before the names tell whether
-    the scene playing there goes on (``final_scene.carries_on``) and the text under it whether the names are captions on
-    it (``final_scene.shows_pages``), but only when credits are left after it: at the end of a file that also fits a
-    documentary's closing montage. Credits that open on cards, and names over a backdrop or a montage with music, hold no
-    scene.
+    The picture is read at 1 fps for where footage gives way to cards (``final_scene.scene_end``), or to names on a panel
+    of their own beside it (``final_scene.panel_start``), then the sound up to there for people talking
+    (``final_scene.is_spoken``). With little talk, the seconds before the names tell whether the scene playing there goes
+    on (``final_scene.carries_on``) and the text whether the names are captions on it (``final_scene.shows_pages``), but
+    only when credits are left after it: at the end of a file that also fits a documentary's closing montage. Credits
+    that open on cards or a panel, and names over a backdrop or a montage with music, hold no scene.
     """
     length_s = min(FINAL_SCENE_MAX_S, end_s - start_s)
     if length_s < final_scene.MIN_SCENE_S:
         return None
     show(CHECKING_SCENE_PHASE)
 
-    def seconds(start_s: float, length_s: float) -> tuple[list[bool], list[final_scene.Look]]:
+    def seconds(start_s: float, length_s: float) -> tuple[list[np.ndarray], list[final_scene.Look]]:
         planes: list[np.ndarray] = []
         looks: list[final_scene.Look] = []
 
@@ -698,19 +700,30 @@ def _scene_under(
         frames.decode_rows(path, **{**decode, "detect_boxes": see}, start_s=start_s, length_s=length_s,
                            keyframes_only=False, skip_non_ref=True, fps=1, with_colour=True,
                            timeout_s=max(1.0, time_left()))  # fmt: skip
-        return final_scene.shows_cards(planes), looks
+        return planes, looks
 
     # Most credits open on cards: a few seconds tell, and the rest isn't decoded. One more second tells whether the last
     # of them is a night scene or a fade.
-    if final_scene.opens_on_cards(seconds(start_s, min(length_s, final_scene.OPENING_S + 1))[0]):
+    opening, _ = seconds(start_s, min(length_s, final_scene.OPENING_S + 1))
+    if final_scene.opens_on_cards(final_scene.shows_cards(opening)):
         return None
-    plain, looks = seconds(start_s, length_s)
-    scene_s = final_scene.scene_end(plain)
+    planes, looks = seconds(start_s, length_s)
+    scene_s = final_scene.scene_end(final_scene.shows_cards(planes))
     if scene_s is None:
         return None
+    # At the size the credits were found at: the smaller one boxes no small names, and their panel or page is missed.
+    rows = frames.decode_rows(path, **decode, start_s=start_s, length_s=float(scene_s), keyframes_only=False,
+                              skip_non_ref=True, fps=1, scale=found.scale, timeout_s=max(1.0, time_left()))  # fmt: skip
+    rows = rows if found.scale == 1 else _small_text(rows, {})
+    names = [rule_j.boxes_of(row) for row in rule_j.without_overlays(rows, found.overlays)]
+    panel_s = final_scene.panel_start(final_scene.on_panels(planes[:scene_s], names))
+    if panel_s is not None:
+        scene_s = panel_s
+        if scene_s < final_scene.MIN_SCENE_S:
+            return None
     if final_scene.is_spoken(_speech(path, start_s, scene_s, decode, timeout_s=max(1.0, time_left()))):
         return _Scene(scene_s, spoken=True)
-    if len(plain) - scene_s < final_scene.MIN_CREDITS_LEFT_S:
+    if len(planes) - scene_s < final_scene.MIN_CREDITS_LEFT_S:
         return None
     before_s = min(start_s, float(final_scene.BEFORE_S))
     if before_s <= final_scene.BEFORE_GAP_S:
@@ -718,12 +731,7 @@ def _scene_under(
     _, before = seconds(start_s - before_s, before_s - final_scene.BEFORE_GAP_S)
     if not final_scene.carries_on(before, looks[:scene_s]):
         return None
-    # At the size the credits were found at: the smaller one boxes no small names, and pages of them would pass for none.
-    rows = frames.decode_rows(path, **decode, start_s=start_s, length_s=float(scene_s), keyframes_only=False,
-                              skip_non_ref=True, fps=1, scale=found.scale, timeout_s=max(1.0, time_left()))  # fmt: skip
-    rows = rows if found.scale == 1 else _small_text(rows, {})
-    names = [rule_j.boxes_of(row) for row in rule_j.without_overlays(rows, found.overlays)]
-    return None if final_scene.shows_pages(names) else _Scene(scene_s, spoken=False)
+    return None if final_scene.shows_pages(names[:scene_s]) else _Scene(scene_s, spoken=False)
 
 
 def _audio(path: str, decode: dict[str, Any], *, timeout_s: float) -> list[AudioStream]:

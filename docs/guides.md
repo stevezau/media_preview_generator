@@ -1223,6 +1223,8 @@ These rules cover what the table and the list above leave open.
   Korean stay as they are there.
 - When people talk through the scene and less than 3 seconds of credits or logos follow it, those names get no skip, and
   a credits chapter on that scene isn't used.
+- Names on a plain panel beside the picture, or on a plain border around it, are credits even when people talk or sing
+  in the picture. The skip starts where the panel appears.
 - Names in Japanese, Chinese or Korean often run over an ending song, so their skip moves past a scene only when at least
   as much is left after it as the scene took.
 - When more than 30 seconds of the episode follow it, a sign or caption in everyday English isn't taken for credits. If
