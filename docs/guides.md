@@ -1164,8 +1164,9 @@ the file. For regular re-checks, create a schedule with **Intro & Credits** tick
 `0 3 * * sun` for Sundays at 03:00 in the schedule's timezone). Each job reuses saved answers that are still current and asks
 online sources again when their answers are due.
 
-After an update that improves detection, run an Intro & Credits job (or create a schedule) for the libraries you want to
-revisit. Locked markers stay unchanged. A marker already on your servers that the new rules alone would leave out stays until a new
+After an update that improves detection, choose **Redo them** on the card in the bell, or **Redo** under **Settings →
+Intro & Credits** ([After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone)). Locked
+markers stay unchanged. A marker already on your servers that the new rules alone would leave out stays until a new
 or changed answer disagrees with it. The log says "kept: published before a rule change". When a file is replaced by one of
 the same length (within a second) and no source finds anything for a marker type in it, the marker you had keeps its place,
 and the job log says "carried over from the file it replaced (same length)". A marker that only season audio or credit text

@@ -509,8 +509,9 @@ Shared detection settings. Set them in **Settings → Intro & Credits**.
 
 A `publish_when` key in a saved or posted `markers` block is ignored.
 
-How the sources are weighed against each other is in the [Intro & Credits guide](guides.md#intro--credits). To refresh
-answers after an update, run **Find markers** again.
+How the sources are weighed against each other is in the [Intro & Credits guide](guides.md#intro--credits). To redo
+older results after an update, choose **Redo them** on the card in the bell, or **Redo** under **Settings → Intro &
+Credits** ([After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone)).
 
 ### Per-server settings (`media_servers[].markers`)
 
