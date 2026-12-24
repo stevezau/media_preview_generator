@@ -415,6 +415,60 @@ class TestRefreshLibraries:
         )
         assert response.status_code == 502
 
+    @staticmethod
+    def _seed_one(server_type: str, libraries: list[dict]) -> None:
+        _seed_media_servers(
+            [
+                {
+                    "id": "srv-1",
+                    "type": server_type,
+                    "name": "Home Server",
+                    "enabled": True,
+                    "url": "http://server:8096",
+                    "auth": {"method": "api_key", "api_key": "k", "token": "t"},
+                    "server_identity": "known",
+                    "libraries": libraries,
+                }
+            ]
+        )
+
+    @staticmethod
+    def _answer(monkeypatch, libraries: list) -> None:
+        from media_preview_generator.servers.emby import EmbyServer
+        from media_preview_generator.servers.jellyfin import JellyfinServer
+        from media_preview_generator.servers.plex import PlexServer
+
+        for cls in (PlexServer, EmbyServer, JellyfinServer):
+            monkeypatch.setattr(cls, "list_libraries", lambda self: list(libraries))
+
+    @pytest.mark.parametrize("server_type", ["plex", "emby", "jellyfin"])
+    def test_keeps_saved_list_when_server_returns_none(self, client, auth_headers, monkeypatch, server_type):
+        saved = [
+            {"id": "1", "name": "Movies", "remote_paths": ["/m"], "enabled": True},
+            {"id": "2", "name": "Kids", "remote_paths": ["/k"], "enabled": False},
+        ]
+        self._seed_one(server_type, saved)
+        self._answer(monkeypatch, [])
+
+        response = client.post("/api/servers/srv-1/refresh-libraries", headers=auth_headers)
+
+        assert response.status_code == 502
+        assert response.get_json()["error"] == (
+            "Home Server returned no libraries, so the saved list is kept. "
+            "Check the server is reachable, then try again."
+        )
+        assert _read_media_servers()[0]["libraries"] == saved
+
+    def test_empty_answer_is_accepted_when_nothing_is_saved(self, client, auth_headers, monkeypatch):
+        self._seed_one("plex", [])
+        self._answer(monkeypatch, [])
+
+        response = client.post("/api/servers/srv-1/refresh-libraries", headers=auth_headers)
+
+        assert response.status_code == 200
+        assert response.get_json()["count"] == 0
+        assert _read_media_servers()[0]["libraries"] == []
+
 
 # ---------------------------------------------------------------------------
 # CRUD endpoints

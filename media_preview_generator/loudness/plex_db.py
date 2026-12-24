@@ -315,8 +315,12 @@ PLEX_TYPE_EXTRA = 12
 _NOT_ANALYSED = {10: "music isn't analyzed", PLEX_TYPE_EXTRA: "trailers and other extras aren't analyzed"}
 
 
+# Plex's metadata types that get loudness analysis and voice activity: movies and episodes.
+ANALYSED_TYPES = frozenset({1, 4})
+
+
 def _audio_stream(row: tuple) -> AudioStream:
-    if row[-1] not in (1, 4):
+    if row[-1] not in ANALYSED_TYPES:
         what = _NOT_ANALYSED.get(row[-1], f"this item is neither (Plex type {row[-1]})")
         raise NotAnalysedError(f"Loudness analysis supports Plex movies and TV episodes; {what}", plex_type=row[-1])
     return AudioStream(
@@ -375,7 +379,9 @@ def read_streams(
             ).fetchall()
     except sqlite3.Error as exc:
         raise publish_error_from_sqlite(exc) from exc
-    streams = [_audio_stream(r) for r in rows if r[0] is not None]
+    # A Photo library can list a movie's file again as a clip: only the movie's or episode's streams count then.
+    analysed = [r for r in rows if r[-1] in ANALYSED_TYPES]
+    streams = [_audio_stream(r) for r in analysed or rows if r[0] is not None]
     return streams, bool(rows)
 
 

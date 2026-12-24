@@ -510,3 +510,41 @@ def test_a_plex_database_node_is_never_asked_to_replace_stored_loudness():
 @pytest.mark.parametrize("fields, silent", [(SILENT, True), (FIELDS, False), ({}, False)])
 def test_silent_loudness_is_told_from_a_measurement_and_from_none(fields, silent):
     assert plex_db.has_silent_loudness(encode_extra_data(fields)) is silent
+
+
+def _also_in_a_photo_library(db, *, item_type: int) -> None:
+    """Make item 1 ``item_type`` and list its file a second time, as a Photo library's clip."""
+    conn = sqlite3.connect(db._path())
+    conn.execute("UPDATE metadata_items SET metadata_type = ? WHERE id = 1", (item_type,))
+    conn.execute(
+        "INSERT INTO metadata_items (id, metadata_type, title) VALUES (2, ?, 'Clip')", (plex_db.PLEX_TYPE_EXTRA,)
+    )
+    conn.execute("INSERT INTO media_items (id, metadata_item_id, duration) VALUES (2, 2, 424000)")
+    conn.execute("INSERT INTO media_parts (id, media_item_id, file) VALUES (2, 2, ?)", (FILE,))
+    conn.execute(
+        'INSERT INTO media_streams (id, stream_type_id, "index", codec, media_part_id, media_item_id) '
+        "VALUES (20, 2, 1, 'aac', 2, 2)"
+    )
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize("item_type", [1, 4], ids=["movie", "episode"])
+def test_a_file_also_in_a_photo_library_gives_only_the_movie_or_episode_streams(db, item_type):
+    _also_in_a_photo_library(db, item_type=item_type)
+    streams, in_plex = plex_db.read_streams(db, [FILE], deadline=1e12)
+    assert in_plex is True
+    assert [s.id for s in streams] == [11, 12]
+
+
+def test_a_file_only_in_a_photo_library_is_not_analysed(db):
+    conn = sqlite3.connect(db._path())
+    conn.execute("UPDATE metadata_items SET metadata_type = ? WHERE id = 1", (plex_db.PLEX_TYPE_EXTRA,))
+    conn.commit()
+    conn.close()
+    with pytest.raises(plex_db.NotAnalysedError) as caught:
+        plex_db.read_streams(db, [FILE], deadline=1e12)
+    assert str(caught.value) == (
+        "Loudness analysis supports Plex movies and TV episodes; trailers and other extras aren't analyzed"
+    )
+    assert caught.value.plex_type == plex_db.PLEX_TYPE_EXTRA

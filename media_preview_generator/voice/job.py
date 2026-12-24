@@ -37,7 +37,7 @@ from ..job_kinds import JOB_KIND_VOICE, ItemOutcome, KindHandlers
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..loudness.job import loudness_nice_level
-from ..loudness.plex_db import SourceChangedError, SourceFingerprint
+from ..loudness.plex_db import ANALYSED_TYPES, SourceChangedError, SourceFingerprint
 from ..loudness.settings import library_chosen
 from ..markers.external_ids import is_extra
 from ..markers.job_log import display_name, titled, write_line
@@ -85,8 +85,6 @@ OUTCOME_KEYS = (
     SOURCE_GONE,
     FAILED,
 )
-# Plex's metadata types that get voice activity: movies and episodes.
-ANALYSED_TYPES = frozenset({1, 4})
 EXTRAS_NOT_ANALYSED = "Extras aren't analyzed for voice activity"
 _NOT_ANALYSED_MESSAGES = {
     12: EXTRAS_NOT_ANALYSED,
