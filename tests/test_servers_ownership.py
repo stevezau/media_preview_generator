@@ -383,6 +383,28 @@ class TestFindLibraryMatches:
             ("1", "/data")
         ]
 
+    @pytest.mark.parametrize(
+        ("kinds", "only_photo"),
+        [
+            ({"plex": "photo"}, True),
+            ({"plex": "movie"}, False),
+            ({"plex": None}, False),
+            ({"plex": "photo", "emby": "movies"}, False),
+            ({"plex": "photo", "plex-2": "photo"}, True),
+            ({}, False),
+        ],
+        ids=["photo", "film", "kind-unknown", "a-film-on-another-server", "photo-on-both", "in-no-library"],
+    )
+    def test_a_file_only_photo_libraries_hold(self, kinds, only_photo):
+        """The servers use the same library id."""
+        from media_preview_generator.servers.ownership import find_library_matches, only_in_photo_libraries
+
+        servers = [
+            _server(server_id=sid, libraries=[Library(id="1", name="L", remote_paths=("/data/home",), kind=kind)])
+            for sid, kind in kinds.items()
+        ]
+        assert only_in_photo_libraries(find_library_matches("/data/home/a.mp4", servers), servers) is only_photo
+
     @pytest.mark.parametrize("remote_paths", [(), ("",), ("   ",)])
     def test_empty_remote_paths_and_other_folders_never_match(self, remote_paths):
         from media_preview_generator.servers.ownership import find_library_matches

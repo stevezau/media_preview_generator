@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import os
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -303,6 +303,20 @@ def find_library_matches(canonical_path: str, servers: list[ServerConfig]) -> li
         if server.enabled:
             matches.extend(_library_matches(canonical_path, server, list(server.libraries)))
     return matches
+
+
+def only_in_photo_libraries(matches: Iterable[OwnershipMatch], servers: Iterable[ServerConfig]) -> bool:
+    """Whether every library holding a file is a Plex Photo library, which makes the file a clip, not a film.
+
+    Args:
+        matches: The libraries holding the file (:func:`find_library_matches`).
+        servers: The configs of those servers.
+
+    Returns:
+        False when a film or TV library holds it too, or none does.
+    """
+    kinds = {(server.id, library.id): library.kind for server in servers for library in server.libraries}
+    return {kinds.get((match.server_id, match.library_id)) for match in matches} == {PHOTO_LIBRARY_KIND}
 
 
 def find_owning_servers(

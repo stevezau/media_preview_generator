@@ -260,8 +260,9 @@ def inspector_file() -> Any:
     from ...inspector.previews import chosen_preview, file_previews, interval_for
     from ...inspector.statuses import file_kind, file_title, quality_from_name
     from ...inspector.voice import file_voice
-    from ...markers.ownership import only_in_photo_libraries, owning_servers
+    from ...markers.ownership import owning_servers
     from ...markers.store import get_marker_store
+    from ...servers.ownership import only_in_photo_libraries
 
     path = _normalized(request.args.get("path"))
     if path is None:
@@ -295,7 +296,7 @@ def inspector_file() -> Any:
     except Exception as exc:
         logger.debug("Inspector: couldn't list the jobs for a file: {}", type(exc).__name__)
     owners = owning_servers(path, registry)
-    if only_in_photo_libraries(owners):
+    if only_in_photo_libraries([m for _cfg, _server, matches in owners for m in matches], [o[0] for o in owners]):
         payload["kind"] = "clip"
     previews = file_previews(path, owners, plex_config_folder=_get_plex_config_folder())
     payload["previews"] = previews
