@@ -990,7 +990,8 @@ To set it up:
 3. Click **Register with Plex**. If your account has no Plex Pass, the page says so.
 4. To confirm, check Plex Web → Settings → Webhooks for your URL. **Remove from Plex** unregisters it.
 
-Plex sends an event whenever a new item is added, and the app creates a job like it does for a Radarr or Sonarr import.
+Plex sends an event whenever a new item is added, and the app creates a job for that Plex server only. For your other
+servers, use their own webhooks or the `/api/webhooks/incoming` URL.
 **Register with Plex** adds your webhook secret, or your access token when no secret is set, to the stored URL as `?token=…`.
 Saving a new webhook secret updates the registered URL by itself. Click **Re-register with Plex** if the log says that
 failed, or after you change the access token while no webhook secret is set.

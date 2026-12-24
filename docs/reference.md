@@ -1975,6 +1975,9 @@ return `200` and are ignored. A synthetic `test.ping` event is recorded in the h
 
 When `Media[].Part[].file` is missing, the app fetches the item by `ratingKey` from Plex to get the file paths.
 
+When the app can tell which of your Plex servers sent the event, the job covers that server only. To cover every server
+that has the file, use [`/api/webhooks/incoming`](#post-apiwebhooksincoming).
+
 Authentication is the same as the other webhook endpoints. Plex can only send a `?token=` query parameter, so the
 registered URL carries the webhook secret (or the access token when no secret is set).
 
