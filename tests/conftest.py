@@ -887,16 +887,12 @@ def vcr_config():
     return {
         # Scrub vendor auth headers — these MUST never land in committed
         # cassettes. Each vendor uses one of these; we strip them all.
-        # ``Private-Network-Access-*`` are added by Emby's CORS handling
-        # and embed the server's identifier + container hostname.
+        # Only requests: ``_scrub_response_body`` does an answer's headers.
         "filter_headers": [
             ("X-Plex-Token", "FAKE_PLEX_TOKEN"),
             ("X-Emby-Token", "FAKE_EMBY_TOKEN"),
             ("Authorization", "FAKE_AUTH"),
             ("Cookie", "FAKE_COOKIE"),
-            ("Set-Cookie", "FAKE_SET_COOKIE"),
-            ("Private-Network-Access-Id", "FAKE_PNA_ID"),
-            ("Private-Network-Access-Name", "FAKE_PNA_NAME"),
         ],
         # Plex passes the token in a query string too. Scrub it.
         "filter_query_parameters": [

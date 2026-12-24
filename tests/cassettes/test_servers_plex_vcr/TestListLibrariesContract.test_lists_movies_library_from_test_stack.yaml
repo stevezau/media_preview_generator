@@ -42,7 +42,7 @@ interactions:
 
         <MediaContainer size="25" allowCameraUpload="1" allowChannelAccess="1" allowMediaDeletion="1"
         allowSharing="1" allowSync="1" allowTuners="1" apiVersion="1.2.0" backgroundProcessing="1"
-        certificate="1" companionProxy="1" countryCode="aus" diagnostics="logs,databases,streaminglogs"
+        certificate="1" companionProxy="1" countryCode="FAKE_COUNTRY" diagnostics="logs,databases,streaminglogs"
         eventStream="1" friendlyName="FAKE_PLEX_NAME" hubSearch="1" itemClusters="1"
         livetv="7" machineIdentifier="FAKE_PLEX_MID" mediaProviders="1" multiuser="1"
         musicAnalysis="2" myPlex="1" myPlexMappingState="mapped" myPlexSigninState="ok"

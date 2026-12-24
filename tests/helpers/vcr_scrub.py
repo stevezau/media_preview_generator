@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 # vcrpy calls ``before_record_request(request)`` and ``before_record_response(response)``
 # as two separate hooks — ``Cassette.append`` invokes them back-to-back for the same
@@ -25,8 +26,8 @@ def _scrub_request_uri(request):
     - Plex direct cert hostnames (``192-168-1-20.<32 hex digits>.plex.direct``)
       — these encode the user's Plex ``machineIdentifier``.
     - Custom port numbers that hint at network topology.
-    - The recording user's Emby/Jellyfin id in per-user paths (``/Users/<id>/Items/...``,
-      from ``EMBY_USER_ID`` / ``JELLYFIN_USER_ID`` while recording): replaced with
+    - The recording user's Emby/Jellyfin id (``/Users/<id>/Items/...`` and ``UserId=<id>``):
+      the value of every environment variable whose name ends in ``_USER_ID`` becomes
       ``FAKE_USER_ID``, so a test replays them with ``user_id="FAKE_USER_ID"``. vcrpy
       also runs this hook on replay, where those variables aren't set: a test sending
       any other id doesn't match.
@@ -42,12 +43,12 @@ def _scrub_request_uri(request):
     parsed = urlparse(request.uri)
     _last_recorded_request_path = parsed.path
     _last_recorded_request_query = parsed.query
-    path = parsed.path
-    for variable in ("EMBY_USER_ID", "JELLYFIN_USER_ID"):
-        user_id = os.environ.get(variable)
-        if user_id and user_id != "FAKE_USER_ID":
-            path = path.replace(f"/Users/{user_id}/", "/Users/FAKE_USER_ID/")
-    fake = parsed._replace(scheme="http", netloc="fake-server", path=path)
+    path, query = parsed.path, parsed.query
+    for variable, user_id in os.environ.items():
+        if variable.endswith("_USER_ID") and user_id:
+            path = re.sub(rf"/Users/{re.escape(user_id)}(?=/|$)", "/Users/FAKE_USER_ID", path)
+            query = re.sub(rf"\bUserId={re.escape(user_id)}(?=&|$)", "UserId=FAKE_USER_ID", query)
+    fake = parsed._replace(scheme="http", netloc="fake-server", path=path, query=query)
     request.uri = urlunparse(fake)
     return request
 
@@ -59,7 +60,8 @@ def _scrub_response_body(response):
     - Plex ``machineIdentifier`` (server fingerprint)
     - Plex ``friendlyName`` (server name)
     - Plex ``myPlexUsername`` (the recording account's real plex.tv email)
-    - Emby/Jellyfin ``ServerId`` / ``ServerName``
+    - Plex ``countryCode`` (where the server is) and ``librarySectionUUID``
+    - Emby/Jellyfin ``ServerId`` / ``ServerName``, and ``/System/Info``'s own ``Id``
     - Library titles / item titles / file paths from the user's actual
       library
 
@@ -72,19 +74,19 @@ def _scrub_response_body(response):
     Replay reads the already-scrubbed body from disk, so this never
     runs in CI.
     """
-    import re
-
     # Response-header scrub. vcrpy's ``filter_headers`` config applies
     # to REQUEST headers only; we do response headers ourselves.
     # ``Private-Network-Access-Id`` is the Emby ServerId, and
     # ``Private-Network-Access-Name`` is the container hostname.
+    fake_headers = {
+        "private-network-access-id": "FAKE_PNA_ID",
+        "private-network-access-name": "FAKE_PNA_NAME",
+        "set-cookie": "FAKE_SET_COOKIE",
+    }
     headers = response.get("headers") or {}
-    for hdr_name, replacement in (
-        ("Private-Network-Access-Id", ["FAKE_PNA_ID"]),
-        ("Private-Network-Access-Name", ["FAKE_PNA_NAME"]),
-    ):
-        if hdr_name in headers:
-            headers[hdr_name] = replacement
+    for name in headers:
+        if name.lower() in fake_headers:
+            headers[name] = [fake_headers[name.lower()]]
 
     body = response.get("body", {})
     raw = body.get("string")
@@ -112,6 +114,10 @@ def _scrub_response_body(response):
         # ``myPlexUsername`` — real PII, not a server fingerprint. XML and JSON forms.
         (r'"myPlexUsername"\s*:\s*"[^"]*"', '"myPlexUsername":"plex-user@example.invalid"'),
         (r'myPlexUsername="[^"]*"', 'myPlexUsername="plex-user@example.invalid"'),
+        (r'"countryCode"\s*:\s*"[^"]*"', '"countryCode":"FAKE_COUNTRY"'),
+        (r'countryCode="[^"]*"', 'countryCode="FAKE_COUNTRY"'),
+        (r'"librarySectionUUID"\s*:\s*"[^"]*"', '"librarySectionUUID":"FAKE_LIBRARY_UUID"'),
+        (r'librarySectionUUID="[^"]*"', 'librarySectionUUID="FAKE_LIBRARY_UUID"'),
         # Emby / Jellyfin
         (r'"ServerId"\s*:\s*"[^"]+"', '"ServerId":"FAKE_SERVER_ID"'),
         (r'"ServerName"\s*:\s*"[^"]+"', '"ServerName":"FAKE_SERVER_NAME"'),
@@ -229,6 +235,10 @@ def _scrub_response_body(response):
     except (ValueError, TypeError):
         parsed = None
     if isinstance(parsed, dict):
+        # Emby's and Jellyfin's server id. Only the top-level one: Jellyfin nests public Chromecast app ids below it.
+        if "/System/Info" in _last_recorded_request_path and "Id" in parsed:
+            parsed["Id"] = "FAKE_SERVER_ID"
+            scrubbed = json.dumps(parsed)
         # Emby/Jellyfin envelope.
         items = parsed.get("Items")
         if isinstance(items, list) and items:

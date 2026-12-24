@@ -19,7 +19,7 @@ interactions:
       string: '{"MediaContainer": {"size": 0, "allowCameraUpload": true, "allowChannelAccess":
         true, "allowMediaDeletion": true, "allowSharing": true, "allowSync": true,
         "allowTuners": true, "apiVersion": "1.2.0", "backgroundProcessing": true,
-        "certificate": true, "companionProxy": true, "countryCode": "aus", "diagnostics":
+        "certificate": true, "companionProxy": true, "countryCode": "FAKE_COUNTRY", "diagnostics":
         "logs,databases,streaminglogs", "eventStream": true, "friendlyName": "FAKE_PLEX_NAME",
         "hubSearch": true, "itemClusters": true, "livetv": 7, "machineIdentifier":
         "FAKE_PLEX_MID", "mediaProviders": true, "multiuser": true, "musicAnalysis":
