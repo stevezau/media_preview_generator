@@ -177,7 +177,7 @@
 #editServerResult.ok { color: var(--ok); }
 #editServerResult.warn { color: var(--warn); }
 .sm-discard { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--sm-text); font-weight: 600; }
-#editServerSave:disabled { opacity: .45; background-color: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+#editServerSave:disabled { opacity: .45; background-color: var(--accent-fill); border-color: var(--accent-fill); color: var(--accent-ink); }
 #editServerModal #editTestConnectionBtn { min-height: 32px; }
 
 /* ---------- Connection ------------------------------------------------------------------------------------- */
@@ -232,7 +232,7 @@
 .rd-acts .btn { margin: 0 !important; height: 30px; padding: 0 12px; font-size: 13px; display: inline-flex; align-items: center; gap: 4px; }
 .rd-acts .btn-warning { background: var(--panel-2); border-color: var(--line-strong); color: var(--sm-text); }
 .rd-acts .btn-warning:hover { border-color: var(--accent); }
-.rd-acts .btn-warning.rd-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.rd-acts .btn-warning.rd-primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--accent-ink); }
 .rd-dismiss { color: var(--muted) !important; border: 0 !important; background: transparent !important; }
 .rd-dismiss:hover { color: var(--sm-text) !important; background: var(--inset) !important; }
 .readiness-values { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--faint); }

@@ -204,9 +204,8 @@ html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--p
 .settings-page .btn-icon-danger:hover { background: var(--bad-soft); color: var(--bad); }
 .settings-page .btn-outline-danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
 .settings-page .btn-outline-danger:hover { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
-.settings-page .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-.settings-page .btn-primary:hover { background: var(--accent); border-color: var(--accent); filter: brightness(1.08); color: var(--accent-ink); }
-.settings-page .btn-primary:disabled { opacity: 0.5; }
+/* The colour of a primary button comes from style.css, which does not set its disabled state: without this it is Bootstrap blue. */
+.settings-page .btn-primary { --bs-btn-disabled-bg: var(--accent-fill); --bs-btn-disabled-border-color: var(--accent-fill); --bs-btn-disabled-color: var(--accent-ink); }
 .settings-page .btn:focus-visible, .settings-page a:focus-visible, .settings-page summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .settings-page .info-icon { min-width: 1.25rem; min-height: 1.25rem; justify-content: center; color: var(--faint); }
 .settings-page .info-icon:hover, .settings-page .info-icon:focus-visible { color: var(--bs-body-color); box-shadow: none; }
