@@ -225,6 +225,13 @@ function _resetScheduleForm() {
     if (stopInput) stopInput.value = '';
 }
 
+// Enter pressed twice on the button that opens the dialog must not make a second dialog object over the first: its
+// backdrop would stay on the page after closing.
+function _showScheduleDialog() {
+    const dialog = document.getElementById('newScheduleModal');
+    if (!modalOpening(dialog)) new bootstrap.Modal(dialog).show();
+}
+
 function showNewScheduleModal() {
     _resetScheduleForm();
     document.getElementById('scheduleModalTitle').textContent = 'Add schedule';
@@ -234,8 +241,7 @@ function showNewScheduleModal() {
         '<i class="bi bi-check me-1"></i>Create schedule';
 
     _loadScheduleLibraries();
-    const modal = new bootstrap.Modal(document.getElementById('newScheduleModal'));
-    modal.show();
+    _showScheduleDialog();
 }
 
 function showEditScheduleModal(scheduleId) {
@@ -362,8 +368,7 @@ function showEditScheduleModal(scheduleId) {
     document.getElementById('scheduleSubmitBtn').innerHTML =
         '<i class="bi bi-check me-1"></i>Save changes';
 
-    const modal = new bootstrap.Modal(document.getElementById('newScheduleModal'));
-    modal.show();
+    _showScheduleDialog();
 }
 
 async function saveSchedule() {
