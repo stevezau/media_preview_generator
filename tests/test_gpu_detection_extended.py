@@ -22,7 +22,6 @@ from media_preview_generator.gpu import (
     _test_acceleration_method,
     _test_hwaccel_functionality,
     detect_all_gpus,
-    format_gpu_info,
     get_gpu_name,
 )
 
@@ -993,7 +992,7 @@ class TestCheckDeviceAccess:
 class TestBuildGpuErrorDetail:
     """Test _build_gpu_error_detail error messages."""
 
-    VAAPI_CONFIG = {"primary": "VAAPI", "fallback": None}
+    VAAPI_CONFIG = {"primary": "VAAPI"}
 
     @patch("os.getgroups", return_value=[1000])
     @patch("os.stat")
@@ -3656,24 +3655,3 @@ class TestVulkanProbeConcurrentFirstCalls:
 
         vulkan_probe._reset_vulkan_device_cache()
         assert len(runs) == 1
-
-
-class TestFormatGpuInfo:
-    @pytest.mark.parametrize(
-        ("args", "expected"),
-        [
-            (("NVIDIA", "0", "NVIDIA GeForce RTX 3080"), "NVIDIA GeForce RTX 3080 (CUDA)"),
-            (("NVIDIA", "cuda", "NVIDIA GeForce RTX 3080", "CUDA"), "NVIDIA GeForce RTX 3080 (CUDA)"),
-            (
-                ("AMD", "/dev/dri/renderD128", "AMD Radeon RX 6800 XT", "VAAPI"),
-                "AMD Radeon RX 6800 XT (VAAPI - /dev/dri/renderD128)",
-            ),
-            (
-                ("INTEL", "/dev/dri/renderD128", "Intel UHD Graphics 770", "VAAPI"),
-                "Intel UHD Graphics 770 (VAAPI - /dev/dri/renderD128)",
-            ),
-        ],
-        ids=["nvidia_without_acceleration_defaults_to_cuda", "nvidia_cuda", "amd_vaapi", "intel_vaapi"],
-    )
-    def test_format_gpu_info_names_the_acceleration_and_device(self, args, expected):
-        assert format_gpu_info(*args) == expected

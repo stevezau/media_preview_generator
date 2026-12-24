@@ -58,54 +58,19 @@ def nvidia_gpu_without_driver() -> bool:
     return os.path.exists(_NVIDIA_CONTROL_NODE) and not shutil.which("nvidia-smi")
 
 
-# GPU vendor to acceleration method mapping
-# This defines which acceleration methods to use for each GPU vendor
+# How FFmpeg decodes on each vendor's GPUs. ``requires_runtime`` marks a method that only works in a container
+# started with the vendor's own runtime (the NVIDIA Container Toolkit).
 GPU_ACCELERATION_MAP: dict[str, dict[str, Any]] = {
-    "NVIDIA": {
-        "primary": "CUDA",
-        "fallback": None,  # VAAPI doesn't work properly with NVIDIA
-        "requires_runtime": True,  # Needs nvidia-docker runtime
-        "test_encoder": "h264_nvenc",
-    },
-    "AMD": {
-        "primary": "VAAPI",
-        "fallback": None,
-        "requires_runtime": False,
-        "test_encoder": None,  # Use hwaccel test instead
-    },
+    "NVIDIA": {"primary": "CUDA", "requires_runtime": True},
+    "AMD": {"primary": "VAAPI", "requires_runtime": False},
     # VAAPI only. QSV is not implemented: on Linux it runs through the
     # same iHD/oneVPL runtime as VAAPI (no decode-only speed gain) and
     # has documented H.264 instability on Intel Arc.
-    "INTEL": {
-        "primary": "VAAPI",
-        "fallback": None,
-        "requires_runtime": False,
-        "test_encoder": None,
-    },
-    "ARM": {
-        "primary": "VAAPI",
-        "fallback": None,
-        "requires_runtime": False,
-        "test_encoder": None,
-    },
-    "VIDEOCORE": {
-        "primary": "VAAPI",
-        "fallback": None,
-        "requires_runtime": False,
-        "test_encoder": None,
-    },
-    "APPLE": {
-        "primary": "VIDEOTOOLBOX",
-        "fallback": None,
-        "requires_runtime": False,
-        "test_encoder": None,  # Use hwaccel test instead
-    },
-    "WINDOWS_GPU": {
-        "primary": "D3D11VA",
-        "fallback": None,
-        "requires_runtime": False,
-        "test_encoder": None,  # Use hwaccel test instead
-    },
+    "INTEL": {"primary": "VAAPI", "requires_runtime": False},
+    "ARM": {"primary": "VAAPI", "requires_runtime": False},
+    "VIDEOCORE": {"primary": "VAAPI", "requires_runtime": False},
+    "APPLE": {"primary": "VIDEOTOOLBOX", "requires_runtime": False},
+    "WINDOWS_GPU": {"primary": "D3D11VA", "requires_runtime": False},
 }
 
 
@@ -224,19 +189,8 @@ def _test_hwaccel_functionality(
         # Probe video — the hwaccel-functionality test decodes a real H.264
         # sample so "ffmpeg lists the hwaccel" isn't confused with "hwaccel
         # actually works on this host." Bundled alongside this module.
-        test_video = None
-        gpu_dir = os.path.dirname(__file__)
-        possible_paths = [
-            os.path.join(gpu_dir, "assets", "test_video.mp4"),
-            os.path.join(os.getcwd(), "media_preview_generator", "gpu", "assets", "test_video.mp4"),
-        ]
-
-        for path in possible_paths:
-            if os.path.exists(path):
-                test_video = path
-                break
-
-        if not test_video:
+        test_video = os.path.join(os.path.dirname(__file__), "assets", "test_video.mp4")
+        if not os.path.exists(test_video):
             logger.debug("Test video fixture not found, cannot test GPU acceleration")
             return False
 
@@ -368,41 +322,6 @@ def _test_hwaccel_functionality(
             exc_info=True,
         )
         return False
-
-
-def format_gpu_info(gpu_type: str, gpu_device: str, gpu_name: str, acceleration: str | None = None) -> str:
-    """Format GPU information for display.
-
-    Args:
-        gpu_type: Type of GPU
-        gpu_device: GPU device path or info
-        gpu_name: GPU model name
-        acceleration: Acceleration method (CUDA, VAAPI, D3D11VA)
-
-    Returns:
-        str: Formatted GPU description
-
-    """
-    # Use acceleration field if provided (more accurate than guessing from GPU type)
-    if acceleration:
-        if acceleration == "VAAPI" and gpu_device.startswith("/dev/dri/"):
-            return f"{gpu_name} (VAAPI - {gpu_device})"
-        else:
-            return f"{gpu_name} ({acceleration})"
-
-    # Fallback to old logic for backward compatibility
-    if gpu_type == "NVIDIA":
-        return f"{gpu_name} (CUDA)"
-    elif gpu_type == "WINDOWS_GPU":
-        return f"{gpu_name} (D3D11VA - Universal Windows GPU)"
-    elif gpu_type == "APPLE":
-        return f"{gpu_name} (VideoToolbox)"
-    elif gpu_type in ("AMD", "INTEL", "ARM", "VIDEOCORE") and gpu_device.startswith("/dev/dri/"):
-        return f"{gpu_name} (VAAPI - {gpu_device})"
-    elif gpu_type == "UNKNOWN":
-        return f"{gpu_name} (Unknown GPU)"
-    else:
-        return f"{gpu_name} ({gpu_type})"
 
 
 def _test_acceleration_method(vendor: str, acceleration: str, device_path: str | None = None) -> bool:
@@ -734,7 +653,6 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
 
         accel_config = GPU_ACCELERATION_MAP[vendor]
         primary_method: str = accel_config["primary"]
-        fallback_method: str | None = accel_config["fallback"]
 
         # Determine device path for testing
         if primary_method == "CUDA":
@@ -744,8 +662,6 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
         else:
             device_path = None
 
-        # Test primary acceleration method
-        logger.debug("  Testing primary method: {}", primary_method)
         logger.info("    Testing {} acceleration...", primary_method)
         if _test_acceleration_method(vendor, primary_method, device_path):
             gpu_name = get_gpu_name(vendor, cast(str, device_path))
@@ -761,99 +677,42 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
             detected_gpus.append((vendor, cast(str, device_path), gpu_info))
             detected_vendors.add(vendor)
             logger.info("  {}: {} {} working", card_name, vendor, primary_method)
-            continue  # Primary worked, skip fallback
+            continue
 
-        # Primary failed, log appropriate message
-        if accel_config.get("requires_runtime"):
-            if primary_method == "CUDA":
-                logger.warning(
-                    "{}: {} CUDA hardware-decode test failed. "
-                    "This usually means the NVIDIA Container Toolkit runtime isn't configured. "
-                    "This GPU is unusable until fixed and the CPU is used instead. "
-                    "Install and configure the toolkit: "
-                    "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html",
-                    card_name,
-                    vendor,
-                )
-            else:
-                logger.warning(
-                    "{}: {} {} hardware-decode test failed and the required runtime isn't configured. "
-                    "This GPU is unusable and the CPU is used instead.",
-                    card_name,
-                    vendor,
-                    primary_method,
-                )
-        else:
-            logger.debug("  ✗ {}: {} test failed", card_name, primary_method)
-
-        # Test fallback method if available
-        if fallback_method:
-            logger.debug("  Testing fallback method: {}", fallback_method)
-            logger.info("    Testing fallback {} acceleration...", fallback_method)
-            fallback_device_path = render_device if fallback_method == "VAAPI" else device_path
-
-            if _test_acceleration_method(vendor, fallback_method, fallback_device_path):
-                gpu_name = get_gpu_name(vendor, cast(str, fallback_device_path))
-                gpu_info = {
-                    "name": gpu_name,
-                    "acceleration": fallback_method,
-                    "device_path": fallback_device_path,
-                    "render_device": render_device,
-                    "card": card_name,
-                    "driver": driver,
-                    "status": "ok",
-                }
-                detected_gpus.append((vendor, cast(str, fallback_device_path), gpu_info))
-                detected_vendors.add(vendor)
-                logger.info("  {}: {} {} working (fallback)", card_name, vendor, fallback_method)
-            else:
-                logger.warning(
-                    "{}: every hardware-acceleration method tested ({} primary, {} fallback) failed. "
-                    "This GPU is skipped and the CPU is used instead. "
-                    "See {} for the error detail.",
-                    card_name,
-                    primary_method,
-                    fallback_method,
-                    gpu_details_hint(),
-                )
-                error, error_detail = _build_gpu_error_detail(primary_method, device_path, render_device, accel_config)
-                gpu_name = get_gpu_name(vendor, device_path or render_device)
-                gpu_info = {
-                    "name": gpu_name or f"{vendor} GPU ({card_name})",
-                    "acceleration": primary_method,
-                    "device_path": device_path,
-                    "render_device": render_device,
-                    "card": card_name,
-                    "driver": driver,
-                    "status": "failed",
-                    "error": error,
-                    "error_detail": error_detail,
-                }
-                detected_gpus.append((vendor, device_path or render_device, gpu_info))
-        else:
+        if accel_config["requires_runtime"]:
             logger.warning(
-                "{}: {} {} test failed and there's no fallback acceleration method for this vendor. "
-                "This GPU is skipped and the CPU is used instead. "
-                "See {} for the error detail.",
+                "{}: {} {} hardware-decode test failed. "
+                "This usually means the NVIDIA Container Toolkit runtime isn't configured. "
+                "This GPU is unusable until fixed and the CPU is used instead. "
+                "Install and configure the toolkit: "
+                "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html",
                 card_name,
                 vendor,
                 primary_method,
-                gpu_details_hint(),
             )
-            error, error_detail = _build_gpu_error_detail(primary_method, device_path, render_device, accel_config)
-            gpu_name = get_gpu_name(vendor, device_path or render_device)
-            gpu_info = {
-                "name": gpu_name or f"{vendor} GPU ({card_name})",
-                "acceleration": primary_method,
-                "device_path": device_path,
-                "render_device": render_device,
-                "card": card_name,
-                "driver": driver,
-                "status": "failed",
-                "error": error,
-                "error_detail": error_detail,
-            }
-            detected_gpus.append((vendor, device_path or render_device, gpu_info))
+        logger.warning(
+            "{}: {} {} hardware-decode test failed. "
+            "This GPU is skipped and the CPU is used instead. "
+            "See {} for the error detail.",
+            card_name,
+            vendor,
+            primary_method,
+            gpu_details_hint(),
+        )
+        error, error_detail = _build_gpu_error_detail(primary_method, device_path, render_device, accel_config)
+        gpu_name = get_gpu_name(vendor, device_path or render_device)
+        gpu_info = {
+            "name": gpu_name or f"{vendor} GPU ({card_name})",
+            "acceleration": primary_method,
+            "device_path": device_path,
+            "render_device": render_device,
+            "card": card_name,
+            "driver": driver,
+            "status": "failed",
+            "error": error,
+            "error_detail": error_detail,
+        }
+        detected_gpus.append((vendor, device_path or render_device, gpu_info))
 
     return detected_gpus
 

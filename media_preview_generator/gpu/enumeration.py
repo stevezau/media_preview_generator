@@ -510,11 +510,10 @@ def get_gpu_name(gpu_type: str, gpu_device: str) -> str:
             if pci_address:
                 per_device_name = _get_lspci_device_name_for_pci_address(pci_address)
                 if per_device_name:
-                    return per_device_name  # Don't add (VAAPI) here; format_gpu_info will add it
+                    return per_device_name
 
             # Fallback to generic lspci scan (may be ambiguous on multi-GPU systems).
-            gpu_name = _parse_lspci_gpu_name(gpu_type)
-            return gpu_name  # Don't add (VAAPI) here; format_gpu_info will add it
+            return _parse_lspci_gpu_name(gpu_type)
 
     except Exception as e:
         logger.debug("Error getting GPU name for {}: {}", gpu_type, e)

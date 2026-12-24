@@ -30,7 +30,6 @@ from .detect import (  # noqa: F401
     _test_acceleration_method,
     _test_hwaccel_functionality,
     detect_all_gpus,
-    format_gpu_info,
 )
 from .enumeration import (  # noqa: F401
     DRIVER_VENDOR_MAP,
