@@ -4672,7 +4672,7 @@ class TestRemoveServerMarkers:
         before = _rows(db, "SELECT * FROM taggings")
 
         with pytest.raises(PublishError, match="no record of what it sent Plex") as ei:
-            pub.remove_server_markers("7", {T.INTRO})
+            pub.remove_server_markers("7", {T.INTRO}, previous=None)
 
         assert "Nothing was removed." in str(ei.value)
         assert _rows(db, "SELECT * FROM taggings") == before
@@ -4731,15 +4731,6 @@ class TestRemoveServerMarkers:
             (7, "credits"),
             (8, "intro"),
         ]
-
-    def test_the_item_record_says_what_is_ours(self, tmp_path):
-        db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
-        pub._item_record = lambda item_id: plex_db.ItemRecord([CREDITS_FINAL], frozenset(), None)
-
-        removed = pub.remove_server_markers("7", {T.INTRO, T.CREDITS})
-
-        assert removed == {T.INTRO}
-        assert _served(db) == [(T.CREDITS, 1_299_000, DUR)]
 
     def test_keep_plex_s_does_not_stop_the_removal(self, tmp_path):
         db, pub = self._db_with_ours_and_plexs_intro(tmp_path, redetect="keep_plex")

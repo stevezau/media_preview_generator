@@ -2775,9 +2775,8 @@ class PlexMarkerPublisher(MarkerPublisher):
         Args:
             item_id: The Plex item's rating key.
             types: The marker types to remove Plex's own rows of.
-            previous: What this app last left on that item. None reads markers.db's record of the item
-                (``item_record``); without one nothing is provably ours and nothing is removed. An empty list is a record
-                that this app sent nothing.
+            previous: What this app last left on that item. None (no record of it) is refused, since nothing is
+                provably ours then; an empty list is a record that this app sent nothing.
 
         Returns:
             The types that had rows removed (empty when Plex had none that weren't ours).
@@ -2803,9 +2802,6 @@ class PlexMarkerPublisher(MarkerPublisher):
             raise ItemNotFoundError(
                 f"Plex has no live files for this item ({rating_key}): they're deleted or in Plex's trash"
             )
-        if previous is None:
-            record = self._item_record(item_id) if self._item_record else None
-            previous = list(record.markers) if record else None
         prior = self.project(previous) if previous is not None else None
         removed = self._db.remove_own_rows(
             RemoveOwnRequest(rating_key, item.parts, frozenset(types), prior), deadline=deadline
