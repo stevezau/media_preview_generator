@@ -1274,7 +1274,7 @@ def intro_chapter_length_ms(candidates: Iterable[Candidate], duration_ms: int) -
     Returns:
         The chosen intro chapter's length, or None when the episode has no sane intro chapter.
     """
-    sanity = DecisionContext(duration_ms, False, "high", frozenset({MarkerType.INTRO}), ())
+    sanity = DecisionContext(duration_ms, False, APP_PUBLISH_WHEN, frozenset({MarkerType.INTRO}), ())
     chapters = [
         c
         for c in candidates

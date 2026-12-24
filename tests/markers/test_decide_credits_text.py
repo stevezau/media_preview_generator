@@ -57,7 +57,7 @@ def chapter(start_ms: int) -> Candidate:
     return Candidate(T.CREDITS, start_ms, None, Source.CHAPTERS, 1.0, "End Credits")
 
 
-def credits(candidates, *, level="high", duration=MOVIE_MS, is_movie=True, order=ORDER, types=(T.CREDITS,)):
+def credits(candidates, *, level="medium", duration=MOVIE_MS, is_movie=True, order=ORDER, types=(T.CREDITS,)):
     ctx = DecisionContext(duration, is_movie, level, frozenset(types), order)
     return decide(list(candidates), ctx, {})
 
@@ -98,7 +98,7 @@ class TestChapterOverStory:
 class TestAlone:
     def test_high_needs_a_second_source(self):
         # "high" is never set by the app, which decides at "medium".
-        d = credits([text(5_700_000)])[T.CREDITS]
+        d = credits([text(5_700_000)], level="high")[T.CREDITS]
         why = 'only on-screen text found the credits; at "high" a second source must agree'
         assert (d.status, d.reason, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, why, None)
         assert (d.proposed.start_ms, d.proposed.end_ms, d.proposed.decided_by) == (
@@ -176,12 +176,8 @@ class TestWithSkipDb:
                 ("skipdb", "credits_text"),
             )
         else:
-            assert (d.status, d.reason, next(iter(d.markers), None)) == (
-                DecisionStatus.NO_EVIDENCE,
-                "sources disagree: credits_text, skipdb",
-                None,
-            )
-            assert (d.proposed.start_ms, d.proposed.end_ms, d.proposed.decided_by) == (start, 5_990_000, ("skipdb",))
+            assert d.reason == "single source (credits_text); sources disagree: credits_text, skipdb"
+            assert d.markers == (Marker(T.CREDITS, 5_700_000, MOVIE_MS, ("credits_text",)),)
 
     @pytest.mark.parametrize(
         ("order", "proposed"),

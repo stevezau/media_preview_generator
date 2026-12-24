@@ -80,23 +80,26 @@ class TestWinterSoldier:
         assert without_text.markers[0].decided_by == ("skipdb", "server_markers")
 
     def test_a_servers_later_section_agreeing_with_the_roll_is_agreement(self):
-        # At "high" nothing wins a disagreement: the reader's roll and Plex's last section agree, so it publishes.
+        # The reader's roll and Plex's last section agree, so the last span is credited to both.
         candidates = [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in WINTER_SOLDIER_SECTIONS]
         candidates += [text(7600.0, 7650.0, "Directed by"), text(8143.0, None, "", roll=True)]
 
-        decision = decide(candidates, ctx(publish_when="high"), {})[T.CREDITS]
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
 
         assert decision.status is DecisionStatus.DECIDED
         assert spans(decision)[-1] == (sec(8143.0), DUR)
         assert set(decision.markers[-1].decided_by) == {"credits_text", "server_markers"}
 
     def test_a_servers_later_section_away_from_the_roll_is_still_dropped(self):
+        # SkipDB agrees with Plex's last section, which would decide the credits if that section still counted.
         candidates = [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in WINTER_SOLDIER_SECTIONS]
+        candidates += [credits(S.SKIPDB, 8140.0)]
         candidates += [text(7600.0, 7650.0, "Directed by"), text(7900.0, None, "", roll=True)]
 
-        decision = decide(candidates, ctx(publish_when="high"), {})[T.CREDITS]
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
 
-        assert decision.status is not DecisionStatus.DECIDED
+        assert spans(decision) == [(sec(7600.0), sec(7650.0)), (sec(7900.0), DUR)]
+        assert {source for m in decision.markers for source in m.decided_by} == {"credits_text"}
 
 
 class TestReaderAndDecidedStart:
