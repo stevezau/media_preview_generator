@@ -77,14 +77,15 @@ def family(request):
     """Build an Emby or a Jellyfin server; the two share ``EmbyApiClient``, so the behaviour they inherit is
     checked on both.
 
-    Call it with ``auth=...``, ``url=...`` or ``user_id=...`` (which sets a ``token``/``user_id`` auth shape).
+    Call it with ``auth=...``, ``url=...``, ``libraries=...`` or ``user_id=...`` (which sets a ``token``/``user_id``
+    auth shape); any other argument goes to ``ServerConfig``.
     ``family.cls`` is the server class.
     """
     server_cls, server_type = (
         (EmbyServer, ServerType.EMBY) if request.param == "emby" else (JellyfinServer, ServerType.JELLYFIN)
     )
 
-    def build(*, auth=_SENTINEL, url="http://media:8096", user_id=_SENTINEL):
+    def build(*, auth=_SENTINEL, url="http://media:8096", user_id=_SENTINEL, libraries=(), **config):
         if user_id is not _SENTINEL:
             auth = {"token": "t", "user_id": user_id}
         elif auth is _SENTINEL:
@@ -97,7 +98,8 @@ def family(request):
                 enabled=True,
                 url=url,
                 auth=auth,
-                libraries=[],
+                libraries=list(libraries),
+                **config,
             )
         )
 
@@ -122,6 +124,37 @@ class TestTokenExtraction:
     def test_no_auth_returns_empty_string(self, family):
         s = family(auth={})
         assert s._token() == ""
+
+
+class TestScheduledTrickplayState:
+    """The readiness card reads every key of the answer, so each way the probe can come up empty returns them all."""
+
+    NOT_FOUND = {"found": False, "task_id": "", "triggers_count": 0, "state": "", "description": ""}
+
+    @pytest.mark.parametrize(
+        ("answer", "error"),
+        [
+            pytest.param(requests.ConnectionError("refused"), "ConnectionError: refused", id="no-answer"),
+            pytest.param(MagicMock(status_code=404), "HTTP 404", id="http-error"),
+            pytest.param(
+                MagicMock(status_code=200, json=MagicMock(side_effect=ValueError("cut off"))),
+                "bad JSON: cut off",
+                id="bad-json",
+            ),
+            pytest.param(
+                MagicMock(status_code=200, json=MagicMock(return_value={"Items": []})),
+                "unexpected /ScheduledTasks shape",
+                id="not-a-list",
+            ),
+            pytest.param(
+                MagicMock(status_code=200, json=MagicMock(return_value=[{"Key": "Another"}])), "", id="no-such-task"
+            ),
+        ],
+    )
+    def test_an_empty_probe_says_why(self, family, answer, error):
+        server = family()
+        with patch.object(family.cls, "_request", side_effect=[answer]):
+            assert server.get_scheduled_trickplay_state() == {**self.NOT_FOUND, "error": error}
 
 
 class TestRequestUrlConstruction:
@@ -203,6 +236,23 @@ class TestRequestUrlConstruction:
         assert auth.startswith("MediaBrowser "), f"Authorization not MediaBrowser scheme: {auth!r}"
         assert f'Token="{emby._token()}"' in auth, f"token not carried in Authorization: {auth!r}"
         assert 'DeviceId="' in auth, f"DeviceId component missing: {auth!r}"
+
+    @pytest.mark.parametrize("verify_ssl", [True, False])
+    def test_the_ssl_verification_setting_reaches_the_request(self, family, verify_ssl):
+        """Off: a server with a self-signed certificate still works. On: a wrong certificate must stop the request."""
+        server = family(url="https://media:8920", verify_ssl=verify_ssl)
+        captured, ctx = self._capture_request(server)
+        with ctx:
+            server._request("GET", "/System/Info")
+        assert captured[0]["verify"] is verify_ssl
+
+    @pytest.mark.parametrize(("override", "sent"), [(None, 45), (60, 60)])
+    def test_the_configured_timeout_is_used_unless_the_call_brings_its_own(self, family, override, sent):
+        server = family(timeout=45)
+        captured, ctx = self._capture_request(server)
+        with ctx:
+            server._request("GET", "/Items", timeout=override)
+        assert captured[0]["timeout"] == sent
 
     def test_session_is_reused_across_calls(self, emby):
         """All requests share one Session so HTTP keep-alive amortises the
