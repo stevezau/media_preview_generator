@@ -134,8 +134,9 @@
 .sm-sub { font-size: 14px; color: var(--muted); }
 .sm-enabled { display: inline-flex; align-items: center; gap: 10px; flex: none; color: var(--muted); font-size: 13px; font-weight: 600; }
 .sm-enabled-label { margin: 0; cursor: pointer; }
-.sm-paused { display: none; font-size: 12px; font-weight: 500; color: var(--warn); }
-#editServerModal.sm-paused .sm-paused { display: inline; }
+/* .sm-paused is the state servers.js puts on the dialog itself, so the note is styled by its id. */
+#editServerPausedNote { display: none; font-size: 12px; font-weight: 500; color: var(--warn); }
+#editServerModal.sm-paused #editServerPausedNote { display: inline; }
 #editServerModal.sm-paused .sm-rail, #editServerModal.sm-paused .sm-panes { opacity: .75; }
 
 #editServerModal .sm-body { padding: 0; display: grid; grid-template-columns: 244px minmax(0, 1fr); height: min(70vh, 660px); min-height: 0; overflow: hidden; }
@@ -380,7 +381,7 @@
     #editServerModal .sm-body { flex: 1; height: auto; }
     .sm-header { padding: 12px 16px; min-height: 64px; }
     #addServerModal .sm-header { padding: 14px 16px; }
-    .sm-enabled-label, .sm-paused { display: none !important; }
+    .sm-enabled-label, #editServerPausedNote { display: none !important; }
     .sm-panes > .tab-pane { padding: 18px 16px; }
     .sm-stickybar { margin: 0 -16px -18px; padding: 12px 16px; }
     .sm-jump { margin: -18px -16px 0 !important; padding: 10px 16px; }
