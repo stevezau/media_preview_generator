@@ -332,10 +332,8 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
         }
         if state.worker_info is not None:
             body["worker"] = state.worker_info.block(busy=table.busy(), filled=table.filled_problem())
-        info_block = getattr(state.plex_db_module, "info_block", None)
-        if callable(info_block):
-            body["plex_db"] = info_block()
         if state.plex_db_module is not None:
+            body["plex_db"] = state.plex_db_module.info_block()
             # The app's health check reads the role's version here (its MIN_AGENT_VERSION rule).
             body["agent"] = state.plex_db_module.agent_block()
         return answer(body)
