@@ -123,9 +123,14 @@ class _NoDecoderError(FingerprintError):
     """ffmpeg has no decoder for the audio stream it read; another stream of the file may have one."""
 
 
-class FingerprintStalledError(FingerprintError):
+class FingerprintStartError(FingerprintError):
+    """No ffmpeg could be started for the file on this machine (out of memory, processes or open files; its binary being
+    replaced). Not the file's fault: nothing is recorded against it, and nothing else should be."""
+
+
+class FingerprintStalledError(FingerprintStartError):
     """``STALLED_LIMIT`` earlier fingerprint ffmpegs are still stuck reading their files (a stalled mount), so no new
-    one is started. Not the file's fault: nothing is recorded against it, and nothing else should be."""
+    one is started."""
 
 
 class FingerprintBusyError(Exception):
@@ -319,6 +324,7 @@ def compute_fingerprint(
 
     Raises:
         FingerprintError: ffmpeg failed, timed out or the job was cancelled.
+        FingerprintStartError: This machine couldn't start ffmpeg.
         FingerprintStalledError: A pause before the start outlasted a mount stall (``STALLED_LIMIT`` ffmpegs stuck), or
             a retry on another audio stream found the mount stalled (ffmpegs or ffprobes stuck).
     """
@@ -404,6 +410,7 @@ def _run_fingerprint(
     Raises:
         _NoDecoderError: ffmpeg has no decoder for the audio stream it read.
         FingerprintError: ffmpeg failed otherwise, timed out or the job was cancelled.
+        FingerprintStartError: This machine couldn't start ffmpeg or open its progress pipe.
         FingerprintStalledError: A pause before the start outlasted a mount stall.
     """
     name = os.path.basename(path)
@@ -415,10 +422,11 @@ def _run_fingerprint(
             raise FingerprintError(f"Fingerprinting {name} cancelled")
         _raise_if_stalled(name)
     step = progress(length_s, freeze.clock) if progress is not None else None
-    progress_pipe = os.pipe() if step is not None else None
+    progress_pipe: tuple[int, int] | None = None
     reader: threading.Thread | None = None
     try:
-        if progress_pipe is not None:
+        if step is not None:
+            progress_pipe = os.pipe()
             command = fingerprint_command(
                 ffmpeg, path, length_s, retime, progress_fd=progress_pipe[1], audio_stream=audio_stream, span_s=span_s
             )
@@ -432,6 +440,9 @@ def _run_fingerprint(
             pass_fds=() if progress_pipe is None else (progress_pipe[1],),
             preexec_fn=preexec,
         )
+    except OSError as exc:
+        _close_fds(progress_pipe)
+        raise FingerprintStartError(f"Couldn't start ffmpeg to fingerprint {name}: {exc}") from exc
     except BaseException:
         _close_fds(progress_pipe)
         raise
@@ -598,7 +609,7 @@ def ensure_fingerprint(
         cancel_check: True once the job is cancelled.
         skip: Asked once the file's lock is held and nothing is cached: True means don't run ffmpeg. Callers that
             waited on the lock while another caller's ffmpeg failed see that failure here.
-        on_failure: Called when ffmpeg fails (not when the job was cancelled, nor when earlier ffmpegs are stalled),
+        on_failure: Called when ffmpeg fails (not when the job was cancelled, nor when no ffmpeg could be started),
             before the lock is released, so a ``skip`` of a caller waiting on the lock sees what it records.
         retime: The file's audio retimed to its season group's speed (:func:`fingerprint_command`), cached apart from
             its own; None for its own.
@@ -612,6 +623,7 @@ def ensure_fingerprint(
         The points, or None when the file's row changed identity while ffmpeg ran (nothing stored).
 
     Raises:
+        FingerprintStartError: This machine couldn't start ffmpeg.
         FingerprintStalledError: ``STALLED_LIMIT`` earlier ffmpegs are still stuck reading their files; none is started.
         FingerprintBusyError: Another job's run of the file held it past ``LOCK_WAIT_S``.
         FingerprintError: The file has no known duration, ffmpeg failed, or the job was cancelled.
@@ -657,7 +669,7 @@ def ensure_fingerprint(
                 progress=progress,
                 **stretch,
             )
-        except FingerprintStalledError:
+        except FingerprintStartError:
             raise
         except FingerprintError:
             if on_failure is not None and not (cancel_check and cancel_check()):

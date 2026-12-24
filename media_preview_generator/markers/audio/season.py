@@ -83,7 +83,7 @@ from .fingerprint import (
     FingerprintBusyError,
     FingerprintError,
     FingerprintSkippedError,
-    FingerprintStalledError,
+    FingerprintStartError,
     cached_fingerprint,
     cached_stretches,
     chromaprint_ffmpeg,
@@ -4170,10 +4170,10 @@ def detect_season_audio(
         it was matched with (the pipeline stores both together).
 
     Raises:
-        DetectorUnavailableError: No chromaprint ffmpeg, this episode couldn't be fingerprinted, earlier fingerprint
-            ffmpegs or ffprobes are still stuck on their files (the season stops there), another job frozen by its
-            schedule's stop time holds this episode's fingerprint, an end-picture read stalled or timed out, or
-            cancelled.
+        DetectorUnavailableError: No chromaprint ffmpeg, this episode couldn't be fingerprinted, a fingerprint ffmpeg
+            couldn't be started or earlier ones or ffprobes are still stuck on their files (the season stops there),
+            another job frozen by its schedule's stop time holds this episode's fingerprint, an end-picture read stalled
+            or timed out, or cancelled.
     """
     from ...nodes.executor import FileNotVisibleError, reading_other_file
     from ..pipeline import DetectorAnswer, DetectorUnavailableError
@@ -4227,9 +4227,9 @@ def detect_season_audio(
                 raise DetectorUnavailableError(str(exc)) from exc
             logger.info("Season audio leaves out {} this time: {}", os.path.basename(member.canonical_path), exc)
             return None
-        except FingerprintStalledError as exc:
-            # The mount's fault, not this file's: nothing recorded. Every later sibling would meet the same stalled
-            # mount: no answer this run rather than one matched against whichever siblings were fingerprinted already.
+        except FingerprintStartError as exc:
+            # The machine's or the mount's fault, not this file's: nothing recorded. Every later sibling would meet the
+            # same: no answer this run rather than one matched against whichever siblings were fingerprinted already.
             raise DetectorUnavailableError(str(exc)) from exc
         except FingerprintError as exc:
             if not needed:
