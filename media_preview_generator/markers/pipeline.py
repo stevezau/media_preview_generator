@@ -2362,17 +2362,21 @@ def budget_exhausted_warnings(ctx: PipelineContext) -> list[str]:
     Returns:
         User-facing warnings (empty when every source answered), e.g. "TheIntroDB's daily lookup limit was reached: 39
         files were checked without it. Run Find markers again manually or with a schedule after it resets at
-        2026-12-11 14:32 UTC (or add a TheIntroDB API key for a higher limit)." or "TheIntroDB rejected the API key
-        (HTTP 401): 39 files were checked without it. Check the TheIntroDB API key in Settings → Intro & Credits."
+        2026-12-11 14:32 UTC (or add a TheIntroDB API key for a higher limit)." (the key only where none is saved) or
+        "TheIntroDB rejected the API key (HTTP 401): 39 files were checked without it. Check the TheIntroDB API key in
+        Settings → Intro & Credits."
     """
     with ctx._budget_lock:
         exhausted = dict(ctx._budget_exhausted)
         refused = dict(ctx._key_refused)
+    theintrodb_setting = ctx.settings.source(Source.THEINTRODB.value)
+    key_saved = theintrodb_setting is not None and bool(theintrodb_setting.api_key)
     warnings = []
     for source in sorted(exhausted, key=lambda s: _ONLINE_LABELS[s]):
         label = _ONLINE_LABELS[source]
         when = after_reset(get_limiter(source.value).resets_at())
-        key_hint = " (or add a TheIntroDB API key for a higher limit)" if source is Source.THEINTRODB else ""
+        can_add_key = source is Source.THEINTRODB and not key_saved
+        key_hint = " (or add a TheIntroDB API key for a higher limit)" if can_add_key else ""
         warnings.append(
             f"{label}'s daily lookup limit was reached: {_files_were(exhausted[source])} checked without it. "
             f"Run Find markers again manually or with a schedule {when}{key_hint}."
