@@ -174,3 +174,13 @@ def test_jellyfins_scan_extraction_confirm_says_what_the_plugin_state_means(plug
         "value": False,
         "library_ids": ["m"],
     }
+
+
+def test_an_emby_without_the_trickplay_option_is_not_called_out_of_date():
+    """Emby 4.9 libraries have no such option, so the card must not tell their owner to update Emby."""
+    options = {k: v for k, v in GOOD_OPTIONS[ServerType.EMBY].items() if not k.startswith("ExtractTrickplay")}
+    folders = _response(body=[{"Name": "Movies", "ItemId": "m", "LibraryOptions": options}])
+
+    _payload, sections, _server = _readiness(ServerType.EMBY, folders)
+
+    assert [row["meta"]["flag"] for row in sections["library_settings"]["checks"]] == list(options)

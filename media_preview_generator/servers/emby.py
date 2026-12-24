@@ -19,7 +19,7 @@ from loguru import logger
 
 from ..config.paths import _normalize_prefix
 from ._answer_cache import AnswerCache
-from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting, library_options
+from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting
 from .base import ServerConfig, ServerType, WebhookEvent
 
 # Emby's /Packages answer is its whole public plugin catalog (about 1.4 MB), so whether it lists the Bridge plugin is
@@ -403,14 +403,7 @@ class EmbyServer(EmbyishHealthClient):
         scan_extraction: bool,
         library_ids: list[str] | None = None,
     ) -> dict[str, str]:
-        """Toggle Emby's chapter-image / trickplay scan-time extraction.
-
-        Mirrors the Jellyfin path-mapped equivalent. Emby uses the
-        ``ExtractChapterImagesDuringLibraryScan`` flag (chapter images
-        are Emby's preview-thumbnail mechanism prior to its modern
-        Trickplay support; ``EnableTrickplayImageExtraction`` controls
-        the newer pipeline on Emby 4.8+ — we set both to be safe so
-        the disable works on older + newer Emby installs).
+        """Turn Emby's scan-time extraction on or off: chapter images, and trickplay where the library has the option.
 
         ``library_ids=None`` means "every library".
         """
@@ -638,40 +631,6 @@ class EmbyServer(EmbyishHealthClient):
                     check["ok"] is False and check["severity"] == "critical" for check in plugin_section["checks"]
                 )
         return sections, markers_section_ok
-
-    def _library_settings_section(self, libraries: LibraryRead) -> dict[str, Any]:
-        """The shared section, plus a note on an Emby whose libraries have no trickplay option."""
-        section = super()._library_settings_section(libraries)
-        # Emby <4.8 doesn't expose ExtractTrickplayImagesDuringLibraryScan
-        # at all. Silently skipping the check (line above) made libraries
-        # show fewer rows on older Embys with no explanation — users
-        # wondered if a config change had eaten the row. Surface a single
-        # info note so the gap is intentional and visible.
-        if libraries.folders and not any(
-            _SCAN_TRICKPLAY_FLAG in library_options(raw) for _id, raw in libraries.folders
-        ):
-            section["checks"].append(
-                {
-                    "id": "trickplay_flag_unavailable",
-                    "label": "Emby's trickplay setting is not available",
-                    "docs_anchor": "library-settings",
-                    "tooltip": "This Emby version is older than 4.8",
-                    "explanation": (
-                        "<p>Emby added the per-library setting for making trickplay previews during scans in "
-                        "4.8. This Emby is older, so this app can't change that setting.</p>"
-                        "<p>Previews this app saves still work on any Emby version. Update to Emby 4.8 or newer "
-                        "to manage the setting here.</p>"
-                    ),
-                    "ok": True,
-                    "severity": "info",
-                    "current": "unavailable on this Emby version",
-                    "recommended": None,
-                    "actions": {},
-                    "reason": None,
-                    "meta": {"flag": _SCAN_TRICKPLAY_FLAG},
-                }
-            )
-        return section
 
     def _vendor_extraction_section(self, libraries: LibraryRead) -> dict[str, Any]:
         """Build the ``vendor_extraction`` section.
