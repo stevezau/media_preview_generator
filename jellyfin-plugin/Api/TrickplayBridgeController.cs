@@ -69,9 +69,8 @@ public class TrickplayBridgeController : ControllerBase
     }
 
     /// <summary>
-    /// Health-probe + plugin-detection endpoint. The Python publisher
-    /// hits this on connection-test to know whether the plugin is
-    /// installed; if it returns 200, skip the brief flag-flip fallback.
+    /// Health-probe + plugin-detection endpoint: a 200 tells the
+    /// publisher that the plugin is installed.
     ///
     /// Also reports <c>trickplayRoot</c> — Jellyfin's trickplay data
     /// folder expressed relative to the program-data (config) root,

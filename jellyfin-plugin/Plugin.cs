@@ -1,9 +1,7 @@
 using System;
-using System.Collections.Generic;
 using Jellyfin.Plugin.MediaPreviewBridge.Configuration;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
-using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
 
 namespace Jellyfin.Plugin.MediaPreviewBridge;
@@ -23,7 +21,7 @@ namespace Jellyfin.Plugin.MediaPreviewBridge;
 /// externally-published trickplay sits on disk forever invisible to the
 /// player. This plugin closes that gap with a single internal API call.
 /// </summary>
-public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
+public class Plugin : BasePlugin<PluginConfiguration>
 {
     /// <summary>
     /// Initialises the singleton and lets <see cref="BasePlugin{T}" />
@@ -38,8 +36,8 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     }
 
     /// <summary>
-    /// Gets the singleton instance — the plugin doesn't itself need
-    /// global state, but Jellyfin's plugin loader expects one.
+    /// Gets the running instance. <see cref="Markers.MarkerStore" /> finds
+    /// its folder through it, and Ping its version.
     /// </summary>
     public static Plugin? Instance { get; private set; }
 
@@ -52,12 +50,4 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// <inheritdoc />
     public override string Description =>
         "Shows trickplay previews and Skip Intro and Skip Credits markers made by Media Preview Generator.";
-
-    /// <inheritdoc />
-    public IEnumerable<PluginPageInfo> GetPages()
-    {
-        // No HTML config page right now — the plugin is wire-only. If we
-        // add one later it lives at Configuration/configPage.html.
-        return Array.Empty<PluginPageInfo>();
-    }
 }
