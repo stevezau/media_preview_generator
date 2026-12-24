@@ -501,6 +501,30 @@ def _shows_name(detail: str | None) -> bool | None:
     return next((shown for shown, stored in NAME_SHOWN_DETAILS.items() if stored == detail), None)
 
 
+def _candidate(row: sqlite3.Row) -> Candidate:
+    """The candidate an ``evidence`` row stores (one with a type and a start).
+
+    Its ``origin`` is rebuilt from the row's own ``label`` (e.g. a chapter title) when set, falling back to the
+    replace/lookup key in ``origin``: the two differ for chapters, which share one lookup key ("") across many
+    differently-titled candidates. An importer plugin's copy gets ``copied_from`` from the plugin names its row's detail
+    carries, so rows stored before the database was read get it too; the flags come from the detail the same way
+    (:func:`_row_detail`).
+    """
+    detail = row["detail"]
+    return Candidate(
+        type=MarkerType(row["type"]),
+        start_ms=row["start_ms"],
+        end_ms=row["end_ms"],
+        source=Source(row["source"]),
+        confidence=row["confidence"] if row["confidence"] is not None else 1.0,
+        origin=row["label"] or row["origin"],
+        copied_from=importer_database(detail) if row["source"] == Source.SERVER_MARKERS_IMPORTED.value else "",
+        stale=detail == STALE_SERVER_MARKERS_DETAIL,
+        credit_roll=detail == CREDITS_ROLL_DETAIL,
+        shows_name=_shows_name(detail),
+    )
+
+
 def _status(raw: str) -> DecisionStatus:
     """A stored decision's status, the removed ``needs_review`` read as no evidence."""
     return DecisionStatus.NO_EVIDENCE if raw == LEGACY_NEEDS_REVIEW else DecisionStatus(raw)
@@ -1496,7 +1520,7 @@ class MarkerStore:
         """
         with self._reading() as conn:
             rows = conn.execute(
-                "SELECT f.canonical_path, f.duration_ms, e.source, e.start_ms, e.end_ms, e.detail FROM files f "
+                "SELECT f.canonical_path, f.duration_ms, e.* FROM files f "
                 "JOIN evidence e ON e.file_id = f.id WHERE f.season_key=? AND f.missing_since IS NULL "
                 "AND f.duration_ms > 0 AND e.type=? AND e.start_ms IS NOT NULL ORDER BY f.canonical_path, e.id",
                 (season_key, MarkerType.INTRO.value),
@@ -1504,17 +1528,7 @@ class MarkerStore:
         files: dict[str, tuple[str, int, list[Candidate]]] = {}
         for r in rows:
             path = r["canonical_path"]
-            candidate = Candidate(
-                MarkerType.INTRO,
-                r["start_ms"],
-                r["end_ms"],
-                Source(r["source"]),
-                copied_from=importer_database(r["detail"])
-                if r["source"] == Source.SERVER_MARKERS_IMPORTED.value
-                else "",
-                shows_name=_shows_name(r["detail"]),
-            )
-            files.setdefault(path, (path, r["duration_ms"], []))[2].append(candidate)
+            files.setdefault(path, (path, r["duration_ms"], []))[2].append(_candidate(r))
         return list(files.values())
 
     def season_intros(self, season_key: str) -> list[tuple[str, Marker, str]]:
@@ -1925,29 +1939,9 @@ class MarkerStore:
 
     @read_memoised
     def get_evidence(self, file_id: int) -> list[Candidate]:
-        """Candidates for the decision rules (empty lookups excluded).
-
-        A candidate's ``origin`` is rebuilt from the row's own ``label`` (e.g. a chapter title) when set,
-        falling back to the replace/lookup key in ``origin`` -- the two differ for chapters, which share one
-        lookup key ("") across many differently-titled candidates. An importer plugin's copy gets ``copied_from``
-        from the plugin names its row's detail carries, so rows stored before the database was read get it too; a
-        server's marker made for an earlier file gets ``stale`` from its detail the same way.
-        """
+        """Candidates for the decision rules (empty lookups excluded)."""
         return [
-            Candidate(
-                MarkerType(r["type"]),
-                r["start_ms"],
-                r["end_ms"],
-                Source(r["source"]),
-                r["confidence"] if r["confidence"] is not None else 1.0,
-                r["label"] or r["origin"],
-                importer_database(r["detail"]) if r["source"] == Source.SERVER_MARKERS_IMPORTED.value else "",
-                r["detail"] == STALE_SERVER_MARKERS_DETAIL,
-                r["detail"] == CREDITS_ROLL_DETAIL,
-                _shows_name(r["detail"]),
-            )
-            for r in self._evidence_query(file_id)
-            if r["type"] is not None and r["start_ms"] is not None
+            _candidate(r) for r in self._evidence_query(file_id) if r["type"] is not None and r["start_ms"] is not None
         ]
 
     def save_decisions(

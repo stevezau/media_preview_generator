@@ -10,6 +10,7 @@ import pytest
 from media_preview_generator.markers.audio import fingerprint
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.markers.sources.server_markers import imported_detail
 from media_preview_generator.markers.store import (
     SEASON_PAIR_WINDOW,
     CachedShare,
@@ -187,6 +188,24 @@ def test_whether_an_opening_shows_the_shows_name_is_kept_with_it(store, shows_na
     opening = Candidate(MarkerType.INTRO, 0, 14_000, Source.SEASON_AUDIO, origin="3/3", shows_name=shows_name)
     store.replace_evidence(rec.id, Source.SEASON_AUDIO, [opening])
     assert store.get_evidence(rec.id) == [opening]
+
+
+def test_a_seasons_answers_are_the_ones_each_file_is_decided_with(store):
+    """One stored row reads as one candidate, whichever way it is read."""
+    rec = _file(store, "/m/a.mkv")
+    audio = Candidate(MarkerType.INTRO, 0, 14_000, Source.SEASON_AUDIO, 0.4, "2/5", shows_name=True)
+    stale = Candidate(MarkerType.INTRO, 5_000, 20_000, Source.SERVER_MARKERS, 1.0, "plex-1", stale=True)
+    imported = Candidate(MarkerType.INTRO, 6_000, 21_000, Source.SERVER_MARKERS_IMPORTED, 1.0, "jf-1", "introdb")
+    credits = Candidate(MarkerType.CREDITS, 1_200_000, None, Source.CREDITS_TEXT, 0.9, "roll", credit_roll=True)
+    store.replace_evidence(rec.id, Source.SEASON_AUDIO, [audio])
+    store.replace_evidence(rec.id, Source.SERVER_MARKERS, [stale], origin="plex-1")
+    store.replace_evidence(
+        rec.id, Source.SERVER_MARKERS_IMPORTED, [imported], origin="jf-1", detail=imported_detail("IntroDB")
+    )
+    store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits])
+
+    assert store.get_evidence(rec.id) == [audio, stale, imported, credits]
+    assert store.season_intro_answers("/m") == [("/m/a.mkv", 1_300_000, [audio, stale, imported])]
 
 
 class TestEndPictures:
