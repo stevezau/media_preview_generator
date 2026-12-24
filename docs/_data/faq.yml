@@ -40,7 +40,8 @@
 - q: Does it run on Windows or Unraid?
   a: >-
     Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with
-    WSL2) only NVIDIA GPUs are used; Intel and AMD GPUs there, and everything on macOS, run on the CPU.
+    WSL2) only NVIDIA GPUs are used. Intel and AMD GPUs there run on the CPU, and so does Docker on macOS.
+    A [worker node](/remote-nodes/) installed natively on a Mac with Apple silicon uses its GPU.
     A Plex installed on Windows or on a Mac with Apple silicon needs a [Plex database node](/remote-nodes/)
     beside it for Intro & Credits.
     [More](/getting-started/#windows)

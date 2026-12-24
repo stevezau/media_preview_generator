@@ -201,7 +201,7 @@ To use a GPU in another machine, add it as a [worker node](remote-nodes.md). To 
 | **Intel** | Linux | VAAPI/QuickSync | Device passthrough |
 | **NVIDIA** | Windows | CUDA/NVENC | Docker Desktop (WSL2 backend) and `--gpus all` |
 | **AMD/Intel** | Windows | None | CPU only |
-| **Apple Silicon / Intel** | macOS | None | CPU only |
+| **Apple Silicon / Intel** | macOS | None in Docker | CPU only. A Mac with Apple silicon can use its GPU as a native [worker node](remote-nodes.md) |
 
 ### Intel iGPU (QuickSync)
 
@@ -297,7 +297,7 @@ Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](#nvidia-gpu). 
 
 ### macOS
 
-Docker Desktop on macOS can't use the GPU, on Apple Silicon or Intel, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run the container on a Linux host to use a GPU. Apple Silicon Macs run the native ARM64 image, which is faster than an emulated x86 image.
+Docker Desktop on macOS can't use the GPU, on Apple Silicon or Intel, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run the container on a Linux host to use a GPU. To use the GPU of a Mac with Apple silicon, install a [worker node](remote-nodes.md) on it natively. Apple Silicon Macs run the native ARM64 image, which is faster than an emulated x86 image.
 
 **Plex installed on the Mac (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness, voice activity and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Mac folder, run a [Plex database node for macOS](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md) beside Plex and add it as `http://host.docker.internal:9494`. It needs a Mac with Apple silicon. See [Plex database node](remote-nodes.md#set-up-a-plex-database-node).
 

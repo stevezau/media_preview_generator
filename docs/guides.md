@@ -649,7 +649,8 @@ write to your servers. A node runs the heavy step it is handed and sends the res
 
 ### Running a worker node
 
-Use the app's own image, the same tag as the app, started with `MODE=node`:
+On a Mac with Apple silicon, install the [macOS worker node](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md)
+natively to use its GPU. On other machines, use the app's own image, the same tag as the app, started with `MODE=node`:
 
 ```bash
 docker run -d --name media-preview-node -p 9494:9494 \

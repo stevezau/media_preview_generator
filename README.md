@@ -105,8 +105,8 @@ need previews, markers, chapter thumbnails, loudness or voice activity. The Insp
 ### Runs when and where you choose
 
 Worker groups set which GPUs and CPUs do which jobs, and at what hours. The Pause schedule stops all work in set windows. A GPU
-in another machine can join as a [worker node](docs/remote-nodes.md), and a Plex database node serves a Plex on another
-machine or on Windows.
+in another machine can join as a [worker node](docs/remote-nodes.md), installed natively on a Mac with Apple silicon.
+A Plex database node serves a Plex on another machine, on Windows or on macOS.
 
 Everything else is in the [guides](docs/guides.md).
 
