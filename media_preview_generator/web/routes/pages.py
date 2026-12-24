@@ -16,7 +16,7 @@ from ..auth import (
     validate_token,
 )
 from . import main
-from ._helpers import limiter
+from ._helpers import limit_failed_sign_ins, note_failed_sign_in
 
 
 @main.route("/")
@@ -31,15 +31,16 @@ def index():
 
 
 @main.route("/login", methods=["GET", "POST"])
-@limiter.limit("5 per minute", methods=["POST"])
+@limit_failed_sign_ins("5 per minute")
 def login():
-    """Login page. Rate limited to 5 POST requests per minute."""
+    """Sign-in page."""
     if request.method == "POST":
         token = request.form.get("token", "")
         if validate_token(token):
             start_signed_in_session()
             logger.info("User signed in successfully")
             return redirect(url_for("main.index"))
+        note_failed_sign_in()
         return render_template("login.html", error="Invalid access token")
 
     if is_authenticated():

@@ -39,7 +39,9 @@ from ._helpers import (
     SERVER_NOT_FOUND,
     _ensure_gpu_cache,
     _param_to_bool,
+    limit_failed_sign_ins,
     limiter,
+    note_failed_sign_in,
     read_json_object,
     read_priority,
     refuse,
@@ -194,9 +196,9 @@ def auth_status():
 
 
 @api.route("/auth/login", methods=["POST"])
-@limiter.limit("10 per minute")
+@limit_failed_sign_ins("10 per minute")
 def api_login():
-    """API login endpoint. Rate limited to 10 requests per minute."""
+    """Sign in with the access token."""
     data = read_json_object()
     token = data.get("token", "")
 
@@ -204,6 +206,7 @@ def api_login():
         start_signed_in_session()
         return jsonify({"success": True})
 
+    note_failed_sign_in()
     return jsonify({"success": False, "error": "Invalid access token"}), 401
 
 
