@@ -1698,7 +1698,7 @@ While files wait, the job card says so, for example `2 files waiting for a GPU (
 completed`. The job log names each file when it starts waiting, and says when a CPU worker took one instead. Changes
 apply to preview jobs started afterwards. Other job types don't use routing rules.
 
-### Pause schedule {#pause-schedule}
+### Pause schedule
 
 **Settings → Pause schedule** pauses all processing, including files already running, during weekly windows. Turn on
 **Enable pause schedule**, then **Add window**. Each window has **Start days** (every day, weekdays, weekends or chosen days),
@@ -1782,7 +1782,7 @@ marker types are kept. Turning the toggle off keeps
 the images already written. For connection and native-generation problems, see the
 [chapter Setup Health checks](https://mediapreviewgenerator.dev/guides/previews-readiness/#chapter-thumbnails).
 
-### Automatic GPU to CPU fallback {#automatic-gpu--cpu-fallback}
+### Automatic GPU to CPU fallback
 
 When FFmpeg fails on a GPU, the file tries your other GPUs first, then the CPU. That happens for:
 
@@ -2381,7 +2381,7 @@ Plex sends an event whenever a new item is added, and the app creates a job like
 **Register with Plex** adds your webhook secret (or access token) to the stored URL as `?token=…`. If you rotate the webhook
 secret, click **Re-register with Plex** so Plex picks up the new value. Saving a new secret re-registers it automatically.
 
-### Recently added scan {#option-b--recently-added-scanner-universal}
+### Recently added scan
 
 A scheduled check for items Plex added within a look-back window. It needs no Plex Pass and no push notifications, but new
 items wait up to one polling interval.
