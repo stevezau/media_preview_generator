@@ -1,7 +1,7 @@
 /**
  * autosave.js — "save as you type" binding for settings pages.
  *
- * Replaces the explicit "Save Changes" button with per-control auto-save.
+ * Saves each control of a page as it changes, so the page needs no Save button.
  * Each form control is bound to the appropriate event for its type
  * (toggles/selects/sliders fire on `change`, text inputs fire on blur
  * with a debounced `input` fallback, etc.), and all save calls for a
@@ -221,12 +221,6 @@
                 if (link) {
                     link.addEventListener('click', function (e) {
                         e.preventDefault();
-                        // Retry by triggering another save cycle.  We
-                        // look up the container by walking from the
-                        // indicator's stored container reference — but
-                        // since WeakMap keys aren't iterable, the retry
-                        // button is wired against the container captured
-                        // in the closure below via _installRetryHook.
                         if (state._retryContainer) {
                             _triggerSave(state._retryContainer);
                         }

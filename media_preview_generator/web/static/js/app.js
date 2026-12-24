@@ -428,10 +428,6 @@ function initDashboard() {
             loadWorkerStatuses();
         }
     });
-    // tickPendingWebhookCountdowns retired with the issue-237 chip:
-    // the chip shows count only, no per-batch live countdown. Per-row
-    // countdowns tick on _updateElapsedTimers (in lockstep with the
-    // retry countdown) so we don't need a parallel 1Hz timer here.
 
     // Flush deferred job-queue updates when a priority dropdown closes
     document.addEventListener('hidden.bs.dropdown', function () {
@@ -948,10 +944,7 @@ async function _loadJobsPage(request) {
         renderJobPagination();
         renderGlobalPauseResume();
 
-        // Deep-link auto-open (Tier 3.15 of job-modal rebuild): if the
-        // page was loaded with ``?job=<id>`` in the URL, pop the modal
-        // open now that jobs.find() can resolve. Run only on the
-        // initial load — subsequent polls don't re-open the modal.
+        // Only on the first load: a later poll must not open the ``?job=<id>`` modal again.
         if (wasFirstLoad && typeof _autoOpenModalFromUrl === 'function') {
             _autoOpenModalFromUrl();
         }
@@ -984,11 +977,7 @@ async function loadSchedules() {
     try {
         const data = await apiGet('/api/schedules');
         schedules = data.schedules || [];
-        // Carry the backend's load_status onto a window global so the
-        // schedules table renderer can surface a recovery banner when the
-        // schedules.json file failed to load (the typical cause is wrong
-        // file ownership in the user's container — pre-fix the user just
-        // saw an empty list with no hint).
+        // Lets the table explain a schedules file that failed to load instead of showing an empty list.
         window._schedulesLoadStatus = data.load_status || { status: 'ok' };
         updateScheduleList();
         if (typeof loadBuiltinJobs === 'function') loadBuiltinJobs();
@@ -1102,12 +1091,7 @@ async function loadProcessingState() {
     }
 }
 
-// Maintain the "N waiting" chip in the Job Queue card header. Pre-issue-237
-// UX this was a full-width yellow alert at the top of the page with an
-// inline countdown + Fire-now button per batch. The per-row countdown +
-// Fire-now lives in the queue table itself now (see ``renderJobQueue``);
-// this chip is just the at-a-glance "you have stuff waiting" indicator.
-// Click → scroll to the first row carrying ``data-webhook-fire-at``.
+// The "N webhooks pending" chip in the Job Queue header. Each row shows its own countdown and Start now button.
 async function loadPendingWebhooks() {
     const chip = document.getElementById('pendingWebhooksChip');
     const chipText = document.getElementById('pendingWebhooksChipText');
@@ -1169,10 +1153,7 @@ document.addEventListener('click', function (e) {
     }
 });
 
-// Per-row "Fire now" (webhook debounce) — POSTs the job-scoped
-// /api/jobs/<id>/fire-webhook-now and refreshes jobs + banner so the
-// row transitions out of pending and the banner clears any stale
-// _pending_batches reference.
+// Per-row "Start now": skips the webhook delay.
 async function fireWebhookNow(jobId) {
     if (!jobId) return;
     try {
@@ -1184,10 +1165,7 @@ async function fireWebhookNow(jobId) {
     }
 }
 
-// Per-row "Retry now" (chain backoff) — POSTs to the existing
-// /api/jobs/<id>/retry-now endpoint (already consumed by the modal
-// footer button). Mirrors fireWebhookNow above so both row controls
-// share the same success/error toast pattern.
+// Per-row "Retry now": skips the wait before a retry chain's next attempt.
 async function retryNowFromRow(jobId) {
     if (!jobId) return;
     try {
@@ -2328,29 +2306,9 @@ function updateJobQueue(force) {
             && !!webhookFireAt
             && new Date(webhookFireAt).getTime() > Date.now() - 1500;
 
-        // Use a btn-group so spacing is consistent between adjacent
-        // icon buttons and the row's right edge — previously buttons
-        // had ad-hoc me-1 margins that produced different gaps depending
-        // on which set was rendered.
         if (job.status === 'running' || job.status === 'pending') {
-            // Pending/running rows used to expose only a Cancel button —
-            // users had no way to peek at a long-running job's logs or
-            // open a retry-chain row's synthesized status. Adding View
-            // Logs here mirrors the Active Jobs panel button group.
-            //
-            // The two "skip the wait" buttons live next to View Logs so
-            // the per-row controls match the per-row countdown in the
-            // progress cell:
-            //   * Fire now (bi-lightning)  — webhook debounce window;
-            //                                cancels the debounce timer
-            //                                and dispatches immediately.
-            //   * Retry now (bi-arrow-clockwise) — chain-head backoff;
-            //                                short-circuits the backoff
-            //                                wait so the next attempt
-            //                                fires immediately.
-            // Different icons + different tooltips on purpose: the verbs
-            // map to different upstream actions, even though both feel
-            // like "do it now" from the user's seat.
+            // The two "skip the wait" buttons differ: Start now cancels a webhook's delay and dispatches the job, Retry now
+            // cuts short a retry chain's backoff.
             const fireWebhookBtn = isWaitingWebhookRow
                 ? `<button class="ibtn warn" onclick="fireWebhookNow('${escapeHtml(job.id)}')" title="Skip the wait and start this job now" aria-label="Start now">
                     <i class="bi bi-lightning-fill"></i>
@@ -2745,9 +2703,7 @@ function updateWorkerStatuses(workers) {
         _patchWorkerCard(col, worker, anyOnNode);
     }
 
-    // Drop any cards for workers that vanished (a job ending, a pool
-    // resize). The legacy code did this implicitly via innerHTML
-    // rebuild; here we do it explicitly.
+    // Drop the cards of workers that are gone (a job ending, a pool resize).
     for (const col of container.querySelectorAll('[data-worker-key]')) {
         if (!seenKeys.has(col.dataset.workerKey)) {
             col.remove();
@@ -3062,15 +3018,7 @@ function showNewJobModal() {
     _showJobKindControls();
     if (wasOwnRunner) document.getElementById('jobPriority').value = '2';
 
-    // Always show all libraries grouped by server. The per-server scope
-    // is sent explicitly via the data-server-id attribute the renderer
-    // stamps on each library checkbox (see startNewJob's collapsing of
-    // ``selectedServerIds`` into a single ``server_id`` field). A
-    // separate "Media Server" picker would be redundant — one click
-    // instead of two for the common case of "tick a few libraries on
-    // one server." Issue #244: the backend used to infer the server
-    // from library_ids alone, which silently mis-routed on multi-Plex
-    // because Plex assigns library ids per-server starting at "1".
+    // Each library checkbox carries its server id, because Plex numbers libraries from "1" on every server (#244).
     _renderJobLibraryList(libraries);
     _updateJobScopeBadge();
     document.getElementById('jobLibrariesError')?.setAttribute('hidden', '');
