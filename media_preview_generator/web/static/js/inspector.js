@@ -370,6 +370,9 @@
         state.results = (res.data.results || []).filter(function (r) { return (r.paths || []).length; });
         state.statuses = {};
         state.openShow = -1;
+        // Seasons are kept by result row, so they belong to the results they were read for.
+        state.showSeasons = {};
+        state.showSeason = {};
         renderResults();
         fetchStatuses(seq);
     }
@@ -517,17 +520,22 @@
     }
 
     async function loadShow(index) {
-        const r = state.results[index];
+        const results = state.results;
+        const seq = state.searchSeq;
         state.showSeasons[index] = { loading: true };
+        let answer;
         try {
-            const data = await sendJson('POST', '/api/inspector/show', { paths: r.paths.slice(0, 10) });
-            state.showSeasons[index] = { seasons: data.seasons || [] };
-            const first = (data.seasons || [])[0];
-            state.showSeason[index] = first ? first.season : null;
+            const data = await sendJson('POST', '/api/inspector/show', { paths: results[index].paths.slice(0, 10) });
+            answer = { seasons: data.seasons || [] };
         } catch (e) {
-            state.showSeasons[index] = { error: e.message };
+            answer = { error: e.message };
         }
-        if (state.openShow === index) renderResults();
+        // Another search's results have replaced the row this was read for.
+        if (state.results !== results) return;
+        state.showSeasons[index] = answer;
+        const first = (answer.seasons || [])[0];
+        state.showSeason[index] = first ? first.season : null;
+        if (seq === state.searchSeq && state.openShow === index) renderResults();
     }
 
     function renderShowPanel(r, index) {
