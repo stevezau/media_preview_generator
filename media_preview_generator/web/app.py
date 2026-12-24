@@ -12,11 +12,12 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from flask import Flask
+from flask import Flask, Response, abort, jsonify, redirect, render_template, request, url_for
 from flask_cors import CORS
 from flask_socketio import SocketIO
-from flask_wtf.csrf import CSRFProtect
+from flask_wtf.csrf import CSRFError, CSRFProtect
 from loguru import logger
+from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from ..job_kinds import (
@@ -618,9 +619,6 @@ def _install_csrf_protection(app: Flask) -> None:
     Args:
         app: The app.
     """
-    from flask import abort, jsonify, redirect, render_template, request, url_for
-    from flask_wtf.csrf import CSRFError
-
     from .auth import _check_token_headers, is_authenticated, is_cross_site_request
 
     @app.before_request
@@ -660,6 +658,61 @@ def _install_csrf_protection(app: Flask) -> None:
             # A Logout button on a page older than this session: the confirm page carries a fresh token.
             return redirect(url_for("main.logout"))
         return jsonify({"error": _CSRF_REFUSED_MESSAGE}), 400
+
+
+def _install_error_answers(app: Flask) -> None:
+    """Answer an error the framework raises under /api with the JSON shape the routes use, ``{"error": message}``.
+
+    An unhandled exception arrives here as a 500, after Flask has logged its traceback. Pages keep their HTML answers.
+    A refused CSRF token has its own handler (:func:`_install_csrf_protection`).
+
+    Args:
+        app: The app.
+    """
+
+    @app.errorhandler(HTTPException)
+    def _http_error(error: HTTPException):
+        if error.code == 429 and request.endpoint == "main.login":
+            return render_template("login.html", rate_limited=True), 429
+        if not request.path.startswith("/api/"):
+            return error
+        if error.code == 500:
+            message = "This app hit an internal error. Its log has the details."
+        elif error.code == 429:
+            message = f"Too many requests: the limit is {error.description}. Try again later."
+        else:
+            message = error.description or error.name
+        # The error's own response has the headers that go with it, such as Allow on a 405.
+        response = error.get_response()
+        response.data = jsonify({"error": message}).data
+        response.mimetype = "application/json"
+        return response
+
+
+# The pages a browser needs before a server is saved.
+_PAGES_BEFORE_SETUP = frozenset({"main.login", "main.logout", "main.setup_wizard"})
+
+
+def _install_setup_redirect(app: Flask) -> None:
+    """Send a signed-in browser from any page to the setup wizard until a server is saved.
+
+    Pages only: a script or a page's own request to /api would get the wizard's HTML in place of JSON. Each API route's
+    auth decorator decides who may call it before setup.
+
+    Args:
+        app: The app.
+    """
+    from .auth import is_authenticated
+    from .settings_manager import get_settings_manager
+
+    @app.before_request
+    def _redirect_to_setup() -> Response | None:
+        if request.blueprint != "main" or request.endpoint in _PAGES_BEFORE_SETUP or not is_authenticated():
+            return None
+        settings = get_settings_manager()
+        if settings.is_setup_complete() or settings.is_configured():
+            return None
+        return redirect(url_for("main.setup_wizard"))
 
 
 def create_app(config_dir: str | None = None) -> Flask:
@@ -847,110 +900,12 @@ def create_app(config_dir: str | None = None) -> Flask:
     # Initialize rate limiter with app
     limiter.init_app(app)
 
-    # Custom 429 handler — for the login page render the template with a
-    # friendly rate-limit banner instead of Flask's default text response.
-    @app.errorhandler(429)
-    def _rate_limited(e):
-        from flask import render_template, request
-
-        if request.endpoint == "main.login":
-            return (
-                render_template("login.html", rate_limited=True),
-                429,
-            )
-        return e, 429
+    _install_error_answers(app)
 
     # Register SocketIO handlers
     register_socketio_handlers(socketio)
 
-    # Setup redirect middleware - redirect to setup wizard if not configured
-    @app.before_request
-    def check_setup():
-        """Redirect to setup wizard if not configured."""
-        from flask import redirect, request, url_for
-
-        from .auth import is_authenticated
-        from .settings_manager import get_settings_manager
-
-        # Skip for static files, API, login, setup, and logout
-        exempt_endpoints = [
-            "static",
-            "main.login",
-            "main.logout",
-            "main.setup_wizard",
-            # Auth endpoints
-            "api.auth_status",
-            "api.api_login",
-            "api.health_check",
-            # Setup wizard endpoints
-            "api.get_setup_status",
-            "api.get_setup_state",
-            "api.save_setup_state",
-            "api.complete_setup",
-            "api.get_setup_token_info",
-            "api.set_setup_token",
-            "api.validate_paths",
-            # Skip-setup is the wizard's escape hatch — has to work for
-            # both unauthed (typical fresh install) AND authed users
-            # (e.g. multi-vendor pivot from a half-completed wizard).
-            # Without this exemption an authed user POST'ing /api/setup/skip
-            # gets 302'd back to /setup before the route runs, so setup
-            # never gets marked complete and the user appears stuck.
-            "api.skip_setup",
-            # Plex OAuth + server discovery (needed during setup)
-            "api.create_plex_pin",
-            "api.check_plex_pin",
-            "api.get_plex_servers",
-            "api.get_plex_libraries",
-            "api.test_plex_connection",
-            # Multi-media-server registry endpoints used by the Add Server
-            # wizard before setup is complete. Without these, the
-            # before_request middleware 302s the JS-side fetch back to
-            # /setup, the frontend follows the redirect, gets HTML, fails
-            # to JSON-parse and surfaces a misleading "Authentication
-            # failed (HTTP 200)" / "Connection failed" message instead of
-            # the real backend reason.
-            "api.list_servers",
-            "api.get_server",
-            "api.create_server",
-            "api.test_server_connection",
-            "api.refresh_server_libraries",
-            # Vendor auth-flow helpers (Emby/Jellyfin password exchange,
-            # Jellyfin Quick Connect ceremony) — same exemption rationale.
-            "api.emby_password_auth",
-            "api.jellyfin_password_auth",
-            "api.jellyfin_quick_connect_initiate",
-            "api.jellyfin_quick_connect_poll",
-            "api.jellyfin_quick_connect_exchange",
-            # Settings (read/write during setup)
-            "api.get_settings",
-            "api.save_settings",
-            # System status (GPU detection during setup)
-            "api.get_system_status",
-            # Webhooks work pre-setup (return "disabled" gracefully)
-            "webhooks_bp.radarr_webhook",
-            "webhooks_bp.sonarr_webhook",
-        ]
-
-        # Only exempt specific setup-related API endpoints, not all api.*
-        if request.endpoint and (request.endpoint in exempt_endpoints):
-            return None
-
-        # Skip static files
-        if request.endpoint == "static" or request.path.startswith("/static"):
-            return None
-
-        # Check if setup is needed
-        try:
-            settings = get_settings_manager()
-            if not settings.is_setup_complete() and not settings.is_configured():
-                # Not configured and setup not complete - redirect to setup
-                if request.endpoint not in ["main.login", "main.setup_wizard"] and is_authenticated():
-                    return redirect(url_for("main.setup_wizard"))
-        except Exception as e:
-            logger.debug("Setup check error: {}", e)
-
-        return None
+    _install_setup_redirect(app)
 
     @app.after_request
     def set_security_headers(response):
