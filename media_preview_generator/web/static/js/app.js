@@ -1454,6 +1454,7 @@ function _serverBadge(item) {
 // resolve through this map so that semantically-equivalent statuses
 // (e.g. file `skipped_bif_exists` ≡ publisher `skipped_output_exists`)
 // always render the same label and color. Equivalences below.
+// `footnote` marks a file outcome that no server's results list, so the job's results name it on its own.
 const STATUS_META = {
     // Success — file generated this run OR successfully published to a server.
     generated:              { label: 'Generated',     cls: 'bg-success', tip: 'The preview was created.' },
@@ -1474,7 +1475,7 @@ const STATUS_META = {
     // Media server knows the file exists but hasn't completed its analysis
     // pass yet (the bundle hash we need to write the BIF doesn't exist yet).
     // Retry queue will try again on slow backoff.
-    skipped_not_indexed:    { label: 'Not scanned yet', cls: 'bg-warning text-dark', tip: 'The server hasn\'t scanned this file yet. The app will retry.' },
+    skipped_not_indexed:    { footnote: true, label: 'Not scanned yet', cls: 'bg-warning text-dark', tip: 'The server hasn\'t scanned this file yet. The app will retry.' },
     not_indexed:            { label: 'Not scanned yet', cls: 'bg-warning text-dark', tip: 'The server hasn\'t scanned this file yet. The app will retry.' },
     // Media server doesn't know about this file at all (path isn't in any
     // of its libraries, OR it just hasn't been picked up by a scan yet).
@@ -1482,18 +1483,18 @@ const STATUS_META = {
     skipped_not_in_library: { label: 'Not in library', cls: 'bg-warning text-dark', tip: 'This server doesn\'t have this file yet. The app asked it to scan and will retry. If it never shows up, the file isn\'t in any of the server\'s libraries.' },
 
     // Hard failures.
-    failed:                 { label: 'Failed',        cls: 'bg-danger', tip: 'This file couldn\'t be processed.' },
+    failed:                 { footnote: true, label: 'Failed',        cls: 'bg-danger', tip: 'This file couldn\'t be processed.' },
     no_frames:              { label: 'No frames',     cls: 'bg-danger', tip: 'No frames could be read from this file. It may be damaged.' },
 
     // No server owns this file path.
-    no_media_parts:         { label: 'No server has it', cls: 'bg-light text-dark border', tip: 'None of your servers has a library that contains this path.' },
+    no_media_parts:         { footnote: true, label: 'No server has it', cls: 'bg-light text-dark border', tip: 'None of your servers has a library that contains this path.' },
     no_owners:              { label: 'No server has it', cls: 'bg-light text-dark border', tip: 'None of your servers has a library that contains this path.' },
 
     // Legacy / pipeline-specific outcomes.
-    skipped_file_not_found: { label: 'Not found',     cls: 'bg-warning text-dark', tip: 'The file isn\'t on disk.' },
-    skipped_source_gone:    { label: 'Gone from disk', cls: 'bg-secondary', tip: 'Deleted or replaced before this job reached it. Any replacement is processed by its own job.' },
-    skipped_excluded:       { label: 'Excluded',      cls: 'bg-secondary', tip: 'The path matches an exclude rule.' },
-    skipped_invalid_hash:   { label: 'Couldn\'t read file',  cls: 'bg-warning text-dark', tip: 'The app couldn\'t read this file to identify it.' },
+    skipped_file_not_found: { footnote: true, label: 'Not found',     cls: 'bg-warning text-dark', tip: 'The file isn\'t on disk.' },
+    skipped_source_gone:    { footnote: true, label: 'Gone from disk', cls: 'bg-secondary', tip: 'Deleted or replaced before this job reached it. Any replacement is processed by its own job.' },
+    skipped_excluded:       { footnote: true, label: 'Excluded',      cls: 'bg-secondary', tip: 'The path matches an exclude rule.' },
+    skipped_invalid_hash:   { footnote: true, label: 'Couldn\'t read file',  cls: 'bg-warning text-dark', tip: 'The app couldn\'t read this file to identify it.' },
     unresolved_plex:        { label: 'Not found in Plex',   cls: 'bg-danger', tip: 'Plex doesn\'t list this file.' },
 
     // Intro & Credits — file outcomes (markers.outcomes.FileOutcome) and per-server row statuses (ServerStatus).
@@ -1502,7 +1503,7 @@ const STATUS_META = {
     markers_written:        { label: 'Markers written', cls: 'bg-success', tip: 'Markers were written to this server' },
     markers_up_to_date:     { label: 'Up to date', cls: 'bg-secondary', tip: 'The server already shows these markers' },
     markers_none:           { label: 'No markers found', cls: 'bg-secondary', tip: 'No source found an intro or credits for this file' },
-    markers_no_owners:      { label: 'No server with Intro & Credits on', cls: 'bg-secondary', tip: 'No server with Intro & Credits turned on has this file' },
+    markers_no_owners:      { footnote: true, label: 'No server with Intro & Credits on', cls: 'bg-secondary', tip: 'No server with Intro & Credits turned on has this file' },
     markers_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The server can\'t take markers now (for example a missing plugin), or the file is a trailer or extra.' },
     markers_waiting:        { label: 'Waiting', cls: 'bg-info text-dark', tip: 'The server hasn\'t added the file yet. The job tries again later.' },
 
@@ -1510,7 +1511,7 @@ const STATUS_META = {
     // Plex loudness: file outcomes and per-server row statuses (loudness/job.py).
     loudness_written:        { label: 'Loudness written', cls: 'bg-success', tip: 'Loudness was saved to Plex.' },
     loudness_up_to_date:     { label: 'Up to date', cls: 'bg-secondary', tip: 'Plex already has loudness for every audio track, or the file has none' },
-    loudness_no_owners:      { label: 'No server with Loudness on', cls: 'bg-secondary', tip: 'No Plex server with Loudness turned on has this file' },
+    loudness_no_owners:      { footnote: true, label: 'No server with Loudness on', cls: 'bg-secondary', tip: 'No Plex server with Loudness turned on has this file' },
     loudness_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
     loudness_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether another attempt is scheduled.' },
     loudness_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analyzed for loudness.' },
@@ -1518,7 +1519,7 @@ const STATUS_META = {
     // Plex voice activity: file outcomes (voice/job.py).
     voice_written:        { label: 'Voice activity written', cls: 'bg-success', tip: 'Voice activity was saved to Plex.' },
     voice_up_to_date:     { label: 'Up to date', cls: 'bg-secondary', tip: 'Plex already has voice activity for this file, or the file has no audio.' },
-    voice_no_owners:      { label: 'No server with Voice activity on', cls: 'bg-secondary', tip: 'No Plex server with Voice activity turned on has this file.' },
+    voice_no_owners:      { footnote: true, label: 'No server with Voice activity on', cls: 'bg-secondary', tip: 'No Plex server with Voice activity turned on has this file.' },
     voice_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
     voice_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether another attempt is scheduled.' },
     voice_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analyzed for voice activity.' },
@@ -1766,21 +1767,11 @@ function _statusMeta(key) {
 }
 window._statusMeta = _statusMeta;
 
-// File-level issue footnote, rendered LIVE during a run (it rides the
-// job_progress event via progress.outcome, which the dispatcher pushes on the
-// progress cadence). Shows only outcomes that aren't attributable to a single
-// server — file missing on disk, no media parts, etc. The Generated / Reused /
-// Already-Existed breakdown lives per-server in _renderPublishersBlock. Empty
-// string when there's nothing to show yet.
+// The outcomes no server's results list (file missing on disk, no server has it), shown under the per-server
+// breakdown. Rendered live during a run from progress.outcome. Empty string when there's nothing to show.
 function _renderJobFileIssues(outcome) {
-    // File-level issues that aren't attributable to a single server — they
-    // happen *before* per-server publishing (file missing on disk, no media
-    // parts, excluded, etc.). Rendered as a small footnote under the
-    // per-server breakdown. Generated / Reused / Already-Existed are
-    // intentionally excluded here: they're shown per-server now.
     if (!outcome || typeof outcome !== 'object') return '';
-    const keys = ['skipped_file_not_found', 'skipped_source_gone', 'no_media_parts', 'skipped_excluded',
-                  'skipped_invalid_hash', 'skipped_not_indexed', 'markers_no_owners', 'failed'];
+    const keys = Object.keys(STATUS_META).filter(k => STATUS_META[k].footnote);
     return keys.map(function (k) {
         const n = outcome[k];
         if (!n || n <= 0) return '';
@@ -3704,22 +3695,15 @@ async function clearJobsByStatus() {
 }
 
 // Helper Functions
+// Every outcome the job counted, in STATUS_META's order, ready for a title attribute.
 function _buildOutcomeTooltip(outcome) {
     if (!outcome || typeof outcome !== 'object') return '';
-    // Pull labels from the unified STATUS_META so the tooltip
-    // matches the file-outcome chip and the per-server pill.
-    var keys = ['generated', 'skipped_bif_exists', 'skipped_not_indexed',
-                'markers_published', 'markers_up_to_date', 'markers_waiting',
-                'markers_skipped', 'markers_none', 'markers_no_owners',
-                'skipped_file_not_found', 'skipped_source_gone', 'skipped_excluded',
-                'skipped_invalid_hash', 'failed', 'no_media_parts'];
-    var lines = [];
-    for (var i = 0; i < keys.length; i++) {
-        var count = outcome[keys[i]];
-        if (count && count > 0) {
-            lines.push(_statusMeta(keys[i]).label + ': ' + count.toLocaleString());
-        }
-    }
+    const order = Object.keys(STATUS_META);
+    const rank = key => (order.indexOf(key) + 1) || order.length + 1;
+    const lines = Object.keys(outcome)
+        .filter(key => outcome[key] > 0)
+        .sort((a, b) => rank(a) - rank(b))
+        .map(key => `${escapeHtml(_statusMeta(key).label)}: ${outcome[key].toLocaleString()}`);
     return lines.length > 0 ? lines.join('&#10;') : 'No files processed yet';
 }
 
