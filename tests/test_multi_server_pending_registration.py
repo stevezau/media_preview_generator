@@ -695,7 +695,7 @@ class TestPendingRegistrationCountsAsPublished:
         assert PublisherStatus.PUBLISHED_PENDING_REGISTRATION in _PUBLISHED_LIKE_STATUSES
         # Other statuses must NOT be lumped in.
         assert PublisherStatus.SKIPPED_OUTPUT_EXISTS not in _PUBLISHED_LIKE_STATUSES
-        assert PublisherStatus.SKIPPED_NOT_INDEXED not in _PUBLISHED_LIKE_STATUSES
+        assert PublisherStatus.SKIPPED_NOT_IN_LIBRARY not in _PUBLISHED_LIKE_STATUSES
         assert PublisherStatus.FAILED not in _PUBLISHED_LIKE_STATUSES
 
 

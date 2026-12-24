@@ -67,7 +67,7 @@ from ..output.journal import (
 from ..output.plex_hash import SourceFileChangedError, SourceFingerprint, get_source_fingerprint, same_source
 from ..plex_client import VIDEO_EXTENSIONS
 from ..results_versions.registry import PREVIEWS_VERSION
-from ..servers.base import LibraryNotYetIndexedError, MediaServer, ServerConfig, ServerType
+from ..servers.base import MediaServer, ServerConfig, ServerType
 from ..servers.ownership import find_library_matches, only_in_photo_libraries
 from ..servers.plex_scheduled_jobs import (
     cached_settings,
@@ -109,7 +109,6 @@ class PublisherStatus(str, Enum):
     PUBLISHED_PENDING_REGISTRATION = "published_pending_registration"
     PUBLISHED_PENDING_CHAPTERS = "published_pending_chapters"
     PUBLISHED_CHAPTERS_FAILED = "published_chapters_failed"
-    SKIPPED_NOT_INDEXED = "skipped_not_indexed"
     SKIPPED_NOT_IN_LIBRARY = "skipped_not_in_library"
     SKIPPED_OUTPUT_EXISTS = "skipped_output_exists"
     FAILED = "failed"
@@ -1377,19 +1376,10 @@ def _summarise_results(results: list[PublisherResult], status: MultiServerStatus
     if status is MultiServerStatus.SKIPPED:
         return f"Already up to date on {n} {word}"
     if status is MultiServerStatus.SKIPPED_NOT_INDEXED:
-        # "Indexing" was misleading — Plex DOES know the file exists, it just
-        # hasn't completed the deeper media analysis pass that produces the
-        # bundle hash we need to write the BIF to. Reword so the diagnosis
-        # points at the right thing.
+        # The server may list the file without having scanned it yet, so "indexing" would mislead.
         return f"Waiting for {n} {word} to scan and analyze the file"
-    if status is MultiServerStatus.SKIPPED_FILE_NOT_FOUND:
-        return "Source file missing on disk. It will be retried."
     if status is MultiServerStatus.FAILED:
         return f"Failed on {n} {word}"
-    if status is MultiServerStatus.NO_FRAMES:
-        return "FFmpeg produced no frames"
-    if status is MultiServerStatus.NO_OWNERS:
-        return "No server owns this path"
     return ""
 
 
@@ -1573,15 +1563,6 @@ def _publish_one(
             get_source_fingerprint(bundle.canonical_path), bundle.source_fingerprint
         ):
             raise SourceFileChangedError("Source file changed while resolving preview output")
-    except LibraryNotYetIndexedError as exc:
-        return PublisherResult(
-            server_id=server.id,
-            server_name=server.name,
-            adapter_name=adapter.name,
-            status=PublisherStatus.SKIPPED_NOT_INDEXED,
-            message=str(exc),
-            frame_source=frame_source,
-        )
     except (TypeError, ValueError, OSError, RuntimeError, requests.RequestException) as exc:
         logger.warning(
             "Couldn't work out where to save previews for server {!r}: {}. "
@@ -2002,7 +1983,7 @@ def _process_canonical_path_previews(
     probe_frame_interval = int(getattr(config, "thumbnail_interval", 10) or 10)
     trust_server_hash = _is_bulk_scan(source, config)
 
-    def _probe_bundle(server_id: str = "") -> BifBundle:
+    def _probe_bundle() -> BifBundle:
         return BifBundle(
             canonical_path=canonical_path,
             frame_dir=Path(os.devnull),  # unused by compute_output_paths
@@ -2042,7 +2023,7 @@ def _process_canonical_path_previews(
         for server, adapter, item_id_hint in publishers:
             try:
                 item_id = resolve_item_id(server, item_id_hint)
-                paths = adapter.compute_output_paths(_probe_bundle(server.id), server, item_id)
+                paths = adapter.compute_output_paths(_probe_bundle(), server, item_id)
             except Exception:
                 all_fresh = False
                 break
@@ -2187,7 +2168,7 @@ def _process_canonical_path_previews(
                 continue
             try:
                 item_id = resolve_item_id(server, item_id_hint)
-                clear_meta(adapter.compute_output_paths(_probe_bundle(server.id), server, item_id))
+                clear_meta(adapter.compute_output_paths(_probe_bundle(), server, item_id))
             except Exception:
                 continue
 
@@ -2550,7 +2531,6 @@ def _process_canonical_path_previews(
             log_fn = logger.info if outcome.status in _PUBLISHED_LIKE_STATUSES else logger.warning
             if outcome.status in (
                 PublisherStatus.SKIPPED_OUTPUT_EXISTS,
-                PublisherStatus.SKIPPED_NOT_INDEXED,
                 PublisherStatus.SKIPPED_NOT_IN_LIBRARY,
             ):
                 log_fn = logger.info  # skipped is normal, not an error
@@ -2572,17 +2552,12 @@ def _process_canonical_path_previews(
             status = MultiServerStatus.PUBLISHED
         elif all_failed:
             status = MultiServerStatus.FAILED
-        elif results and all(
-            r.status in (PublisherStatus.SKIPPED_NOT_INDEXED, PublisherStatus.SKIPPED_NOT_IN_LIBRARY) for r in results
-        ):
+        elif results and all(r.status is PublisherStatus.SKIPPED_NOT_IN_LIBRARY for r in results):
             # Distinct from SKIPPED so the file outcome and the
             # per-server chip render the same thing. Otherwise the row
             # shows "Already Existed" while the chip says "Not indexed",
             # confusing users into thinking the BIF is on disk when in
             # fact the server just hasn't scanned the file yet.
-            # SKIPPED_NOT_IN_LIBRARY collapses into the same aggregate —
-            # both mean "waiting on a server-side scan to finish" and
-            # both go through the same retry path.
             status = MultiServerStatus.SKIPPED_NOT_INDEXED
         else:
             # No publisher actually wrote, but at least one wasn't a
@@ -2601,7 +2576,6 @@ def _process_canonical_path_previews(
             if r.status
             in (
                 PublisherStatus.SKIPPED_OUTPUT_EXISTS,
-                PublisherStatus.SKIPPED_NOT_INDEXED,
                 PublisherStatus.SKIPPED_NOT_IN_LIBRARY,
             )
         )

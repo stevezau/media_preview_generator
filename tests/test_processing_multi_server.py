@@ -2877,7 +2877,7 @@ class TestSummariseResults:
         exists; it just hasn't completed deep media analysis yet)."""
         from media_preview_generator.processing.multi_server import _summarise_results
 
-        results = [self._result(PublisherStatus.SKIPPED_NOT_INDEXED)]
+        results = [self._result(PublisherStatus.SKIPPED_NOT_IN_LIBRARY)]
         msg = _summarise_results(results, MultiServerStatus.SKIPPED_NOT_INDEXED)
         assert msg == "Waiting for 1 server to scan and analyze the file"
         assert "publisher" not in msg.lower()
@@ -2889,7 +2889,7 @@ class TestSummariseResults:
         for ms_status, pub_status in [
             (MultiServerStatus.PUBLISHED, PublisherStatus.PUBLISHED),
             (MultiServerStatus.SKIPPED, PublisherStatus.SKIPPED_OUTPUT_EXISTS),
-            (MultiServerStatus.SKIPPED_NOT_INDEXED, PublisherStatus.SKIPPED_NOT_INDEXED),
+            (MultiServerStatus.SKIPPED_NOT_INDEXED, PublisherStatus.SKIPPED_NOT_IN_LIBRARY),
             (MultiServerStatus.FAILED, PublisherStatus.FAILED),
         ]:
             msg = _summarise_results([self._result(pub_status)], ms_status)
