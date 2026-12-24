@@ -139,12 +139,11 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
     if chain_head:
         jm.update_progress(chain_head, current_files=[])
         head = jm.get_job(chain_head)
-        # A head that counted its own files keeps them: a retry's "1 of 1" would replace a library job's total. A head
-        # whose files all waited for a retry has no counts of its own, so it shows each retry's (marked, so the next
-        # retry doesn't mistake the last retry's counts for the head's own).
+        # A head keeps the counts of its own files: a retry's "1 of 1" would replace a library job's total. Only a head
+        # with no total shows its retry's (marked, so the next retry doesn't take the last one's for the head's own).
         borrowed = bool(head and (head.config or {}).get("file_counts_from_retry"))
         head_counts_kept = bool(head and getattr(head.progress, "total_items", 0)) and not borrowed
-        if chain_head and not head_counts_kept and not borrowed:
+        if not head_counts_kept and not borrowed:
             jm.merge_job_config(chain_head, {"file_counts_from_retry": True})
 
     def cancel_check() -> bool:
@@ -341,21 +340,13 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                         logger.warning("{} of {} failed: {}", noun, display_name(file_path), reason)
                     sender_key = sender_paths.get(file_path, file_path)
                     original = cfg.get("retry_baseline", {}).get("files", {}).get(sender_key, {})
-                    pending_server = any(
-                        row.get("status") in (spec.not_in_library, spec.waiting) or row.get("retryable")
-                        for row in (servers or [])
-                    )
+                    waited_on = _servers_waited_on(servers, spec)
                     if (
-                        pending_server
+                        waited_on
                         or outcome in (spec.not_in_library, spec.waiting)
                         or (outcome == FILE_NOT_FOUND and retry_missing)
                     ):
                         to_retry.append(file_path)
-                        waited_on = [
-                            str(row.get("name") or row.get("type") or "Plex")
-                            for row in (servers or [])
-                            if row.get("status") in (spec.not_in_library, spec.waiting) or row.get("retryable")
-                        ]
                         if not waited_on and outcome != FILE_NOT_FOUND:
                             waited_on = ["Plex"]
                         with retry_lock:
@@ -790,7 +781,7 @@ def _completion(
     if failed:
         details.insert(0, f"{failed:,} file(s) failed. Check the Files panel.")
     if waiting:
-        details.insert(0, f"{waiting} file(s) still waiting for Plex or the disk{after}. Check the Files panel.")
+        details.insert(0, f"{waiting:,} file(s) still waiting for Plex or the disk{after}. Check the Files panel.")
     return successes, " ".join(details) or None
 
 
@@ -833,6 +824,15 @@ def _finish_chain(
     outcome = _recount_chain(jm, head_id, cfg, attempt_id, completion_ledger=completion_ledger)
     successes, reason = _completion(outcome, warnings, spec, gave_up_after)
     _chain_state(jm, head_id, cfg, "exhausted" if reason else "completed", successes=successes, reason=reason)
+
+
+def _servers_waited_on(rows: list[dict] | None, spec: AudioJobKind) -> list[str]:
+    """The names of the servers that still need another try at a file, from its per-server rows (``kind.server_row``)."""
+    return [
+        str(row.get("server_name") or "Plex")
+        for row in rows or []
+        if row.get("status") in (spec.not_in_library, spec.waiting) or row.get("retryable")
+    ]
 
 
 def _retry_reason(paths: list[str], waits: dict[str, list[str]]) -> dict:
