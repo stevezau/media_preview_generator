@@ -52,7 +52,6 @@ References:
 from __future__ import annotations
 
 import contextlib
-import errno
 import math
 import os
 import re
@@ -65,7 +64,7 @@ from loguru import logger
 from PIL import Image
 
 from ..servers.base import MediaServer
-from .base import BifBundle, OutputAdapter, is_stale_write
+from .base import BifBundle, OutputAdapter, is_stale_write, log_write_denied
 
 # Jellyfin's native format groups thumbnails into 10x10 sheets. The
 # server reads this geometry from the sheet sub-directory name; changing
@@ -377,8 +376,7 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         """Log how to fix a trickplay folder this app isn't allowed to write to.
 
         The advice depends on the layout: the default layout writes beside
-        the video, off-media writes into Jellyfin's config folder. Other
-        OSErrors (disk full, etc.) are left to the caller's generic log.
+        the video, off-media writes into Jellyfin's config folder.
         """
         if self._save_with_media:
             target = "media folder"
@@ -387,33 +385,25 @@ class JellyfinTrickplayAdapter(OutputAdapter):
                 "folder read-write (remove :ro from the Docker volume). Or turn on 'Store trickplay "
                 "off the media drive' for this server to write into Jellyfin's data folder instead."
             )
-            denied_fix = "write access to the folder containing this media file"
+            needed = "write access to the folder containing this media file"
         else:
             target = "Jellyfin config folder"
             read_only_fix = (
                 "Off-media trickplay is written into Jellyfin's data folder, so mount the Jellyfin "
                 "config folder read-write (remove :ro from the Docker volume)."
             )
-            denied_fix = "write access to the Jellyfin config folder (off-media trickplay is written there)"
+            needed = "write access to the Jellyfin config folder (off-media trickplay is written there)"
 
-        if exc.errno == errno.EROFS:
-            logger.error(
-                "Can't save the Jellyfin preview in {}: the {} is mounted read-only. {} Error: {}",
-                folder,
-                target,
-                read_only_fix,
-                exc,
-            )
-        elif exc.errno in (errno.EACCES, errno.EPERM):
-            logger.error(
-                "Can't save the Jellyfin preview in {}: permission denied. "
-                "This app needs {}. In Docker, mount that volume read-write (not :ro) "
-                "and check that PUID and PGID match the folder's owner. "
-                "Error: {}",
-                folder,
-                denied_fix,
-                exc,
-            )
+        log_write_denied(
+            exc,
+            failed=f"Can't save the Jellyfin preview in {folder}",
+            mount=target,
+            read_only_fix=read_only_fix,
+            denied_fix=(
+                f"This app needs {needed}. In Docker, mount that volume read-write (not :ro) "
+                "and check that PUID and PGID match the folder's owner."
+            ),
+        )
 
     def publish(self, bundle: BifBundle, output_paths: list[Path], item_id: str | None = None) -> None:
         """Pack ``bundle.frame_dir`` JPG frames into Jellyfin tile sheets.

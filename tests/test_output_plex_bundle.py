@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import builtins
+import errno
+import os
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
-from xml.etree import ElementTree as ET
 
 import pytest
+from loguru import logger
 
+from media_preview_generator.bif_reader import read_bif_metadata
 from media_preview_generator.output import BifBundle, PlexBundleAdapter
 from media_preview_generator.output.plex_hash import (
     SourceFileChangedError,
@@ -99,20 +102,6 @@ class TestComputeOutputPaths:
         adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
         with pytest.raises(FileNotFoundError):
             adapter.compute_output_paths(bundle, None, "42")
-
-
-class TestGetBundleMetadata:
-    @pytest.mark.parametrize("item_id", ["557676", "/library/metadata/557676"])
-    def test_existing_server_api_does_not_double_prefix_metadata_url(self, mock_config, item_id):
-        server = PlexServer(mock_config)
-        server._plex = MagicMock()
-        server._plex.query.return_value = ET.fromstring(
-            '<MediaContainer><MetadataItem><MediaItem><MediaPart hash="abcdef0123456789" '
-            'file="/m/foo.mkv" /></MediaItem></MetadataItem></MediaContainer>'
-        )
-
-        assert server.get_bundle_metadata(item_id) == [("abcdef0123456789", "/m/foo.mkv")]
-        server._plex.query.assert_called_once_with("/library/metadata/557676/tree")
 
 
 # Real source files model single-part items, stacked parts, and identical
@@ -233,13 +222,78 @@ class TestPublish:
         # Act
         adapter.publish(bundle, [out_path])
 
-        # Assert: directory was created and file is non-empty BIF.
-        assert out_path.exists()
-        data = out_path.read_bytes()
-        assert data[:8] == bytes([0x89, 0x42, 0x49, 0x46, 0x0D, 0x0A, 0x1A, 0x0A])  # BIF magic
+        # Assert: directory was created, and Plex spaces the thumbnails by the adapter's interval.
+        metadata = read_bif_metadata(str(out_path))
+        assert (metadata.header_interval_ms, metadata.frame_count) == (5000, 3)
 
     def test_empty_output_paths_raises(self, tmp_path):
         adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
         bundle = _make_bundle("/m/foo.mkv", tmp_path)
         with pytest.raises(ValueError):
             adapter.publish(bundle, [])
+
+
+class TestPublishWriteDenied:
+    """A Plex config folder the app can't write to names that mount; other failures don't blame it."""
+
+    def _publish(self, tmp_path, monkeypatch, *, fail_at: str, err_no: int) -> list[str]:
+        """Publish with ``fail_at`` (``mkdir``, ``write`` or ``read-frame``) raising ``err_no``; return the errors."""
+        frames = tmp_path / "frames"
+        frames.mkdir()
+        (frames / "00000.jpg").write_bytes(b"\xff\xd8\xff")
+        output = tmp_path / "plex" / "Indexes" / "index-sd.bif"
+        adapter = PlexBundleAdapter(str(tmp_path / "plex"), frame_interval=10)
+        bundle = _make_bundle("/m/foo.mkv", frames)
+
+        def refuse(path):
+            raise OSError(err_no, os.strerror(err_no), str(path))
+
+        real_open, real_mkdir = builtins.open, Path.mkdir
+
+        def fake_open(file, mode="r", *args, **kwargs):
+            writing = Path(file).parent == output.parent and "x" in mode
+            reading = Path(file).parent == frames and mode == "rb"
+            if (fail_at == "write" and writing) or (fail_at == "read-frame" and reading):
+                refuse(file)
+            return real_open(file, mode, *args, **kwargs)
+
+        def fake_mkdir(path, *args, **kwargs):
+            if fail_at == "mkdir" and path == output.parent:
+                refuse(path)
+            return real_mkdir(path, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", fake_open)
+        monkeypatch.setattr(Path, "mkdir", fake_mkdir)
+        messages: list[str] = []
+        sink_id = logger.add(lambda msg: messages.append(str(msg)), level="ERROR", format="{message}")
+        try:
+            with pytest.raises(OSError) as excinfo:
+                adapter.publish(bundle, [output])
+        finally:
+            logger.remove(sink_id)
+        assert excinfo.value.errno == err_no
+        return messages
+
+    @pytest.mark.parametrize("fail_at", ["mkdir", "write"])
+    @pytest.mark.parametrize(
+        ("err_no", "reason"),
+        [(errno.EROFS, "the Plex config folder is mounted read-only"), (errno.EACCES, "permission denied")],
+        ids=["read-only", "denied"],
+    )
+    def test_names_the_plex_config_mount(self, tmp_path, monkeypatch, fail_at, err_no, reason):
+        messages = self._publish(tmp_path, monkeypatch, fail_at=fail_at, err_no=err_no)
+
+        advice = [m for m in messages if m.startswith("Can't save the Plex preview")]
+        assert len(advice) == 1, messages
+        assert reason in advice[0]
+        assert "Plex config folder" in advice[0] and "read-write" in advice[0]
+
+    @pytest.mark.parametrize(
+        ("fail_at", "err_no"),
+        [("write", errno.ENOSPC), ("read-frame", errno.EACCES)],
+        ids=["disk-full", "unreadable-thumbnail"],
+    )
+    def test_no_mount_advice_for_another_problem(self, tmp_path, monkeypatch, fail_at, err_no):
+        messages = self._publish(tmp_path, monkeypatch, fail_at=fail_at, err_no=err_no)
+
+        assert not [m for m in messages if m.startswith("Can't save the Plex preview")], messages

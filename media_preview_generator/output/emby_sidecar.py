@@ -13,7 +13,6 @@ configured width and interval, without server-side metadata.
 
 from __future__ import annotations
 
-import errno
 import glob
 import os
 import re
@@ -23,7 +22,7 @@ from pathlib import Path
 from loguru import logger
 
 from ..servers.base import MediaServer
-from .base import BifBundle, OutputAdapter, is_stale_write
+from .base import BifBundle, OutputAdapter, failed_writing, is_stale_write, log_write_denied
 from .journal import META_TEMP_SUFFIX, _meta_path_for
 
 # ``<basename>-<width>-<interval>.bif``. The basename may hold dashes and numbers of its own, so the last two numbers
@@ -115,31 +114,19 @@ class EmbyBifAdapter(OutputAdapter):
                 BifIntervalConfig(self._frame_interval, server_display_name=bundle.server_display_name),
             )
         except OSError as exc:
-            # Only the sidecar, the file it's written to beside it, or a folder
-            # above it gets media-mount advice; a failure reading the frames
-            # folder is a different problem.
-            failed_path = Path(exc.filename) if exc.filename is not None else None
-            if failed_path is None or (
-                failed_path not in (sidecar, *sidecar.parents) and failed_path.parent != sidecar.parent
-            ):
-                raise
-            if exc.errno == errno.EROFS:
-                logger.error(
-                    "Can't save the Emby preview next to the video in {}: the media folder is mounted "
-                    "read-only. Emby reads .bif previews from beside the video, so mount the "
-                    "media folder read-write (remove :ro from the Docker volume). "
-                    "Error: {}",
-                    sidecar.parent,
+            if failed_writing(exc, sidecar):
+                log_write_denied(
                     exc,
-                )
-            elif exc.errno in (errno.EACCES, errno.EPERM):
-                logger.error(
-                    "Can't save the Emby preview next to the video in {}: permission denied. "
-                    "Emby reads .bif previews from beside the video, so mount the media folder "
-                    "read-write (not :ro) and check that PUID and PGID can write to it. "
-                    "Error: {}",
-                    sidecar.parent,
-                    exc,
+                    failed=f"Can't save the Emby preview next to the video in {sidecar.parent}",
+                    mount="media folder",
+                    read_only_fix=(
+                        "Emby reads .bif previews from beside the video, so mount the media folder read-write "
+                        "(remove :ro from the Docker volume)."
+                    ),
+                    denied_fix=(
+                        "Emby reads .bif previews from beside the video, so mount the media folder read-write "
+                        "(not :ro) and check that PUID and PGID can write to it."
+                    ),
                 )
             raise
 

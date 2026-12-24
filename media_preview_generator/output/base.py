@@ -7,10 +7,13 @@ canonical file and fans the result out to every adapter whose owning server
 should receive the output.
 """
 
+import errno
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
+
+from loguru import logger
 
 from ..servers.base import MediaServer
 from .plex_hash import SourceFingerprint
@@ -23,6 +26,38 @@ STALE_WRITE_TEMP_SECONDS = 3600
 def is_stale_write(last_change: float) -> bool:
     """Whether a temp file or folder last changed at ``last_change`` (epoch seconds) can't belong to a running write."""
     return last_change < time.time() - STALE_WRITE_TEMP_SECONDS
+
+
+# The errors of a folder that exists and that this app isn't allowed to change.
+PERMISSION_ERRNOS = frozenset({errno.EACCES, errno.EPERM})
+
+
+def failed_writing(exc: OSError, output: Path) -> bool:
+    """Whether ``exc`` came from writing ``output``, not from reading what goes into it.
+
+    True when the path it names is ``output``, a folder above it or a file beside it (the temp file it is written
+    through).
+    """
+    if exc.filename is None:
+        return False
+    failed_path = Path(exc.filename)
+    return failed_path in (output, *output.parents) or failed_path.parent == output.parent
+
+
+def log_write_denied(exc: OSError, *, failed: str, mount: str, read_only_fix: str, denied_fix: str) -> None:
+    """Log which mount to change when a write was refused; any other error is left to the caller's own log.
+
+    Args:
+        exc: The error the write raised.
+        failed: What couldn't be done and where, starting the sentence.
+        mount: The folder the user mounts, as it is named to them.
+        read_only_fix: What to do when that mount is read-only.
+        denied_fix: What to do when this app isn't allowed to write there.
+    """
+    if exc.errno == errno.EROFS:
+        logger.error("{}: the {} is mounted read-only. {} Error: {}", failed, mount, read_only_fix, exc)
+    elif exc.errno in PERMISSION_ERRNOS:
+        logger.error("{}: permission denied. {} Error: {}", failed, denied_fix, exc)
 
 
 @dataclass(frozen=True)

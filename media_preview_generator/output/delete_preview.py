@@ -29,6 +29,7 @@ from ..bif_reader import read_bif_metadata
 from ..config import resolve_frame_interval
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch
+from .base import PERMISSION_ERRNOS
 from .emby_sidecar import EmbyBifAdapter
 from .jellyfin_trickplay import JellyfinTrickplayAdapter, normalize_item_guid
 from .journal import _meta_path_for, clear_meta
@@ -188,7 +189,7 @@ def _delete_jellyfin(cfg: ServerConfig, canonical_path: str, row: dict) -> tuple
 def _failure(cfg: ServerConfig, exc: OSError, mount: str) -> dict:
     if exc.errno == errno.EROFS:
         reason = f"the {mount} is mounted read-only. Mount it read-write and try again."
-    elif exc.errno in (errno.EACCES, errno.EPERM):
+    elif exc.errno in PERMISSION_ERRNOS:
         reason = f"this app isn't allowed to change the {mount}."
     else:
         reason = f"{exc.strerror or type(exc).__name__}."
