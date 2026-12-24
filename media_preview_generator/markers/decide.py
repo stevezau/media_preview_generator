@@ -1,5 +1,59 @@
-"""Decision rules: locks, sanity bounds, chapters, agreeing independent sources, a single source at
-"Medium", the cross-type overlap checks, and then shortening credits/previews to the servers' own markers.
+"""Decision rules for one file's markers (:func:`decide`).
+
+Comments here, in the other markers modules and in the tests cite these rules by number:
+
+1. A user's lock wins, even for a type that is turned off (:func:`_decide_types`).
+2. Every answer has to pass the sanity checks (:func:`sanity_problem`): inside the file and at least 3 s long; an intro
+   or recap in the first 35 %, at most 5 minutes long and ending before the file does; credits and previews in the last
+   25 %, or in the credits window the user chose; a movie's credits in its last 15 minutes. An IntroDB or TheIntroDB
+   intro under 20 s from the file's start is a logo.
+3. A chapter decides (the first intro or recap, the last credits or preview) unless independent sources that agree with
+   each other contradict it; one source never does. Where the detector that reads this file is one of them, they decide
+   instead; where it agrees with the chapter, the chapter stays. A chapter only an online answer contradicts waits for
+   that detector, and an intro chapter much longer than the season's needs another source
+   (:func:`_decide_from_chapters`).
+4. Without a chapter, two independent sources that agree decide: an intro's or recap's end within 5 s, the start of
+   credits or a preview within 10 s. The other edge is the one that skips less (:func:`_compose_cluster`).
+5. Groups of agreeing sources that conflict decide nothing unless credit text is in exactly one, and a result an
+   agreeing pair contradicts is undone unless a read of this file backs it (:func:`_decide_from_cliques`,
+   :func:`_undone_if_contradicted`).
+6. One source decides alone only when it reads this file: chapters, credit text, or season audio for an intro. Credit
+   text also wins against answers that disagree with it (:func:`_decide_from_single_source`).
+7. Markers a server already has only back other sources: they never decide alone, nor supply the edge sources agree on.
+   They can shorten a skip, and a server's own can start decided credits or a preview later
+   (:func:`_shorten_to_server_markers`).
+8. Sources that copy each other count as one (:func:`_group`): IntroDB and TheIntroDB, an importer plugin's copy and the
+   database it imports, season audio and the previous season's.
+9. An intro and a recap that overlap by more than 5 s are both left out, or only a chapter's recap where season audio
+   overruled the file's intro chapter (:func:`_apply_overlap_demotions`).
+10. A preview that overlaps the credits by more than 10 s is left out (:func:`_apply_overlap_demotions`).
+11. A type nothing decides has no marker, and the reason says why. ``Marker.decided_by`` names the sources that supplied
+    an edge and those that agree with them.
+12. Online times from a release at the other speed of a PAL speed-up are read on this file's clock
+    (:func:`_on_file_clock`).
+13. An agreed intro's or recap's end comes from a source that reads this file, when one agrees
+    (:func:`_compose_cluster`).
+14. An IntroDB or TheIntroDB intro as long as season audio's but elsewhere in the file is another release's, and counts
+    for nothing (:func:`_without_another_releases_intro`).
+15. A file replaced by one of the same length keeps its marker of a type nothing answers for (``carry_over``).
+16. A rule change alone never takes a published marker off (:func:`keep_published`).
+
+The order they apply in, with the stages that have no number:
+
+- The answers: a server's marker made for an earlier file is dropped, a listed intro moves to where the season's files
+  play it (:func:`_moved_listings`), and the sound other episodes share with a listed opening joins as season audio's
+  (``DecisionContext.heard_opening``).
+- Each type by itself (:func:`_decide_types`): the lock (1), or the sane answers (2, 12, 14), for credits with an early
+  start two sources agree on (:func:`_confirmed_early_credits`) and one start per source
+  (:func:`_for_the_start_rules`). Then a chapter, agreeing sources or one source decide (:func:`_decide_type`: 3 to 8
+  and 13), or the part of an intro two sources share (:func:`_part_both_have`).
+- The types against each other (9, 10), and what settles agreeing sources that contradict a chapter or each other
+  (:func:`_settle_a_contradiction`).
+- Decided credits and previews: a server's later start (7), the sections credit text read (:func:`_credit_sections`) and
+  a server's later ones (:func:`_server_sections_after`).
+- An intro still undecided: a confirmed short opening (:func:`_decide_short_opening`), and only then what settles its
+  contradiction.
+- The pipeline then asks for an intro after 35 % of the file (:func:`late_intro`) and applies rules 16 and 15.
 
 Every result depends only on the set of candidates, never on the order they arrive in.
 """
