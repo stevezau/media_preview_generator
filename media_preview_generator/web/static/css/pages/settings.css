@@ -1,6 +1,12 @@
-/* Settings page. Rows, section cards, week graphs and danger zones are scoped to .settings-page so nothing leaks to
- * other pages. Shared tokens (--inset, --line, --muted, --faint, --ok, --bad, --t-*) come from style.css; the two
- * below are the only ones this page defines itself. */
+/* Settings page, plus two parts that other pages load this file for. A rule that does not start with .settings-page
+ * applies on those pages too, so check them when you change one, and start a new Settings-only rule with .settings-page.
+ *  - Nodes uses the sidebar: .settings-layout, .settings-sidebar, .settings-nav-group, .nav-state-dot and
+ *    .settings-mobile-nav.
+ *  - Setup uses the device rows (.gpu-*), the hint lines and the worker group editor with its setting rows, day chips and
+ *    week graph (.wg-*, .week-*, .wkg-*, .setting-row, .sr-*, .day-*, .ed-*, .apply-*). The editor's box carries
+ *    .settings-page there, so the scoped rules for controls reach it as well.
+ * Shared tokens (--inset, --line, --muted, --faint, --ok, --bad, --t-*) come from style.css; the three below are the
+ * only ones this page defines itself. */
 .settings-page {
     --settings-nav-h: 3.5rem;
     --settings-panel: var(--bs-card-bg, var(--bs-body-bg));
