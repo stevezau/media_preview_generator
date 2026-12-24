@@ -153,7 +153,14 @@ class NodeStoppingError(NodeUnreachableError):
 
 class NodeRateLimitedError(NodeUnreachableError):
     """The node asks this app's address to wait (429): too many wrong keys came from it, maybe from something else
-    sharing it. The key wasn't compared and nothing ran, so this is a wait, not a refused key."""
+    sharing it. The key wasn't compared and nothing ran, so this is a wait, not a refused key.
+
+    Args:
+        message: What went wrong, in plain words.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, reason=UNREACHABLE_RATE_LIMITED)
 
 
 class NodeTimeoutError(NodeUnreachableError):

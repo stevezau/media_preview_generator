@@ -31,11 +31,13 @@ from media_preview_generator.nodes.client import (
     NodeClient,
     NodeError,
     NodeProtocolError,
+    NodeRateLimitedError,
     NodeRequestError,
     NodeStoppingError,
     NodeTaskDeletedError,
     NodeTimeoutError,
     NodeUnreachableError,
+    unreachable_advice,
 )
 from tests.nodes.fake_answers import fake_answer
 from tests.nodes.slow_answers import answering_late, dripping_server, headers_dripping_server
@@ -489,6 +491,15 @@ class TestAStartAfterItsDelete:
         client = NodeClient(NodeAddress("http://node:9494", "k"), session=session)
         with pytest.raises(NodeTaskDeletedError, match="deleted"):
             client.start_task({"op": "x"})
+
+
+class TestAnAddressHeldBack:
+    def test_a_429_says_why_so_its_advice_is_to_wait(self):
+        with pytest.raises(NodeRateLimitedError) as raised:
+            _answering(429, b"{}").info()
+        assert raised.value.reason == client_mod.UNREACHABLE_RATE_LIMITED
+        advice = unreachable_advice(raised.value.reason, "http://node:9494")
+        assert advice.startswith("The node is holding back requests from this address after too many wrong keys.")
 
 
 class _Answer(BaseHTTPRequestHandler):
