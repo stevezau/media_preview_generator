@@ -77,8 +77,22 @@ def _read_uint32(f: BinaryIO, path: str) -> int:
     return struct.unpack("<I", data)[0]
 
 
+def _read_frame(f: BinaryIO, metadata: BifMetadata, index: int) -> bytes:
+    """Read one frame's JPEG, raising ValueError when the file ends before it or the index gives it no bytes."""
+    size = metadata.frame_sizes[index]
+    f.seek(metadata.frame_offsets[index])
+    # read(-1) would return the rest of the file, so a size the index can't mean is never passed on.
+    jpeg = f.read(size) if size > 0 else b""
+    if not jpeg or len(jpeg) != size:
+        raise ValueError(f"Not a valid BIF file (frame {index} is cut short): {metadata.path}")
+    return jpeg
+
+
 def read_bif_metadata(path: str) -> BifMetadata:
     """Parse BIF header and index table without loading image data.
+
+    Checks the header and the index only: a file cut short in its image data still reads here, so a damaged preview
+    can be told apart and deleted. Reading one of its missing frames raises.
 
     Args:
         path: Absolute path to a .bif file.
@@ -88,7 +102,7 @@ def read_bif_metadata(path: str) -> BifMetadata:
 
     Raises:
         FileNotFoundError: If the file does not exist.
-        ValueError: If the file is not a valid BIF file, a truncated one included.
+        ValueError: If the header or index is not a valid BIF's, a truncated one included.
 
     """
     file_size = os.path.getsize(path)
@@ -151,6 +165,11 @@ def unpack_bif_to_jpegs(bif_path: str, out_dir: str) -> int:
     Returns:
         Number of frames written. Zero when the BIF was empty (treated by
         the caller as a cache miss).
+
+    Raises:
+        FileNotFoundError: If the file does not exist.
+        ValueError: If the file is not a valid BIF file, one cut short in its image data included. Frames before the
+            damaged one are already in ``out_dir``.
     """
     metadata = read_bif_metadata(bif_path)
     if metadata.frame_count <= 0:
@@ -158,10 +177,7 @@ def unpack_bif_to_jpegs(bif_path: str, out_dir: str) -> int:
 
     with open(bif_path, "rb") as f:
         for idx in range(metadata.frame_count):
-            offset = metadata.frame_offsets[idx]
-            size = metadata.frame_sizes[idx]
-            f.seek(offset)
-            jpeg = f.read(size)
+            jpeg = _read_frame(f, metadata, idx)
             out_path = os.path.join(out_dir, f"{idx + 1:05d}.jpg")
             with open(out_path, "wb") as out:
                 out.write(jpeg)
@@ -182,7 +198,7 @@ def read_bif_frame(path: str, index: int, metadata: BifMetadata | None = None) -
 
     Raises:
         IndexError: If index is out of range.
-        ValueError: If the file is not a valid BIF file, a truncated one included.
+        ValueError: If the file is not a valid BIF file, or ends before the end of this frame.
 
     """
     if metadata is None:
@@ -191,9 +207,5 @@ def read_bif_frame(path: str, index: int, metadata: BifMetadata | None = None) -
     if index < 0 or index >= metadata.frame_count:
         raise IndexError(f"Frame index {index} out of range (0..{metadata.frame_count - 1})")
 
-    offset = metadata.frame_offsets[index]
-    size = metadata.frame_sizes[index]
-
     with open(path, "rb") as f:
-        f.seek(offset)
-        return f.read(size)
+        return _read_frame(f, metadata, index)
