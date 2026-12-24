@@ -193,7 +193,7 @@ Which servers need the media mounted `:rw`:
 - **Jellyfin, default layout:** yes. Previews are written next to each video (`<video>.trickplay/`).
 - **Jellyfin, off-media mode:** no. Previews go into Jellyfin's config folder instead, which needs the Media Preview Bridge plugin and Jellyfin's config folder mounted read-write here. See [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder).
 
-With a `:ro` media mount, Emby and default-layout Jellyfin can't save anything. Each file fails for that server with "Could not write preview file: … Read-only file system" in the job's per-server result and in the logs. These files are not retried, so fix the mount and run the job again with **Regenerate all**. Other servers that have the same file are not affected. No setup check warns about this in advance. A Jellyfin-only or Emby-only setup doesn't need `/plex`.
+With a `:ro` media mount, Emby and default-layout Jellyfin can't save anything. Each file fails for that server with "Could not write preview file: … Read-only file system" in the job's per-server result and in the logs. These files are not retried, so fix the mount and run the job again with **Missing only**. Other servers that have the same file are not affected. No setup check warns about this in advance. A Jellyfin-only or Emby-only setup doesn't need `/plex`.
 
 ---
 
@@ -862,7 +862,7 @@ Run Media Preview Generator in Docker with your GPU passed through. It decodes e
 ## Setup
 
 1. Run the container with your GPU passed through ([Getting started](https://mediapreviewgenerator.dev/getting-started/#gpu-acceleration)). Then add a GPU worker group in **Settings → Workers**. To use a GPU in another machine, add it as a [worker node](https://mediapreviewgenerator.dev/remote-nodes/).
-2. Mount the media folder read-write. The BIF is written beside each video, so a `:ro` mount makes every write fail with "permission denied". Set `PUID` and `PGID` to a user that can write there. Emby doesn't need the `/plex` mount.
+2. Mount the media folder read-write. The BIF is written beside each video, so a `:ro` mount makes every write fail with "Read-only file system". Set `PUID` and `PGID` to a user that can write there, or writes fail with "permission denied". Emby doesn't need the `/plex` mount.
 3. Add the Emby server in the setup wizard or under **Servers**, with the server URL plus a username and password, or an API key.
 4. Add path mappings if Emby and the container see the media at different paths ([Path mappings](https://mediapreviewgenerator.dev/reference/#path-mappings)).
 5. Open the server's **Setup Health** tab. It recommends turning off Emby's own scan-time thumbnail extraction and chapter-image extraction, so Emby doesn't repeat the work, and turning on real-time monitoring, so new files are noticed quickly. Each is one click ([details](https://mediapreviewgenerator.dev/guides/previews-readiness/#vendor-extraction)).
