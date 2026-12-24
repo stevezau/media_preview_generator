@@ -2474,8 +2474,8 @@ How a file is decided:
 - Answers fail the sanity checks if an intro runs to the end of the file, or credits start before the last 25%. On an
   episode under 30 minutes, credit text and an online database that agree on a credits start may place it anywhere in the
   part searched for credit text.
-- An intro that starts after 35% of the file needs two separate proofs, and has to end before the credits. It may run
-  into the credits, or overlap the recap, by up to 5 seconds. A recap that starts after 35% fails the sanity checks.
+- An intro that starts after 35% of the file needs two separate proofs. It may end up to 5 seconds into the credits, and
+  overlap the recap by up to 5 seconds. A recap that starts after 35% fails the sanity checks.
   - A proof is one of these: IntroDB or TheIntroDB (they count as one), SkipDB, the file's own "Intro" chapter, a
     server's own marker, the same sound in the show's other episodes (in at least three, or in two that have it as
     their own intro), or a title card with only the show's name on screen. An intro that rests on the card has to end
@@ -2668,7 +2668,7 @@ Season audio compares an episode with the other episodes of its season.
     play another song, it is enough that two episodes' intros are as long and end with the same sound at the listed end.
     A shorter sound of 3 seconds or more counts when most of the season's other episodes play it, at least three of them,
     and the listing starts 20 seconds or more into the file. When that sound runs past what is listed, the app compares
-    30 seconds either side and takes all of it;
+    30 seconds either side of the listing and uses all of the sound they share;
   - the show's name is on screen in this episode during what is listed, or just after it. The intro is then that title
     card. The worker reads those frames only when the sound doesn't tell.
 - When an online database or the file's "Intro" chapter lists an intro after 35% of the file or past its first 15

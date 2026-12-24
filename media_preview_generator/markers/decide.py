@@ -244,6 +244,8 @@ LATE_NAME_REASON = "the show's name is on screen where an intro is listed"
 # A title card this close before the credits is the end title (Foe: the name, then the credits; The Bad Guy S01E01: the
 # name, the next episode's trailer, then the credits).
 END_TITLE_BEFORE_CREDITS_MS = 120_000
+# A late intro may run this far into the credits: the sources that say where each is differ by a few seconds.
+LATE_INTRO_PAST_CREDITS_MS = 5_000
 # An intro whose every answer is refused only for starting after 35% of the file, and nothing else proves it.
 LATE_NEEDS_PROOF_REASON = "an intro after 35% of the file needs a second proof"
 # Two answers of different groups whose starts and ends are both this close are one proof: one database copied the
@@ -2720,7 +2722,7 @@ def late_intro(
     late = [c for c in pool if starts_late(c.start_ms, ctx.duration_ms)]
     by_sound = _heard_late_intro(late, heard, ctx)
     found = by_sound or _paired_late_intro(pool, late, anywhere)
-    past_credits_ms = INTRO_RECAP_MAX_OVERLAP_MS
+    past_credits_ms = LATE_INTRO_PAST_CREDITS_MS
     if found is None:
         found, past_credits_ms = _heard_late_intro(late, named, ctx, LATE_NAME_REASON), -END_TITLE_BEFORE_CREDITS_MS
     if found is None:

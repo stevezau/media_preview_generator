@@ -3659,8 +3659,7 @@ def _listed_online(rec: FileRecord, evidence: Iterable[Candidate]) -> list[Candi
 
 def _listed_now(ctx: PipelineContext, rec: FileRecord) -> list[Candidate]:
     """:func:`_listed_online` of the file's stored answers, by the enabled sources."""
-    enabled = ctx.settings.ordered_enabled_sources()
-    return _listed_online(rec, (c for c in ctx.store.get_evidence(rec.id) if c.source.value in enabled))
+    return _listed_online(rec, _enabled_evidence(ctx, rec))
 
 
 def _listed_to_read(ctx: PipelineContext, rec: FileRecord, *, late: bool) -> list[Candidate]:
