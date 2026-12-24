@@ -131,8 +131,7 @@ class TestLiveJobLifecycle:
                 f"Real backend never emitted job_completed or job_failed for {job_id} within 30s. "
                 f"Captured events: {captured}"
             )
-            # The terminal event payload must include the SAME job id (drift
-            # would mean the dashboard's removeActiveJob() never fires).
+            # The terminal event payload must include the SAME job id, or the page can't match it to its row.
             assert terminal_event["data"]["id"] == job_id
         finally:
             client.disconnect()
@@ -147,12 +146,12 @@ class TestLiveJobLifecycle:
         stats = stats_resp.json()
         assert stats.get("total", 0) >= 1, f"Real /api/jobs/stats says total=0 after a job completed: {stats}"
 
-    def test_dashboard_active_jobs_panel_clears_after_completion(
+    def test_dashboard_shows_the_finished_jobs_final_status(
         self,
         shared_backend_page: Page,
         shared_backend_app: tuple[str, str],
     ) -> None:
-        """After job_completed, the active-jobs container should NOT keep showing the job."""
+        """Once the backend finishes a job, the Dashboard's queue row says how it ended."""
         app_url, _ = shared_backend_app
 
         shared_backend_page.goto(f"{app_url}/")
@@ -190,16 +189,8 @@ class TestLiveJobLifecycle:
             "This is the bug class the user complained about: jobs stuck forever."
         )
 
-        # Now the dashboard's active-jobs panel must NOT permanently show this
-        # job ID after `removeActiveJob(id)` has run. The badge text returns
-        # to "No active jobs" when the panel is empty.
-        # Allow a few SocketIO ticks for the DOM update to propagate.
-        try:
-            expect(shared_backend_page.locator(f"#active-job-{job_id}")).to_have_count(0, timeout=5000)
-        except AssertionError:
-            # Surface the captured DOM state so we can diagnose.
-            html = shared_backend_page.locator("#activeJobsContainer").inner_html()
-            raise AssertionError(
-                f"Dashboard #activeJobsContainer still renders job {job_id} after backend "
-                f"reported terminal status {final_status!r}. Container HTML: {html[:500]}"
-            ) from None
+        # A finished job leaves the default Unfinished list, so look for its row among all jobs: checking only that
+        # it left would also pass if the row had never been drawn.
+        shared_backend_page.locator("#jobStatusFilter").select_option("")
+        row = shared_backend_page.locator(f"#job-row-{job_id}")
+        expect(row.locator(".status-dot")).to_have_text(final_status.capitalize(), timeout=10000)

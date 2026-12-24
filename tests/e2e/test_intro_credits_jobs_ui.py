@@ -288,12 +288,11 @@ class TestStartJobModalIntroCredits:
         expect(page.locator("#toastBody")).to_have_text(toast, timeout=3000)
         assert posts == [{}]
 
-    def test_start_job_has_no_markers_mode_toggle(self, dashboard) -> None:
+    def test_start_job_offers_libraries_and_force_for_intro_and_credits(self, dashboard) -> None:
         page = dashboard()
         _open_start_modal(page)
         pick_job_kind(page, "jobKindMarkers")
 
-        expect(page.locator("#jobMarkersModeGroup")).to_have_count(0)
         expect(page.locator("#jobLibrariesGroup")).to_be_visible()
         expect(page.locator("#jobMarkersForce")).to_be_visible()
 

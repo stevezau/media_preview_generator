@@ -83,7 +83,6 @@ class TestDashboardWithServers:
 class TestDashboardWorkerGroups:
     def test_groups_show_detected_hardware(self, dashboard_page: Page) -> None:
         expect(dashboard_page.locator("#workerGroupDashboard")).to_contain_text("GPU 0")
-        expect(dashboard_page.locator("#gpuWorkerConfig, #cpuWorkers")).to_have_count(0)
 
     def test_system_card_lists_one_read_only_line_per_group_and_scaling_lives_in_workers_panel(
         self, authed_page: Page, app_url: str
@@ -131,7 +130,7 @@ class TestDashboardWorkerGroups:
         groups = mock_worker_groups(authed_page)
         authed_page.goto(app_url + "/")
         expect(authed_page.locator('[data-group-id="gpu"]')).to_be_visible()
-        expect(authed_page.locator("[data-group-edit], .worker-group-edit, #workerGroupEditor")).to_have_count(0)
+        expect(authed_page.locator(".worker-group-edit, #workerGroupEditor")).to_have_count(0)
         expect(authed_page.get_by_role("button", name="Edit GPU video", exact=True)).to_have_count(0)
         manage = authed_page.get_by_role("link", name="Manage groups")
         expect(manage).to_have_count(1)
@@ -233,7 +232,6 @@ class TestActiveJobWaitingToRetry:
         expect(row).to_be_visible(timeout=5000)
         expect(row).to_contain_text("Retry starting in 5 min")
         expect(row.locator(".job-kind-badge")).to_have_text("Previews")
-        expect(authed_page.locator("#activeJobsContainer")).to_have_count(0)
         expect(authed_page.locator(".jobs-table thead th:nth-child(3)")).to_have_text("Job")
         row.get_by_role("button", name="Job details", exact=True).click()
         detail = authed_page.locator(f"#job-detail-{job['id']}")

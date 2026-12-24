@@ -18,6 +18,9 @@ import time
 
 import pytest
 import requests
+from playwright.sync_api import Page, expect
+
+from .conftest import accept_app_confirm
 
 _AUTH_HEADERS = {"X-Auth-Token": "e2e-test-token"}
 _AUTH_JSON_HEADERS = {"X-Auth-Token": "e2e-test-token", "Content-Type": "application/json"}
@@ -74,7 +77,7 @@ class TestCancelKillRunningJob:
         that without 5xx, and the job must end terminal one way or another.
 
         The strict cancel-vs-fail discrimination only matters when there's
-        actual work in flight; covered by the running-card test below.
+        actual work in flight; the last test holds the job first.
         """
         app_url, _ = shared_backend_app
 
@@ -152,45 +155,26 @@ class TestCancelKillRunningJob:
             f"Cancel endpoint did not record the 'Cancellation requested by user' log line. Logs were: {joined[:500]}"
         )
 
-    def test_cancel_via_dashboard_button_removes_active_card(
+    def test_cancel_button_on_the_row_cancels_a_held_job(
         self,
-        shared_backend_page,
+        shared_backend_page: Page,
         shared_backend_app: tuple[str, str],
     ) -> None:
-        """Clicking the dashboard cancel button on an active card removes it.
-
-        The dashboard's `cancelJob()` POSTs to /api/jobs/<id>/cancel then
-        calls loadJobs() — which filters out non-running jobs from the
-        active panel. This test exercises the full chain by hitting the
-        cancel endpoint and asserting the card disappears.
-        """
-        from playwright.sync_api import expect
-
+        """The row's own Cancel button, through the confirmation, to a row that says Cancelled."""
         app_url, _ = shared_backend_app
 
+        # Held by Pause all, the job can't finish (or fail) before the click.
+        paused = requests.post(f"{app_url}/api/processing/pause", headers=_AUTH_HEADERS, timeout=_API_TIMEOUT)
+        assert paused.ok, paused.text
         shared_backend_page.goto(f"{app_url}/")
-        shared_backend_page.wait_for_load_state("domcontentloaded")
-        shared_backend_page.wait_for_function("() => typeof io === 'function'", timeout=5000)
-
         job_id = _post_manual_job(app_url, "/tmp/cancel_button_target.mkv")
+        row = shared_backend_page.locator(f"#job-row-{job_id}")
+        expect(row.locator(".status-dot")).to_have_text("Paused", timeout=10000)
 
-        cancel_resp = requests.post(
-            f"{app_url}/api/jobs/{job_id}/cancel",
-            headers=_AUTH_HEADERS,
-            timeout=_API_TIMEOUT,
-        )
-        assert cancel_resp.status_code in (200, 201)
+        row.locator('[aria-label="Cancel job"]').click()
+        accept_app_confirm(shared_backend_page)
 
-        # Trigger a refresh — the dashboard's loadJobs() polls every 5s but
-        # we can call it directly to avoid the wait. The page is already on /.
-        shared_backend_page.evaluate("if (typeof loadJobs === 'function') loadJobs();")
-
-        # Active panel must NOT keep showing this job ID after cancel.
-        # The card id is `active-job-<jid>` per app.js line 1927.
-        try:
-            expect(shared_backend_page.locator(f"#active-job-{job_id}")).to_have_count(0, timeout=10000)
-        except AssertionError:
-            html = shared_backend_page.locator("#activeJobsContainer").inner_html()
-            raise AssertionError(
-                f"Dashboard #activeJobsContainer still renders cancelled job {job_id}. Container HTML: {html[:500]}"
-            ) from None
+        expect(row).to_have_count(0, timeout=10000)
+        shared_backend_page.locator("#jobStatusFilter").select_option("")
+        expect(row.locator(".status-dot")).to_have_text("Cancelled")
+        assert _wait_for_status(app_url, job_id, {"cancelled"}, timeout_s=10) == "cancelled"

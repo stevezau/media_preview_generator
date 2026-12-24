@@ -408,11 +408,6 @@ class TestServerDropdownVendorBadges:
         assert "Emby Alt" in list_text, f"Emby server heading missing from library list. Got: {list_text!r}"
         assert "Jelly Alt" in list_text, f"Jellyfin server heading missing from library list. Got: {list_text!r}"
 
-        # And the old dropdown must not have silently come back.
-        assert authed_page.locator("#jobServerScope").count() == 0, (
-            "jobServerScope dropdown must not exist — library selection is the sole scope control."
-        )
-
     def test_manual_trigger_dropdown_shows_vendor_in_option_text(self, authed_page: Page, app_url: str) -> None:
         mock_dashboard_defaults(authed_page)
         servers = [

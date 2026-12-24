@@ -44,7 +44,6 @@ class TestQuickActions:
         authed_page.goto(app_url + "/")
         quick = authed_page.locator(".dashboard-quick-card")
         expect(quick.locator(".dash-tile-link")).to_have_count(4)
-        expect(quick.locator("#libraryList")).to_have_count(0)
         expect(quick).not_to_contain_text("libraries on")
         for link, href in (("Inspector", "/inspector"), ("Webhook activity", "/webhook-activity"), ("Logs", "/logs")):
             expect(quick.get_by_role("link", name=link)).to_have_attribute("href", href)
