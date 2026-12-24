@@ -220,7 +220,7 @@ class TestServersAPIIntegration:
 
     def test_servers_list_endpoint_returns_a_list(self, app_url: str, auth_token: str):
         # Use requests (not page.request) to avoid the Playwright Python↔Node
-        # IPC stall under -n auto. Same pattern as the canary fix.
+        # IPC stall under parallel load. Same pattern as the canary fix.
         response = requests.get(
             f"{app_url}/api/servers",
             headers={"X-Auth-Token": auth_token},

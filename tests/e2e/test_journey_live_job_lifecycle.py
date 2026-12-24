@@ -48,7 +48,7 @@ class TestLiveJobLifecycle:
 
         Uses a python-socketio client (not Playwright-driven browser
         observation) so the subscription doesn't go through Playwright's
-        Python↔Node IPC pipe — the pipe stalls under ``-n auto`` and
+        Python↔Node IPC pipe — the pipe stalls under parallel load and
         crashes xdist workers. The contract we're verifying (server
         emits ``job_created`` + a terminal event) is identical regardless
         of which client receives it.

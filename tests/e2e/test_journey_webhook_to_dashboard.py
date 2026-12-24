@@ -79,7 +79,7 @@ class TestWebhookToDashboard:
         # Observe job creation via /api/jobs polling instead of browser-side
         # SocketIO subscription. Each page.evaluate() roundtrip uses the
         # Playwright Python↔Node IPC pipe; polling that pipe in a loop is
-        # what crashed xdist workers under -n auto. The SocketIO emit
+        # what crashed xdist workers under parallel load. The SocketIO emit
         # itself is verified in test_journey_live_job_lifecycle.py — here
         # we only need to observe that a job materialised, which the
         # backend's /api/jobs response gives us directly.
@@ -201,7 +201,7 @@ class TestWebhookToDashboard:
 
         # POST the webhook and DO NOT call fire-now. Observe via /api/jobs
         # polling — no browser SocketIO subscription (would crash xdist
-        # workers under -n auto via Playwright IPC).
+        # workers under parallel load via Playwright IPC).
         webhook_path = "/data/TV/Show Two/S02E03.mkv"
         resp = _post_sonarr_webhook(
             app_url,

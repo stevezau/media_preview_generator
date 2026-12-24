@@ -167,7 +167,7 @@ class TestPauseResumeScan:
         Uses a python-socketio client (not Playwright-driven browser
         observation) so the SocketIO subscription doesn't go through
         the Playwright Python↔Node IPC pipe — the pipe stalls under
-        ``-n auto`` parallelism and crashes the xdist worker. The
+        parallel load and crashes the xdist worker. The
         contract we're verifying (server emits event on pause/resume)
         is identical regardless of which client receives it.
         """

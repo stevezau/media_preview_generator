@@ -20,8 +20,8 @@ import requests
 # the swap-from-page.request was a single audit point.
 #
 # Why ``requests`` instead of ``page.request``: ``page.request.post()``
-# routes through Playwright's Python ↔ Node IPC pipe; under ``-n auto``
-# parallel-test load the pipe scheduler stalls and the un-tunable 30 s
+# routes through Playwright's Python ↔ Node IPC pipe; under parallel load
+# the pipe scheduler stalls and the un-tunable 30 s
 # timeout fires (~33 % failure rate, proven by side-by-side probe).
 # These backend calls don't need browser cookie state (auth is via
 # ``X-Auth-Token`` header), so ``requests`` is the correct client.
@@ -229,7 +229,7 @@ class TestScheduleRunNow:
         ``job_created`` via a Playwright-driven SocketIO subscription
         (page.goto + page.evaluate + page.wait_for_function), but
         every Playwright call routes through the Python ↔ Node IPC
-        pipe and under ``-n auto`` parallelism that pipe stalls,
+        pipe and under parallel load that pipe stalls,
         crashing the xdist worker on a 60 s timeout. The test's
         *contract* is "a job materialises" — i.e. it appears in the
         backend's /api/jobs response. Polling that endpoint via
