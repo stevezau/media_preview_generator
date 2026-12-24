@@ -30,6 +30,7 @@
     const TYPE_LABELS = { intro: 'Intro', credits: 'Credits', recap: 'Recap', preview: 'Preview' };
     const TYPE_WORDS = { intro: 'intro', credits: 'credits', recap: 'recap', preview: 'preview' };
     const TYPE_PLURALS = { intro: 'intros', credits: 'credits', recap: 'recaps', preview: 'previews' };
+    const TYPE_NOUNS = { intro: 'an intro', credits: 'credits', recap: 'a recap', preview: 'a preview' };
     const VENDOR_TILES = { plex: 'P', jellyfin: 'J', emby: 'E' };
     const VENDOR_NAMES = { plex: 'Plex', jellyfin: 'Jellyfin', emby: 'Emby' };
     // Each source's name and what it is, in the words of the "How it was decided" card. The third entry is how a
@@ -401,7 +402,7 @@
         try {
             res = await getJson('/api/media/search?' + params.toString());
         } catch (e) {
-            if (seq === state.searchSeq) showMessage(`Search failed: ${e.message}`, 'text-danger');
+            if (seq === state.searchSeq) showMessage(`Couldn't search: ${e.message}`, 'text-danger');
             return;
         }
         if (seq !== state.searchSeq) return;
@@ -3188,7 +3189,7 @@
         const text = el('div');
         const title = el('div', 'insp-adjust-note-title');
         title.append(dot(tone(type)), `${TYPE_LABELS[type]} · not found`);
-        text.append(title, el('div', 'insp-small', `No ${TYPE_WORDS[type]} was found. Add one and move its edges to where it is.`));
+        text.append(title, el('div', 'insp-small', `No ${TYPE_WORDS[type]} ${type === 'credits' ? 'were' : 'was'} found. Add one and move its edges to where it is.`));
         const b = button(`Add ${TYPE_WORDS[type]}`, 'btn insp-btn', function () {
             const dur = duration();
             // Round starting times, never something a source would answer, so they can't be read as a finding
@@ -3582,7 +3583,7 @@
             case 'overlaps': return `Not sent: it overlaps the ${TYPE_WORDS[detail] || detail}, and TheIntroDB takes no overlapping sections.`;
             case 'out_of_range':
                 if (detail === 'start') return `Not sent: TheIntroDB reads ${word} that start at 0:00 as none.`;
-                return `Not sent: TheIntroDB takes ${article} ${word} of 5 s to ${SHARE_MAX[type] || '30 min'}.`;
+                return `Not sent: TheIntroDB takes ${TYPE_NOUNS[type] || word} of 5 s to ${SHARE_MAX[type] || '30 min'}.`;
             case 'several_spans': return 'Not sent: this app sends one section of each type.';
             default: return '';
         }
