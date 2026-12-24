@@ -113,7 +113,8 @@
         }
 
         function syncDot() {
-            if (dot && badge) dot.hidden = badge.textContent.trim() === 'off';
+            // No state yet means the schedule hasn't been read.
+            if (dot && badge) dot.hidden = !badge.dataset.state || badge.dataset.state === 'off';
         }
 
         windows.addEventListener('input', paint);

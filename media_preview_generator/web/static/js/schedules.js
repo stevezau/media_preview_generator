@@ -16,10 +16,7 @@
 //     helpers; private but kept on window so tests + future callers can
 //     reuse them.
 //
-// External dependencies (resolved at call time via window globals defined
-// in app.js): schedules, libraries, escapeHtml, showEditScheduleModal
-// (from schedule_modal.js), toggleSchedule, runScheduleNow, deleteSchedule.
-// Loaded AFTER schedule_modal.js in base.html so those refs resolve.
+// base.html loads app.js and schedule_modal.js before this file.
 // =========================================================================
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -684,6 +681,7 @@ function _refreshQuietHoursBadge() {
     const qh = window._quietHoursConfig || {};
     const windows = Array.isArray(qh.windows) ? qh.windows : [];
     if (!qh.enabled || windows.length === 0) {
+        badge.dataset.state = 'off';
         badge.textContent = 'off';
         badge.className = 'badge bg-secondary';
         badge.title = qh.enabled
@@ -692,6 +690,7 @@ function _refreshQuietHoursBadge() {
         return;
     }
     const pausedNow = !!qh.currently_in_quiet_window;
+    badge.dataset.state = pausedNow ? 'paused' : 'scheduled';
     if (pausedNow) {
         badge.textContent = 'paused now';
         badge.className = 'badge bg-warning text-dark';
