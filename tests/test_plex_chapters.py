@@ -15,7 +15,7 @@ import pytest
 from PIL import Image
 
 from media_preview_generator.markers.publishers import plex_chapters, plex_db
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
+from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, DatabaseBusyError
 from media_preview_generator.markers.publishers.plex_chapters import (
     ChapterError,
     LocalChapters,
@@ -117,6 +117,21 @@ def test_register_changes_only_existing_chapter_thumb_urls_and_is_idempotent(bac
     assert before[2] == after[2]
     backend.register(read(backend), revisions, VERSION, deadline=time.monotonic() + 3)
     assert rows(backend) == after
+
+
+def test_a_busy_lock_check_stays_a_busy_database(backend, monkeypatch):
+    """A passing lock is worth another try; as an ordinary refusal it reads like a folder to fix."""
+    busy = "Another task is still using this Plex database; trying again on the next job"
+
+    def gave_up(*_a, **_kw):
+        raise DatabaseBusyError(busy, state=Capability.UNREACHABLE)
+
+    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", gave_up)
+    with pytest.raises(DatabaseBusyError) as caught:
+        read(backend)
+    assert (str(caught.value), caught.value.state) == (busy, Capability.UNREACHABLE)
+    report = backend.capability(MACHINE, VERSION, deadline=time.monotonic() + 3)
+    assert (report.state, report.message, report.details) == (Capability.UNREACHABLE, busy, {"db_busy": True})
 
 
 @pytest.mark.parametrize(

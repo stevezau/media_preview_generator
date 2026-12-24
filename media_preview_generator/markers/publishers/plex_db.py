@@ -448,6 +448,21 @@ def report_of_failure(exc: PublishError, default: Capability, details: dict | No
     return CapabilityReport(exc.state or default, str(exc), {**(details or {}), **busy})
 
 
+def raise_unless_ready(report: CapabilityReport) -> None:
+    """Raise a failed check's report as the failure it stands for: the inverse of :func:`report_of_failure`.
+
+    Args:
+        report: What the check found.
+
+    Raises:
+        DatabaseBusyError: The check gave up on a busy database, so the caller tries again later.
+        PublishError: The check found another problem, whose state it carries.
+    """
+    if not report.ready:
+        failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
+        raise failure(report.message, state=report.state)
+
+
 def beside_another_plex(url: str, server_name: str, written: str, name: str = "") -> str:
     """The refusal of a Plex database node beside a different Plex than the server (a mistyped address).
 
@@ -2684,11 +2699,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         rating_key = _rating_key(item_id)
         deadline = self._db_deadline()
         # capability() is cached per job; these checks (lock probe included) guard every write on their own.
-        local = self._local_checks(deadline=deadline)
-        if not local.ready:
-            # A lock probe that gave up on a busy database stays one, so the job retries the file.
-            failure = DatabaseBusyError if local.details.get("db_busy") else PublishError
-            raise failure(local.message, state=local.state)
+        raise_unless_ready(self._local_checks(deadline=deadline))
         item = self._db.read_item(rating_key, deadline=deadline)
         if not item.exists:
             raise ItemNotFoundError(f"Plex item {rating_key} not found in the database")
@@ -2784,10 +2795,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         rating_key = _rating_key(item_id)
         deadline = self._db_deadline()
         report = self._db.file_checks(deadline=deadline)
-        report = self._another_plexs_agent(report) or report
-        if not report.ready:
-            failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
-            raise failure(report.message, state=report.state)
+        raise_unless_ready(self._another_plexs_agent(report) or report)
         item = self._db.read_item(rating_key, deadline=deadline)
         if not item.exists:
             raise ItemNotFoundError(f"Plex item {rating_key} not found in the database")

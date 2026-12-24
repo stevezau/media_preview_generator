@@ -27,7 +27,7 @@ from typing import Any
 from PIL import Image
 
 from ..settings import load_server
-from .base import Capability, CapabilityReport, PublishError
+from .base import Capability, CapabilityReport, DatabaseBusyError, PublishError
 from .plex_db import (
     MIN_PMS_LABEL,
     NEWER_PLEX_HINT,
@@ -40,6 +40,8 @@ from .plex_db import (
     plex_machine_identifier,
     pms_version_refusal,
     publish_error_from_sqlite,
+    raise_unless_ready,
+    report_of_failure,
 )
 from .plex_remote import (
     CHAPTERS_WAIT_FOR_THE_NODE,
@@ -326,10 +328,13 @@ class LocalChapters:
 
     def _file_checks(self, deadline: float) -> None:
         report = self.database.file_checks(deadline=deadline)
-        if not report.ready:
+        try:
             # The refusal travels as its message alone, so a node words it before it is sent.
-            report = node_wording(report) if self._on_node else report
-            raise ChapterError(report.message, code="registration", state=report.state)
+            raise_unless_ready(node_wording(report) if self._on_node else report)
+        except DatabaseBusyError:
+            raise
+        except PublishError as exc:
+            raise ChapterError(str(exc), code="registration", state=exc.state) from exc
 
     def _media_root(self) -> Path:
         """Trust Plex's configured Media relocation, then confine images to that root."""
@@ -348,10 +353,9 @@ class LocalChapters:
             with self.database._database(read_only=True, deadline=deadline) as conn:
                 self._schema(conn)
         except PublishError as exc:
-            return CapabilityReport(exc.state or Capability.UNREACHABLE, str(exc))
+            return report_of_failure(exc, Capability.UNREACHABLE)
         except sqlite3.Error as exc:
-            error = publish_error_from_sqlite(exc)
-            return CapabilityReport(error.state or Capability.UNREACHABLE, str(error))
+            return report_of_failure(publish_error_from_sqlite(exc), Capability.UNREACHABLE)
         return CapabilityReport(
             Capability.READY,
             "Plex chapter registration is ready",
