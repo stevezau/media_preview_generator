@@ -307,6 +307,38 @@
         if (typeof window._disposeBootstrapTooltips === 'function') window._disposeBootstrapTooltips(root);
     }
 
+    // ------------------------------------------------------------------ focus
+
+    const FOCUSABLE = 'a[href], button, input, select, [tabindex]';
+    // The parts of the page that name what a control without an id belongs to.
+    const FOCUS_PARTS = '[data-index], [data-show], [data-path], [data-edge], [data-section], [data-adjust], [data-suggest], [data-add], [data-jump], [data-server-id], [data-source], [data-tile]';
+
+    // What a control is, whichever redraw made it: its id, else its tag and name within the nearest such part. A
+    // control that is such a part itself (a result row) is named by that alone, since its words change.
+    function focusKey(node) {
+        if (node.id) return node.id;
+        const part = node.closest(FOCUS_PARTS);
+        const name = node.getAttribute('aria-label') || (part === node ? '' : node.textContent);
+        return JSON.stringify([part ? Object.assign({}, part.dataset) : null, node.tagName, name]);
+    }
+
+    // Runs a redraw that replaces what is inside ``root`` and puts the focus back on the same control.
+    function keepingFocus(root, redraw) {
+        const held = document.activeElement;
+        if (!held || held === root || !root.contains(held)) {
+            redraw();
+            return;
+        }
+        const key = focusKey(held);
+        const same = function () {
+            return Array.from(root.querySelectorAll(FOCUSABLE)).filter(function (n) { return focusKey(n) === key; });
+        };
+        const at = same().indexOf(held);
+        redraw();
+        const again = same()[at];
+        if (again) again.focus({ preventScroll: true });
+    }
+
     // ----------------------------------------------------------------- search
 
     async function loadServers() {
@@ -447,6 +479,10 @@
     }
 
     function renderResults() {
+        keepingFocus(resultsBox(), drawResults);
+    }
+
+    function drawResults() {
         const box = resultsBox();
         untooltip(box);
         box.hidden = false;
@@ -924,6 +960,10 @@
     // ------------------------------------------------------------------ render
 
     function render() {
+        keepingFocus($('inspFile'), drawFile);
+    }
+
+    function drawFile() {
         const root = $('inspFile');
         if (timeline) timeline.keepScroll();
         untooltip(root);
@@ -2901,7 +2941,8 @@
             }
             if (ms !== value) onSet(ms);
         };
-        input.addEventListener('change', apply);
+        // Tab fires ``change`` before the next control has the focus, so the redraw runs in the task after it.
+        input.addEventListener('change', function () { setTimeout(apply, 0); });
         input.addEventListener('keydown', function (e) {
             if (e.key === 'Enter') {
                 e.preventDefault();
@@ -3334,8 +3375,6 @@
         const toggle = button(`Suggestions (${found.length})`, 'btn insp-btn btn-sm insp-sugg-btn', function () {
             state.adjust.suggest = open ? null : key;
             render();
-            const again = document.querySelector(`[data-suggest="${key}"] .insp-sugg-btn`);
-            if (again) again.focus();
         });
         toggle.setAttribute('aria-expanded', String(open));
         wrap.dataset.suggest = key;
