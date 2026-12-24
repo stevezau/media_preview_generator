@@ -20,6 +20,7 @@ import pytest
 from media_preview_generator.utils import (
     cause_chain,
     format_display_title,
+    get_config_dir,
     is_docker_environment,
     is_windows,
     niced,
@@ -793,6 +794,21 @@ class TestIsWindows:
         """Test detection on POSIX platform (Linux/macOS)."""
         result = is_windows()
         assert result is False
+
+
+class TestGetConfigDir:
+    @pytest.mark.parametrize(
+        ("value", "folder"),
+        [(None, "/config"), ("", "/config"), ("  ", "/config"), ("/srv/mpg", "/srv/mpg")],
+        ids=["unset", "empty", "blank", "set"],
+    )
+    def test_a_blank_variable_means_the_default_folder(self, monkeypatch, value, folder):
+        if value is None:
+            monkeypatch.delenv("CONFIG_DIR", raising=False)
+        else:
+            monkeypatch.setenv("CONFIG_DIR", value)
+
+        assert get_config_dir() == folder
 
 
 class TestIsDockerEnvironment:

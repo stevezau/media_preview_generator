@@ -151,6 +151,15 @@ def format_display_title(title: str, media_type: str, title_max_width: int) -> s
     return display_title
 
 
+def get_config_dir() -> str:
+    """The app's config folder: ``CONFIG_DIR``, or ``/config`` when it is unset or blank. Read on every call.
+
+    It lives here and not in the config package because the Plex database node reads it too, and its image leaves out
+    what importing that package needs.
+    """
+    return os.environ.get("CONFIG_DIR", "").strip() or "/config"
+
+
 def is_docker_environment() -> bool:
     """Check if running inside a Docker container."""
     return (
