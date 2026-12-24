@@ -948,6 +948,31 @@ class TestContradictionsAreSettledLast:
         intro, reason = self._intro(store, media, answers, titles)
         assert intro == [span], reason
 
+    @pytest.mark.parametrize(
+        ("heard", "stale"),
+        [((0, 15_000), False), ((200_000, 240_000), True)],
+        ids=["a-logo", "a-marker-of-an-earlier-file"],
+    )
+    def test_what_does_not_count_as_titles_a_server_has_too_blocks_nothing(
+        self, store, media, monkeypatch, heard, stale
+    ):
+        titles = Candidate(T.INTRO, 320_000, 361_000, Source.SEASON_AUDIO, 1.0, "2/2", shows_name=True)
+        monkeypatch.setattr(pipeline, "known_titles", lambda *_args: titles)
+        monkeypatch.setattr(pipeline, "listed_titles", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(pipeline, "_answered_at_this_version", MagicMock(return_value=True))
+        marker = Candidate(T.INTRO, *heard, Source.SERVER_MARKERS, stale=stale)
+        get_evidence = store.get_evidence
+        monkeypatch.setattr(
+            store,
+            "get_evidence",
+            lambda file_id: [marker if c.source is Source.SERVER_MARKERS else c for c in get_evidence(file_id)],
+        )
+        answers = {Source.SKIPDB: [(320_000, 361_000)], Source.SERVER_MARKERS: [heard]}
+        intro, reason = self._intro(
+            store, media, answers, Candidate(T.INTRO, *heard, Source.SEASON_AUDIO, 0.9, "17/19", shows_name=False)
+        )
+        assert intro == [(320_000, 361_000)], reason
+
     def test_a_listed_opening_the_season_plays_does_not_settle_one(self, store, media, monkeypatch):
         """Alien: Earth S01E03: the listing holds the channel's logos and the start of the titles in the chapter."""
         opening = Candidate(T.INTRO, 0, 20_310, Source.SEASON_AUDIO, 1.0, "3/3", shows_name=True)

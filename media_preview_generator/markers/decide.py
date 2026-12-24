@@ -1054,7 +1054,8 @@ def _backed_starts(suppliers: list[Candidate]) -> list[Candidate]:
 
     One source alone can list the titles from partway in (Cosmos S01E08: 93 s, where two others have 60 and 64 s). A
     server's own marker backs a start as any other does: it can take the skip back to where another source has it, never
-    before that. An importer plugin's copy says nothing its database doesn't.
+    before that. IntroDB and TheIntroDB back each other here, though they count as one source for whether there is an
+    intro. An importer plugin's copy says nothing its database doesn't.
     """
 
     def backs(o: Candidate, c: Candidate) -> bool:

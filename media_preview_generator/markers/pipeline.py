@@ -1597,13 +1597,15 @@ def _decide_over_other_listings(
 
 
 def _heard_where_a_server_has_it(evidence: Iterable[Candidate], duration_ms: int) -> list[Candidate]:
-    """The titles season audio heard in this file that end where one of the servers has its own intro end."""
+    """The titles season audio heard in this file that end where one of the servers has its own intro end. A short
+    opening isn't one: a server marks the logo every episode opens on too."""
     intros = [c for c in evidence if c.type is MarkerType.INTRO and not c.stale]
     ends = [resolve_end_ms(c, duration_ms) for c in intros if c.source is Source.SERVER_MARKERS]
     return [
         c
         for c in intros
         if c.source is Source.SEASON_AUDIO
+        and not is_short_opening(c, duration_ms)
         and any(abs(resolve_end_ms(c, duration_ms) - end) <= INTRO_END_TOLERANCE_MS for end in ends)
     ]
 

@@ -857,6 +857,18 @@ class TestTitlesListedElsewhere:
             _list(store, episodes[0], (300.0, 330.0), source=Source.SERVER_MARKERS)
             assert _look(store, episodes[0], raw) == []
 
+    @pytest.mark.parametrize("stale", [True, False], ids=["of-an-earlier-file", "of-this-file"])
+    def test_a_servers_marker_on_them_saves_reading_them_only_when_it_counts(self, store, episodes, stale):
+        """Law & Order SVU S25E07: Plex's marker was made for the file this one replaced, so it confirms nothing."""
+        raw = {**SEASON_RAW, "sources": [*SEASON_RAW["sources"], {"id": "server_markers", "enabled": True}]}
+        marker = Candidate(MarkerType.INTRO, 120_000, 134_000, Source.SERVER_MARKERS, stale=stale)
+        with self._heard(episodes, {125.0: ["TOP GEAR"]}) as audio:
+            self._undecided(store, episodes)
+            _list(store, episodes[0], self.RECAP_S)
+            store.replace_evidence(store.get_file(episodes[0]).id, Source.SERVER_MARKERS, [marker])
+            assert [(round(start), round(end)) for start, end, _by in _look(store, episodes[0], raw)] == self.TITLES
+        assert len(audio.read) == stale
+
     def test_a_listing_that_comes_later_is_read_against_once(self, store, episodes):
         with self._heard(episodes, {125.0: ["TOP GEAR"]}) as audio:
             self._undecided(store, episodes)
