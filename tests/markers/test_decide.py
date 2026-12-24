@@ -2591,6 +2591,13 @@ def _ref_compose(members, mtype, x, text_start=False):
             )
         ]
         pool = [c for c in confirmed if c not in partial] or confirmed
+        # A start nobody else has within 5 s gives way to one somebody has. An importer's copy doesn't back its source.
+        backed = []
+        for one, other in itertools.permutations(pool, 2):
+            is_copy = S.SERVER_MARKERS_IMPORTED in (one.source, other.source) and _ref_group(one) == _ref_group(other)
+            if one.source != other.source and abs(one.start_ms - other.start_ms) <= 5_000 and not is_copy:
+                backed.append(one)
+        pool = backed or pool
         start, end = max(c.start_ms for c in pool), _ref_end(winner, d)
         edge = [c for c in pool if c.start_ms == start]
     else:
@@ -3833,8 +3840,11 @@ class TestProperties:
                 if not same_sources or _reason_kind(with_servers.reason) != _reason_kind(bare.reason):
                     continue
                 compared += 1
-                assert with_servers.markers[0].start_ms >= bare.markers[0].start_ms, (cands, x)
                 assert with_servers.markers[0].end_ms <= bare.markers[0].end_ms, (cands, x)
+                # The start of an intro or recap can go back to where another source has it, never before that.
+                listed = [c.start_ms for c in cands if c.type is mtype and c.source not in _REF_SERVER]
+                floor = min(listed) if mtype in _REF_START_TYPES else bare.markers[0].start_ms
+                assert with_servers.markers[0].start_ms >= floor, (cands, x)
         assert compared
 
     @pytest.mark.parametrize("seed", SEEDS)
@@ -6259,3 +6269,87 @@ class TestAgreeingSourcesContradictAChapter:
         cands = [credits(S.CHAPTERS, 1_270_000, 1_283_000), credits(S.SKIPDB, 1_238_000, DUR)]
         d = self._credits(cands)
         assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, TEXT_CHECKS_CHAPTER_REASON)
+
+
+class TestAgreedIntroStart:
+    """Where an agreed intro starts: no later than the sources have it together."""
+
+    DUR = 2_700_000
+    FILM = 24000 / 1001
+
+    def _intro(self, *found, frame_rate=None):
+        c = [Candidate(MarkerType.INTRO, s * 1000, e * 1000, source) for source, s, e in found]
+        ctx = DecisionContext(
+            self.DUR, False, "medium", frozenset({MarkerType.INTRO}), SOURCE_ORDER, frame_rate=frame_rate
+        )
+        return decide(c, ctx, {})[MarkerType.INTRO]
+
+    @pytest.mark.parametrize(
+        ("found", "start_s"),
+        [
+            # Cosmos S01E08: the titles start at 64 s.
+            ([(S.INTRODB, 93, 154), (S.THEINTRODB, 64, 151), (S.SERVER_MARKERS, 60, 150)], 64),
+            # What If...? S02E08: they start by 182 s.
+            (
+                [(S.INTRODB, 179, 233), (S.THEINTRODB, 179, 234), (S.SKIPDB, 198, 232), (S.SERVER_MARKERS, 188, 229)],
+                179,
+            ),
+            # Two against one: the later start is the one two of them have.
+            ([(S.INTRODB, 21, 88), (S.SKIPDB, 21, 88), (S.SERVER_MARKERS, 1, 89)], 21),
+            # Starts within 5 s of each other back each other, so the latest of them still counts.
+            ([(S.THEINTRODB, 64, 151), (S.SKIPDB, 68, 151), (S.SERVER_MARKERS, 60, 150)], 68),
+            # The same source twice is still one source.
+            ([(S.INTRODB, 64, 151), (S.INTRODB, 64, 151), (S.SKIPDB, 78, 151), (S.SERVER_MARKERS, 50, 150)], 78),
+            # Nobody backs anybody: the latest, which shows the viewer more.
+            ([(S.INTRODB, 93, 154), (S.SKIPDB, 78, 151), (S.SERVER_MARKERS, 60, 150)], 93),
+            # Two sources can't outvote each other (Dark Matter S02E01: the later one is right).
+            ([(S.INTRODB, 384, 464), (S.SERVER_MARKERS, 373, 460)], 384),
+        ],
+        ids=["one-late", "one-late-of-four", "two-late", "close-together", "one-twice", "all-apart", "two-sources"],
+    )
+    def test_a_start_only_one_source_has_gives_way_to_one_two_have(self, found, start_s):
+        decided = self._intro(*found)
+        assert decided.status is DecisionStatus.DECIDED
+        assert decided.markers[0].start_ms == start_s * 1000
+
+    @pytest.mark.parametrize(
+        ("found", "span_s"),
+        [
+            # Hijack S02E07: the titles start at 222 s, as TheIntroDB lists them. 4.3 % later their end meets Plex's by
+            # chance, and their start is 10 s into the titles.
+            ([(S.THEINTRODB, 222, 267), (S.SERVER_MARKERS, 214, 278)], (222, 278)),
+            # The Orville S02E09: 4.3 % later IntroDB would end 4 s after anyone has it.
+            ([(S.INTRODB, 182, 246), (S.SKIPDB, 184, 252)], (184, 252)),
+        ],
+        ids=["short-of-plex", "ends-past-the-other"],
+    )
+    def test_a_start_is_not_scaled_where_that_only_brings_the_ends_together(self, found, span_s):
+        decided = self._intro(*found, frame_rate=self.FILM)
+        assert decided.status is DecisionStatus.DECIDED
+        assert (decided.markers[0].start_ms, decided.markers[0].end_ms) == (span_s[0] * 1000, span_s[1] * 1000)
+
+    def test_a_listed_start_that_fails_the_checks_is_not_kept(self):
+        # Listed after 35 % of the file, where one source can't put an intro; at the file's own speed it is before that.
+        found = [
+            Candidate(MarkerType.INTRO, 351_000, 381_000, S.THEINTRODB),
+            Candidate(MarkerType.INTRO, 349_000, 365_000, S.SKIPDB),
+        ]
+        x = DecisionContext(1_000_000, False, "medium", frozenset({MarkerType.INTRO}), SOURCE_ORDER, frame_rate=25.0)
+        decided = decide(found, x, {})[MarkerType.INTRO]
+        assert decided.status is DecisionStatus.DECIDED
+        assert decided.markers[0].start_ms == 349_000
+
+    @pytest.mark.parametrize(
+        ("found", "frame_rate", "start_s"),
+        [
+            # Blinded by the Lights S01E08 (25 fps): both ends come closer.
+            ([(S.THEINTRODB, 362, 455), (S.SERVER_MARKERS, 341, 432)], 25.0, 347.2),
+            # A start this early moves by less than the starts differ anyway.
+            ([(S.THEINTRODB, 20, 130), (S.SERVER_MARKERS, 19, 136)], FILM, 20.9),
+        ],
+        ids=["other-speed", "early-start"],
+    )
+    def test_times_from_a_release_at_another_speed_are_still_scaled(self, found, frame_rate, start_s):
+        decided = self._intro(*found, frame_rate=frame_rate)
+        assert decided.status is DecisionStatus.DECIDED
+        assert decided.markers[0].start_ms == pytest.approx(start_s * 1000, abs=100)

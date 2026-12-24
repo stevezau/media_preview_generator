@@ -3778,6 +3778,7 @@ def _contradicted(ctx: PipelineContext, rec: FileRecord, heard: IntroSegment, fo
         abs(resolve_end_ms(c, duration_ms) - end_ms) <= INTRO_END_TOLERANCE_MS
         for c in ctx.store.get_evidence(rec.id)
         if c.type is MarkerType.INTRO
+        and not c.stale
         and c.source.value in enabled
         and c.source not in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS)
     )
