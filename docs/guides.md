@@ -1061,7 +1061,7 @@ source's ⓘ says what it is and when it's used.
 | IntroDB.app | No key needed. TV only. |
 | SkipDB | Free. Counts only an answer matched to your file's own length, and only once another source agrees with it. |
 | Matching audio across a season | TV intros. Finds the theme tune a season's episodes share and publishes an intro by itself when nothing else answers, so a show no online database has still gets intros. Needs an ffmpeg with chromaprint, which the amd64 Docker image has. Elsewhere Settings shows **Not available** and why. It uses the CPU on the worker that runs the file. |
-| On-screen credit text | Finds where the credit roll starts from text on screen in the last 15 minutes of a movie (7.5 minutes of an episode, or the window you set under Advanced). It publishes credits on its own, and stops the skip at the last credit when a scene follows the roll. When an episode shows names while its last scene is still playing, the skip starts after that scene ([details](#credits-over-an-episodes-last-scene)). A GPU worker uses its GPU when a quick self-test shows it finds the same text as the CPU. A CPU worker uses the CPU. On TV recordings with a channel logo or other on-screen graphics it is about as accurate as Plex's own credits detection. It can miss credits that start more than about 1½ minutes before the search window, and it gives no answer for a file with text on screen through most of its ending (a burnt-in timecode). On TV recordings with channel graphics it can skip into the story, and it can put credits on sports broadcasts, which have none. A file that stops before the length it says it has (a download cut short) has no ending to read: the job log says so, and the file isn't read again until it changes. A file that times out is left alone for a day unless it changes or you **Re-detect** it. |
+| On-screen credit text | Finds where the credit roll starts from text on screen near the end of the file ([where it looks](#where-to-look-for-credits)). It publishes credits on its own, and stops the skip at the last credit when a scene follows the roll. When an episode shows names while its last scene is still playing, the skip starts after that scene ([details](#credits-over-an-episodes-last-scene)). A GPU worker uses its GPU when a quick self-test shows it finds the same text as the CPU. A CPU worker uses the CPU. On TV recordings with a channel logo or other on-screen graphics it is about as accurate as Plex's own credits detection. It can miss credits that start more than about 1½ minutes before the search window, and it gives no answer for a file with text on screen through most of its ending (a burnt-in timecode). On TV recordings with channel graphics it can skip into the story, and it can put credits on sports broadcasts, which have none. A file that stops before the length it says it has (a download cut short) has no ending to read: the job log says so, and the file isn't read again until it changes. A file that times out is left alone for a day unless it changes or you **Re-detect** it. |
 | Markers already on your servers | A second opinion only. See below. |
 
 How a file is decided:
@@ -1126,9 +1126,10 @@ so they stop counting.
 A marker you lock is never replaced by detection. To let detection decide again, use **Back to automatic**. See
 [Adjusting, adding and locking markers](#adjusting-adding-and-locking-markers).
 
-**Advanced → Where to look for credits** (collapsed by default) sets how far from the end of a file the on-screen credit
-text is searched for, separately for **TV episodes** and **Movies**. Each is **Automatic** (the last 7½ minutes of an
-episode, the last 15 minutes of a movie or of a file that isn't recognised as an episode) or 5, 10, 15, 20 or 30 minutes.
+<a id="where-to-look-for-credits"></a>**Advanced → Where to look for credits** (collapsed by default) sets how far from the end of a file the on-screen credit
+text is searched for, separately for **TV episodes** and **Movies**. Each is **Automatic** (at least the last 7½
+minutes of an episode and 15 minutes of a movie or of a file that isn't recognised as an episode, or the last tenth of a
+longer file) or 5, 10, 15, 20 or 30 minutes.
 Automatic fits nearly every library. When credits are already rolling at the start of the window, the search reads back 2
 minutes at a time, only as far as a start could still be used: the last quarter of the file, and for a movie 15 minutes
 from the end (or your movie window, if that is longer). When an episode's search finds no credit text but the online
