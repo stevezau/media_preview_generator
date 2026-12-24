@@ -219,8 +219,8 @@ the visible records, and only those already loaded. The live status shows whethe
 the view follows them.
 
 Open **Tools → Webhook activity** to see recent incoming deliveries. Filter by **Title or file**, **Source**, **Outcome** or
-**Server**. The list is recent history in memory, not an archive. **Reset filters** restores the full list, and
-**Refresh** fetches the current history. An empty list can mean the filters hid every delivery, or that the history failed to
+**Server**. The list keeps the 100 most recent deliveries, also after a restart. **Reset filters** restores the full list,
+and **Refresh** fetches the current history. An empty list can mean the filters hid every delivery, or that the history failed to
 load. Neither proves no webhook was sent.
 
 ### Settings
@@ -939,12 +939,12 @@ job can fail or skip it. Files not yet indexed are retried with a backoff (see [
 attempts](#retries-and-attempts)). Once the retries run out, the job says the file wasn't indexed after that many retries,
 and the next scheduled scan picks it up.
 
-On the Radarr, Sonarr, Sportarr and custom URLs, files imported in quick succession (a season pack, say) are batched per
-source and server selection. Each accepted new file resets the timer to that request's delay. A batch is ready when the
+On the Radarr, Sonarr, Sportarr, custom and `/api/webhooks/plex` URLs, files imported in quick succession (a season pack,
+say) are batched per source and server selection. Each accepted new file resets the timer to that request's delay. A batch is ready when the
 timer expires or it reaches its maximum age: 10 minutes, or the longest delay accepted into the batch if that is longer,
 measured from its first file. Files arriving after that start the next batch. Radarr and Sonarr have separate batches, so a
 new episode doesn't extend a movie's wait. The `/incoming` and `/server/<server_id>` URLs keep a separate job for each file
-version, each with its own deadline.
+version, each with its own deadline. [Register with Plex](#plex-webhook) uses the `/server/<server_id>` URL.
 
 For example, Sonarr imports 10 episodes over 30 seconds with a 60 s delay. The timer resets as each episode arrives. One job
 runs 60 seconds after the last episode and processes all 10 files.
@@ -972,8 +972,8 @@ Webhook & Scanner** and feed the same job pipeline as the other webhooks.
 
 ### Plex webhook
 
-The app registers its own `/api/webhooks/plex` endpoint through Plex's account API, so you don't have to paste anything into
-Plex Web → Settings → Webhooks (you can if you prefer).
+The app registers its own `/api/webhooks/server/<server_id>` address through Plex's account API, so you don't have to paste
+anything into Plex Web → Settings → Webhooks (you can if you prefer).
 
 It needs:
 
@@ -990,8 +990,9 @@ To set it up:
 4. To confirm, check Plex Web → Settings → Webhooks for your URL. **Remove from Plex** unregisters it.
 
 Plex sends an event whenever a new item is added, and the app creates a job like it does for a Radarr or Sonarr import.
-**Register with Plex** adds your webhook secret (or access token) to the stored URL as `?token=…`. If you rotate the webhook
-secret, click **Re-register with Plex** so Plex picks up the new value. Saving a new secret re-registers it automatically.
+**Register with Plex** adds your webhook secret, or your access token when no secret is set, to the stored URL as `?token=…`.
+Saving a new webhook secret updates the registered URL by itself. Click **Re-register with Plex** if the log says that
+failed, or after you change the access token while no webhook secret is set.
 
 ### Recently added scan<a id="option-b--recently-added-scanner-universal"></a>
 

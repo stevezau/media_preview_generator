@@ -440,7 +440,8 @@ The setup steps are in [Webhook Integration](guides.md#webhook-integration).
 | `webhook_retry_count` | `5` | Processing → Retry policy | See [Other processing settings](#other-processing-settings). |
 | `webhook_retry_delay` | `30` | Processing → Retry policy | See [Other processing settings](#other-processing-settings). |
 
-The direct Plex webhook (`/api/webhooks/plex`) needs Plex Pass on the server-owner account and is set up per Plex server.
+The direct Plex webhook (`/api/webhooks/server/{server_id}`) needs Plex Pass on the server-owner account and is set up per
+Plex server.
 Its public URL is stored in that server's `output.webhook_public_url` and set by
 `POST /api/settings/plex_webhook/register`.
 
