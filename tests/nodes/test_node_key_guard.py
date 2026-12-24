@@ -1,0 +1,33 @@
+"""The one check of the key a caller sends, for every guarded route a node serves."""
+
+from __future__ import annotations
+
+import pytest
+
+from media_preview_generator.nodes.server import identity
+
+KEY = b"the-node-key"
+CALLER = "192.0.2.7"
+
+
+@pytest.fixture
+def limit():
+    """A single wrong key holds its caller back, and time stands still."""
+    return identity.WrongKeyLimit(burst=1, clock=lambda: 0.0)
+
+
+@pytest.mark.parametrize("header", ["Bearer the-node-key", "Bearer  the-node-key "], ids=["exact", "extra-spaces"])
+def test_the_nodes_key_is_taken_and_costs_the_caller_nothing(limit, header):
+    assert identity.key_accepted(header, KEY, limit, CALLER) is True
+    assert limit.blocked_for(CALLER) == 0
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["", "the-node-key", "Basic the-node-key", "Bearer", "Bearer ", "Bearer the-node-kez", "Bearer the-node-key\u00e9",
+     "Bearer \udcff"],
+    ids=["none", "no-scheme", "basic", "scheme-only", "blank", "wrong", "non-ascii", "undecodable"],
+)  # fmt: skip
+def test_anything_else_is_refused_and_counted_against_the_caller(limit, header):
+    assert identity.key_accepted(header, KEY, limit, CALLER) is False
+    assert limit.blocked_for(CALLER) > 0

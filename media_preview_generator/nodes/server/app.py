@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import platform
-import secrets
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
 from typing import Any
@@ -280,16 +279,6 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
             error["message"] = message
         return answer({"error": error}, status, ok=False)
 
-    def authorised(caller: str) -> bool:
-        header = request.headers.get("Authorization", "")
-        offered = header[7:].strip() if header.startswith("Bearer ") else ""
-        # Compared as BYTES: werkzeug decodes headers as latin-1, and compare_digest raises TypeError on a str
-        # holding anything above U+007F, so a stray non-ASCII byte would 500 on the auth path instead of 401.
-        ok = bool(offered) and secrets.compare_digest(offered.encode("utf-8", "surrogateescape"), key_bytes)
-        if not ok:
-            wrong_keys.note_wrong(caller)
-        return ok
-
     @bp.before_request
     def _guard() -> Any:
         if request.path == protocol.ROUTE_HEALTH:
@@ -299,8 +288,8 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
         if wait_s:
             body, status = refuse(protocol.KIND_RATE_LIMITED, 429)
             return body, status, {"Retry-After": str(wait_s)}
-        if not authorised(caller):
-            # No detail: an unauthenticated caller learns nothing about this node.
+        if not identity.key_accepted(request.headers.get("Authorization", ""), key_bytes, wrong_keys, caller):
+            # No reason given. The node block that comes with it is what /v1/health answers without a key.
             return refuse(protocol.KIND_AUTH, 401)
         asked = request.headers.get(protocol.PROTOCOL_HEADER, "").strip()
         if protocol.whole_number(asked) != protocol.NODE_PROTOCOL:
