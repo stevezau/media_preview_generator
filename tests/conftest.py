@@ -907,14 +907,11 @@ def vcr_config():
         # library names, item titles all become FAKE_* before hitting
         # disk.
         "before_record_response": _scrub_response_body,
-        # Match on URL shape only (method + path + query) — NOT host or
-        # port. Cassettes must be portable across the recording
-        # environment (a real server) and CI (no live server),
-        # which means matching on the host the request was originally
-        # sent to would always fail. The cassette's role is to pin the
-        # API contract (path / query / method / response shape), not to
-        # tie the test to a specific server instance.
-        "match_on": ["method", "path", "query"],
+        # The whole request except host and port: those are the recording
+        # server's. The body counts too (vcrpy compares JSON as JSON):
+        # Emby and Jellyfin answer 204 to a refresh whose fields they
+        # don't know, so only the match shows a renamed field.
+        "match_on": ["method", "path", "query", "body"],
         # Don't barf on the unknown 'urllib3' transport plexapi uses.
         "decode_compressed_response": True,
         # NOTE: ``record_mode`` is intentionally NOT set here so the
