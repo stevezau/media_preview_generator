@@ -29,7 +29,6 @@ class TestPasswordAuth:
                 base_url="http://jellyfin:8096",
                 username="admin",
                 password="hunter2",
-                device_id_override="d1",
             )
 
         assert result.ok is True

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from unittest.mock import MagicMock, patch
 
+import pytest
 import requests
 
 from media_preview_generator.servers._mediabrowser_auth import mediabrowser_authorization_header
@@ -12,6 +13,7 @@ from media_preview_generator.servers.emby_auth import (
     EmbyAuthResult,
     authenticate_emby_with_password,
 )
+from media_preview_generator.servers.jellyfin_auth import authenticate_jellyfin_with_password
 from tests.conftest import tls_error
 
 
@@ -57,7 +59,6 @@ class TestAuthenticateEmbyWithPassword:
                 base_url="http://emby:8096",
                 username="admin",
                 password="hunter2",
-                device_id_override="test-device",
             )
 
         assert isinstance(result, EmbyAuthResult)
@@ -76,15 +77,32 @@ class TestAuthenticateEmbyWithPassword:
                 base_url="http://emby:8096",
                 username="admin",
                 password="pw",
-                device_id_override="d1",
             )
 
             args, kwargs = post.call_args
             assert args[0] == "http://emby:8096/Users/AuthenticateByName"
             assert kwargs["json"] == {"Username": "admin", "Pw": "pw"}
             # Authorization header contains the strict scheme.
-            assert "MediaBrowser " in kwargs["headers"]["Authorization"]
-            assert 'DeviceId="d1"' in kwargs["headers"]["Authorization"]
+            assert kwargs["headers"]["Authorization"].startswith("MediaBrowser ")
+
+    @pytest.mark.parametrize(
+        "sign_in",
+        [authenticate_emby_with_password, authenticate_jellyfin_with_password],
+        ids=["emby", "jellyfin"],
+    )
+    def test_each_sign_in_sends_its_own_device_id(self, sign_in):
+        """Jellyfin drops the tokens it holds for the same user and DeviceId at every sign-in, so with one shared id a
+        second install, or a second entry for the same server, would sign the first one out."""
+        with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
+            post.return_value = MagicMock(status_code=200)
+            post.return_value.json.return_value = {"AccessToken": "tok", "User": {"Id": "1"}}
+            for _ in range(2):
+                sign_in(base_url="http://server:8096", username="admin", password="pw")
+
+        headers = [call.kwargs["headers"]["Authorization"] for call in post.call_args_list]
+        device_ids = [re.search(r'DeviceId="([^"]+)"', header).group(1) for header in headers]
+        assert len(device_ids) == 2
+        assert device_ids[0] != device_ids[1]
 
     def test_strips_trailing_slash_from_base_url(self):
         with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
@@ -193,6 +211,28 @@ class TestAuthenticateEmbyWithPassword:
 
         assert result.ok is False
         assert result.message, "ok=False must surface a non-empty user-visible message"
+
+    @pytest.mark.parametrize("body", [["a", "list"], "text", None], ids=["list", "string", "null"])
+    def test_json_that_is_not_an_object_is_reported(self, body):
+        with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
+            post.return_value = MagicMock(status_code=200)
+            post.return_value.json.return_value = body
+
+            result = authenticate_emby_with_password(base_url="http://emby:8096", username="admin", password="pw")
+
+        assert result.ok is False
+        assert result.message == "Emby auth response was not valid JSON"
+
+    def test_sign_in_works_without_a_user_object(self):
+        with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
+            post.return_value = MagicMock(status_code=200)
+            post.return_value.json.return_value = {"AccessToken": "tok", "User": "admin"}
+
+            result = authenticate_emby_with_password(base_url="http://emby:8096", username="admin", password="pw")
+
+        assert result.ok is True
+        assert result.access_token == "tok"
+        assert result.user_id is None
 
     def test_timeout_returns_specific_message(self):
         with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:

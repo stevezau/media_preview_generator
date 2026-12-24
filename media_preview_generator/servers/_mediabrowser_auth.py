@@ -24,10 +24,19 @@ _AUTH_CLIENT = "PlexGeneratePreviews"
 _AUTH_DEVICE = "PlexGeneratePreviews"
 _AUTH_VERSION = "1.0.0"
 
-# A namespaced UUID gives every install the same DeviceId so re-auth
-# lands on the same session row instead of cluttering the device list.
-# Tests can override via ``device_id_override``.
+# The DeviceId of every request sent with a token. A token isn't tied to the DeviceId it was issued under, so this can
+# be one fixed value; a sign-in must not use it (``new_sign_in_device_id``).
 _AUTH_DEVICE_ID = uuid.uuid3(uuid.NAMESPACE_DNS, "PlexGeneratePreviews").hex
+
+
+def new_sign_in_device_id() -> str:
+    """The DeviceId to sign in with: a new one each time.
+
+    Jellyfin deletes the tokens it holds for the same user and DeviceId whenever that pair signs in. With one shared id,
+    a second install, a second entry for the same server, or a sign-in that is never saved would sign the first one out.
+    The cost is one more row in the server's device list per sign-in.
+    """
+    return uuid.uuid4().hex
 
 
 @dataclass(frozen=True)
@@ -69,9 +78,9 @@ def mediabrowser_authorization_header(*, device_id: str, token: str | None = Non
     older Jellyfin accept this form too, so it is safe to always send.
 
     Args:
-        device_id: Stable per-install DeviceId; keep it identical to the
-            value used at auth time so the token stays bound to the same
-            server session row.
+        device_id: ``new_sign_in_device_id()`` for a request that signs in,
+            ``_AUTH_DEVICE_ID`` for any other. The server accepts a token
+            whatever DeviceId comes with it.
         token: The access token / API key. Omit (or pass ``None``/empty)
             for unauthenticated handshake endpoints.
     """
@@ -115,7 +124,7 @@ def authenticate_with_password(
     if not verify_ssl:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-    device_id = device_id_override or _AUTH_DEVICE_ID
+    device_id = device_id_override or new_sign_in_device_id()
     headers = {
         "Authorization": mediabrowser_authorization_header(device_id=device_id),
         "Content-Type": "application/json",
@@ -156,10 +165,14 @@ def authenticate_with_password(
     try:
         data = response.json()
     except ValueError:
+        data = None
+    if not isinstance(data, dict):
         return MediaBrowserAuthResult(ok=False, message=f"{vendor} auth response was not valid JSON")
 
     access_token = str(data.get("AccessToken") or "")
-    user = data.get("User") or {}
+    user = data.get("User")
+    if not isinstance(user, dict):
+        user = {}
     server_id = data.get("ServerId") or ""
 
     if not access_token:
