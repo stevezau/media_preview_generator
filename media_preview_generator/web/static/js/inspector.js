@@ -1101,30 +1101,8 @@
         return chips;
     }
 
-    async function copyPath(path) {
-        let copied = false;
-        try {
-            if (navigator.clipboard && window.isSecureContext) {
-                await navigator.clipboard.writeText(path);
-                copied = true;
-            }
-        } catch (e) {
-            copied = false;
-        }
-        if (!copied) {
-            // Plain http on a LAN has no clipboard API: a selected text area and the copy command still work there.
-            const area = el('textarea');
-            area.value = path;
-            area.setAttribute('readonly', '');
-            area.style.position = 'fixed';
-            area.style.opacity = '0';
-            document.body.appendChild(area);
-            area.select();
-            try { copied = document.execCommand('copy'); } catch (e) { copied = false; }
-            area.remove();
-        }
-        if (copied) toast('File path', 'Copied to the clipboard.', 'success');
-        else showFailure('copy the file path', 'Select the path and copy it by hand.');
+    function copyPath(path) {
+        copyToClipboard(path, 'Copied to the clipboard.', 'Select the path and copy it by hand.');
     }
 
     function actionButton(iconName, text, className, handler, tip, id) {

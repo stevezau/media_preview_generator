@@ -1639,12 +1639,8 @@ async function regenerateToken() {
             panel.classList.remove('d-none');
             panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
             document.getElementById('newTokenCopyBtn').onclick = async () => {
-                try {
-                    await navigator.clipboard.writeText(data.token);
-                    showToast('Copied', 'New access token copied to clipboard.', 'success');
-                } catch (_) {
-                    document.getElementById('newTokenValue').select();
-                }
+                const copied = await copyToClipboard(data.token, 'New access token copied to clipboard.', 'Select the token and copy it yourself.');
+                if (!copied) document.getElementById('newTokenValue').select();
             };
             document.getElementById('newTokenLogoutBtn').onclick = () => {
                 window.location.href = '/login';
