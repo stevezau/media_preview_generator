@@ -61,7 +61,7 @@ class TestNewJobModal:
                     captured.append(route.request.post_data_json or {})
                 except Exception:
                     captured.append({})
-                _fulfill_json(route, {"id": "job-1", "status": "queued"})
+                _fulfill_json(route, {"id": "job-1", "status": "pending"}, status=201)
             else:
                 route.continue_()
 
@@ -242,7 +242,7 @@ class TestNewJobModalNonPlex:
                     captured.append(route.request.post_data_json or {})
                 except Exception:
                     captured.append({})
-                _fulfill_json(route, {"id": "job-1", "status": "queued"})
+                _fulfill_json(route, {"id": "job-1", "status": "pending"}, status=201)
             else:
                 route.continue_()
 
@@ -314,7 +314,7 @@ class TestNewJobModalNonPlex:
                     captured.append(route.request.post_data_json or {})
                 except Exception:
                     captured.append({})
-                _fulfill_json(route, {"id": "job-jf-1", "status": "queued"})
+                _fulfill_json(route, {"id": "job-jf-1", "status": "pending"}, status=201)
             else:
                 route.continue_()
 

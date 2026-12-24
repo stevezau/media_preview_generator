@@ -34,7 +34,7 @@ def _seed(page: Page, schedules: list[dict] | None = None, libraries: list[dict]
     page.route(
         "**/api/jobs",
         lambda route: (
-            _fulfill_json(route, {"id": "job", "status": "queued"})
+            _fulfill_json(route, {"id": "job", "status": "pending"}, status=201)
             if route.request.method == "POST"
             else route.continue_()
         ),

@@ -47,10 +47,10 @@ class TestJellyfinFullWizard:
         mock_settings_get(wizard_page)
         mock_system_status(wizard_page)
         mock_setup_token_info(wizard_page, env_controlled=False)
-        mock_jellyfin_quick_connect(
+        polls = mock_jellyfin_quick_connect(
             wizard_page,
             code="JFCODE7",
-            poll_attempts_until_authenticated=1,
+            poll_attempts_until_authenticated=2,
         )
         mock_servers_test_connection(wizard_page, ok=True, server_name="Test Jellyfin")
         captured_servers = capture_servers_save(wizard_page, vendor="jellyfin")
@@ -76,11 +76,14 @@ class TestJellyfinFullWizard:
 
         # Switch to Quick Connect auth method and walk the device-code flow.
         wizard_page.locator("#auth-quick").check()
+        card = wizard_page.locator("#quickConnectCode")
         wizard_page.locator("#quickConnectStart").click()
         # The mocked initiate returns code="JFCODE7"; the panel renders it.
-        expect(wizard_page.locator("#quickConnectCode")).to_contain_text("JFCODE7", timeout=3000)
-        # Poll fires every 2s; mock flips to authenticated after 1 poll.
-        expect(wizard_page.locator("#quickConnectCode")).to_contain_text("Approved", timeout=8000)
+        expect(card).to_contain_text("JFCODE7", timeout=3000)
+        expect(card).to_contain_text("Waiting for approval")
+        # The page polls every 2 s and keeps waiting through the first answer; the second says approved.
+        expect(card).to_contain_text("Approved", timeout=8000)
+        assert polls == [False, True]
 
         # Test the connection through the connection-test panel.
         wizard_page.locator("#step-connect-test").click()

@@ -78,7 +78,7 @@ class TestJellyfinInline:
         mock_settings_get(wizard_page)
         mock_system_status(wizard_page)
         mock_setup_token_info(wizard_page, env_controlled=False)
-        mock_jellyfin_quick_connect(wizard_page, code="ABC123", poll_attempts_until_authenticated=1)
+        polls = mock_jellyfin_quick_connect(wizard_page, code="ABC123", poll_attempts_until_authenticated=2)
         mock_servers_test_connection(wizard_page, ok=True, server_name="Test Jellyfin")
         captured = capture_servers_save(wizard_page, vendor="jellyfin")
 
@@ -91,11 +91,14 @@ class TestJellyfinInline:
         wizard_page.locator("#serverName").fill("Test Jellyfin")
         # Switch to Quick Connect auth method.
         wizard_page.locator("#auth-quick").check()
+        card = wizard_page.locator("#quickConnectCode")
         wizard_page.locator("#quickConnectStart").click()
         # The displayed code matches the mock.
-        expect(wizard_page.locator("#quickConnectCode")).to_contain_text("ABC123")
-        # Poll fires every 2s; wait for "Approved" status.
-        expect(wizard_page.locator("#quickConnectCode")).to_contain_text("Approved", timeout=5000)
+        expect(card).to_contain_text("ABC123")
+        expect(card).to_contain_text("Waiting for approval")
+        # The page polls every 2 s and keeps waiting through the first answer; the second says approved.
+        expect(card).to_contain_text("Approved", timeout=8000)
+        assert polls == [False, True]
         wizard_page.locator("#step-connect-test").click()
         expect(wizard_page.locator("#connectResult")).to_contain_text("Connected")
         wizard_page.locator("#step-result-save").click()
