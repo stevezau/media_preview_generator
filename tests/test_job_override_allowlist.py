@@ -238,3 +238,69 @@ def test_full_scan_filters_reach_processing(app, captured_run, start_path, filte
     assert done.wait(timeout=5), "run_processing was not called"
     for key, expected in filters.items():
         assert getattr(captured[0], key) == expected, f"{start_path} runtime dropped {key}"
+
+
+def _scoped_server(server_id: str, server_type: str, library_ids: list[str]) -> dict:
+    return {
+        "id": server_id,
+        "type": server_type,
+        "name": server_id,
+        "enabled": True,
+        "url": f"http://{server_id}:32400",
+        "auth": {"token": "tok"},
+        "libraries": [
+            {"id": lib, "name": f"Library {lib}", "remote_paths": [f"/data/{lib}"], "enabled": True}
+            for lib in library_ids
+        ],
+    }
+
+
+class TestAScheduleScansOnlyItsLibraries:
+    """The whole path of a schedule tick, from the saved schedule to the Config the scan reads."""
+
+    _SERVERS = (_scoped_server("plex-1", "plex", ["1", "2", "3"]), _scoped_server("emby-1", "emby", ["91"]))
+
+    @pytest.mark.parametrize(
+        ("libraries", "scanned_ids", "pin", "by_server"),
+        [
+            pytest.param([("plex-1", "1"), ("plex-1", "2")], ["1", "2"], "plex-1", None, id="two-on-one-server"),
+            pytest.param([("plex-1", "2")], ["2"], "plex-1", None, id="one"),
+            pytest.param(
+                [("plex-1", "1"), ("emby-1", "91")],
+                None,
+                None,
+                {"plex-1": ["1"], "emby-1": ["91"]},
+                id="on-two-servers",
+            ),
+            pytest.param([], None, None, None, id="every-library"),
+        ],
+    )
+    def test_the_scan_gets_the_picked_libraries(self, app, captured_run, libraries, scanned_ids, pin, by_server):
+        from media_preview_generator.web.scheduler import execute_scheduled_job, get_schedule_manager
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        captured, done = captured_run
+        with app.app_context():
+            get_settings_manager().set("media_servers", list(self._SERVERS))
+            schedule = get_schedule_manager().create_schedule(
+                name="Nightly",
+                cron_expression="0 2 * * *",
+                config={
+                    "job_kinds": ["previews"],
+                    "libraries": [{"server_id": sid, "library_id": lid} for sid, lid in libraries],
+                },
+            )
+            execute_scheduled_job(
+                schedule["id"], schedule.get("library_ids"), "Nightly", schedule["config"], None, schedule["server_id"]
+            )
+            assert done.wait(timeout=5), "run_processing was not called"
+            saved = next(job for job in get_job_manager().get_all_jobs() if job.parent_schedule_id == schedule["id"])
+
+        # The scan reads library_ids_by_server when picks span servers, else plex_library_ids (None: every library).
+        if by_server is not None:
+            assert captured[0].library_ids_by_server == by_server
+        else:
+            assert captured[0].plex_library_ids == scanned_ids
+        assert saved.server_id == pin
+        scope_keys = {"libraries", "selected_library_ids", "selected_libraries"} & set(saved.config)
+        assert len(scope_keys) == 1, saved.config

@@ -238,179 +238,58 @@ class TestRunScheduledJob:
                     f"incoming_job_priority=High; got priority={job.priority}."
                 )
 
-    @patch("media_preview_generator.web.routes._start_job_async")
-    def test_includes_library_id_in_config(self, mock_start, tmp_path):
-        from media_preview_generator.web.app import create_app
 
-        config_dir = str(tmp_path / "scheduled_job2")
-        os.makedirs(config_dir, exist_ok=True)
-        auth_file = os.path.join(config_dir, "auth.json")
-        with open(auth_file, "w") as f:
-            json.dump({"token": "test-token-12345678"}, f)
-        settings_file = os.path.join(config_dir, "settings.json")
-        with open(settings_file, "w") as f:
-            json.dump({"setup_complete": True}, f)
+def _library_server(server_id: str, library_ids: list[str], server_type: str = "plex") -> dict:
+    return {
+        "id": server_id,
+        "type": server_type,
+        "name": f"Server {server_id}",
+        "enabled": True,
+        "url": f"http://{server_id}:32400",
+        "auth": {"token": "tok"},
+        "libraries": [{"id": lib, "name": f"Library {lib}", "enabled": True} for lib in library_ids],
+    }
 
-        with patch.dict(
-            os.environ,
-            {"CONFIG_DIR": config_dir, "WEB_AUTH_TOKEN": "test-token-12345678"},
-        ):
-            app = create_app(config_dir=config_dir)
-            with app.app_context():
-                run_scheduled_job(library_id="1", library_name="Movies")
-                config_overrides = mock_start.call_args[0][1]
-                # Assert the specific field the SUT controls, not a substring of the
-                # whole dict. Whichever field carries the library id, the dispatcher sees ["1"].
-                assert config_overrides.get("selected_library_ids") == ["1"] or config_overrides.get(
-                    "selected_libraries"
-                ) == ["1"], (
-                    f"library_id '1' must propagate as selected_library_ids OR selected_libraries; "
-                    f"got {config_overrides!r}"
-                )
 
-    @patch("media_preview_generator.web.routes._start_job_async")
-    def test_scheduled_job_infers_server_id_from_library_id(self, mock_start, tmp_path):
-        """A schedule's library id pins the scheduled run to the owning server.
+class TestScheduledJobServerPin:
+    """Which server a schedule's previews job is pinned to, and that the job is saved the way it is started."""
 
-        When a schedule passes ``library_id`` but no ``server_id``, the
-        scheduler callback must infer the server from the library.
-        Without this inference, scheduled "TV Shows" runs fan out to
-        every configured publisher (Emby/Jellyfin) and burn ~5s/item in
-        not-in-library lookups for files those servers don't have.
+    @pytest.mark.parametrize(
+        ("library_ids", "server_id", "pin", "server_name"),
+        [
+            pytest.param(["1", "2"], None, "plex-1", "Server plex-1", id="several-on-one-server"),
+            pytest.param(["1"], None, "plex-1", "Server plex-1", id="one"),
+            pytest.param(["1", "91"], None, None, None, id="on-two-servers"),
+            pytest.param(["1", "unknown"], None, None, None, id="one-unknown"),
+            pytest.param([], None, None, None, id="every-library"),
+            pytest.param(["1", "2"], "emby-1", "emby-1", "Server emby-1", id="explicit-server"),
+            pytest.param(["1", "2"], "gone", "gone", None, id="deleted-server-keeps-its-pin"),
+        ],
+    )
+    def test_pin(self, tmp_path, monkeypatch, library_ids, server_id, pin, server_name):
+        from media_preview_generator.web.jobs import get_job_manager
+        from media_preview_generator.web.settings_manager import get_settings_manager
 
-        Pre-fix: the manual /api/jobs POST path inferred but the
-        scheduler path did not. Symptom in production: scheduled "TV
-        Daily" took 20 min for 202 items, only 1 ran FFmpeg, the rest
-        were redundant cross-server lookups.
-
-        Production wiring in app.py:
-            if not server_id and library_id:
-                server_id, server_name, server_type = _infer_server_from_library_id(library_id)
-        """
-        config_dir = str(tmp_path / "scheduled_job_infer")
-        os.makedirs(config_dir, exist_ok=True)
-        with open(os.path.join(config_dir, "auth.json"), "w") as f:
-            json.dump({"token": "test-token-12345678"}, f)
-        # Pre-seed media_servers so the inference can find the owning server.
-        with open(os.path.join(config_dir, "settings.json"), "w") as f:
-            json.dump(
-                {
-                    "setup_complete": True,
-                    "media_servers": [
-                        {
-                            "id": "plex-tv",
-                            "type": "plex",
-                            "name": "Plex TV",
-                            "enabled": True,
-                            "url": "http://plex:32400",
-                            "auth": {"token": "tok"},
-                            "libraries": [{"id": "42", "name": "TV Shows", "enabled": True}],
-                        },
-                        # An OTHER server with a DIFFERENT library — must NOT
-                        # be picked. Without this in the test data, the
-                        # inference has only one option and would pass even
-                        # if the library-matching logic were broken.
-                        {
-                            "id": "emby-other",
-                            "type": "emby",
-                            "name": "Emby",
-                            "enabled": True,
-                            "url": "http://emby:8096",
-                            "auth": {"api_key": "key"},
-                            "libraries": [{"id": "99", "name": "Movies", "enabled": True}],
-                        },
-                    ],
-                },
-                f,
+        monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+        get_settings_manager(str(tmp_path)).set(
+            "media_servers", [_library_server("plex-1", ["1", "2"]), _library_server("emby-1", ["91"], "emby")]
+        )
+        get_job_manager(config_dir=str(tmp_path))
+        one = library_ids[0] if len(library_ids) == 1 else None
+        with patch("media_preview_generator.web.routes._start_job_async") as start:
+            run_scheduled_job(
+                library_id=one,
+                config={} if one or not library_ids else {"selected_library_ids": library_ids},
+                server_id=server_id,
             )
 
-        with patch.dict(
-            os.environ,
-            {"CONFIG_DIR": config_dir, "WEB_AUTH_TOKEN": "test-token-12345678"},
-        ):
-            from media_preview_generator.web.app import create_app
-            from media_preview_generator.web.jobs import get_job_manager
-
-            app = create_app(config_dir=config_dir)
-            with app.app_context():
-                # Ensure Job manager re-reads settings from this config dir.
-                run_scheduled_job(library_id="42", library_name="TV Shows")
-                mock_start.assert_called_once()
-
-                # The Job that was created must carry server_id="plex-tv"
-                # (inferred from library_id=42 → owned by plex-tv).
-                job_id = mock_start.call_args.args[0]
-                job = get_job_manager().get_job(job_id)
-                assert job is not None, f"Job {job_id} missing from manager"
-                assert job.server_id == "plex-tv", (
-                    f"Schedule with library_id=42 (owned by plex-tv) must produce a Job "
-                    f"with server_id='plex-tv'; got server_id={job.server_id!r}. "
-                    f"Pre-fix: server_id stayed empty → orchestrator fanned out to all "
-                    f"configured servers including the unrelated Emby."
-                )
-
-    @patch("media_preview_generator.web.routes._start_job_async")
-    def test_scheduled_job_explicit_server_id_overrides_inference(self, mock_start, tmp_path):
-        """When the schedule explicitly passes ``server_id``, no inference
-        runs. Pin so a refactor that always-infers (overriding the explicit
-        pin) is caught loudly.
-        """
-        config_dir = str(tmp_path / "scheduled_job_explicit")
-        os.makedirs(config_dir, exist_ok=True)
-        with open(os.path.join(config_dir, "auth.json"), "w") as f:
-            json.dump({"token": "test-token-12345678"}, f)
-        with open(os.path.join(config_dir, "settings.json"), "w") as f:
-            json.dump(
-                {
-                    "setup_complete": True,
-                    "media_servers": [
-                        {
-                            "id": "plex-tv",
-                            "type": "plex",
-                            "name": "Plex TV",
-                            "enabled": True,
-                            "url": "http://plex:32400",
-                            "auth": {"token": "tok"},
-                            "libraries": [{"id": "42", "name": "TV Shows", "enabled": True}],
-                        },
-                        {
-                            "id": "emby-explicit",
-                            "type": "emby",
-                            "name": "Emby Pinned",
-                            "enabled": True,
-                            "url": "http://emby:8096",
-                            "auth": {"api_key": "key"},
-                            "libraries": [{"id": "42", "name": "TV Shows", "enabled": True}],
-                        },
-                    ],
-                },
-                f,
-            )
-
-        with patch.dict(
-            os.environ,
-            {"CONFIG_DIR": config_dir, "WEB_AUTH_TOKEN": "test-token-12345678"},
-        ):
-            from media_preview_generator.web.app import create_app
-            from media_preview_generator.web.jobs import get_job_manager
-
-            app = create_app(config_dir=config_dir)
-            with app.app_context():
-                # library_id=42 is owned by BOTH plex-tv and emby-explicit;
-                # passing explicit server_id="emby-explicit" must win.
-                run_scheduled_job(
-                    library_id="42",
-                    library_name="TV Shows",
-                    server_id="emby-explicit",
-                )
-                mock_start.assert_called_once()
-
-                job_id = mock_start.call_args.args[0]
-                job = get_job_manager().get_job(job_id)
-                assert job.server_id == "emby-explicit", (
-                    f"Explicit server_id must override inference; got server_id={job.server_id!r} "
-                    f"(inference would have picked one of plex-tv / emby-explicit, but explicit wins)"
-                )
+        job_id, started = start.call_args.args
+        job = get_job_manager().get_job(job_id)
+        assert started.get("server_id") == pin, "the job runner pins publishing to this key"
+        assert (job.server_id, job.server_name) == (pin, server_name)
+        expected_scope = {"selected_library_ids": library_ids} if library_ids else {"selected_libraries": []}
+        assert started == {**expected_scope, **({"server_id": pin} if pin else {})}
+        assert job.config == started, "a resume or a restart replays the saved config"
 
 
 class TestWsgiModule:

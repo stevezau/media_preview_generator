@@ -34,84 +34,62 @@ csrf = CSRFProtect()
 
 
 def run_scheduled_job(
-    library_id=None,
-    library_name="",
-    config=None,
-    priority=None,
-    server_id=None,
-    parent_schedule_id="",
-):
-    """Callback for running scheduled jobs.
+    library_id: str | None = None,
+    library_name: str = "",
+    config: dict | None = None,
+    priority: int | None = None,
+    server_id: str | None = None,
+    parent_schedule_id: str = "",
+) -> None:
+    """Create and start the previews job of a schedule tick.
 
-    Must be at module level (not inside create_app) so APScheduler
-    can pickle it for the SQLAlchemy jobstore.
+    Must be at module level (not inside create_app) so APScheduler can pickle it for the SQLAlchemy jobstore.
 
     Args:
-        library_id: Library section ID (vendor-agnostic)
-        library_name: Human-readable library name
-        config: Job configuration dict
-        priority: Dispatch priority (1=high, 2=normal, 3=low)
-        server_id: Optional configured-server id to pin the job to.
-        parent_schedule_id: id of the schedule that spawned this job.
-            Threaded onto the Job so the schedule's stop_time
-            cron can later find this job to pause it, and the next
-            start tick can find it to resume it.
-
+        library_id: The one library to scan. Several libraries arrive in ``config`` instead, as
+            ``selected_library_ids`` (one server) or ``libraries`` (``{server_id, library_id}`` pairs on several).
+        library_name: Human-readable library name.
+        config: Job configuration dict.
+        priority: Dispatch priority (1=high, 2=normal, 3=low).
+        server_id: Configured server the schedule is pinned to. Without one, the server is inferred from the libraries
+            when a single server has them all, so their previews don't go to every server that owns the same files.
+        parent_schedule_id: The schedule that spawned this job, so its stop time can pause the job and its next start
+            tick can resume it.
     """
     from .jobs import PRIORITY_NORMAL
+    from .routes import _start_job_async
+    from .routes.api_jobs import _infer_server_from_library_ids, _resolve_server_context
 
-    job_manager = get_job_manager()
+    job_config = dict(config or {})
+    library_ids = [library_id] if library_id else list(job_config.get("selected_library_ids") or [])
+    if server_id:
+        # A deleted server keeps its pin: the job then says no enabled server matches, where an unpinned one would
+        # scan every server.
+        _, server_name, server_type = _resolve_server_context(server_id)
+    else:
+        server_id, server_name, server_type = _infer_server_from_library_ids(library_ids)
 
-    # Resolve server context once so the job UI shows the originating server.
-    # When the schedule didn't pin a server explicitly but DID specify a
-    # library, infer the server from the library — without this, a
-    # scheduled "TV Shows on Plex" job fans out to every configured
-    # publisher (Emby/Jellyfin), which costs ~5s/item in not-in-library
-    # lookups for files those servers don't have. The manual /api/jobs
-    # POST path does the same inference (api_jobs.py); we mirror it
-    # here so the schedule path matches.
-    server_name = None
-    server_type = None
-    if not server_id and library_id:
-        try:
-            from .routes.api_jobs import _infer_server_from_library_id
+    # Exactly one of the three scope keys, as Start new job saves them: the job runner applies each key it finds, so an
+    # empty selected_libraries beside picked ids would widen the scan to every library.
+    job_config.pop("selected_library_ids", None)
+    job_config.pop("selected_libraries", None)
+    if library_ids:
+        job_config["selected_library_ids"] = library_ids
+    elif not job_config.get("libraries"):
+        job_config["selected_libraries"] = []
+    if server_id:
+        job_config["server_id"] = server_id
 
-            server_id, server_name, server_type = _infer_server_from_library_id(library_id)
-        except Exception:
-            pass
-    if server_id and not server_name:
-        try:
-            from .settings_manager import get_settings_manager
-
-            raw = get_settings_manager().get("media_servers") or []
-            entry = next((e for e in raw if isinstance(e, dict) and e.get("id") == server_id), None)
-            if entry:
-                server_name = entry.get("name") or entry.get("id")
-                server_type = (entry.get("type") or "").lower() or None
-        except Exception:
-            pass
-
-    job = job_manager.create_job(
+    job = get_job_manager().create_job(
         library_id=library_id,
         library_name=library_name,
-        config=config or {},
+        config=dict(job_config),
         priority=priority if priority is not None else PRIORITY_NORMAL,
         server_id=server_id,
         server_name=server_name,
         server_type=server_type,
         parent_schedule_id=parent_schedule_id or "",
     )
-
-    job_config = dict(config) if config else {}
-    if library_id:
-        job_config["selected_libraries"] = [library_id]
-    else:
-        job_config["selected_libraries"] = []
-    if server_id:
-        job_config["server_id"] = server_id
-
-    from .routes import _start_job_async
-
     _start_job_async(job.id, job_config)
 
 
