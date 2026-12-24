@@ -1606,7 +1606,7 @@ class TestEmbyPreviewsReadiness:
 
     def test_skips_non_video_collection_types(self, emby):
         """Issue #237: music / musicvideos / photos / books / audiobooks
-        libraries must NOT appear in the readiness card. They don't have
+        libraries and the Collections folder (boxsets) must NOT appear in the readiness card. They don't have
         the trickplay/chapter/realtime-monitor preview flags, so emitting
         per-library rows for them tells users to disable settings that
         the host UI doesn't expose.
@@ -1635,6 +1635,7 @@ class TestEmbyPreviewsReadiness:
             {"Name": "Photos", "ItemId": "p", "CollectionType": "photos", "LibraryOptions": bad_options},
             {"Name": "Books", "ItemId": "b", "CollectionType": "books", "LibraryOptions": bad_options},
             {"Name": "AB", "ItemId": "ab", "CollectionType": "audiobooks", "LibraryOptions": bad_options},
+            {"Name": "Collections", "ItemId": "c", "CollectionType": "boxsets", "LibraryOptions": bad_options},
         ]
 
         def fake_request(method, url, **kwargs):

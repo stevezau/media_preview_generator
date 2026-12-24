@@ -95,18 +95,13 @@ _LIST_ITEMS_TIMEOUT_S = 60
 # that walks a library or matches by name merges this in.
 _NO_BOXSET_COLLAPSE = {"CollapseBoxSetItems": "false"}
 
-# Issue #237: ``/Library/VirtualFolders`` includes music, photo, books
-# and audiobook libraries alongside the video ones. None of those have
-# a preview-thumbnail toggle (Emby/Jellyfin don't generate previews for
-# non-video media), so the readiness card must skip them entirely —
-# otherwise users see a "Music — Skip Emby's own trickplay generation"
-# row that points at a setting the host UI doesn't expose.
-#
-# Conservative blacklist: known non-video CollectionType values only.
-# Anything else (including missing/None, or unknown values like a new
-# Emby release inventing a video collection type) keeps generating
-# rows so we don't silently hide legitimate video libraries.
-_NON_VIDEO_COLLECTION_TYPES: frozenset[str] = frozenset({"music", "musicvideos", "photos", "books", "audiobooks"})
+# Library types that hold no videos this app makes previews for. Neither server has preview options to change on them,
+# so a readiness row for one would name a setting its web page doesn't show (#237). Jellyfin lists its Collections folder
+# as "boxsets": the videos in it belong to the libraries they came from. A type not listed here counts as video, so a
+# library of a type this app doesn't know keeps its rows.
+_NO_PREVIEW_COLLECTION_TYPES: frozenset[str] = frozenset(
+    {"music", "musicvideos", "photos", "books", "audiobooks", "boxsets"}
+)
 
 # A request that got no HTTP answer at all (refused, reset, timed out): the next request to that server would most
 # likely wait just as long.
@@ -114,17 +109,14 @@ NO_ANSWER_ERRORS = (requests.ConnectionError, requests.Timeout)
 
 
 def is_video_library_folder(raw: dict) -> bool:
-    """Return True when an Emby/Jellyfin VirtualFolder dict should be
-    treated as a video library for readiness / preview purposes.
+    """Whether a ``/Library/VirtualFolders`` entry can hold videos this app makes previews for.
 
-    See :data:`_NON_VIDEO_COLLECTION_TYPES` for the blacklist; anything
-    not in that set (including missing/None) is considered video and
-    keeps generating readiness rows.
+    True for every type not in :data:`_NO_PREVIEW_COLLECTION_TYPES`, including none at all.
     """
     if not isinstance(raw, dict):
         return False
     collection_type = str(raw.get("CollectionType") or "").lower()
-    return collection_type not in _NON_VIDEO_COLLECTION_TYPES
+    return collection_type not in _NO_PREVIEW_COLLECTION_TYPES
 
 
 def library_folder_id(raw: dict) -> str:
