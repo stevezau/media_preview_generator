@@ -2416,6 +2416,8 @@ class TestNoFrames:
                     "media_preview_generator.processing.generator._probe_max_keyframe_gap", return_value=keyframe_gap
                 ),
                 patch("media_preview_generator.processing.ffmpeg_runner.subprocess.Popen", side_effect=popen),
+                # Asked once per process through the same Popen: the first test of a worker would meet the fake here.
+                patch("media_preview_generator.utils._setpriv_checked", return_value=None),
             ):
                 mediainfo.parse.return_value = MagicMock(video_tracks=[track])
                 result = process_canonical_path(
