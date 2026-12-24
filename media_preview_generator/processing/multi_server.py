@@ -77,7 +77,7 @@ from ..servers.plex_scheduled_jobs import (
     window_open,
     window_text,
 )
-from ..utils import JOB_CONTINUES
+from ..utils import JOB_CONTINUES, sanitize_path
 from . import plex_held_rereads
 from .frame_cache import get_frame_cache
 from .generator import (
@@ -343,9 +343,10 @@ def cleanup_orphaned_outputs(
 
     1. **Targeted (webhook-driven).** For each path in ``deleted_paths``
        (typically Radarr/Sonarr's ``deletedFiles[]`` from an upgrade
-       event), compute the artifact paths each adapter *would* have
-       written for that source basename and remove them if they exist.
-       Precise — never touches anything except the named upgrade victim.
+       event), remove the previews of that name from its own folder
+       (:func:`_remove_previews_of_deleted`). Precise: never touches
+       anything except the named upgrade victim, or any folder outside
+       the servers' libraries.
 
     2. **Neighbor sweep (safety net).** Scan ``canonical_path``'s
        parent folder for sibling artifacts (``*.trickplay/``,
@@ -379,87 +380,8 @@ def cleanup_orphaned_outputs(
     media_dir = Path(canonical_path).parent
 
     # --- Pass 1: targeted webhook-driven removal --------------------
-    # Artifacts for ``old_path`` live in ``old_path``'s parent folder —
-    # not necessarily the new file's folder. Sonarr cross-season
-    # upgrades (Season 1 → Season 2) hit different directories. Always
-    # work relative to the OLD path's folder for this pass.
-    if deleted_paths:
-        # Radarr/Sonarr report paths as they see them; try every locally mapped equivalent.
-        mappings = [
-            m for cfg in registry.configs() for m in (getattr(cfg, "path_mappings", None) or []) if isinstance(m, dict)
-        ]
-        candidate_old_paths = [
-            candidate
-            for deleted in deleted_paths
-            if deleted
-            for candidate in expand_path_mapping_candidates(deleted, mappings)
-        ]
-        for old_path in candidate_old_paths:
-            # CRITICAL safety guard — skip ``old_path`` if a file still
-            # exists at that exact path. Radarr's ``deletedFiles[]`` for
-            # an in-place upgrade (same filename, new content) lists the
-            # path of the OLD file that was overwritten — but that path
-            # now hosts the NEW file. Deleting sidecars for that
-            # basename would wipe the previews we just published. The
-            # canonical_path equality check below catches the most
-            # common case (Radarr's payload echoes movieFile.path);
-            # the lexists() check covers path-mapping edge cases, and
-            # a link whose target is offline.
-            if os.path.lexists(old_path):
-                logger.debug(
-                    "Cleanup: skipping deleted_path {!r} because it still exists on disk "
-                    "(in-place upgrade, not a true deletion).",
-                    old_path,
-                )
-                continue
-            old_folder = Path(old_path).parent
-            candidate_basename = Path(old_path).stem
-            # Defensive: also skip when candidate_basename collides with
-            # canonical_path's basename (covers path-mapping edge cases
-            # where the deleted_path is a different mount but resolves
-            # to the same file).
-            if _name_key(candidate_basename) == _name_key(Path(canonical_path).stem):
-                logger.debug(
-                    "Cleanup: skipping deleted_path {!r} because its name matches the "
-                    "canonical path's name (in-place upgrade).",
-                    old_path,
-                )
-                continue
-            try:
-                live_basenames_for_targeted = {p.stem for p in _list_media_files(old_folder)}
-            except OSError as exc:
-                logger.debug("Cleanup: cannot enumerate {} for targeted pass: {}", old_folder, exc)
-                continue
-            # A season pack hands every deleted path to each file's cleanup, so the name can belong to another
-            # episode replaced under a new extension. Its previews are that live file's, maybe just made.
-            if _name_key(candidate_basename) in {_name_key(stem) for stem in live_basenames_for_targeted}:
-                logger.debug("Cleanup: skipping deleted_path {!r} because a video there has its name.", old_path)
-                continue
-            for adapter in adapters:
-                try:
-                    for orphan in adapter.list_orphans_in_folder(old_folder, live_basenames_for_targeted):
-                        # Restrict to artifacts whose stem matches the
-                        # named deleted basename — protects against
-                        # accidentally cleaning unrelated orphans in
-                        # this targeted pass (the sweep below handles
-                        # those separately).
-                        orphan_basename_token = _orphan_source_basename(orphan, adapter)
-                        if orphan_basename_token != candidate_basename:
-                            continue
-                        if _safe_remove(orphan):
-                            removed.append(orphan)
-                            logger.info(
-                                "Cleanup: removed orphan {} (Radarr/Sonarr replaced source {!r})",
-                                orphan,
-                                old_path,
-                            )
-                except OSError as exc:
-                    logger.warning(
-                        "Cleanup: targeted pass failed for {!r} (adapter {}): {}",
-                        old_path,
-                        adapter.name,
-                        exc,
-                    )
+    for deleted_path in deleted_paths or []:
+        removed.extend(_remove_previews_of_deleted(deleted_path, canonical_path, registry.configs(), adapters))
 
     # --- Pass 2: neighbor sweep (safety net) ------------------------
     try:
@@ -495,7 +417,7 @@ def cleanup_orphaned_outputs(
                     # Already taken out by the targeted pass.
                     continue
                 # A Mac or ZFS disk can list the video's name decomposed and its preview's composed.
-                if unicodedata.normalize("NFC", _orphan_source_basename(orphan, adapter)) in live_composed:
+                if unicodedata.normalize("NFC", _orphan_source_basename(orphan)) in live_composed:
                     continue
                 if _safe_remove(orphan):
                     removed.append(orphan)
@@ -511,6 +433,75 @@ def cleanup_orphaned_outputs(
                 exc,
             )
 
+    return removed
+
+
+def _remove_previews_of_deleted(
+    deleted_path: str, canonical_path: str, configs: list[ServerConfig], adapters: list[OutputAdapter]
+) -> list[Path]:
+    """Remove the previews beside a file Radarr or Sonarr says it deleted.
+
+    They lie in the deleted file's own folder, which an upgrade across seasons leaves behind. The path is as the sender
+    sees it, so every local form of it is tried, inside a library folder only. The forms are judged together: on a
+    pooled mount the video can be on one disk and its preview on another, so nothing is removed while any of them, or
+    a video of that name in any of their folders, is still there, or while one of those folders can't be read. A video
+    is still there when it was replaced in place, or when the path is another file's of a season pack (each file's
+    cleanup gets every deleted path) that came back in another container.
+
+    Args:
+        deleted_path: The deleted file as the sender reports it.
+        canonical_path: The file this cleanup runs for.
+        configs: Every server's settings, for the path mappings and libraries.
+        adapters: The formats to look for.
+
+    Returns:
+        The paths removed.
+    """
+    mappings = [m for cfg in configs for m in (cfg.path_mappings or []) if isinstance(m, dict)]
+    local_forms = list(dict.fromkeys(map(sanitize_path, expand_path_mapping_candidates(deleted_path, mappings))))
+    if not local_forms:
+        return []
+    if any(os.path.lexists(path) for path in local_forms):
+        logger.debug("Cleanup: {!r} is still on disk, so it was replaced in place; keeping its previews.", deleted_path)
+        return []
+
+    canonical = Path(canonical_path)
+    name = _name_key(Path(local_forms[0]).stem)
+    live_stems: dict[Path, set[str]] = {}
+    for path in local_forms:
+        folder = Path(path).parent
+        if not find_library_matches(path, configs):
+            logger.debug("Cleanup: {!r} is in no library folder; leaving its folder alone.", path)
+            continue
+        if name == _name_key(canonical.stem) and _name_key(folder.name) == _name_key(canonical.parent.name):
+            logger.debug("Cleanup: {!r} is the new file's folder seen through another mount; skipping it.", path)
+            continue
+        try:
+            live_stems[folder] = {video.stem for video in _list_media_files(folder)}
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as exc:  # ValueError: a null byte in the sender's path
+            logger.debug("Cleanup: can't list {}, so keeping the previews of {!r}: {}", folder, deleted_path, exc)
+            return []
+    if any(name == _name_key(stem) for stems in live_stems.values() for stem in stems):
+        logger.debug("Cleanup: a video with the name of {!r} is there; keeping its previews.", deleted_path)
+        return []
+
+    removed: list[Path] = []
+    for folder, stems in live_stems.items():
+        for adapter in adapters:
+            try:
+                for orphan in adapter.list_orphans_in_folder(folder, stems):
+                    # Other orphans of the folder are the sweep's business, where the sweep runs.
+                    if _name_key(_orphan_source_basename(orphan)) == name and _safe_remove(orphan):
+                        removed.append(orphan)
+                        logger.info(
+                            "Cleanup: removed orphan {} (Radarr/Sonarr replaced source {!r})", orphan, deleted_path
+                        )
+            except OSError as exc:
+                logger.warning(
+                    "Cleanup: targeted pass failed for {!r} (adapter {}): {}", deleted_path, adapter.name, exc
+                )
     return removed
 
 
@@ -541,7 +532,7 @@ def _is_folder(entry: os.DirEntry[str]) -> bool:
         return False
 
 
-def _orphan_source_basename(artifact: Path, adapter: OutputAdapter) -> str:
+def _orphan_source_basename(artifact: Path) -> str:
     """Recover the source media basename that ``artifact`` was named after.
 
     Mirrors each adapter's naming convention so the targeted-cleanup

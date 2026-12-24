@@ -131,7 +131,7 @@ class TestTargetedCleanup:
         old_trickplay = _mkdir(folder_a / "Show-S01E01-OLD.trickplay")
         _touch(folder_b / "Show-S01E01-NEW.mkv")
 
-        registry = _make_registry_with_servers(["jellyfin"])
+        registry = _make_registry_with_servers(["jellyfin"], library=tmp_path)
         removed = cleanup_orphaned_outputs(
             str(folder_b / "Show-S01E01-NEW.mkv"),
             deleted_paths=[str(folder_a / "Show-S01E01-OLD.mkv")],
@@ -423,11 +423,10 @@ class TestInPlaceUpgradeSafety:
     upgrade; cleanup deleted the live ``.trickplay/`` + ``.bif`` until
     the retry restored them.
 
-    Two protections (defence in depth):
-      1. ``os.path.exists(old_path)`` → skip (the "deletion" is a lie)
-      2. ``Path(old_path).stem == Path(canonical_path).stem`` → skip
-         (path-mapping edge case where the path differs but resolves
-         to the same file).
+    The protections: nothing is removed while the deleted path, in any
+    local form, is still on disk or a video of that name is in its
+    folder, nor from a folder that is the new file's own seen through
+    another mount.
     """
 
     def test_in_place_upgrade_same_path_preserves_live_artifacts(self, tmp_path, mock_config):
@@ -744,3 +743,190 @@ class TestUnreachableVideosKeepTheirPreviews:
         monkeypatch.setattr("media_preview_generator.processing.multi_server.os.scandir", lambda folder: listing)
 
         assert _list_media_files(tmp_path) == [tmp_path / "Show E02.mkv"]
+
+
+class TestDeletedPathsOutsideTheLibraries:
+    """The paths come from a webhook, so previews are only removed where a library of an enabled server is."""
+
+    @pytest.fixture()
+    def outside(self, tmp_path) -> list[Path]:
+        folder = tmp_path / "elsewhere"
+        return [
+            _mkdir(folder / "Movie-OLD.trickplay"),
+            _touch(folder / "Movie-OLD-320-10.bif"),
+            _touch(folder / "Movie-OLD-320-10.bif.meta"),
+        ]
+
+    @pytest.mark.parametrize("deleted", ["elsewhere/Movie-OLD.mkv", "library/../elsewhere/Movie-OLD.mkv"])
+    def test_sidecars_outside_every_library_stay(self, tmp_path, mock_config, outside, deleted):
+        new_file = _touch(tmp_path / "library" / "Movie" / "Movie-NEW.mkv")
+
+        removed = cleanup_orphaned_outputs(
+            str(new_file),
+            deleted_paths=[f"{tmp_path}/{deleted}"],
+            registry=_make_registry_with_servers(["jellyfin", "emby"], library=tmp_path / "library"),
+            config=mock_config,
+        )
+
+        assert removed == []
+        assert all(path.exists() for path in outside)
+
+    def test_the_mapped_form_is_what_a_library_has_to_hold(self, tmp_path, mock_config):
+        """Radarr's own view (/movies) is in no library here; its local form is."""
+        new_file = _touch(tmp_path / "library" / "Movie (2024)" / "Movie-NEW.mkv")
+        old = _mkdir(tmp_path / "library" / "Movie" / "Movie-OLD.trickplay")
+
+        removed = cleanup_orphaned_outputs(
+            str(new_file),
+            deleted_paths=["/movies/Movie/Movie-OLD.mkv"],
+            registry=_make_registry_with_servers(
+                ["jellyfin"],
+                library="/jf/movies",
+                path_mappings=[
+                    {
+                        "remote_prefix": "/jf/movies",
+                        "local_prefix": str(tmp_path / "library"),
+                        "webhook_prefixes": ["/movies"],
+                    }
+                ],
+            ),
+            config=mock_config,
+        )
+
+        assert removed == [old]
+
+    def test_a_path_with_a_null_byte_does_not_stop_the_cleanup(self, tmp_path, mock_config):
+        new_file = _touch(tmp_path / "Movie-NEW.mkv")
+        orphan = _mkdir(tmp_path / "Gone.trickplay")
+
+        removed = cleanup_orphaned_outputs(
+            str(new_file),
+            deleted_paths=[f"{tmp_path}/Old\0Folder/Movie-OLD.mkv"],
+            registry=_make_registry_with_servers(["jellyfin"], library=tmp_path),
+            config=mock_config,
+        )
+
+        assert removed == [orphan]
+
+
+class TestDeletedPathWithTheNewFilesName:
+    """The new file can carry the deleted one's name: replaced in place, seen through another mount, or moved."""
+
+    @pytest.mark.parametrize("server", ["emby", "jellyfin"])
+    def test_the_old_folder_is_cleaned_after_a_season_folder_rename(self, tmp_path, mock_config, server):
+        show = tmp_path / "Show"
+        new_file = _touch(show / "Season 01" / "Show E01.mkv")
+        old_folder = _mkdir(show / "Season 1")
+        old = (
+            [_mkdir(old_folder / "Show E01.trickplay")]
+            if server == "jellyfin"
+            else [_touch(old_folder / "Show E01-320-10.bif"), _touch(old_folder / "Show E01-320-10.bif.meta")]
+        )
+
+        removed = cleanup_orphaned_outputs(
+            str(new_file),
+            deleted_paths=[str(old_folder / "Show E01.mkv")],
+            registry=_make_registry_with_servers([server], library=show),
+            config=mock_config,
+        )
+
+        assert removed == old
+        assert not any(path.exists() for path in old)
+
+    @pytest.fixture()
+    def pool(self, tmp_path) -> tuple[Path, Path]:
+        """Two disks behind one pooled mount: the video is on disk2, its preview was placed on disk1."""
+        video = _touch(tmp_path / "disk2" / "Movie (2024)" / "Movie.mkv")
+        return video, _mkdir(tmp_path / "disk1" / "Movie (2024)" / "Movie.trickplay")
+
+    @pytest.mark.parametrize("mapped_disks", [("disk1", "disk2"), ("disk1",)], ids=["both-disks", "other-disk-only"])
+    def test_a_file_replaced_in_place_on_a_pooled_mount_keeps_its_preview(
+        self, tmp_path, mock_config, pool, mapped_disks
+    ):
+        video, preview = pool
+
+        removed = cleanup_orphaned_outputs(
+            str(video),
+            deleted_paths=["/data/Movie (2024)/Movie.mkv"],
+            registry=_make_registry_with_servers(
+                ["jellyfin"],
+                library="/data",
+                path_mappings=[
+                    {"remote_prefix": "/data", "local_prefix": str(tmp_path / disk)} for disk in mapped_disks
+                ],
+            ),
+            config=mock_config,
+        )
+
+        assert removed == []
+        assert preview.exists()
+
+    @pytest.mark.parametrize("replaced_by", ["Movie.mkv", "Movie.mp4"], ids=["same-name", "other-container"])
+    def test_another_files_upgrade_keeps_its_preview_on_the_other_disk_of_the_pool(
+        self, tmp_path, mock_config, pool, replaced_by
+    ):
+        """A job hands every deleted path to each of its files, so the path can be another file's."""
+        video, preview = pool
+        video.rename(video.with_name(replaced_by))
+        other = _touch(tmp_path / "disk2" / "Other (2023)" / "Other.mkv")
+
+        removed = cleanup_orphaned_outputs(
+            str(other),
+            deleted_paths=["/data/Movie (2024)/Movie.mkv"],
+            registry=_make_registry_with_servers(
+                ["jellyfin"],
+                library="/data",
+                path_mappings=[
+                    {"remote_prefix": "/data", "local_prefix": str(tmp_path / disk)} for disk in ("disk1", "disk2")
+                ],
+            ),
+            config=mock_config,
+        )
+
+        assert removed == []
+        assert preview.exists()
+
+    def test_a_disk_of_the_pool_that_cannot_be_read_keeps_the_preview(self, tmp_path, mock_config, pool, monkeypatch):
+        """Whether the video is on that disk can't be told, so its preview on the other one stays."""
+        _video, preview = pool
+        other = _touch(tmp_path / "disk1" / "Other (2023)" / "Other.mkv")
+        disk2 = tmp_path / "disk2" / "Movie (2024)"
+        real_listing = _list_media_files
+
+        def listing(folder: Path) -> list[Path]:
+            if folder == disk2:
+                raise OSError(errno.EIO, "Input/output error")
+            return real_listing(folder)
+
+        monkeypatch.setattr("media_preview_generator.processing.multi_server._list_media_files", listing)
+
+        removed = cleanup_orphaned_outputs(
+            str(other),
+            deleted_paths=["/data/Movie (2024)/Movie.avi"],
+            registry=_make_registry_with_servers(
+                ["jellyfin"],
+                library="/data",
+                path_mappings=[
+                    {"remote_prefix": "/data", "local_prefix": str(tmp_path / disk)} for disk in ("disk1", "disk2")
+                ],
+            ),
+            config=mock_config,
+        )
+
+        assert removed == []
+        assert preview.exists()
+
+    @pytest.mark.parametrize(("on_disk", "deleted"), [("NFD", "NFC"), ("NFC", "NFD")])
+    def test_an_accented_name_stored_in_the_other_form_is_cleaned(self, tmp_path, mock_config, on_disk, deleted):
+        new_file = _touch(tmp_path / "Le Film (2024)" / "Amélie-NEW.mkv")
+        old_folder = _mkdir(tmp_path / "Le Film")
+        old = _mkdir(old_folder / f"{unicodedata.normalize(on_disk, 'Amélie')}.trickplay")
+
+        removed = cleanup_orphaned_outputs(
+            str(new_file),
+            deleted_paths=[str(old_folder / f"{unicodedata.normalize(deleted, 'Amélie')}.mkv")],
+            registry=_make_registry_with_servers(["jellyfin"], library=tmp_path),
+            config=mock_config,
+        )
+
+        assert removed == [old]
