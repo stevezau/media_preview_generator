@@ -659,6 +659,23 @@ def _resolve_publishers(
     return publishers
 
 
+def _owners_for(
+    canonical_path: str,
+    registry: ServerRegistry,
+    *,
+    item_id_by_server: dict[str, str] | None,
+    server_id_filter: str | Collection[str] | None,
+) -> tuple[list[tuple[MediaServer, OutputAdapter, str | None]], list[tuple[MediaServer, OutputAdapter, str | None]]]:
+    """The servers holding ``canonical_path``, and those of them this job may publish to.
+
+    Returns:
+        ``(owners, publishers)``. A job pinned to some servers publishes to those only, but may still borrow another
+        owner's current preview of the same file (#441).
+    """
+    owners = _resolve_publishers(canonical_path, registry, item_id_by_server=item_id_by_server)
+    return owners, [owner for owner in owners if _pin_includes(server_id_filter, owner[0].id)]
+
+
 def _resolve_item_id_for(server: MediaServer, canonical_path: str, hint: str | None) -> str | None:
     """Get an item id for a server, preferring the dispatcher's hint.
 
@@ -1817,31 +1834,21 @@ def _process_canonical_path_previews(
         " (regenerating)" if regenerate else "",
     )
 
-    publishers = _resolve_publishers(
-        canonical_path,
-        registry,
-        item_id_by_server=item_id_by_server,
+    reuse_sources, publishers = _owners_for(
+        canonical_path, registry, item_id_by_server=item_id_by_server, server_id_filter=server_id_filter
     )
-    # A job pinned to one server still borrows another server's fresh preview of the same file (#441).
-    reuse_sources = publishers
-    if server_id_filter:
-        # Job/webhook is pinned to a specific server — drop all other publishers
-        # so we only publish previews for that server. Avoids the same-named-
-        # library ambiguity when both Plex and Emby own the path.
-        before = len(publishers)
-        publishers = [p for p in publishers if _pin_includes(server_id_filter, p[0].id)]
-        if before and not publishers:
-            logger.info(
-                "{} skipped: this job is limited to {}, which have no Previews library holding it. "
-                "Other servers have it, but this job doesn't cover them.",
-                canonical_path,
-                _pin_label(server_id_filter),
-            )
-            return MultiServerResult(
-                canonical_path=canonical_path,
-                status=MultiServerStatus.NO_OWNERS,
-                message=f"Pinned server(s) {_pin_label(server_id_filter)} don't own this path",
-            )
+    if reuse_sources and not publishers:
+        logger.info(
+            "{} skipped: this job is limited to {}, which have no Previews library holding it. "
+            "Other servers have it, but this job doesn't cover them.",
+            canonical_path,
+            _pin_label(server_id_filter),
+        )
+        return MultiServerResult(
+            canonical_path=canonical_path,
+            status=MultiServerStatus.NO_OWNERS,
+            message=f"Pinned server(s) {_pin_label(server_id_filter)} don't own this path",
+        )
     if not publishers:
         logger.info(
             "{} isn't in any enabled library, so it is skipped. Enable its library on the server to include it.",
@@ -1919,25 +1926,20 @@ def _process_canonical_path_previews(
             # original. The pinned-server filter still applies; if the
             # pin's server no longer owns the rebound path we surface
             # the same NO_OWNERS path the gate above does.
-            publishers = _resolve_publishers(
-                canonical_path,
-                registry,
-                item_id_by_server=item_id_by_server,
+            reuse_sources, publishers = _owners_for(
+                canonical_path, registry, item_id_by_server=item_id_by_server, server_id_filter=server_id_filter
             )
-            if server_id_filter:
-                before = len(publishers)
-                publishers = [p for p in publishers if _pin_includes(server_id_filter, p[0].id)]
-                if before and not publishers:
-                    logger.info(
-                        "After finding the file on another mount, the pinned server(s) {} no longer own {}. Skipping it.",
-                        _pin_label(server_id_filter),
-                        canonical_path,
-                    )
-                    return MultiServerResult(
-                        canonical_path=canonical_path,
-                        status=MultiServerStatus.NO_OWNERS,
-                        message=f"Pinned server(s) {_pin_label(server_id_filter)} don't own the rebound path",
-                    )
+            if reuse_sources and not publishers:
+                logger.info(
+                    "After finding the file on another mount, the pinned server(s) {} no longer own {}. Skipping it.",
+                    _pin_label(server_id_filter),
+                    canonical_path,
+                )
+                return MultiServerResult(
+                    canonical_path=canonical_path,
+                    status=MultiServerStatus.NO_OWNERS,
+                    message=f"Pinned server(s) {_pin_label(server_id_filter)} don't own the rebound path",
+                )
             if not publishers:
                 logger.info(
                     "After finding the file on another mount, no enabled library covers {} on any server. Skipping it.",

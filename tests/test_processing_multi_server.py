@@ -14,6 +14,7 @@ Verifies that:
 from __future__ import annotations
 
 import errno
+import io
 import os
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +23,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from loguru import logger
+from PIL import Image
 
 from media_preview_generator.bif_reader import read_bif_metadata
 from media_preview_generator.logging_config import _app_sink_filter
@@ -1301,6 +1303,76 @@ class TestMultiPublisherFanOut:
         # Both formats landed on disk in the layouts each vendor expects.
         assert (media_dir / "Test (2024)-320-10.bif").exists()
         assert (media_dir / "Test (2024).trickplay" / "320 - 10x10" / "0.jpg").exists()
+
+
+class TestOwnersAfterASiblingMountRebind:
+    """A file found on another mount has its owners worked out again, for publishing and for reuse (F0496)."""
+
+    @staticmethod
+    def _registry(tmp_path, *, pin_only_stale: bool = False):
+        mappings = [
+            {"plex_prefix": str(tmp_path / disk), "local_prefix": str(tmp_path / disk)} for disk in ("stale", "live")
+        ]
+
+        def server(server_id, server_type, disks):
+            cfg = _server_config(
+                server_id=server_id,
+                server_type=server_type,
+                libraries=[
+                    Library(id=str(n), name="Movies", remote_paths=(str(tmp_path / disk),), enabled=True)
+                    for n, disk in enumerate(disks)
+                ],
+            )
+            cfg["path_mappings"] = mappings
+            return cfg
+
+        jellyfin_disks = ("stale",) if pin_only_stale else ("stale", "live")
+        return ServerRegistry.from_settings(
+            [
+                server("emby-1", ServerType.EMBY, ("live",)),
+                server("jelly-1", ServerType.JELLYFIN, jellyfin_disks),
+            ]
+        )
+
+    def test_reuses_the_preview_of_a_server_that_owns_only_the_new_mount(self, mock_config_for_processing, tmp_path):
+        from media_preview_generator.output.journal import write_meta
+
+        media_file = _seed_canonical_file(tmp_path / "live", name="Movie.mkv")
+        emby_bif = media_file.parent / "Movie-320-10.bif"
+        frame = io.BytesIO()
+        Image.new("RGB", (320, 180), (10, 20, 30)).save(frame, "JPEG")
+        TestCrossServerBifReuse._write_real_bif(emby_bif, [frame.getvalue()] * 3, interval_ms=10_000)
+        write_meta([emby_bif], str(media_file), publisher="emby_sidecar")
+        mock_config_for_processing.plex_bif_frame_interval = 10
+
+        with patch("media_preview_generator.processing.multi_server.generate_images") as generate:
+            result = process_canonical_path(
+                canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
+                registry=self._registry(tmp_path),
+                config=mock_config_for_processing,
+                item_id_by_server={"jelly-1": "jf-item"},
+            )
+
+        assert generate.call_count == 0
+        assert {p.server_id: p.frame_source for p in result.publishers} == {
+            "emby-1": "output_existed",
+            "jelly-1": "cache_hit",
+        }
+
+    def test_job_limited_to_a_server_without_the_new_mount_has_no_owner(self, mock_config_for_processing, tmp_path):
+        _seed_canonical_file(tmp_path / "live", name="Movie.mkv")
+
+        with patch("media_preview_generator.processing.multi_server.generate_images") as generate:
+            result = process_canonical_path(
+                canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
+                registry=self._registry(tmp_path, pin_only_stale=True),
+                config=mock_config_for_processing,
+                server_id_filter="jelly-1",
+            )
+
+        assert generate.call_count == 0
+        assert result.status is MultiServerStatus.NO_OWNERS
+        assert result.message == "Pinned server(s) jelly-1 don't own the rebound path"
 
 
 class TestCrossServerBifReuse:
