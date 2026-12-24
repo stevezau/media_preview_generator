@@ -23,7 +23,9 @@ from enum import Enum
 
 from loguru import logger
 
-PRIORITY_LOW = 3  # mirrors web.jobs.PRIORITY_LOW; the markers package never imports web
+# The value of web.jobs.PRIORITY_LOW (a test holds the two together). Not imported from there: the Plex database node
+# loads this module, and importing web.jobs needs packages that node doesn't install.
+PRIORITY_LOW = 3
 _MAX_BLOCK_S = 3600.0
 _DEFAULT_429_S = 300.0
 _MIN_RETRY_S = 1.0
@@ -150,11 +152,13 @@ class SourceLimiter:
         on_usage: Callable[[str, str, int, int | None, int | None], None] | None = None,
         wall_clock: Callable[[], float] = time.time,
         trust_usage_reset: bool = False,
+        name: str = "",
+        paused_work: str = "lookups",
     ) -> None:
         """Create a limiter.
 
         Args:
-            source_id: Source id for logs/usage.
+            source_id: The id its usage is stored under.
             min_interval_s: Minimum spacing between requests.
             reserve_fraction: Share of the daily budget LOW priority may not use.
             failure_threshold: Consecutive network/5xx failures that open the circuit.
@@ -167,8 +171,12 @@ class SourceLimiter:
             wall_clock: Unix time, only for headers that carry an absolute time.
             trust_usage_reset: Whether a positive ``x-usagelimit-reset`` (seconds until the daily budget resets) ends
                 the budget at that time. Off for sources whose header isn't known to mean that.
+            name: The source as the log names it (default: ``source_id``).
+            paused_work: What stops while the source is paused, for the log.
         """
         self.source_id = source_id
+        self._name = name or source_id
+        self._paused_work = paused_work
         self.min_interval_s = min_interval_s
         # Public like min_interval_s: the Settings API mirrors low_priority_exhausted() on merged (live + stored)
         # values and must use this source's actual share, not the module default, if one is ever set per source.
@@ -335,15 +343,17 @@ class SourceLimiter:
                 self._failures = 0
             if status_code is not None:
                 self._apply_headers(status_code, lowered, now)
+            paused_s = self._blocked_until - now
             self._usage_seq += 1
             seq = self._usage_seq
             snapshot = (self._day, self._used, self._limit, self._remaining)
         if circuit_opened:
             logger.warning(
-                "{} circuit open after {} failures in a row; pausing lookups for {:.0f} s",
-                self.source_id,
+                "{} circuit open after {} failures in a row; pausing {} for {} minutes",
+                self._name,
                 self._failure_threshold,
-                self._circuit_open_s,
+                self._paused_work,
+                round(paused_s / 60),
             )
         self._publish_usage(seq, snapshot)
 
@@ -382,7 +392,7 @@ class SourceLimiter:
             try:
                 self._on_usage(self.source_id, *snapshot)
             except Exception as exc:  # usage is display-only; a failed save must never break pacing
-                logger.warning("Could not save {} usage: {}", self.source_id, exc)
+                logger.warning("Couldn't save today's {} request count: {}", self._name, exc)
 
     def seed_usage(self, *, day: str, used: int | None, limit: int | None, remaining: int | None) -> None:
         """Carry on from usage stored earlier today (after a restart), so the daily reserve and "used today" hold.
@@ -464,6 +474,14 @@ MAP_LIMITER = "theintrodb_map"
 SHARE_LIMITER_NAMES = (SUBMIT_LIMITER, MAP_LIMITER)
 _MIN_INTERVALS[SUBMIT_LIMITER] = _MIN_INTERVALS[MAP_LIMITER] = 0.51
 _TRUSTED_RESET = frozenset({"theintrodb", *SHARE_LIMITER_NAMES})
+# Per limiter, for the log: the source's name, and what stops while it is paused.
+_LOG_WORDS = {
+    "theintrodb": ("TheIntroDB", "lookups"),
+    "introdb": ("IntroDB", "lookups"),
+    "skipdb": ("SkipDB", "lookups"),
+    SUBMIT_LIMITER: ("TheIntroDB", "sharing"),
+    MAP_LIMITER: ("TheIntroDB", "sharing"),
+}
 _limiters: dict[str, SourceLimiter] = {}
 _limiters_lock = threading.Lock()
 
@@ -491,6 +509,7 @@ def get_limiter(source_id: str) -> SourceLimiter:
     """
     with _limiters_lock:
         if source_id not in _limiters:
+            name, paused_work = _LOG_WORDS.get(source_id, (source_id, "lookups"))
             # Nothing else spends the share limiters' budgets at a higher priority, so there is no reserve to keep.
             limiter = SourceLimiter(
                 source_id,
@@ -498,6 +517,8 @@ def get_limiter(source_id: str) -> SourceLimiter:
                 on_usage=_persist_usage,
                 reserve_fraction=0.0 if source_id in SHARE_LIMITER_NAMES else DEFAULT_RESERVE_FRACTION,
                 trust_usage_reset=source_id in _TRUSTED_RESET,
+                name=name,
+                paused_work=paused_work,
             )
             day = limiter.usage()["day"]
             try:

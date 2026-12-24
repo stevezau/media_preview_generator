@@ -521,7 +521,7 @@ def _post(
 ) -> tuple[str, str, dict[str, Any]]:
     """POST one JSON body through its limiter; returns ``(outcome, detail, response body)``."""
     sent = paced_post_json(
-        "theintrodb",
+        "TheIntroDB",
         f"{API_ROOT}{path}",
         limiter=_limiter(limiter_name),
         session=http_session(),
