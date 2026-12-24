@@ -46,7 +46,7 @@ def world(client, monkeypatch):
     from media_preview_generator.markers import versions
 
     monkeypatch.setattr(report, "_is_enabled", lambda key: True)
-    monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: 4812)
+    monkeypatch.setattr(versions, "count_files_to_redo", lambda *args: 4812)
     monkeypatch.setattr(measured, "count_older", lambda version, path=None: 2000)
     monkeypatch.setattr("media_preview_generator.web.routes.api_jobs._start_job_async", lambda *a, **k: None)
     monkeypatch.setattr("media_preview_generator.markers.triggers.start_intro_credits_job_async", lambda *a: None)
@@ -76,7 +76,7 @@ def test_report_texts_and_show_rules(world, key):
 def test_report_singular_lines(world, monkeypatch):
     from media_preview_generator.markers import versions
 
-    monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: 1)
+    monkeypatch.setattr(versions, "count_files_to_redo", lambda *args: 1)
 
     assert report.build_report("intro_credits").line == "1 file was read by an earlier version of Intro & Credits."
 
@@ -86,7 +86,7 @@ def test_counted_feature_with_nothing_older_is_hidden(world, monkeypatch, key):
     from media_preview_generator.loudness import measured
     from media_preview_generator.markers import versions
 
-    monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: 0)
+    monkeypatch.setattr(versions, "count_files_to_redo", lambda *args: 0)
     monkeypatch.setattr(measured, "count_older", lambda version, path=None: 0)
 
     assert report.build_report(key).show is False
@@ -128,7 +128,7 @@ def test_report_survives_unreadable_markers_db_and_loudness_db(world, monkeypatc
     from media_preview_generator.loudness import measured
     from media_preview_generator.markers import versions
 
-    monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: None)
+    monkeypatch.setattr(versions, "count_files_to_redo", lambda *args: None)
     monkeypatch.setattr(measured, "count_older", lambda version, path=None: None)
 
     for key in ("intro_credits", "loudness"):
@@ -139,7 +139,7 @@ def test_report_survives_unreadable_markers_db_and_loudness_db(world, monkeypatc
     def explode(*args, **kwargs):
         raise RuntimeError("disk gone")
 
-    monkeypatch.setattr(versions, "count_files_with_older_answers", explode)
+    monkeypatch.setattr(versions, "count_files_to_redo", explode)
     assert report.build_report("intro_credits").show is False
 
 

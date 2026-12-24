@@ -38,7 +38,7 @@ def world(client, monkeypatch):
 
     get_settings_manager().set("_pending_migration_notice", None)
     monkeypatch.setattr(report, "_is_enabled", lambda key: True)
-    monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: 4812)
+    monkeypatch.setattr(versions, "count_files_to_redo", lambda *args: 4812)
     monkeypatch.setattr(measured, "count_older", lambda version, path=None: 2000)
     monkeypatch.setattr("media_preview_generator.web.routes.api_jobs._start_job_async", lambda *a, **k: None)
     monkeypatch.setattr("media_preview_generator.markers.triggers.start_intro_credits_job_async", lambda *a: None)
