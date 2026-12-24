@@ -67,6 +67,22 @@ class TestSetupNotComplete:
             "set-token returned 200 with success=True but the token wasn't actually changed"
         )
 
+    def test_a_token_typed_with_spaces_works_for_scripts(self, client):
+        """The token is saved without them: a header is trimmed on arrival, so a padded one could never match."""
+        body = {"token": " padded-token-1 ", "confirm_token": " padded-token-1 "}
+
+        assert client.post("/api/setup/set-token", json=body).status_code == 200
+
+        get_settings_manager().set("setup_complete", True)
+        assert client.get("/api/settings", headers={"X-Auth-Token": "padded-token-1"}).status_code == 200
+
+    @pytest.mark.parametrize("token", [12345678, "        ", None])
+    def test_set_token_refuses_what_is_not_a_token(self, client, token):
+        response = client.post("/api/setup/set-token", json={"token": token, "confirm_token": token})
+
+        assert response.status_code == 400
+        assert response.get_json()["success"] is False
+
     def test_unauthenticated_get_plex_servers(self, client):
         """Test unauthenticated GET /api/plex/servers when setup incomplete.
 

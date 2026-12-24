@@ -2,9 +2,9 @@
 
 The banner is the only place an operator sees *which* token the app actually
 uses. Issue #263: a user set ``WEB_AUTH_TOKEN`` but the generic banner still
-said "Check /config/auth.json for the full token", making it look like the env
-var was ignored. These tests pin the banner to the real token source for every
-combination of (env var set?) × (auth.json present?).
+pointed at auth.json, making it look like the env var was ignored. These tests
+pin the banner to the real token source for every combination of
+(env var set?) × (auth.json present?).
 """
 
 import json
@@ -49,9 +49,8 @@ class TestStartupBanner:
 
         assert "****abcd" in out, "masked env token should be shown"
         assert "WEB_AUTH_TOKEN environment variable" in out
-        # The misleading line that caused #263 must NOT appear when env-controlled.
-        assert "Check /config/auth.json for the full token" not in out
-        assert "jq -r .token" not in out, "no jq/cat hint when the token isn't in auth.json"
+        # The misleading hint that caused #263 must NOT appear when env-controlled.
+        assert "Read the full token" not in out, "the token isn't in auth.json"
 
     def test_env_overrides_saved_token_warns(self, mock_auth_config, monkeypatch):
         """Env var AND a *different* saved token: banner shows the env token and warns the saved one is ignored."""
@@ -78,7 +77,7 @@ class TestStartupBanner:
         assert "ignored" not in out.lower()
 
     def test_config_only_reports_config_source(self, mock_auth_config, monkeypatch):
-        """No env var, token in auth.json: banner names auth.json and gives the cat/jq hint."""
+        """No env var, token in auth.json: banner names auth.json and how to read it from the host."""
         monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
         _write_saved_token(mock_auth_config, "saved-token-wxyz")
         from media_preview_generator.web.auth import log_token_on_startup
@@ -86,8 +85,9 @@ class TestStartupBanner:
         out = _capture_banner(log_token_on_startup)
 
         assert "****wxyz" in out
-        assert mock_auth_config in out
-        assert "cat" in out, "config-sourced token should tell the user how to read it"
+        assert "saved-token-wxyz" not in out
+        # The path exists only in the container, so a bare "cat" of it fails on the host.
+        assert f"docker exec <container name> cat {mock_auth_config}" in out
         assert "WEB_AUTH_TOKEN" in out, "should hint at pinning via the env var"
 
     def test_whitespace_padded_env_token_is_trimmed(self, mock_auth_config, monkeypatch):

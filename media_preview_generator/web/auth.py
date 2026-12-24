@@ -1,16 +1,19 @@
-"""Token-based authentication for the web interface.
+"""Sign-in for the web interface: the access token, browser sessions, and sign-in by a reverse proxy.
 
-Generates and validates authentication tokens, with support for
-environment variable override and persistent storage.
+The access token comes from WEB_AUTH_TOKEN, or from auth.json in the config folder, which the app makes on first start.
 """
 
 import json
 import os
 import secrets
+import threading
 from functools import wraps
+from typing import Any, NamedTuple
 
 from flask import jsonify, redirect, request, session, url_for
 from loguru import logger
+
+from ..utils import atomic_json_save, backup_file
 
 # Default config directory
 CONFIG_DIR = os.environ.get("CONFIG_DIR", "/config")
@@ -21,6 +24,9 @@ AUTH_METHOD_INTERNAL = "internal"
 AUTH_METHOD_EXTERNAL = "external"
 AUTH_METHOD_PROXY = "proxy"
 
+# The shortest access token the app saves. WEB_AUTH_TOKEN may be shorter.
+MIN_TOKEN_LENGTH = 8
+
 DEFAULT_PROXY_SECRET_HEADER = "X-MPG-Proxy-Secret"
 DEFAULT_PROXY_USER_HEADER = "Remote-User"
 MIN_PROXY_SECRET_LENGTH = 32
@@ -28,6 +34,23 @@ MIN_PROXY_SECRET_LENGTH = 32
 
 class ProxyAuthConfigError(RuntimeError):
     """AUTH_METHOD=proxy is set without a usable AUTH_PROXY_SECRET, or AUTH_PROXY_LOGOUT_URL is not an address."""
+
+
+class TokenNotSavedError(OSError):
+    """auth.json couldn't be written, so the access token is unchanged. The message is shown to the user."""
+
+
+class _KnownToken(NamedTuple):
+    """An access token held in memory for the times auth.json can't give one."""
+
+    auth_file: str
+    token: str
+    saved: bool  # False: the app made it but couldn't write it to auth_file
+
+
+_token_lock = threading.RLock()  # guards auth.json, and the two names below
+_known_token: _KnownToken | None = None
+_logged_unreadable = ""  # the auth.json already named in the log as unreadable, so one bad file is one line
 
 
 def get_config_dir() -> str:
@@ -40,42 +63,46 @@ def generate_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+def mask_token(token: str) -> str:
+    """The token as logs and the API show it: its last 4 characters, or none of them for a short token.
+
+    What stays hidden is at least as long as the shortest token the app accepts.
+    """
+    return f"****{token[-4:]}" if len(token) - 4 >= MIN_TOKEN_LENGTH else "****"
+
+
+def holds_token(data: Any) -> bool:
+    """True when ``data`` is what auth.json must hold: an object whose ``token`` is text, not just spaces."""
+    return isinstance(data, dict) and isinstance(data.get("token"), str) and bool(data["token"].strip())
+
+
 def load_auth_config() -> dict:
-    """Load authentication configuration from file."""
-    if os.path.exists(AUTH_FILE):
-        try:
-            with open(AUTH_FILE) as f:
-                return json.load(f)
-        except (OSError, json.JSONDecodeError) as e:
-            logger.warning(
-                "Could not read the saved authentication config at {} ({}: {}). "
-                "A new auth token will be generated on first use: your previous token (and anything that "
-                "still has it stored, like Plex/Sonarr/Radarr webhook configs) will stop working until "
-                "you re-paste the new one. Set WEB_AUTH_TOKEN as an env var to make the token fixed.",
-                AUTH_FILE,
-                type(e).__name__,
-                e,
-            )
-    return {}
+    """Read auth.json.
+
+    Returns:
+        Its contents, or {} when there is no file yet.
+
+    Raises:
+        OSError: The file is there but can't be read now, so it may well hold the token in use.
+        ValueError: The file was read, but it holds no access token (cut short, empty, not JSON, another shape).
+    """
+    try:
+        with open(AUTH_FILE, encoding="utf-8") as f:
+            config = json.load(f)
+    except FileNotFoundError:
+        return {}
+    if not holds_token(config):
+        raise ValueError("it has no access token in it")
+    return config
 
 
 def save_auth_config(config: dict) -> None:
-    """Save authentication configuration to file."""
-    from ..utils import atomic_json_save
+    """Write auth.json, readable by the app's user only.
 
-    os.makedirs(os.path.dirname(AUTH_FILE), exist_ok=True)
-    try:
-        atomic_json_save(AUTH_FILE, config, permissions=0o600)
-    except OSError as e:
-        logger.error(
-            "Could not save the authentication config to {} ({}: {}). "
-            "Token changes will not survive a restart: check the config directory is writable "
-            "(Docker: confirm volume mount permissions and PUID/PGID). "
-            "The web UI will keep working with the current in-memory token until then.",
-            AUTH_FILE,
-            type(e).__name__,
-            e,
-        )
+    Raises:
+        OSError: It couldn't be written; the file is as it was.
+    """
+    atomic_json_save(AUTH_FILE, config, permissions=0o600)
 
 
 _logged_env_token = False
@@ -98,81 +125,167 @@ def _env_token() -> str | None:
     return stripped or None
 
 
-def get_auth_token() -> str:
-    """Get the authentication token.
+def get_auth_token() -> str | None:
+    """Get the access token: WEB_AUTH_TOKEN, else the one in auth.json, else a new one saved there.
 
-    Priority:
-    1. WEB_AUTH_TOKEN environment variable
-    2. Token from /config/auth.json
-    3. Generate new token and save it
+    auth.json is read on every call, because users change it while the app runs. When it gives no token (it can't be
+    read, or is half written), the token in use stays until the app stops. Without one, a file that holds no token is
+    replaced and a copy is kept; a file that can't be read is never written over, since it may hold a good token.
+
+    Returns:
+        The token, never empty. None when auth.json can't be read and no token was read from it before: no token signs
+        in until it can be read.
     """
-    global _logged_env_token  # noqa: PLW0603
-    # Check environment variable first
+    global _logged_env_token, _known_token, _logged_unreadable
     env_token = _env_token()
     if env_token:
         if not _logged_env_token:
-            logger.info("Using authentication token from WEB_AUTH_TOKEN environment variable")
+            logger.info("Using the access token from the WEB_AUTH_TOKEN environment variable")
             _logged_env_token = True
         return env_token
 
-    # Check saved config
-    config = load_auth_config()
-    if "token" in config:
-        return config["token"]
+    with _token_lock:
+        known = _known_for_auth_file()
+        try:
+            config = load_auth_config()
+        except (OSError, ValueError) as e:
+            if known is None and isinstance(e, ValueError):
+                return _make_token(damage=e)
+            if _logged_unreadable != AUTH_FILE:
+                _log_unreadable_auth_file(e, token_known=known is not None)
+                _logged_unreadable = AUTH_FILE
+            return known.token if known else None
+        _logged_unreadable = ""
+        if config:
+            token = config["token"].strip()
+            _known_token = _KnownToken(AUTH_FILE, token, saved=True)
+            return token
+        if known and not known.saved:
+            return known.token
+        return _make_token()
 
-    # Generate new token on first run
-    new_token = generate_token()
-    config["token"] = new_token
-    save_auth_config(config)
-    masked = "****" + new_token[-4:] if len(new_token) > 4 else "****"
-    logger.info("=" * 60)
-    logger.info("FIRST-RUN: Generated new authentication token")
-    logger.info("Token: {}", masked)
-    logger.info("Saved to: {}", AUTH_FILE)
-    logger.info("Read the full token with: cat {} | jq -r .token", AUTH_FILE)
-    logger.info("(Or set WEB_AUTH_TOKEN env var to use your own password.)")
-    logger.info("=" * 60)
-    return new_token
+
+def _known_for_auth_file() -> _KnownToken | None:
+    return _known_token if _known_token is not None and _known_token.auth_file == AUTH_FILE else None
+
+
+def _make_token(damage: ValueError | None = None) -> str:
+    """Make and save the access token for an auth.json that is missing or holds none.
+
+    When it can't be saved, it is kept in memory, so every check until the app stops compares with the same token.
+
+    Args:
+        damage: What was wrong with the auth.json there is, or None when there is none.
+    """
+    global _known_token
+    token = generate_token()
+    try:
+        _save_token(token)
+    except TokenNotSavedError as e:
+        _known_token = _KnownToken(AUTH_FILE, token, saved=False)
+        logger.error(
+            "{} Until then the app uses a token nobody can read, and makes another one at each start. To choose the "
+            "token yourself, set the WEB_AUTH_TOKEN environment variable.",
+            e,
+        )
+        return token
+    if damage is None:
+        logger.info("Made a new access token ({}) and saved it to {}", mask_token(token), AUTH_FILE)
+    else:
+        logger.warning(
+            "Couldn't use the access token file {} ({}), so a new token ({}) was made and saved there. The old file is "
+            "kept beside it, with a date and .bak added to its name. Scripts and webhooks that use the old token need "
+            "the new one.",
+            AUTH_FILE,
+            damage,
+            mask_token(token),
+        )
+    _log_where_to_read_token()
+    return token
+
+
+def _save_token(token: str) -> None:
+    """Make ``token`` the one in auth.json, first keeping a copy of a file that can't be read as one.
+
+    Raises:
+        TokenNotSavedError: The file couldn't be copied or written. It is as it was.
+    """
+    global _known_token
+    with _token_lock:
+        try:
+            try:
+                config = load_auth_config()
+            except (OSError, ValueError):
+                backup_file(AUTH_FILE)
+                config = {}
+            save_auth_config({**config, "token": token})
+        except OSError as e:
+            raise TokenNotSavedError(
+                f"Couldn't save the access token to {AUTH_FILE}: {e.strerror or e}. "
+                "Check that the app can read and write that file and its folder."
+            ) from e
+        _known_token = _KnownToken(AUTH_FILE, token, saved=True)
+
+
+def _log_unreadable_auth_file(error: OSError | ValueError, *, token_known: bool) -> None:
+    effect = (
+        "The token in use works until the app restarts."
+        if token_known
+        else "No access token can sign in until it can be read."
+    )
+    logger.error(
+        "Couldn't read the access token from {}: {}. {} Check the file, its owner and its permissions, or set the "
+        "WEB_AUTH_TOKEN environment variable.",
+        AUTH_FILE,
+        getattr(error, "strerror", None) or error,
+        effect,
+    )
+
+
+def _log_where_to_read_token() -> None:
+    logger.info(
+        "Read the full token with: docker exec <container name> cat {} (that path is inside the container)", AUTH_FILE
+    )
 
 
 def regenerate_token() -> str:
-    """Regenerate the authentication token."""
-    # Don't regenerate if using environment variable.
-    # Read the env var once into a local — between the two reads of
-    # os.environ.get(...) another thread (e.g. a test) could mutate the
-    # environment, leaving the second .get() returning None and the
-    # `-> str` contract violated.
+    """Replace the saved access token with a new random one.
+
+    Returns:
+        The token now in use: the new one, or WEB_AUTH_TOKEN's, which always wins.
+
+    Raises:
+        TokenNotSavedError: The new token couldn't be saved. The old one stays in use.
+    """
+    # Read once: another thread (e.g. a test) could change the environment between two reads.
     env_token = _env_token()
     if env_token:
         logger.warning(
-            "Token regeneration was requested but ignored: the token is being set by the "
-            "WEB_AUTH_TOKEN environment variable, which always wins. "
-            "To regenerate, unset WEB_AUTH_TOKEN (remove it from your docker-compose / docker run "
-            "command) and restart the container, then try again."
+            "The access token wasn't regenerated: the WEB_AUTH_TOKEN environment variable sets it. To regenerate it, "
+            "remove WEB_AUTH_TOKEN from your docker-compose / docker run command, restart the container and try again."
         )
         return env_token
 
     new_token = generate_token()
-    config = load_auth_config()
-    config["token"] = new_token
-    save_auth_config(config)
-    logger.info("Regenerated authentication token (hidden)")
+    _save_token(new_token)
+    logger.info("Regenerated the access token")
     return new_token
 
 
-def tokens_match(supplied: str, expected: str) -> bool:
+def tokens_match(supplied: Any, expected: Any) -> bool:
     """Constant-time comparison that is False, not an exception, for non-str input.
 
     Compares bytes: ``compare_digest`` raises TypeError for non-ASCII ``str``, which would turn a bad token into a 500.
+    So would encoding half of a surrogate pair, which JSON can carry.
     """
     if not isinstance(supplied, str) or not isinstance(expected, str):
         return False
-    return secrets.compare_digest(supplied.encode(), expected.encode())
+    return secrets.compare_digest(supplied.encode(errors="surrogatepass"), expected.encode(errors="surrogatepass"))
 
 
-def validate_token(token: str) -> bool:
-    """Validate the provided token against the stored token."""
-    return tokens_match(token, get_auth_token())
+def validate_token(token: Any) -> bool:
+    """True when ``token`` is the access token, ignoring spaces around it as every token header does."""
+    return isinstance(token, str) and tokens_match(token.strip(), get_auth_token())
 
 
 def is_token_env_controlled() -> bool:
@@ -181,51 +294,50 @@ def is_token_env_controlled() -> bool:
 
 
 def _saved_token() -> str | None:
-    """Return the token persisted in auth.json, or None.
+    """The token in auth.json, or None when the file is missing, can't be read or holds none.
 
-    Unlike :func:`get_auth_token`, this never falls back to the env var and
-    never generates/saves a new token — it only reports what is on disk. Used
-    by the startup banner to tell the operator when a saved token is being
-    shadowed by ``WEB_AUTH_TOKEN``.
+    Only reports: unlike :func:`get_auth_token` it ignores WEB_AUTH_TOKEN and never makes a token.
     """
-    return load_auth_config().get("token")
+    try:
+        config = load_auth_config()
+    except (OSError, ValueError):
+        return None
+    return config["token"].strip() if config else None
 
 
-def set_auth_token(new_token: str) -> dict:
-    """Set a custom authentication token.
+def set_auth_token(new_token: Any) -> dict:
+    """Save an access token the user chose, without the spaces around it.
 
     Args:
-        new_token: The new token to set (minimum 8 characters)
+        new_token: The new token, at least MIN_TOKEN_LENGTH characters.
 
     Returns:
-        dict with 'success' bool and optional 'error' message
-
+        ``{"success": True}``, or ``{"success": False, "error": "..."}`` when nothing was changed.
     """
-    # Check if controlled by environment variable
     if is_token_env_controlled():
         return {
             "success": False,
             "error": "Token is controlled by WEB_AUTH_TOKEN environment variable and cannot be changed.",
         }
 
-    # Validate minimum length
-    if len(new_token) < 8:
-        return {"success": False, "error": "Token must be at least 8 characters long."}
+    if not isinstance(new_token, str):
+        return {"success": False, "error": "Token must be text."}
+    new_token = new_token.strip()
+    if len(new_token) < MIN_TOKEN_LENGTH:
+        return {"success": False, "error": f"Token must be at least {MIN_TOKEN_LENGTH} characters long."}
 
-    # Reject re-using the current token. Setup wizard step 5 forces the
-    # user to pick a new token (away from the auto-generated one printed
-    # in Docker logs); this is the server-side guarantee of that.
+    # Setup wizard step 5 has the user replace the token the app made; this holds them to it.
     if new_token == get_auth_token():
         return {
             "success": False,
             "error": "New token must be different from the current one.",
         }
 
-    # Save the new token
-    config = load_auth_config()
-    config["token"] = new_token
-    save_auth_config(config)
-    logger.info("Authentication token updated by user")
+    try:
+        _save_token(new_token)
+    except TokenNotSavedError as e:
+        return {"success": False, "error": str(e)}
+    logger.info("The access token was changed by the user")
 
     return {"success": True}
 
@@ -316,20 +428,19 @@ def proxy_user() -> str | None:
 
 
 def get_token_info() -> dict:
-    """Get information about the current token for display in setup wizard.
+    """Describe the current access token for the setup wizard.
 
     Returns:
-        dict with token info (masked for security), control status, and auth method
-
+        dict with the masked token and its length (0 when auth.json can't be read), where it comes from, and the
+        auth method.
     """
     env_controlled = is_token_env_controlled()
     auth_method = get_auth_method()
-    token = get_auth_token()
+    token = get_auth_token() or ""
 
-    masked_token = "****" + token[-4:] if len(token) > 4 else "****"
     return {
         "env_controlled": env_controlled,
-        "token": masked_token,
+        "token": mask_token(token),
         "token_length": len(token),
         "source": "environment" if env_controlled else "config",
         "auth_method": auth_method,
@@ -343,7 +454,8 @@ _OWN_FETCH_SITES = frozenset({"same-origin", "none"})
 def is_cross_site_request() -> bool:
     """True when the browser says another origin made this request (``Sec-Fetch-Site``, which pages can't set).
 
-    Older browsers and scripts send no such header, so its absence is not cross-site.
+    No header says nothing: scripts and older browsers don't send it, and no browser sends it to a plain http address
+    other than localhost, which is how most installs are opened. The CSRF token is what guards those.
     """
     fetch_site = request.headers.get("Sec-Fetch-Site")
     return fetch_site is not None and fetch_site not in _OWN_FETCH_SITES
@@ -405,9 +517,9 @@ def _check_token_headers() -> bool:
 
 
 def api_token_required(f):
-    """Decorator to require API token for API routes.
+    """Decorator to require sign-in for API routes.
 
-    Accepts session cookies, Authorization Bearer, or X-Auth-Token headers.
+    Accepts a signed-in session, or the access token in an Authorization Bearer or X-Auth-Token header.
     """
 
     @wraps(f)
@@ -452,10 +564,9 @@ def setup_or_auth_required(f):
 
 
 def log_token_on_startup() -> None:
-    """Log authentication token information on startup.
+    """Log how to sign in.
 
-    Tokens are never logged in full for security reasons.
-    When AUTH_METHOD=external, logs a warning instead of token info.
+    Tokens are never logged in full. With AUTH_METHOD=external there is none to log.
     """
     if is_auth_external():
         logger.warning("=" * 60)
@@ -473,14 +584,16 @@ def log_token_on_startup() -> None:
             _proxy_header_name("AUTH_PROXY_SECRET_HEADER", DEFAULT_PROXY_SECRET_HEADER),
             _proxy_header_name("AUTH_PROXY_USER_HEADER", DEFAULT_PROXY_USER_HEADER),
         )
-        logger.info("Anything else, such as a direct visit to this port, needs the token below.")
+        logger.info("Anything else, such as a direct visit to this port, needs the access token below.")
 
     token = get_auth_token()
-    masked = "****" + token[-4:] if len(token) > 4 else "****"
+    if token is None:
+        return  # get_auth_token has logged why, and what to do
+    known = _known_for_auth_file()
     logger.info("=" * 60)
-    logger.info("WEB AUTHENTICATION TOKEN")
+    logger.info("ACCESS TOKEN")
     logger.info("=" * 60)
-    logger.info("Token: {}", masked)
+    logger.info("Token: {}", mask_token(token))
     if is_token_env_controlled():
         logger.info("Source: WEB_AUTH_TOKEN environment variable (this overrides the saved token).")
         saved = _saved_token()
@@ -490,8 +603,10 @@ def log_token_on_startup() -> None:
                 "WEB_AUTH_TOKEN is set. Unset WEB_AUTH_TOKEN to use the saved token instead.",
                 AUTH_FILE,
             )
+    elif known is not None and not known.saved:
+        logger.info("Source: made by the app and not saved. The error above says what to do.")
     else:
         logger.info("Source: {} (auto-generated or set via the setup wizard).", AUTH_FILE)
-        logger.info("Read the full token with: cat {} | jq -r .token", AUTH_FILE)
+        _log_where_to_read_token()
         logger.info("Set the WEB_AUTH_TOKEN environment variable to pin your own token.")
     logger.info("=" * 60)
