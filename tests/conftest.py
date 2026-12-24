@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from tests import module_app
+from tests.helpers.app_state import reset_app_state
 from tests.helpers.ram_temp import ram_temp_root
 from tests.helpers.vcr_scrub import _scrub_request_uri, _scrub_response_body
 from tests.module_app import module_flask_app, shared_flask_app  # noqa: F401
@@ -98,6 +99,21 @@ if sys.platform == "darwin":
 
 
 @pytest.fixture(autouse=True)
+def _reset_app_state(request):
+    """Start and end every test without the web app's singletons (``reset_app_state``).
+
+    A module with ``SHARED_FLASK_APP`` keeps its app, and those with it, for the whole module; ``tests/module_app.py``
+    puts it back between tests.
+    """
+    if getattr(request.module, "SHARED_FLASK_APP", False):
+        yield
+        return
+    reset_app_state()
+    yield
+    reset_app_state()
+
+
+@pytest.fixture(autouse=True)
 def _reset_process_state():
     """Forget the process-wide state a test can leave behind, before and after every test.
 
@@ -106,20 +122,31 @@ def _reset_process_state():
     - The shutdown flag, the frame-cache singleton (its ``base_dir`` lock trips the "already initialised with a
       different base_dir" guard), the Plex and Jellyfin refresh throttles (tests reuse the same folders and URL) and
       the trusted Plex database file and schema checks.
+    - What was learned about a server at the tests' shared addresses: that it is unreachable, that its certificate
+      went unchecked (both logged once) and its scheduled-jobs settings; and the Inspector's servers resting after a
+      timeout.
+    - The Vulkan probe's answer, so one test's fake device isn't the next one's.
     - The text-detection pool's CPU limit source: a node's credits op sizes the pool by its own tasks, the app's tests
       by the settings. Looked up, not imported: most tests never load text detection.
     """
     from media_preview_generator import plex_client, shutdown
+    from media_preview_generator.gpu import vulkan_probe
+    from media_preview_generator.inspector import previews
     from media_preview_generator.jobs.gpu_fallback import get_gpu_fallback_tracker
     from media_preview_generator.markers.publishers import plex_db
     from media_preview_generator.processing.frame_cache import reset_frame_cache
-    from media_preview_generator.servers import jellyfin
+    from media_preview_generator.servers import jellyfin, plex_scheduled_jobs
 
     def reset() -> None:
         get_gpu_fallback_tracker().reset()
         shutdown._shutting_down = False
         reset_frame_cache()
         plex_client._partial_scan_sent_at.clear()
+        plex_client._unreachable_plex_urls.clear()
+        plex_client._unchecked_certificate_warned.clear()
+        plex_scheduled_jobs._cache.clear()
+        previews._resting_since.clear()
+        vulkan_probe._reset_vulkan_device_cache()
         jellyfin._full_refresh_sent_at.clear()
         plex_db._ready_file_checks.clear()
         plex_db._schema_read_ok_at.clear()
