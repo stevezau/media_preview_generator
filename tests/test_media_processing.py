@@ -3405,7 +3405,7 @@ class TestDiagnoseFFmpegExitCode:
             (143, "signal:SIGTERM"),
             (251, "io_error"),
             (187, "high_exit_non_signal"),
-            (-15, "signal:15"),
+            (-15, "signal:SIGTERM"),
             (1, "error"),
         ],
     )

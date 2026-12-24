@@ -246,6 +246,8 @@ _WRITE_CHECK_BYTES = 1 << 16
 _CRASH_SIGNALS = frozenset(
     getattr(signal, name) for name in ("SIGSEGV", "SIGABRT", "SIGBUS", "SIGFPE", "SIGILL") if hasattr(signal, name)
 )
+# SIGHUP, SIGINT, SIGKILL and SIGTERM, which stop a run from outside. By number: Windows names only two of them.
+_STOP_SIGNALS = frozenset({1, 2, 9, 15})
 
 # FFmpeg's statement that it has no decoder at all for the stream it was asked to decode (previews decode only video).
 # Not "unknown codec": FFmpeg also prints that for audio and subtitle streams of files whose video decodes fine.
@@ -862,16 +864,12 @@ def _diagnose_ffmpeg_exit_code(
 ) -> str:
     """Classify FFmpeg exit codes into actionable diagnostics.
 
-    Known signal exit codes are explicitly mapped. Values greater than 128
-    that do not map to known signal exits are treated as non-signal failures
-    to avoid misclassifying I/O and runtime errors as signal kills.
-
     Args:
         returncode: FFmpeg process exit code
         stderr_lines: That run's stderr, when the caller has it. It tells a video no device can decode
-            (``no_decoder``) or a file it couldn't open (``bad_input``) from other failures, and exit 251 from a GPU error (``gpu_error``) from a disk's
-            (``io_error``). A thumbnail write the folder refused (``folder_write_error``) is told by the exit code
-            too.
+            (``no_decoder``) or a file it couldn't open (``bad_input``) from other failures, and exit 251 from a GPU
+            error (``gpu_error``) from a disk's (``io_error``). A thumbnail write the folder refused
+            (``folder_write_error``) is told by the exit code too.
         output_folder: The folder the run wrote to, so a permission error can be checked against it.
 
     Returns:
@@ -881,20 +879,12 @@ def _diagnose_ffmpeg_exit_code(
     if returncode == 0:
         return "success"
 
-    if returncode < 0:
-        return f"signal:{abs(returncode)}"
-
-    known_signals = {
-        129: "SIGHUP",
-        130: "SIGINT",
-        137: "SIGKILL",
-        143: "SIGTERM",
-    }
-    if returncode in known_signals:
-        return f"signal:{known_signals[returncode]}"
-
     if _folder_write_errno(returncode, stderr_lines or [], output_folder) is not None:
         return "folder_write_error"
+
+    ended_by = exit_signal(returncode)
+    if ended_by is not None:
+        return f"signal:{_signal_label(ended_by)}"
 
     if stderr_lines and video_has_no_decoder(stderr_lines):
         return "no_decoder"
@@ -913,9 +903,36 @@ def _diagnose_ffmpeg_exit_code(
     return "error"
 
 
+def exit_signal(returncode: int) -> int | None:
+    """The number of the signal that ended FFmpeg, raw as Popen reports it (-n) or as a wrapper shell does (128 + n).
+
+    Only the stop and crash signals are read from 128 + n. FFmpeg's own errors exit with 256 - errno, so 140 is a stale
+    network share (ESTALE), not a signal. 134 stands for both a SIGABRT and a full quota (EDQUOT): a caller that has
+    the stderr asks :func:`_folder_write_errno` first.
+
+    Args:
+        returncode: FFmpeg exit code.
+
+    Returns:
+        The signal's number, or None when the code reports no signal.
+    """
+    if returncode < 0:
+        return -returncode
+    number = returncode - 128
+    return number if number in _STOP_SIGNALS or number in _CRASH_SIGNALS else None
+
+
+def _signal_label(number: int) -> str:
+    """The signal's name (``SIGTERM``), or its number when this platform doesn't name it."""
+    try:
+        return signal.Signals(number).name
+    except ValueError:
+        return str(number)
+
+
 def _is_signal_killed(returncode: int) -> bool:
-    """Detect if FFmpeg was killed by a known signal."""
-    return _diagnose_ffmpeg_exit_code(returncode).startswith("signal:")
+    """Whether a signal ended FFmpeg. 134 doesn't count: without the stderr it may be a full quota."""
+    return exit_signal(returncode) is not None and returncode != 128 + signal.SIGABRT
 
 
 def _crash_signal(returncode: int) -> signal.Signals | None:
@@ -927,10 +944,8 @@ def _crash_signal(returncode: int) -> signal.Signals | None:
     Returns:
         The crash signal, or None when the code reports no crash.
     """
-    for crash in _CRASH_SIGNALS:
-        if returncode in (-crash, 128 + crash):
-            return crash
-    return None
+    number = exit_signal(returncode)
+    return signal.Signals(number) if number is not None and number in _CRASH_SIGNALS else None
 
 
 def _was_interrupted(returncode: int, stderr_lines: list[str]) -> bool:
@@ -959,9 +974,9 @@ def _was_interrupted(returncode: int, stderr_lines: list[str]) -> bool:
         return False
     if returncode == FFMPEG_IO_ERROR_EXIT:
         return not _detect_hwaccel_runtime_error(stderr_lines)
-    if returncode < 0:
-        return _crash_signal(returncode) is None
-    return returncode == FFMPEG_SIGNALLED_EXIT or _is_signal_killed(returncode)
+    if returncode == FFMPEG_SIGNALLED_EXIT:
+        return True
+    return exit_signal(returncode) is not None and _crash_signal(returncode) is None
 
 
 def _folder_write_errno(returncode: int, stderr_lines: list[str], output_folder: str | None = None) -> int | None:
@@ -1099,7 +1114,7 @@ def _gpu_hand_off(
     if frames_refused:
         return FALLBACK_HWACCEL, "the GPU's filters couldn't take the decoded frames"
     if should_fallback:
-        return FALLBACK_SIGNAL, reason or "signal kill"
+        return FALLBACK_SIGNAL, f"signal kill (signal {exit_signal(rc)})"
     if rc == FFMPEG_SIGNALLED_EXIT:
         return FALLBACK_SIGNAL, f"FFmpeg was stopped by a signal (exit code {rc})"
     if stopped_part_way:
