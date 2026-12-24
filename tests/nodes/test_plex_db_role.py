@@ -1194,7 +1194,10 @@ class TestTheAgentBlock:
         assert plex_db_role.agent_block()["protocols"] == [1, 2]
 
     def test_no_version_the_apps_update_messages_name_is_newer_than_this_build(self):
-        from media_preview_generator.library_health.plex import LIBRARY_HEALTH_AGENT_VERSION
+        from media_preview_generator.library_health.plex import (
+            LIBRARY_HEALTH_AGENT_VERSION,
+            PHOTO_LIBRARY_AGENT_VERSION,
+        )
         from media_preview_generator.loudness.guard import LOUDNESS_AGENT_VERSION
 
         # The app names these versions in "update the helper" messages, so each must be a build that exists: the
@@ -1209,6 +1212,7 @@ class TestTheAgentBlock:
         named = [
             LOUDNESS_AGENT_VERSION,
             LIBRARY_HEALTH_AGENT_VERSION,
+            PHOTO_LIBRARY_AGENT_VERSION,
             REMOVE_OWN_AGENT_VERSION,
             PART_LENGTH_AGENT_VERSION,
             VOICE_AGENT_VERSION,
