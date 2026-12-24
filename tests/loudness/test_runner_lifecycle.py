@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import threading
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -12,6 +13,7 @@ from media_preview_generator.audio_jobs.kind import FAILED, FILE_NOT_FOUND, serv
 from media_preview_generator.job_kinds import ItemOutcome
 from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.loudness import job
+from media_preview_generator.markers.job_runner import FILES_SEALED
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.web.jobs import Job, JobStatus
 
@@ -161,3 +163,40 @@ def test_large_counts_are_written_the_same_way_in_one_message() -> None:
         "23,456 file(s) failed. Check the Files panel. "
         "34,567 file(s) aren't on disk. Check the Files panel."
     )
+
+
+def test_a_start_from_an_older_config_snapshot_keeps_files_that_joined_since(lifecycle: Lifecycle, monkeypatch) -> None:
+    entry = _pending(lifecycle, file_paths=["/m/a.mkv"])
+    snapshot = {**entry.config, "force_fire_now": True}
+    lifecycle.manager.merge_job_config(entry.id, {"file_paths": ["/m/a.mkv", "/m/b.mkv"], FILES_SEALED: True})
+    snapshot[FILES_SEALED] = False
+    monkeypatch.setattr(audio_runner, "_inflight_jobs", {entry.id})  # merge only: no thread
+    merge = lifecycle.manager.merge_job_config
+    locked: list[bool] = []
+    monkeypatch.setattr(
+        lifecycle.manager,
+        "merge_job_config",
+        lambda *args: (locked.append(audio_runner.WEBHOOK_JOIN_LOCK.locked()), merge(*args))[1],
+    )
+
+    audio_runner.start_kind_job_async(entry.id, job.LOUDNESS_KIND, snapshot)
+
+    assert entry.config["file_paths"] == ["/m/a.mkv", "/m/b.mkv"]
+    assert entry.config[FILES_SEALED] is True
+    assert entry.config["force_fire_now"] is True
+    assert locked == [True]
+
+
+@pytest.mark.parametrize("status", [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED])
+def test_a_start_of_a_finished_job_runs_nothing(lifecycle: Lifecycle, monkeypatch, status: JobStatus) -> None:
+    entry = _pending(lifecycle, file_paths=["/m/a.mkv"])
+    entry.status = status
+    thread = MagicMock()
+    monkeypatch.setattr(audio_runner.threading, "Thread", thread)
+    claimed: set[str] = set()
+    monkeypatch.setattr(audio_runner, "_inflight_jobs", claimed)
+
+    audio_runner.start_kind_job_async(entry.id, job.LOUDNESS_KIND)
+
+    thread.assert_not_called()
+    assert claimed == set()

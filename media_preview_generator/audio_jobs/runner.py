@@ -565,26 +565,40 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
     return None
 
 
+def _merge_start_overrides(job_id: str, config_overrides: dict) -> None:
+    """Merge a resume's config snapshot into the job, keeping the files that joined it since the snapshot."""
+    jm = get_job_manager()
+    # Only a start with overrides takes the lock: a webhook creates and starts its job while holding it.
+    with WEBHOOK_JOIN_LOCK:
+        job = jm.get_job(job_id)
+        if job is None:
+            return
+        live = job.config or {}
+        updates = {
+            key: value
+            for key, value in config_overrides.items()
+            if key not in {"pause_reasons", "paused_by_schedule", "resource_wait", "parked_checkpoint"}
+            and not (key in ("file_paths", FILES_SEALED) and key in live)
+            and live.get(key) != value
+        }
+        if updates:
+            jm.merge_job_config(job_id, updates)
+
+
 def start_kind_job_async(job_id: str, spec: AudioJobKind, config_overrides: dict | None = None) -> None:
-    """Start the job on a daemon thread (a second start for a job already in flight is ignored)."""
+    """Start the job on a daemon thread. A job that has finished, or is already in flight, is left alone."""
     queued = get_job_manager().get_job(job_id)
     if queued is None or (queued.config or {}).get("is_retry_chain"):
         return
     if config_overrides:
-        jm = get_job_manager()
-        job = jm.get_job(job_id)
-        live = (job.config or {}) if job is not None else {}
-        updates = {
-            k: v
-            for k, v in config_overrides.items()
-            if k not in {"pause_reasons", "paused_by_schedule", "resource_wait", "parked_checkpoint"}
-            and live.get(k) != v
-        }
-        if job is not None and updates:
-            jm.merge_job_config(job_id, updates)
+        _merge_start_overrides(job_id, config_overrides)
     with _inflight_lock:
         if job_id in _inflight_jobs:
             logger.info("Skipping duplicate {} start for {}: already in flight", spec.noun, job_id)
+            return
+        # Read under the lock: a run that just ended has left the set, and its job must not run again.
+        current = get_job_manager().get_job(job_id)
+        if current is None or current.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
             return
         _inflight_jobs.add(job_id)
 
