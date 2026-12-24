@@ -3117,12 +3117,12 @@ function _renderJobLibraryList(libs, prefix = 'job') {
         const rows = grp.libs.map(lib => `
             <div class="form-check ov-lib">
                 <input class="form-check-input ${prefix}-library-checkbox" type="checkbox"
-                       value="${lib.id}" id="${_libraryDomId(`${prefix}Lib`, lib)}"
+                       value="${escapeHtml(lib.id)}" id="${_libraryDomId(`${prefix}Lib`, lib)}"
                        data-server-id="${escapeHtml(lib.server_id || '')}"
                        data-server-name="${escapeHtml(lib.server_name || '')}"
                        data-library-kind="${escapeHtml(lib.type || lib.kind || '')}" disabled>
                 <label class="form-check-label" for="${_libraryDomId(`${prefix}Lib`, lib)}">
-                    ${escapeHtml(lib.name)} <span class="ov-lib-tag">${libraryTypeLabel(lib)}</span>
+                    ${escapeHtml(lib.name)} <span class="ov-lib-tag">${escapeHtml(libraryTypeLabel(lib))}</span>
                 </label>
             </div>
         `).join('');
