@@ -1814,7 +1814,7 @@ Examples: `/api/webhooks/radarr?delay=30`, `/api/webhooks/incoming?token=YOUR_TO
 | `/radarr`, `/sonarr`, `/sportarr`, `/custom`, `/plex` | Each new file resets the batch's deadline, using that request's delay. The latest request sets the timer. A batch can wait at most the greater of 600 seconds and the longest delay accepted into it, counted from its first file. Late arrivals can get less than the full delay. Arrivals after the limit open a new batch. Ignored duplicates don't reset the deadline. |
 | `/incoming`, `/server/{server_id}` | Each resolved file version keeps its own job and deadline. The wait starts when the job is created, after any server lookup needed to resolve the payload. Later arrivals don't reset other jobs' deadlines. Duplicate suppression still applies. |
 
-Pending webhook deadlines survive a restart. Processing still honors Pause all and worker availability. **Fire now** skips
+Pending webhook deadlines survive a restart. Processing still honors Pause all and worker availability. **Start now** skips
 the remaining wait. Automatic retries use their own retry backoff, and **Reprocess** starts without the batching delay.
 The initial media server scan request on source-specific import routes is immediate. The delay controls job processing.
 

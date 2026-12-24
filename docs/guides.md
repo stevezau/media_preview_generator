@@ -31,13 +31,13 @@ Install and first-time setup are in [Getting started](getting-started.md). Exact
 
 ### Setup wizard
 
-The first time you open the web interface, the setup wizard has five steps: **Choose your media server**, **Connect your
-server**, **Where are your files?**, **Processing options** and **Set your access token**. [Getting started](getting-started.md)
-walks through them. Add more servers later from the **Servers** page.
+The first time you open the web interface, the setup wizard connects a server and sets your access token.
+[Getting started](getting-started.md#step-3-complete-the-setup-wizard) explains each step. Add more servers later from
+the **Servers** page.
 
-To test a path mapping, open **Where are your files?**, paste a **File path on the server or webhook** under **Check a
-real file** and choose **Check file**. It applies the mappings in the form and shows the container path and whether it
-is a readable file, missing, a folder or unreadable. Check file starts no job and doesn't say which library owns the
+To test a path mapping, open the **Paths** step, paste a **File path on the server or webhook** under **Check a real
+file** and choose **Check file**. It applies the mappings in the form and shows the container path and whether it is a
+readable file, missing, a folder or unreadable. Check file starts no job and doesn't say which library owns the
 file. Use **Setup Health** and a one-file job to verify the whole output path.
 
 Reopening an unfinished setup resumes at the saved step and server. Saved path choices return. Unsaved field edits do not.
@@ -59,8 +59,8 @@ menu to list what's inside.
 
 - The **System** card shows each media server with its connection state, one line per worker group with its worker count,
   and the app version. With no server set up, a card links to the **Servers** page.
-- **Quick actions** has **Start new job**, **Process a file or folder**, **Run next schedule now**, and links to the
-  Inspector, Webhook activity and Logs.
+- **Quick actions** has **Start new job**, **Process a file or folder**, a button named after your next schedule that runs
+  it at once (**Run Nightly previews now**, say), and links to the Inspector, Webhook activity and Logs.
 - **Job statistics** shows Pending, Running, Completed, Failed, Cancelled and Total tiles, an outcome bar and the next
   schedule.
 - The **Workers** panel has one card per worker group, with a row and **−** / **+** stepper for each device (including
@@ -155,7 +155,7 @@ Row buttons:
 - **View logs** opens the job's details.
 - **Pause** / **Resume** holds or continues the job.
 - **Retry now** skips a retry wait (see [Retries and attempts](#retries-and-attempts)).
-- **Fire now** skips a webhook batch's wait.
+- **Start now** skips a webhook batch's wait.
 - **Cancel** stops the job.
 - Finished jobs offer **View logs**, **Re-run** and **Delete**.
 
@@ -183,8 +183,8 @@ schedule start can't clear a manual pause. **Resume** in the Workers header does
 
 ### Schedules
 
-The Dashboard shows the next scheduled job in **Job statistics**, and **Run next schedule now** in **Quick actions**. Manage
-schedules on the **Automation** page, under **Schedules**. **Add schedule** asks for:
+The Dashboard shows the next scheduled job in **Job statistics**, and **Quick actions** can run it now. Manage schedules on
+the **Automation** page, under **Schedules**. **Add schedule** asks for:
 
 - **Job type**: any of **Previews**, **Intro & Credits**, **Plex loudness** and **Plex voice activity**, as in **Start new job**. Each tick creates
   its own job.
@@ -272,11 +272,12 @@ saves at once. A decrease retires workers after their current files finish. An i
 about to retire. The stepper never goes below 1. To use zero workers, remove the device in Settings or disable the group
 (a disabled group shows **Enable** and keeps its counts).
 
-A group's card shows its state: **Available**, **Workers busy**, **Outside hours**, **Finishing current files** or
-**Globally paused**. No open workers means the job waits for capacity. Current files can still finish. Counts from
-different open groups add, including groups that use the same device. Overlapping windows within one group don't
-multiply its workers. The weekly peak is capped at 64 CPU and 64 GPU workers per machine (this app, and each node on its
-own). The editor shows the current and peak totals.
+A group's card says why it takes no new files: **Outside hours** (with its next opening), **Finishing current files**,
+**Hardware unavailable**, **Node unavailable** or **Disabled**. While everything is paused, a line above the groups says
+**Processing paused** and what paused it. No open workers means the job waits for capacity. Current files can still
+finish. Counts from different open groups add, including groups that use the same device. Overlapping windows within one
+group don't multiply its workers. The weekly peak is capped at 64 CPU and 64 GPU workers per machine (this app, and each
+node on its own). The editor shows the current and peak totals.
 
 Three controls decide when work runs:
 
@@ -464,10 +465,10 @@ server, and the loudness measurements Plex reports for its audio tracks.
   loudness** for that.
 - **Voice activity** shows, per Plex server and file, whether Plex has voice activity for it. It reads and never
   starts a job. Use **Start new job → Plex voice activity** for that. See [Plex voice activity](plex-subtitle-auto-sync.md).
-- A file not checked yet has the same page. The rows show what each server has today, and **Check intro & credits now**
+- A file not checked yet has the same page. The rows show what each server has today, and **Check Intro & Credits now**
   checks it.
 - **Regenerate preview** rebuilds the preview for every server that has the file (a job on the Dashboard).
-  **Re-detect intro & credits** asks every source again. While a job works on the file, a bar shows its progress, and the
+  **Re-detect Intro & Credits** asks every source again. While a job works on the file, a bar shows its progress, and the
   page reads the file again when the job ends.
 - A path in no server's library says **Not in any library**. A file that has gone says **Gone from disk**. A server that
   can't be reached marks only its own row. An item with several files shows a switch between them.
@@ -504,9 +505,10 @@ thumbnails, loudness, voice activity or Intro & Credits. There is one card per s
   or a video no preview job could decode).
 - A file a job found broken (a protected or unknown video codec, no frames, damaged audio, no readable length) counts as
   **can't be read** until the file changes. Loudness doesn't count files with no audio.
-- **Off for this library** means the feature is turned off in Servers. **Not used for films** is Intro on a movie
-  library. **Plex only** is Loudness or Voice on Emby or Jellyfin. **Movies and TV only** is Chapters, Intro,
-  Credits, Loudness or Voice on a Plex Photo library.
+- A column that isn't counted says why. A feature turned off in Servers says so (**Loudness is off for this library**, for
+  example) with a **Change in Servers** link. **Films don't get intro markers** is Intro on a movie library. **Plex only**
+  is Loudness or Voice on Emby or Jellyfin. **Movies and TV only** is Chapters, Intro, Credits, Loudness or Voice on a
+  Plex Photo library.
 - Click a number to list those files. From the list you can open a file in the Inspector, or start the matching job
   (previews, loudness, voice activity or Intro & Credits) for exactly those files. Past 1,000 files, the job covers the whole library.
   Chapters starts preview jobs for exactly those files, and existing previews are skipped.
@@ -604,7 +606,7 @@ Traefik v2 and later forwards WebSocket upgrade headers automatically. A standar
 The web interface signs in with an access token. It comes from one of three places:
 
 1. Generated: created on first run and saved to `/config/auth.json`.
-2. Custom: set your own in the setup wizard (**Set your access token**).
+2. Custom: set your own in the setup wizard (the **Security** step).
 3. Fixed: set the `WEB_AUTH_TOKEN` environment variable. It overrides the wizard setting.
 
 A media server token, API key or password inside an error shows as `****` in the app log (tracebacks included), in a job's
@@ -1006,7 +1008,8 @@ several scanners with different libraries, intervals or look-back windows. For e
 4. Pick a server and libraries (or leave all) and save.
 
 Items that already have previews are skipped, so a larger window is cheap. Pick a window a few times your scan interval so a
-short outage doesn't cause missed items. The default 1 hour is 4 times a 15-minute interval. The Files column of the Schedules table shows a scanner as **Recently added** with its look-back window.
+short outage doesn't cause missed items. The default 1 hour is 4 times a 15-minute interval. The Library column of the
+Schedules table shows a scanner as **Recently added** with its look-back window.
 
 ### Which option to pick
 
@@ -1117,7 +1120,7 @@ Plex before that read back as Plex's own for those files. They can shorten a mar
 one, or keep one from being written. When you remove another plugin's markers from Jellyfin, use **Re-detect** on the file
 so they stop counting.
 
-A marker you lock is never replaced by detection. To let detection decide a type again, use **Unlock**. See
+A marker you lock is never replaced by detection. To let detection decide again, use **Back to automatic**. See
 [Adjusting, adding and locking markers](#adjusting-adding-and-locking-markers).
 
 **Advanced → Where to look for credits** (collapsed by default) sets how far from the end of a file the on-screen credit
@@ -1437,8 +1440,8 @@ an earlier file". When Plex's database can't tell (busy, or an older Plex databa
 before and the next job asks again.
 
 A marker you adjust or lock in the Inspector is the exception. It is written over Plex's own markers of that type even on a
-server set to **Keep Plex's**. Emby works the same way with **Keep Emby's**. Unlock the marker and that type goes back to the
-setting.
+server set to **Keep Plex's**. Emby works the same way with **Keep Emby's**. **Back to automatic** drops the lock, and that
+type goes back to the setting.
 
 Don't turn off a library's own **Intro markers** or **Credits markers** setting (Edit library → Advanced). While it is off,
 Plex hides every skip marker of that type in the library, this app's included. **Servers → Edit → Setup Health** shows such a
@@ -1505,7 +1508,7 @@ back. The API key or user this app uses for Emby needs administrator rights.
 - **When Emby has its own markers** works like Plex's setting. Emby can have intro and credits markers of its own, from its
   intro detection (an Emby Premiere feature) or another plugin. **Use this app's markers** (the default) replaces them. **Keep Emby's**
   leaves a type Emby already has and sends this app's only for the other types. The row says so, for example **1 marker(s);
-  keeping Emby's intro**, and the Inspector shows **Keeps Emby's**.
+  keeping Emby's intro**, and the Inspector shows **Intro & Credits: keeps Emby's own**.
 - Emby keeps each version of a video (a movie in two cuts, an episode with two releases) as its own item with its own
   chapters, so each version gets the markers decided for its own file. A file that Emby lists under another version's item
   isn't written: **This file is Emby item 55, another version of item 53; markers not written**.
@@ -1539,11 +1542,12 @@ one. Manual, Inspector and library jobs don't. A Verify job holds at most 500 fi
 Jellyfin and Emby, a replaced file is always sent again when the plugin still holds the old file's size, even if the markers
 are unchanged.
 
-In the Inspector, a server whose markers differ shows **Will replace** or **Will add**, or **Keeps Plex's** / **Keeps Emby's**
-when the server's own markers replaced this app's and that server is set to keep them. Every server card also says what that
-server shows viewers right now, for example **Shows now: intro 0:41 to 1:12 · credits 41:48 to end**. A file no job has looked at yet
-says **Not checked by Intro & Credits yet** and lists what each server already has. **Re-detect** checks the file. The note
-**All versions of this item share one set of markers** appears only on a Plex item with more than one version.
+In the Inspector, **On your servers** says what each server shows viewers right now, for example **This app · intro
+0:41-1:12 and credits 41:48 → end**. A server whose markers differ also shows **Intro & Credits: the next job replaces what
+it shows** or **Intro & Credits: the next job adds them**, or **Intro & Credits: keeps Plex's own** (or Emby's) when the
+server's own markers replaced this app's and that server is set to keep them. A file no job has looked at yet says **Not
+checked yet** and lists what each server already has. **Check Intro & Credits now** checks it. The note **All versions of
+this item share one set of markers** appears only on a Plex item with more than one version.
 
 ### Check servers
 
@@ -1692,7 +1696,7 @@ A file's row for one server (the job's Files panel, the Inspector) can also say:
 | **Waiting**: "Emby doesn't show which of this item's versions is this file yet…" | Wait while Emby scans. Otherwise fix the server's path mappings. |
 | **Waiting**: "Another Intro & Credits job is running this file; this job tries again in a few minutes" | Two jobs have the same file. The retry runs it, and the log says "N file(s) not released by another job yet; retry 1 of 5 in 60s". If no retry is left, the worker waits up to 15 minutes for the other job, or not at all while that job is paused. |
 | **Up to date**: "Keeping Plex's intro" (or credits), "Keeping Emby's intro" | The server is set to **Keep Plex's** or **Keep Emby's** and shows its own markers of that type. Switch it to **Use this app's markers** if you want this app's. The next job that checks the file writes them. |
-| **Written**: "Replaced Plex's own marker. This server is set to keep Plex's, but a marker you adjust always wins." | You adjusted or locked that marker in the Inspector. Unlock it to get the server's own back. |
+| **Written**: "Replaced Plex's own marker. This server is set to keep Plex's, but a marker you adjust always wins." | You adjusted or locked that marker in the Inspector. Click **Back to automatic** there to get the server's own back. |
 | Any row ending "…; Emby skips to the end of the file" | The credits end before the file does, and Emby before 4.11.0.14 has no credits end, so its Skip Credits skips to the end. Nothing to fix. |
 | **Skipped**: "This server was removed", "This server is turned off on the Servers page", "Intro & Credits is off for this server", "This library isn't selected for Intro & Credits on this server" | A setting changed while the job ran. Turn it back on, then run the library or Re-detect the file. For a library, use the **Edit → Libraries → Intro & Credits** column. |
 | **Skipped**: "This file is excluded on this server" | The file matches one of that server's exclude paths. Remove the exclusion if it's wrong. |
