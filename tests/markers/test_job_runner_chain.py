@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.jobs.parking import JobParked
 from media_preview_generator.markers import job_runner, triggers
 from media_preview_generator.markers.models import MarkerType
 from media_preview_generator.markers.outcomes import FILE_BUSY, NOT_IN_LIBRARY, PLEX_DB_BUSY, PLEX_PASS_UNKNOWN
@@ -19,6 +20,9 @@ from media_preview_generator.markers.source_counts import DecidedByTally
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.web.jobs import JobManager, JobStatus
 from media_preview_generator.web.settings_manager import reset_settings_manager
+
+# The fixture replaces the module's starter, which its retries are started with.
+START_JOB = job_runner.start_intro_credits_job_async
 
 PUBLISHED, WAITING, FAILED, MISSING = "markers_published", "markers_waiting", "failed", "skipped_file_not_found"
 
@@ -443,3 +447,74 @@ class TestTheVisibleJobFollowsItsRetrysWait:
         ]
         # Saving the job and telling every open Jobs page once per change, not once a second.
         assert [call.kwargs["wait_active"] for call in saves.call_args_list if "wait_active" in call.kwargs] == [3, 2]
+
+
+class TestARetryThatEndsEarly:
+    """A retry that ends without finishing its files settles the visible job, or leaves it for a restart."""
+
+    @pytest.fixture
+    def chain(self, world):
+        world.files = {"/m/a.mkv": WRITTEN, "/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        return head, world.retries(head)[0]
+
+    def test_without_the_servers_configuration_the_job_ends_with_the_reason(self, world, chain, monkeypatch):
+        head, retry = chain
+        monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: None)
+        world.run(retry)
+        head = world.jm.get_job(head.id)
+        assert (head.status, head.error) == (JobStatus.COMPLETED, "Couldn't load the media servers configuration")
+
+    @pytest.mark.parametrize("step", ["wait_for_capacity", "load_config"], ids=["before-its-slot", "after-its-slot"])
+    def test_an_error_ends_the_job(self, world, chain, monkeypatch, step):
+        head, retry = chain
+        monkeypatch.setattr(job_runner, step, MagicMock(side_effect=OSError("disk gone")))
+        world.run(retry)
+        head = world.jm.get_job(head.id)
+        assert (head.status, head.error) == (JobStatus.COMPLETED, "OSError: disk gone")
+
+    def test_a_job_with_nothing_published_fails_with_its_retry(self, world, monkeypatch):
+        world.files = {"/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        monkeypatch.setattr(job_runner, "load_config", MagicMock(side_effect=OSError("disk gone")))
+        world.run(world.retries(head)[0])
+        assert world.jm.get_job(head.id).status is JobStatus.FAILED
+
+    def test_cancelling_the_retry_cancels_the_job(self, world, chain):
+        head, retry = chain
+        world.during_run = world.jm.request_cancellation
+        world.run(retry)
+        assert world.jm.get_job(head.id).status is JobStatus.CANCELLED
+
+    def test_a_shutdown_leaves_the_job_for_the_restart(self, world, chain, monkeypatch):
+        head, retry = chain
+        monkeypatch.setattr(job_runner, "is_shutting_down", lambda: True)
+        world.run(retry)
+        head = world.jm.get_job(head.id)
+        assert (head.status, head.config["last_outcome"]) == (JobStatus.RUNNING, "running")
+
+
+class TestAnEndedJobIsNotRun:
+    def test_a_job_cancelled_while_it_parked_ends_its_thread(self, world):
+        world.files = {"/m/a.mkv": WRITTEN}
+        job = world.job(world.files)
+        waits = []
+
+        def parked_then_cancelled(**_kwargs):
+            waits.append(job.id)
+            assert len(waits) == 1, "the cancelled job waited for a slot again"
+            world.jm.cancel_job(job.id)
+            raise JobParked
+
+        world.gate.acquire.side_effect = parked_then_cancelled
+        assert world.run(job).status is JobStatus.CANCELLED
+        assert waits == [job.id]
+
+    @pytest.mark.parametrize("end", ["cancel_job", "complete_job"])
+    def test_it_gets_no_thread(self, world, monkeypatch, end):
+        job = world.job(["/m/a.mkv"])
+        getattr(world.jm, end)(job.id)
+        thread = MagicMock()
+        monkeypatch.setattr(job_runner, "threading", SimpleNamespace(Thread=thread))
+        START_JOB(job.id)
+        thread.assert_not_called()

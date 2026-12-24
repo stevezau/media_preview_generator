@@ -35,6 +35,7 @@ from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import (
     PAUSED_BY_SCHEDULE,
     JobLogSink,
+    JobStatus,
     WorkerStatus,
     get_job_manager,
     wait_for_job_log,
@@ -1214,6 +1215,7 @@ class _PassState:
             revive needs it, so the teardown takes it off the ended job (the config ships in every job payload).
         parked: Whether the job parked itself (its listing is kept for the revive).
         read_ahead: The job's season read-ahead, stopped by the teardown.
+        chain_settled: Whether a retry's chain head already has its next state: the next retry, or the chain's end.
     """
 
     cfg: dict
@@ -1224,6 +1226,23 @@ class _PassState:
     listing_on_job: bool = False
     parked: bool = False
     read_ahead: SeasonReadAhead | None = None
+    chain_settled: bool = False
+
+
+_ENDED_STATUSES = (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)
+
+
+def has_ended(job) -> bool:
+    """Whether a job is over, so a thread about to run it must not.
+
+    Args:
+        job: The job manager's job object.
+
+    Returns:
+        True for a completed, failed or cancelled job (one cancelled while it was parking among them: the gate would
+        never admit it, and its thread would wait for good).
+    """
+    return job.status in _ENDED_STATUSES
 
 
 def _run_intro_credits_pass(job_id: str) -> bool | None:
@@ -1237,7 +1256,7 @@ def _run_intro_credits_pass(job_id: str) -> bool | None:
     """
     jm = get_job_manager()
     job = jm.get_job(job_id)
-    if job is None:
+    if job is None or has_ended(job):
         return None
     if (job.config or {}).get("is_retry_chain"):
         # Its hidden retry job runs the files still waiting; a resume that starts every pending job mustn't run the
@@ -1327,6 +1346,13 @@ def _tear_down_pass(jm, job_id: str, state: _PassState, handler_id: int) -> None
     jm.clear_pause_flag(job_id)
     jm.clear_cancellation_flag(job_id)
     jm.clear_active_worker_pool(job_id)
+    if state.cfg.get("parent_job_id") and not state.chain_settled:
+        try:
+            _end_chain_of_ended_retry(jm, job_id, state.cfg)
+        except Exception as exc:
+            logger.warning(
+                "Couldn't end the retries of Intro & Credits job {}: {}", state.cfg["parent_job_id"], type(exc).__name__
+            )
     if state.listing_on_job and not state.parked:
         try:
             jm.merge_job_config(job_id, {}, remove=(LISTING_CONFIG_KEY,))
@@ -1346,6 +1372,43 @@ def _tear_down_pass(jm, job_id: str, state: _PassState, handler_id: int) -> None
         logger.remove(handler_id)
     except (ValueError, TypeError):
         logger.debug("Could not remove the job log handler for {}", job_id)
+
+
+def _end_chain_of_ended_retry(jm, job_id: str, cfg: dict) -> None:
+    """Give the chain head its final status when its retry ended without doing so: it failed, or was cancelled.
+
+    Without this the visible job would show Running (or wait to retry) until a restart. A retry parked, or left for a
+    restart to revive, isn't over, and its head is left alone.
+
+    Args:
+        jm: The job manager.
+        job_id: The retry.
+        cfg: Its config.
+    """
+    retry = jm.get_job(job_id)
+    if retry is None:
+        return
+    head_id = cfg["parent_job_id"]
+    if retry.status == JobStatus.CANCELLED:
+        jm.cancel_job(head_id)
+    elif retry.status == JobStatus.FAILED:
+        head = jm.get_job(head_id)
+        if head is None:
+            return
+        # What the chain's other files came to; a retry queued before that was carried has only the head's counts.
+        baseline = cfg.get(CHAIN_BASELINE)
+        results = ChainResults.from_baseline(baseline) if baseline else ChainResults(head.progress.outcome or {}, {})
+        waiting = {FileOutcome.WAITING.value: results.outcome.get(FileOutcome.WAITING.value, 0)}
+        attempt = int(cfg.get("retry_attempt") or 0)
+        _upsert_chain(
+            jm,
+            head_id,
+            attempt=attempt,
+            max_attempts=int(cfg.get("max_retries") or attempt),
+            outcome="exhausted",
+            reason=" | ".join([retry.error or "The retry failed", *results.warnings]),
+            successes=job_verdict(results.outcome, [], left=waiting).successes,
+        )
 
 
 def _wait_for_job_slot(
@@ -1742,6 +1805,7 @@ def _run_job(
             # A retry revived after a restart that had settled all its files: nothing is left to wait.
             own = ChainResults(carried, ctx.decided_by.snapshot(), completion_warnings)
             _end_chain(jm, cfg, _count_chain(jm, cfg, own, ctx.store), {}, {})
+            state.chain_settled = True
         if replaced_before_restart and checks_replaced_later:
             _queue_verify(job, cfg, replaced_before_restart, sender_paths)
         state.sweep_store = ctx.store
@@ -1871,10 +1935,12 @@ def _run_job(
         if waiting
         else []
     )
+    state.chain_settled = bool(retried)  # the next retry has the chain head
     _mark_retried_items_gone(ctx.store, gone_items, retried, sender_paths)
     finish_job(jm, job_id, outcome, completion_warnings, ctx, retried=bool(retried))
     if chain_head and not retried:
         _end_chain(jm, cfg, results, waiting, ended_as)
+        state.chain_settled = True
     if replaced and checks_replaced_later:
         _queue_verify(job, cfg, replaced, sender_paths)
     state.sweep_store = ctx.store
@@ -1889,7 +1955,7 @@ def start_intro_credits_job_async(job_id: str, config_overrides: dict | None = N
             config); files that joined the job since the snapshot are kept.
     """
     queued = get_job_manager().get_job(job_id)
-    if queued is None or (queued.config or {}).get("is_retry_chain"):
+    if queued is None or has_ended(queued) or (queued.config or {}).get("is_retry_chain"):
         return
     if config_overrides:
         jm = get_job_manager()
