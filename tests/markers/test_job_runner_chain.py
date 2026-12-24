@@ -518,3 +518,10 @@ class TestAnEndedJobIsNotRun:
         monkeypatch.setattr(job_runner, "threading", SimpleNamespace(Thread=thread))
         START_JOB(job.id)
         thread.assert_not_called()
+
+
+@pytest.mark.parametrize(("config", "expected"), [({"redo_older": True}, True), ({}, False)], ids=["redo", "normal"])
+def test_a_redo_jobs_flag_reaches_the_pipeline(world, config, expected):
+    world.files = {"/m/a.mkv": WRITTEN}
+    world.run(world.job(world.files, **config))
+    assert world.ctx.redo_older is expected
