@@ -1,4 +1,5 @@
-"""When this machine can't start what a fingerprint needs: ffmpeg, its progress pipe, the muxer check. None of it is the file's fault, and none of it may be recorded against the file."""
+"""When this machine can't start what a fingerprint needs: ffmpeg, its progress pipe, the muxer check, the sweep's
+thread. None of it is the file's fault, and none of it may be recorded against the file."""
 
 from __future__ import annotations
 
@@ -124,3 +125,11 @@ def test_the_status_names_the_wait_the_muxer_check_uses(monkeypatch):
     found, reason = fingerprint.chromaprint_status(None)
     assert found is None
     assert reason == "ffmpeg didn't answer the check for the chromaprint muxer; it is checked again in 30 minutes"
+
+
+def test_a_sweep_thread_that_cant_start_is_logged_and_frees_the_next_sweep(monkeypatch, loguru_caplog):
+    monkeypatch.setattr(fingerprint, "_sweep_started_at", None)
+    with patch.object(fingerprint.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+        assert fingerprint.start_fingerprint_sweep(MagicMock()) is False
+    assert "Couldn't start clearing old audio fingerprints: can't start new thread" in loguru_caplog.text
+    assert fingerprint._SWEEP_LOCK.locked() is False
