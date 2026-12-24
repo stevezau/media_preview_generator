@@ -297,46 +297,29 @@ class EmbyApiClient(MediaServer):
         Tolerant of every failure mode — the readiness card has to render
         even when this single probe fails.
         """
+
+        def missing(error: str = "") -> dict[str, Any]:
+            return {
+                "found": False,
+                "task_id": "",
+                "triggers_count": 0,
+                "state": "",
+                "description": "",
+                "error": error,
+            }
+
         try:
             response = self._request("GET", "/ScheduledTasks", params={"IsHidden": "false"})
         except Exception as exc:
-            return {
-                "found": False,
-                "task_id": "",
-                "triggers_count": 0,
-                "state": "",
-                "description": "",
-                "error": f"{type(exc).__name__}: {exc}"[:200],
-            }
+            return missing(f"{type(exc).__name__}: {exc}"[:200])
         if response.status_code != 200:
-            return {
-                "found": False,
-                "task_id": "",
-                "triggers_count": 0,
-                "state": "",
-                "description": "",
-                "error": f"HTTP {response.status_code}",
-            }
+            return missing(f"HTTP {response.status_code}")
         try:
             payload = response.json()
         except (ValueError, TypeError) as exc:
-            return {
-                "found": False,
-                "task_id": "",
-                "triggers_count": 0,
-                "state": "",
-                "description": "",
-                "error": f"bad JSON: {exc}"[:200],
-            }
+            return missing(f"bad JSON: {exc}"[:200])
         if not isinstance(payload, list):
-            return {
-                "found": False,
-                "task_id": "",
-                "triggers_count": 0,
-                "state": "",
-                "description": "",
-                "error": "unexpected /ScheduledTasks shape",
-            }
+            return missing("unexpected /ScheduledTasks shape")
         for task in payload:
             if not isinstance(task, dict):
                 continue
@@ -353,14 +336,7 @@ class EmbyApiClient(MediaServer):
             }
         # Task not present on this server (older Emby version, or feature
         # disabled by build flag) — not an error, just nothing to flag.
-        return {
-            "found": False,
-            "task_id": "",
-            "triggers_count": 0,
-            "state": "",
-            "description": "",
-            "error": "",
-        }
+        return missing()
 
     def set_scheduled_trickplay_triggers(self, *, enabled: bool) -> dict[str, Any]:
         """Toggle the scheduled-trickplay task.
@@ -484,7 +460,7 @@ class EmbyApiClient(MediaServer):
         instead of lingering until the next filesystem-monitor or scheduled
         scan. Used after Radarr/Sonarr upgrade webhooks list the replaced
         release in ``deletedFiles[]``. Best-effort; the base wrapper logs
-        failures at debug level.
+        a failure as a warning.
         """
         response = self._request(
             "POST",
