@@ -32,7 +32,7 @@ def test_each_clips_download_format_is_the_one_its_probe_gives(ffmpeg, clip):
 @pytest.mark.parametrize("scale", decode_check.SCALES)
 @pytest.mark.parametrize("clip", decode_check.REFERENCE_CLIPS, ids=lambda clip: clip.name)
 def test_the_cpu_decodes_every_frame_of_each_clip_and_no_two_alike(ffmpeg, clip, scale):
-    found = decode_check.decode_clip(ffmpeg, clip, scale=scale, gpu=None, gpu_device_path=None, cancel_check=None,
+    found = decode_check.decode_clip(ffmpeg, clip, scale=scale, gpu=None, gpu_device_path=None,
                                      timeout_s=30.0)  # fmt: skip
     assert [pts for pts, _ in found] == [float(i) for i in range(9)]
     assert len({digest for _, digest in found}) == 9
@@ -74,10 +74,10 @@ def test_a_gpu_path_whose_pixels_differ_is_caught_on_real_frames(ffmpeg, loguru_
     if shutil.which("nvidia-smi") is None:
         pytest.skip("no NVIDIA GPU")
 
-    def blurred(ffmpeg, clip, *, scale, gpu, gpu_device_path, cancel_check, timeout_s):
+    def blurred(ffmpeg, clip, *, scale, gpu, gpu_device_path, timeout_s):
         if gpu is None:
             return decode_check.decode_clip(ffmpeg, clip, scale=scale, gpu=gpu, gpu_device_path=gpu_device_path,
-                                            cancel_check=cancel_check, timeout_s=timeout_s)  # fmt: skip
+                                            timeout_s=timeout_s)  # fmt: skip
         command, hw_active = frames.decode_command(
             ffmpeg, clip.path, start_s=0.0, length_s=None, keyframes_only=False, fps=1, gpu=gpu,
             gpu_device_path=gpu_device_path, scale=scale, download_format=clip.download_format,

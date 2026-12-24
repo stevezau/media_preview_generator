@@ -2161,9 +2161,9 @@ class TestDetect:
         CPU's unless ``matches`` is False (or each decode raises ``error``)."""
         checked: list[dict] = []
 
-        def decode_clip(ffmpeg, clip, *, scale, gpu, gpu_device_path, cancel_check, timeout_s):
+        def decode_clip(ffmpeg, clip, *, scale, gpu, gpu_device_path, timeout_s):
             checked.append({"ffmpeg": ffmpeg, "clip": clip.name, "scale": scale, "gpu": gpu,
-                            "device": gpu_device_path, "cancel_check": cancel_check})  # fmt: skip
+                            "device": gpu_device_path})  # fmt: skip
             if error is not None:
                 raise error
             return ((0.0, "the CPU's pixels" if matches or gpu is None else "other pixels"),)
