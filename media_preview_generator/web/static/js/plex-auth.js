@@ -2,7 +2,7 @@
  * Plex OAuth Authentication Module
  *
  * Handles Plex PIN-based OAuth authentication flow.
- * Opens a popup window for user to authenticate with plex.tv.
+ * Opens a popup window for user to authenticate with plex.tv. Depends on app.js: apiGet, apiPost.
  */
 
 class PlexAuth {
@@ -21,20 +21,7 @@ class PlexAuth {
      * @returns {Promise<{id: number, code: string, auth_url: string}>}
      */
     async requestPin() {
-        const response = await fetch('/api/plex/auth/pin', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': typeof getCsrfToken === 'function' ? getCsrfToken() : '',
-            },
-        });
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't start Plex sign-in. Check that this app can reach plex.tv.");
-        }
-
-        return response.json();
+        return apiPost('/api/plex/auth/pin');
     }
 
     /**
@@ -43,14 +30,7 @@ class PlexAuth {
      * @returns {Promise<{authenticated: boolean, auth_token: string|null}>}
      */
     async checkPin(pinId) {
-        const response = await fetch(`/api/plex/auth/pin/${pinId}`);
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't check Plex sign-in. Try again.");
-        }
-
-        return response.json();
+        return apiGet(`/api/plex/auth/pin/${pinId}`);
     }
 
     /**
@@ -194,14 +174,8 @@ class PlexServerManager {
      * @returns {Promise<Array>}
      */
     async getServers() {
-        const response = await fetch('/api/plex/servers');
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't list your Plex servers. Try again.");
-        }
-
-        const data = await response.json();
+        // A 401 here says there is no Plex token, not that this session ended.
+        const data = await apiGet('/api/plex/servers', { signInOn401: false });
         return data.servers || [];
     }
 
@@ -213,44 +187,8 @@ class PlexServerManager {
      */
     async getLibraries(url = null, token = null, verifySsl = null) {
         // POST so the token stays out of the URL (and out of proxy/access logs).
-        const response = await fetch('/api/plex/libraries', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url, token, verify_ssl: verifySsl })
-        });
-
-        if (!response.ok) {
-            let detail = `This app answered with an error (HTTP ${response.status}).`;
-            try {
-                const body = await response.json();
-                if (body.error) detail = body.error;
-            } catch {
-                // response wasn't JSON
-            }
-            throw new Error(detail);
-        }
-
-        const data = await response.json();
+        const data = await apiPost('/api/plex/libraries', { url, token, verify_ssl: verifySsl });
         return data.libraries || [];
-    }
-
-    /**
-     * Test connection to a Plex server.
-     * @param {string} url - The Plex server URL
-     * @param {string} token - The Plex token
-     * @returns {Promise<{success: boolean, server_name: string|null, error: string|null}>}
-     */
-    async testConnection(url = null, token = null, verifySsl = null) {
-        const response = await fetch('/api/plex/test', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': typeof getCsrfToken === 'function' ? getCsrfToken() : '',
-            },
-            body: JSON.stringify({ url, token, verify_ssl: verifySsl }),
-        });
-
-        return response.json();
     }
 }
 
@@ -265,14 +203,7 @@ class SettingsManager {
      * @returns {Promise<Object>}
      */
     async get() {
-        const response = await fetch('/api/settings');
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't load the settings. Try again.");
-        }
-
-        return response.json();
+        return apiGet('/api/settings');
     }
 
     /**
@@ -281,21 +212,7 @@ class SettingsManager {
      * @returns {Promise<{success: boolean}>}
      */
     async save(settings) {
-        const response = await fetch('/api/settings', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': typeof getCsrfToken === 'function' ? getCsrfToken() : '',
-            },
-            body: JSON.stringify(settings),
-        });
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't save the settings. Try again.");
-        }
-
-        return response.json();
+        return apiPost('/api/settings', settings);
     }
 }
 
@@ -310,8 +227,7 @@ class SetupManager {
      * @returns {Promise<{configured: boolean, setup_complete: boolean, current_step: number, plex_authenticated: boolean}>}
      */
     async getStatus() {
-        const response = await fetch('/api/setup/status');
-        return response.json();
+        return apiGet('/api/setup/status');
     }
 
     /**
@@ -319,14 +235,7 @@ class SetupManager {
      * @returns {Promise<{step: number, data: Object}>}
      */
     async getState() {
-        const response = await fetch('/api/setup/state');
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't load your setup progress. Try again.");
-        }
-
-        return response.json();
+        return apiGet('/api/setup/state');
     }
 
     /**
@@ -336,21 +245,7 @@ class SetupManager {
      * @returns {Promise<{success: boolean}>}
      */
     async saveState(step, data) {
-        const response = await fetch('/api/setup/state', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': typeof getCsrfToken === 'function' ? getCsrfToken() : '',
-            },
-            body: JSON.stringify({ step, data }),
-        });
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't save your setup progress. Try again.");
-        }
-
-        return response.json();
+        return apiPost('/api/setup/state', { step, data });
     }
 
     /**
@@ -358,20 +253,7 @@ class SetupManager {
      * @returns {Promise<{success: boolean, redirect: string}>}
      */
     async complete() {
-        const response = await fetch('/api/setup/complete', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': typeof getCsrfToken === 'function' ? getCsrfToken() : '',
-            },
-        });
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't finish setup. Try again.");
-        }
-
-        return response.json();
+        return apiPost('/api/setup/complete');
     }
 }
 

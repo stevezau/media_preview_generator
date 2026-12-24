@@ -582,70 +582,57 @@ function getCsrfToken() {
     return meta ? meta.getAttribute('content') : '';
 }
 
-// Extract a user-friendly error message from a non-OK fetch Response.
-// Prefers the backend's `{ error: "..." }` field when present, so callers
-// surface "Could not connect to Plex at ..." instead of a bare status line.
-async function _extractApiError(response) {
-    const text = await response.text().catch(() => '');
-    if (text) {
-        try {
-            const json = JSON.parse(text);
-            if (json && typeof json.error === 'string' && json.error.trim()) {
-                return json.error.trim();
-            }
-        } catch (_e) {
-            // Non-JSON body — fall through to the generic status line.
-        }
+/**
+ * Send one request to this app and return its answer. It never throws, so a caller can act on any status.
+ *
+ * An ended session sends the browser to the sign-in page. Pass ``signInOn401: false`` for a background check, which
+ * must not move the user, and for GET /api/plex/servers, where a 401 means there is no Plex token.
+ *
+ * @param {string} method - HTTP method.
+ * @param {string} url - Path on this app.
+ * @param {Object|FormData} [body] - Sent as JSON, or as a form when it is a FormData.
+ * @param {{signInOn401?: boolean}} [options]
+ * @returns {Promise<{ok: boolean, status: number, data: any}>} ``status`` is 0 when no answer came (``data.error``
+ *     says so); ``data`` is the JSON body, or null when the answer has none.
+ */
+async function apiRequest(method, url, body, { signInOn401 = true } = {}) {
+    const options = { method };
+    if (body instanceof FormData) {
+        options.body = body;
+    } else if (body !== undefined) {
+        options.headers = { 'Content-Type': 'application/json' };
+        options.body = JSON.stringify(body);
     }
-    return `The app answered with an error (HTTP ${response.status}).`;
+    let response;
+    try {
+        response = await fetch(url, options);
+    } catch (error) {
+        console.warn(`No answer to ${method} ${url}:`, error);
+        return { ok: false, status: 0, data: { error: "The app didn't answer. Check that it's running and that you can reach it." } };
+    }
+    if (response.status === 401 && signInOn401) window.location.href = '/login';
+    const data = await response.json().catch(() => null);
+    return { ok: response.ok, status: response.status, data };
 }
 
-async function apiGet(url) {
-    const response = await fetch(url);
-    if (!response.ok) {
-        if (response.status === 401) {
-            console.error('Authentication failed, redirecting to login');
-            window.location.href = '/login';
-            throw new Error('Authentication required');
-        }
-        throw new Error(await _extractApiError(response));
-    }
-    return response.json();
+// apiRequest() for callers that only go on when it worked: returns the JSON body, or throws an Error whose message is
+// the server's own reason when it gave one. The error carries ``status`` and ``data``.
+async function _apiCall(method, url, body, options) {
+    const { ok, status, data } = await apiRequest(method, url, body, options);
+    if (ok && data !== null) return data;
+    const reason = typeof data?.error === 'string' ? data.error.trim() : '';
+    const error = new Error(reason || (ok
+        ? "The app's answer couldn't be read. Reload the page."
+        : `The app answered with an error (HTTP ${status}).`));
+    error.status = status;
+    error.data = data;
+    throw error;
 }
 
-async function apiPost(url, data = {}) {
-    const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data)
-    });
-    if (!response.ok) {
-        throw new Error(await _extractApiError(response));
-    }
-    return response.json();
-}
-
-async function apiDelete(url) {
-    const response = await fetch(url, {
-        method: 'DELETE'
-    });
-    if (!response.ok) {
-        throw new Error(await _extractApiError(response));
-    }
-    return response.json();
-}
-
-async function apiPut(url, data = {}) {
-    const response = await fetch(url, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data)
-    });
-    if (!response.ok) {
-        throw new Error(await _extractApiError(response));
-    }
-    return response.json();
-}
+function apiGet(url, options) { return _apiCall('GET', url, undefined, options); }
+function apiPost(url, data = {}, options) { return _apiCall('POST', url, data, options); }
+function apiPut(url, data = {}, options) { return _apiCall('PUT', url, data, options); }
+function apiDelete(url, options) { return _apiCall('DELETE', url, undefined, options); }
 
 // Load Functions
 async function refreshStatus() {
@@ -657,7 +644,7 @@ async function refreshStatus() {
     } catch (error) {
         console.error('Failed to refresh system status:', error);
         const statusEl = document.getElementById('systemStatus');
-        if (statusEl && !error.message.includes('Authentication')) {
+        if (statusEl && error.status !== 401) {
             statusEl.innerHTML = '<div class="text-danger small"><i class="bi bi-exclamation-triangle me-2"></i>Couldn\'t load system status. Retrying.</div>';
         }
     }
@@ -953,7 +940,7 @@ async function _loadJobsPage(request) {
         console.error('Failed to load jobs:', error);
         // A transient failure after a good load keeps the rows already on screen; the next poll retries.
         const tbody = document.getElementById('jobQueue');
-        if (tbody && !jobsLoadedOnce && !error.message.includes('Authentication')) {
+        if (tbody && !jobsLoadedOnce && error.status !== 401) {
             tbody.innerHTML = `
                 <tr>
                     <td colspan="8" class="text-center text-muted py-4">
@@ -3690,11 +3677,10 @@ async function reprocessJob(jobId) {
         loadJobStats();
         showToast('Job re-run started', `Job ${job.id.substring(0, 8)} is pending.`, 'success');
     } catch (error) {
-        const msg = error.message || '';
-        if (msg.includes('409') || msg.includes('running or pending')) {
+        if (error.status === 409) {
             showToast('Can\'t re-run yet', 'The job is still running or waiting.', 'warning');
         } else {
-            showFailure('re-run the job', msg);
+            showFailure('re-run the job', error);
         }
     }
 }
@@ -4093,10 +4079,8 @@ function showFailure(action, err) {
 // "What's New" changelog popup (runs on every page via base.html)
 async function checkWhatsNew() {
     try {
-        const resp = await fetch('/api/system/whats-new');
-        if (!resp.ok) return;
-        const data = await resp.json();
-        if (!data.has_new || !data.entries || data.entries.length === 0) return;
+        const { ok, data } = await apiRequest('GET', '/api/system/whats-new', undefined, { signInOn401: false });
+        if (!ok || !data || !data.has_new || !data.entries || data.entries.length === 0) return;
 
         const body = document.getElementById('whatsNewBody');
         if (!body) return;
@@ -4125,9 +4109,8 @@ async function checkWhatsNew() {
         const modal = new bootstrap.Modal(modalEl);
         modal.show();
 
-        modalEl.addEventListener('hidden.bs.modal', async function () {
-            try { await fetch('/api/system/whats-new/dismiss', { method: 'POST' }); }
-            catch (e) { console.warn('Failed to dismiss what\'s new:', e); }
+        modalEl.addEventListener('hidden.bs.modal', function () {
+            apiRequest('POST', '/api/system/whats-new/dismiss');
         }, { once: true });
     } catch (e) {
         console.debug('What\'s new check skipped:', e);
@@ -4213,9 +4196,7 @@ async function restoreFullBackup(file) {
     try {
         const body = new FormData();
         body.append('backup', file);
-        const response = await fetch('/api/settings/full-backup/restore', { method: 'POST', body });
-        if (!response.ok) throw new Error(await _extractApiError(response));
-        const result = await response.json();
+        const result = await apiPost('/api/settings/full-backup/restore', body);
         const restored = (result.restored || []).join(', ');
         const notes = [`Restored ${restored || 'nothing'}. Reload this page to see the values.`];
         if ((result.restored || []).includes('auth.json')) {
@@ -4406,19 +4387,10 @@ document.addEventListener('DOMContentLoaded', () => {
 async function checkConfigHealth() {
     const banner = document.getElementById('configHealthBanner');
     if (!banner) return;
-    // Raw fetch, NOT apiGet: apiGet redirects to /login on 401, which would let
-    // this passive background probe hijack navigation (e.g. bounce the setup
-    // wizard to login when the config-health endpoint is auth-gated). A health
-    // check must never move the user — silently bail on any non-OK response.
-    let data;
-    try {
-        const resp = await fetch('/api/system/config-health');
-        if (!resp.ok) return;
-        data = await resp.json();
-    } catch (e) {
-        // Network hiccup — leave the last banner state, never blank the page.
-        return;
-    }
+    // It runs in the background on every page, the setup wizard included, so it never sends anyone to sign in. An
+    // answer it can't use leaves the banner as it was.
+    const { ok, data } = await apiRequest('GET', '/api/system/config-health', undefined, { signInOn401: false });
+    if (!ok || !data) return;
     const cfg = data.config || {};
     const cards = [];
 

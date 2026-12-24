@@ -1,7 +1,7 @@
 /* Library Health: what's done and what's left in each library, per server.
  * Draws GET /api/library-health, polls it (2 s while a check runs, 60 s otherwise, paused while the tab is hidden)
- * and starts the existing job endpoints from the to-do file list. Depends on app.js: escapeHtml, showToast,
- * _initBootstrapTooltips, _disposeBootstrapTooltips. */
+ * and starts the existing job endpoints from the to-do file list. Depends on app.js: apiGet, apiPost, escapeHtml,
+ * showToast, _initBootstrapTooltips, _disposeBootstrapTooltips. */
 (function () {
     'use strict';
 
@@ -48,22 +48,6 @@
 
     function toast(title, message, kind) {
         if (typeof showToast === 'function') showToast(title, message, kind || 'info');
-    }
-
-    async function request(method, url, body) {
-        const options = { method: method, headers: {} };
-        if (body !== undefined) {
-            options.headers['Content-Type'] = 'application/json';
-            options.body = JSON.stringify(body);
-        }
-        const resp = await fetch(url, options);
-        if (resp.status === 401) {
-            window.location.href = '/login';
-            throw new Error('Authentication required');
-        }
-        const data = await resp.json().catch(function () { return {}; });
-        if (!resp.ok) throw new Error((data && data.error) || `HTTP ${resp.status}`);
-        return data;
     }
 
     // Replace an element's HTML only when it changed, so a 2 s poll doesn't close open tooltips or drop focus.
@@ -339,7 +323,7 @@
         state.inFlight = true;
         clearTimeout(state.timer);
         try {
-            state.data = await request('GET', '/api/library-health');
+            state.data = await apiGet('/api/library-health');
             render();
             openPendingFix();
             setHtml('lhPollNote', '');
@@ -364,7 +348,7 @@
 
     async function startCheck() {
         try {
-            await request('POST', '/api/library-health/check');
+            await apiPost('/api/library-health/check');
         } catch (err) {
             showFailure('start the check', err);
         }
@@ -373,7 +357,7 @@
 
     async function cancelCheck() {
         try {
-            await request('POST', '/api/library-health/cancel');
+            await apiPost('/api/library-health/cancel');
         } catch (err) {
             showFailure('cancel the check', err);
         }
@@ -415,7 +399,7 @@
         const start = $('lhFixStart');
         start.disabled = true;
         try {
-            await request('POST', '/api/library-health/plex-reread', { server_id: start.dataset.server });
+            await apiPost('/api/library-health/plex-reread', { server_id: start.dataset.server });
             modalFor('lhFixModal').hide();
             toast('Started', 'Asking Plex to re-read those videos. Progress shows on this page.', 'success');
             refresh();
@@ -452,7 +436,7 @@
         const seq = ++state.filesSeq;
         const offset = append ? f.shown : 0;
         try {
-            const res = await request('GET', filesQuery(f, offset, PAGE_SIZE, f.q));
+            const res = await apiGet(filesQuery(f, offset, PAGE_SIZE, f.q));
             if (seq !== state.filesSeq) return;
             f.total = res.total;
             f.shown = offset + res.files.length;
@@ -525,7 +509,7 @@
         const paths = [];
         let total = Infinity;
         while (paths.length < total) {
-            const res = await request('GET', filesQuery(f, paths.length, PATH_PAGE_SIZE, ''));
+            const res = await apiGet(filesQuery(f, paths.length, PATH_PAGE_SIZE, ''));
             total = res.total;
             if (!res.files.length) break;
             res.files.forEach(function (file) { paths.push(file.path); });
@@ -539,7 +523,7 @@
         start.disabled = true;
         try {
             if (f.feature === 'chapters') {
-                await request('POST', '/api/library-health/chapters-job', { server_id: f.serverId, library_id: f.libraryId });
+                await apiPost('/api/library-health/chapters-job', { server_id: f.serverId, library_id: f.libraryId });
                 modalFor('lhFilesModal').hide();
                 toast('Job started', 'See the Dashboard for progress.', 'success');
                 return;
@@ -565,7 +549,7 @@
                     : f.feature === 'voice' ? '/api/voice/jobs' : '/api/markers/jobs';
                 body = byLibrary ? { libraries: libraries } : { file_paths: paths };
             }
-            await request('POST', url, body);
+            await apiPost(url, body);
             modalFor('lhFilesModal').hide();
             toast('Job started', 'See the Dashboard for progress.', 'success');
         } catch (err) {
