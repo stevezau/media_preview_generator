@@ -60,6 +60,7 @@ from playwright.sync_api import BrowserContext, Page, sync_playwright
 # Run as a script, only this folder is on the import path; the app and its harness live under the repo root.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from media_preview_generator.jobs.worker_naming import cpu_worker_label, gpu_worker_label, node_worker_label
 from tests.e2e.app_harness import login_cookie, running_app
 from tests.e2e.snapshots.readme_fixture import (
     APP_HOST,
@@ -195,7 +196,7 @@ def _fake_library_rows(server_id: str | None = None) -> list[dict]:
     """Flatten FAKE_SERVERS' enabled libraries into /api/libraries rows.
 
     Mirrors the shape ``_libraries_for_all_configured_servers()`` builds in
-    ``api_libraries.py`` (id / title / type / server_id / server_name /
+    ``api_libraries.py`` (id / name / type / server_id / server_name /
     server_type), scoped to one server when ``server_id`` is given.
     """
     rows = []
@@ -208,7 +209,7 @@ def _fake_library_rows(server_id: str | None = None) -> list[dict]:
             rows.append(
                 {
                     "id": lib["id"],
-                    "title": lib["title"],
+                    "name": lib["title"],
                     "type": lib["type"],
                     "server_id": s["id"],
                     "server_name": s["name"],
@@ -294,7 +295,7 @@ def _fake_node_worker(worker_id: int, idle_entry: dict) -> dict:
         "worker_id": worker_id,
         "slot_number": 1,
         "worker_type": "GPU",
-        "worker_name": f"{FAKE_NODE_ID} · GPU Worker 1 ({FAKE_NODE_GPU['name']})",
+        "worker_name": node_worker_label(FAKE_NODE_ID, gpu_worker_label(1, FAKE_NODE_GPU["name"])),
         "group_id": "node-gpu-group",
         "member_id": "node-gpu",
         "group_name": "gpu-box workers",
@@ -320,8 +321,7 @@ def _fake_worker_statuses() -> list[dict]:
     Left unstubbed, a capture host with a real GPU (e.g. a build box with
     an NVIDIA card) leaks its actual model into the "WORKERS" panel —
     "GPU Worker 1 (Quadro P5000)" instead of the configured
-    "GPU Worker 1 (NVIDIA TITAN RTX)". Mirrors the label format from
-    ``jobs/worker_naming.py`` (``gpu_worker_label`` / ``cpu_worker_label``).
+    "GPU Worker 1 (NVIDIA TITAN RTX)". Named as the pool names them: one running number per worker type.
     """
     idle_entry = {
         "status": "idle",
@@ -339,11 +339,14 @@ def _fake_worker_statuses() -> list[dict]:
     worker_id = 0
     busy_index = 0
     cpu_busy_index = 0
+    type_counters = {"gpu": 0, "cpu": 0}
     members = [(group, member) for group in FAKE_WORKER_GROUPS for member in group["members"]]
     for group, member in members:
-        device_name = next((gpu["name"] for gpu in FAKE_GPUS if gpu["device"] == member["device"]), "CPU")
+        device_name = next((gpu["name"] for gpu in FAKE_GPUS if gpu["device"] == member["device"]), "")
         for index in range(member["count"]):
             worker_id += 1
+            type_counters[member["resource"]] += 1
+            number = type_counters[member["resource"]]
             entry = dict(idle_entry)
             if member["id"] == "gpu-nvidia" and busy_index < len(BUSY_WORKER_SPECS):
                 spec = BUSY_WORKER_SPECS[busy_index]
@@ -358,7 +361,11 @@ def _fake_worker_statuses() -> list[dict]:
                     "worker_id": worker_id,
                     "slot_number": index + 1,
                     "worker_type": member["resource"].upper(),
-                    "worker_name": f"{device_name} {index + 1}",
+                    "worker_name": (
+                        gpu_worker_label(number, device_name)
+                        if member["resource"] == "gpu"
+                        else cpu_worker_label(number)
+                    ),
                     "group_id": group["id"],
                     "member_id": member["id"],
                     "group_name": group["name"],
@@ -515,26 +522,6 @@ def _install_api_stubs(ctx: BrowserContext, current_version: str) -> None:
             body=json.dumps({"ok": True, "message": "Connected"}),
         )
 
-    def handle_health_check(route):
-        # Full-shape "everything is fine" response so the Edit modal's
-        # unified "Previews readiness" panel renders green. Matches the
-        # shape consumed in servers.js:1564+ (trickplay_options,
-        # activation, libraries, plugin_ok flags).
-        route.fulfill(
-            status=200,
-            content_type="application/json",
-            body=json.dumps(
-                {
-                    "issue_count": 0,
-                    "issues": [],
-                    "trickplay_options": {"ok": True},
-                    "activation": {"ok": True, "summary": "Next scan"},
-                    "libraries": {"ok": True},
-                    "plugin": {"ok": True, "installed": True, "version": "1.0.0"},
-                }
-            ),
-        )
-
     def handle_notifications(route):
         route.fulfill(
             status=200,
@@ -587,7 +574,7 @@ def _install_api_stubs(ctx: BrowserContext, current_version: str) -> None:
         # strings, which can be long ("Intel Corporation Raptor Lake-S GT1
         # [UHD Graphics 770] (rev 04)") and get ellipsis-truncated by the
         # narrow dashboard/settings columns. Stub with the same clean names
-        # FAKE_SERVERS' gpu_config uses so every surface agrees.
+        # ``readme_fixture``'s gpu_config uses so every surface agrees.
         route.fulfill(
             status=200,
             content_type="application/json",
@@ -596,7 +583,6 @@ def _install_api_stubs(ctx: BrowserContext, current_version: str) -> None:
 
     ctx.route("**/api/system/media-servers", handle_media_servers)
     ctx.route("**/api/servers/*/test-connection", handle_test_connection)
-    ctx.route("**/api/servers/*/health-check", handle_health_check)
     ctx.route("**/api/servers/*/previews-readiness", handle_previews_readiness)
     ctx.route("**/api/system/notifications", handle_notifications)
 
@@ -919,7 +905,7 @@ def main() -> int:
         "--out",
         type=Path,
         default=Path("docs/images"),
-        help="Directory to write PNGs into (default: docs/images)",
+        help="Directory to write the WebP images into (default: docs/images)",
     )
     args = ap.parse_args()
     return regenerate(args.out)

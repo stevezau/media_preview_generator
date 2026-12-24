@@ -39,7 +39,6 @@ SURFACES: list[tuple[str, str]] = [
     ("/automation", "automation"),
     ("/logs", "logs"),
     ("/login", "login"),
-    ("/bif-viewer", "bif_viewer"),
 ]
 
 VIEWPORTS: list[tuple[str, dict[str, int]]] = [

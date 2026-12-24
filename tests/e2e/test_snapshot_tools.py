@@ -61,3 +61,13 @@ def test_readme_screenshots_show_the_newest_release_wherever_it_was_tagged(monke
     assert regen_readme._latest_release_tag() == "5.10.0"
     # ``git describe`` only sees tags reachable from HEAD, and release tags sit on main's merge commits.
     assert commands == [["git", "tag", "--list"]]
+
+
+def test_readme_worker_rows_are_named_as_the_pool_names_them() -> None:
+    names = [row["worker_name"] for row in regen_readme._fake_worker_statuses() if not row.get("node")]
+
+    gpu = [name for name in names if name.startswith("GPU")]
+    cpu = [name for name in names if name.startswith("CPU")]
+    assert [name.split(" (")[0] for name in gpu] == [f"GPU Worker {n}" for n in range(1, len(gpu) + 1)]
+    assert cpu == [f"CPU Worker {n}" for n in range(1, len(cpu) + 1)]
+    assert gpu and cpu and len(gpu) + len(cpu) == len(names)
