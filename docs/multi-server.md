@@ -51,17 +51,17 @@ The webhook URL for Sonarr, Radarr and the media servers is on the **Automation*
 |---|---|---|
 | Plex | BIF bundle | In the Plex config folder: `Media/localhost/{hash}/.../index-sd.bif` |
 | Emby | BIF file | Next to the video: `{basename}-{width}-{interval}.bif` |
-| Jellyfin | Trickplay tiles (10×10 JPG sheets) | Next to the video: `{basename}.trickplay/{width} - 10x10/{0,1,…}.jpg`, or, in off-media mode, in Jellyfin's data folder at `<config>/data/trickplay/<first two characters of the item id>/<item id>/<width> - 10x10/` |
+| Jellyfin | Trickplay images (JPG sheets of 10×10 thumbnails) | Next to the video: `{basename}.trickplay/{width} - 10x10/{0,1,…}.jpg`, or, in off-media mode, in Jellyfin's data folder at `<config>/data/trickplay/<first two characters of the item id>/<item id>/<width> - 10x10/` |
 
 Emby and default-layout Jellyfin write next to the video, so this container needs the media mounted `:rw` for them. A `:ro` mount makes each write fail with "Read-only file system". Plex writes only into its config folder. See [Volume mounts](getting-started.md#volume-mounts).
 
 ### Jellyfin off-media mode
 
-Turn on **Store trickplay off the media drive** on the Jellyfin server card to keep tiles off the media drive. Tiles already written next to the media stay where they are until you delete them. The mode needs the Media Preview Bridge plugin, Jellyfin's config folder mounted read-write in this container, and Jellyfin's **Save trickplay images to media folders** turned off. [Setup Health](guides/previews-readiness.md#jellyfin-config-folder) checks each of these.
+Turn on **Store trickplay off the media drive** on the Jellyfin server card to keep previews off the media drive. Previews already written next to the media stay where they are until you delete them. The mode needs the Media Preview Bridge plugin, Jellyfin's config folder mounted read-write in this container, and Jellyfin's **Save trickplay images to media folders** turned off. [Setup Health](guides/previews-readiness.md#jellyfin-config-folder) checks each of these.
 
 ### Jellyfin library settings
 
-Jellyfin reads this app's tiles only when each library has trickplay image extraction on, and its **Save trickplay images to media folders** matches the layout the app writes. Setup Health shows the value each setting should have and can change it. See [Library settings](guides/previews-readiness.md#library-settings).
+Jellyfin reads this app's previews only when each library has trickplay image extraction on, and its **Save trickplay images to media folders** matches the layout the app writes. Setup Health shows the value each setting should have and can change it. See [Library settings](guides/previews-readiness.md#library-settings).
 
 ### Media Preview Bridge plugin
 
@@ -162,7 +162,7 @@ Each retry is its own "Retry" job that covers only the files still pending. On t
 
 Setup Health checks each server's settings and fixes the ones that stop previews showing up. Open **Servers**, and click the red **must fix** or amber **recommended** pill next to a server's name. The server's **Edit** dialog opens on the **Setup Health** tab. Every check is listed there with an ⓘ explanation, a link to the [Setup Health guide](guides/previews-readiness.md), and a button to fix it where the app can.
 
-Turning off Jellyfin's trickplay extraction deletes every tile this app has written, so the app asks you to type `disable trickplay` first. See [Trickplay extraction](guides/previews-readiness.md#enable-trickplay).
+Turning off Jellyfin's trickplay extraction deletes every preview this app has written, so the app asks you to type `disable trickplay` first. See [Trickplay extraction](guides/previews-readiness.md#enable-trickplay).
 
 ## Inspector (multi-server)
 

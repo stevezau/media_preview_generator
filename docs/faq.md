@@ -34,7 +34,7 @@ Not with Plex itself. This app does it with FFmpeg on an NVIDIA, Intel or AMD GP
 
 ### How do I make Jellyfin trickplay generation faster?
 
-Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction and more FFmpeg threads. If it still falls behind, this app can make the tiles on a GPU, including one in another machine. [More: Faster Jellyfin trickplay](jellyfin-trickplay-gpu.md)
+Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction and more FFmpeg threads. If it still falls behind, this app can make the previews on a GPU, including one in another machine. [More: Faster Jellyfin trickplay](jellyfin-trickplay-gpu.md)
 
 ### Does Emby's thumbnail extraction use the GPU?
 

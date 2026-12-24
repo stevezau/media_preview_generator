@@ -5,7 +5,7 @@ description: Speed up Jellyfin trickplay with its own settings first (threads, k
   then offload it to a GPU container.
 ---
 
-If a backlog is still too slow after tuning Jellyfin, or you also run Plex or Emby, Media Preview Generator can write Jellyfin's native trickplay tiles from a GPU in its own Docker container. That needs Jellyfin 10.10 or newer. The tiles go next to each video, or into Jellyfin's config folder if you want the media kept read-only.
+If a backlog is still too slow after tuning Jellyfin, or you also run Plex or Emby, Media Preview Generator can write Jellyfin's native trickplay images from a GPU in its own Docker container. That needs Jellyfin 10.10 or newer. The images go next to each video, or into Jellyfin's config folder if you want the media kept read-only.
 
 ![Jellyfin's web player mid-scrub, showing a preview thumbnail this app made](images/player-jellyfin.webp)
 
@@ -46,12 +46,12 @@ Movie (2010).trickplay/
         1.jpg
 ```
 
-Jellyfin adopts these tiles as its own and doesn't run FFmpeg on them again. With **Store trickplay off the media drive** on (**Servers → Edit** for the server), the same tiles go to `<Jellyfin config>/data/trickplay/<first two characters of the item id>/<item id>/320 - 10x10/` in Jellyfin's config folder instead. Details are in [Output formats per server](multi-server.md#per-vendor-output-formats).
+Jellyfin adopts these files as its own and doesn't run FFmpeg on them again. With **Store trickplay off the media drive** on (**Servers → Edit** for the server), the same files go to `<Jellyfin config>/data/trickplay/<first two characters of the item id>/<item id>/320 - 10x10/` in Jellyfin's config folder instead. Details are in [Output formats per server](multi-server.md#per-vendor-output-formats).
 
 What that needs:
 
 - Jellyfin 10.10 or newer ([why](guides/previews-readiness.md#version)). Skip Intro and Skip Credits need 10.11 or 12.0 ([requirements](skip-intro-credits.md)).
-- The media folder mounted read-write in the container for the default layout, because the tiles are written beside the video. Match `PUID` and `PGID` to the media's owner. Off-media mode needs the Jellyfin config folder mounted read-write instead.
+- The media folder mounted read-write in the container for the default layout, because the previews are written beside the video. Match `PUID` and `PGID` to the media's owner. Off-media mode needs the Jellyfin config folder mounted read-write instead.
 - In each library, **Enable trickplay image extraction** and **Save trickplay with media** on, and scan-time extraction set as described below.
 - Tile geometry that matches Jellyfin's server trickplay options. **Apply recommended** on the Jellyfin server sets it ([details](guides/previews-readiness.md#trickplay-options)).
 
@@ -62,14 +62,14 @@ The **Setup Health** tab (**Servers → Edit** for the Jellyfin server) checks a
 
 ## When you need the Media Preview Bridge plugin
 
-The plugin tells Jellyfin about tiles that something else wrote ([plugin README](https://github.com/stevezau/media_preview_generator/blob/main/jellyfin-plugin/README.md)).
+The plugin tells Jellyfin about trickplay that something else wrote ([plugin README](https://github.com/stevezau/media_preview_generator/blob/main/jellyfin-plugin/README.md)).
 
-Tiles next to the media (the default): the plugin is optional.
+Previews next to the media (the default): the plugin is optional.
 
-- With the plugin, new trickplay appears as soon as the tiles are written. Turn scan-time extraction off.
-- Without it, keep **Extract trickplay images during library scan** on. Jellyfin then picks the tiles up on its next library scan, or at the latest with its daily trickplay task (3 AM by default).
+- With the plugin, new trickplay appears as soon as it is written. Turn scan-time extraction off.
+- Without it, keep **Extract trickplay images during library scan** on. Jellyfin then picks the previews up on its next library scan, or at the latest with its daily trickplay task (3 AM by default).
 
-Tiles off the media drive: the plugin is required. The app then writes into Jellyfin's config folder instead of next to the video. It needs the **Jellyfin config folder** set to where that folder is mounted read-write in this container, and **Save trickplay with media** off in Jellyfin. The media itself can stay read-only. See [off-media mode](guides/previews-readiness.md#jellyfin-config-folder).
+Previews off the media drive: the plugin is required. The app then writes into Jellyfin's config folder instead of next to the video. It needs the **Jellyfin config folder** set to where that folder is mounted read-write in this container, and **Save trickplay with media** off in Jellyfin. The media itself can stay read-only. See [off-media mode](guides/previews-readiness.md#jellyfin-config-folder).
 
 Install it from the server's **Setup Health** tab. Or add this repository in Jellyfin → **Dashboard → Plugins → Repositories**, then install **Media Preview Bridge**:
 
@@ -81,7 +81,7 @@ https://mediapreviewgenerator.dev/jellyfin-plugin/manifest.json
 
 After [installing the container](getting-started.md), open **Servers → Edit → Setup Health** for Jellyfin and fix the checks for the output mode you chose. Then use **Process a file or folder** on the Dashboard to process one movie or episode, and check Jellyfin's result in **Job details**. **Open logs and files** shows the per-file reason if it is waiting or failed. Finally, scrub the video in Jellyfin's player.
 
-If the tiles exist but the player doesn't show them, check the plugin, library scan timing and tile geometry before regenerating the library. For remote processing, follow the [shared-media and output-mount checklist](multi-server.md#offload-preview-generation-to-another-machine).
+If the previews exist but the player doesn't show them, check the plugin, library scan timing and tile geometry before regenerating the library. For remote processing, follow the [shared-media and output-mount checklist](multi-server.md#offload-preview-generation-to-another-machine).
 
 ## Triggering from Jellyfin
 

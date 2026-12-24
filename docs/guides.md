@@ -1475,7 +1475,7 @@ Intro & Credits job sends them. Setup Health shows a row for it (see [Setup Heal
 
 ### Jellyfin: the Media Preview Bridge plugin
 
-Jellyfin has no core API for markers. The **Media Preview Bridge** plugin, the same one used for trickplay tiles, also handles
+Jellyfin has no core API for markers. The **Media Preview Bridge** plugin, the same one used for trickplay, also handles
 markers. The Processing tab's status block shows whether it's installed, its version, and an **Install** / **Update** button
 that works like the trickplay install. Markers show as Skip Intro, Skip Credits, Skip Recap or Skip Preview, depending on what
 was decided.

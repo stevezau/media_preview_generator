@@ -18,7 +18,7 @@ Every docs page in one fetch: https://mediapreviewgenerator.dev/llms-full.txt
 - **Emby community BIF tools** ("MediaInfo for Emby", "Bif Generator"): Emby-only add-ons.
 - **Small BIF command-line tools** (`entrez/bifgen`, `amankumarsingh77/bif-generator`, scripts around Roku's `biftool`): one video to one BIF file, no GPU path, no media-server integration.
 
-**What sets it apart: each new file is decoded once, on the GPU if there is one, and every server that holds it gets its own native output in the place it reads from (a Plex BIF in the Plex config folder, an Emby BIF next to the video, Jellyfin trickplay tiles).** The comparison page says when the built-ins are the better choice: https://mediapreviewgenerator.dev/comparison/
+**What sets it apart: each new file is decoded once, on the GPU if there is one, and every server that holds it gets its own native output in the place it reads from (a Plex BIF in the Plex config folder, an Emby BIF next to the video, Jellyfin trickplay images).** The comparison page says when the built-ins are the better choice: https://mediapreviewgenerator.dev/comparison/
 
 Status: maintained, released as Docker images (linux/amd64, linux/arm64); releases at https://github.com/stevezau/media_preview_generator/releases. Optional Plex chapter thumbnails and Plex loudness analysis use CPU and currently support Plex 1.43.4 or newer. The app does not transcode for playback.
 
@@ -27,7 +27,7 @@ Status: maintained, released as Docker images (linux/amd64, linux/arm64); releas
 1. **Trigger.** Sonarr, Radarr, Plex (needs Plex Pass), Emby (needs Emby Premiere), Jellyfin or any JSON `{"path": ...}` can post to one webhook URL that detects the sender; Sportarr, Tdarr and FileFlows have their own URLs. Also: Recently Added polling, cron or interval schedules, or a manual pick.
 2. **Resolve.** Each path is mapped to what the container sees, then every configured server whose enabled libraries hold the file is found.
 3. **Extract.** One FFmpeg run per file on a GPU worker: hardware decode, key-frame-only decoding when the file allows it, GPU scaling, HDR-to-SDR tone mapping. If the GPU can't decode the file, your other GPUs try it, then the CPU.
-4. **Publish.** Plex: `index-sd.bif` in the Plex config folder. Emby: `<video>-<width>-<interval>.bif` next to the video. Jellyfin 10.10+: trickplay tiles next to the video, or in Jellyfin's config folder with the companion plugin. Each server is then asked to pick them up.
+4. **Publish.** Plex: `index-sd.bif` in the Plex config folder. Emby: `<video>-<width>-<interval>.bif` next to the video. Jellyfin 10.10+: trickplay images next to the video, or in Jellyfin's config folder with the companion plugin. Each server is then asked to pick them up.
 5. **Retry and skip.** A server that hasn't indexed a new file yet is retried after 1, 2, 5, 15 and 60 minutes by default. A small companion file records each source's size and date, so later triggers skip current previews and redo replaced files.
 
 ## Key facts
@@ -80,7 +80,7 @@ Plex makes them inside the server, on the CPU, one frame every 2 seconds by defa
 Not with Plex itself: Plex documents no GPU option for this job. Media Preview Generator runs it with FFmpeg on an NVIDIA, Intel or AMD GPU and writes the result where Plex expects it, in Plex's config folder, which it needs read-write. [More](https://mediapreviewgenerator.dev/plex-preview-thumbnails-gpu/)
 
 **How do I make Jellyfin trickplay generation faster?**
-Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction, and more FFmpeg threads than the default of 1. If it still falls behind, this app can make the trickplay tiles on a GPU, on another machine if you like, and tell Jellyfin about them. [More](https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/)
+Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction, and more FFmpeg threads than the default of 1. If it still falls behind, this app can make the trickplay images on a GPU, on another machine if you like, and tell Jellyfin about them. [More](https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/)
 
 **Does Emby's thumbnail extraction use the GPU?**
 No. Emby's built-in BIF extraction has no GPU option. This app makes Emby BIF files on a GPU and saves them next to each video, where Emby looks for them, so the media folder must be writable. [More](https://mediapreviewgenerator.dev/emby-bif-thumbnails-gpu/)
@@ -190,8 +190,8 @@ Which servers need the media mounted `:rw`:
 
 - **Plex:** no. Previews go into `/plex`.
 - **Emby:** yes. The preview file is written next to each video (for example `<video>-320-10.bif`).
-- **Jellyfin, default layout:** yes. Tiles are written next to each video (`<video>.trickplay/`).
-- **Jellyfin, off-media mode:** no. Tiles go into Jellyfin's config folder instead, which needs the Media Preview Bridge plugin and Jellyfin's config folder mounted read-write here. See [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder).
+- **Jellyfin, default layout:** yes. Previews are written next to each video (`<video>.trickplay/`).
+- **Jellyfin, off-media mode:** no. Previews go into Jellyfin's config folder instead, which needs the Media Preview Bridge plugin and Jellyfin's config folder mounted read-write here. See [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder).
 
 With a `:ro` media mount, Emby and default-layout Jellyfin can't save anything. Each file fails for that server with "Could not write preview file: … Read-only file system" in the job's per-server result and in the logs. These files are not retried, so fix the mount and run the job again with **Regenerate all**. Other servers that have the same file are not affected. No setup check warns about this in advance. A Jellyfin-only or Emby-only setup doesn't need `/plex`.
 
@@ -251,13 +251,13 @@ Add more servers at any time with **Servers → Add server**. To go through the 
 
 ## Recommended media-server settings
 
-Each server reads previews in its own format: Plex a BIF bundle in its config folder, Emby a BIF file next to the video, and Jellyfin trickplay tiles. The app writes the right one for each.
+Each server reads previews in its own format: Plex a BIF bundle in its config folder, Emby a BIF file next to the video, and Jellyfin trickplay images. The app writes the right one for each.
 
 Turn off each server's own preview generation, so it doesn't repeat the work on its CPU:
 
 - **Plex:** **Settings → Library → Generate video preview thumbnails → Never**.
 - **Emby:** turn off its scan-time thumbnail extraction and chapter-image extraction on each library. The **Setup Health** tab recommends this and turns them off when you click **Disable**. The app never changes them on its own.
-- **Jellyfin:** keep **Trickplay image extraction** on for each library. Jellyfin reads this app's tiles only when it is on. For **Extract trickplay images during library scan**, turn it off if the Media Preview Bridge plugin is installed. Without the plugin, keep it on. Otherwise new previews wait for Jellyfin's daily trickplay task (3 AM by default).
+- **Jellyfin:** keep **Trickplay image extraction** on for each library. Jellyfin reads this app's previews only when it is on. For **Extract trickplay images during library scan**, turn it off if the Media Preview Bridge plugin is installed. Without the plugin, keep it on. Otherwise new previews wait for Jellyfin's daily trickplay task (3 AM by default).
 
 The **Setup Health** tab (**Servers → Edit**) checks all of these and can change them for you. See [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/).
 
@@ -577,7 +577,7 @@ If none of these apply, keep the built-in.
 | **When it runs** | Per file on a webhook (Sonarr, Radarr, Plex, Emby, Jellyfin, Tdarr, custom). Also Recently Added polling, cron/interval schedules, or manual. | During scheduled maintenance, and optionally when media is added [P2][p2] | A scheduled task, and optionally during library scans [J1][j1] [J2][j2] | A scheduled task and library scans [E2][e2] |
 | **Servers covered** | Plex, Emby and Jellyfin, any mix and number. One decode per file. | Plex | Jellyfin | Emby |
 | **HDR / Dolby Vision** | Tone-maps HDR10, HLG, HDR10+. Dolby Vision Profiles 7 and 8 use the HDR10 layer. Dolby Vision Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver. | Plex staff: not tone-mapped on all systems. Users report washed-out HDR and green Dolby Vision. [P3][p3] | Tone-mapped only if transcoding tone mapping is on. [J3][j3] Green Dolby Vision is still user-reported in 2026. [J4][j4] | Tone mapping is done in Emby's core (user reports). [E3][e3] |
-| **Output location** | Each server's own location: Plex config folder; Emby BIF next to the video; Jellyfin tiles next to the video, or in Jellyfin's data folder with the plugin | BIF files in the Plex config folder [P4][p4] [P2][p2] | Jellyfin's data folder, or next to the video when "save with media" is on [J1][j1] | Next to the video or in Emby's metadata folder [E4][e4] |
+| **Output location** | Each server's own location: Plex config folder; Emby BIF next to the video; Jellyfin trickplay next to the video, or in Jellyfin's data folder with the plugin | BIF files in the Plex config folder [P4][p4] [P2][p2] | Jellyfin's data folder, or next to the video when "save with media" is on [J1][j1] | Next to the video or in Emby's metadata folder [E4][e4] |
 | **Skip Intro / Skip Credits** | Plex, Emby and Jellyfin, detected once per file. Plex needs Plex Pass on the server and for viewers. Emby and Jellyfin need this app's plugin. Emby Skip Intro needs Premiere. [Requirements](https://mediapreviewgenerator.dev/skip-intro-credits/) | TV intros, and credits on episodes and movies. Needs Plex Pass for the server's admin and for each viewer (or their Plex Home). [P7][p7] [P8][p8] | No detection of its own. Jellyfin 10.10 and later store skip segments that a plugin makes, and its web player offers to skip them. Jellyfin's own plugin makes them from chapter names. [J6][j6] | Detects TV intros, one season at a time. Skip Intro is an Emby Premiere feature. [E7][e7] [E5][e5] |
 | **Setup** | Docker container, GPU passthrough, mounts, path mappings if paths differ, server sign-in | One setting | Per-library setting plus trickplay options | Per-library setting |
 | **Price** | Free, MIT licence | Free. No Plex Pass needed. [P5][p5] | Free, open source | Free. No Emby Premiere needed. [E5][e5] |
@@ -757,7 +757,7 @@ Source: https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/
 
 Speed up Jellyfin trickplay with its own settings first (threads, key frames, hardware decode, tone mapping), then offload it to a GPU container.
 
-If a backlog is still too slow after tuning Jellyfin, or you also run Plex or Emby, Media Preview Generator can write Jellyfin's native trickplay tiles from a GPU in its own Docker container. That needs Jellyfin 10.10 or newer. The tiles go next to each video, or into Jellyfin's config folder if you want the media kept read-only.
+If a backlog is still too slow after tuning Jellyfin, or you also run Plex or Emby, Media Preview Generator can write Jellyfin's native trickplay images from a GPU in its own Docker container. That needs Jellyfin 10.10 or newer. The images go next to each video, or into Jellyfin's config folder if you want the media kept read-only.
 
 ![Jellyfin's web player mid-scrub, showing a preview thumbnail this app made](https://mediapreviewgenerator.dev/images/player-jellyfin.webp)
 
@@ -798,12 +798,12 @@ Movie (2010).trickplay/
         1.jpg
 ```
 
-Jellyfin adopts these tiles as its own and doesn't run FFmpeg on them again. With **Store trickplay off the media drive** on (**Servers → Edit** for the server), the same tiles go to `<Jellyfin config>/data/trickplay/<first two characters of the item id>/<item id>/320 - 10x10/` in Jellyfin's config folder instead. Details are in [Output formats per server](https://mediapreviewgenerator.dev/multi-server/#per-vendor-output-formats).
+Jellyfin adopts these files as its own and doesn't run FFmpeg on them again. With **Store trickplay off the media drive** on (**Servers → Edit** for the server), the same files go to `<Jellyfin config>/data/trickplay/<first two characters of the item id>/<item id>/320 - 10x10/` in Jellyfin's config folder instead. Details are in [Output formats per server](https://mediapreviewgenerator.dev/multi-server/#per-vendor-output-formats).
 
 What that needs:
 
 - Jellyfin 10.10 or newer ([why](https://mediapreviewgenerator.dev/guides/previews-readiness/#version)). Skip Intro and Skip Credits need 10.11 or 12.0 ([requirements](https://mediapreviewgenerator.dev/skip-intro-credits/)).
-- The media folder mounted read-write in the container for the default layout, because the tiles are written beside the video. Match `PUID` and `PGID` to the media's owner. Off-media mode needs the Jellyfin config folder mounted read-write instead.
+- The media folder mounted read-write in the container for the default layout, because the previews are written beside the video. Match `PUID` and `PGID` to the media's owner. Off-media mode needs the Jellyfin config folder mounted read-write instead.
 - In each library, **Enable trickplay image extraction** and **Save trickplay with media** on, and scan-time extraction set as described below.
 - Tile geometry that matches Jellyfin's server trickplay options. **Apply recommended** on the Jellyfin server sets it ([details](https://mediapreviewgenerator.dev/guides/previews-readiness/#trickplay-options)).
 
@@ -814,14 +814,14 @@ The **Setup Health** tab (**Servers → Edit** for the Jellyfin server) checks a
 
 ## When you need the Media Preview Bridge plugin
 
-The plugin tells Jellyfin about tiles that something else wrote ([plugin README](https://github.com/stevezau/media_preview_generator/blob/main/jellyfin-plugin/README.md)).
+The plugin tells Jellyfin about trickplay that something else wrote ([plugin README](https://github.com/stevezau/media_preview_generator/blob/main/jellyfin-plugin/README.md)).
 
-Tiles next to the media (the default): the plugin is optional.
+Previews next to the media (the default): the plugin is optional.
 
-- With the plugin, new trickplay appears as soon as the tiles are written. Turn scan-time extraction off.
-- Without it, keep **Extract trickplay images during library scan** on. Jellyfin then picks the tiles up on its next library scan, or at the latest with its daily trickplay task (3 AM by default).
+- With the plugin, new trickplay appears as soon as it is written. Turn scan-time extraction off.
+- Without it, keep **Extract trickplay images during library scan** on. Jellyfin then picks the previews up on its next library scan, or at the latest with its daily trickplay task (3 AM by default).
 
-Tiles off the media drive: the plugin is required. The app then writes into Jellyfin's config folder instead of next to the video. It needs the **Jellyfin config folder** set to where that folder is mounted read-write in this container, and **Save trickplay with media** off in Jellyfin. The media itself can stay read-only. See [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder).
+Previews off the media drive: the plugin is required. The app then writes into Jellyfin's config folder instead of next to the video. It needs the **Jellyfin config folder** set to where that folder is mounted read-write in this container, and **Save trickplay with media** off in Jellyfin. The media itself can stay read-only. See [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder).
 
 Install it from the server's **Setup Health** tab. Or add this repository in Jellyfin → **Dashboard → Plugins → Repositories**, then install **Media Preview Bridge**:
 
@@ -833,7 +833,7 @@ https://mediapreviewgenerator.dev/jellyfin-plugin/manifest.json
 
 After [installing the container](https://mediapreviewgenerator.dev/getting-started/), open **Servers → Edit → Setup Health** for Jellyfin and fix the checks for the output mode you chose. Then use **Process a file or folder** on the Dashboard to process one movie or episode, and check Jellyfin's result in **Job details**. **Open logs and files** shows the per-file reason if it is waiting or failed. Finally, scrub the video in Jellyfin's player.
 
-If the tiles exist but the player doesn't show them, check the plugin, library scan timing and tile geometry before regenerating the library. For remote processing, follow the [shared-media and output-mount checklist](https://mediapreviewgenerator.dev/multi-server/#offload-preview-generation-to-another-machine).
+If the previews exist but the player doesn't show them, check the plugin, library scan timing and tile geometry before regenerating the library. For remote processing, follow the [shared-media and output-mount checklist](https://mediapreviewgenerator.dev/multi-server/#offload-preview-generation-to-another-machine).
 
 ## Triggering from Jellyfin
 
@@ -2859,7 +2859,7 @@ Intro & Credits job sends them. Setup Health shows a row for it (see [Setup Heal
 
 ### Jellyfin: the Media Preview Bridge plugin
 
-Jellyfin has no core API for markers. The **Media Preview Bridge** plugin, the same one used for trickplay tiles, also handles
+Jellyfin has no core API for markers. The **Media Preview Bridge** plugin, the same one used for trickplay, also handles
 markers. The Processing tab's status block shows whether it's installed, its version, and an **Install** / **Update** button
 that works like the trickplay install. Markers show as Skip Intro, Skip Credits, Skip Recap or Skip Preview, depending on what
 was decided.
@@ -3278,7 +3278,7 @@ Checks are grouped by what needs attention:
 A server with **Intro & Credits** switched on also gets an [Intro & Credits section](https://mediapreviewgenerator.dev/guides/previews-readiness/#intro-credits). A Plex server with **Generate chapter thumbnails** switched on gets a [Chapter thumbnails section](https://mediapreviewgenerator.dev/guides/previews-readiness/#chapter-thumbnails). A Plex server with this app's loudness analysis switched on gets a [Plex loudness section](https://mediapreviewgenerator.dev/guides/previews-readiness/#plex-loudness). A Plex server with this app's voice activity switched on gets a [Plex voice activity section](https://mediapreviewgenerator.dev/guides/previews-readiness/#plex-voice-activity).
 
 > [!WARNING]
-> Turning off Jellyfin's trickplay image extraction makes Jellyfin delete every tile this app has written, on its next library refresh. The app asks you to type `disable trickplay` before it does this. See [Trickplay image extraction](https://mediapreviewgenerator.dev/guides/previews-readiness/#enable-trickplay).
+> Turning off Jellyfin's trickplay image extraction makes Jellyfin delete every preview this app has written, on its next library refresh. The app asks you to type `disable trickplay` before it does this. See [Trickplay image extraction](https://mediapreviewgenerator.dev/guides/previews-readiness/#enable-trickplay).
 
 ---
 
@@ -3292,7 +3292,7 @@ To fix it, correct the URL or credential on the **Connection** tab of **Edit**, 
 
 ## Server version
 
-Jellyfin must be 10.10 or newer. Older versions don't read the tiles this app writes, so upgrade Jellyfin. Plex and Emby have no minimum for previews. Plex chapter thumbnails have their own version check and support Plex **1.43.4 or newer**.
+Jellyfin must be 10.10 or newer. Older versions don't read the previews this app writes, so upgrade Jellyfin. Plex and Emby have no minimum for previews. Plex chapter thumbnails have their own version check and support Plex **1.43.4 or newer**.
 
 ---
 
@@ -3340,7 +3340,7 @@ See [Plex voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-s
 
 Checks that the Media Preview Bridge plugin is installed and answering. With the plugin, new previews appear in Jellyfin at once. Without it, they appear after the next library scan or Jellyfin's daily 3 AM task.
 
-**Apply recommended** adds the plugin repository to Jellyfin, installs the plugin and restarts Jellyfin. It takes about 30 seconds, and the card updates when the plugin is ready. **Disable (override)** asks for confirmation, removes the plugin and restarts Jellyfin. Tiles already written stay on disk, and Jellyfin finds them again on its next library scan.
+**Apply recommended** adds the plugin repository to Jellyfin, installs the plugin and restarts Jellyfin. It takes about 30 seconds, and the card updates when the plugin is ready. **Disable (override)** asks for confirmation, removes the plugin and restarts Jellyfin. Previews already written stay on disk, and Jellyfin finds them again on its next library scan.
 
 ---
 
@@ -3351,7 +3351,7 @@ Settings that control preview generation and scanning. For Jellyfin and Emby the
 ### Trickplay image extraction
 *Jellyfin only.*
 
-This is Jellyfin's main trickplay switch for a library. It must be **on**. Turned off, Jellyfin deletes the `.trickplay/` folders this app wrote, on its next library refresh. To turn it off anyway, type `disable trickplay` in the confirmation. Don't click through it: you would have to run the previews again to get the tiles back.
+This is Jellyfin's main trickplay switch for a library. It must be **on**. Turned off, Jellyfin deletes the `.trickplay/` folders this app wrote, on its next library refresh. To turn it off anyway, type `disable trickplay` in the confirmation. Don't click through it: you would have to make the previews again to get them back.
 
 ---
 
@@ -3363,7 +3363,7 @@ Jellyfin must look for trickplay where this app writes it. The recommended value
 - Off (the default): turn this **on**. Jellyfin reads `<media>.trickplay/` next to each video.
 - On: turn this **off**. Jellyfin reads its own data folder, where the app writes.
 
-If they don't match, the tiles stay on disk but Jellyfin can't see them until the setting matches. Turning it off asks you to confirm.
+If they don't match, the previews stay on disk but Jellyfin can't see them until the setting matches. Turning it off asks you to confirm.
 
 ---
 
@@ -3374,7 +3374,7 @@ The app writes trickplay into Jellyfin's data folder (`<config>/data/trickplay/<
 
 It needs all of these:
 
-1. The **Media Preview Bridge plugin** installed in Jellyfin. It is the only thing that registers these tiles with the right thumbnail count, so the plugin check becomes required.
+1. The **Media Preview Bridge plugin** installed in Jellyfin. It is the only thing that registers these previews with the right thumbnail count, so the plugin check becomes required.
 2. Jellyfin's config folder mounted read-write in this container, with the **Jellyfin config folder** field of the server pointing at it. Add a mount such as `-v /path/to/jellyfin/config:/jellyfin-config` (not `:ro`), and enter `/jellyfin-config` in the field.
 3. **Save trickplay images to media folders** turned **off** for the libraries. Setup Health recommends this once off-media mode is on.
 
@@ -3388,7 +3388,7 @@ The check reports **writable** (good), **missing** (the path isn't mounted in th
 This is the server's own scan-time preview generation. The right value depends on the server:
 
 - **Jellyfin with the plugin:** turn it **off**. The plugin registers previews itself, so scanning again wastes CPU.
-- **Jellyfin without the plugin:** keep it **on**. It is how Jellyfin finds this app's tiles on its next scan. With it off and no plugin, new previews wait for Jellyfin's daily 3 AM task.
+- **Jellyfin without the plugin:** keep it **on**. It is how Jellyfin finds this app's previews on its next scan. With it off and no plugin, new previews wait for Jellyfin's daily 3 AM task.
 - **Emby:** turn it **off**. Emby would repeat this app's work.
 
 Turning it off without the plugin on Jellyfin asks you to confirm.
@@ -3433,11 +3433,11 @@ Plex's periodic scan is the fallback when the real-time watcher misses a change,
 ## Scheduled trickplay task
 *Jellyfin and Emby.*
 
-Both servers have a daily **Generate Trickplay Images** task (3 AM by default) that finds tiles on disk and registers them.
+Both servers have a daily **Generate Trickplay Images** task (3 AM by default) that finds previews on disk and registers them.
 
-- **Emby:** keep it enabled. It is the only way Emby finds the tiles this app writes. With no triggers, trickplay never appears in the player. **Apply recommended** restores the default daily trigger.
+- **Emby:** keep it enabled. It is the only way Emby finds the BIF files this app writes. With no triggers, previews never appear in the player. **Apply recommended** restores the default daily trigger.
 - **Jellyfin with the plugin:** the task only repeats the plugin's work, so disabling it is recommended. You can still run it by hand in Jellyfin's **Dashboard → Scheduled Tasks**.
-- **Jellyfin without the plugin:** keep it enabled. It is how Jellyfin finds the tiles.
+- **Jellyfin without the plugin:** keep it enabled. It is how Jellyfin finds the previews.
 
 ---
 
@@ -3568,17 +3568,17 @@ The webhook URL for Sonarr, Radarr and the media servers is on the **Automation*
 |---|---|---|
 | Plex | BIF bundle | In the Plex config folder: `Media/localhost/{hash}/.../index-sd.bif` |
 | Emby | BIF file | Next to the video: `{basename}-{width}-{interval}.bif` |
-| Jellyfin | Trickplay tiles (10×10 JPG sheets) | Next to the video: `{basename}.trickplay/{width} - 10x10/{0,1,…}.jpg`, or, in off-media mode, in Jellyfin's data folder at `<config>/data/trickplay/<first two characters of the item id>/<item id>/<width> - 10x10/` |
+| Jellyfin | Trickplay images (JPG sheets of 10×10 thumbnails) | Next to the video: `{basename}.trickplay/{width} - 10x10/{0,1,…}.jpg`, or, in off-media mode, in Jellyfin's data folder at `<config>/data/trickplay/<first two characters of the item id>/<item id>/<width> - 10x10/` |
 
 Emby and default-layout Jellyfin write next to the video, so this container needs the media mounted `:rw` for them. A `:ro` mount makes each write fail with "Read-only file system". Plex writes only into its config folder. See [Volume mounts](https://mediapreviewgenerator.dev/getting-started/#volume-mounts).
 
 ### Jellyfin off-media mode
 
-Turn on **Store trickplay off the media drive** on the Jellyfin server card to keep tiles off the media drive. Tiles already written next to the media stay where they are until you delete them. The mode needs the Media Preview Bridge plugin, Jellyfin's config folder mounted read-write in this container, and Jellyfin's **Save trickplay images to media folders** turned off. [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder) checks each of these.
+Turn on **Store trickplay off the media drive** on the Jellyfin server card to keep previews off the media drive. Previews already written next to the media stay where they are until you delete them. The mode needs the Media Preview Bridge plugin, Jellyfin's config folder mounted read-write in this container, and Jellyfin's **Save trickplay images to media folders** turned off. [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder) checks each of these.
 
 ### Jellyfin library settings
 
-Jellyfin reads this app's tiles only when each library has trickplay image extraction on, and its **Save trickplay images to media folders** matches the layout the app writes. Setup Health shows the value each setting should have and can change it. See [Library settings](https://mediapreviewgenerator.dev/guides/previews-readiness/#library-settings).
+Jellyfin reads this app's previews only when each library has trickplay image extraction on, and its **Save trickplay images to media folders** matches the layout the app writes. Setup Health shows the value each setting should have and can change it. See [Library settings](https://mediapreviewgenerator.dev/guides/previews-readiness/#library-settings).
 
 ### Media Preview Bridge plugin
 
@@ -3678,7 +3678,7 @@ Each retry is its own "Retry" job that covers only the files still pending. On t
 
 Setup Health checks each server's settings and fixes the ones that stop previews showing up. Open **Servers**, and click the red **must fix** or amber **recommended** pill next to a server's name. The server's **Edit** dialog opens on the **Setup Health** tab. Every check is listed there with an ⓘ explanation, a link to the [Setup Health guide](https://mediapreviewgenerator.dev/guides/previews-readiness/), and a button to fix it where the app can.
 
-Turning off Jellyfin's trickplay extraction deletes every tile this app has written, so the app asks you to type `disable trickplay` first. See [Trickplay extraction](https://mediapreviewgenerator.dev/guides/previews-readiness/#enable-trickplay).
+Turning off Jellyfin's trickplay extraction deletes every preview this app has written, so the app asks you to type `disable trickplay` first. See [Trickplay extraction](https://mediapreviewgenerator.dev/guides/previews-readiness/#enable-trickplay).
 
 ## Inspector (multi-server)
 
@@ -5944,7 +5944,7 @@ Not with Plex itself. This app does it with FFmpeg on an NVIDIA, Intel or AMD GP
 
 ### How do I make Jellyfin trickplay generation faster?
 
-Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction and more FFmpeg threads. If it still falls behind, this app can make the tiles on a GPU, including one in another machine. [More: Faster Jellyfin trickplay](https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/)
+Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction and more FFmpeg threads. If it still falls behind, this app can make the previews on a GPU, including one in another machine. [More: Faster Jellyfin trickplay](https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/)
 
 ### Does Emby's thumbnail extraction use the GPU?
 

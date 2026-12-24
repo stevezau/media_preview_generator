@@ -20,7 +20,7 @@ Checks are grouped by what needs attention:
 A server with **Intro & Credits** switched on also gets an [Intro & Credits section](#intro-credits). A Plex server with **Generate chapter thumbnails** switched on gets a [Chapter thumbnails section](#chapter-thumbnails). A Plex server with this app's loudness analysis switched on gets a [Plex loudness section](#plex-loudness). A Plex server with this app's voice activity switched on gets a [Plex voice activity section](#plex-voice-activity).
 
 > [!WARNING]
-> Turning off Jellyfin's trickplay image extraction makes Jellyfin delete every tile this app has written, on its next library refresh. The app asks you to type `disable trickplay` before it does this. See [Trickplay image extraction](#enable-trickplay).
+> Turning off Jellyfin's trickplay image extraction makes Jellyfin delete every preview this app has written, on its next library refresh. The app asks you to type `disable trickplay` before it does this. See [Trickplay image extraction](#enable-trickplay).
 
 ---
 
@@ -34,7 +34,7 @@ To fix it, correct the URL or credential on the **Connection** tab of **Edit**, 
 
 ## Server version  <a id="version"></a>
 
-Jellyfin must be 10.10 or newer. Older versions don't read the tiles this app writes, so upgrade Jellyfin. Plex and Emby have no minimum for previews. Plex chapter thumbnails have their own version check and support Plex **1.43.4 or newer**.
+Jellyfin must be 10.10 or newer. Older versions don't read the previews this app writes, so upgrade Jellyfin. Plex and Emby have no minimum for previews. Plex chapter thumbnails have their own version check and support Plex **1.43.4 or newer**.
 
 ---
 
@@ -82,7 +82,7 @@ See [Plex voice activity](../plex-subtitle-auto-sync.md).
 
 Checks that the Media Preview Bridge plugin is installed and answering. With the plugin, new previews appear in Jellyfin at once. Without it, they appear after the next library scan or Jellyfin's daily 3 AM task.
 
-**Apply recommended** adds the plugin repository to Jellyfin, installs the plugin and restarts Jellyfin. It takes about 30 seconds, and the card updates when the plugin is ready. **Disable (override)** asks for confirmation, removes the plugin and restarts Jellyfin. Tiles already written stay on disk, and Jellyfin finds them again on its next library scan.
+**Apply recommended** adds the plugin repository to Jellyfin, installs the plugin and restarts Jellyfin. It takes about 30 seconds, and the card updates when the plugin is ready. **Disable (override)** asks for confirmation, removes the plugin and restarts Jellyfin. Previews already written stay on disk, and Jellyfin finds them again on its next library scan.
 
 ---
 
@@ -93,7 +93,7 @@ Settings that control preview generation and scanning. For Jellyfin and Emby the
 ### Trickplay image extraction  <a id="enable-trickplay"></a>
 *Jellyfin only.*
 
-This is Jellyfin's main trickplay switch for a library. It must be **on**. Turned off, Jellyfin deletes the `.trickplay/` folders this app wrote, on its next library refresh. To turn it off anyway, type `disable trickplay` in the confirmation. Don't click through it: you would have to run the previews again to get the tiles back.
+This is Jellyfin's main trickplay switch for a library. It must be **on**. Turned off, Jellyfin deletes the `.trickplay/` folders this app wrote, on its next library refresh. To turn it off anyway, type `disable trickplay` in the confirmation. Don't click through it: you would have to make the previews again to get them back.
 
 ---
 
@@ -105,7 +105,7 @@ Jellyfin must look for trickplay where this app writes it. The recommended value
 - Off (the default): turn this **on**. Jellyfin reads `<media>.trickplay/` next to each video.
 - On: turn this **off**. Jellyfin reads its own data folder, where the app writes.
 
-If they don't match, the tiles stay on disk but Jellyfin can't see them until the setting matches. Turning it off asks you to confirm.
+If they don't match, the previews stay on disk but Jellyfin can't see them until the setting matches. Turning it off asks you to confirm.
 
 ---
 
@@ -116,7 +116,7 @@ The app writes trickplay into Jellyfin's data folder (`<config>/data/trickplay/<
 
 It needs all of these:
 
-1. The **Media Preview Bridge plugin** installed in Jellyfin. It is the only thing that registers these tiles with the right thumbnail count, so the plugin check becomes required.
+1. The **Media Preview Bridge plugin** installed in Jellyfin. It is the only thing that registers these previews with the right thumbnail count, so the plugin check becomes required.
 2. Jellyfin's config folder mounted read-write in this container, with the **Jellyfin config folder** field of the server pointing at it. Add a mount such as `-v /path/to/jellyfin/config:/jellyfin-config` (not `:ro`), and enter `/jellyfin-config` in the field.
 3. **Save trickplay images to media folders** turned **off** for the libraries. Setup Health recommends this once off-media mode is on.
 
@@ -130,7 +130,7 @@ The check reports **writable** (good), **missing** (the path isn't mounted in th
 This is the server's own scan-time preview generation. The right value depends on the server:
 
 - **Jellyfin with the plugin:** turn it **off**. The plugin registers previews itself, so scanning again wastes CPU.
-- **Jellyfin without the plugin:** keep it **on**. It is how Jellyfin finds this app's tiles on its next scan. With it off and no plugin, new previews wait for Jellyfin's daily 3 AM task.
+- **Jellyfin without the plugin:** keep it **on**. It is how Jellyfin finds this app's previews on its next scan. With it off and no plugin, new previews wait for Jellyfin's daily 3 AM task.
 - **Emby:** turn it **off**. Emby would repeat this app's work.
 
 Turning it off without the plugin on Jellyfin asks you to confirm.
@@ -175,11 +175,11 @@ Plex's periodic scan is the fallback when the real-time watcher misses a change,
 ## Scheduled trickplay task  <a id="scheduled-trickplay"></a>
 *Jellyfin and Emby.*
 
-Both servers have a daily **Generate Trickplay Images** task (3 AM by default) that finds tiles on disk and registers them.
+Both servers have a daily **Generate Trickplay Images** task (3 AM by default) that finds previews on disk and registers them.
 
-- **Emby:** keep it enabled. It is the only way Emby finds the tiles this app writes. With no triggers, trickplay never appears in the player. **Apply recommended** restores the default daily trigger.
+- **Emby:** keep it enabled. It is the only way Emby finds the BIF files this app writes. With no triggers, previews never appear in the player. **Apply recommended** restores the default daily trigger.
 - **Jellyfin with the plugin:** the task only repeats the plugin's work, so disabling it is recommended. You can still run it by hand in Jellyfin's **Dashboard → Scheduled Tasks**.
-- **Jellyfin without the plugin:** keep it enabled. It is how Jellyfin finds the tiles.
+- **Jellyfin without the plugin:** keep it enabled. It is how Jellyfin finds the previews.
 
 ---
 

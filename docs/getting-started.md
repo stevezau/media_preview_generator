@@ -90,8 +90,8 @@ Which servers need the media mounted `:rw`:
 
 - **Plex:** no. Previews go into `/plex`.
 - **Emby:** yes. The preview file is written next to each video (for example `<video>-320-10.bif`).
-- **Jellyfin, default layout:** yes. Tiles are written next to each video (`<video>.trickplay/`).
-- **Jellyfin, off-media mode:** no. Tiles go into Jellyfin's config folder instead, which needs the Media Preview Bridge plugin and Jellyfin's config folder mounted read-write here. See [off-media mode](guides/previews-readiness.md#jellyfin-config-folder).
+- **Jellyfin, default layout:** yes. Previews are written next to each video (`<video>.trickplay/`).
+- **Jellyfin, off-media mode:** no. Previews go into Jellyfin's config folder instead, which needs the Media Preview Bridge plugin and Jellyfin's config folder mounted read-write here. See [off-media mode](guides/previews-readiness.md#jellyfin-config-folder).
 
 With a `:ro` media mount, Emby and default-layout Jellyfin can't save anything. Each file fails for that server with "Could not write preview file: … Read-only file system" in the job's per-server result and in the logs. These files are not retried, so fix the mount and run the job again with **Regenerate all**. Other servers that have the same file are not affected. No setup check warns about this in advance. A Jellyfin-only or Emby-only setup doesn't need `/plex`.
 
@@ -151,13 +151,13 @@ Add more servers at any time with **Servers → Add server**. To go through the 
 
 ## Recommended media-server settings
 
-Each server reads previews in its own format: Plex a BIF bundle in its config folder, Emby a BIF file next to the video, and Jellyfin trickplay tiles. The app writes the right one for each.
+Each server reads previews in its own format: Plex a BIF bundle in its config folder, Emby a BIF file next to the video, and Jellyfin trickplay images. The app writes the right one for each.
 
 Turn off each server's own preview generation, so it doesn't repeat the work on its CPU:
 
 - **Plex:** **Settings → Library → Generate video preview thumbnails → Never**.
 - **Emby:** turn off its scan-time thumbnail extraction and chapter-image extraction on each library. The **Setup Health** tab recommends this and turns them off when you click **Disable**. The app never changes them on its own.
-- **Jellyfin:** keep **Trickplay image extraction** on for each library. Jellyfin reads this app's tiles only when it is on. For **Extract trickplay images during library scan**, turn it off if the Media Preview Bridge plugin is installed. Without the plugin, keep it on. Otherwise new previews wait for Jellyfin's daily trickplay task (3 AM by default).
+- **Jellyfin:** keep **Trickplay image extraction** on for each library. Jellyfin reads this app's previews only when it is on. For **Extract trickplay images during library scan**, turn it off if the Media Preview Bridge plugin is installed. Without the plugin, keep it on. Otherwise new previews wait for Jellyfin's daily trickplay task (3 AM by default).
 
 The **Setup Health** tab (**Servers → Edit**) checks all of these and can change them for you. See [Setup Health](guides/previews-readiness.md).
 

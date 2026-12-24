@@ -15,7 +15,7 @@
 - q: How do I make Jellyfin trickplay generation faster?
   a: >-
     Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction, and more FFmpeg
-    threads than the default of 1. If it still falls behind, this app can make the trickplay tiles on
+    threads than the default of 1. If it still falls behind, this app can make the trickplay images on
     a GPU, on another machine if you like, and tell Jellyfin about them. [More](/jellyfin-trickplay-gpu/)
 - q: Does Emby's thumbnail extraction use the GPU?
   a: >-

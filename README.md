@@ -115,7 +115,7 @@ Plex Skip Intro and Skip Credits markers, [chapter thumbnails](https://mediaprev
 
 This app sits next to Sonarr, Radarr and Tdarr and takes over the server's own preview job. Once it runs, the server's own
 generation is the same work done twice. The [Setup Health](docs/guides/previews-readiness.md) tab says which setting to
-turn off on each server and which to leave on. Switching Jellyfin's trickplay off deletes the tiles this app wrote.
+turn off on each server and which to leave on. Switching Jellyfin's trickplay off deletes the previews this app wrote.
 
 If your server's own generator keeps up, you don't need this. See [how it compares](https://mediapreviewgenerator.dev/comparison/).
 
