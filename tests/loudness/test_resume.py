@@ -16,7 +16,7 @@ from media_preview_generator.jobs.checkpoints import item_descriptor, write_chec
 from media_preview_generator.loudness import job, resume
 from media_preview_generator.loudness.resume import CompletionLedger, source_fingerprint
 from media_preview_generator.processing.types import ProcessableItem
-from media_preview_generator.web.jobs import JobStatus
+from media_preview_generator.web.jobs import Job, JobStatus
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
 
 from .conftest import Lifecycle
@@ -330,8 +330,11 @@ def test_retry_restores_committed_result_when_crash_preceded_files_callback(
         assert Path(lifecycle.manager._file_results_path(entry.id)).read_bytes() == history[entry.id]
 
 
-@pytest.mark.parametrize("change", ["native_cleared", "replacement"])
-def test_parked_resume_revalidates_completed_files_outside_checkpoint(lifecycle: Lifecycle, change):
+def _parked_with_one_file_left(lifecycle: Lifecycle) -> tuple[Job, str, str, Path]:
+    """A job parked after its first file was written, with that file, the one left and the job's saved checkpoint.
+
+    Needs ``crash_keeps_ledger``: a parked job never reaches the ledger cleanup this one's first run went through.
+    """
     lifecycle.api_ready = True
     first = lifecycle.add_file("parked-finished.mkv")
     second = lifecycle.add_file("parked-remaining.mkv")
@@ -343,14 +346,21 @@ def test_parked_resume_revalidates_completed_files_outside_checkpoint(lifecycle:
         "state": {"successful": 1, "failed": 0, "total_items": 2, "outcome_counts": {job.WRITTEN: 1}},
     }
     reference = write_checkpoint(lifecycle.manager.config_dir, parent.id, snapshot)
+    # Pending first: the job manager drops the checkpoint of a job saved while finished.
+    parent.status = JobStatus.PENDING
+    parent.completed_at = None
     lifecycle.manager.merge_job_config(parent.id, {"parked_checkpoint": reference})
+    return parent, first, second, Path(lifecycle.manager.config_dir) / "job_checkpoints" / reference
+
+
+@pytest.mark.parametrize("change", ["native_cleared", "replacement"])
+def test_parked_resume_revalidates_completed_files_outside_checkpoint(crash_keeps_ledger, lifecycle: Lifecycle, change):
+    parent, first, _second, _checkpoint = _parked_with_one_file_left(lifecycle)
     if change == "native_cleared":
         with sqlite3.connect(lifecycle.database) as conn:
             conn.execute("UPDATE media_streams SET extra_data=NULL WHERE media_part_id=1")
     else:
         Path(first).write_bytes(b"replacement source not yet indexed by Plex")
-    parent.status = JobStatus.PENDING
-    parent.completed_at = None
 
     job.run_loudness_job(parent.id)
 
@@ -365,6 +375,23 @@ def test_parked_resume_revalidates_completed_files_outside_checkpoint(lifecycle:
         assert lifecycle.analyses.count((first, 1)) == 1
         (child,) = lifecycle.children(parent)
         assert child.config["file_paths"] == [first]
+
+
+@pytest.mark.parametrize("damage", ["missing", "damaged"])
+def test_parked_job_resumes_from_its_ledger_when_its_checkpoint_cant_be_read(
+    crash_keeps_ledger, lifecycle: Lifecycle, damage
+):
+    parent, first, second, checkpoint = _parked_with_one_file_left(lifecycle)
+    if damage == "missing":
+        checkpoint.unlink()
+    else:
+        checkpoint.write_text("{")
+
+    job.run_loudness_job(parent.id)
+
+    assert parent.status is JobStatus.COMPLETED, parent.error
+    assert parent.progress.outcome[job.WRITTEN] == 2
+    assert lifecycle.analyses == [(first, 1), (second, 1), (second, 1)]
 
 
 @pytest.mark.parametrize("finish", ["resume", "cancel"])

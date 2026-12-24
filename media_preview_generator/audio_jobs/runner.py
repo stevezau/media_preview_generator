@@ -13,7 +13,6 @@ from loguru import logger
 
 from ..config import load_config
 from ..job_kinds import ItemOutcome, KindHandlers
-from ..jobs.checkpoints import read_checkpoint
 from ..jobs.dispatcher import get_or_create_dispatcher
 from ..jobs.group_runtime import admission_options, runtime_capacity, wait_for_capacity
 from ..jobs.orchestrator import _build_multi_server_registry, fold_publisher_rows_into_aggregate
@@ -220,7 +219,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                     jm.cancel_job(job_id)
                     return None
                 with logger.contextualize(**{JOB_LOG_SKIP: True}):
-                    if cfg.get("parked_checkpoint") or job.config.get("resource_wait"):
+                    if cfg.get("parked_checkpoint") or (job.config or {}).get("resource_wait"):
                         jm.resume_parked_job(job_id)
                     else:
                         jm.start_job(job_id)
@@ -233,8 +232,6 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                 registry = _build_multi_server_registry()
                 if registry is None:
                     raise RuntimeError("Couldn't load the media servers configuration")
-                if cfg.get("parked_checkpoint"):
-                    read_checkpoint(jm.config_dir, job_id, cfg["parked_checkpoint"])
                 completion_ledger = CompletionLedger(
                     jm.config_dir, job_id, success=spec.success_keys, up_to_date=spec.up_to_date
                 )
@@ -264,7 +261,6 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                     if chain_head:
                         _finish_chain(jm, chain_head, cfg, warnings, attempt_id=job_id, spec=spec)
                     return None
-                carried: dict[str, int] = {}
                 kind_ffmpeg = spec.pick_ffmpeg(getattr(config, "ffmpeg_path", None) or "ffmpeg")
                 logger.info("{}: using {}", spec.label, kind_ffmpeg)
                 ctx = spec.make_context(
@@ -422,29 +418,15 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                 if tracker.priority != current:
                     dispatcher.update_job_priority(job_id, current)
 
-                def park_check():
-                    park_if_unavailable(
-                        dispatcher,
-                        tracker,
-                        jm,
-                        job_id,
-                        spec.kind,
-                        lambda: {
-                            "warnings": warnings,
-                            "sender_paths": sender_paths,
-                            "carried": carried,
-                            "to_retry": to_retry,
-                            "retry_previous": retry_previous,
-                        },
-                    )
+                def park_check() -> None:
+                    # The completion ledger restores a parked job; its checkpoint only marks it as parked.
+                    park_if_unavailable(dispatcher, tracker, jm, job_id, spec.kind, dict)
 
                 wait_for_tracker(tracker, cancel_check=cancel_check, park_check=park_check)
                 result = tracker.get_result()
                 if completion_ledger.error:
                     raise RuntimeError(completion_ledger.error)
                 outcome = dict(result["outcome"])
-                for key, count in carried.items():
-                    outcome[key] = outcome.get(key, 0) + count
                 jm.set_job_outcome(job_id, outcome)
                 if result["cancelled"] or cancel_check():
                     jm.cancel_job(job_id)
