@@ -102,7 +102,7 @@ Yes, on Plex, Emby and Jellyfin, once you turn it on for each server. What each 
 
 - **Plex**: Plex Pass on the server, and for viewers (or their Plex Home). The app runs on the same machine as Plex, or a Plex database node runs there for it.
 - **Jellyfin** 10.11 or 12.0: the Media Preview Bridge plugin.
-- **Emby** 4.9 or 4.10: the Media Preview Bridge for Emby plugin. Skip Intro also needs Emby Premiere. Skip Credits doesn't.
+- **Emby** 4.9, 4.10 or 4.11: the Media Preview Bridge for Emby plugin. Skip Intro also needs Emby Premiere. Skip Credits doesn't.
 
 [More: Skip Intro and Skip Credits](skip-intro-credits.md)
 
