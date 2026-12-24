@@ -42,7 +42,7 @@ Start with one file and compare the worker's activity with each server's result.
 
 ![Servers page with one card each for Plex, Jellyfin and Emby. Each card shows a status dot, an on/off switch, the server URL, how many libraries are enabled, and Edit, Refresh libraries and Delete buttons. An Add server tile sits below.](images/tour-resolve.webp)
 
-The webhook URL for Sonarr, Radarr and the media servers is on the **Automation** page, under **Webhooks**. A Plex server's own webhook is under **Servers → Edit → Webhook & Scanner**.
+The webhook URL for Sonarr, Radarr and the media servers is in **Automation → Triggers**. A Plex server's own webhook is under **Servers → Edit → Webhook & Scanner**.
 
 ## Output formats per server
 <a id="per-vendor-output-formats"></a>
@@ -57,7 +57,7 @@ Emby and default-layout Jellyfin write next to the video, so this container need
 
 ### Jellyfin off-media mode
 
-Turn on **Store trickplay off the media drive** on the Jellyfin server card to keep previews off the media drive. Previews already written next to the media stay where they are until you delete them. The mode needs the Media Preview Bridge plugin, Jellyfin's config folder mounted read-write in this container, and Jellyfin's **Save trickplay images next to media** turned off. [Setup Health](guides/previews-readiness.md#jellyfin-config-folder) checks each of these.
+Turn on **Store trickplay off the media drive** (**Servers → Edit → Connection** for your Jellyfin server) to keep previews off the media drive. Previews already written next to the media stay where they are until you delete them. The mode needs the Media Preview Bridge plugin, Jellyfin's config folder mounted read-write in this container, and Jellyfin's **Save trickplay images next to media** turned off. [Setup Health](guides/previews-readiness.md#jellyfin-config-folder) checks each of these.
 
 ### Jellyfin library settings
 
@@ -121,7 +121,7 @@ What happens when a webhook arrives for a file:
 
 | Situation | Result |
 |---|---|
-| The path is in no enabled library of this server | The server is skipped for that file. Turn a library off on the server card and its files are skipped the same way. |
+| The path is in no enabled library of this server | The server is skipped for that file. Untick **Previews** for a library in **Servers → Edit → Libraries** and its files are skipped the same way. |
 | The path is in an enabled library, but the server hasn't scanned the file yet | Plex and Emby previews are written from the local file. Output that needs the server's item ID waits for the retry queue below. |
 | The server is unreachable | Plex and Emby previews can still be written. Anything that needs the server fails or waits for a later scan. |
 
@@ -160,7 +160,7 @@ Each retry is its own "Retry" job that covers only the files still pending. On t
 
 ## Setup Health<a id="previews-readiness--the-unified-is-everything-set-up-right-panel"></a>
 
-Setup Health checks each server's settings and fixes the ones that stop previews showing up. Open **Servers**, and click the red **must fix** or amber **recommended** pill next to a server's name. The server's **Edit** dialog opens on the **Setup Health** tab. Every check is listed there with an ⓘ explanation, a link to the [Setup Health guide](guides/previews-readiness.md), and a button to fix it where the app can.
+Setup Health checks each server's settings and fixes the ones that stop previews showing up. Open **Servers**, and click the red **must fix** or amber **recommended** pill next to a server's name. The server's **Edit** dialog opens on the **Setup Health** tab. Each check there has an ⓘ explanation, and a button to fix it where the app can. The [Setup Health guide](guides/previews-readiness.md) describes the checks.
 
 Turning off Jellyfin's trickplay extraction deletes every preview this app has written, so the app asks you to type `disable trickplay` first. See [Trickplay enabled in Jellyfin](guides/previews-readiness.md#enable-trickplay).
 

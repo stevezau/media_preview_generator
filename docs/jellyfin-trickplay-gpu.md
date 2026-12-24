@@ -62,7 +62,7 @@ The **Setup Health** tab (**Servers → Edit** for the Jellyfin server) checks a
 
 ## When you need the Media Preview Bridge plugin
 
-The plugin tells Jellyfin about trickplay that something else wrote ([plugin README](https://github.com/stevezau/media_preview_generator/blob/main/jellyfin-plugin/README.md)).
+The plugin tells Jellyfin about trickplay that something else wrote ([plugin README](https://github.com/stevezau/media_preview_generator/blob/dev/jellyfin-plugin/README.md)).
 
 Previews next to the media (the default): the plugin is optional.
 
