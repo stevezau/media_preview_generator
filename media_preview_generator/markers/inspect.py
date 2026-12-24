@@ -33,7 +33,7 @@ from .publishers.plex_db import SAME_HOST_PATH_ADVICE
 from .settings import ServerMarkersSettings, get_global_settings, is_sports_library, load_server
 from .sources.server_markers import SAME_CUT_MS, read_server_markers
 from .store import DecisionRow, EvidenceRow, FileRecord, MarkerStore, PublishStateRow
-from .versions import AnswerVersion, answer_versions
+from .versions import EXPENSIVE_KEYS, AnswerVersion, answer_versions
 
 # The marker types each server can show at all. The editor refuses a type no enabled owner is in this table for
 # (Plex and Emby take no recap or preview); an Emby credits *end* is not covered here -- it is accepted and
@@ -769,11 +769,6 @@ def _plan(
     return ("will_replace" if shown else "will_add"), reason
 
 
-# The detectors that read the file itself (``versions.AnswerVersion.key``). A run reads the file for none of them while
-# every server its markers go to keeps its own markers of the type (``pipeline._kept_by_every_destination``).
-_FILE_DETECTORS = frozenset({"credits_text", "season_audio"})
-
-
 def _older_answer(store: MarkerStore, rec: FileRecord, marker: Marker, answer: AnswerVersion) -> bool:
     """Whether a marker rests on an answer this detector stored at an older version than its version now."""
     step = answer.version_step
@@ -815,10 +810,12 @@ def _left_to_servers(
     """
     if rec is None or store.is_use_ours(rec.id):
         return {}
+    # A run asks none of the detectors that read the file itself while every server its markers go to keeps its own
+    # markers of the type (``pipeline._kept_by_every_destination``).
     left = {
         mtype
         for answer in answer_versions()
-        if answer.key in _FILE_DETECTORS
+        if answer.key in EXPENSIVE_KEYS
         for mtype, spans in markers.items()
         if mtype in answer.types and any(not m.locked and _older_answer(store, rec, m, answer) for m in spans)
     }
