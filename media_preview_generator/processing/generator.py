@@ -1802,13 +1802,15 @@ def _keyframe_probe_min_spacing(window_len: float, gap_limit: float, anchored: b
     return max(window_len * KEYFRAME_PROBE_ANCHORED_MIN_SPACING_FACTOR, rounded)
 
 
-def _keyframe_probe_window_starts(duration_s: float, window_len: float, count: int) -> list[float]:
+def _keyframe_probe_window_starts(duration_s: float, count: int) -> list[float]:
     """Evenly spaced window start offsets across ``duration_s``.
 
     Starts sit at ``duration * i / (count + 1)``, so the first window never
-    begins at 0 and the last always ends before EOF — a window that ran past
-    the end answers with the file's final keyframe rather than nothing, which
-    reads as a false "sparse here" signal.
+    begins at 0 and the last starts one spacing before EOF.  The caller only
+    samples a file whose spacing is longer than a window
+    (:func:`_keyframe_probe_min_spacing`), so the last window ends inside the
+    runtime too: one that ran past the end would answer with the file's final
+    keyframe rather than nothing, which reads as a false "sparse here" signal.
     """
     return [duration_s * i / (count + 1) for i in range(1, count + 1)]
 
@@ -1954,7 +1956,7 @@ def _probe_max_keyframe_gap(
         # those files and exact besides.
         if duration_s > (KEYFRAME_PROBE_WINDOWS + 1) * min_spacing:
             window_len = candidate
-            starts = _keyframe_probe_window_starts(duration_s, window_len, KEYFRAME_PROBE_WINDOWS)
+            starts = _keyframe_probe_window_starts(duration_s, KEYFRAME_PROBE_WINDOWS)
             read_intervals = ",".join(f"{start:.0f}%+{window_len:.0f}" for start in starts)
 
     cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0"]

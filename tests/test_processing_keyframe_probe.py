@@ -435,7 +435,7 @@ def test_anchored_windows_at_minimum_spacing_measure_the_true_gap(interval):
         duration = shortest * (1 + 0.0001) + offset
         for phase in (1.0, 0.5, 0.0):
             kf_times: list[float] = []
-            for nominal in _keyframe_probe_window_starts(duration, window, KEYFRAME_PROBE_WINDOWS):
+            for nominal in _keyframe_probe_window_starts(duration, KEYFRAME_PROBE_WINDOWS):
                 start = float(f"{nominal:.0f}")
                 t = start - phase * gap_limit
                 while t < start + length:
