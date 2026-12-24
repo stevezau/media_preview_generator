@@ -413,6 +413,13 @@ def test_a_roll_of_names_in_japanese_is_a_roll() -> None:
     assert cards.is_roll(lines)
 
 
+@pytest.mark.parametrize("letter", ["か", "カ", "\u3400", "漢", "한", "\uf900"])
+def test_every_script_told_from_latin_letters_can_also_spell_a_name(letter: str) -> None:
+    # Hiragana, katakana, rare and common Han, Hangul, and the Han letters kept for old encodings.
+    assert credit_words.is_cjk(f"Mr {letter}")
+    assert credit_words.cjk_name_lines([f"{letter}・{letter}"]) == 1
+
+
 def test_a_sentence_in_japanese_is_no_name() -> None:
     assert credit_words.cjk_name_lines(["夕焼けの街で君を待っていたんだよ。", "そうだね、行こう"]) == 0
 

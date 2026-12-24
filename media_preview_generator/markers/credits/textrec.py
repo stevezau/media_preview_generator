@@ -15,14 +15,13 @@ from __future__ import annotations
 
 import math
 import os
-import re
 from collections.abc import Sequence
 
 import cv2
 import numpy as np
 import onnxruntime as ort
 
-from . import textdet
+from . import credit_words, textdet
 from .textdet import TextDetector, session_options, verify_pinned
 
 MODEL_FILE = "latin_PP-OCRv5_rec_mobile.onnx"
@@ -46,8 +45,6 @@ SCRIPT_MIN_CONFIDENCE = 0.8
 # each one (twice more when the script models are asked) takes the CPU helper its whole request timeout; the card rules
 # judge a frame by the share of its lines that are names or prose, which 60 lines decide as well as 550.
 MAX_LINES = 60
-# Han, kana and Hangul.
-SCRIPT_CHARS = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
 
 
 def _options(intra_op_threads: int) -> ort.SessionOptions:
@@ -214,7 +211,7 @@ class TextReader:
             text, confidence = self._script_line(script, tensor)
             if (
                 confidence >= SCRIPT_MIN_CONFIDENCE
-                and SCRIPT_CHARS.search(text)
+                and credit_words.is_cjk(text)
                 and (best is None or confidence > best[0])
             ):
                 best = (confidence, text.strip())

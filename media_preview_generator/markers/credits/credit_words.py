@@ -75,7 +75,9 @@ CJK_ROLE_WORDS: tuple[str, ...] = (
     "감독", "연출", "극본", "각본", "제작", "프로듀서", "촬영", "편집", "음악", "미술", "조명", "출연", "원작", "기획",
     "キャスト", "スタッフ", "声優", "エンディングテーマ", "オープニングテーマ", "演员", "演員", "配音演员", "출연진", "스태프",
 )  # fmt: skip
-_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+# Kana, Han and Hangul letters, as a regex character class's ranges.
+_CJK_LETTERS = r"\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff"
+_CJK = re.compile(f"[{_CJK_LETTERS}]")
 # Small kana read as their full-size letters ("キヤスト" for "キャスト"): the reader often misses the size.
 _FULL_KANA = str.maketrans("ァィゥェォャュョッヮぁぃぅぇぉゃゅょっゎ", "アイウエオヤユヨツワあいうえおやゆよつわ")
 # A word at least this long also matches with one letter misread (the detector reads "DIRECCIÓN" as "DIREGCIÓN" and
@@ -447,7 +449,7 @@ def name_lines(lines: Sequence[str]) -> int:
 
 # A name in Japanese, Chinese or Korean: 2 to 12 of their letters, with spaces or a middle dot between, no punctuation
 # a sentence holds ("坂本太郎", "島 崎 信 長", "クラウス").
-_CJK_NAME = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff・ ]{2,12}")
+_CJK_NAME = re.compile(rf"[{_CJK_LETTERS}・ ]{{2,12}}")
 
 
 def cjk_name_lines(lines: Sequence[str]) -> int:
