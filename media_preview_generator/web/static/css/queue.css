@@ -1,6 +1,5 @@
 /* Dashboard job queue: header, status tabs + filters, table, row expander, footer. */
 .dashboard-layout .dash-queue-head { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; min-height: 52px; }
-.dashboard-layout .dash-queue-head .flex-fill { flex: 1 1 0; }
 .dashboard-layout .dash-queue-head small { text-transform: none; letter-spacing: normal; font-weight: 400; font-size: 12px; color: var(--faint); margin-left: .5rem; }
 .dashboard-layout .dash-queue-head small:empty { display: none; }
 .dashboard-layout .dash-queue-head .dropdown-toggle::after { margin-left: .125rem; }
@@ -220,7 +219,6 @@
 /* Footer: per-page select, range, pagination with an amber active page */
 .dashboard-layout .queue-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px 18px; background: transparent; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
 .dashboard-layout .queue-foot.d-none { display: none !important; }
-.dashboard-layout .queue-foot .flex-fill { flex: 1 1 0; }
 .dashboard-layout .queue-foot .form-select { width: auto; height: 32px; padding-top: 0; padding-bottom: 0; border-radius: var(--radius-ctl); }
 .dashboard-layout .pagination { gap: 4px; --bs-pagination-bg: transparent; --bs-pagination-border-color: var(--line); --bs-pagination-color: var(--muted); --bs-pagination-hover-bg: var(--inset); --bs-pagination-hover-color: var(--bs-body-color); --bs-pagination-hover-border-color: var(--line-strong); --bs-pagination-active-bg: var(--accent); --bs-pagination-active-border-color: var(--accent); --bs-pagination-active-color: var(--accent-ink); --bs-pagination-disabled-bg: transparent; --bs-pagination-disabled-border-color: var(--line); --bs-pagination-focus-box-shadow: none; }
 .dashboard-layout .pagination .page-link { min-width: 32px; height: 32px; display: grid; place-items: center; padding: 0 8px; border-radius: var(--radius-ctl) !important; font-weight: 600; }
