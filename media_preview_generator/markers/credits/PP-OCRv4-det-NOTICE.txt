@@ -5,7 +5,7 @@ textdet.py adapts the detection pre- and post-processing of rapidocr_onnxruntime
 ch_ppocr_det/utils.py; Copyright (c) 2020 PaddlePaddle Authors; Licensed under the Apache License, Version 2.0,
 http://www.apache.org/licenses/LICENSE-2.0).
 
-The full licence text is in PP-OCRv4-det-LICENSE-Apache-2.0.txt next to this file.
+The full licence text is in PP-OCR-LICENSE-Apache-2.0.txt next to this file.
 
 The wheel ships no licence file. The upstream licences, both Apache License 2.0:
 - RapidOCR (Copyright (c) 2021 RapidOCR Authors): https://github.com/RapidAI/RapidOCR/blob/v1.4.4/LICENSE
