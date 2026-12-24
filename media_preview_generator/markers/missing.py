@@ -10,12 +10,12 @@ unreadable (a stale handle) keeps the file unmarked, and so does a file under no
 Even then the file is only marked: a mergerfs pool with a branch down, or a bind mount showing a stale underlay, looks
 exactly like a deletion from here. Nothing stored about the file goes (decisions, locked and edited markers, publish
 records), and the mark comes off as soon as the file is seen again: any job that finds it on disk, a new file stored at
-its path, or the sweep below. Marked files are left out of what lists files to work on (the decide-again job, Check
-servers' re-reads of servers' own markers and undelivered locks).
+its path, or the sweep below. Marked files are left out of what lists files to work on (Check servers' re-reads of
+servers' own markers and undelivered locks).
 
-Three places mark: a job's run of a file it finds missing (holding that file's run lock), the decide-again job before
-it lists its files, and a sweep on the fingerprint sweep's thread and schedule, which also clears the marks of files
-that are back. The last two skip a file a job is running (``locks.FILE_RUN_LOCKS``).
+Two places mark: a job's run of a file it finds missing (holding that file's run lock), and a sweep on the fingerprint
+sweep's thread and schedule, which also clears the marks of files that are back and skips a file a job is running
+(``locks.FILE_RUN_LOCKS``).
 """
 
 from __future__ import annotations
@@ -133,14 +133,15 @@ def _log_marked(marked: int) -> None:
 
 def _within(work: Callable[[threading.Event], None], timeout_s: float) -> None:
     """Run ``work`` on a helper thread for at most ``timeout_s`` (a stalled share blocks a stat rather than fail); it is
-    told to stop (the event) when the time is up, and checks it between files. A failure is logged at DEBUG."""
+    told to stop (the event) when the time is up, and checks it between files. A failure is logged as a warning: the
+    disk checks handle their own errors, so one that gets here is a fault to see."""
     stop = threading.Event()
 
     def run() -> None:
         try:
             work(stop)
         except Exception as exc:
-            logger.debug("Couldn't tell whether files are missing from disk: {}", type(exc).__name__)
+            logger.warning("Couldn't tell whether files are missing from disk: {}: {}", type(exc).__name__, exc)
 
     worker = threading.Thread(target=run, name="markers-missing-check", daemon=True)
     worker.start()
