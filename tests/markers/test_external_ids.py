@@ -231,11 +231,15 @@ class TestMovieClassification:
     """ "movie" only when tmdb/imdb is present AND no tvdb is present anywhere
     in the considered folders; otherwise MediaIds() and let the server decide."""
 
-    def test_date_based_daily_show_episode_returns_unknown(self):
+    @pytest.mark.parametrize("name", ["Show - 2024-01-15", "Show.2024.01.15.1080p", "Show_2024_01_15"])
+    def test_date_based_daily_show_episode_returns_unknown(self, name):
         # No SxxEyy to parse and the filename shape itself (a bare date) is
         # not a movie convention — refuse to guess "movie" from the nearby id.
-        path = "/m/TV/Show {tmdb-60625}/Show - 2024-01-15.mkv"
-        assert ids_from_path(path) == MediaIds()
+        assert ids_from_path(f"/m/TV/Show {{tmdb-60625}}/{name}.mkv") == MediaIds()
+
+    @pytest.mark.parametrize("name", ["Film 2024", "Film.2024.10bit", "Film.2024.13.45", "Film.12024.01.15"])
+    def test_a_year_or_a_number_that_is_no_date_leaves_a_film_a_film(self, name):
+        assert ids_from_path(f"/m/Movies/Film {{tmdb-1}}/{name}.mkv") == MediaIds("movie", tmdb="1")
 
     def test_movie_classification_blocked_when_tvdb_also_present(self):
         # A tvdb token anywhere in the considered folders means this is

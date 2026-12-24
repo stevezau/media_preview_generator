@@ -30,9 +30,9 @@ _SEASON_DIR_RE = re.compile(
 _TRAILING_NUMBER_RE = re.compile(r"(\d{1,4})$")
 # Which id names a show folder's show when its name carries several (``show_key``).
 _SHOW_ID_ORDER = ("tvdb", "tmdb", "imdb")
-# Daily/talk-show dated episodes ("Show - 2024-01-15.mkv"): no SxxEyy to parse, and the
-# filename shape itself (not a movie convention) rules out guessing "movie" from a nearby id.
-_DATE_EPISODE_RE = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
+# The full air date of a daily or talk show's episode ("Show - 2024-01-15.mkv", "Show.2024.01.15.mkv"): year, month and
+# day are groups 1 to 3. Only a real month and day, so a version or build number isn't one; a bare year never matches.
+AIR_DATE_RE = re.compile(r"(?<!\d)(\d{4})[-._](0[1-9]|1[0-2])[-._](0[1-9]|[12]\d|3[01])(?!\d)")
 # Plex "extra" suffixes (immediately before the extension) and an extras-folder name as the
 # immediate PARENT folder never get ids — they're not the primary feature file the online
 # sources describe, and Sonarr/Radarr never carry markers for them either. Only the parent is
@@ -242,8 +242,8 @@ def ids_from_path(canonical_path: str) -> MediaIds:
         found = _ids_in(show_folder) if show_folder else {}
         return MediaIds("episode", found.get("tmdb"), found.get("imdb"), found.get("tvdb"), season, episode)
 
-    if _DATE_EPISODE_RE.search(stem):
-        return MediaIds()
+    if AIR_DATE_RE.search(stem):
+        return MediaIds()  # a film isn't named by a full date: never guess "movie" from a nearby id
 
     found = _ids_in(filename)
     if folders:
