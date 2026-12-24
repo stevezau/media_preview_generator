@@ -213,23 +213,11 @@ def get_or_create_flask_secret(config_dir: str) -> str:
 
 
 def _prewarm_caches() -> None:
-    """Pre-warm GPU detection, Vulkan probe, ``tonemap_cuda`` probe, and version caches at startup.
+    """Fill the GPU, Vulkan, ``tonemap_cuda`` and version caches at startup, so the first page load doesn't wait for them.
 
-    GPU detection and the Vulkan probe both run FFmpeg subprocess tests
-    and can take a second or two each.  Version checks hit the GitHub
-    API with network timeouts.  Pre-warming them means the first page
-    load returns instantly instead of blocking on these slow operations.
-
-    The Vulkan probe is pre-warmed **synchronously in this thread** (not
-    as a daemon thread like the others) because its cached env-override
-    dict is read from :func:`media_processing._run_ffmpeg` on the
-    libplacebo DV Profile 5 path. If a worker thread picks up a pending
-    job before the probe has run, it would see an empty override dict
-    and FFmpeg would fall back to software Vulkan — even when
-    Strategy 2 would have succeeded. Blocking startup by ~300 ms here
-    guarantees any worker thread started after create_app() returns
-    reads a populated cache. The probe result is module-level and
-    idempotent, so subsequent calls from HTTP endpoints are no-ops.
+    GPU detection and the version check (GitHub's API) run in background threads. The two FFmpeg probes run here: the
+    commands ``processing/ffmpeg_runner.py`` builds depend on their answers. A worker that needs one earlier, such as
+    one of a job resumed by this start, runs the probe itself.
     """
     import threading
 
@@ -255,16 +243,12 @@ def _prewarm_caches() -> None:
         except Exception as exc:
             logger.debug("Version cache pre-warm failed (non-fatal): {}", exc)
 
-    # Synchronous: must complete before worker threads start processing
-    # jobs on the libplacebo path (see docstring).
     try:
         from ..gpu.vulkan_probe import get_vulkan_device_info
 
         get_vulkan_device_info()
     except Exception as exc:
         logger.debug("Vulkan probe pre-warm failed (non-fatal): {}", exc)
-    # Synchronous for the same reason: it picks NVIDIA's Dolby Vision Profile 5 path, and a probe that would answer late
-    # would leave the first jobs waiting on it.
     try:
         from ..gpu.ffmpeg_capabilities import ffmpeg_has_tonemap_cuda_dovi
 
@@ -382,8 +366,7 @@ def _resume_interrupted_retry_chains_on_startup() -> None:
 
 
 def _get_media_servers_from_settings(config_dir: str) -> list:
-    """Helper used by the chain-resume path. Mirrors the same source
-    the per-request handlers read from."""
+    """The saved media servers the mount checks read, ``[]`` when none are saved."""
     from .settings_manager import get_settings_manager
 
     settings = get_settings_manager(config_dir)
@@ -710,8 +693,6 @@ def create_app(config_dir: str | None = None) -> Flask:
     # Configuration with persistent secret key
     app.config["SECRET_KEY"] = get_or_create_flask_secret(config_dir)
     app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
-    # SESSION_COOKIE_SECURE is set dynamically via ProxyFix + Talisman or per-request.
-    # ProxyFix below trusts X-Forwarded-Proto so request.scheme == 'https' works.
     # SESSION_COOKIE_SECURE marks the cookie with the Secure flag so the
     # browser only sends it over HTTPS. Set HTTPS=true when deploying
     # behind a TLS-terminating proxy (nginx, traefik, Caddy, Cloudflare).
@@ -751,7 +732,9 @@ def create_app(config_dir: str | None = None) -> Flask:
             "multiple) when the web UI is reachable from the public internet."
         )
 
-    # Allow cross-origin requests on all routes (token-auth, not cookie-based)
+    # Without CORS_ORIGINS a page of any site may read what this app answers without a sign-in: the API before setup is
+    # finished, and all of it with AUTH_METHOD=external. An answer to a request with cookies stays unreadable, because
+    # credentials aren't allowed here, and changes need the CSRF token.
     CORS(app, origins=cors_origins)
 
     csrf.init_app(app)
