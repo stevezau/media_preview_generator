@@ -160,7 +160,7 @@ def test_create_job_retry_and_api_carry_redo_older(monkeypatch):
     assert jm.create_job.call_args.kwargs["config"]["results_versions_redo"] == "loudness"
 
     created = []
-    monkeypatch.setattr(job, "create_loudness_job", lambda **kw: created.append(kw))
+    monkeypatch.setattr(job, "create_loudness_job", lambda **kw: created.append(kw) or MagicMock(id="retry", config={}))
     monkeypatch.setattr(audio_runner, "retry_policy", lambda _sm: (3, 10))
     monkeypatch.setattr(audio_runner, "get_job_manager", lambda: NoLiveRetryJobManager())
     monkeypatch.setattr(audio_runner, "_chain_state", lambda *a, **k: None)
