@@ -224,7 +224,7 @@
 .dashboard-layout #workerGroupLiveRows.wg-dense .wg-more-run { color:var(--run); font-weight:500; font-variant-numeric:tabular-nums; }
 .dashboard-layout #workerGroupLiveRows.wg-dense .wg-idle-row { display:flex; align-items:center; flex-wrap:wrap; gap:4px 10px; padding:5px 16px; min-height:32px; border-top:1px solid var(--line); color:var(--faint); font-size:13px; }
 .dashboard-layout #workerGroupLiveRows.wg-dense .wg-idle-row[hidden] { display:none; }
-.dashboard-layout #workerGroupLiveRows.wg-dense .worker-group-workers:not(:has(.worker-slot:not([data-wg-capped]):not(:has(.wk.idle:not(.border-warning))))) + .wg-more + .wg-idle-row { border-top:0; }
+.dashboard-layout #workerGroupLiveRows.wg-dense .worker-group-workers:not(:has(.wk:not(.idle), .wk.border-warning)) + .wg-more + .wg-idle-row { border-top:0; }
 .wg-idle-chips { display:inline-flex; flex-wrap:wrap; gap:4px; }
 .wg-idle-n { min-width:24px; height:22px; padding:0 6px; display:inline-grid; place-items:center; border-radius:7px; background:var(--inset); color:var(--muted); font-size:12px; font-weight:600; font-variant-numeric:tabular-nums; }
 .wg-cols { padding:6px 16px; border-bottom:1px solid var(--line); color:var(--faint); font-size:11px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; }
