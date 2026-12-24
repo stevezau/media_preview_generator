@@ -168,7 +168,7 @@ Limits:
 ## Nodes
 
 Nodes are other machines that run work for this app. Add them on the **Nodes** page. Setup is in
-[Remote nodes](remote-nodes.md) and the [remote nodes guide](guides.md#remote-nodes). A worker node runs the files sent
+[Use another machine's GPU](remote-nodes.md) and the [nodes guide](guides.md#remote-nodes). A worker node runs the files sent
 to it. A Plex database node opens Plex's database for a Plex on another machine, on Windows or on macOS. Nodes are stored in
 `settings.json["nodes"]`:
 
@@ -189,7 +189,7 @@ to it. A Plex database node opens Plex's database for a Plex on another machine,
 ### A node's own settings
 
 Environment variables of the node's container: this app's image started with `MODE=node`, or the
-[Plex database node](#plex-marker-agent) image. See the [remote nodes guide](guides.md#remote-nodes).
+[Plex database node](#plex-marker-agent) image. See the [nodes guide](guides.md#remote-nodes).
 
 | Variable | Default | What it does |
 |---|---|---|

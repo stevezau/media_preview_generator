@@ -1383,7 +1383,7 @@ Then add it under **Settings → Nodes**, and pick it in **Servers → your Plex
 
 ## More detail
 
-The [Remote nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes) covers every node state, updating and removing nodes, one node with
+The [nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes) covers every node state, updating and removing nodes, one node with
 both roles, and running a node behind a reverse proxy. Environment variables are in the
 [reference](https://mediapreviewgenerator.dev/reference/#nodes).
 
@@ -1403,7 +1403,7 @@ Install and first-time setup are in [Getting started](https://mediapreviewgenera
 
 - [Web interface](https://mediapreviewgenerator.dev/guides/#web-interface)
 - [Setup Health checks](https://mediapreviewgenerator.dev/guides/previews-readiness/)
-- [Remote nodes](https://mediapreviewgenerator.dev/guides/#remote-nodes)
+- [Nodes](https://mediapreviewgenerator.dev/guides/#remote-nodes)
 - [Webhook integration](https://mediapreviewgenerator.dev/guides/#webhook-integration)
 - [Auto-trigger from Plex (no Sonarr/Radarr)](https://mediapreviewgenerator.dev/guides/#auto-trigger-from-plex-no-sonarrradarr)
 - [Intro & Credits](https://mediapreviewgenerator.dev/guides/#intro--credits)
@@ -1933,7 +1933,7 @@ To expose the web UI outside your local network, for example with HTTPS or a cus
 such as Nginx, Apache or Traefik. The app listens on port `8080` (HTTP) and the proxy forwards requests to it. The web UI
 uses WebSocket (Socket.IO) for live updates, so the proxy must forward WebSocket upgrade requests. The events are in
 [WebSocket events](https://mediapreviewgenerator.dev/reference/#websocket-events). To let a proxy that has
-its own sign-in log users in, see [Reverse proxy sign-in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy).
+its own sign-in sign users in here too, see [Reverse proxy sign-in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy).
 
 #### Nginx
 
@@ -2017,12 +2017,12 @@ curl -H "X-Auth-Token: YOUR_TOKEN" http://localhost:8080/api/jobs
 ```
 
 With a proxy that has its own sign-in, set `AUTH_METHOD=proxy` so people who come through the proxy skip the token page. See
-[Reverse proxy sign-in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy). Login attempts and API calls are rate limited.
+[Reverse proxy sign-in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy). Sign-in attempts and API calls are rate limited.
 [Authentication](https://mediapreviewgenerator.dev/reference/#authentication) and [Rate limiting](https://mediapreviewgenerator.dev/reference/#rate-limiting) in the reference have the
 details.
 
 ---
-## Remote nodes
+## Nodes
 
 [Use another machine's GPU](https://mediapreviewgenerator.dev/remote-nodes/) explains what nodes are for and has a quick setup. This section has the
 details.
@@ -2125,7 +2125,7 @@ Plex on Windows with this app in Docker Desktop on the same PC needs the Windows
 with `-AtStartup` so it starts at boot too. Plex's Windows user must be an administrator.
 
 Plex on a Mac with this app in Docker Desktop on the same Mac needs the macOS node too, at the same address. It starts
-when Plex's user logs in, as Plex for macOS does.
+when Plex's user signs in, as Plex for macOS does.
 
 ### One node with both roles
 
@@ -2849,7 +2849,7 @@ Without it that Plex stays read-only for markers. If the app and Plex share a ma
 
 1. Run the node as its README says: the compose file, the settings (`NODE_KEY`, `PLEX_CONFIG`, `PUID`/`PGID`) and the key.
 2. In the app, open **Settings → Nodes → Add node** and enter its address (for example `http://plex-host.lan:9494`) and key.
-   See [Remote nodes](https://mediapreviewgenerator.dev/guides/#remote-nodes).
+   See [Adding a node](https://mediapreviewgenerator.dev/guides/#adding-a-node).
 3. Open **Servers → your Plex → Edit → Connection → Plex database** and pick the node. The one-time database-write
    confirmation applies when you turn on Intro & Credits. Chapter thumbnails have their own opt-in under Processing and can
    use this node while Intro & Credits is off.
@@ -3864,7 +3864,7 @@ Limits:
 ## Nodes
 
 Nodes are other machines that run work for this app. Add them on the **Nodes** page. Setup is in
-[Remote nodes](https://mediapreviewgenerator.dev/remote-nodes/) and the [remote nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes). A worker node runs the files sent
+[Use another machine's GPU](https://mediapreviewgenerator.dev/remote-nodes/) and the [nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes). A worker node runs the files sent
 to it. A Plex database node opens Plex's database for a Plex on another machine, on Windows or on macOS. Nodes are stored in
 `settings.json["nodes"]`:
 
@@ -3885,7 +3885,7 @@ to it. A Plex database node opens Plex's database for a Plex on another machine,
 ### A node's own settings
 
 Environment variables of the node's container: this app's image started with `MODE=node`, or the
-[Plex database node](https://mediapreviewgenerator.dev/reference/#plex-marker-agent) image. See the [remote nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes).
+[Plex database node](https://mediapreviewgenerator.dev/reference/#plex-marker-agent) image. See the [nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes).
 
 | Variable | Default | What it does |
 |---|---|---|

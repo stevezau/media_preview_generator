@@ -80,6 +80,6 @@ Then add it under **Settings → Nodes**, and pick it in **Servers → your Plex
 
 ## More detail
 
-The [Remote nodes guide](guides.md#remote-nodes) covers every node state, updating and removing nodes, one node with
+The [nodes guide](guides.md#remote-nodes) covers every node state, updating and removing nodes, one node with
 both roles, and running a node behind a reverse proxy. Environment variables are in the
 [reference](reference.md#nodes).

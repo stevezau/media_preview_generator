@@ -71,7 +71,7 @@ Inside `media_preview_generator/`:
 - `library_health/`, `inspector/`, `search/`: the Library Health checks, the Inspector page's per-file status, and
   library search.
 - `results_versions/`: which results version of a feature made a result, and the offer to redo older ones.
-- `nodes/`: the app's side of remote nodes (`registry.py`, `client.py`, `executor.py`).
+- `nodes/`: the app's side of nodes (`registry.py`, `client.py`, `executor.py`).
 - `plex_client.py` (Plex API with `retry_plex_call`), `bif_reader.py` (BIF parsing for the web viewer),
   `utils.py` (`sanitize_path`, `is_docker_environment`), `worker_groups.py`, `version_check.py`.
 

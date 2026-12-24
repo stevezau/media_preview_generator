@@ -15,7 +15,7 @@ Install and first-time setup are in [Getting started](getting-started.md). Exact
 
 - [Web interface](#web-interface)
 - [Setup Health checks](guides/previews-readiness.md)
-- [Remote nodes](#remote-nodes)
+- [Nodes](#remote-nodes)
 - [Webhook integration](#webhook-integration)
 - [Auto-trigger from Plex (no Sonarr/Radarr)](#auto-trigger-from-plex-no-sonarrradarr)
 - [Intro & Credits](#intro--credits)
@@ -545,7 +545,7 @@ To expose the web UI outside your local network, for example with HTTPS or a cus
 such as Nginx, Apache or Traefik. The app listens on port `8080` (HTTP) and the proxy forwards requests to it. The web UI
 uses WebSocket (Socket.IO) for live updates, so the proxy must forward WebSocket upgrade requests. The events are in
 [WebSocket events](reference.md#websocket-events). To let a proxy that has
-its own sign-in log users in, see [Reverse proxy sign-in](reference.md#reverse-proxy-sign-in-auth_methodproxy).
+its own sign-in sign users in here too, see [Reverse proxy sign-in](reference.md#reverse-proxy-sign-in-auth_methodproxy).
 
 #### Nginx
 
@@ -629,12 +629,12 @@ curl -H "X-Auth-Token: YOUR_TOKEN" http://localhost:8080/api/jobs
 ```
 
 With a proxy that has its own sign-in, set `AUTH_METHOD=proxy` so people who come through the proxy skip the token page. See
-[Reverse proxy sign-in](reference.md#reverse-proxy-sign-in-auth_methodproxy). Login attempts and API calls are rate limited.
+[Reverse proxy sign-in](reference.md#reverse-proxy-sign-in-auth_methodproxy). Sign-in attempts and API calls are rate limited.
 [Authentication](reference.md#authentication) and [Rate limiting](reference.md#rate-limiting) in the reference have the
 details.
 
 ---
-## Remote nodes
+## Nodes<a id="remote-nodes"></a>
 
 [Use another machine's GPU](remote-nodes.md) explains what nodes are for and has a quick setup. This section has the
 details.
@@ -737,7 +737,7 @@ Plex on Windows with this app in Docker Desktop on the same PC needs the Windows
 with `-AtStartup` so it starts at boot too. Plex's Windows user must be an administrator.
 
 Plex on a Mac with this app in Docker Desktop on the same Mac needs the macOS node too, at the same address. It starts
-when Plex's user logs in, as Plex for macOS does.
+when Plex's user signs in, as Plex for macOS does.
 
 ### One node with both roles
 
@@ -1461,7 +1461,7 @@ Without it that Plex stays read-only for markers. If the app and Plex share a ma
 
 1. Run the node as its README says: the compose file, the settings (`NODE_KEY`, `PLEX_CONFIG`, `PUID`/`PGID`) and the key.
 2. In the app, open **Settings → Nodes → Add node** and enter its address (for example `http://plex-host.lan:9494`) and key.
-   See [Remote nodes](#remote-nodes).
+   See [Adding a node](#adding-a-node).
 3. Open **Servers → your Plex → Edit → Connection → Plex database** and pick the node. The one-time database-write
    confirmation applies when you turn on Intro & Credits. Chapter thumbnails have their own opt-in under Processing and can
    use this node while Intro & Credits is off.
