@@ -978,6 +978,86 @@ class TestFreeingTheTask:
         assert len(client.named("delete")) == 1
 
 
+class TestNoThreadToSpare:
+    """A container at its process limit: ``Thread.start`` raises, and in the cleanup that error replaced the file's own
+    end, so a file whose result was in hand counted as failed."""
+
+    @pytest.fixture
+    def refused(self, monkeypatch) -> list[str]:
+        """The names of the executor's threads that couldn't start; empty it to let them start again."""
+        names: list[str] = []
+        real_start = threading.Thread.start
+
+        def start(thread: threading.Thread) -> None:
+            if thread.name.startswith("node-task") and not limit["lifted"]:
+                names.append(thread.name)
+                raise RuntimeError("can't start new thread")
+            real_start(thread)
+
+        limit = {"lifted": False}
+        monkeypatch.setattr(threading.Thread, "start", start)
+        self.lift = lambda: limit.update(lifted=True)
+        return names
+
+    def test_a_finished_file_keeps_its_result_and_its_task_is_freed_at_the_nodes_next_check(self, media, refused):
+        client = ScriptedClient([finished(protocol.STATUS_DONE, result={"ok": 1})])
+        _install(client)
+
+        assert _run(media) == {"ok": 1}
+
+        assert refused == ["node-task-delete"] and client.deleted == []
+        assert executor._pending_deletes == {NODE_ID: {"t1": None}}
+        self.lift()
+        executor.send_pending_deletes(NODE_ID, client)
+        assert _wait_until(lambda: client.deleted == ["t1"])
+        assert executor._pending_deletes == {}
+
+    def test_a_lost_start_still_goes_back_in_the_queue(self, media, refused):
+        client = ScriptedClient([running()], start_error=NodeTimeoutError("http://n didn't answer in time"))
+        _install(client)
+
+        with pytest.raises(NodeUnavailableError, match="couldn't start") as raised:
+            _run(media)
+
+        assert executor.requeue_for(raised.value).reason == executor.REQUEUE_NODE_NOT_STARTED
+        assert refused == ["node-task-delete"]
+        assert executor._pending_deletes == {NODE_ID: {client.started_with["client_task_id"]: None}}
+
+    def test_deletes_waiting_for_the_node_wait_for_its_next_check(self, refused):
+        for task_id in ("t1", "t2"):
+            executor._keep_pending(NODE_ID, task_id)
+
+        executor.send_pending_deletes(NODE_ID, ScriptedClient([running()]))
+
+        assert refused == ["node-task-delete"]
+        assert executor._pending_deletes == {NODE_ID: {"t1": None, "t2": None}}
+
+    def test_a_stopping_app_still_frees_the_tasks_it_has_threads_for(self, monkeypatch):
+        real_start = threading.Thread.start
+        refused: list[str] = []
+
+        def start(thread: threading.Thread) -> None:
+            if thread.name == "node-task-stop" and not refused:
+                refused.append(thread.name)
+                raise RuntimeError("can't start new thread")
+            real_start(thread)
+
+        monkeypatch.setattr(threading.Thread, "start", start)
+        clients = [ScriptedClient([running()]) for _ in range(3)]
+        runs = {
+            executor._TaskRun(
+                FakeRegistry({NODE_ID: client}), client, PLACEMENT,
+                gpu=None, cancel_check=None, pause_check=None, progress_callback=None, start_id="asked-for",
+            )
+            for client in clients
+        }  # fmt: skip
+        monkeypatch.setattr(executor, "_running", runs)
+
+        assert executor.cancel_running_tasks(budget_s=2.0) == 2
+        assert refused == ["node-task-stop"]
+        assert sorted(client.deleted for client in clients) == [[], ["asked-for"], ["asked-for"]]
+
+
 class _KeyChanged(ScriptedClient):
     """A node recreated with a new key: from the first ``refused_from`` request on, every request is refused (401)."""
 

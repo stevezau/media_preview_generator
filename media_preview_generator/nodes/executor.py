@@ -681,13 +681,14 @@ class _TaskRun:
 
     def _free_later(self, task_id: str) -> None:
         """Send the DELETE of ``task_id`` from a short-lived thread at once, and again after each
-        ``DELETE_RETRY_DELAYS_S`` wait while nothing answers it; one still unanswered then is kept for the node's next
-        answer to a check (:func:`send_pending_deletes`).
+        ``DELETE_RETRY_DELAYS_S`` wait while nothing answers it; one still unanswered then, or with no thread to send
+        it from, is kept for the node's next answer to a check (:func:`send_pending_deletes`).
 
         Args:
             task_id: The node's task id (a start's client task id before the node answered with one).
         """
-        threading.Thread(target=self._retry_delete, args=(task_id,), name="node-task-delete", daemon=True).start()
+        if _start_daemon("node-task-delete", self._retry_delete, task_id) is None:
+            _keep_pending(self._placement.node_id, task_id)
 
     def _retry_delete(self, task_id: str) -> None:
         for delay in (0.0, *DELETE_RETRY_DELAYS_S):
@@ -695,6 +696,21 @@ class _TaskRun:
             if not _send_delete(self._client, task_id, self._prefix):
                 return
         _keep_pending(self._placement.node_id, task_id)
+
+
+def _start_daemon(name: str, target: Callable[..., None], *args: Any) -> threading.Thread | None:
+    """Start ``target(*args)`` on a daemon thread; None when the process has no thread to spare.
+
+    At a container's process limit, or as the interpreter shuts down, ``Thread.start`` raises ``RuntimeError``. These
+    threads only tidy up on a node, so that must not replace the result, or the error, of the file being finished.
+    """
+    thread = threading.Thread(target=target, args=args, name=name, daemon=True)
+    try:
+        thread.start()
+    except RuntimeError as exc:
+        logger.debug("No thread to spare for {}: {}", name, exc)
+        return None
+    return thread
 
 
 def _send_delete(client: NodeClient, task_id: str, prefix: str) -> bool:
@@ -713,9 +729,10 @@ def _send_delete(client: NodeClient, task_id: str, prefix: str) -> bool:
     return False
 
 
-# DELETEs nothing answered after their retries (node id -> task ids, oldest first), sent again once a check hears the
-# node (send_pending_deletes), so an outage longer than the retries doesn't leave the node a finished task's temp dir
-# for 10 minutes. At most MAX_PENDING_DELETES per node, the oldest dropped first (the node's own expiry frees those).
+# DELETEs nothing answered after their retries, or that had no thread to be sent from (node id -> task ids, oldest
+# first), sent again once a check hears the node (send_pending_deletes), so an outage longer than the retries doesn't
+# leave the node a finished task's temp dir for 10 minutes. At most MAX_PENDING_DELETES per node, the oldest dropped
+# first (the node's own expiry frees those).
 # Under _pending_lock, which is taken alone.
 MAX_PENDING_DELETES = 256
 _pending_deletes: dict[str, dict[str, None]] = {}
@@ -731,7 +748,8 @@ def _keep_pending(node_id: str, task_id: str) -> None:
 
 
 def send_pending_deletes(node_id: str, client: NodeClient) -> None:
-    """Send the node's DELETEs nothing answered again, from a short-lived thread: a check just heard it answer.
+    """Send the node's DELETEs nothing answered again, from a short-lived thread: a check just heard it answer. With no
+    thread to spare they wait for its next answer.
 
     Args:
         node_id: The node.
@@ -739,10 +757,9 @@ def send_pending_deletes(node_id: str, client: NodeClient) -> None:
     """
     with _pending_lock:
         task_ids = list(_pending_deletes.pop(node_id, {}))
-    if task_ids:
-        threading.Thread(
-            target=_resend_deletes, args=(node_id, client, task_ids), name="node-task-delete", daemon=True
-        ).start()
+    if task_ids and _start_daemon("node-task-delete", _resend_deletes, node_id, client, task_ids) is None:
+        for task_id in task_ids:
+            _keep_pending(node_id, task_id)
 
 
 def _resend_deletes(node_id: str, client: NodeClient, task_ids: list[str]) -> None:
@@ -773,7 +790,7 @@ def cancel_running_tasks(budget_s: float = STOP_DELETE_BUDGET_S) -> int:
     :func:`run_on_node` adds its tasks under: from then on no task starts on a node, and a file whose task was freed
     isn't queued again for another node (``_TaskRun._unavailable``). A task whose start is still on its way is freed
     by the id it asked for. Each DELETE runs on a daemon thread of its own, so a node that doesn't answer holds up none
-    of the others; one still unanswered after ``budget_s`` is left to that expiry.
+    of the others; one still unanswered after ``budget_s``, or with no thread to send it from, is left to that expiry.
 
     Args:
         budget_s: The most this waits in all.
@@ -788,12 +805,8 @@ def cancel_running_tasks(budget_s: float = STOP_DELETE_BUDGET_S) -> int:
         return 0
     logger.info("The app is stopping: freeing {} task(s) running on nodes", len(runs))
     deadline = time.monotonic() + budget_s
-    threads = [
-        threading.Thread(target=_free_for_stop, args=(run, budget_s), name="node-task-stop", daemon=True)
-        for run in runs
-    ]
-    for thread in threads:
-        thread.start()
+    started = [_start_daemon("node-task-stop", _free_for_stop, run, budget_s) for run in runs]
+    threads = [thread for thread in started if thread is not None]
     for thread in threads:
         thread.join(max(0.0, deadline - time.monotonic()))
     return len(runs)
