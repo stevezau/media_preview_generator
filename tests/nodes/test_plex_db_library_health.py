@@ -33,7 +33,17 @@ from media_preview_generator.markers.publishers.plex_db import LocalPlexDb, plex
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from tests.library_health.plex_fixture import SD_FLAG, build_plex_db, write_bif
-from tests.library_health.test_plex import _FULL_LOUDNESS, _THUMB, _cell, _cfg, _episode, _lib, _movie, _with_chapters
+from tests.library_health.test_plex import (
+    _FULL_LOUDNESS,
+    _THUMB,
+    _cell,
+    _cfg,
+    _episode,
+    _lib,
+    _movie,
+    _photo_item,
+    _with_chapters,
+)
 from tests.markers.test_plex_db_publisher import _mountinfo, linux_mount_table
 from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app
 
@@ -131,6 +141,29 @@ class TestWhenTheNodeCantCount:
         assert result.access == plex.ACCESS_API_ONLY
         loudness = _cell(result, "1", Feature.LOUDNESS)
         assert loudness.state == CellState.UNAVAILABLE and "1.2.0 or newer" in loudness.reason
+
+    # What node 1.3.1 lists: its counts leave a Photo library's videos out.
+    NODE_1_3_1 = ["chapters_v1", "loudness_v1", "library_health_v1", "remove_own_markers", "voice_v1"]
+
+    @pytest.mark.parametrize("capabilities", [NODE_1_3_1, None], ids=["node-1.3.1", "this-build"])
+    def test_a_photo_library_is_counted_by_a_node_that_says_it_can(self, monkeypatch, tmp_path, capabilities):
+        folder = tmp_path / "node" / "Plex Media Server"
+        Path(plex_db_path(str(folder))).parent.mkdir(parents=True)
+        build_plex_db(plex_db_path(str(folder)), [_photo_item(12, "clip", "/p/clip.mp4"), _movie("A", "/m/a.mkv")])
+        if capabilities is not None:
+            monkeypatch.setattr(plex_db_role, "CAPABILITIES", capabilities)
+        _through_node(monkeypatch, folder, tmp_path)
+
+        result = _count(_cfg(tmp_path, [_lib(), _lib("9", "Phone", "photo")]))
+
+        photo = _cell(result, "9", Feature.PREVIEWS)
+        if capabilities is None:
+            assert (photo.state, photo.total) == (CellState.COUNTED, 1)
+        else:
+            assert photo.state == CellState.UNAVAILABLE
+            assert photo.reason == "Update the Plex database node to 1.3.2 to count this library"
+            assert not [t for t in result.todo if t.library_id == "9"]
+        assert _cell(result, "1", Feature.PREVIEWS).total == 1
 
     @linux_mount_table
     def test_a_database_on_a_network_share_on_the_node_is_an_error_naming_it(

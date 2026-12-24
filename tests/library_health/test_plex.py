@@ -883,30 +883,6 @@ def test_a_photo_library_counts_its_videos_but_not_photos_or_movie_extras(monkey
     assert _cell(result, "1", Feature.CHAPTERS).total == 1
 
 
-@pytest.mark.parametrize(("node_version", "counted"), [("1.3.1", False), ("1.3.2", True)])
-def test_a_photo_library_behind_an_older_node_says_to_update_the_node(monkeypatch, tmp_path, node_version, counted):
-    cfg = _cfg(tmp_path, [_lib(), _lib("9", "Phone", "photo")])
-    db_path = tmp_path / "plex.db"
-    build_plex_db(db_path, [_photo_item(12, "clip", "/p/clip.mp4"), _movie("A", "/m/a.mkv")])
-    node = RemotePlexDb("http://agent:9", "k", session=MagicMock())
-    node._client.version = node_version
-    read_rows = plex._read_rows
-    monkeypatch.setattr(plex, "_open_db", lambda _cfg: node)
-    monkeypatch.setattr(plex, "_node_refusal", lambda _db: "")
-    monkeypatch.setattr(plex, "_read_rows", lambda _db, *a, **kw: read_rows(FakeLocalDb(db_path), *a, **kw))
-
-    result = plex.count_plex(cfg, MagicMock(), nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None)
-
-    photo = _cell(result, "9", Feature.PREVIEWS)
-    if counted:
-        assert (photo.state, photo.total) == (CellState.COUNTED, 1)
-    else:
-        assert photo.state == CellState.UNAVAILABLE
-        assert photo.reason == "Update the Plex database node to 1.3.2 to count this library"
-        assert not [t for t in result.todo if t.library_id == "9"]
-    assert _cell(result, "1", Feature.PREVIEWS).total == 1
-
-
 def test_the_chapter_queries_read_clips_of_photo_libraries_only(tmp_path):
     from media_preview_generator.library_health import plex_rows
 

@@ -1168,11 +1168,21 @@ class TestTheAgentBlock:
         assert plex_db_role.agent_block() == {
             "version": plex_db_role.AGENT_VERSION,
             "protocols": [1, 2],
-            "capabilities": ["chapters_v1", "loudness_v1", "library_health_v1", "remove_own_markers", "voice_v1"],
+            "capabilities": [
+                "chapters_v1",
+                "loudness_v1",
+                "library_health_v1",
+                "library_health_photo_v1",
+                "remove_own_markers",
+                "voice_v1",
+            ],
         }
 
     def test_the_capabilities_are_the_names_the_app_asks_for(self):
-        from media_preview_generator.library_health.plex_rows import LIBRARY_HEALTH_CAPABILITY
+        from media_preview_generator.library_health.plex_rows import (
+            LIBRARY_HEALTH_CAPABILITY,
+            PHOTO_LIBRARY_CAPABILITY,
+        )
         from media_preview_generator.loudness.plex_db import LOUDNESS_CAPABILITY
         from media_preview_generator.markers.publishers.plex_chapters import CHAPTER_CAPABILITY
         from media_preview_generator.voice.plex_db import VOICE_CAPABILITY
@@ -1182,6 +1192,7 @@ class TestTheAgentBlock:
             CHAPTER_CAPABILITY,
             LOUDNESS_CAPABILITY,
             LIBRARY_HEALTH_CAPABILITY,
+            PHOTO_LIBRARY_CAPABILITY,
             plex_db.REMOVE_OWN_CAPABILITY,
             VOICE_CAPABILITY,
         } == set(capabilities)

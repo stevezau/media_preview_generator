@@ -1746,9 +1746,9 @@ class RemotePlexDb(PlexDatabase):
             raise self._unreadable(ValueError(f"no {route} capability in the answer"))
         return result
 
-    def older_than(self, version: str) -> bool:
-        """Whether the node's last answer named a version lower than ``version`` (False while it named none)."""
-        return agent_older_than(self._client.version, version)
+    def can(self, capability: str) -> bool:
+        """Whether the node's last answer listed an optional capability."""
+        return capability in self._client.capabilities
 
     def require_library_health(self, *, needs: str) -> None:
         """Raise the "update the helper" refusal unless the helper can run the Library Health queries."""

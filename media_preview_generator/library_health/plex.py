@@ -38,7 +38,7 @@ from ..voice.guard import create_voice_db, read_blob_part_ids
 from ..voice.plex_db import mark_done, mark_of
 from .markers_db import path_key
 from .models import Cell, CellState, CheckCancelled, Feature, LibraryResult, ServerResult, TodoFile
-from .plex_rows import query_rows
+from .plex_rows import PHOTO_LIBRARY_CAPABILITY, query_rows
 from .scope import LibraryScope, excluded, library_scopes
 
 ACCESS_DIRECT = "Reads Plex's database directly"
@@ -49,7 +49,7 @@ NEEDS_DATABASE = "Needs access to Plex's database"
 _DB_WAIT_S = 30.0
 # The Plex helper build that first runs these counts on Plex's machine; named in the "update the helper" message.
 LIBRARY_HEALTH_AGENT_VERSION = "1.2.0"
-# The node build whose counts first include a Photo library's videos; an older one answers with none of them.
+# The node build whose counts first include a Photo library's videos; named in the "update the node" message.
 PHOTO_LIBRARY_AGENT_VERSION = "1.3.2"
 _BIF_THREADS = 8
 _BIF_CHUNK = 2000
@@ -585,8 +585,8 @@ def _count_from_db(
     asked = plex_held_rereads.held_paths(cfg.id) | queued_plex_refresh_paths(cfg.id)
     waiting_paths = frozenset(unicodedata.normalize("NFC", path) for path in asked)
 
-    # Read after the rows: their answer carries the node's version.
-    photo_needs_newer_node = isinstance(db, RemotePlexDb) and db.older_than(PHOTO_LIBRARY_AGENT_VERSION)
+    # Asked after the rows: their answer lists what the node can do.
+    photo_needs_newer_node = isinstance(db, RemotePlexDb) and not db.can(PHOTO_LIBRARY_CAPABILITY)
     libraries: list[LibraryResult] = []
     todo: list[TodoFile] = []
     for scope in scopes:

@@ -12,6 +12,8 @@ from collections.abc import Iterator
 
 # What a Plex database node advertises when it can run these queries.
 LIBRARY_HEALTH_CAPABILITY = "library_health_v1"
+# What it advertises when they also count a Photo library's videos.
+PHOTO_LIBRARY_CAPABILITY = "library_health_photo_v1"
 # The most library sections one request may name: far more than any real Plex has.
 MAX_SECTIONS = 1000
 

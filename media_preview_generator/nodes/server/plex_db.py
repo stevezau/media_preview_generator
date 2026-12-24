@@ -50,7 +50,12 @@ from typing import Any
 from flask import Blueprint, Flask, Response, abort, current_app, g, jsonify, request
 from loguru import logger
 
-from ...library_health.plex_rows import LIBRARY_HEALTH_CAPABILITY, query_rows, section_ids_from_json
+from ...library_health.plex_rows import (
+    LIBRARY_HEALTH_CAPABILITY,
+    PHOTO_LIBRARY_CAPABILITY,
+    query_rows,
+    section_ids_from_json,
+)
 from ...loudness import plex_db as loudness_db
 from ...loudness.guard import LoudnessPlexDb
 from ...markers.fs import filesystem_type, is_network_filesystem, mount_of, mount_root
@@ -80,12 +85,14 @@ from .identity import wrong_key_limit
 AGENT_VERSION = "1.3.2"
 # The wire contracts this build implements. Add to it (never replace) while older apps are still in the wild.
 PROTOCOLS = [plex_remote.AGENT_PROTOCOL, plex_remote.AGENT_PROTOCOL_NODE_UID]
-# Optional operations beyond markers. The app asks for one (``AgentClient.require``) before sending its requests, so
-# an older helper is an "update the helper" message, never a request it can't answer.
+# Optional operations beyond markers, and what an operation's later builds added to it. The app asks for one
+# (``AgentClient.require``, ``RemotePlexDb.can``) before it relies on it, so an older helper is an "update the helper"
+# message, never a request it can't answer or an answer that leaves something out.
 CAPABILITIES = [
     CHAPTER_CAPABILITY,
     loudness_db.LOUDNESS_CAPABILITY,
     LIBRARY_HEALTH_CAPABILITY,
+    PHOTO_LIBRARY_CAPABILITY,
     REMOVE_OWN_CAPABILITY,
     voice_db.VOICE_CAPABILITY,
 ]
