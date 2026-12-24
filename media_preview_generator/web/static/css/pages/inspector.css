@@ -2390,7 +2390,9 @@ button.insp-season-row:focus-visible {
         --insp-gutter: 76px;
     }
 
-    .insp button,
+    /* Not the timeline bands: they draw a marker at the height of its lane, and the jump buttons are the
+       full-size way to each one. */
+    .insp button:not(.insp-band),
     .insp [role="button"],
     .insp .info-icon,
     .insp select {
