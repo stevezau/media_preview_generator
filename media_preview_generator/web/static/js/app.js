@@ -2452,18 +2452,10 @@ function updateJobQueue(force) {
             + `<span class="queue-job-title">${escapeHtml(rowTitle) || 'All Libraries'}</span>` + _versionRerunInfoHtml(job);
         const wait = job.config?.resource_wait;
         const activityText = wait?.reason || (['running', 'pending'].includes(job.status) ? job.progress.current_item : '');
-        const genericWait = job.status === 'pending' && !markersPause && !wait && !job.config?.is_retry_chain
-            && !job.config?.retry_attempt && !isWaitingRetryRow && !isWaitingWebhookRow
-            && !Number(job.progress.processed_items) && !Number(progress)
-            && ['Waiting for an available worker', 'Waiting for available worker'].includes(activityText);
-        if (genericWait) {
-            const total = Number(job.progress.total_items) || 0;
-            progressCell = `<span class="small text-body-secondary" tabindex="0" title="${escapeHtml(activityText)}">${total ? `${total.toLocaleString()} ${total === 1 ? 'file' : 'files'} · ` : ''}Waiting for a worker</span>`;
-        }
         const phaseText = _dedupeActivityCount(activityText, job.progress.processed_items, job.progress.total_items);
         const queuedLine = job.status === 'pending' && !Number(job.progress.processed_items) && !Number(progress);
-        if (queuedLine && phaseText && !genericWait && !isWaitingRetryRow && !isWaitingWebhookRow && !isActiveRetryChain) progressCell = '';
-        const phase = !phaseText || genericWait ? ''
+        if (queuedLine && phaseText && !isWaitingRetryRow && !isWaitingWebhookRow && !isActiveRetryChain) progressCell = '';
+        const phase = !phaseText ? ''
             : queuedLine
                 ? `<span class="queue-phase queue-phase-line text-body-secondary" tabindex="0" title="${escapeHtml(phaseText)}" aria-label="${escapeHtml(phaseText)}">${escapeHtml(_queueReasonShort(phaseText))}</span>`
                 : `<span class="queue-phase text-body-secondary">${escapeHtml(phaseText)}</span>`;
