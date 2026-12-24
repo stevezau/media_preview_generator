@@ -57,7 +57,7 @@ import math
 import os
 import shutil
 import uuid
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from loguru import logger
 from PIL import Image
@@ -91,11 +91,44 @@ _DEFAULT_TRICKPLAY_ROOT = "data/trickplay"
 _JELLYFIN_CONFIG_MARKERS = ("plugins", "config", ".jellyfin-data", "system.xml")
 
 
+def normalize_trickplay_root(reported: str | None) -> str:
+    """Turn the trickplay root a Jellyfin server reports into a path relative to its config folder.
+
+    The server is another machine and this path is written to, so it is checked before it is used. A Jellyfin on
+    Windows reports ``data\\trickplay``; Windows path rules split on both separators.
+
+    Args:
+        reported: The root as the plugin sent it; empty or ``None`` when it sent none.
+
+    Returns:
+        The root with forward slashes, or ``data/trickplay`` when nothing was reported.
+
+    Raises:
+        ValueError: The root is absolute, has a drive letter, contains ``..`` or names no folder at all, so it
+            isn't a folder inside the config folder.
+    """
+    root = (reported or "").strip()
+    if not root:
+        return _DEFAULT_TRICKPLAY_ROOT
+    path = PureWindowsPath(root)
+    if path.anchor or not path.parts or ".." in path.parts:
+        raise ValueError(
+            f"Jellyfin reports {reported!r} as its trickplay folder, which isn't a folder inside its config folder"
+        )
+    return path.as_posix()
+
+
 def jellyfin_config_data_marker(trickplay_root: str = _DEFAULT_TRICKPLAY_ROOT) -> str:
     """First path segment of the off-media trickplay root — the ``data`` dir
     off-media trickplay is written into (``<config>/<data_marker>/trickplay``).
+
+    For a root the publisher refuses, the default's: the marker only names the folder to look for in a message.
     """
-    return (trickplay_root or _DEFAULT_TRICKPLAY_ROOT).replace("\\", "/").split("/", 1)[0] or "data"
+    try:
+        root = normalize_trickplay_root(trickplay_root)
+    except ValueError:
+        root = _DEFAULT_TRICKPLAY_ROOT
+    return root.split("/", 1)[0]
 
 
 def looks_like_jellyfin_config_dir(folder: str, trickplay_root: str = _DEFAULT_TRICKPLAY_ROOT) -> bool:
@@ -107,8 +140,13 @@ def looks_like_jellyfin_config_dir(folder: str, trickplay_root: str = _DEFAULT_T
     enough — the goal is to reject a media folder or unrelated path, not to be
     exhaustive. Shared by the Setup Health probe and the inline field validator
     so they can never disagree. Mirrors Plex's Media/localhost structural check.
+    False as well for a root the publisher refuses to write to.
     """
     if not folder or not os.path.isdir(folder):
+        return False
+    try:
+        normalize_trickplay_root(trickplay_root)
+    except ValueError:
         return False
     markers = (jellyfin_config_data_marker(trickplay_root), *_JELLYFIN_CONFIG_MARKERS)
     return any(os.path.exists(os.path.join(folder, marker)) for marker in markers)
@@ -200,7 +238,8 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         ``item_id`` is ignored. Off-media: derived from the item GUID +
         the configured Jellyfin config folder; raises :class:`ValueError`
         when the GUID or config folder is missing (the dispatcher routes
-        the former into the not-in-library retry queue).
+        the former into the not-in-library retry queue), or when the server
+        reports a trickplay root outside its config folder.
         """
         if self._save_with_media:
             del server, item_id  # media-adjacent layout derives from canonical_path
@@ -235,16 +274,18 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         ``"{width} - {tileW}x{tileH}"`` sub-dir — i.e.
         ``<config>/<trickplay_root>/<id[:2]>/<id>/<width> - <tileW>x<tileH>``.
         Verified against release-10.11.z PathManager.cs#L79 + TrickplayManager.cs#L669.
+
+        Raises:
+            ValueError: No config folder or item GUID, or a root outside the config folder.
         """
         if not self._jellyfin_config_folder:
             raise ValueError("off-media Jellyfin trickplay requires a configured jellyfin_config_folder")
         if not item_id:
             raise ValueError("off-media Jellyfin trickplay requires the item GUID")
         guid = _normalize_item_guid(item_id)
-        rel_root = str(trickplay_root or self._trickplay_root or _DEFAULT_TRICKPLAY_ROOT).strip("/\\")
         return (
             Path(self._jellyfin_config_folder)
-            / rel_root
+            / normalize_trickplay_root(trickplay_root or self._trickplay_root)
             / guid[:2]
             / guid
             / f"{int(width)} - {int(tile_w)}x{int(tile_h)}"

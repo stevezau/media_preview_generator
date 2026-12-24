@@ -28,6 +28,10 @@ from loguru import logger
 from PIL import Image
 
 from media_preview_generator.output import BifBundle, JellyfinTrickplayAdapter
+from media_preview_generator.output.jellyfin_trickplay import (
+    jellyfin_config_data_marker,
+    looks_like_jellyfin_config_dir,
+)
 
 
 def _write_synthetic_frame(path: Path, *, size: tuple[int, int] = (320, 180)) -> None:
@@ -596,6 +600,31 @@ class TestOffMediaComputeOutputPaths:
 
         assert paths == [Path(f"/jc/cache/trickplay/a1/{_GUID}/320 - 10x10/0.jpg")]
 
+    @pytest.mark.parametrize("reported", ["data\\trickplay", "data/trickplay/", "data//trickplay", " data/trickplay "])
+    def test_off_media_reads_the_reported_root_as_a_relative_path(self, tmp_path, reported):
+        """A Jellyfin on Windows reports ``data\\trickplay``. Taken as written, that is one oddly named folder here."""
+        adapter = JellyfinTrickplayAdapter(width=320, save_with_media=False, jellyfin_config_folder="/jc")
+        server = types.SimpleNamespace(offmedia_trickplay_root=reported)
+        bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
+
+        paths = adapter.compute_output_paths(bundle, server=server, item_id=_GUID)
+
+        assert paths == [Path(f"/jc/data/trickplay/a1/{_GUID}/320 - 10x10/0.jpg")]
+
+    @pytest.mark.parametrize(
+        "reported",
+        ["../x", "a/../../x", "..\\x", "/abs/trickplay", "D:\\trickplay", "D:trickplay", "\\\\nas\\share", "."],
+    )
+    def test_off_media_refuses_a_reported_root_outside_the_config_folder(self, tmp_path, reported):
+        adapter = JellyfinTrickplayAdapter(width=320, save_with_media=False, jellyfin_config_folder="/jc")
+        server = types.SimpleNamespace(offmedia_trickplay_root=reported)
+        bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
+
+        with pytest.raises(ValueError, match="trickplay folder") as excinfo:
+            adapter.compute_output_paths(bundle, server=server, item_id=_GUID)
+
+        assert repr(reported) in str(excinfo.value)
+
     def test_off_media_missing_item_id_raises(self, tmp_path):
         """No GUID → no off-media path. Raising lets the dispatcher route the
         item into the not-in-library retry queue (Mode 1), exactly like Plex."""
@@ -648,6 +677,25 @@ class TestOffMediaPublish:
         assert [p.name for p in sheets] == ["0.jpg"]
         # Media dir holds only the media file — no .trickplay was written there.
         assert {p.name for p in media_dir.iterdir()} == {"Test (2024).mkv"}
+
+
+class TestConfigFolderCheck:
+    """Setup Health and the settings field judge the root the same way the publisher does."""
+
+    @pytest.fixture
+    def config_dir(self, tmp_path) -> str:
+        (tmp_path / "jc" / "data").mkdir(parents=True)
+        return str(tmp_path / "jc")
+
+    @pytest.mark.parametrize("root", ["data/trickplay", "data\\trickplay", ""])
+    def test_accepts_the_folder_holding_the_root(self, config_dir, root):
+        assert looks_like_jellyfin_config_dir(config_dir, root)
+        assert jellyfin_config_data_marker(root) == "data"
+
+    @pytest.mark.parametrize("root", ["../x", "a/../../x", "D:\\x", "/abs"])
+    def test_refuses_a_root_the_publisher_refuses(self, config_dir, root):
+        assert not looks_like_jellyfin_config_dir(config_dir, root)
+        assert jellyfin_config_data_marker(root) == "data"  # only names the folder in the message
 
 
 class TestMultiServerFanout:
