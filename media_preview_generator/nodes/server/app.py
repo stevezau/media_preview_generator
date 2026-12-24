@@ -153,6 +153,18 @@ def _worker_temp_root() -> str:
     return root
 
 
+def _plex_config_dir() -> str:
+    """The Plex database role's ``PLEX_CONFIG_DIR``.
+
+    Raises:
+        SystemExit: It isn't set.
+    """
+    folder = os.environ.get("PLEX_CONFIG_DIR", "").strip()
+    if not folder:
+        raise SystemExit("The Plex database role needs PLEX_CONFIG_DIR: Plex's config folder as this node sees it.")
+    return folder
+
+
 def create_node_app(
     *,
     config_dir: str | None = None,
@@ -185,9 +197,11 @@ def create_node_app(
     _env_from_files()
     chosen_roles = _resolve_roles(roles)
     worker = protocol.ROLE_WORKER in chosen_roles
+    # Each role's needs are settled before the identity, so a node that can't start hasn't spent the one-time notice of
+    # its new key.
+    plex_config_dir = _plex_config_dir() if protocol.ROLE_PLEX_DB in chosen_roles else None
     # Only the worker role runs tasks: a Plex database node needs no temp folder (it may run with --read-only; the
-    # server keeps answers waiting for the app in memory, wsgi.OUTBUF_OVERFLOW_BYTES). Made before the identity, so a
-    # node that can't start hasn't spent the one-time notice of its new key.
+    # server keeps answers waiting for the app in memory, wsgi.OUTBUF_OVERFLOW_BYTES).
     temp_root = _worker_temp_root() if worker else None
     me = identity.load_identity(config_dir, key=key)
     node_block = {
@@ -232,10 +246,7 @@ def create_node_app(
 
     app.register_blueprint(_node_blueprint(state, identity.wrong_key_limit(app)))
 
-    if protocol.ROLE_PLEX_DB in chosen_roles:
-        plex_config_dir = os.environ.get("PLEX_CONFIG_DIR", "").strip()
-        if not plex_config_dir:
-            raise SystemExit("The Plex database role needs PLEX_CONFIG_DIR: Plex's config folder as this node sees it.")
+    if plex_config_dir is not None:
         from . import plex_db
 
         plex_db.register_plex_db(app, plex_config_dir=plex_config_dir, key=me.key, node_uid=me.id)
