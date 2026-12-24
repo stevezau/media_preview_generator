@@ -4425,34 +4425,21 @@ async function checkConfigHealth() {
             </div>`);
     });
 
-    if (cards.length === 0) {
-        banner.classList.add('d-none');
-        banner.innerHTML = '';
-        return;
-    }
-    banner.innerHTML = cards.join('');
-    banner.classList.remove('d-none');
+    // The cards are alerts: putting the same ones in again would make a screen reader repeat them and drop the focus.
+    const html = cards.join('');
+    if (banner._html === html) return;
+    banner._html = html;
+    banner.innerHTML = html;
+    banner.classList.toggle('d-none', !html);
 
     banner.querySelectorAll('[data-dismiss-config-warning]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
+        btn.addEventListener('click', () => {
             const kind = btn.getAttribute('data-dismiss-config-warning');
-            // Hide immediately — the advisory is cosmetic, so don't make the
-            // user wait on the round-trip. The next poll (60s) reconciles.
+            // Hidden before the answer. Clearing _html lets the next poll bring it back if the app didn't keep the choice.
             btn.closest('.alert')?.remove();
-            try {
-                await fetch('/api/system/config-health/dismiss', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ kind }),
-                });
-            } catch (e) {
-                // Persisting failed — it'll simply reappear on the next poll.
-                console.warn('Failed to dismiss config-health advisory:', e);
-            }
-            if (!banner.querySelector('.alert')) {
-                banner.classList.add('d-none');
-                banner.innerHTML = '';
-            }
+            banner._html = null;
+            banner.classList.toggle('d-none', !banner.querySelector('.alert'));
+            apiRequest('POST', '/api/system/config-health/dismiss', { kind }, { signInOn401: false });
         });
     });
 }
