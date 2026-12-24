@@ -554,6 +554,14 @@ def get_job(job_id):
     return jsonify({"error": "Job not found"}), 404
 
 
+def _saved_number(config: dict, key: str) -> int:
+    """A whole number from a job's saved config; 0 when it's missing or damaged (a hand-edited or half-written row)."""
+    try:
+        return int(config.get(key) or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 @api.route("/jobs/<chain_id>/attempts")
 @api_token_required
 def get_chain_attempts(chain_id: str) -> Any:
@@ -595,8 +603,8 @@ def get_chain_attempts(chain_id: str) -> Any:
     for j in job_manager.get_all_jobs():
         if _is_child(j) and j.id not in seen_child_ids:
             seen_child_ids.add(j.id)
-            children.append(j)
-    children.sort(key=lambda j: (j.config.get("retry_attempt", 0), j.created_at or ""))
+            children.append((_saved_number(j.config, "retry_attempt"), j))
+    children.sort(key=lambda child: (child[0], child[1].created_at or ""))
 
     def _duration_sec(j, end_iso: str | None = None) -> float | None:
         # Wall-clock time from job creation to terminal state. Used
@@ -617,6 +625,7 @@ def get_chain_attempts(chain_id: str) -> Any:
     from ...job_kinds import JOB_KIND_LOUDNESS, JOB_KIND_VOICE
     from ...loudness.job import NOT_IN_LIBRARY, WAITING
     from ...processing.retry_queue import publisher_needs_retry, publisher_retry_count
+    from ...voice import job as voice_job
 
     def _pending_servers(job_obj) -> list[dict]:
         """Derive the list of per-server "still pending" counts from
@@ -644,7 +653,7 @@ def get_chain_attempts(chain_id: str) -> Any:
             if job_obj.kind == JOB_KIND_LOUDNESS:
                 n = sum(counts.get(status, 0) for status in (WAITING, NOT_IN_LIBRARY))
             elif job_obj.kind == JOB_KIND_VOICE:
-                n = sum(counts.get(status, 0) for status in ("voice_waiting", "voice_not_in_library"))
+                n = sum(counts.get(status, 0) for status in (voice_job.WAITING, voice_job.NOT_IN_LIBRARY))
             else:
                 n = publisher_retry_count(pub)
             if n > 0:
@@ -691,7 +700,7 @@ def get_chain_attempts(chain_id: str) -> Any:
         }
     )
 
-    def _reconstruct_retry_reason(child_job) -> dict | None:
+    def _reconstruct_retry_reason(child_job, attempt_num: int) -> dict | None:
         """Best-effort backfill of ``retry_reason`` for legacy chains
         that ran before this field was persisted on config (the chain completed but the modal banner
         was blank because no child carried a structured reason).
@@ -716,13 +725,6 @@ def get_chain_attempts(chain_id: str) -> Any:
         first child's reason captures the dominant signal for the vast
         majority of real chains (1-2 retries before terminal).
         """
-        try:
-            attempt_num = int(child_job.config.get("retry_attempt", 0))
-        except (TypeError, ValueError):
-            # Hand-edited or partially-migrated config — bail rather
-            # than 500 the whole /attempts response. Matches the
-            # defensive posture of ``_pending_servers`` above.
-            return None
         if attempt_num != 1:
             return None
         child_paths_raw = child_job.config.get("webhook_paths") or []
@@ -757,7 +759,7 @@ def get_chain_attempts(chain_id: str) -> Any:
             "pending_by_server": pending_by_server,
         }
 
-    for j in children:
+    for attempt_num, j in children:
         # ``retry_reason`` is the structured trigger captured at spawn
         # time by ``job_runner._spawn_retry_job``. The modal's
         # "Retried Nx because…" banner derives its summary from these
@@ -768,11 +770,11 @@ def get_chain_attempts(chain_id: str) -> Any:
         # historical chains in the DB don't render blank banners.
         retry_reason_value = j.config.get("retry_reason")
         if retry_reason_value is None:
-            retry_reason_value = _reconstruct_retry_reason(j)
+            retry_reason_value = _reconstruct_retry_reason(j, attempt_num)
         attempts.append(
             {
                 "id": j.id,
-                "retry_attempt": int(j.config.get("retry_attempt", 0)),
+                "retry_attempt": attempt_num,
                 "status": j.status.value if hasattr(j.status, "value") else str(j.status),
                 "created_at": j.created_at,
                 "started_at": j.started_at,
