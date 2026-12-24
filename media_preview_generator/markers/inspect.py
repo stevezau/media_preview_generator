@@ -329,12 +329,6 @@ def _checked_as_if_on(server: Any, config: ServerConfig, settings: ServerMarkers
             details["hint"] = PLEX_SAME_HOST_PATH_HINT
         if report.ready and details.get("plex_pass") is None:
             warning = PLEX_PASS_UNCHECKED_WARNING
-        if isinstance(details.get("agent"), dict) and settings.agent_node_id:
-            details["agent"] = {
-                **details["agent"],
-                "node_id": settings.agent_node_id,
-                "node_name": settings.agent_node_name,
-            }
     # Not asked of an Emby that can't be reached or rejects the credentials: the read would only fail, and slowly.
     emby_answers = report.state is not Capability.UNREACHABLE and report.message != CREDENTIALS_REJECTED
     if config.type is ServerType.EMBY and emby_answers:
