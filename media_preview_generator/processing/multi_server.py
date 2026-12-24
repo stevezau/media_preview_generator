@@ -795,10 +795,7 @@ def _make_item_id_resolver(canonical_path: str, phase_callback=None):
         # worker card sits on a generic "Working…" the whole time,
         # indistinguishable from a hung thread.
         if phase_callback:
-            try:
-                phase_callback(f"Resolving item id on {server.name}…")
-            except Exception:
-                pass
+            phase_callback(f"Resolving item id on {server.name}…")
         result = _resolve_item_id_for(server, canonical_path, hint)
         cache[server.id] = result
         return result
@@ -1004,17 +1001,12 @@ def _probe_sibling_mounts(canonical_path: str, registry) -> tuple[str | None, li
     probed (the stale-bind-mount signature). Both are empty/``None`` for
     the single-mount case or when the path sits under no known prefix.
     """
-    try:
-        configs = list(registry.configs())
-    except Exception:
-        return None, []
-
     # Collect every distinct local_prefix across all enabled servers
     # that has a non-empty value. Sort longest-first so a match against
     # /disk3 wins over /disk (otherwise the trailing "3" would
     # remain in the suffix).
     prefixes: set[str] = set()
-    for cfg in configs:
+    for cfg in registry.configs():
         if not getattr(cfg, "enabled", True):
             continue
         for entry in getattr(cfg, "path_mappings", None) or []:
@@ -1043,12 +1035,9 @@ def _probe_sibling_mounts(canonical_path: str, registry) -> tuple[str | None, li
             continue
         candidate = sibling + suffix
         tried.append(candidate)
-        try:
-            if os.path.isfile(candidate):
-                logger.debug("Sibling-mount probe: {} found at sibling mount {}", canonical_path, candidate)
-                return candidate, tried
-        except OSError:
-            continue
+        if os.path.isfile(candidate):
+            logger.debug("Sibling-mount probe: {} found at sibling mount {}", canonical_path, candidate)
+            return candidate, tried
     logger.debug(
         "Sibling-mount probe for {}: none of the {} sibling mount(s) held the file ({})",
         canonical_path,
@@ -2048,12 +2037,8 @@ def _process_canonical_path_previews(
     resolve_item_id = _make_item_id_resolver(canonical_path, phase_callback=phase_callback)
 
     def _phase(text: str) -> None:
-        if phase_callback is None:
-            return
-        try:
+        if phase_callback:
             phase_callback(text)
-        except Exception:
-            pass
 
     # Servers whose preview an earlier version made, when this job redoes older previews. Only these are rewritten:
     # another server's current preview (and its ``.meta``) stays as it is.
