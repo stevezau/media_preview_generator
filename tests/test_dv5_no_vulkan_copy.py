@@ -15,6 +15,7 @@ drifted together.  The behaviour itself is pinned in
 from __future__ import annotations
 
 import re
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -249,9 +250,8 @@ class TestTheNvidiaStepWhenTheDriverIsMounted:
 
         monkeypatch.setenv("NVIDIA_DRIVER_CAPABILITIES", "all")
         _container_gpus(monkeypatch, tmp_path, render_node=False, nvidia=True)
-        smi = tmp_path / "nvidia-smi"
-        smi.touch(mode=0o755)
-        monkeypatch.setattr(vulkan_probe, "_NVIDIA_SMI", str(smi))
+        # Any program on PATH stands for nvidia-smi: one written to the temp folder can't run where that is noexec.
+        monkeypatch.setattr(vulkan_probe, "_NVIDIA_SMI", sys.executable)
         facts = {
             "graphics-files-all-missing": _diag(icd_path=None, glvkspirv=False, libegl=False),
             "icd-present": _diag(),
@@ -285,9 +285,8 @@ class TestTheFixUnderWsl2:
         else:
             monkeypatch.delenv("NVIDIA_DRIVER_CAPABILITIES", raising=False)
         _container_gpus(monkeypatch, tmp_path, render_node=render_node, nvidia=False)
-        smi = tmp_path / "nvidia-smi"
-        smi.touch(mode=0o755)
-        monkeypatch.setattr(vulkan_probe, "_NVIDIA_SMI", str(smi))
+        # Any program on PATH stands for nvidia-smi: one written to the temp folder can't run where that is noexec.
+        monkeypatch.setattr(vulkan_probe, "_NVIDIA_SMI", sys.executable)
         monkeypatch.setattr(vulkan_probe, "_is_wsl2", lambda: True)
         monkeypatch.setattr(
             vulkan_check, "diagnose_nvidia_environment", lambda: _diag(icd_path=None, glvkspirv=False, libegl=False)

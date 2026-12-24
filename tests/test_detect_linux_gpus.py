@@ -6,10 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from media_preview_generator.gpu import detect
+from media_preview_generator.gpu import detect, enumeration
 from media_preview_generator.gpu.enumeration import DRIVER_VENDOR_MAP
 
 NODE = "/dev/dri/renderD128"
+REAL_DECODE_TEST = detect._test_hwaccel_functionality
 RTX_3090 = {"index": "0", "name": "NVIDIA GeForce RTX 3090", "uuid": "GPU-A"}
 RTX_3060 = {"index": "1", "name": "NVIDIA GeForce RTX 3060", "uuid": "GPU-B"}
 
@@ -183,3 +184,18 @@ class TestAFailedNvidiaCard:
         (warning,) = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
         assert warning.startswith("NVIDIA GPU 0 (NVIDIA GeForce RTX 3090): CUDA acceleration test failed.")
         assert info["error_detail"] in warning
+
+
+def test_a_render_node_the_app_may_not_open_is_listed_as_failed(host, tmp_path, monkeypatch):
+    (tmp_path / "renderD128").touch()
+    node = str(tmp_path / "renderD128")
+    monkeypatch.setattr(enumeration, "_DEV_DRI", str(tmp_path))
+    monkeypatch.setattr(detect, "_scan_dev_dri_render_devices", enumeration._scan_dev_dri_render_devices)
+    monkeypatch.setattr(detect, "_test_hwaccel_functionality", REAL_DECODE_TEST)
+    monkeypatch.setattr(detect, "_detect_gpu_type_from_lspci", lambda: "INTEL")
+    monkeypatch.setattr(detect.os, "access", lambda *_: False)
+
+    ((vendor, device, info),) = detect._detect_linux_gpus()
+
+    assert (vendor, device, info["status"]) == ("INTEL", node, "failed")
+    assert info["error"] == f"VAAPI device {node} permission denied"

@@ -22,7 +22,9 @@ from media_preview_generator.gpu import (
     _test_acceleration_method,
     _test_hwaccel_functionality,
     detect_all_gpus,
+    enumeration,
     get_gpu_name,
+    pci,
 )
 
 
@@ -489,57 +491,40 @@ class TestGetGPUName:
 
         assert "AMD" in name or "Radeon" in name
 
-    @patch("media_preview_generator.gpu.detect.os.sep", "/")
-    @patch(
-        "media_preview_generator.gpu.detect.os.path.join",
-        side_effect=__import__("posixpath").join,
+    @pytest.mark.parametrize("bus", ["06", "0a", "c1"])
+    @pytest.mark.parametrize("vendor", ["AMD", "INTEL"])
+    def test_names_the_gpu_itself_not_the_bridge_above_it(self, tmp_path, monkeypatch, vendor, bus):
+        address = f"0000:{bus}:00.0"
+        device = tmp_path / "devices" / "pci0000:00" / "0000:00:01.1" / address
+        device.mkdir(parents=True)
+        node = tmp_path / "drm" / "renderD128"
+        node.mkdir(parents=True)
+        (node / "device").symlink_to(device)
+        monkeypatch.setattr(pci, "SYSFS_DRM", str(tmp_path / "drm"))
+        names = {address: "The card's own name", "0000:00:01.1": "GPP Bridge"}
+
+        def lspci(cmd, **_):
+            assert cmd[:2] == ["lspci", "-s"]
+            return MagicMock(returncode=0, stdout=f"{cmd[2][5:]} VGA compatible controller: {names[cmd[2]]}\n")
+
+        monkeypatch.setattr(enumeration.subprocess, "run", lspci)
+
+        assert get_gpu_name(vendor, "/dev/dri/renderD128") == "The card's own name"
+
+    @pytest.mark.parametrize(
+        ("vendor", "expected"),
+        [("AMD", "Advanced Micro Devices, Inc. [AMD/ATI] Navi 31"), ("INTEL", "Intel Corporation DG2 [Arc A380]")],
     )
-    @patch(
-        "media_preview_generator.gpu.detect.os.path.basename",
-        side_effect=__import__("posixpath").basename,
-    )
-    @patch("media_preview_generator.gpu.detect.os.path.exists")
-    @patch("media_preview_generator.gpu.detect.os.path.realpath")
-    @patch("subprocess.run")
-    def test_get_gpu_name_multi_gpu_distinct_per_render_node(
-        self, mock_run, mock_realpath, mock_exists, mock_basename, mock_join
-    ):
-        """Test that multiple /dev/dri/renderD* nodes can resolve to distinct GPU names."""
-        # Pretend sysfs paths exist for both devices
-        mock_exists.return_value = True
+    def test_without_an_address_the_first_display_device_of_the_vendor_names_it(self, monkeypatch, vendor, expected):
+        listing = (
+            "0000:00:00.0 Host bridge: Advanced Micro Devices, Inc. [AMD] Root Complex\n"
+            "0000:00:02.0 Display controller: Intel Corporation DG2 [Arc A380]\n"
+            "0000:c1:00.0 3D controller: Advanced Micro Devices, Inc. [AMD/ATI] Navi 31\n"
+        )
+        monkeypatch.setattr(enumeration.subprocess, "run", lambda *a, **k: MagicMock(returncode=0, stdout=listing))
+        monkeypatch.setattr(enumeration, "drm_pci_bus_id", lambda node: None)
 
-        def realpath_side_effect(path: str) -> str:
-            # Return distinct PCI device paths based on the queried render node
-            if "renderD128" in path:
-                return "/sys/devices/pci0000:00/0000:00:02.0"
-            if "renderD129" in path:
-                return "/sys/devices/pci0000:00/0000:06:00.0"
-            return "/sys/devices/pci0000:00/0000:00:00.0"
-
-        mock_realpath.side_effect = realpath_side_effect
-
-        def run_side_effect(cmd, capture_output=True, text=True, timeout=5, **kwargs):
-            # Our implementation queries lspci -s <pci_address>
-            if cmd[:3] == ["lspci", "-s", "0000:00:02.0"]:
-                return MagicMock(
-                    returncode=0,
-                    stdout="00:02.0 Display controller: Intel Corporation TigerLake-LP GT2 [Iris Xe Graphics] (rev 01)\n",
-                )
-            if cmd[:3] == ["lspci", "-s", "0000:06:00.0"]:
-                return MagicMock(
-                    returncode=0,
-                    stdout="06:00.0 VGA compatible controller: Intel Corporation DG2 [Arc A380] (rev 05)\n",
-                )
-            return MagicMock(returncode=1, stdout="")
-
-        mock_run.side_effect = run_side_effect
-
-        name_0 = get_gpu_name("INTEL", "/dev/dri/renderD128")
-        name_1 = get_gpu_name("INTEL", "/dev/dri/renderD129")
-
-        assert name_0 != name_1
-        assert "Iris Xe" in name_0 or "TigerLake" in name_0
-        assert "Arc" in name_1 or "A380" in name_1
+        assert get_gpu_name(vendor, "/dev/dri/renderD128") == expected
 
 
 class TestGetFFmpegHwaccels:
@@ -930,7 +915,7 @@ class TestNvidiaSmiDetection:
         [
             ({"return_value": MagicMock(returncode=0, stdout="0, NVIDIA GeForce RTX 3080, GPU-abcdef\n")}, "NVIDIA"),
             ({"side_effect": FileNotFoundError()}, "UNKNOWN"),
-            ({"return_value": MagicMock(returncode=1, stderr="error")}, "UNKNOWN"),
+            ({"return_value": MagicMock(returncode=1, stdout="", stderr="error")}, "UNKNOWN"),
             ({"return_value": MagicMock(returncode=0, stdout="")}, "UNKNOWN"),
             ({"side_effect": subprocess.TimeoutExpired("nvidia-smi", 5)}, "UNKNOWN"),
             ({"side_effect": RuntimeError("unexpected")}, "UNKNOWN"),

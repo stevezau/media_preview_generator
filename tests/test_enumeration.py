@@ -29,6 +29,13 @@ class TestScanDevDri:
             str(dev_dri / "renderD129"),
         ]
 
+    def test_lists_a_node_the_app_may_not_open(self, dev_dri, monkeypatch):
+        dev_dri.mkdir()
+        (dev_dri / "renderD128").touch()
+        monkeypatch.setattr(enumeration.os, "access", lambda *_: False)
+
+        assert enumeration._scan_dev_dri_render_devices() == [str(dev_dri / "renderD128")]
+
     def test_is_empty_without_the_folder(self, dev_dri):
         assert enumeration._scan_dev_dri_render_devices() == []
 
@@ -69,3 +76,64 @@ class TestCudaNumbersCardsAsNvidiaSmiDoes:
 
         assert result.returncode == 0, result.stderr
         assert result.stdout.split() == ["PCI_BUS_ID"]
+
+
+class TestNvidiaSmiThatFails:
+    @pytest.fixture
+    def control_node(self, tmp_path, monkeypatch):
+        node = tmp_path / "nvidiactl"
+        node.touch()
+        monkeypatch.setattr(enumeration, "_NVIDIA_CONTROL_NODE", str(node))
+        return node
+
+    @staticmethod
+    def _warnings(caplog):
+        return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+    @pytest.mark.parametrize(
+        ("run", "said"),
+        [
+            (
+                subprocess.CompletedProcess([], 18, "Failed to initialize NVML: Driver/library version mismatch\n", ""),
+                "exit code 18: Failed to initialize NVML: Driver/library version mismatch",
+            ),
+            (subprocess.TimeoutExpired("nvidia-smi", 5), "didn't answer within 5 seconds"),
+            (PermissionError("denied"), "couldn't start: denied"),
+        ],
+        ids=["exit_code", "timeout", "cannot_start"],
+    )
+    def test_says_why_in_a_warning(self, monkeypatch, control_node, loguru_caplog, run, said):
+        def smi(*_, **__):
+            if isinstance(run, Exception):
+                raise run
+            return run
+
+        monkeypatch.setattr(enumeration.subprocess, "run", smi)
+
+        assert enumeration._enumerate_nvidia_gpus_via_smi() == []
+        (warning,) = self._warnings(loguru_caplog)
+        assert said in warning
+
+    def test_is_quiet_on_a_host_without_the_nvidia_driver(self, monkeypatch, control_node, loguru_caplog):
+        control_node.unlink()
+        monkeypatch.setattr(
+            enumeration.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 9, "no devices", "")
+        )
+
+        assert enumeration._enumerate_nvidia_gpus_via_smi() == []
+        assert self._warnings(loguru_caplog) == []
+
+
+def test_a_card_that_cannot_be_read_does_not_hide_the_others(monkeypatch, loguru_caplog):
+    def one_card(drm_dir, entry, entries):
+        if entry == "card0":
+            raise PermissionError("denied")
+        return entry, "/dev/dri/renderD129", "i915"
+
+    monkeypatch.setattr(enumeration.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(enumeration.os.path, "exists", lambda _: True)
+    monkeypatch.setattr(enumeration.os, "listdir", lambda _: ["card0", "card1"])
+    monkeypatch.setattr(enumeration, "_drm_card", one_card)
+
+    assert enumeration._get_gpu_devices() == [("card1", "/dev/dri/renderD129", "i915")]
+    assert any(r.levelname == "WARNING" and "card0" in r.getMessage() for r in loguru_caplog.records)

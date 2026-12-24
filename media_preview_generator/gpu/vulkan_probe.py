@@ -37,7 +37,7 @@ from loguru import logger
 
 from .. import utils
 from ..utils import is_node_mode, scratch_dir
-from .enumeration import _is_wsl2
+from .enumeration import _NVIDIA_CONTROL_NODE, _is_wsl2
 from .ffmpeg_capabilities import (
     FFmpegNoAnswerError,
     _is_hwaccel_available,
@@ -94,7 +94,6 @@ NVIDIA_WSL2_CREDITS_FIX = (
 
 # What tells dv5_no_vulkan_fix which GPUs the container has.
 _RENDER_NODES_GLOB = "/dev/dri/renderD*"
-_NVIDIA_CONTROL_NODE = "/dev/nvidiactl"
 # The NVIDIA runtime (or --gpus all) mounts nvidia-smi in with the driver; the image ships none of its own.
 _NVIDIA_SMI = "nvidia-smi"
 

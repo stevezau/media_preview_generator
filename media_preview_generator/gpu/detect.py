@@ -16,6 +16,7 @@ from loguru import logger
 
 from ..utils import gpu_details_hint, gpu_settings_hint, is_macos, is_windows
 from .enumeration import (
+    _NVIDIA_CONTROL_NODE,
     _detect_gpu_type_from_lspci,
     _detect_nvidia_via_nvidia_smi,
     _enumerate_nvidia_gpus_via_smi,
@@ -33,8 +34,6 @@ from .ffmpeg_capabilities import (
     hwaccels_asked_once,
 )
 from .vaapi_probe import _format_driver_label
-
-_NVIDIA_CONTROL_NODE = "/dev/nvidiactl"
 
 # Shared by the startup log and the dashboard notification (issue #419).
 NVIDIA_DRIVER_MISSING_WHY = (
@@ -113,6 +112,13 @@ def _check_device_access(device_path: str) -> tuple[bool, str]:
 
     logger.debug("✓ Device is accessible: {}", device_path)
     return True, "accessible"
+
+
+def _log_last_lines(output: str) -> None:
+    """Log the last 15 lines of a failed test's FFmpeg output as warnings."""
+    for line in output.splitlines()[-15:]:
+        if line.strip():
+            logger.warning("  {}", line.rstrip())
 
 
 def _test_hwaccel_functionality(
@@ -249,39 +255,31 @@ def _test_hwaccel_functionality(
         else:
             logger.debug("✗ {} functionality test failed (exit code: {})", hwaccel, result.returncode)
 
-            if result.stderr:
-                stderr_text = result.stderr.decode("utf-8", "ignore").strip()
+            stderr_text = (result.stderr or b"").decode("utf-8", "ignore").strip()
+            if stderr_text:
+                logger.warning(
+                    "FFmpeg's {} hardware-decode test failed on {} (exit code {}). FFmpeg's last 15 lines of output "
+                    "follow. Paste them into a GitHub issue if you can't tell what is wrong:",
+                    hwaccel.upper(),
+                    device,
+                    result.returncode,
+                )
+                _log_last_lines(stderr_text)
+
                 stderr_lower = stderr_text.lower()
-
-                # VAAPI failures directly affect user-visible GPU status — log at WARNING
-                if hwaccel == "vaapi":
+                if hwaccel == "vaapi" and "permission denied" in stderr_lower:
                     logger.warning(
-                        "FFmpeg VAAPI hardware-decode test failed on {} (exit code {}). "
-                        "This GPU is marked failed and the CPU is used instead. "
-                        "FFmpeg's last 15 lines of output follow. Paste them into a GitHub issue if "
-                        "you can't tell what driver is missing:",
-                        device_path,
-                        result.returncode,
+                        "FFmpeg reported 'permission denied' for the VAAPI device. "
+                        "Fix: check that your docker run or compose file passes --device /dev/dri:/dev/dri "
+                        "(the whole directory, not a single sub-device). The container finds the GPU's "
+                        "device group at startup; the earlier startup lines about 'adding' and "
+                        "'permissions' show what it found."
                     )
-                    for line in stderr_text.splitlines()[-15:]:
-                        if line.strip():
-                            logger.warning("  {}", line.rstrip())
-
-                    if "permission denied" in stderr_lower:
-                        logger.warning(
-                            "FFmpeg reported 'permission denied' for the VAAPI device. "
-                            "Fix: check that your docker run or compose file passes --device /dev/dri:/dev/dri "
-                            "(the whole directory, not a single sub-device). The container finds the GPU's "
-                            "device group at startup; the earlier startup lines about 'adding' and "
-                            "'permissions' show what it found."
-                        )
-                else:
-                    logger.debug("FFmpeg {} stderr: {}", hwaccel, stderr_text[-500:])
-
-                if hwaccel == "cuda":
-                    if "/dev/null" in stderr_lower and "operation not permitted" in stderr_lower:
-                        logger.debug("Note: /dev/null errors usually indicate missing NVIDIA Container Toolkit")
-                        logger.debug("      Run with --gpus all or configure nvidia-docker runtime")
+                if hwaccel == "cuda" and "/dev/null" in stderr_lower and "operation not permitted" in stderr_lower:
+                    logger.warning(
+                        "Errors about /dev/null usually mean the NVIDIA Container Toolkit isn't set up. {}",
+                        NVIDIA_DRIVER_MISSING_FIX,
+                    )
 
             return False
 
@@ -298,9 +296,7 @@ def _test_hwaccel_functionality(
             stderr_text = e.stderr.decode("utf-8", "ignore").strip()
             if stderr_text:
                 logger.warning("FFmpeg output captured before the hang (last 15 lines follow):")
-                for line in stderr_text.splitlines()[-15:]:
-                    if line.strip():
-                        logger.warning("  {}", line.rstrip())
+                _log_last_lines(stderr_text)
         if hwaccel == "vaapi" and device_path:
             logger.warning(
                 "To diagnose the hang, run this inside the container: "

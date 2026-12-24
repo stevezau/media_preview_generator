@@ -6,8 +6,9 @@ Sub-modules:
   composes the helpers below into the GPU list used by worker
   configuration and the web UI.
 * :mod:`.enumeration`         — platform-specific GPU enumeration
-  (Linux DRM, Apple system_profiler, WSL2 detection, lspci / PCI
-  resolvers, :func:`get_gpu_name`, driver→vendor map).
+  (Linux DRM, Apple system_profiler, WSL2 detection, lspci,
+  :func:`get_gpu_name`, driver→vendor map).
+* :mod:`.pci`                 — PCI addresses of GPUs.
 * :mod:`.ffmpeg_capabilities` — FFmpeg version gating + hwaccel
   availability helpers.
 * :mod:`.vaapi_probe`         — lru-cached ``vainfo`` driver string
@@ -40,7 +41,6 @@ from .enumeration import (  # noqa: F401
     _get_gpu_devices,
     _get_gpu_vendor_from_driver,
     _get_lspci_device_name_for_pci_address,
-    _get_pci_address_from_drm_device,
     _is_wsl2,
     _log_system_info,
     _parse_lspci_gpu_name,

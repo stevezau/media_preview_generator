@@ -63,3 +63,19 @@ def test_a_hang_names_the_card_that_was_tested(monkeypatch, records):
     assert detect._test_hwaccel_functionality("cuda", cuda_device_index="1") is False
 
     assert any("timed out after 20s on cuda:1." in r["message"] for r in records)
+
+
+@pytest.mark.parametrize(
+    ("hwaccel", "kwargs", "device"),
+    [("cuda", {"cuda_device_index": "1"}, "cuda:1"), ("vaapi", {}, "the default device")],
+)
+def test_a_failed_test_logs_ffmpegs_own_last_lines_as_warnings(monkeypatch, records, hwaccel, kwargs, device):
+    stderr = "".join(f"line {i}\n" for i in range(20)).encode() + b"Cannot load libnvcuvid.so.1\n"
+    monkeypatch.setattr(detect.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 1, b"", stderr))
+
+    assert detect._test_hwaccel_functionality(hwaccel, **kwargs) is False
+
+    warnings = [r["message"] for r in records if r["level"].name == "WARNING"]
+    assert f"test failed on {device} (exit code 1)" in warnings[0]
+    assert warnings[-1].strip() == "Cannot load libnvcuvid.so.1"
+    assert not any(line.strip() == "line 5" for line in warnings)
