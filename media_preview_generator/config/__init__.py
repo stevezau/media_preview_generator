@@ -178,7 +178,7 @@ class Config:
     # A scan that picked libraries on several servers: each server's library ids (server id -> ids). None = the
     # job is pinned to one server or scans every library.
     library_ids_by_server: dict[str, list[str]] | None = None
-    # Exclude paths: list of {"value": str, "type": "path"|"regex"}; path = prefix match, regex = full match
+    # Exclude paths: list of {"value": str, "type": "path"|"regex"}; path = prefix match, regex = found anywhere in the path
     exclude_paths: list[dict[str, str]] | None = None
     # When a job is pinned to one configured media-server (via the Schedules
     # picker, manual scan, or per-server webhook URL), the dispatcher drops

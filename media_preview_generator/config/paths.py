@@ -155,13 +155,13 @@ def _path_matches_prefix(path: str, prefix: str) -> bool:
 
     Both sides are Unicode-NFC normalised before comparison so paths
     differing only in Unicode normal form (HFS+ NFD vs Linux/typed NFC)
-    still match.
+    still match. A prefix of ``/`` matches every absolute path.
     """
     norm = _normalize_prefix(prefix)
     if not norm:
         return False
     path = unicodedata.normalize("NFC", (path or "").strip().replace("\\", "/"))
-    return path == norm or path.startswith(norm + "/")
+    return path == norm or path.startswith(norm.rstrip("/") + "/")
 
 
 def path_after_prefix(path: str, prefix: str) -> str:
@@ -172,6 +172,27 @@ def path_after_prefix(path: str, prefix: str) -> str:
     """
     depth = prefix.rstrip("/").count("/") + 1
     return "".join(f"/{part}" for part in path.split("/")[depth:])
+
+
+def swap_prefix(path: str, from_prefix: str, to_prefix: str) -> str | None:
+    """Replace the folder ``from_prefix`` at the start of ``path`` with ``to_prefix``.
+
+    The two are compared composed (NFC), but the rest of the path keeps the spelling it has in ``path``: a file copied
+    from macOS is stored decomposed (NFD) and only opens under that name.
+
+    Args:
+        path: An absolute path, with either kind of slash.
+        from_prefix: The folder to replace, as the user typed it.
+        to_prefix: The folder to put there, as the user typed it.
+
+    Returns:
+        The path with forward slashes, or None when ``path`` isn't ``from_prefix`` or inside it.
+    """
+    if not _path_matches_prefix(path, from_prefix):
+        return None
+    base = to_prefix.replace("\\", "/").rstrip("/")
+    rest = path_after_prefix(path.strip().replace("\\", "/"), _normalize_prefix(from_prefix)).lstrip("/")
+    return f"{base}/{rest}" if rest else (base or "/")
 
 
 def normalize_exclude_paths(
@@ -206,6 +227,10 @@ def is_path_excluded(
 ) -> bool:
     """Return True if local_path is excluded by any rule (path prefix or regex).
 
+    Rule and path are compared composed (NFC), so an accented folder matches whichever way the disk stores its name.
+    A path rule of ``/`` matches nothing: it would turn the server off for every file, which is what the server's own
+    switch is for.
+
     Args:
         local_path: Resolved local file path (as this app sees it).
         exclude_paths: List of {"value": str, "type": "path"|"regex"} from normalize_exclude_paths.
@@ -216,9 +241,7 @@ def is_path_excluded(
     """
     if not local_path or not exclude_paths:
         return False
-    path = os.path.normpath((local_path or "").strip()).replace("\\", "/")
-    if not path:
-        return False
+    path = unicodedata.normalize("NFC", os.path.normpath(local_path.strip()).replace("\\", "/"))
     for entry in exclude_paths:
         value = (entry.get("value") or "").strip()
         kind = (entry.get("type") or "path").strip().lower()
@@ -226,7 +249,7 @@ def is_path_excluded(
             continue
         if kind == "regex":
             try:
-                if re.search(value, path):
+                if re.search(unicodedata.normalize("NFC", value), path):
                     return True
             except re.error:
                 logger.warning(
@@ -237,10 +260,8 @@ def is_path_excluded(
                 )
                 continue
         else:
-            prefix = os.path.normpath(value).replace("\\", "/").rstrip("/")
-            if not prefix:
-                continue
-            if path == prefix or path.startswith(prefix + "/"):
+            prefix = _normalize_prefix(os.path.normpath(value))
+            if prefix != "/" and _path_matches_prefix(path, prefix):
                 return True
     return False
 
@@ -295,8 +316,8 @@ def path_to_canonical_local(path: str, path_mappings: list[dict[str, Any]]) -> s
 
     Uses the first matching mapping: the server prefix (``remote_prefix``,
     or legacy ``plex_prefix``) or any webhook_prefix is replaced by
-    local_prefix. If no mapping matches, the path is returned unchanged
-    (treated as already local).
+    local_prefix, and the rest of the path keeps its own spelling. If no
+    mapping matches, the path is returned unchanged (treated as already local).
 
     Args:
         path: Absolute path as seen by Plex, webhook, or this app.
@@ -308,20 +329,16 @@ def path_to_canonical_local(path: str, path_mappings: list[dict[str, Any]]) -> s
     """
     if not path or not path_mappings:
         return path or ""
-    path = (path or "").strip().replace("\\", "/")
-    # _path_matches_prefix compares in NFC, so slice the NFC form: an NFD path has a different length.
-    nfc_path = unicodedata.normalize("NFC", path)
+    path = path.strip().replace("\\", "/")
     for m in path_mappings:
-        plex_prefix = _normalize_prefix(m.get("remote_prefix") or m.get("plex_prefix") or "")
-        local_prefix = _normalize_prefix(m.get("local_prefix") or "")
-        if plex_prefix and _path_matches_prefix(path, plex_prefix):
-            rest = nfc_path[len(plex_prefix) :].lstrip("/")
-            return f"{local_prefix.rstrip('/')}/{rest}" if rest else (local_prefix or "/")
-        for wp in m.get("webhook_prefixes") or []:
-            wp = _normalize_prefix(wp)
-            if wp and _path_matches_prefix(path, wp):
-                rest = nfc_path[len(wp) :].lstrip("/")
-                return f"{local_prefix.rstrip('/')}/{rest}" if rest else (local_prefix or "/")
+        local_prefix = m.get("local_prefix") or ""
+        if not local_prefix:
+            continue
+        server_prefix = m.get("remote_prefix") or m.get("plex_prefix") or ""
+        for prefix in (server_prefix, *(m.get("webhook_prefixes") or [])):
+            mapped = swap_prefix(path, prefix, local_prefix)
+            if mapped is not None:
+                return mapped
     return path
 
 
@@ -353,19 +370,14 @@ def expand_path_mapping_candidates(path: str, path_mappings: list[dict[str, Any]
 
     candidates = [cleaned_path]
     seen = {cleaned_path}
-    nfc_path = unicodedata.normalize("NFC", cleaned_path)
 
     def _add_mapped_candidate(source_prefix: str, target_prefix: str) -> None:
-        source = _normalize_prefix(source_prefix)
-        target = _normalize_prefix(target_prefix)
-        if not source or not target:
+        if not target_prefix:
             return
-        if not _path_matches_prefix(cleaned_path, source):
+        mapped = swap_prefix(cleaned_path, source_prefix, target_prefix)
+        if mapped is None:
             return
-        own_rest = path_after_prefix(cleaned_path, source)
-        own_target = target_prefix.replace("\\", "/").rstrip("/")
-        for base, rest in ((own_target, own_rest), (target.rstrip("/"), nfc_path[len(source) :])):
-            candidate = f"{base}/{rest.lstrip('/')}" if rest.strip("/") else (base or "/")
+        for candidate in (mapped, unicodedata.normalize("NFC", mapped)):
             for form in (candidate, windows_native_path(target_prefix, candidate)):
                 if form and form not in seen:
                     seen.add(form)
