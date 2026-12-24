@@ -4,7 +4,7 @@ The banner is the only place an operator sees *which* token the app actually
 uses. Issue #263: a user set ``WEB_AUTH_TOKEN`` but the generic banner still
 pointed at auth.json, making it look like the env var was ignored. These tests
 pin the banner to the real token source for every combination of
-(env var set?) × (auth.json present?).
+(env var set?) × (auth.json present?), and the warnings about sign-in settings.
 """
 
 import json
@@ -127,3 +127,53 @@ class TestStartupBanner:
         assert "authentication DISABLED" in out
         assert "****abcd" not in out
         assert "Token:" not in out
+
+
+class TestSignInSettingWarnings:
+    @pytest.fixture
+    def warnings(self, mock_auth_config, monkeypatch):
+        """Everything the banner logs at WARNING for the given environment."""
+
+        def _warnings(**env: str) -> list[str]:
+            monkeypatch.delenv("AUTH_METHOD", raising=False)
+            monkeypatch.setenv("WEB_AUTH_TOKEN", "env-secret-token-abcd")
+            for name, value in env.items():
+                monkeypatch.setenv(name, value)
+            from media_preview_generator.web.auth import log_token_on_startup
+
+            lines: list[str] = []
+            sink_id = logger.add(lines.append, format="{message}", level="WARNING")
+            try:
+                log_token_on_startup()
+            finally:
+                logger.remove(sink_id)
+            return lines
+
+        return _warnings
+
+    def test_an_unknown_auth_method_is_named(self, warnings):
+        lines = warnings(AUTH_METHOD="Proxxy")
+
+        assert len(lines) == 1
+        assert "'Proxxy'" in lines[0]
+        assert "internal, proxy or external" in lines[0]
+
+    @pytest.mark.parametrize("method", ["", "   ", "internal", " Proxy "])
+    def test_a_known_or_blank_auth_method_is_not(self, warnings, method):
+        assert warnings(AUTH_METHOD=method) == []
+
+    def test_a_short_env_token_is_named_and_never_shown(self, warnings):
+        lines = warnings(WEB_AUTH_TOKEN="abc1234")
+
+        assert len(lines) == 1
+        assert "WEB_AUTH_TOKEN is shorter than 8 characters" in lines[0]
+        assert "1234" not in lines[0]
+
+    def test_an_eight_character_env_token_is_long_enough(self, warnings):
+        assert warnings(WEB_AUTH_TOKEN="abc12345") == []
+
+    def test_a_short_env_token_shows_no_characters_in_the_banner(self, mock_auth_config, monkeypatch):
+        monkeypatch.setenv("WEB_AUTH_TOKEN", "abc1234")
+        from media_preview_generator.web.auth import log_token_on_startup
+
+        assert "1234" not in _capture_banner(log_token_on_startup)

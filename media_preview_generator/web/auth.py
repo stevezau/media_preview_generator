@@ -23,8 +23,9 @@ AUTH_FILE = os.path.join(CONFIG_DIR, "auth.json")
 AUTH_METHOD_INTERNAL = "internal"
 AUTH_METHOD_EXTERNAL = "external"
 AUTH_METHOD_PROXY = "proxy"
+_AUTH_METHODS = (AUTH_METHOD_INTERNAL, AUTH_METHOD_PROXY, AUTH_METHOD_EXTERNAL)
 
-# The shortest access token the app saves. WEB_AUTH_TOKEN may be shorter.
+# The shortest access token the app saves. WEB_AUTH_TOKEN may be shorter; the start-up log then warns about it.
 MIN_TOKEN_LENGTH = 8
 
 DEFAULT_PROXY_SECRET_HEADER = "X-MPG-Proxy-Secret"
@@ -349,10 +350,12 @@ def get_auth_method() -> str:
         'internal' (default), 'external' (no sign-in at all: a proxy or VPN guards every route), or 'proxy'
         (the proxy's user header signs a request in when it also carries AUTH_PROXY_SECRET).
     """
-    method = os.environ.get("AUTH_METHOD", AUTH_METHOD_INTERNAL).lower().strip()
-    if method in (AUTH_METHOD_EXTERNAL, AUTH_METHOD_PROXY):
-        return method
-    return AUTH_METHOD_INTERNAL
+    method = _auth_method_setting().lower()
+    return method if method in _AUTH_METHODS else AUTH_METHOD_INTERNAL
+
+
+def _auth_method_setting() -> str:
+    return os.environ.get("AUTH_METHOD", "").strip()
 
 
 def is_auth_external() -> bool:
@@ -564,10 +567,18 @@ def setup_or_auth_required(f):
 
 
 def log_token_on_startup() -> None:
-    """Log how to sign in.
+    """Log how to sign in, and any sign-in setting that isn't doing what it looks like.
 
     Tokens are never logged in full. With AUTH_METHOD=external there is none to log.
     """
+    auth_method = _auth_method_setting()
+    if auth_method and auth_method.lower() not in _AUTH_METHODS:
+        logger.warning(
+            "AUTH_METHOD is set to {!r}, which isn't a sign-in method, so the app uses its own sign-in page. "
+            "Set it to internal, proxy or external.",
+            auth_method,
+        )
+
     if is_auth_external():
         logger.warning("=" * 60)
         logger.warning("AUTH_METHOD=external: built-in authentication DISABLED")
@@ -596,6 +607,12 @@ def log_token_on_startup() -> None:
     logger.info("Token: {}", mask_token(token))
     if is_token_env_controlled():
         logger.info("Source: WEB_AUTH_TOKEN environment variable (this overrides the saved token).")
+        if len(token) < MIN_TOKEN_LENGTH:
+            logger.warning(
+                "WEB_AUTH_TOKEN is shorter than {} characters, which is easy to guess. Use a longer one, for example "
+                "from: openssl rand -hex 16",
+                MIN_TOKEN_LENGTH,
+            )
         saved = _saved_token()
         if saved and saved != token:
             logger.warning(
