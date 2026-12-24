@@ -2,11 +2,13 @@
  * autosave.js — "save as you type" binding for settings pages.
  *
  * Saves each control of a page as it changes, so the page needs no Save button.
- * Each form control is bound to the appropriate event for its type
- * (toggles/selects/sliders fire on `change`, text inputs fire on blur
- * with a debounced `input` fallback, etc.), and all save calls for a
- * given container are serialised via a Promise chain so rapid edits
- * never race.
+ * Every control saves on the native `change` event, which fires only when
+ * the user changed something; text inputs also have a debounced `input`
+ * fallback. All save calls for a given container are serialised via a
+ * Promise chain so rapid edits never race.
+ *
+ * A control that saves itself, or holds nothing this page saves, carries
+ * `data-no-autosave`, on itself or on any element around it.
  *
  * Usage:
  *
@@ -42,6 +44,7 @@
                 pendingControls: new Set(),
                 lastSavedAt: null,
                 lastError: null,
+                container,
                 saveFn: null,
                 indicator: null,
             };
@@ -76,9 +79,8 @@
             case 'radio':
             case 'range':
             case 'color':
-                return 'instant';
             case 'number':
-                return 'number';
+                return 'instant';
             case 'hidden':
             case 'button':
             case 'submit':
@@ -86,20 +88,6 @@
             case 'file':
             case 'image':
                 return 'ignore';
-            // text-ish
-            case '':
-            case 'text':
-            case 'search':
-            case 'url':
-            case 'email':
-            case 'tel':
-            case 'password':
-            case 'date':
-            case 'datetime-local':
-            case 'time':
-            case 'month':
-            case 'week':
-                return 'text';
             default:
                 return 'text';
         }
@@ -122,9 +110,7 @@
     function _triggerSave(container) {
         const state = _getState(container);
         if (_stopped || !state.saveFn) return;
-        const controls = Array.from(state.pendingControls);
-        state.pendingControls.clear();
-        _markControls(controls, 'saving');
+        _markControls(state.pendingControls, 'saving');
 
         // Chain off the previous save (catch to break error propagation)
         // so we serialize per-container and never lose a later edit to an
@@ -132,6 +118,9 @@
         const saveId = (state.saveCounter = (state.saveCounter || 0) + 1);
         state.savePromise = state.savePromise.catch(() => {}).then(async () => {
             _render(state, 'saving');
+            // Taken only now, so a save queued behind a failed one also covers the controls that one gave back.
+            const controls = Array.from(state.pendingControls);
+            state.pendingControls.clear();
             try {
                 await state.saveFn();
                 state.lastSavedAt = new Date();
@@ -147,6 +136,7 @@
             } catch (err) {
                 console.error('Auto-save failed:', err);
                 state.lastError = err;
+                controls.forEach((el) => state.pendingControls.add(el));
                 _markControls(controls, 'error');
                 _render(state, 'error');
             }
@@ -221,9 +211,7 @@
                 if (link) {
                     link.addEventListener('click', function (e) {
                         e.preventDefault();
-                        if (state._retryContainer) {
-                            _triggerSave(state._retryContainer);
-                        }
+                        _triggerSave(state.container);
                     });
                 }
                 console.warn('Auto-save error state:', msg);
@@ -264,26 +252,18 @@
         const state = _getState(container);
         state.saveFn = opts.saveFn;
         state.indicator = indicator;
-        state._retryContainer = container;
 
         const skip = opts.skipSelectors || [];
 
         function bindOne(el) {
             if (el.dataset.autosaveBound === '1') return;
-            if (_elementMatchesAny(el, skip)) return;
+            if (el.closest('[data-no-autosave]') || _elementMatchesAny(el, skip)) return;
             const kind = _classifyControl(el);
             if (kind === 'ignore') return;
 
-            if (kind === 'instant') {
-                el.addEventListener('change', () => _flushAndTriggerSave(container, el));
-            } else if (kind === 'number') {
-                el.addEventListener('change', () => _flushAndTriggerSave(container, el));
-                el.addEventListener('blur', () => _flushAndTriggerSave(container, el));
-            } else {
-                // Text-like: save on blur (primary), with a debounced
-                // input-event fallback so users who never blur still
-                // get their changes persisted.
-                el.addEventListener('blur', () => _flushAndTriggerSave(container, el));
+            el.addEventListener('change', () => _flushAndTriggerSave(container, el));
+            if (kind === 'text') {
+                // For users who type and never leave the field.
                 el.addEventListener('input', () => _debouncedTriggerSave(container, el));
             }
             el.dataset.autosaveBound = '1';

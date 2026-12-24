@@ -4132,7 +4132,7 @@ async function refreshBackupsPanel() {
                 ? `
                     <div class="backup-controls">
                         <span class="backup-count">${countNoun(backups.length, 'backup')}</span>
-                        <select id="${selectId}" class="form-select form-select-sm"
+                        <select id="${selectId}" class="form-select form-select-sm" data-no-autosave
                                 aria-label="Backup for ${escapeHtml(f.name)}">
                             ${backups.map((b) => {
                                 const unreadable = b.readable === false;
@@ -4201,6 +4201,8 @@ async function _initBackupRetentionControls() {
         input.dispatchEvent(new Event('input', { bubbles: true }));
     };
     fields.forEach(([input]) => {
+        // Saved here; auto-save must leave them alone. Set before the first await, so before auto-save binds.
+        input.setAttribute('data-no-autosave', '');
         input.disabled = true;
         show(input, '');
     });

@@ -97,7 +97,7 @@
                         <strong>Publish to which server?</strong>
                         <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About publishing to one server" data-explain-title="Publish to which server?" data-explain-template="infoWebhookServerScopeTpl"><i class="bi bi-info-circle"></i></button>
                     </label>
-                    <select class="form-select form-select-sm" id="webhookServerScope">
+                    <select class="form-select form-select-sm" id="webhookServerScope" data-no-autosave>
                         <option value="">All servers that have the file</option>
                     </select>
                     <template id="infoWebhookServerScopeTpl">
@@ -135,7 +135,7 @@
                     <div class="tab-pane fade{% if loop.first %} show active{% endif %}" id="tab-{{ app[0] }}" role="tabpanel">
                         <label class="form-label" for="{{ app[0] }}Url">{{ app[1] }} Webhook URL</label>
                         <div class="input-group mb-1">
-                            <input type="text" class="form-control webhook-url" id="{{ app[0] }}Url" readonly>
+                            <input type="text" class="form-control webhook-url" id="{{ app[0] }}Url" readonly data-no-autosave>
                             <button class="btn btn-outline-secondary" type="button" onclick="copyUrl('{{ app[0] }}Url')" aria-label="Copy {{ app[1] }} webhook URL" title="Copy {{ app[1] }} webhook URL">
                                 <i class="bi bi-clipboard"></i>
                             </button>
@@ -182,7 +182,7 @@
 
                 <label class="form-label" for="customUrl">Custom webhook URL</label>
                 <div class="input-group mb-2">
-                    <input type="text" class="form-control webhook-url" id="customUrl" readonly>
+                    <input type="text" class="form-control webhook-url" id="customUrl" readonly data-no-autosave>
                     <button class="btn btn-outline-secondary" type="button" onclick="copyUrl('customUrl')" aria-label="Copy custom webhook URL" title="Copy custom webhook URL">
                         <i class="bi bi-clipboard"></i>
                     </button>
@@ -432,19 +432,13 @@ document.addEventListener('DOMContentLoaded', function() {
     });
     document.getElementById('webhookEnabled').addEventListener('change', _syncWebhookHeaderPill);
 
-    // Auto-save: any stateful control inside #pane-triggers that isn't
-    // explicitly skipped kicks a debounced save through saveWebhookSettings.
+    // Auto-save: any control inside #pane-triggers without data-no-autosave
+    // saves through saveWebhookSettings.
     if (typeof window.bindAutoSave === 'function') {
         window.bindAutoSave({
             containerSelector: '#pane-triggers',
             saveFn: saveWebhookSettings,
             indicatorId: 'saveStatusIndicator',
-            skipSelectors: [
-                '#sonarrUrl',
-                '#radarrUrl',
-                '#sportarrUrl',
-                '#customUrl',
-            ],
         });
     }
 });
