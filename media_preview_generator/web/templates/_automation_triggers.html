@@ -283,7 +283,6 @@
                         <p class="help">Turn off to pause every incoming webhook without losing their settings.</p>
                     </div>
                     <div class="r">
-                        <span class="pill ok" id="webhookStatePill"><i class="bi bi-check-circle-fill"></i> On</span>
                         <div class="form-check form-switch m-0 p-0">
                             <input class="form-check-input m-0" type="checkbox" id="webhookEnabled" checked>
                         </div>
@@ -431,7 +430,7 @@ document.addEventListener('DOMContentLoaded', function() {
     document.getElementById('webhookDelay').addEventListener('input', function() {
         document.getElementById('delayValue').textContent = this.value;
     });
-    document.getElementById('webhookEnabled').addEventListener('change', _syncWebhookStatePills);
+    document.getElementById('webhookEnabled').addEventListener('change', _syncWebhookHeaderPill);
 
     // Auto-save: any stateful control inside #pane-triggers that isn't
     // explicitly skipped kicks a debounced save through saveWebhookSettings.
@@ -450,26 +449,21 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 });
 
-// The header chip and the settings pill both mirror the master switch so the state is visible without scrolling.
-function _syncWebhookStatePills() {
+// The page header's pill mirrors the master switch, so the state is visible without scrolling.
+function _syncWebhookHeaderPill() {
     var on = document.getElementById('webhookEnabled').checked;
-    var cls = 'pill ' + (on ? 'ok' : 'warn');
-    var html = on
-        ? '<i class="bi bi-check-circle-fill"></i> '
-        : '<i class="bi bi-pause-circle-fill"></i> ';
-    ['webhookStatePill', 'automationWebhookPill'].forEach(function(id) {
-        var el = document.getElementById(id);
-        if (!el) return;
-        el.className = cls + (id === 'automationWebhookPill' ? ' header-pill' : '');
-        el.innerHTML = html + (id === 'automationWebhookPill' ? (on ? 'Webhooks on' : 'Webhooks paused') : (on ? 'On' : 'Paused'));
-    });
+    var pill = document.getElementById('automationWebhookPill');
+    pill.className = 'pill header-pill ' + (on ? 'ok' : 'warn');
+    pill.innerHTML = on
+        ? '<i class="bi bi-check-circle-fill"></i> Webhooks on'
+        : '<i class="bi bi-pause-circle-fill"></i> Webhooks paused';
 }
 
 async function loadWebhookSettings() {
     try {
         const data = await apiGet('/api/settings');
         document.getElementById('webhookEnabled').checked = data.webhook_enabled !== false;
-        _syncWebhookStatePills();
+        _syncWebhookHeaderPill();
         document.getElementById('webhookDelay').value = data.webhook_delay || 60;
         document.getElementById('delayValue').textContent = data.webhook_delay || 60;
         if (data.webhook_secret && data.webhook_secret !== '****') {
