@@ -24,7 +24,13 @@ from typing import Any, NamedTuple, cast
 
 from loguru import logger
 
-from .decide import DecisionStatus, TypeDecision, story_chapter_ms
+from .decide import (
+    KNOWN_PICTURES_REASON,
+    KNOWN_TITLES_REASON,
+    DecisionStatus,
+    TypeDecision,
+    story_chapter_ms,
+)
 from .models import (
     CREDITS_ROLL_DETAIL,
     NAME_SHOWN_DETAILS,
@@ -184,6 +190,7 @@ _SCHEMA = (
         settings_fingerprint TEXT NOT NULL,
         decided_at TEXT NOT NULL,
         decided_by TEXT NOT NULL DEFAULT '[]',
+        told_by_others INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (file_id, type))""",
     # markers_hash and verified_at are no longer written (always NULL); the columns stay until a schema bump.
     """CREATE TABLE IF NOT EXISTS publish_state (
@@ -582,6 +589,7 @@ class DecisionRow:
 
     ``decided_by`` is what the *proposed* marker was based on (empty when the row proposes nothing): the Inspector's
     editor shows it before the user overrides the proposal, and a proposal never reaches the ``markers`` table.
+    ``told_by_others`` is the decision's (:class:`~.decide.TypeDecision`).
     """
 
     type: MarkerType
@@ -592,6 +600,7 @@ class DecisionRow:
     settings_fingerprint: str
     decided_at: str
     decided_by: tuple[str, ...] = ()
+    told_by_others: bool = False
 
 
 def _same_identity_on_disk(path: str, size: int, mtime_ns: int) -> bool:
@@ -904,6 +913,7 @@ class MarkerStore:
             self._add_original_title_column(conn)
             self._add_card_ends_column(conn)
             self._add_share_identity_columns(conn)
+            self._add_told_by_others_column(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (str(current),),
@@ -943,6 +953,19 @@ class MarkerStore:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_theintrodb_shares_tidb "
             "ON theintrodb_shares(tidb_tvdb, tidb_season, tidb_episode)"
+        )
+
+    @staticmethod
+    def _add_told_by_others_column(conn: sqlite3.Connection) -> None:
+        """Add ``decisions.told_by_others`` to a database made before it existed (on open, like the above). Until then
+        only the start of the reason said it, so the stored decisions get it from there."""
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(decisions)")}
+        if "told_by_others" in columns:
+            return
+        conn.execute("ALTER TABLE decisions ADD COLUMN told_by_others INTEGER NOT NULL DEFAULT 0")
+        conn.execute(
+            "UPDATE decisions SET told_by_others=1 WHERE type=? AND (reason LIKE ? OR reason LIKE ?)",
+            (MarkerType.INTRO.value, f"{KNOWN_TITLES_REASON}%", f"{KNOWN_PICTURES_REASON}%"),
         )
 
     def _backup_before_migrating(self) -> None:
@@ -1531,19 +1554,19 @@ class MarkerStore:
             files.setdefault(path, (path, r["duration_ms"], []))[2].append(_candidate(r))
         return list(files.values())
 
-    def season_intros(self, season_key: str) -> list[tuple[str, Marker, str]]:
+    def season_intros(self, season_key: str) -> list[tuple[str, Marker, bool]]:
         """The intros decided for a season's files, read at once.
 
         Args:
             season_key: The season's key (``files.season_key``).
 
         Returns:
-            Path, intro and the decision's reason of each file that has one, sorted by path; files missing from disk are
-            left out.
+            Path, intro and whether other episodes told it (``TypeDecision.told_by_others``) of each file that has one,
+            sorted by path; files missing from disk are left out.
         """
         with self._reading() as conn:
             rows = conn.execute(
-                "SELECT f.canonical_path, m.start_ms, m.end_ms, m.decided_by, m.locked, d.reason FROM files f "
+                "SELECT f.canonical_path, m.start_ms, m.end_ms, m.decided_by, m.locked, d.told_by_others FROM files f "
                 "JOIN markers m ON m.file_id = f.id AND m.type=? "
                 "LEFT JOIN decisions d ON d.file_id = f.id AND d.type = m.type "
                 "WHERE f.season_key=? AND f.missing_since IS NULL ORDER BY f.canonical_path, m.start_ms",
@@ -1559,7 +1582,7 @@ class MarkerStore:
                     tuple(json.loads(r["decided_by"])),
                     bool(r["locked"]),
                 ),
-                r["reason"] or "",
+                bool(r["told_by_others"]),
             )
             for r in rows
         ]
@@ -1964,7 +1987,7 @@ class MarkerStore:
                 proposed = d.proposed
                 conn.execute(
                     "INSERT OR REPLACE INTO decisions (file_id, type, status, reason, proposed_start_ms, proposed_end_ms, "
-                    "settings_fingerprint, decided_at, decided_by) VALUES (?,?,?,?,?,?,?,?,?)",
+                    "settings_fingerprint, decided_at, decided_by, told_by_others) VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (
                         file_id,
                         mtype.value,
@@ -1975,6 +1998,7 @@ class MarkerStore:
                         settings_fingerprint,
                         now,
                         json.dumps(list(proposed.decided_by) if proposed else []),
+                        int(d.told_by_others),
                     ),
                 )
                 if locked:
@@ -2136,6 +2160,7 @@ class MarkerStore:
                 r["settings_fingerprint"],
                 r["decided_at"],
                 tuple(json.loads(r["decided_by"] or "[]")),
+                bool(r["told_by_others"]),
             )
             for r in rows
         }

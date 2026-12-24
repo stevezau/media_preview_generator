@@ -2135,7 +2135,7 @@ def opening_plays_later(
     return len(later) >= MIN_SEASON_OPENINGS
 
 
-def _tells_others(marker: Marker, reason: str) -> bool:
+def _tells_others(marker: Marker, told_by_others: bool) -> bool:
     """Whether an episode's intro can tell another's (:func:`known_titles`).
 
     One a user set or two sources agree on does, as does an intro chapter. Season audio's own word, a server's agreeing
@@ -2145,7 +2145,7 @@ def _tells_others(marker: Marker, reason: str) -> bool:
     """
     if marker.locked:
         return True
-    if is_carried_over(marker) or reason.startswith((KNOWN_TITLES_REASON, KNOWN_PICTURES_REASON)):
+    if is_carried_over(marker) or told_by_others:
         return False
     if (
         marker.start_ms >= MIN_OPENING_SCENE_S * 1000
@@ -2166,8 +2166,8 @@ def _intros_known(ctx: PipelineContext, rec: FileRecord) -> Iterator[tuple[tuple
         found = {
             path: marker
             for folder in dict.fromkeys(os.path.dirname(path) for path in files)
-            for path, marker, reason in ctx.store.season_intros(folder)
-            if _tells_others(marker, reason)
+            for path, marker, told_by_others in ctx.store.season_intros(folder)
+            if _tells_others(marker, told_by_others)
         }
         numbered = [(episode, path) for path in files if path in found and (episode := season_and_episode(path))]
         for episode, path in sorted(numbered, key=lambda e: (abs(e[0][1] - own[1]), e)):

@@ -388,7 +388,8 @@ def part_edges_ms(duration_ms: int, parts: int) -> list[tuple[int, int]]:
 class TypeDecision:
     """Decision for one marker type.
 
-    ``markers`` is the type's answer, in start order: empty unless DECIDED.
+    ``markers`` is the type's answer, in start order: empty unless DECIDED. ``told_by_others`` says it is an intro taken
+    from other episodes' intros, which tells no further episode (``audio.season.known_titles``).
     """
 
     type: MarkerType
@@ -396,6 +397,7 @@ class TypeDecision:
     markers: tuple[Marker, ...]
     proposed: Marker | None
     reason: str
+    told_by_others: bool = False
 
 
 def resolve_end_ms(candidate: Candidate, duration_ms: int) -> int:
@@ -2423,6 +2425,7 @@ def keep_published(
     changed: Iterable[Candidate],
     duration_ms: int,
     read_by: Iterable[Source] = (),
+    told_by_others: bool = False,
 ) -> TypeDecision:
     """Today's decision for a type, or the marker published before the rules changed, kept in its place.
 
@@ -2446,6 +2449,7 @@ def keep_published(
         changed: Those of them that are new or changed since the file's run began.
         duration_ms: The file's length.
         read_by: The local detectors that read this file for the type at their version now, found anything or not.
+        told_by_others: Whether the published marker came from other episodes (``TypeDecision.told_by_others``).
 
     Returns:
         ``decision``, or the kept marker decided with the reason :data:`KEPT_BEFORE_RULE_CHANGE` and today's.
@@ -2469,6 +2473,7 @@ def keep_published(
         (published,),
         None,
         f"{KEPT_BEFORE_RULE_CHANGE}; today's rules: {decision.reason}",
+        told_by_others,
     )
 
 

@@ -8,7 +8,13 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.markers import store as store_mod
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decide import (
+    KNOWN_PICTURES_REASON,
+    KNOWN_TITLES_REASON,
+    LISTED_TITLES_REASON,
+    DecisionStatus,
+    TypeDecision,
+)
 from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.store import MarkerStore
 
@@ -147,6 +153,36 @@ def test_a_database_without_the_shared_cards_gains_them_once_and_keeps_its_share
         assert store.get_end_picture(store_mod.EndPictureKey(1, 2, 0, 26_000, 0), 5) == store_mod.CachedShare(0.5, None)
     finally:
         store.close()
+
+
+def test_a_database_from_before_the_flag_learns_which_intros_other_episodes_told(tmp_path):
+    path = str(tmp_path / "markers.db")
+    raw = sqlite3.connect(path)
+    for stmt in store_mod._SCHEMA:
+        raw.execute(stmt.replace("told_by_others INTEGER NOT NULL DEFAULT 0,", ""))
+    raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '4')")
+    reasons = (KNOWN_TITLES_REASON, KNOWN_PICTURES_REASON, LISTED_TITLES_REASON)
+    for file_id, reason in enumerate(reasons, start=1):
+        raw.execute(
+            "INSERT INTO files (id, canonical_path, size, mtime_ns, duration_ms, season_key, is_movie, updated_at) "
+            "VALUES (?, ?, 100, 1, 600000, '/m', 0, '2026-09-01T00:00:00+00:00')",
+            (file_id, f"/m/S01E0{file_id}.mkv"),
+        )
+        raw.execute(
+            "INSERT INTO decisions (file_id, type, status, reason, settings_fingerprint, decided_at) "
+            "VALUES (?, 'intro', 'decided', ?, 'f', '2026-09-01T00:00:00+00:00')",
+            (file_id, f"{reason}; single source (season_audio)"),
+        )
+    raw.commit()
+    raw.close()
+
+    for _opened in range(2):
+        store = MarkerStore(path)
+        try:
+            told = [store.get_decisions(file_id)[MarkerType.INTRO].told_by_others for file_id in (1, 2, 3)]
+        finally:
+            store.close()
+        assert told == [True, True, False]
 
 
 def test_opening_a_database_twice_adds_the_original_title_once(tmp_path):

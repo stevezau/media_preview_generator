@@ -18,6 +18,8 @@ from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import fingerprint, season
 from media_preview_generator.markers.audio.matcher import IntroSegment, pair_runs
 from media_preview_generator.markers.decide import (
+    DECIDE_RULES,
+    DECIDE_RULES_VERSION,
     HEARD_OPENING_REASON,
     LATE_NAME_REASON,
     LISTED_CHAPTER_REASON,
@@ -25,16 +27,18 @@ from media_preview_generator.markers.decide import (
     LISTING_MOVED_REASON,
     DecisionStatus,
     TypeDecision,
+    kept_before_rule_change,
 )
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION
+from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.sources.server_markers import imported_detail
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import DUR, N_POINTS, Audio, Plant, noise, pts, season_spec
 from tests.markers.fakes import ready_publisher
-from tests.markers.pipeline_helpers import _ctx, _registry, _run
+from tests.markers.pipeline_helpers import _clients, _ctx, _registry, _run
 
 TITLES = 21
 ONLINE = ("introdb", "theintrodb", "skipdb")
@@ -386,7 +390,7 @@ BY_TWO = ("introdb", "season_audio")
 LENGTH_S = 12.0
 
 
-def _know(store, path: str, span: tuple[float, float], *, by=BY_TWO, locked=False, reason="sources agree") -> None:
+def _know(store, path: str, span: tuple[float, float], *, by=BY_TWO, locked=False, told_by_others=False) -> None:
     """What an earlier job decided for a file."""
     rec = store.get_file(path)
     start_ms, end_ms = (round(s * 1000) for s in span)
@@ -394,7 +398,7 @@ def _know(store, path: str, span: tuple[float, float], *, by=BY_TWO, locked=Fals
     if locked:
         store.lock_marker(rec.id, (marker,))
         return
-    decision = TypeDecision(MarkerType.INTRO, DecisionStatus.DECIDED, (marker,), None, reason)
+    decision = TypeDecision(MarkerType.INTRO, DecisionStatus.DECIDED, (marker,), None, "sources agree", told_by_others)
     store.save_decisions(rec.id, {MarkerType.INTRO: decision}, settings_fingerprint="f")
 
 
@@ -452,19 +456,19 @@ class TestKnownTitles:
         assert _intro(store, paths[0]) == []
 
     @pytest.mark.parametrize(
-        ("length_s", "by", "locked", "reason", "counts"),
+        ("length_s", "by", "locked", "told_by_others", "counts"),
         [
-            (12.0, ("chapters",), False, "single source", True),
-            (12.0, ("season_audio",), False, "single source", False),
-            (12.0, ("season_audio",), True, "locked", True),
-            (24.0, ("season_audio",), False, "single source", True),
-            (24.0, ("season_audio",), False, season.KNOWN_TITLES_REASON + "; single source", False),
-            (5.0, ("chapters",), False, "single source", False),
-            (12.0, ("season_audio", "server_markers"), False, "sources agree", False),
-            (12.0, ("theintrodb", "server_markers"), False, "sources agree", True),
-            (12.0, ("season_audio_previous",), False, "single source", False),
-            (24.0, ("carried_over",), False, "carried over", False),
-            (24.0, ("carried_over",), True, "locked", True),
+            (12.0, ("chapters",), False, False, True),
+            (12.0, ("season_audio",), False, False, False),
+            (12.0, ("season_audio",), True, False, True),
+            (24.0, ("season_audio",), False, False, True),
+            (24.0, ("season_audio",), False, True, False),
+            (5.0, ("chapters",), False, False, False),
+            (12.0, ("season_audio", "server_markers"), False, False, False),
+            (12.0, ("theintrodb", "server_markers"), False, False, True),
+            (12.0, ("season_audio_previous",), False, False, False),
+            (24.0, ("carried_over",), False, False, False),
+            (24.0, ("carried_over",), True, False, True),
         ],
         ids=[
             "chapters",
@@ -480,19 +484,19 @@ class TestKnownTitles:
             "carried-over-set-by-hand",
         ],
     )
-    def test_which_intros_count(self, store, episodes, length_s, by, locked, reason, counts):
+    def test_which_intros_count(self, store, episodes, length_s, by, locked, told_by_others, counts):
         """One told by others this way isn't proof for the next, or one wrong intro would spread through the show."""
         paths = episodes(*SIX)
         at_the_start = EVERYWHERE | {2: 0.0, 3: 12.0}
-        _show(store, paths, at_the_start, length_s=length_s, by=by, locked=locked, reason=reason)
+        _show(store, paths, at_the_start, length_s=length_s, by=by, locked=locked, told_by_others=told_by_others)
         assert bool(_intro(store, paths[0])) is counts
 
     @pytest.mark.parametrize(
-        ("reason", "found"),
-        [("single source", [(0, 12)]), (season.KNOWN_TITLES_REASON + "; single source", [])],
+        ("told_by_others", "found"),
+        [(False, [(0, 12)]), (True, [])],
         ids=["by-sound", "told-by-this-rule"],
     )
-    def test_a_short_one_after_a_scene_counts(self, store, episodes, reason, found):
+    def test_a_short_one_after_a_scene_counts(self, store, episodes, told_by_others, found):
         """Mayday's first two seasons open on the titles, which the third plays after a scene."""
         others = episodes("S02E01", "S02E02")
         paths = episodes(*SIX)
@@ -500,7 +504,7 @@ class TestKnownTitles:
         _fingerprint(store, paths, _points({e: (0.0, 0.0) for e in range(1, 7)}, length_s=LENGTH_S))
         _answers(store, paths[0])
         for path, start_s in zip(others, (20.0, 50.0), strict=True):
-            _know(store, path, (start_s, start_s + LENGTH_S), by=("season_audio",), reason=reason)
+            _know(store, path, (start_s, start_s + LENGTH_S), by=("season_audio",), told_by_others=told_by_others)
         assert _intro(store, paths[0]) == found
 
     @pytest.mark.parametrize(
@@ -690,6 +694,39 @@ class TestKnownTitles:
             _know(store, path, (at, at + LENGTH_S))
         os.utime(paths[1], (1, 1))
         assert _intro(store, paths[0]) == [(200, 212)]
+
+
+def _job(store, path: str, listed: tuple[int, int]):
+    """An ordinary job's run of a file SkipDB lists, whose season audio finds nothing. Returns the intro's decision."""
+    audio = pipeline.LocalDetectorSpec(
+        Source.SEASON_AUDIO,
+        frozenset({MarkerType.INTRO}),
+        lambda rec, **kwargs: [],
+        needs_worker=lambda file, ctx: False,
+        compared=lambda file, ctx: True,
+        version=season.SEASON_AUDIO_ANSWER_VERSION,
+    )
+    ctx = _context(store, path, detectors=(audio,))
+    ctx.clients = _clients(skipdb=LookupResult("ok", (Candidate(MarkerType.INTRO, *listed, Source.SKIPDB),)))
+    _run(ctx, path, {"plex-1": ready_publisher()}, probe=MediaProbe(DUR, ()))
+    return store.get_decisions(store.get_file(path).id)[MarkerType.INTRO]
+
+
+def test_a_borrowed_intro_kept_through_a_rule_change_still_tells_no_other_episode(store, episodes):
+    """An episode got the intro of two others, which has been corrected since. A change of the rules leaves it there,
+    and with the one other episode that has it, it mustn't pass for the two a third needs."""
+    paths = episodes(*(f"S01E{e:02}" for e in range(1, 13)))
+    _show(store, paths, dict.fromkeys(range(1, 13)) | {2: 40.0, 3: 90.0, 4: 200.0, 5: 150.0, 6: 60.0})
+    borrower, listed_with_the_recap = paths[3], (140_000, 212_000)
+    assert _job(store, borrower, listed_with_the_recap).reason.startswith(season.KNOWN_TITLES_REASON)
+    for episode in (2, 3):
+        _know(store, paths[episode - 1], (400.0, 430.0))
+    store.record_version_reruns([(borrower, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
+    assert kept_before_rule_change(_job(store, borrower, listed_with_the_recap).reason)
+
+    _know(store, paths[4], (150.0, 162.0))
+    _answers(store, paths[5])
+    assert _intro(store, paths[5]) == []
 
 
 def _listed(store, paths, at: dict[int, float | None], *, length_s=30.0, **listed: tuple[int, int]) -> None:
@@ -1031,18 +1068,16 @@ class TestListingsOffAllSeason:
         assert moved is stays
 
 
-def test_a_seasons_intros_are_read_with_what_decided_them(store, episodes):
+def test_a_seasons_intros_are_read_with_whether_other_episodes_told_them(store, episodes):
     paths = episodes(*SIX)
-    _show(store, paths, EVERYWHERE, known=(3, 2), by=("chapters",), reason="single source")
+    _show(store, paths, EVERYWHERE, known=(3, 2), by=("chapters",))
+    _know(store, paths[2], (90.0, 102.0), by=("chapters",), told_by_others=True)
     _know(store, paths[3], (60.0, 90.0), locked=True)
-    expected = [
-        (paths[1], Marker(MarkerType.INTRO, 40_000, 52_000, ("chapters",)), "single source"),
-        (paths[2], Marker(MarkerType.INTRO, 90_000, 102_000, ("chapters",)), "single source"),
-        (paths[3], Marker(MarkerType.INTRO, 60_000, 90_000, BY_TWO, locked=True)),
+    assert store.season_intros(os.path.dirname(paths[0])) == [
+        (paths[1], Marker(MarkerType.INTRO, 40_000, 52_000, ("chapters",)), False),
+        (paths[2], Marker(MarkerType.INTRO, 90_000, 102_000, ("chapters",)), True),
+        (paths[3], Marker(MarkerType.INTRO, 60_000, 90_000, BY_TWO, locked=True), False),
     ]
-    found = store.season_intros(os.path.dirname(paths[0]))
-    assert found[:2] == expected[:2]
-    assert found[2][:2] == expected[2]
 
 
 FOUR = ("S01E01", "S01E02", "S01E03", "S01E04")

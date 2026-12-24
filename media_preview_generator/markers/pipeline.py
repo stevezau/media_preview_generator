@@ -1641,10 +1641,10 @@ def _decide_by_other_episodes(
     without_listing = [c for c in others if c.type is not MarkerType.INTRO]
     alone = len(listed) == 1 and listed <= ONLINE_SOURCES
     over_a_listing = (others, without_listing) if alone else (others,)
-    for told_by, tell, against in (
-        (LISTED_TITLES_REASON, lambda: listed_titles(ctx, rec, others), (others,)),
-        (KNOWN_TITLES_REASON, lambda: known_titles(ctx, rec), over_a_listing),
-        (KNOWN_PICTURES_REASON, lambda: pictured_titles(ctx, rec), over_a_listing),
+    for told_by, tell, against, from_their_intros in (
+        (LISTED_TITLES_REASON, lambda: listed_titles(ctx, rec, others), (others,), False),
+        (KNOWN_TITLES_REASON, lambda: known_titles(ctx, rec), over_a_listing, True),
+        (KNOWN_PICTURES_REASON, lambda: pictured_titles(ctx, rec), over_a_listing, True),
     ):
         if (titles := tell()) is None:
             continue
@@ -1656,7 +1656,8 @@ def _decide_by_other_episodes(
             intro = decisions[MarkerType.INTRO]
             if intro.status is DecisionStatus.DECIDED:
                 reason = f"{told_by}; {intro.reason.removeprefix(f'{NAME_SHOWN_REASON}; ')}"
-                return {**decisions, MarkerType.INTRO: replace(intro, reason=reason)}
+                told = replace(intro, reason=reason, told_by_others=from_their_intros)
+                return {**decisions, MarkerType.INTRO: told}
     return None
 
 
@@ -1952,6 +1953,7 @@ def _keep_published_before_rule_change(
             changed=[c for c, key in of_type if key not in known],
             duration_ms=rec.duration_ms or 0,
             read_by=[spec.source for spec in _read_now(ctx, rec, mtype)],
+            told_by_others=row.told_by_others,
         )
     return out
 
@@ -2005,11 +2007,12 @@ def _decisions_changed(
     for mtype, d in decisions.items():
         row = stored.get(mtype)
         proposed = (d.proposed.start_ms, d.proposed.end_ms) if d.proposed else (None, None)
-        if row is None or (row.status, row.reason, (row.proposed_start_ms, row.proposed_end_ms)) != (
-            d.status,
-            d.reason,
-            proposed,
-        ):
+        if row is None or (
+            row.status,
+            row.reason,
+            (row.proposed_start_ms, row.proposed_end_ms),
+            row.told_by_others,
+        ) != (d.status, d.reason, proposed, d.told_by_others):
             return True
         if row.settings_fingerprint != fingerprint:
             return True

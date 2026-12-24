@@ -256,7 +256,7 @@ class TestTheSeasonStep:
     def test_one_told_by_pictures_doesnt_tell_the_next(self, store, episodes):  # noqa: F811
         paths = episodes(*SIX)
         at = _at(paths, {1: 100.0, 2: 40.0, 3: 90.0})
-        _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0}, reason=KNOWN_PICTURES_REASON + "; single source")
+        _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0}, told_by_others=True)
         assert _job(store, paths[0], film(at)).decoded == []
         assert _intro(store, paths[0]) == []
 
