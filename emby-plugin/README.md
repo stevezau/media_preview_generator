@@ -16,7 +16,7 @@ Pick the build for your Emby version: the 4.9, 4.10 and 4.11 builds aren't inter
 
 After the restart, the **Intro & Credits** tab in Media Preview Generator shows the plugin as ready for that Emby server. If Emby's plugin catalog lists the plugin, that tab's **Install** button installs it and restarts Emby.
 
-The Bridge advertises `credits_end` only on Emby 4.11.0.14 or newer when the running server's marker enum contains `CreditsEnd`. Older servers continue to use start-only credits. The existing marker store remains readable; publishing existing MPG decisions again can add the credits end without rerunning OCR.
+On Emby 4.11.0.14 or newer the plugin also writes where the credits end. For markers sent before you updated the plugin, use **Check servers** in Media Preview Generator to add it.
 
 ## Uninstall
 
