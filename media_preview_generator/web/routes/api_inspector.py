@@ -20,8 +20,9 @@ from loguru import logger
 from ..auth import api_token_required
 from . import api
 from ._helpers import MEDIA_ROOT, PATH_NOT_IN_LIBRARY, _safe_resolve_within, limiter
-from .api_bif import _get_plex_config_folder, _validate_path_under_any_server
-from .api_markers import _library_file, _library_roots, _registry, _without_secrets
+from ._paths import clean_absolute_path, library_roots, path_under_roots
+from .api_bif import _get_plex_config_folder
+from .api_markers import _library_file, _registry, _without_secrets
 
 MAX_STATUS_PATHS = 30
 MAX_SHOW_FOLDERS = 10
@@ -146,35 +147,23 @@ def inspector_show():
     paths, refused = _json_paths(MAX_SHOW_FOLDERS)
     if refused is not None:
         return refused
-    roots = _library_roots(_registry())
+    roots = library_roots(_registry())
     folders = []
     for raw in paths:
-        safe = _validate_path_under_any_server(raw, roots)
-        if safe and os.path.isdir(safe) and _safe_resolve_within(safe, MEDIA_ROOT) is not None:
+        safe = path_under_roots(raw, roots)
+        if safe is not None and os.path.isdir(safe) and _safe_resolve_within(safe, MEDIA_ROOT) is not None:
             folders.append(safe)
     if not folders:
         return jsonify({"error": "None of those folders are in a server library."}), 400
     return jsonify({"seasons": show_seasons(folders, get_marker_store())})
 
 
-def _normalized(path: object) -> str | None:
-    """An absolute, normalised path without ``..`` inside the media root; None for anything else."""
-    if not isinstance(path, str) or not path.strip() or "\x00" in path:
+def _path_in_media_root(path: object) -> str | None:
+    """The caller's path, normalised, when it is absolute and inside the media root; None for anything else."""
+    cleaned = clean_absolute_path(path)
+    if cleaned is None or _safe_resolve_within(cleaned, MEDIA_ROOT) is None:
         return None
-    normalized = os.path.normpath(path.strip())
-    if not os.path.isabs(normalized) or ".." in normalized.split(os.sep):
-        return None
-    if _safe_resolve_within(normalized, MEDIA_ROOT) is None:
-        return None
-    return normalized
-
-
-def _under_any(path: str, roots: list[str]) -> bool:
-    for root in roots:
-        root_n = os.path.normpath(root)
-        if root_n and (path == root_n or path.startswith(root_n.rstrip(os.sep) + os.sep)):
-            return True
-    return False
+    return cleaned
 
 
 def _worker_files(job: Any) -> list[str]:
@@ -264,13 +253,13 @@ def inspector_file() -> Any:
     from ...markers.store import get_marker_store
     from ...servers.ownership import only_in_photo_libraries
 
-    path = _normalized(request.args.get("path"))
+    path = _path_in_media_root(request.args.get("path"))
     if path is None:
         return jsonify({"error": "Give the file's full path inside the media folder"}), 400
     registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
     store = get_marker_store()
     rec = store.get_file(path)
-    in_library = _under_any(path, _library_roots(registry))
+    in_library = path_under_roots(path, library_roots(registry)) is not None
     payload: dict[str, Any] = {
         "canonical_path": path,
         # Only said of a file the app has a reason to know: anything else would answer "is there a file here?" for

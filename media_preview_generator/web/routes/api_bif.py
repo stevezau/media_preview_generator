@@ -11,9 +11,11 @@ from flask import Response, jsonify, request
 from loguru import logger
 
 from ...config import resolve_frame_interval
+from ...servers import ServerConfig, ServerRegistry, ServerType
 from ..auth import api_token_required
 from . import api
 from ._helpers import PLEX_NOT_CONFIGURED, SERVER_CLIENT_FAILED, SERVER_NOT_FOUND, limiter
+from ._paths import path_under_roots, server_library_roots
 
 _MAX_SEARCH_RESULTS = 15
 
@@ -57,119 +59,49 @@ def _get_plex_config_folder() -> str:
     return get_settings_manager().plex_config_folder or "/plex"
 
 
-def _allowed_bif_roots() -> list[str]:
-    """Every directory the BIF viewer is allowed to read .bif files from.
+def _allowed_roots_for_server(server_cfg: ServerConfig) -> list[str]:
+    """Every folder this app reads one server's previews from.
 
-    Multi-server installs put BIFs in two distinct places:
-
-    * Plex bundle BIFs under ``plex_config_folder/Media/localhost/...``.
-    * Emby sidecar BIFs next to the source media file (``<title>-320-5.bif``)
-      — these live under each Emby/Jellyfin server's per-library
-      ``remote_paths``, translated to local-filesystem paths via the
-      server's ``path_mappings``.
-
-    Returns a list of normalised absolute roots; the validator accepts
-    any path that lives under at least one of them.
+    The library folders, whatever each library's preview switch (the Inspector lists files in those too), and the local
+    side of every path mapping: Emby's ``.bif`` and Jellyfin's default trickplay sit beside the video. Plex keeps its
+    previews in its config folder, and so does a Jellyfin that doesn't save trickplay with the media.
     """
+    roots = server_library_roots(server_cfg)
+    roots.extend(str(mapping.get("local_prefix") or "").strip() for mapping in server_cfg.path_mappings)
+    output = server_cfg.output
+    if server_cfg.type is ServerType.PLEX:
+        roots.append(str(output.get("plex_config_folder") or "").strip())
+    elif server_cfg.type is ServerType.JELLYFIN and not output.get("save_with_media", True):
+        roots.append(str(output.get("jellyfin_config_folder") or "").strip())
+    return [root for root in roots if root]
+
+
+def _allowed_bif_roots() -> list[str]:
+    """Every folder a ``.bif`` is read from: the Plex config folder, and every enabled server's own folders."""
     from ..settings_manager import get_settings_manager
 
-    roots: set[str] = set()
-    plex_root = (get_settings_manager().plex_config_folder or "").strip()
-    if plex_root:
-        roots.add(os.path.normpath(plex_root))
-
-    try:
-        for entry in get_settings_manager().get("media_servers") or []:
-            if not isinstance(entry, dict) or entry.get("enabled") is False:
-                continue
-            # A Plex server writes its BIFs under its own config folder, which can differ from the global one.
-            server_plex_folder = str((entry.get("output") or {}).get("plex_config_folder") or "").strip()
-            if entry.get("type") == "plex" and server_plex_folder:
-                roots.add(os.path.normpath(server_plex_folder))
-            mappings = entry.get("path_mappings") or []
-            local_prefixes = {
-                str(m.get("local_prefix") or "").strip()
-                for m in mappings
-                if isinstance(m, dict) and m.get("local_prefix")
-            }
-            for lib in entry.get("libraries") or []:
-                if not isinstance(lib, dict) or lib.get("enabled") is False:
-                    continue
-                for remote in lib.get("remote_paths") or []:
-                    remote = str(remote or "").strip()
-                    if not remote:
-                        continue
-                    # Best-effort: translate via the server's path_mappings
-                    # if any prefix matches; otherwise accept the remote
-                    # path as-is (covers same-host installs).
-                    translated = remote
-                    for m in mappings:
-                        if not isinstance(m, dict):
-                            continue
-                        # Accept either modern ``remote_prefix`` or
-                        # legacy ``plex_prefix`` — ownership.py:80 does
-                        # the same. Without the fallback, a Plex entry
-                        # written by the legacy JS form would not get
-                        # its library remote path translated, and the
-                        # generated BIFs under that library would be
-                        # rejected by the allow-list.
-                        rp = str(m.get("remote_prefix") or m.get("plex_prefix") or "").strip()
-                        lp = str(m.get("local_prefix") or "").strip()
-                        if rp and lp and (remote == rp or remote.startswith(rp.rstrip("/") + "/")):
-                            translated = lp.rstrip("/") + remote[len(rp.rstrip("/")) :]
-                            break
-                    roots.add(os.path.normpath(translated))
-                    # Also add bare local prefixes so anything under them
-                    # (not just the specific library subdir) is reachable.
-                    for lp in local_prefixes:
-                        roots.add(os.path.normpath(lp))
-    except Exception as exc:
-        logger.debug("BIF viewer: failed to enumerate media_server roots: {}", exc)
-
-    return [r for r in roots if r and r != "."]
+    registry = ServerRegistry.from_settings(get_settings_manager().get("media_servers") or [])
+    roots = [_get_plex_config_folder()]
+    for server_cfg in registry.configs():
+        if server_cfg.enabled:
+            roots.extend(_allowed_roots_for_server(server_cfg))
+    return roots
 
 
 def _validate_bif_path(user_path: str) -> str | None:
-    """Validate a user-provided BIF path without resolving symlinks.
-
-    Uses ``os.path.normpath`` (not ``realpath``) so Docker bind-mounts
-    and Plex symlink trees are preserved.  Path-traversal is blocked by
-    verifying no ``..`` segments remain after normalisation and that the
-    result lives under one of the allow-listed roots — the Plex config
-    folder OR any configured media server's library local paths (so
-    Emby sidecar BIFs next to media are inspectable too).
-
-    Returns the normalised absolute path when valid, or ``None``.
-    """
-    if not user_path or "\x00" in user_path:
-        logger.debug("BIF path rejected: empty or null bytes")
+    """The normalised path of an existing ``.bif`` file inside one of :func:`_allowed_bif_roots`, else None."""
+    if not user_path.strip().endswith(".bif"):
+        logger.debug("BIF path rejected: does not end with .bif: {}", user_path)
         return None
-
-    cleaned = user_path.strip()
-    if not cleaned.endswith(".bif"):
-        logger.debug("BIF path rejected: does not end with .bif: {}", cleaned)
-        return None
-
-    normalized = os.path.normpath(cleaned)
-
-    if ".." in normalized.split(os.sep):
-        logger.debug("BIF path rejected: contains traversal: {}", normalized)
-        return None
-
     allowed_roots = _allowed_bif_roots()
-    if not any(normalized == root or normalized.startswith(root + os.sep) for root in allowed_roots):
-        logger.debug(
-            "BIF path rejected: not under any allowed root (path={}, roots={})",
-            normalized,
-            allowed_roots,
-        )
+    path = path_under_roots(user_path, allowed_roots)
+    if path is None:
+        logger.debug("BIF path rejected: not under any allowed root (path={}, roots={})", user_path, allowed_roots)
         return None
-
-    if not os.path.isfile(normalized):
-        logger.debug("BIF path rejected: file not found: {}", normalized)
+    if not os.path.isfile(path):
+        logger.debug("BIF path rejected: file not found: {}", path)
         return None
-
-    return normalized
+    return path
 
 
 def _bif_path_for_hash(bundle_hash: str, plex_config_folder: str) -> str:
@@ -662,77 +594,20 @@ def bif_frame():
     )
 
 
-# ============================================================================
-# Multi-server preview routes — used by the new server-aware BIF Viewer.
-# These work for all three vendors:
-#
-#   * Plex  → existing bundle BIFs at the hash-keyed plex_config_folder path
-#   * Emby  → sidecar BIFs next to the source media
-#   * Jellyfin → tile-grid trickplay JPGs + manifest.json next to the source
-#
-# Each endpoint takes a ``server_id`` query param, looks the server up in the
-# registry, and dispatches per vendor. Output paths are validated against the
-# server's own media roots (Plex: plex_config_folder; Emby/Jellyfin: media
-# directory derived from path_mappings).
-# ============================================================================
+# The routes below take a ``server_id`` and look for that server's previews where its type keeps them: a Plex bundle in
+# the Plex config folder, an Emby ``.bif`` beside the video, Jellyfin's trickplay sheets beside the video or in its
+# config folder.
 
 
 def _validate_path_under_any_server(file_path: str, allowed_roots: list[str]) -> str | None:
-    """Validate ``file_path`` exists under one of ``allowed_roots``.
+    """The normalised path of an existing file or folder inside one of ``allowed_roots``, else None.
 
-    Multi-server analogue of ``_validate_bif_path`` that accepts any of
-    several roots (Plex bundle dir, Emby/Jellyfin media folders).
-    Accepts either a file (Emby BIF sidecar, Plex bundle BIF) OR a
-    directory (Jellyfin's saved-with-media trickplay sheet folder
-    ``<basename>.trickplay/<width> - <tileW>x<tileH>``). The caller is
-    responsible for re-checking the kind it actually expected.
-
-    Returns the normalised path or ``None``.
+    The caller checks which of the two it got: an Emby or Plex preview is a file, a Jellyfin one a folder.
     """
-    if not file_path or "\x00" in file_path:
+    path = path_under_roots(file_path, allowed_roots)
+    if path is None or not (os.path.isfile(path) or os.path.isdir(path)):
         return None
-    normalized = os.path.normpath(file_path.strip())
-    if ".." in normalized.split(os.sep):
-        return None
-    for root in allowed_roots:
-        root_n = os.path.normpath(root)
-        if not root_n:
-            continue
-        if normalized == root_n or normalized.startswith(root_n + os.sep):
-            if os.path.isfile(normalized) or os.path.isdir(normalized):
-                return normalized
-    return None
-
-
-def _allowed_roots_for_server(server_cfg) -> list[str]:
-    """Return on-disk roots the BIF viewer is allowed to read for a server.
-
-    For Plex: the configured plex_config_folder (where bundle BIFs live).
-    For Emby/Jellyfin: every local_prefix from the server's path_mappings
-    (where sidecar BIFs / trickplay tiles live).
-    """
-    from ...servers.base import ServerType
-
-    if server_cfg is None:
-        return []
-    roots: list[str] = []
-    if server_cfg.type is ServerType.PLEX:
-        plex_cfg_folder = (server_cfg.output or {}).get("plex_config_folder") or ""
-        if plex_cfg_folder:
-            roots.append(plex_cfg_folder)
-    else:
-        for mapping in server_cfg.path_mappings or []:
-            local = (mapping.get("local_prefix") or "").strip()
-            if local:
-                roots.append(local)
-        # Off-media Jellyfin keeps trickplay in its config dir, not next to the
-        # media — allow that root so the viewer can serve the GUID-keyed tiles.
-        output = server_cfg.output or {}
-        if server_cfg.type is ServerType.JELLYFIN and not bool(output.get("save_with_media", True)):
-            cfg_folder = str(output.get("jellyfin_config_folder") or "").strip()
-            if cfg_folder:
-                roots.append(cfg_folder)
-    return roots
+    return path
 
 
 @api.route("/bif/servers/<server_id>/search")
@@ -756,7 +631,6 @@ def bif_servers_search(server_id: str):
         media_file, preview_path, preview_kind, preview_exists}]}``
         where ``preview_kind`` is one of ``"bif"`` or ``"trickplay"``.
     """
-    from ...servers import ServerRegistry
     from ..settings_manager import get_settings_manager
 
     query = (request.args.get("q") or "").strip()
@@ -875,7 +749,6 @@ def _resolve_previews_for_item(item, server_cfg) -> list[dict]:
     """
     from ...output.emby_sidecar import EmbyBifAdapter
     from ...output.jellyfin_trickplay import JellyfinTrickplayAdapter
-    from ...servers.base import ServerType
     from ...servers.ownership import apply_path_mappings
 
     # Translate the server-side remote_path into a local canonical path.
@@ -1040,7 +913,6 @@ def trickplay_info():
     is enough for the viewer to render any frame.
     """
 
-    from ...servers import ServerRegistry
     from ..settings_manager import get_settings_manager
 
     server_id = request.args.get("server_id", "")
@@ -1108,11 +980,9 @@ def trickplay_frame():
 
     from PIL import Image
 
-    from ...servers import ServerRegistry
     from ..settings_manager import get_settings_manager
 
     server_id = request.args.get("server_id", "")
-    sheets_dir = request.args.get("sheets_dir", "")
     try:
         index = int(request.args.get("index", "0"))
         tile_w = int(request.args.get("tile_width", "10"))
@@ -1130,14 +1000,8 @@ def trickplay_frame():
     if server_cfg is None:
         return jsonify({"error": SERVER_NOT_FOUND}), 404
 
-    allowed_roots = _allowed_roots_for_server(server_cfg)
-    sheets_dir_n = os.path.normpath(sheets_dir)
-    if ".." in sheets_dir_n.split(os.sep):
-        return jsonify({"error": "Invalid sheets_dir"}), 400
-    if not any(
-        sheets_dir_n == os.path.normpath(r) or sheets_dir_n.startswith(os.path.normpath(r) + os.sep)
-        for r in allowed_roots
-    ):
+    sheets_dir = path_under_roots(request.args.get("sheets_dir"), _allowed_roots_for_server(server_cfg))
+    if sheets_dir is None:
         return jsonify({"error": "sheets_dir not under any configured server root"}), 403
 
     frames_per_sheet = tile_w * tile_h
@@ -1146,7 +1010,7 @@ def trickplay_frame():
     row = pos_in_sheet // tile_w
     col = pos_in_sheet % tile_w
 
-    sheet_path = os.path.join(sheets_dir_n, f"{sheet_n}.jpg")
+    sheet_path = os.path.join(sheets_dir, f"{sheet_n}.jpg")
     if not os.path.isfile(sheet_path):
         return jsonify({"error": f"Sheet {sheet_n} missing on disk"}), 404
 

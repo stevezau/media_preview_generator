@@ -29,6 +29,10 @@ from ._helpers import (
     PLEX_DATA_ROOT,
     _safe_resolve_within,
 )
+from ._paths import clean_absolute_path
+
+_FULL_PATH_NEEDED = "Enter the full path, starting with /."
+_INVALID_PATH = f"Invalid path. {_FULL_PATH_NEEDED}"
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
@@ -1097,10 +1101,11 @@ def validate_local_path():
     raw_path = (data.get("path") or "").strip()
     if not raw_path:
         return jsonify({"exists": False, "readable": False, "error": None})
-    if "\x00" in raw_path:
-        return jsonify({"exists": False, "readable": False, "error": "Invalid path"})
+    path = clean_absolute_path(raw_path)
+    if path is None:
+        return jsonify({"exists": False, "readable": False, "error": _INVALID_PATH})
 
-    resolved = _safe_resolve_within(raw_path, MEDIA_ROOT)
+    resolved = _safe_resolve_within(path, MEDIA_ROOT)
     if resolved is None:
         return jsonify(
             {
@@ -1222,7 +1227,8 @@ def validate_plex_config_folder():
                 "error": None,
             }
         )
-    if "\x00" in raw_path:
+    path = clean_absolute_path(raw_path)
+    if path is None:
         return jsonify(
             {
                 "exists": False,
@@ -1230,11 +1236,11 @@ def validate_plex_config_folder():
                 "shard_count": 0,
                 "writable": False,
                 "detail": "",
-                "error": "Invalid path",
+                "error": _INVALID_PATH,
             }
         )
 
-    resolved = _safe_resolve_within(raw_path, PLEX_DATA_ROOT)
+    resolved = _safe_resolve_within(path, PLEX_DATA_ROOT)
     if resolved is None:
         # Path is outside PLEX_DATA_ROOT (defaults to /plex). The previous
         # message ("Path is outside the allowed Plex data root") was
@@ -1244,7 +1250,7 @@ def validate_plex_config_folder():
         # bind, and tell them they need to mount the folder at /plex.
         canonical_root = os.path.realpath(PLEX_DATA_ROOT)
         try:
-            probe_resolved = os.path.realpath(os.path.normpath(raw_path))
+            probe_resolved = os.path.realpath(path)
             exists_outside_root = os.path.isdir(probe_resolved)
         except OSError:
             exists_outside_root = False
@@ -1389,10 +1395,11 @@ def validate_jellyfin_config_folder():
     raw_path = (data.get("path") or "").strip()
     if not raw_path:
         return _resp()
-    if "\x00" in raw_path:
-        return _resp(error="Invalid path")
+    path = clean_absolute_path(raw_path)
+    if path is None:
+        return _resp(error=_INVALID_PATH)
 
-    probe = os.path.realpath(os.path.normpath(raw_path))
+    probe = os.path.realpath(path)
     if not os.path.isdir(probe):
         return _resp(error="Folder not found in this container")
 
@@ -1545,12 +1552,13 @@ def _validate_plex_data_path(plex_data_path: str, result: dict) -> None:
         result["valid"] = False
         return
 
-    if "\x00" in plex_data_path:
-        result["errors"].append("Invalid Plex config folder")
+    path = clean_absolute_path(plex_data_path)
+    if path is None:
+        result["errors"].append(f"Invalid Plex config folder. {_FULL_PATH_NEEDED}")
         result["valid"] = False
         return
 
-    resolved = _safe_resolve_within(plex_data_path, PLEX_DATA_ROOT)
+    resolved = _safe_resolve_within(path, PLEX_DATA_ROOT)
     if resolved is None:
         canonical_root = os.path.realpath(PLEX_DATA_ROOT)
         result["errors"].append(f"The Plex config folder must be inside {canonical_root}")
@@ -1617,12 +1625,13 @@ def _validate_local_media_folder(
     path (/data/Movies)"); ``log_context`` is the slot in the loguru error template
     that names which validator failed.
     """
-    if "\x00" in local_path:
-        result["errors"].append(f"{label}: invalid path")
+    path = clean_absolute_path(local_path)
+    if path is None:
+        result["errors"].append(f"{label}: invalid path. {_FULL_PATH_NEEDED}")
         result["valid"] = False
         return
 
-    resolved = _safe_resolve_within(local_path, MEDIA_ROOT)
+    resolved = _safe_resolve_within(path, MEDIA_ROOT)
     if resolved is None:
         result["errors"].append(f"{label}: {PATH_OUTSIDE_MEDIA_ROOT}")
         result["valid"] = False
