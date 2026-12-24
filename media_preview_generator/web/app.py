@@ -23,7 +23,7 @@ from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREV
 from ..nodes.protocol import APP_INSTANCE_HEADER
 from ..shutdown import on_shutdown
 from .auth import log_token_on_startup, validate_proxy_auth_config
-from .jobs import JobStatus, get_job_manager
+from .jobs import Job, JobStatus, get_job_manager
 from .scheduler import get_schedule_manager
 
 # Global SocketIO instance
@@ -278,36 +278,32 @@ def _start_node_registry() -> None:
     on_shutdown(registry.stop, name="node registry")
 
 
-# Chains whose `retry_started_at` is older than this at boot time are
-# NOT auto-resumed. Re-firing days-old webhook context risks publishing
-# against media that's been moved/deleted upstream. Users can manually
-# re-trigger the source webhook to recover.
+# A retry chain that started longer ago than this is failed at boot instead of resumed: its files may have been moved or
+# replaced since, and the user can start them again.
 _MAX_CHAIN_AGE_FOR_RESUME = timedelta(hours=24)
 
 
-def _resume_interrupted_retry_chains_on_startup(config_dir: str) -> None:
-    """Reconcile retry-chain Jobs at boot.
+def _chain_started_at(chain: Job, default: datetime) -> datetime:
+    """When a retry chain began, or ``default`` when its saved time is missing or unreadable."""
+    try:
+        started = datetime.fromisoformat(
+            (chain.config.get("retry_started_at") or chain.created_at).replace("Z", "+00:00")
+        )
+    except (ValueError, AttributeError):
+        return default
+    return started if started.tzinfo else started.replace(tzinfo=UTC)
 
-    The 2026-05-13 refactor moved chain timing from in-process
-    ``threading.Timer`` to real child Jobs (``is_retry=true``,
-    ``parent_job_id=<chain>``). Those retry child Jobs are persisted to
-    ``jobs.db`` and revived by the generic
-    :func:`_requeue_interrupted_on_startup` path — their backoff wait
-    re-runs from the top, then they acquire the gate and dispatch
-    normally.
 
-    This function handles the residual case: a chain head that was
-    PENDING/RUNNING at restart but has NO living retry child (e.g.
-    a window between ``_spawn_retry_job`` creating the chain mutation
-    and ``_start_job_async`` actually persisting the child). Without
-    a child to drive the chain forward, the head would sit PENDING
-    forever. Mark such chains FAILED with a clear restart message;
-    the user can re-trigger via the source webhook or the manual
-    ``/reprocess`` endpoint.
+def _resume_interrupted_retry_chains_on_startup() -> None:
+    """Fail the retry chains that nothing drives any more after a restart.
 
-    Age cap: abandoned chains older than 24h aren't auto-recovered.
-    An intentional capacity wait with a living restored child keeps its
-    visible head, even when worker availability spans multiple days.
+    A chain's visible row stays pending while one of its retry jobs (``is_retry`` with this chain as
+    ``parent_job_id``) waits or runs. A row with no such job would stay pending forever, and one whose retries began
+    more than ``_MAX_CHAIN_AGE_FOR_RESUME`` ago is too old to resume, unless a capacity or pause wait restored on this
+    boot still holds it.
+
+    Call after :func:`_requeue_interrupted_on_startup`. A retry that was running when the app stopped is loaded as
+    failed, and only the requeue makes it pending again; run first, this would fail its chain.
     """
     try:
         job_manager = get_job_manager()
@@ -316,83 +312,57 @@ def _resume_interrupted_retry_chains_on_startup(config_dir: str) -> None:
         if not chains:
             return
 
-        now = datetime.now(UTC)
         # Time the app was stopped doesn't age a chain.
         age_now = job_manager.age_reference_now()
-        max_chain_age = _MAX_CHAIN_AGE_FOR_RESUME
-        revived = 0
-        orphaned = 0
+        resumed = 0
+        failed: list[Job] = []
         for chain in chains:
-            # Completion/cancel and child creation share this lock. Read the
-            # current child set and settle the head in the same critical section.
-            with job_manager._lock:  # noqa: SLF001
-                all_jobs = job_manager.get_all_jobs()
-                # A restored watcher may finish before this later boot phase.
+            # Completing, cancelling and starting a retry share this lock, so the retries read here and the chain's new
+            # state belong together.
+            with job_manager._lock:
+                # A retry restored earlier in this boot may have finished the chain already.
                 if chain.status not in (JobStatus.PENDING, JobStatus.RUNNING):
                     continue
                 living_children = [
                     job
-                    for job in all_jobs
+                    for job in job_manager.get_all_jobs()
                     if job.config.get("is_retry")
                     and job.config.get("parent_job_id") == chain.id
                     and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
                 ]
-                # A restored attempt may already have queued its successor.
-                # Keep the chain's restoration identity, not just the identity
-                # of whichever child is currently waiting or running.
-                durable_wait = bool(living_children) and chain.id in restored_chain_ids
-                # Age check — chains older than 24h shouldn't suddenly spring
-                # back to life. The original webhook context is likely stale;
-                # better to surface the failure than re-fire against
-                # potentially-deleted media.
-                try:
-                    started_str = chain.config.get("retry_started_at") or chain.created_at
-                    started = datetime.fromisoformat(started_str.replace("Z", "+00:00")) if started_str else now
-                    if started.tzinfo is None:
-                        started = started.replace(tzinfo=UTC)
-                except (ValueError, AttributeError):
-                    started = now
-                if age_now - started > max_chain_age and not durable_wait:
-                    chain.status = JobStatus.FAILED
+                # Matched on the chain, not on the retry that was restored: that one may have queued its successor.
+                restored_wait = bool(living_children) and chain.id in restored_chain_ids
+                if (
+                    age_now - _chain_started_at(chain, default=age_now) > _MAX_CHAIN_AGE_FOR_RESUME
+                    and not restored_wait
+                ):
                     chain.error = (
                         "Chain resume: skipped: chain has been pending for >24h. "
                         "Re-trigger the source webhook if you still want these files processed."
                     )
-                    chain.completed_at = now.isoformat()
-                    job_manager._persist_job(chain)  # noqa: SLF001
-                    orphaned += 1
+                elif living_children:
+                    resumed += 1
                     continue
-
-                # Look for a living retry child. PENDING children will be
-                # revived by the generic requeue; RUNNING children… well,
-                # the generic load path marks RUNNING jobs FAILED, so by
-                # the time we get here a "running at restart" retry child
-                # has already been demoted to FAILED — its status here
-                # would be FAILED, not RUNNING.
-                if living_children:
-                    revived += 1
-                    continue
-
+                else:
+                    chain.error = (
+                        "Retry chain interrupted by restart: no pending child Job survived. "
+                        "Re-trigger the source webhook (or use the Reprocess action) to "
+                        "resume processing of the remaining files."
+                    )
                 chain.status = JobStatus.FAILED
-                chain.error = (
-                    "Retry chain interrupted by restart: no pending child Job survived. "
-                    "Re-trigger the source webhook (or use the Reprocess action) to "
-                    "resume processing of the remaining files."
-                )
-                chain.completed_at = now.isoformat()
-                job_manager._persist_job(chain)  # noqa: SLF001
-                orphaned += 1
+                chain.completed_at = datetime.now(UTC).isoformat()
+                job_manager._persist_job(chain)
+            failed.append(chain)
 
-        if revived:
+        for chain in failed:
+            job_manager.add_log(chain.id, f"WARNING - {chain.error}")
+        if resumed:
             logger.info(
                 "Found {} interrupted retry chain(s) with living children: generic requeue will resume them",
-                revived,
+                resumed,
             )
-        if orphaned:
-            logger.info(
-                "Marked {} retry chain(s) FAILED at restart (stale or no living child)",
-                orphaned,
-            )
+        if failed:
+            logger.info("Marked {} retry chain(s) FAILED at restart (stale or no living child)", len(failed))
     except Exception as e:
         logger.warning(
             "Retry chain reconciliation hit an unexpected error ({}: {}): "
@@ -1022,11 +992,8 @@ def create_app(config_dir: str | None = None) -> Flask:
     # Log token on startup
     log_token_on_startup()
 
-    # Re-arm Timers for retry-chain Jobs that were mid-backoff at restart.
-    # Must run AFTER settings/config are accessible (load_config + registry
-    # are both read by this function). Order doesn't matter relative to
-    # _requeue_interrupted_on_startup — they touch disjoint Job sets.
-    _resume_interrupted_retry_chains_on_startup(config_dir)
+    # After _requeue_interrupted_on_startup, which makes the retries these chains depend on pending again.
+    _resume_interrupted_retry_chains_on_startup()
 
     # Surface stale/unmounted media volumes loudly at boot rather than
     # letting them masquerade as per-file "missing on disk" failures.

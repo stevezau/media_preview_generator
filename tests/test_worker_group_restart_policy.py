@@ -206,7 +206,7 @@ def test_weekly_capacity_wait_keeps_retry_head_through_both_boot_phases(
             launch.assert_called_once_with(successor.id)
             after.complete_job(child.id)
             assert after.delete_job(child.id)  # Completed history may be removed before this boot phase.
-        _resume_interrupted_retry_chains_on_startup(str(tmp_path))
+        _resume_interrupted_retry_chains_on_startup()
         restored_head = after.get_job(head.id)
         if child_state in {"parked", "waiting", "resumed"} or (child_state == "ordinary" and enabled and global_hold):
             assert restored_head.status is JobStatus.PENDING
@@ -289,7 +289,7 @@ def test_retry_head_completion_cannot_race_boot_age_decision(tmp_path, monkeypat
     previous_trace = sys.gettrace()
     try:
         sys.settrace(trace)
-        reconcile(str(tmp_path))
+        reconcile()
     finally:
         sys.settrace(previous_trace)
         if interleaved:
@@ -386,7 +386,7 @@ def test_old_held_retry_chain_requires_recovery_permission_and_living_child(
             before.complete_job(child.id)
     after, start = restart(tmp_path, monkeypatch, before, enabled, hold if hold in {"manual", "quiet_hours"} else None)
     try:
-        _resume_interrupted_retry_chains_on_startup(str(tmp_path))
+        _resume_interrupted_retry_chains_on_startup()
         kept = enabled and hold is not None and child_state == "living"
         if kept:
             assert after.get_job(head.id).status is JobStatus.PENDING

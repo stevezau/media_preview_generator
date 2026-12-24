@@ -7,7 +7,7 @@ run_scheduled_job, and create_app configuration.
 
 import json
 import os
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -21,7 +21,7 @@ from media_preview_generator.web.app import (
     get_or_create_flask_secret,
     run_scheduled_job,
 )
-from media_preview_generator.web.jobs import Job
+from media_preview_generator.web.jobs import Job, JobStatus
 from media_preview_generator.web.settings_manager import reset_settings_manager
 
 _REAL_PREWARM = _app_module._prewarm_caches
@@ -563,191 +563,118 @@ class TestLeftoverIntroCreditsJobsBeforeSchedulesStart:
 
 
 class TestResumeInterruptedRetryChains:
-    """Boot-phase reconciliation of retry-chain Jobs.
+    """What happens at boot to a retry chain's visible row that was pending or running when the app stopped."""
 
-    After the 2026-05-13 refactor, retry chains are driven by real
-    child Jobs (``is_retry=true``, ``parent_job_id=<chain>``) that
-    persist to ``jobs.db`` and are revived by the generic
-    ``_requeue_interrupted_on_startup`` path. This callback handles
-    the residual case: chain heads that were PENDING/RUNNING at
-    restart but have NO living retry child (either no child was
-    persisted in time, or all children went terminal during the
-    restart-marking pass). Such chains would otherwise sit PENDING
-    forever — mark them FAILED with a clear restart message.
+    @pytest.fixture
+    def restart(self, tmp_path, monkeypatch):
+        """Return ``restart(prepare)``: run ``prepare`` on a JobManager, then load its jobs in a new one."""
+        from media_preview_generator.web import jobs as jobs_mod
 
-    Matrix:
-      * No interrupted chains → no-op.
-      * Chain with a living (PENDING/RUNNING) retry child → leave it
-        alone; the generic requeue path will resume the child.
-      * Chain with NO living retry child → mark FAILED.
-      * Stale chain (started_at older than 24h) → mark FAILED
-        regardless of children, since re-firing day-old context is
-        unsafe.
-    """
+        opened = []
 
-    @patch("media_preview_generator.web.app.get_job_manager")
-    def test_no_interrupted_chains_is_noop(self, mock_get_job_manager):
-        mock_get_job_manager.return_value.consume_interrupted_retry_chains.return_value = []
-        mock_get_job_manager.return_value.get_all_jobs.return_value = []
+        def _restart(prepare):
+            before = jobs_mod.JobManager(str(tmp_path))
+            prepare(before)
+            before.close()
+            after = jobs_mod.JobManager(str(tmp_path))
+            opened.append(after)
+            monkeypatch.setattr(jobs_mod, "_job_manager", after)
+            return after
 
-        _resume_interrupted_retry_chains_on_startup("/tmp/config")
+        yield _restart
+        for manager in opened:
+            manager.close()
 
-        # Just asserting no exception and that the function returned.
-        mock_get_job_manager.return_value.consume_interrupted_retry_chains.assert_called_once()
-
-    @patch("media_preview_generator.web.app.get_job_manager")
-    def test_chain_with_living_retry_child_is_left_alone(self, mock_get_job_manager):
-        """The post-refactor model defers timing to real child Jobs.
-        If the chain has at least one child in PENDING/RUNNING state,
-        the generic requeue path will resume the child's backoff and
-        the chain advances naturally — no boot-time intervention
-        needed. This test pins that the resume callback does NOT
-        clobber such chains (which would orphan the still-living
-        retry).
-        """
-        from datetime import datetime
-
-        from media_preview_generator.web.jobs import JobStatus
-
-        chain = type(
-            "Chain",
-            (),
-            {
-                "id": "originating-uuid",
-                "library_name": "Foo",
-                "server_id": "jelly-1",
-                "created_at": datetime.now(UTC).isoformat(),
-                "config": {
-                    "is_retry_chain": True,
-                    "retry_attempt": 2,
-                    "retry_max_attempts": 5,
-                    "retry_started_at": datetime.now(UTC).isoformat(),
-                    "source": "sonarr",
-                },
-                "status": JobStatus.PENDING,
-                "error": None,
-                "completed_at": None,
+    @staticmethod
+    def _chain(manager, started_ago: timedelta = timedelta(0)) -> Job:
+        return manager.create_job(
+            library_name="Foo",
+            config={
+                "is_retry_chain": True,
+                "last_outcome": "running",
+                "retry_attempt": 1,
+                "retry_started_at": (datetime.now(UTC) - started_ago).isoformat(),
             },
-        )()
-        living_child = type(
-            "Child",
-            (),
-            {
-                "id": "child-uuid",
-                "status": JobStatus.PENDING,
-                "config": {"is_retry": True, "parent_job_id": "originating-uuid"},
-            },
-        )()
-        mock_get_job_manager.return_value.consume_interrupted_retry_chains.return_value = [chain]
-        mock_get_job_manager.return_value.get_all_jobs.return_value = [chain, living_child]
+        )
 
-        _resume_interrupted_retry_chains_on_startup("/tmp/config")
+    @staticmethod
+    def _retry_of(manager, parent_id: str) -> Job:
+        return manager.create_job(config={"is_retry": True, "parent_job_id": parent_id, "retry_attempt": 1})
 
-        # Chain MUST stay PENDING so the (revived) child's backoff
-        # wait can drive it forward. Flipping to FAILED here would
-        # leave the user with a dead chain row even though work is
-        # actively continuing in the background.
-        assert chain.status == JobStatus.PENDING, f"Chain with living child must stay PENDING; got {chain.status}"
+    def test_a_chain_with_a_waiting_retry_stays_pending(self, restart):
+        made = {}
 
-    @patch("media_preview_generator.web.app.get_job_manager")
-    def test_chain_without_living_child_marked_failed(self, mock_get_job_manager):
-        """Without a child to drive the chain, the head would sit
-        PENDING forever. Mark FAILED so the user knows to re-trigger.
-        """
-        from datetime import datetime
+        def prepare(manager):
+            made["chain"] = self._chain(manager)
+            self._retry_of(manager, made["chain"].id)
 
-        from media_preview_generator.web.jobs import JobStatus
+        manager = restart(prepare)
+        _resume_interrupted_retry_chains_on_startup()
 
-        chain = type(
-            "Chain",
-            (),
-            {
-                "id": "stuck-uuid",
-                "library_name": "Foo",
-                "server_id": "jelly-1",
-                "created_at": datetime.now(UTC).isoformat(),
-                "config": {
-                    "is_retry_chain": True,
-                    "retry_attempt": 1,
-                    "retry_started_at": datetime.now(UTC).isoformat(),
-                },
-                "status": JobStatus.PENDING,
-                "error": None,
-                "completed_at": None,
-            },
-        )()
-        # An unrelated job + a child whose parent_job_id points
-        # elsewhere — neither qualifies as a "living child" for
-        # this chain.
-        unrelated = type(
-            "Other",
-            (),
-            {
-                "id": "other-uuid",
-                "status": JobStatus.RUNNING,
-                "config": {},
-            },
-        )()
-        other_chain_child = type(
-            "OtherChild",
-            (),
-            {
-                "id": "other-child-uuid",
-                "status": JobStatus.PENDING,
-                "config": {"is_retry": True, "parent_job_id": "different-chain-uuid"},
-            },
-        )()
-        mock_get_job_manager.return_value.consume_interrupted_retry_chains.return_value = [chain]
-        mock_get_job_manager.return_value.get_all_jobs.return_value = [
-            chain,
-            unrelated,
-            other_chain_child,
-        ]
-        mock_get_job_manager.return_value.age_reference_now.return_value = datetime.now(UTC)
+        chain = manager.get_job(made["chain"].id)
+        assert (chain.status, chain.error, chain.completed_at) == (JobStatus.PENDING, None, None)
 
-        _resume_interrupted_retry_chains_on_startup("/tmp/config")
+    def test_a_chain_without_a_retry_of_its_own_is_failed_and_its_log_says_why(self, restart):
+        made = {}
 
-        assert chain.status == JobStatus.FAILED, f"Chain without living child must be FAILED; got {chain.status}"
-        assert chain.error and "restart" in chain.error.lower(), chain.error
+        def prepare(manager):
+            made["chain"] = self._chain(manager)
+            finished = self._retry_of(manager, made["chain"].id)
+            manager.start_job(finished.id)
+            manager.complete_job(finished.id)
+            made["other"] = self._chain(manager)
+            self._retry_of(manager, made["other"].id)
+            made["scan"] = manager.create_job(library_name="Movies")
 
-    @patch("media_preview_generator.web.app.get_job_manager")
-    def test_stale_chain_older_than_24h_marked_failed(self, mock_get_job_manager):
-        """Pin the stale-chain age threshold so a regression where the
-        24h check is dropped (or the comparison flipped) would mark
-        ancient chains PENDING and re-fire against potentially-deleted
-        media. Boundary: 25h must be stale.
-        """
-        from datetime import datetime, timedelta
+        manager = restart(prepare)
+        _resume_interrupted_retry_chains_on_startup()
 
-        from media_preview_generator.web.jobs import JobStatus
+        chain = manager.get_job(made["chain"].id)
+        assert chain.status is JobStatus.FAILED and chain.completed_at
+        assert "interrupted by restart" in chain.error
+        assert any(line.endswith(f"WARNING - {chain.error}") for line in manager.get_logs(chain.id))
+        assert manager.get_job(made["other"].id).status is JobStatus.PENDING
+        assert manager.get_job(made["scan"].id).status is JobStatus.PENDING
 
-        old_started = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
-        chain = type(
-            "Chain",
-            (),
-            {
-                "id": "stale-uuid",
-                "library_name": "OldFile",
-                "server_id": "jelly-1",
-                "created_at": old_started,
-                "config": {
-                    "is_retry_chain": True,
-                    "retry_attempt": 3,
-                    "retry_started_at": old_started,
-                },
-                "status": JobStatus.PENDING,
-                "error": None,
-                "completed_at": None,
-            },
-        )()
-        mock_get_job_manager.return_value.consume_interrupted_retry_chains.return_value = [chain]
-        mock_get_job_manager.return_value.get_all_jobs.return_value = [chain]
-        mock_get_job_manager.return_value.age_reference_now.return_value = datetime.now(UTC)
+    @pytest.mark.parametrize(("hours", "kept"), [(23, True), (25, False)])
+    def test_a_chain_older_than_a_day_is_failed_even_with_a_waiting_retry(self, restart, hours, kept):
+        made = {}
 
-        _resume_interrupted_retry_chains_on_startup("/tmp/config")
+        def prepare(manager):
+            made["chain"] = self._chain(manager, started_ago=timedelta(hours=hours))
+            self._retry_of(manager, made["chain"].id)
 
-        assert chain.status == JobStatus.FAILED, f"stale must be FAILED; got {chain.status}"
-        assert chain.error and "24h" in chain.error, chain.error
+        manager = restart(prepare)
+        _resume_interrupted_retry_chains_on_startup()
+
+        chain = manager.get_job(made["chain"].id)
+        if kept:
+            assert (chain.status, chain.error) == (JobStatus.PENDING, None)
+        else:
+            assert chain.status is JobStatus.FAILED
+            assert "24h" in chain.error
+
+    def test_a_running_retry_is_requeued_before_its_chain_is_judged(self, tmp_path, monkeypatch):
+        """The retry loads as failed; judged before the requeue puts it back, its chain would be failed too."""
+        from media_preview_generator.web.app import create_app
+        from media_preview_generator.web.jobs import JobManager, get_job_manager
+
+        (tmp_path / "settings.json").write_text(json.dumps({"setup_complete": True}))
+        monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+        monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
+        before = JobManager(str(tmp_path))
+        chain = self._chain(before)
+        retry = self._retry_of(before, chain.id)
+        before.start_job(retry.id)
+        before.close()
+
+        with patch("media_preview_generator.web.routes._start_job_async"):
+            create_app(config_dir=str(tmp_path))
+
+        manager = get_job_manager()
+        assert manager.get_job(retry.id).status is JobStatus.PENDING
+        assert manager.get_job(chain.id).status is JobStatus.PENDING
+        assert manager.get_job(chain.id).error is None
 
 
 class TestPrewarmCaches:
