@@ -17,6 +17,7 @@ from typing import Any, cast
 from flask import jsonify, request
 from loguru import logger
 
+from ...config import VALID_TONEMAP_ALGORITHMS
 from ..auth import api_token_required
 from . import api
 from ._helpers import MEDIA_ROOT, PATH_NOT_IN_LIBRARY, _safe_resolve_within, limiter
@@ -361,9 +362,9 @@ def _tonemap_setting() -> str:
     """The previews' tone-map curve (Settings), so HDR frames here look like the preview's."""
     from ..settings_manager import get_settings_manager
 
-    value = str(get_settings_manager().get("tonemap_algorithm") or "hable").strip().lower()
-    # Only a plain filter option name goes into the ffmpeg filter chain.
-    return value if value.isalpha() else "hable"
+    curve = get_settings_manager().tonemap_algorithm
+    # A hand-edited settings file can hold any text, and this becomes part of the FFmpeg filter chain.
+    return curve if curve in VALID_TONEMAP_ALGORITHMS else "hable"
 
 
 def _int_arg(name: str, default: int) -> int | None:
@@ -392,7 +393,15 @@ def inspector_frames():
         other frame reads keep every slot busy.
     """
     from ...config import _resolve_ffmpeg_path
-    from ...inspector.frames import MAX_FRAMES, WIDTHS, FramesBusyError, FramesError, exact_frames
+    from ...inspector.frames import (
+        DEFAULT_WIDTH,
+        MAX_FRAMES,
+        STEP_MS,
+        WIDTHS,
+        FramesBusyError,
+        FramesError,
+        exact_frames,
+    )
     from ...plex_client import VIDEO_EXTENSIONS
 
     registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
@@ -401,7 +410,7 @@ def inspector_frames():
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
     start_ms = _int_arg("start_ms", 0)
     count = _int_arg("count", DEFAULT_FRAME_COUNT)
-    width = _int_arg("width", 320)
+    width = _int_arg("width", DEFAULT_WIDTH)
     if start_ms is None or count is None or width is None:
         return jsonify({"error": "start_ms, count and width must be whole numbers"}), 400
     if not 0 <= start_ms <= _MAX_START_MS or not 1 <= count <= MAX_FRAMES or width not in WIDTHS:
@@ -429,7 +438,7 @@ def inspector_frames():
         {
             "path": safe,
             "start_ms": start_ms,
-            "step_ms": 1000,
+            "step_ms": STEP_MS,
             "frames": [
                 {"t_ms": t_ms, "src": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")}
                 for t_ms, jpeg in frames
