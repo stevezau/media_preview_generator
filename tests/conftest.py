@@ -467,34 +467,38 @@ def loguru_caplog(caplog):
 
 
 @pytest.fixture
-def mock_config():
-    """Create a mock Config object with sensible defaults."""
-    config = MagicMock()
-    config.plex_url = "http://localhost:32400"
-    config.plex_token = "test_token_12345"
-    config.plex_timeout = 60
-    config.plex_libraries = []
-    config.plex_config_folder = "/config/plex"
-    config.plex_local_videos_path_mapping = ""
-    config.plex_videos_path_mapping = ""
-    config.path_mappings = []
-    config.plex_bif_frame_interval = 5
-    config.thumbnail_quality = 4
-    config.regenerate_thumbnails = False
-    config.gpu_threads = 1
-    config.cpu_threads = 1
-    config.gpu_config = []
-    config.tmp_folder = "/tmp/media_preview_generator"
-    config.tmp_folder_created_by_us = False
-    config.ffmpeg_path = "/usr/bin/ffmpeg"
-    config.ffmpeg_threads = 2
-    config.tonemap_algorithm = "hable"
-    config.routing_rules = {"dolby_vision": False, "hdr": False}  # tests that route files switch rules on
-    config.log_level = "INFO"
-    config.worker_pool_timeout = 30
-    # None so libraries are filtered by plex_libraries (titles), not by ID
-    config.plex_library_ids = None
-    return config
+def mock_config(tmp_path):
+    """A real ``Config`` with test values and temp folders under ``tmp_path``; assign to a field to override it.
+
+    Not a mock: every field nobody sets has the default a real run would see, and a name ``Config`` doesn't have fails.
+    The temp folders aren't created, so ``tmp_path`` starts empty.
+    """
+    from media_preview_generator.config import Config
+
+    return Config(
+        plex_url="http://localhost:32400",
+        plex_token="test_token_12345",
+        plex_timeout=60,
+        plex_verify_ssl=True,
+        plex_libraries=[],
+        plex_config_folder="/config/plex",
+        plex_local_videos_path_mapping="",
+        plex_videos_path_mapping="",
+        path_mappings=[],
+        plex_bif_frame_interval=5,
+        thumbnail_quality=4,
+        regenerate_thumbnails=False,
+        sort_by=None,
+        gpu_threads=1,
+        cpu_threads=1,
+        ffmpeg_threads=2,
+        tmp_folder=str(tmp_path / "tmp"),
+        tmp_folder_created_by_us=False,
+        ffmpeg_path="/usr/bin/ffmpeg",
+        log_level="INFO",
+        routing_rules={"dolby_vision": False, "hdr": False},  # tests that route files switch rules on
+        working_tmp_folder=str(tmp_path / "tmp"),
+    )
 
 
 @pytest.fixture(scope="session")
@@ -553,10 +557,9 @@ def hdr10_video_mediainfo_cant_read(tmp_path_factory) -> str:
 
 
 @pytest.fixture
-def temp_dir():
-    """Create a temporary directory for tests that is cleaned up afterwards."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        yield tmpdir
+def temp_dir(tmp_path):
+    """``tmp_path`` as a string."""
+    return str(tmp_path)
 
 
 @pytest.fixture

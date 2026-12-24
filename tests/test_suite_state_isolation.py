@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from media_preview_generator.config import Config
 from tests.helpers.probe_run import run_probe
 
 pytestmark = pytest.mark.tooling
@@ -101,3 +102,13 @@ def test_second():
 @pytest.mark.parametrize("probe", [PROBE, SHARED_APP_PROBE], ids=["state-is-dropped", "a-shared-app-keeps-its-own"])
 def test_what_one_test_leaves_for_the_next(tmp_path, probe):
     assert "2 passed" in run_probe(tmp_path, probe)
+
+
+def test_mock_config_has_the_defaults_of_a_real_run_and_no_other_names(mock_config, tmp_path):
+    assert isinstance(mock_config, Config)
+    # A MagicMock answered these with something truthy, which made every library scan look like a webhook's job.
+    assert (mock_config.webhook_source, mock_config.webhook_paths) == (None, None)
+    assert not hasattr(mock_config, "no_such_setting")
+    assert mock_config.tmp_folder.startswith(f"{tmp_path}/")
+    assert mock_config.working_tmp_folder.startswith(f"{tmp_path}/")
+    assert list(tmp_path.iterdir()) == []
