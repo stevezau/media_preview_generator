@@ -54,6 +54,8 @@ from .audio.fingerprint import start_fingerprint_sweep
 from .audio.season import SeasonReadAhead
 from .credits import decode_check
 from .job_log import start_line
+from .job_sources import RECENTLY_ADDED_SOURCE as RECENTLY_ADDED_SOURCE  # ``jobs.orchestrator`` reads it from here
+from .job_sources import sent_by_a_sender, source_words
 from .missing import MISSING_LINE
 from .models import Source
 from .models import utcnow as _utcnow
@@ -78,7 +80,7 @@ from .pipeline import (
     kind_handlers,
     run_detector_checks,
 )
-from .reconcile import LISTING_CONFIG_KEY, RECONCILE_SOURCE, CheckServersListing
+from .reconcile import LISTING_CONFIG_KEY, CheckServersListing
 from .settings import load_server
 from .source_counts import DecidedByTally, stored_groups
 from .store import MarkerStore
@@ -90,10 +92,6 @@ MAX_RETRY_FILES = 500
 # A replaced file is checked again this long after its publish at the least (servers rescan it after the job).
 MIN_VERIFY_DELAY_S = 600
 VERIFY_DELAY_FACTOR = 3
-# Job sources where the user chose the files (API/Start job dialog, Inspector re-detect, Season view Publish).
-_USER_PICKED_SOURCES = frozenset({"manual", "inspector", "inspector_season"})
-# The follow-up of a scheduled Recently Added scan (``jobs.orchestrator._queue_intro_credits_follow_ups``).
-RECENTLY_ADDED_SOURCE = "recently_added"
 # A follow-up's config key once its runner has read its files: nothing joins it after that.
 FILES_SEALED = "files_sealed"
 # A webhook's job's config key: episodes of the same season that later webhooks report join it until it seals its files.
@@ -102,13 +100,6 @@ WEBHOOK_FILES = "webhook_files"
 FOLLOW_UP_LOCK = threading.Lock()
 # Config keys updated by webhook joins or the runner's file seal.
 _JOINED_KEYS = ("file_paths", "webhook_item_id_hints", FILES_SEALED)
-# Job sources whose files no sender just reported: a file missing from disk won't appear by waiting (and nothing was
-# just replaced). A retry Check servers queued is one of them; its not-in-library retries still chain. A scheduled
-# Recently Added scan's follow-up lists what servers had already indexed, like a library listing.
-_NO_RETRY_SOURCES = _USER_PICKED_SOURCES | {
-    RECENTLY_ADDED_SOURCE,
-    RECONCILE_SOURCE,
-}
 
 
 def server_pin(config: object) -> str | None:
@@ -474,21 +465,6 @@ def _queue_verify(job, cfg: dict, files: set[str], sender_paths: dict[str, str])
         logger.exception("Couldn't create the later check of the replaced files job {} published", job.id)
 
 
-# What started the preview job a follow-up follows (its ``source``), in words.
-_SENDER_WORDS = {
-    "radarr": "Radarr import",
-    "sonarr": "Sonarr import",
-    "tdarr": "Tdarr",
-    "plex": "Plex webhook",
-    "emby": "Emby webhook",
-    "jellyfin": "Jellyfin webhook",
-    "webhook": "webhook",
-    RECENTLY_ADDED_SOURCE: "Recently Added scan",
-    "manual": "manual run",
-    "schedule": "schedule",
-}
-
-
 def trigger_words(job, cfg: dict) -> str:
     """What started an Intro & Credits job, in plain words, for its first log line (``job_log.start_line``).
 
@@ -510,7 +486,7 @@ def trigger_words(job, cfg: dict) -> str:
     if cfg.get("reconcile"):
         return "Check servers"
     if cfg.get("follows_job_id"):
-        sender = _SENDER_WORDS.get(source, source or "webhook")
+        sender = source_words(source) or "webhook"
         return f"follow-up to preview job {str(cfg['follows_job_id'])[:8]} ({sender})"
     if source == "schedule":
         from ..web.scheduler import schedule_name
@@ -521,7 +497,7 @@ def trigger_words(job, cfg: dict) -> str:
         return "manual Re-detect" if cfg.get("force") else "publishing your saved markers"
     if source == "inspector_season":
         return "Publish from the Season view"
-    return _SENDER_WORDS.get(source, source or "manual run")
+    return source_words(source) or "manual run"
 
 
 def _seal_files(jm, job_id: str, job, cfg: dict) -> dict:
@@ -923,19 +899,6 @@ def _retries_missing_files(cfg: dict) -> bool:
 def _sends_files(cfg: dict) -> bool:
     """Whether the job lists files a sender just reported (not a listing, nor a source that picks files itself)."""
     return bool(cfg.get("file_paths")) and sent_by_a_sender(cfg.get("source"))
-
-
-def sent_by_a_sender(source: object) -> bool:
-    """Whether a job of this source lists files a sender just reported (a webhook, its retries), which get a retry when
-    missing from disk and a later verify when replaced, rather than files a listing or the user picked.
-
-    Args:
-        source: The job's ``source``.
-
-    Returns:
-        True for a sender's files.
-    """
-    return source not in _NO_RETRY_SOURCES
 
 
 def _log_missing(ctx: PipelineContext) -> None:
