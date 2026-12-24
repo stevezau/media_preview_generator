@@ -287,8 +287,8 @@ class TestScheduledJobServerPin:
         job = get_job_manager().get_job(job_id)
         assert started.get("server_id") == pin, "the job runner pins publishing to this key"
         assert (job.server_id, job.server_name) == (pin, server_name)
-        expected_scope = {"selected_library_ids": library_ids} if library_ids else {"selected_libraries": []}
-        assert started == {**expected_scope, **({"server_id": pin} if pin else {})}
+        scope_key = "selected_library_ids" if len(library_ids) > 1 else "selected_libraries"
+        assert started == {scope_key: library_ids, **({"server_id": pin} if pin else {})}
         assert job.config == started, "a resume or a restart replays the saved config"
 
 

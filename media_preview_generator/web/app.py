@@ -76,13 +76,15 @@ def run_scheduled_job(
     else:
         server_id, server_name, server_type = _infer_server_from_library_ids(library_ids)
 
-    # Exactly one of the three scope keys, as Start new job saves them: the job runner applies each key it finds, so an
-    # empty selected_libraries beside picked ids would widen the scan to every library.
-    job_config.pop("selected_library_ids", None)
-    job_config.pop("selected_libraries", None)
-    if library_ids:
-        job_config["selected_library_ids"] = library_ids
-    elif not job_config.get("libraries"):
+    # The job runner applies every scope key it finds, so the job gets exactly one: an empty selected_libraries beside
+    # picked ids would widen the scan to every library.
+    if library_id:
+        job_config.pop("selected_library_ids", None)
+        job_config["selected_libraries"] = [library_id]
+    elif library_ids or job_config.get("libraries"):
+        job_config.pop("selected_libraries", None)
+    else:
+        job_config.pop("selected_library_ids", None)
         job_config["selected_libraries"] = []
     if server_id:
         job_config["server_id"] = server_id
