@@ -885,6 +885,12 @@
         return spans(type).slice().sort(function (a, b) { return Math.abs(a.start_ms - start) - Math.abs(b.start_ms - start); })[0] || null;
     }
 
+    // The key of the decided span a marker this app sent belongs to; its type when nothing is decided for it.
+    function decidedKey(marker) {
+        const near = spanNear(marker.type, marker.start_ms);
+        return near ? spanKey(marker.type, spans(marker.type).indexOf(near)) : marker.type;
+    }
+
     function decidedTypes() {
         return TYPES.filter(function (t) { return decided(t); });
     }
@@ -1761,7 +1767,7 @@
                 text: text,
                 aria: m.ours ? `${name}: ${text}` : text,
                 cls: m.ours ? `is-tint is-${tone(m.type)}` : 'is-own',
-                key: m.ours ? m.type : `own-${s.server_id}-${i}`,
+                key: m.ours ? decidedKey(m) : `own-${s.server_id}-${i}`,
             };
         });
         return lane;
@@ -1956,7 +1962,11 @@
         const bar = el('button', 'insp-ov-bar');
         bar.type = 'button';
         bar.id = 'inspOverview';
-        bar.setAttribute('aria-label', `Jump to this point in the ${state.bifOnly ? 'preview' : fileWord()}`);
+        // A mouse and touch shortcut: the strip, its step buttons and the Jump to chips do the same from the keyboard.
+        // It never takes the focus, since Enter on a focused button clicks it at position 0.
+        bar.tabIndex = -1;
+        bar.setAttribute('aria-hidden', 'true');
+        bar.addEventListener('mousedown', function (e) { e.preventDefault(); });
         const thumbs = el('span', 'insp-ov-thumbs');
         bar.appendChild(thumbs);
         if (!numbered && isChecked()) {
