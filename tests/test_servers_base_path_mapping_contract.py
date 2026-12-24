@@ -31,6 +31,7 @@ from media_preview_generator.servers.base import (
     Library,
     MediaItem,
     MediaServer,
+    MediaSuggestion,
     ServerConfig,
     ServerType,
     WebhookEvent,
@@ -55,6 +56,7 @@ class _StubServer(MediaServer):
         self.resolve_calls: list[str] = []
         self.resolve_scopes: list[Any] = []
         self.path_refresh_calls: list[str] = []
+        self.path_deleted_calls: list[str] = []
         self.item_refresh_calls: list[str] = []
 
     # ------------------------------------------------------------------
@@ -77,6 +79,12 @@ class _StubServer(MediaServer):
     def list_items(self, library_id: str) -> Iterator[MediaItem]:
         return iter(())
 
+    def search_items(self, query: str, limit: int = 50) -> list[MediaItem]:
+        return []
+
+    def search_suggestions(self, query: str, limit: int = 20) -> list[MediaSuggestion]:
+        return []
+
     def resolve_item_to_remote_path(self, item_id: str) -> str | None:
         return None
 
@@ -94,6 +102,9 @@ class _StubServer(MediaServer):
         self.path_refresh_calls.append(server_view_path)
         if server_view_path in self._path_refresh_raises:
             raise self._path_refresh_raises[server_view_path]
+
+    def _trigger_path_deleted(self, server_view_path: str) -> None:
+        self.path_deleted_calls.append(server_view_path)
 
     def _trigger_item_refresh(self, item_id: str) -> None:
         self.item_refresh_calls.append(item_id)
@@ -271,6 +282,33 @@ class TestTriggerRefreshBaseClassContract:
         srv.trigger_refresh(item_id=None, remote_path="")
         assert srv.path_refresh_calls == []
         assert srv.item_refresh_calls == []
+
+
+class TestDeletedPathsThatStillExist:
+    """Sonarr and Radarr list an overwritten file as deleted on an in-place upgrade. A server told so about a file that
+    is still there would drop its library entry."""
+
+    def test_a_file_still_on_disk_is_not_reported(self, tmp_path):
+        upgraded = tmp_path / "Movie.mkv"
+        upgraded.write_bytes(b"new release")
+        srv = _StubServer(path_mappings=[{"remote_prefix": "/server/media", "local_prefix": str(tmp_path)}])
+        srv.trigger_refresh(item_id=None, remote_path=None, deleted_paths=[str(upgraded)])
+        assert srv.path_deleted_calls == []
+
+    def test_a_missing_file_is_reported_once_per_mapped_path(self, tmp_path):
+        gone = str(tmp_path / "Movie.mkv")
+        srv = _StubServer(path_mappings=[{"remote_prefix": "/server/media", "local_prefix": str(tmp_path)}])
+        srv.trigger_refresh(item_id=None, remote_path=None, deleted_paths=[gone])
+        assert srv.path_deleted_calls == [gone, "/server/media/Movie.mkv"]
+
+    def test_a_mapped_path_that_is_a_file_on_disk_is_not_reported(self, tmp_path):
+        old_disk, new_disk = tmp_path / "old", tmp_path / "new"
+        new_disk.mkdir()
+        (new_disk / "Movie.mkv").write_bytes(b"moved here")
+        gone = str(old_disk / "Movie.mkv")
+        srv = _StubServer(path_mappings=[{"remote_prefix": str(new_disk), "local_prefix": str(old_disk)}])
+        srv.trigger_refresh(item_id=None, remote_path=None, deleted_paths=[gone])
+        assert srv.path_deleted_calls == [gone]
 
 
 # ---------------------------------------------------------------------------

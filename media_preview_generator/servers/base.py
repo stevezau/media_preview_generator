@@ -7,7 +7,6 @@ specifics live in concrete subclasses under this package.
 """
 
 import os
-import re
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Iterator
@@ -329,62 +328,21 @@ class MediaServer(ABC):
         Implementations may stream results; callers are expected to iterate.
         """
 
+    @abstractmethod
     def search_items(self, query: str, limit: int = 50) -> list[MediaItem]:
-        """Return up to ``limit`` items whose title contains ``query``.
+        """Return up to ``limit`` files whose title matches ``query``, best match first.
 
-        The default implementation walks every library and every item via
-        :meth:`list_items`, filtering client-side. That's correct but
-        catastrophically slow for large libraries (D4 — Preview Inspector
-        search took 13 seconds against a 119k-item Plex install).
-        Concrete subclasses MUST override to use the vendor's native
-        search API:
-
-          * Plex: ``/hubs/search?query=…``
-          * Emby/Jellyfin: ``/Items?searchTerm=…&Recursive=true``
-
-        The default is kept as a safety net so the API endpoint never
-        crashes on a vendor that hasn't been overridden yet — but the
-        per-vendor override is the actual correctness fix.
+        A show counts as its episodes. Uses the server's own search: walking every library takes seconds on a large
+        server, and a person is waiting for the answer.
         """
-        results: list[MediaItem] = []
-        needle = (query or "").strip().lower()
-        if not needle:
-            return results
-        for library in self.list_libraries():
-            for item in self.list_items(library.id):
-                if needle in (item.title or "").lower():
-                    results.append(item)
-                    if len(results) >= limit:
-                        return results
-        return results
 
+    @abstractmethod
     def search_suggestions(self, query: str, limit: int = 20) -> list[MediaSuggestion]:
-        """Return container-level (show/movie) + episode hits for ``query``.
+        """Return up to ``limit`` shows, movies and episodes for ``query``, for the Manual Generation picker.
 
-        Powers the Manual Generation typeahead. Distinct from
-        :meth:`search_items` in two ways: shows are kept whole (their folder
-        path, not their expanded episodes) and the result carries a ``kind`` so
-        the UI can group rows. Concrete subclasses override to use the vendor's
-        native search; the default derives leaf suggestions from
-        :meth:`search_items` so a vendor without an override still functions.
+        Unlike :meth:`search_items`, a show stays one row with its folder path, and each row has a ``kind`` the
+        picker groups by.
         """
-        suggestions: list[MediaSuggestion] = []
-        season_ep = re.compile(r"\bS\d{1,2}E\d{1,3}\b", re.IGNORECASE)
-        for item in self.search_items(query, limit=limit):
-            if not item.remote_path:
-                continue
-            kind = "episode" if season_ep.search(item.title or "") else "movie"
-            suggestions.append(
-                MediaSuggestion(
-                    kind=kind,
-                    title=item.title,
-                    remote_paths=(item.remote_path,),
-                    library_id=item.library_id,
-                )
-            )
-            if len(suggestions) >= limit:
-                break
-        return suggestions
 
     @abstractmethod
     def resolve_item_to_remote_path(self, item_id: str) -> str | None:
