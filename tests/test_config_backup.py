@@ -1,10 +1,14 @@
 """The full backup zip: what goes in, and what an uploaded zip must hold before anything is restored from it."""
 
+import errno
 import io
 import json
 import os
+import shutil
 import sqlite3
+import struct
 import zipfile
+import zlib
 
 import pytest
 
@@ -62,6 +66,18 @@ def _zip_bytes(entries: list[tuple[str, bytes]], *, compression=zipfile.ZIP_STOR
             zf.writestr(name, data)
     buffer.seek(0)
     return buffer
+
+
+def _patch_central(upload: io.BytesIO, offset: int, value: bytes) -> io.BytesIO:
+    """The zip with ``value`` written at ``offset`` in the central directory's first entry."""
+    raw = bytearray(upload.getvalue())
+    at = raw.find(b"PK\x01\x02") + offset
+    raw[at : at + len(value)] = value
+    return io.BytesIO(bytes(raw))
+
+
+# Where a central directory entry holds these fields (the zip format's own layout).
+_VERSION_NEEDED, _CRC, _FILE_SIZE, _NAME = 6, 16, 24, 46
 
 
 def _valid_entries() -> list[tuple[str, bytes]]:
@@ -221,6 +237,66 @@ class TestExtractRejects:
 
         assert "Nothing was changed." in str(excinfo.value)
 
+    def test_a_zip_made_by_newer_software_is_refused(self, staging):
+        upload = _patch_central(_zip_bytes(_valid_entries()), _VERSION_NEEDED, bytes([99]))
+
+        with pytest.raises(BackupRejected, match="isn't a zip file this app can read"):
+            extract_full_backup(upload, str(staging))
+
+    def test_an_entry_name_that_is_not_text_is_refused(self, staging):
+        raw = bytearray(_zip_bytes(_valid_entries()).getvalue())
+        central = raw.find(b"PK\x01\x02")
+        raw[central + 9] |= 0x08  # the name is declared to be UTF-8
+        raw[central + _NAME] = 0xFF
+
+        with pytest.raises(BackupRejected, match="isn't a zip file this app can read"):
+            extract_full_backup(io.BytesIO(bytes(raw)), str(staging))
+
+    @pytest.mark.parametrize("on_disk", [False, True], ids=["in-memory", "on-disk"])
+    def test_an_entry_that_starts_before_the_file_is_refused(self, staging, tmp_path, on_disk):
+        # A central directory said to start too late makes every entry's position negative. A small upload is held in
+        # memory and a large one in a file, and seeking there raises a different error in each.
+        raw = bytearray(_zip_bytes(_valid_entries()).getvalue())
+        end = raw.rfind(b"PK\x05\x06")
+        start = struct.unpack("<I", raw[end + 16 : end + 20])[0]
+        raw[end + 16 : end + 20] = struct.pack("<I", start + 40)
+        (tmp_path / "upload.zip").write_bytes(raw)
+
+        with (
+            (tmp_path / "upload.zip").open("rb") if on_disk else io.BytesIO(bytes(raw)) as upload,
+            pytest.raises(BackupRejected, match="can't be read|isn't a zip file"),
+        ):
+            extract_full_backup(upload, str(staging))
+
+    def test_very_deeply_nested_json_is_refused(self, staging):
+        upload = _zip_bytes([("settings.json", b"[" * 200_000)], compression=zipfile.ZIP_DEFLATED)
+
+        with pytest.raises(BackupRejected, match="settings.json can't be read"):
+            extract_full_backup(upload, str(staging))
+
+    @pytest.mark.parametrize("crc_of_the_declared_part", [False, True])
+    def test_an_entry_larger_than_it_says_writes_no_more_than_it_says(self, staging, crc_of_the_declared_part):
+        body = b'{"pad": "' + b"x" * 5_000_000 + b'"}'
+        declared = 100
+        upload = _zip_bytes([("settings.json", body)], compression=zipfile.ZIP_DEFLATED)
+        upload = _patch_central(upload, _FILE_SIZE, struct.pack("<I", declared))
+        if crc_of_the_declared_part:
+            upload = _patch_central(upload, _CRC, struct.pack("<I", zlib.crc32(body[:declared])))
+
+        with pytest.raises(BackupRejected, match="settings.json can't be read"):
+            extract_full_backup(upload, str(staging))
+
+        assert (staging / "settings.json").stat().st_size <= declared
+
+    def test_a_full_disk_is_not_blamed_on_the_backup(self, staging, monkeypatch):
+        def disk_full(source, target, length=0):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(shutil, "copyfileobj", disk_full)
+
+        with pytest.raises(OSError, match="No space left on device"):
+            extract_full_backup(_zip_bytes(_valid_entries()), str(staging))
+
     def test_unknown_name_is_named_in_the_message(self, staging):
         upload = _zip_bytes([*_valid_entries(), ("flask_secret.key", b"x")])
 
@@ -250,6 +326,7 @@ class TestExtractAccepts:
         for name, path in staged.items():
             assert path == os.path.join(str(staging), name)
             assert os.path.isfile(path)
+            assert os.stat(path).st_mode & 0o777 == 0o600, f"{name} holds tokens"
         assert json.loads(open(staged["auth.json"]).read()) == JSON_BODIES["auth.json"]
 
     def test_extract_accepts_an_older_markers_schema(self, staging, tmp_path):
@@ -287,6 +364,50 @@ class TestCheckMarkersDb:
 
         with pytest.raises(BackupRejected, match="Intro & Credits database is damaged"):
             check_markers_db(str(tmp_path / "m.db"))
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            pytest.param("DELETE FROM meta WHERE key='schema_version'", id="no-version"),
+            pytest.param("UPDATE meta SET value='new' WHERE key='schema_version'", id="version-not-a-number"),
+            pytest.param("DROP TABLE meta", id="another-app's-database"),
+        ],
+    )
+    def test_a_healthy_database_without_a_version_is_refused(self, tmp_path, change):
+        _make_markers_db(tmp_path / "m.db")
+        conn = sqlite3.connect(str(tmp_path / "m.db"))
+        conn.execute(change)
+        conn.commit()
+        conn.close()
+
+        with pytest.raises(BackupRejected, match="Intro & Credits database is damaged"):
+            check_markers_db(str(tmp_path / "m.db"))
+
+    def test_an_empty_version_is_refused(self, tmp_path):
+        conn = sqlite3.connect(str(tmp_path / "m.db"))
+        conn.execute("CREATE TABLE meta (key TEXT, value TEXT)")
+        conn.execute("INSERT INTO meta VALUES ('schema_version', NULL)")
+        conn.commit()
+        conn.close()
+
+        with pytest.raises(BackupRejected, match="Intro & Credits database is damaged"):
+            check_markers_db(str(tmp_path / "m.db"))
+
+    def test_a_database_that_fails_its_integrity_check_is_refused(self, tmp_path):
+        # Readable, with a version, and still broken: a NULL in a column that can't hold one.
+        _make_markers_db(tmp_path / "m.db")
+        conn = sqlite3.connect(str(tmp_path / "m.db"))
+        conn.execute("CREATE TABLE extra (x)")
+        conn.execute("INSERT INTO extra VALUES (NULL)")
+        conn.execute("PRAGMA writable_schema=ON")
+        conn.execute("UPDATE sqlite_master SET sql='CREATE TABLE extra (x NOT NULL)' WHERE name='extra'")
+        conn.commit()
+        conn.close()
+
+        with pytest.raises(BackupRejected, match="Intro & Credits database is damaged") as excinfo:
+            check_markers_db(str(tmp_path / "m.db"))
+
+        assert excinfo.value.__cause__ is None
 
     def test_a_file_that_is_not_a_database_is_refused(self, tmp_path):
         (tmp_path / "m.db").write_bytes(b"not a database" * 100)

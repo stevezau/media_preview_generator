@@ -204,6 +204,14 @@ class TestRestore:
         if name == "webhook_history.json":
             assert list(webhooks._webhook_history) == history
 
+    def test_every_file_a_backup_can_hold_is_put_back_in_order(self, post):
+        entries = {name: _backup_entries()[name] for name in reversed(config_backup.FULL_BACKUP_JSON_FILES)}
+
+        resp = _restore(post, entries)
+
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+        assert resp.get_json()["restored"] == list(config_backup.FULL_BACKUP_JSON_FILES)
+
     def test_restored_files_are_private(self, post, config_dir):
         resp = _restore(post, _backup_entries())
 
