@@ -136,6 +136,13 @@ def _redo_older_of(config: object) -> dict[str, Any]:
     return {"redo_older": True, **({REDO_MARKER: marker} if marker else {})}
 
 
+def _force_of(config: dict, busy: bool) -> dict[str, Any]:
+    """``create_intro_credits_job``'s ``force`` for a retry of a forced job: only when it lists a file another job was
+    running (``FILE_BUSY``), which the forced run never reached. Every other file had its forced run, so its retry
+    only delivers what that found. Empty otherwise."""
+    return {"force": True} if busy and config.get("force") else {}
+
+
 def retry_reason(row: object) -> str | None:
     """Why a per-server row's file is worth trying again later, if it is.
 
@@ -276,6 +283,27 @@ def _end_chain(jm, cfg: dict, waiting: dict[str, set[str]]) -> None:
     )
 
 
+def start_created_job(jm, job_id: str, start: Callable[[str], None]) -> bool:
+    """Start a job just created for another job's files; one that can't be started is failed, not left pending with
+    nothing to run it.
+
+    Args:
+        jm: The job manager.
+        job_id: The created job.
+        start: Starts it (``start_intro_credits_job_async``, or another kind's).
+
+    Returns:
+        Whether it started.
+    """
+    try:
+        start(job_id)
+    except Exception as exc:
+        logger.exception("Couldn't start job {}", job_id)
+        jm.complete_job(job_id, error=f"Couldn't start this job: {type(exc).__name__}: {exc}")
+        return False
+    return True
+
+
 def _queue_retry(
     job,
     cfg: dict,
@@ -303,7 +331,7 @@ def _queue_retry(
             ``MAX_RETRY_FILES``): taken first when more files wait than a retry job takes.
 
     Returns:
-        The paths the retry job lists (as sent); empty when none was queued.
+        The paths the retry job lists (as sent); empty when no retry will run.
     """
     jm = get_job_manager()
     waiting_paths = {path for files in waiting.values() for path in files}
@@ -336,6 +364,8 @@ def _queue_retry(
         if len(paths) > MAX_RETRY_FILES:
             jm.add_log(job.id, f"INFO - {len(paths) - MAX_RETRY_FILES} more files {reason} get no retry; {again}")
             paths = paths[:MAX_RETRY_FILES]
+        listed = set(paths)
+        busy = any(sender_paths.get(path, path) in listed for path in waiting.get(FILE_BUSY, ()))
         delay = scaled_backoff_delay(attempt, delay_setting)
         # A retry's own retry joins the same chain; any other job (an old top-level "Retry:" job included) heads one.
         head_id = cfg.get("parent_job_id") or job.id
@@ -355,11 +385,14 @@ def _queue_retry(
                 parent_job_id=head_id,
                 max_retries=count,
                 start=False,
+                **_force_of(cfg, busy),
                 **_redo_older_of(cfg),
                 **_pinned_to(cfg),
             )
         # Started outside the slot: starting takes the job gate's lock, and the gate calls back into the manager.
-        start_intro_credits_job_async(retry.id)
+        if not start_created_job(jm, retry.id, start_intro_credits_job_async):
+            jm.add_log(job.id, f"WARNING - {len(paths)} file(s) {reason}; their retry couldn't be started, so {again}")
+            return []
         _upsert_chain(
             jm,
             head_id,
