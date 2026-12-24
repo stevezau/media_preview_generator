@@ -2049,11 +2049,10 @@ def _get_dispatcher_worker_statuses():
 
 
 def _build_idle_workers_from_config():
-    """Build idle worker status dicts from saved settings.
+    """Build idle worker status dicts from the saved worker groups.
 
     Used before any job has been submitted (no WorkerPool exists yet)
-    so the UI still shows the configured workers as idle.  Uses the
-    cached GPU detection results and gpu_config for per-GPU worker counts.
+    so the UI still shows the configured workers as idle.
 
     Returns:
         List of worker status dicts.
@@ -2062,14 +2061,12 @@ def _build_idle_workers_from_config():
     try:
         from ..settings_manager import get_settings_manager
 
-        settings = get_settings_manager()
-        gpu_config = settings.gpu_config
-        cpu_count = settings.cpu_threads
+        groups = get_settings_manager().worker_groups
     except Exception:
         logger.debug("Could not read worker counts from settings", exc_info=True)
         return []
 
-    gpu_infos = _ensure_gpu_cache()
+    gpus = {info.get("device"): info for info in _ensure_gpu_cache() if info.get("status") != "failed"}
 
     # Mirror the dispatcher's _build_worker_statuses() idle-branch contract
     # so the synthesised idle list (used before any pool exists) has the
@@ -2097,113 +2094,57 @@ def _build_idle_workers_from_config():
         "node_cause": None,
     }
 
-    # Use the shared label helper so the panel reads identically whether
-    # this synthesised idle list is on screen or the live dispatcher's
-    # rows are. Without this the row labels visibly flipped between
-    # "GPU Worker 1 (NVIDIA RTX 4090)" (mid-job) and
-    # "NVIDIA RTX 4090 #1" (idle, after the job ended).
+    # The dispatcher's own naming helpers and numbering (per device type, this app's workers and each node's
+    # apart), so a row keeps its name when the live pool takes over.
+    from ...jobs.node_members import read_node_hardware
     from ...jobs.worker_naming import (
         cpu_worker_label,
         friendly_device_label,
         gpu_worker_label,
         node_worker_label,
     )
+    from ...worker_groups import group_is_available, group_resource_key, member_policies
 
-    statuses = []
-    worker_id = 0
-    gpu_seq = 0
-    cpu_seq = 0
-
-    if isinstance(settings.get("worker_groups"), list):
-        from ...jobs.node_members import read_node_hardware
-        from ...worker_groups import group_is_available, group_resource_key, member_policies
-
-        devices = {info.get("device") for info in gpu_infos if info.get("status") != "failed"}
-        policies = member_policies(settings.worker_groups)
-        nodes = read_node_hardware(policies)
-        node_seq: dict[tuple[str, str], int] = {}
-        for policy in policies:
-            if not policy["enabled"] or not group_is_available(policy):
-                continue
-            node = policy.get("node")
-            hardware = nodes.member(policy) if node else None
-            if hardware is not None and not hardware.available:
-                continue
-            if not node and policy["resource"] == "gpu" and policy["device"] not in devices:
-                continue
-            for index in range(policy["count"]):
-                worker_id += 1
-                entry = {
-                    **idle_entry,
-                    "worker_id": worker_id,
-                    "slot_number": index + 1,
-                    "worker_type": policy["resource"].upper(),
-                    "worker_name": f"{policy['name']} {index + 1}",
-                    "group_id": policy["group_id"],
-                    "member_id": policy["member_id"],
-                    "group_name": policy["name"],
-                    "group_resource": policy["resource"],
-                    "retiring": False,
-                }
-                if hardware is not None:
-                    seq_key = (node, policy["resource"])
-                    node_seq[seq_key] = node_seq.get(seq_key, 0) + 1
-                    if policy["resource"] == "gpu":
-                        gpu = hardware.gpu or {}
-                        device_label = friendly_device_label(gpu, policy["device"], gpu.get("type"))
-                        label = gpu_worker_label(node_seq[seq_key], device_label)
-                    else:
-                        label = cpu_worker_label(node_seq[seq_key])
-                    entry["worker_name"] = node_worker_label(hardware.node_name, label)
-                    entry["group_resource"] = group_resource_key(policy)
-                    entry["node"] = nodes.node_ref(node)
-                    entry["node_state"] = nodes.node_state(node)
-                    entry["node_cause"] = nodes.node_cause(node)
-                statuses.append(entry)
-        return statuses
-
-    config_by_device = {
-        entry["device"]: entry for entry in gpu_config if isinstance(entry, dict) and entry.get("device")
-    }
-
-    for gpu_info in gpu_infos:
-        device = gpu_info.get("device", "")
-        entry = config_by_device.get(device)
-        if entry is not None:
-            if not entry.get("enabled", True):
-                continue
-            workers_for_gpu = entry.get("workers", 1)
-        elif gpu_config:
+    statuses: list[dict] = []
+    policies = member_policies(groups)
+    nodes = read_node_hardware(policies)
+    type_seq: dict[tuple[str | None, str], int] = {}
+    for policy in policies:
+        if not policy["enabled"] or not group_is_available(policy):
             continue
-        else:
-            workers_for_gpu = 1
-        device_label = friendly_device_label(gpu_info, device, gpu_info.get("type"))
-        for _ in range(workers_for_gpu):
-            worker_id += 1
-            gpu_seq += 1
-            statuses.append(
-                {
-                    "worker_id": worker_id,
-                    "slot_number": gpu_seq,
-                    "worker_type": "GPU",
-                    "worker_name": gpu_worker_label(gpu_seq, device_label),
-                    **idle_entry,
-                }
-            )
-
-    for _ in range(cpu_count):
-        worker_id += 1
-        cpu_seq += 1
-        statuses.append(
-            {
-                "worker_id": worker_id,
-                "slot_number": cpu_seq,
-                "worker_type": "CPU",
-                "worker_name": cpu_worker_label(cpu_seq),
+        node = policy.get("node")
+        hardware = nodes.member(policy) if node else None
+        if hardware is not None and not hardware.available:
+            continue
+        if not node and policy["resource"] == "gpu" and policy["device"] not in gpus:
+            continue
+        for index in range(policy["count"]):
+            seq_key = (node, policy["resource"])
+            seq = type_seq[seq_key] = type_seq.get(seq_key, 0) + 1
+            if policy["resource"] == "gpu":
+                gpu = (hardware.gpu if hardware is not None else gpus.get(policy["device"])) or {}
+                label = gpu_worker_label(seq, friendly_device_label(gpu, policy["device"], gpu.get("type")))
+            else:
+                label = cpu_worker_label(seq)
+            entry = {
                 **idle_entry,
+                "worker_id": len(statuses) + 1,
+                "slot_number": index + 1,
+                "worker_type": policy["resource"].upper(),
+                "worker_name": label,
+                "group_id": policy["group_id"],
+                "member_id": policy["member_id"],
+                "group_name": policy["name"],
+                "group_resource": policy["resource"],
+                "retiring": False,
             }
-        )
-
+            if hardware is not None:
+                entry["worker_name"] = node_worker_label(hardware.node_name, label)
+                entry["group_resource"] = group_resource_key(policy)
+                entry["node"] = nodes.node_ref(node)
+                entry["node_state"] = nodes.node_state(node)
+                entry["node_cause"] = nodes.node_cause(node)
+            statuses.append(entry)
     return statuses
 
 

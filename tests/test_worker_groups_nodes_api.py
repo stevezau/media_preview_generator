@@ -197,7 +197,7 @@ class TestIdleWorkers:
             ("ngpu", "Tower box · GPU Worker 1 (Quadro P5000)", {"id": "tower", "name": "Tower box"}, "ready"),
             ("ngpu", "Tower box · GPU Worker 2 (Quadro P5000)", {"id": "tower", "name": "Tower box"}, "ready"),
             ("ncpu", "Tower box · CPU Worker 1", {"id": "tower", "name": "Tower box"}, "ready"),
-            ("lgpu", "night 1", None, None),
+            ("lgpu", "GPU Worker 1 (NVIDIA RTX 4090)", None, None),
         ]
         assert rows[0]["group_resource"] == "node:tower:gpu:cuda:0"
         # The same keys as the dispatcher's rows: a ready node has no offline cause, this app's worker no node.
