@@ -1323,6 +1323,28 @@ class TestSqliteJobsBackend:
         assert jm.get_job(job.id) is None
 
 
+class TestDeletingASavedFileList:
+    def test_a_list_that_cannot_be_removed_is_logged_with_the_reason_and_the_job_is_gone(
+        self, config_dir, loguru_caplog
+    ):
+        os.makedirs(config_dir, exist_ok=True)
+        jm = JobManager(config_dir=config_dir)
+        try:
+            job = jm.create_job(kind="voice", config={"file_paths": [f"/data/tv/{i}.mkv" for i in range(501)]})
+            with patch(
+                "media_preview_generator.audio_jobs.inputs.delete_file_paths",
+                side_effect=PermissionError("config folder is read-only"),
+            ) as remove:
+                assert jm.delete_job(job.id) is True
+            remove.assert_called_once_with(jm.config_dir, job.config["file_paths_ref"])
+            assert jm.get_job(job.id) is None
+        finally:
+            jm.close()
+
+        (line,) = [r.message for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert line == f"Couldn't remove the saved file list of deleted job {job.id}: config folder is read-only"
+
+
 class TestJobCreationLogLine:
     """app.log's one trace of a job that never starts: an INFO line naming it, kept out of every job's own log."""
 

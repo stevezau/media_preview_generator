@@ -1242,8 +1242,8 @@ class JobManager:
 
                 try:
                     delete_file_paths(self.config_dir, input_reference)
-                except (OSError, ValueError):
-                    logger.warning("Could not remove a deleted job's loudness file selection: {}", job_id)
+                except (OSError, ValueError) as exc:
+                    logger.warning("Couldn't remove the saved file list of deleted job {}: {}", job_id, exc)
         except sqlite3.Error as e:
             logger.error(
                 "Could not delete job {} from {} ({}: {}).",

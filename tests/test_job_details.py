@@ -8,15 +8,16 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
+from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
 from media_preview_generator.markers.titles import TITLE_CACHE
 from media_preview_generator.web.job_details import (
     job_file_list,
+    job_file_paths,
     job_library_names,
     job_library_scope,
     saved_server_configs,
 )
-from media_preview_generator.web.jobs import Job, JobProgress
+from media_preview_generator.web.jobs import Job, JobManager, JobProgress
 
 
 def _server(sid: str, stype: str, libraries: list[dict], enabled: bool = True) -> dict:
@@ -202,6 +203,27 @@ class TestJobLibraryScope:
                 "library_name": "old-id",
             }
         ]
+
+
+class TestJobFilePaths:
+    @pytest.mark.parametrize("kind", [JOB_KIND_LOUDNESS, JOB_KIND_VOICE])
+    def test_an_unreadable_saved_list_is_logged_with_the_jobs_kind_and_the_reason(
+        self, tmp_path, monkeypatch, loguru_caplog, kind
+    ):
+        manager = JobManager(config_dir=str(tmp_path))
+        monkeypatch.setattr("media_preview_generator.web.jobs.get_job_manager", lambda: manager)
+        try:
+            job = manager.create_job(kind=kind, config={"file_paths": [f"/data/tv/{i}.mkv" for i in range(501)]})
+            for saved in (tmp_path / "loudness_inputs").iterdir():
+                saved.unlink()
+
+            assert job_file_paths(job) == []
+        finally:
+            manager.close()
+
+        (line,) = [r.message for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert f"{kind} job {job.id}" in line
+        assert "No such file or directory" in line
 
 
 class TestJobFileList:

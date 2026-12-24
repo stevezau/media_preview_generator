@@ -1,7 +1,7 @@
 """What the Jobs page shows about a job beyond its own fields: the libraries it covers and the files it lists.
 
-Both come from saved settings, job selections and file results. Large loudness
-selections are read from their private input manifests; media files are not opened.
+Both come from saved settings, job selections and file results. Large loudness and
+voice activity selections are read from their saved file lists; media files are not opened.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from collections.abc import Iterable, Sequence
 
 from loguru import logger
 
+from ..job_kinds import JOB_KIND_PREVIEWS
 from ..servers.base import ServerConfig
 from ..servers.ownership import OwnershipMatch, apply_path_mappings, find_library_matches, webhook_path_candidates
 from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
@@ -31,7 +32,7 @@ def _chapter_warning_dismissed(job: Job) -> bool:
 def job_has_chapter_warning(job: Job) -> bool:
     """Identify finished preview heads that reported incomplete chapter outputs."""
     if (
-        job.kind != "previews"
+        job.kind != JOB_KIND_PREVIEWS
         or job.status not in (JobStatus.COMPLETED, JobStatus.FAILED)
         or not is_user_visible_job(job)
         or _chapter_warning_dismissed(job)
@@ -63,8 +64,8 @@ def job_file_paths(job: Job) -> list[str]:
 
     try:
         return read_file_paths(get_job_manager().config_dir, cfg)
-    except (OSError, ValueError):
-        logger.warning("Could not read the selected files for loudness job {}", job.id)
+    except (OSError, ValueError) as exc:
+        logger.warning("Couldn't read the selected files of {} job {}: {}", job.kind, job.id, exc)
         return []
 
 
