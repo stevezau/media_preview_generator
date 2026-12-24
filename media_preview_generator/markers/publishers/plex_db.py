@@ -14,6 +14,7 @@ read-back of what this app left on an item (``shows``) reads the database.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import re
@@ -1092,7 +1093,7 @@ class Part(NamedTuple):
 def _fit_to_server_length(
     wanted: list[Marker],
     parts: list[Part],
-    calling_part_ids: set[int],
+    calling_part_ids: frozenset[int],
     file_duration_ms: int | None,
     file_size: int | None,
 ) -> list[Marker]:
@@ -1400,6 +1401,16 @@ class WriteRequest(NamedTuple):
     limits: FileLimits | None = None  # the file's limits a kept Plex marker must fit (None: not checked)
     # The records of the items sharing its files this app has (``LocalPlexDb._plans`` says how one without is written)
     siblings: tuple[SiblingState, ...] = ()
+
+
+class _PlannedItem(NamedTuple):
+    """One item a write plans: the written item, or another one holding its files."""
+
+    rating_key: int
+    parts: list[Part]
+    prior: list[Marker]  # what this app last left on it
+    calling_part_ids: frozenset[int]  # its parts that are the calling file
+    kept_before: frozenset[MarkerType]  # types the last write kept as Plex's own on it
 
 
 class RemoveOwnRequest(NamedTuple):
@@ -1873,48 +1884,18 @@ class LocalPlexDb(PlexDatabase):
         Raises:
             PublishError: Nothing was written (one transaction).
         """
-        calling = set(request.calling_part_ids)
         try:
             with self._database(read_only=True, deadline=deadline) as conn:
                 snapshot = self._item_parts(conn, request.rating_key)
                 same_files = _same_files(snapshot, request.parts)
                 if same_files:
-                    tag_id = self._marker_tag_id(conn)
-                    plan, siblings = self._plans(
-                        conn,
-                        request.rating_key,
-                        tag_id,
-                        snapshot,
-                        request.wanted,
-                        request.prior,
-                        request.duration_ms,
-                        request.own_prior,
-                        calling,
-                        request.kept_types,
-                        request.keep_plex,
-                        limits=request.limits,
-                        sibling_states=request.siblings,
-                    )
+                    plan, siblings = self._plans(conn, self._marker_tag_id(conn), request, snapshot)
             if same_files and all(_nothing_to_write(p) for p in (plan, *(p for _key, p in siblings))):
                 changed = False
                 written: set[int] = set()
             else:
                 with self._database(read_only=False, deadline=deadline) as conn:
-                    changed, plan, siblings, written = self._write_item(
-                        conn,
-                        deadline,
-                        request.rating_key,
-                        request.parts,
-                        request.wanted,
-                        request.prior,
-                        request.duration_ms,
-                        request.own_prior,
-                        calling,
-                        request.kept_types,
-                        request.keep_plex,
-                        limits=request.limits,
-                        sibling_states=request.siblings,
-                    )
+                    changed, plan, siblings, written = self._write_item(conn, deadline, request)
         except sqlite3.Error as exc:
             raise publish_error_from_sqlite(exc) from exc
         return WriteResult(
@@ -2083,64 +2064,58 @@ class LocalPlexDb(PlexDatabase):
             raise publish_error_from_sqlite(exc) from exc
 
     def _plans(
-        self,
-        conn: sqlite3.Connection,
-        rating_key: int,
-        tag_id: int,
-        parts: list[Part],
-        wanted: list[Marker],
-        prior: list[Marker],
-        duration_ms: int | None,
-        own_prior: list[Marker],
-        calling_part_ids: set[int],
-        kept_before: frozenset[MarkerType],
-        keep_plex: bool,
-        *,
-        limits: FileLimits | None = None,
-        sibling_states: tuple[SiblingState, ...] = (),
+        self, conn: sqlite3.Connection, tag_id: int, request: WriteRequest, parts: list[Part]
     ) -> tuple[_Plan, list[tuple[int, _Plan]]]:
         """The item's plan, and one per item sharing its files (``_sibling_items``), each from its own rows and parts.
 
-        A type the item keeps as Plex's own (not detected by us) is copied to each item holding the file that has none of it, whichever is written, so
-        every episode of the file shows the intro or credits Plex found (``_borrowed_markers``).
+        A type the item keeps as Plex's own (not detected by us) is copied to each item holding the file that has none
+        of it, whichever is written, so every episode of the file shows the intro or credits Plex found
+        (``_borrowed_markers``).
 
-        A sibling is planned from its own record (``sibling_states``): what this app last left on it and the types it
+        A sibling is planned from its own record (``request.siblings``): what this app last left on it and the types it
         kept there, so its own rows tell ours from Plex's. One without a record (never written since this app wrote
         siblings, or an app older than that) counts what this app left on the item as its own, since they are
         written together, and nothing as kept. Its own copies of the calling parts are its calling parts.
+
+        Args:
+            conn: An open connection to Plex's database.
+            tag_id: Plex's marker tag.
+            request: What to write.
+            parts: The item's parts as this connection reads them (``request.parts`` is the caller's older read).
+
+        Returns:
+            The item's plan, and ``(rating key, plan)`` per item sharing its files.
         """
-        states = {state.rating_key: state for state in sibling_states}
-        calling_files = {p.file for p in parts if p.id in calling_part_ids}
-        # (key, parts, prior, calling part ids, kept before) per item holding the file, the written item first.
-        items = [(rating_key, parts, prior, calling_part_ids, kept_before)]
-        for key, sibling_parts in self._sibling_items(conn, rating_key, parts):
+        states = {state.rating_key: state for state in request.siblings}
+        calling_ids = frozenset(request.calling_part_ids)
+        calling_files = {p.file for p in parts if p.id in calling_ids}
+        items = [_PlannedItem(request.rating_key, parts, request.prior, calling_ids, request.kept_types)]
+        for key, sibling_parts in self._sibling_items(conn, request.rating_key, parts):
             state = states.get(key)
-            sibling_prior, sibling_kept = (state.prior, state.kept_types) if state else (prior, frozenset())
-            sibling_calling = {p.id for p in sibling_parts if p.file in calling_files}
-            items.append((key, sibling_parts, sibling_prior, sibling_calling, sibling_kept))
-
-        def plan_item(item: tuple, item_wanted: list[Marker]) -> _Plan:
-            key, item_parts, item_prior, item_calling, item_kept = item
-            return self._plan(
-                conn, key, tag_id, item_parts, item_wanted, item_prior, duration_ms, own_prior, item_calling,
-                item_kept, keep_plex, limits=limits,
-            )  # fmt: skip
-
-        plans = [plan_item(item, wanted) for item in items]
-        plex_markers = self._plex_markers_kept(conn, tag_id, items, plans, wanted)
-        for index, item in enumerate(items):
-            borrowed = _borrowed_markers(
-                plex_markers, self._item_rows(conn, item[0], tag_id), item[2], plans[index].kept_types
+            items.append(
+                _PlannedItem(
+                    rating_key=key,
+                    parts=sibling_parts,
+                    prior=state.prior if state else request.prior,
+                    calling_part_ids=frozenset(p.id for p in sibling_parts if p.file in calling_files),
+                    kept_before=state.kept_types if state else frozenset(),
+                )
             )
+
+        plans = [self._plan(conn, tag_id, request, item, request.wanted) for item in items]
+        plex_markers = self._plex_markers_kept(conn, tag_id, items, plans, request.wanted)
+        for index, item in enumerate(items):
+            rows = self._item_rows(conn, item.rating_key, tag_id)
+            borrowed = _borrowed_markers(plex_markers, rows, item.prior, plans[index].kept_types)
             if borrowed:
-                plans[index] = plan_item(item, wanted + borrowed)
-        return plans[0], [(item[0], plan) for item, plan in zip(items[1:], plans[1:], strict=True)]
+                plans[index] = self._plan(conn, tag_id, request, item, request.wanted + borrowed)
+        return plans[0], [(item.rating_key, plan) for item, plan in zip(items[1:], plans[1:], strict=True)]
 
     def _plex_markers_kept(
         self,
         conn: sqlite3.Connection,
         tag_id: int,
-        items: list[tuple],
+        items: list[_PlannedItem],
         plans: list[_Plan],
         wanted: list[Marker],
     ) -> list[Marker]:
@@ -2153,11 +2128,11 @@ class LocalPlexDb(PlexDatabase):
         have = {m.type for m in wanted}
         source: dict[MarkerType, int] = {}
         for item, plan in zip(items, plans, strict=True):
-            rows = self._item_rows(conn, item[0], tag_id)
-            ours = {m.type for m in item[2]}
+            rows = self._item_rows(conn, item.rating_key, tag_id)
+            ours = {m.type for m in item.prior}
             plex_own = {mtype for mtype, text in _TYPE_TEXT.items() if any(r.text == text for r in rows)} - ours
             for mtype in (plan.kept_types | plex_own) - have:
-                source.setdefault(mtype, item[0])
+                source.setdefault(mtype, item.rating_key)
         out: list[Marker] = []
         for mtype, key in source.items():
             rows = self._item_rows(conn, key, tag_id)
@@ -2169,38 +2144,49 @@ class LocalPlexDb(PlexDatabase):
     def _plan(
         self,
         conn: sqlite3.Connection,
-        rating_key: int,
         tag_id: int,
-        parts: list[Part],
+        request: WriteRequest,
+        item: _PlannedItem,
         wanted: list[Marker],
-        prior: list[Marker],
-        duration_ms: int | None,
-        own_prior: list[Marker],
-        calling_part_ids: set[int],
-        kept_before: frozenset[MarkerType],
-        keep_plex: bool,
-        *,
-        limits: FileLimits | None = None,
     ) -> _Plan:
-        wanted = _fit_to_server_length(wanted, parts, calling_part_ids, duration_ms, limits.size if limits else None)
-        rows = self._item_rows(conn, rating_key, tag_id)
+        """What the write changes on one item.
+
+        Args:
+            conn: An open connection to Plex's database.
+            tag_id: Plex's marker tag.
+            request: The write this item is part of.
+            item: The item, with its own parts and record.
+            wanted: The markers this item should show: the request's, plus Plex's own of a type it borrows from
+                another item holding the same file.
+        """
+        parts, duration_ms, limits = item.parts, request.duration_ms, request.limits
+        wanted = _fit_to_server_length(
+            wanted, parts, item.calling_part_ids, duration_ms, limits.size if limits else None
+        )
+        rows = self._item_rows(conn, item.rating_key, tag_id)
         # A marker the user adjusted or locked wins over "Keep Plex's", so a locked
         # type is written even where the setting would have left Plex's own rows in place.
         locked = frozenset(m.type for m in wanted if m.locked)
         stale = _types_not_made_for_file(rows, parts)
-        would_keep = _kept_types(rows, wanted, prior, own_prior, kept_before, keep_plex, limits=limits, stale=stale)
-        # What the setting would have kept were Plex's rows made for this file: those ours replace because they weren't.
-        replaced_stale = (
-            _kept_types(rows, wanted, prior, own_prior, kept_before, keep_plex, limits=limits) - would_keep - locked
-            if stale
-            else frozenset()
+        setting_keeps = functools.partial(
+            _kept_types,
+            rows,
+            wanted,
+            item.prior,
+            request.own_prior,
+            item.kept_before,
+            request.keep_plex,
+            limits=limits,
         )
+        would_keep = setting_keeps(stale=stale)
+        # What the setting would have kept were Plex's rows made for this file: those ours replace because they weren't.
+        replaced_stale = setting_keeps() - would_keep - locked if stale else frozenset()
         kept_types = would_keep - locked
         # Plex's rows of a kept type, and the pv: key it rebuilds them from, are left exactly as they are.
         wanted = [m for m in wanted if m.type not in kept_types]
-        prior = [m for m in prior if m.type not in kept_types]
+        prior = [m for m in item.prior if m.type not in kept_types]
         wanted_types = {m.type for m in wanted}
-        refresh_final = _refresh_final_types(parts, wanted, duration_ms, keep_plex)
+        refresh_final = _refresh_final_types(parts, wanted, duration_ms, request.keep_plex)
         replaced: set[str] = set()
         for mtype in wanted_types:
             # Rows already serving exactly the wanted times stay as they are, unless only their final flag is stale.
@@ -2228,14 +2214,14 @@ class LocalPlexDb(PlexDatabase):
                 inserts.append((index, *entry))
         managed = wanted_types | {m.type for m in prior}
         # Types the calling file published to the item it belonged to before a merge or split, not desired here.
-        own_types = {m.type for m in own_prior} - wanted_types
+        own_types = {m.type for m in request.own_prior} - wanted_types
         part_updates = []
         for part in parts:
             extra = merge_part_extra_data(
                 part.extra_data, wanted, managed, duration_ms, previous=prior, refresh_final=refresh_final
             )
-            if own_types and part.id in calling_part_ids:
-                extra = merge_part_extra_data(extra, [], own_types, duration_ms, previous=own_prior)
+            if own_types and part.id in item.calling_part_ids:
+                extra = merge_part_extra_data(extra, [], own_types, duration_ms, previous=request.own_prior)
             if not _same_extra_data(extra, part.extra_data):
                 part_updates.append((extra, part.id))
         return _Plan(
@@ -2290,21 +2276,7 @@ class LocalPlexDb(PlexDatabase):
                 lock.stop_waiting_for_plex(gave_up=gave_up)
 
     def _write_item(
-        self,
-        conn: sqlite3.Connection,
-        deadline: float,
-        rating_key: int,
-        parts: list[Part],
-        wanted: list[Marker],
-        prior: list[Marker],
-        duration_ms: int | None,
-        own_prior: list[Marker],
-        calling_part_ids: set[int],
-        kept_before: frozenset[MarkerType],
-        keep_plex: bool,
-        *,
-        limits: FileLimits | None = None,
-        sibling_states: tuple[SiblingState, ...] = (),
+        self, conn: sqlite3.Connection, deadline: float, request: WriteRequest
     ) -> tuple[bool, _Plan, list[tuple[int, _Plan]], set[int]]:
         """Write one item, and the items sharing its files (``_plans``), in one transaction.
 
@@ -2318,25 +2290,11 @@ class LocalPlexDb(PlexDatabase):
         try:
             self._check_schema(conn)
             tag_id = self._marker_tag_id(conn)
-            fresh = self._item_parts(conn, rating_key)
-            if not _same_files(fresh, parts):
+            fresh = self._item_parts(conn, request.rating_key)
+            if not _same_files(fresh, request.parts):
                 raise PublishError(f"Plex changed this item's files while this app was writing; {NEXT_RUN}")
-            plan, siblings = self._plans(
-                conn,
-                rating_key,
-                tag_id,
-                fresh,
-                wanted,
-                prior,
-                duration_ms,
-                own_prior,
-                calling_part_ids,
-                kept_before,
-                keep_plex,
-                limits=limits,
-                sibling_states=sibling_states,
-            )
-            to_write = [(key, p) for key, p in ((rating_key, plan), *siblings) if not _nothing_to_write(p)]
+            plan, siblings = self._plans(conn, tag_id, request, fresh)
+            to_write = [(key, p) for key, p in ((request.rating_key, plan), *siblings) if not _nothing_to_write(p)]
             if not to_write:
                 conn.execute("ROLLBACK")
                 return False, plan, siblings, set()
@@ -2344,12 +2302,12 @@ class LocalPlexDb(PlexDatabase):
             for key, item_plan in to_write:
                 self._apply_plan(conn, key, tag_id, item_plan, created_at)
             conn.execute("COMMIT")
-            also = [key for key, _plan in to_write if key != rating_key]
+            also = [key for key, _plan in to_write if key != request.rating_key]
             if also:
                 logger.info(
                     "Plex {}: item(s) {} hold the same file as item {} (one file, several episodes); "
                     "wrote their markers too",
-                    self._label, ", ".join(map(str, also)), rating_key,
+                    self._label, ", ".join(map(str, also)), request.rating_key,
                 )  # fmt: skip
             return True, plan, siblings, {key for key, _plan in to_write}
         except BaseException:
