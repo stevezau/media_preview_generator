@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from loguru import logger
 
 if TYPE_CHECKING:
+    from ..config import Config
+    from ..web.jobs import JobManager
     from .node_members import NodeHardware
+    from .worker import WorkerPool
 
 _capacity_changed = threading.Event()
 
 
-def current_group_policy(config=None) -> tuple[list[dict] | None, int | None]:
+def current_group_policy(config: Config | None = None) -> tuple[list[dict] | None, int | None]:
     """Read saved groups and their revision together; legacy callers return None."""
     from contextlib import nullcontext
 
@@ -33,7 +37,7 @@ def current_group_policy(config=None) -> tuple[list[dict] | None, int | None]:
     return (groups, None) if isinstance(groups, list) else (None, None)
 
 
-def current_groups(config=None) -> list[dict] | None:
+def current_groups(config: Config | None = None) -> list[dict] | None:
     """Prefer persisted live application policy to a job's stale config snapshot."""
     return current_group_policy(config)[0]
 
@@ -123,7 +127,7 @@ def admission_capacity(kind: str) -> int | None:
     return runtime_capacity(kind)["open"]
 
 
-def mark_admission_wait(manager, job_id: str, kind: str) -> None:
+def mark_admission_wait(manager: JobManager, job_id: str, kind: str) -> None:
     """Explain worker-capacity admission separately from the start-up slot limit."""
     label = {
         "loudness": "loudness",
@@ -140,7 +144,7 @@ def mark_admission_wait(manager, job_id: str, kind: str) -> None:
         manager.update_progress(parent_id, current_item=message)
 
 
-def admission_options(manager, job_id: str, kind: str | None) -> dict:
+def admission_options(manager: JobManager, job_id: str, kind: str | None) -> dict:
     """Carry a runner's kind and visible resource wait into the start-up gate."""
     if kind is None:
         return {}
@@ -154,7 +158,9 @@ def admission_options(manager, job_id: str, kind: str | None) -> dict:
     return options
 
 
-def refresh_worker_groups(pool, config=None, selected_gpus: list | None = None, *, force: bool = False) -> bool:
+def refresh_worker_groups(
+    pool: WorkerPool, config: Config | None = None, selected_gpus: list | None = None, *, force: bool = False
+) -> bool:
     """Reconcile current policy and time; periodic calls do no hardware discovery.
 
     Settings saves and initializers supply a fresh detected selection. The
@@ -241,7 +247,13 @@ def capacity_wait_message(capacity: dict) -> str:
     return "Waiting for worker configuration: add or enable a compatible worker group"
 
 
-def wait_for_capacity(manager, job_id: str, kind: str, cancel_check, pause_check=None) -> bool:
+def wait_for_capacity(
+    manager: JobManager,
+    job_id: str,
+    kind: str,
+    cancel_check: Callable[[], bool],
+    pause_check: Callable[[], bool] | None = None,
+) -> bool:
     """Wait before admission without creating workers, retry attempts or large queues."""
     last = None
     while not cancel_check():

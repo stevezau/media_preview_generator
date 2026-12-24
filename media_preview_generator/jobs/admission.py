@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from ..job_kinds import JOB_KIND_PREVIEWS
+
+if TYPE_CHECKING:
+    from ..web.jobs import Job, JobManager
 
 
 def _future(raw: object) -> bool:
@@ -19,7 +24,7 @@ def _future(raw: object) -> bool:
     return due > datetime.now(UTC)
 
 
-def _policy(manager, job_id: str, preflight_complete: bool) -> tuple[int, bool] | None:
+def _policy(manager: JobManager, job_id: str, preflight_complete: bool) -> tuple[int, bool] | None:
     from ..web.jobs import JobStatus
     from ..web.settings_manager import get_settings_manager
 
@@ -49,7 +54,7 @@ def _policy(manager, job_id: str, preflight_complete: bool) -> tuple[int, bool] 
     return priority, True
 
 
-def prepare_admissions(manager, jobs) -> None:
+def prepare_admissions(manager: JobManager, jobs: Iterable[Job]) -> None:
     """Register the whole recovered batch before any of its threads can race."""
     from ..web.job_gate import get_job_gate
     from ..web.jobs import JobStatus
@@ -71,7 +76,7 @@ def prepare_admissions(manager, jobs) -> None:
         )
 
 
-def claim_admission(manager, job_id: str, *, job=None) -> object | None:
+def claim_admission(manager: JobManager, job_id: str, *, job: Job | None = None) -> object | None:
     """Called only by an async runner that already owns the in-flight claim."""
     from ..web.job_gate import get_job_gate
 
@@ -83,6 +88,13 @@ def claim_admission(manager, job_id: str, *, job=None) -> object | None:
 
 
 def finish_admission(job_id: str, owner: object | None) -> None:
+    """Take a job out of the start order once its runner is done with it.
+
+    Args:
+        job_id: The job whose request is removed.
+        owner: What ``claim_admission`` returned to this runner. None, from a caller that started no runner, removes
+            the request only if no runner has claimed it.
+    """
     from ..web.job_gate import get_job_gate
 
     get_job_gate().finish_request(job_id, owner)

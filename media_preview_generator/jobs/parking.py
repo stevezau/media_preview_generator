@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
 from .checkpoints import delete_checkpoint, write_checkpoint
 from .group_runtime import capacity_wait_message, refresh_worker_groups
 
+if TYPE_CHECKING:
+    from ..web.jobs import JobManager
+    from .dispatcher import JobDispatcher, JobTracker
+
 
 class JobParked(Exception):
     """Nonterminal control flow: teardown this pass, then wait before admitting it again."""
 
 
-def _cleanup_checkpoint(manager, job_id: str, reference: str) -> None:
+def _cleanup_checkpoint(manager: JobManager, job_id: str, reference: str) -> None:
     """Cleanup never changes the outcome of an already committed transition."""
     try:
         delete_checkpoint(manager.config_dir, job_id, reference)
@@ -23,7 +28,14 @@ def _cleanup_checkpoint(manager, job_id: str, reference: str) -> None:
         logger.warning("Could not remove an unused checkpoint of job {}; its active continuation is unchanged", job_id)
 
 
-def park_if_unavailable(dispatcher, tracker, manager, job_id: str, kind: str, bookkeeping: Callable[[], dict]) -> None:
+def park_if_unavailable(
+    dispatcher: JobDispatcher,
+    tracker: JobTracker,
+    manager: JobManager,
+    job_id: str,
+    kind: str,
+    bookkeeping: Callable[[], dict],
+) -> None:
     """Drain, commit and detach if current policy provides no capacity for this job.
 
     A failed checkpoint keeps the tracker registered and admission held. A cancel
