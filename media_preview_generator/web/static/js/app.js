@@ -4182,6 +4182,24 @@ function downloadFullBackup() {
     form.remove();
 }
 
+// A restore replaces what every value on the page was read from, so the page is loaded again before an auto-save can
+// write the old values back over it. The result message is kept for the loaded page.
+const RESTORE_NOTICE_KEY = 'restoreNotice';
+
+function _reloadAfterRestore(message, type) {
+    if (typeof window.stopAutoSave === 'function') window.stopAutoSave();
+    sessionStorage.setItem(RESTORE_NOTICE_KEY, JSON.stringify({ message, type }));
+    window.location.reload();
+}
+
+function _showRestoreNotice() {
+    const notice = sessionStorage.getItem(RESTORE_NOTICE_KEY);
+    if (!notice) return;
+    sessionStorage.removeItem(RESTORE_NOTICE_KEY);
+    const { message, type } = JSON.parse(notice);
+    showToast('Backup restored', message, type);
+}
+
 async function restoreFullBackup(file) {
     if (!await appConfirm(`Replace your settings, schedules, webhook history and access token with the ones in ${file.name}? The current files are backed up first, so you can restore them from the list below.`, { title: 'Restore from backup', confirmText: 'Restore', variant: 'warning' })) return;
     const btn = document.getElementById('restoreFullBackupBtn');
@@ -4193,15 +4211,14 @@ async function restoreFullBackup(file) {
         body.append('backup', file);
         const result = await apiPost('/api/settings/full-backup/restore', body);
         const restored = (result.restored || []).join(', ');
-        const notes = [`Restored ${restored || 'nothing'}. Reload this page to see the values.`];
+        const notes = [`Restored ${restored || 'nothing'}.`];
         if ((result.restored || []).includes('auth.json')) {
             notes.push(result.token_from_env
                 ? 'WEB_AUTH_TOKEN is set, so the access token stays the same.'
                 : 'Scripts and webhooks need the access token from the backup.');
         }
         if (result.warning) notes.push(result.warning);
-        showToast('Backup restored', notes.join(' '), result.warning ? 'warning' : 'success');
-        refreshBackupsPanel();
+        _reloadAfterRestore(notes.join(' '), result.warning ? 'warning' : 'success');
     } catch (e) {
         showFailure('restore the backup', e);
     } finally {
@@ -4293,12 +4310,8 @@ async function refreshBackupsPanel() {
                 target.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Restoring…';
                 try {
                     const result = await apiPost('/api/settings/backups/restore', { file, backup });
-                    if (result && result.warning) {
-                        showToast('Backup restored', `${file} restored from ${backup}. ${result.warning}`, 'warning');
-                    } else {
-                        showToast('Backup restored', `${file} restored from ${backup}. The app is already using it. Reload this page to see the values.`, 'success');
-                    }
-                    refreshBackupsPanel();
+                    const warning = result && result.warning;
+                    _reloadAfterRestore(`${file} restored from ${backup}.${warning ? ` ${warning}` : ''}`, warning ? 'warning' : 'success');
                 } catch (e) {
                     showFailure('restore the backup', e);
                     target.disabled = false;
@@ -4356,6 +4369,8 @@ async function _initBackupRetentionControls() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    // On every page: a restored access token sends the reload to sign-in first, and sign-in lands elsewhere.
+    _showRestoreNotice();
     if (document.getElementById('backupRestorePanel')) {
         refreshBackupsPanel();
         _initFullBackupControls();

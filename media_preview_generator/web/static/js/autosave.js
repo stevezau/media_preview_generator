@@ -31,6 +31,7 @@
 
     // Per-container save state.  Keyed by container element.
     const _saveState = new WeakMap();
+    let _stopped = false;
 
     function _getState(container) {
         let state = _saveState.get(container);
@@ -120,7 +121,7 @@
 
     function _triggerSave(container) {
         const state = _getState(container);
-        if (!state.saveFn) return;
+        if (_stopped || !state.saveFn) return;
         const controls = Array.from(state.pendingControls);
         state.pendingControls.clear();
         _markControls(controls, 'saving');
@@ -311,6 +312,13 @@
         obs.observe(container, { childList: true, subtree: true });
 
         _render(state, 'idle');
+    };
+
+    /**
+     * Save nothing more on this page: what it shows is out of date and it is about to be loaded again.
+     */
+    window.stopAutoSave = function stopAutoSave() {
+        _stopped = true;
     };
 
     /**
