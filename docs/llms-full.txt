@@ -2324,8 +2324,8 @@ library that isn't selected, it is skipped.
 
 Your media server needs time to add a new file to its library. Process too soon and the file may not be indexed yet, so the
 job can fail or skip it. Files not yet indexed are retried with a backoff (see [Retries and
-attempts](https://mediapreviewgenerator.dev/guides/#retries-and-attempts)). Once the retries run out, the job says the file wasn't indexed after that many retries,
-and the next scheduled scan picks it up.
+attempts](https://mediapreviewgenerator.dev/guides/#retries-and-attempts)). Once the retries run out, the job says how many files still need attention, and the next
+scheduled scan picks them up.
 
 On the Radarr, Sonarr, Sportarr, custom and `/api/webhooks/plex` URLs, files imported in quick succession (a season pack,
 say) are batched per source and server selection. Each accepted new file resets the timer to that request's delay. A batch is ready when the
@@ -2759,8 +2759,8 @@ read its length.
   fails can't lose your edit. When a server's row comes back waiting or failed, the save creates a High-priority Intro &
   Credits job for the file that sends your markers (it doesn't detect again). A save waits at most 8 seconds on each server
   and doesn't start a server it hasn't reached within 25 seconds. That row says "Couldn't publish to this server in time;
-  the next Intro & Credits run publishes it". If a job is already running on the file, the row says "Intro & Credits is
-  running for this file; the next run publishes your marker". Saving again before that job starts reuses it.
+  the next Intro & Credits job publishes it". If a job is already running on the file, the row says "Intro & Credits is
+  running for this file; the next job publishes your marker". Saving again before that job starts reuses it.
 - **Lock** (beside Adjust) locks the times the app already decided, unchanged, and publishes them. It lists the times and
   where they go first (**Lock and send to …** / **Leave them as they are**). A type no server with Intro & Credits on can show is left out.
 - **Back to automatic** replaces Lock once anything on the file is locked. It asks first, then drops the lock. Your times
@@ -2888,7 +2888,7 @@ The Processing tab shows whether the plugin is installed and its version. When E
 version (`MediaPreviewBridge.Emby-4.11.dll` for Emby 4.11, `MediaPreviewBridge.Emby-4.10.dll` for Emby 4.10,
 `MediaPreviewBridge.Emby-4.9.dll` for Emby 4.9) from the plugin's
 GitHub release (tags `emby-plugin-v…`), rename it to `MediaPreviewBridge.Emby.dll`, copy it into Emby's `plugins` folder
-(`/config/plugins` in the official Emby container) and restart Emby. The tab shows the plugin's version with a ✓ once Emby is
+(`/config/plugins` in the official Emby container) and restart Emby. The tab shows the plugin's version once Emby is
 back. The API key or user this app uses for Emby needs administrator rights.
 
 - On Emby 4.11.0.14 or newer with the newest plugin, the tab's **Can show** reads **Intro · credits**: the app sends the
@@ -3018,7 +3018,7 @@ is a film whose credit text a GPU worker read:
 [2026-10-02 13:49:21] INFO - Example Movie (2026) · Credit text: credits start at 1:33:27 (5.6 s)
 [2026-10-02 13:49:21] INFO - Example Movie (2026) · Decided: credits 1:33:27 to 1:37:25 (credit text)
 [2026-10-02 13:49:21] INFO - Example Movie (2026) · [Plex] Added credits 1:33:27 to 1:37:25
-[2026-10-02 13:49:21] INFO - Done: 1 file · 1 sent to Plex · 0 need review · 0 nothing found
+[2026-10-02 13:49:21] INFO - Done: 1 file · 1 sent to Plex · 0 nothing found
 ```
 
 - Each source you turned on gets one "Checking …" line with its answer, or why it wasn't asked. **(asked now)** means this job
@@ -3037,8 +3037,8 @@ is a film whose credit text a GPU worker read:
 - A file that failed has its lines as warnings, with the reason.
 - A read that fails on a worker's GPU logs a warning with FFmpeg's last lines, then the worker reads the file again on the
   CPU.
-- A file checked again with nothing changed logs every line with "(saved \<date\>)", needs no worker, and ends "(nothing new
-  to send)".
+- A file checked again with nothing to read and nothing new to send writes no lines. With the log level at **DEBUG** it
+  writes one "done … (nothing new to send)" line.
 - Files waiting for a retry get one line, for example "2 file(s) not in a server's library yet; retry 1 of 5 in 60s".
 - A file that a newer one replaced gets "Skipped: replaced by a newer file".
 - Every job ends with a totals line. It can end "· TheIntroDB skipped for 3 files".
@@ -3050,11 +3050,11 @@ The first table covers what that check and Settings can report. The second cover
 
 | What you see | What it means and what to do |
 |---|---|
-| Green "Installed ✓", no warning banner | Everything needed to write markers checks out. Turn the server switch on if you haven't. |
+| Green badges and no warning banner | Everything needed to write markers checks out. Turn the server switch on if you haven't. |
 | No status block, only the off switch ("Intro & Credits is off for this server") | Turn on "Send intro & credits markers to this server". |
 | Plex: "Confirm the Plex database write to turn this on" | Writing needs a one-time confirmation per Plex server. Read the dialog and click "Enable for Plex". |
 | Plex: amber banner "Can't reach Plex to confirm Plex Pass, so markers wait until Plex answers" | Plex is probably restarting or updating. Affected files show **Waiting** and are retried. |
-| Plex: red "✕ Not active" next to Plex Pass | Plex hides all markers without Plex Pass, even ones already in its database. Add Plex Pass to this Plex server. |
+| Plex: red **Not active** next to **Plex Pass** | Plex hides all markers without Plex Pass, even ones already in its database. Add Plex Pass to this Plex server. |
 | Plex: "Plex's database is on a network share (…)" | SQLite's write mode doesn't work over NFS, SMB or CIFS. Run this app on the same machine as Plex, or run a [Plex database node](https://mediapreviewgenerator.dev/guides/#plex-on-another-machine-the-plex-database-node) next to Plex. When the message says "where the Plex database node runs", the node's mount is the network share. |
 | Plex: "…a filesystem this app doesn't recognise as a local disk (…); Plex stays read-only" | The app couldn't prove the folder is a real local disk. Check the mount, and open an issue if it is local. |
 | Plex: "Plex is running, but not with the database file this app sees at …" | This Plex has a different copy open. Map Plex's config folder into both containers from the identical host path (on unRAID, the same `/mnt/cache` or `/mnt/user` path Plex uses). |
@@ -3097,7 +3097,7 @@ A file's row for one server (the job's Files panel, the Inspector) can also say:
 | **Failed**: "This file is Emby item 55, another version of item 53; markers not written" | The job found another version's item for this file. Check how Emby grouped this item's versions. |
 | **Failed**: "Couldn't read this server's saved settings (…)" | Check the config volume and the log. The next job tries again. |
 | **Failed**: "Plex's database was busy (held by another program) for N s; this job tries again in a few minutes" | The job's retry writes it. The log says "N file(s) not written to Plex's busy database yet; retry 1 of 5 in 60s". A file still refused after the last retry stays **Failed**, and Check servers tries it again the next day. |
-| Job **Failed**: "All N file(s) weren't found on disk" | None of the job's files is on disk where the app looks. | Open the Files panel for each file's reason. If the files should exist, check the disk is mounted and the server's path mappings. |
+| Job **Failed**: "All N file(s) weren't found on disk" | None of the job's files is on disk where the app looks. Open the Files panel for each file's reason. If the files should exist, check the disk is mounted and the server's path mappings. |
 | **Not Found**: "File not found on disk" | The file is gone from its library (a series removed by Sonarr, or an upgrade that renamed the file). Its markers, including ones you locked or edited, are kept. A file is not marked missing while its library's folder is missing, empty or not answering (an unmounted or stalled disk), or while a symlink is still at the path. If it comes back, the next job that sees it takes the mark off. A file moved to another folder (same size and modified time) keeps everything at its new path. |
 | Job warning: "Couldn't share with TheIntroDB: it refused your key." | TheIntroDB turned down the key. Check the key under **Settings → Intro & Credits**, then run an Intro & Credits job. Times waiting to be sent stay queued. |
 | Job warning: "Couldn't share with TheIntroDB: your TheIntroDB account is locked." | TheIntroDB locked the account the key belongs to. A new key won't help; contact TheIntroDB. Times waiting to be sent stay queued. |
@@ -3183,10 +3183,10 @@ to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan pr
 | Job shows **Waiting to start** | Three other jobs are loading and listing their files. | It starts as soon as one of them has listed its files. A High-priority job goes first. Also check whether Pause or a job pause is holding it. |
 | Job shows **Waiting for a free worker** | Every worker that handles this job type is busy, or the job is paused. | It starts when one frees up. Add workers or turn on a worker group for this job type under **Settings → Workers**, or **Resume** the job. |
 | Webhook returns `401` | The token is wrong or missing. | In Sonarr or Radarr webhook settings, leave **Username** empty and put your access token or webhook secret in **Password**. |
-| Webhook test passes but imports don't create jobs | The wrong events are on, or webhook processing is off. | Turn on **On Import** in Radarr or Sonarr, and check **Enable webhook processing** is on (**Automation → Triggers**). |
+| Webhook test passes but imports don't create jobs | The wrong events are on, or webhook processing is off. | Turn on **On Import** (Radarr) or **On File Import** (Sonarr), and check **Enable webhook processing** is on (**Automation → Triggers**). |
 | Log warns `Webhook from sonarr: ignored '…': the payload didn't carry a file path` | The sender's payload has no file path: no `episodeFile`, no `episodeFiles[]`, no `filePath`. | Check the sender posts Sonarr's standard webhook body. A custom template or a proxy that rewrites the body must keep `episodeFile.path` (or `series.path` plus `episodeFile.relativePath`). |
 | New files are imported but previews aren't generated | The media server hasn't indexed the file, or the library path mapping is wrong. | Raise **Delay before processing**, and check the file's library is selected on the server (**Servers → Edit → Libraries**) and its path mapping. |
-| Job warning: "N file(s) still weren't indexed by the media server after N retries, so no more retries are queued. The next scheduled scan will pick them up." | The media server hadn't added the file to its library by the last retry. | If you have a scheduled scan, it picks the file up once the server has it. Otherwise raise **Retry count** or **Initial retry delay** (**Settings → Processing options → Retry policy**), or check the file is under a library folder the server scans. |
+| Job warning: "N file(s) still need attention after N retries, so no more retries are queued. The next scheduled scan will pick them up." | The media server hadn't added the file to its library by the last retry. | If you have a scheduled scan, it picks the file up once the server has it. Otherwise raise **Retry count** or **Initial retry delay** (**Settings → Processing options → Retry policy**), or check the file is under a library folder the server scans. |
 | Radarr or Sonarr can't reach the webhook URL | Network routing or hostname issue. | Use the host IP or a reachable Docker hostname (not `localhost`), then check the firewall and port `8080`. |
 | New jobs start after I paused | **Pause** wasn't used, or the page hasn't refreshed. | Use **Pause** in the **Workers** header. It is saved and stops files in progress. Reducing a worker group or closing worker hours instead lets current files finish. |
 | Dolby Vision Profile 5 previews have a green and purple tint, and the log warns that no working Vulkan device was found | The container can't reach a hardware Vulkan device, so the app skips Profile 5 tone mapping and extracts plain frames. | Pass an iGPU to the container with `--device /dev/dri:/dev/dri` (Intel or AMD). For NVIDIA set `NVIDIA_DRIVER_CAPABILITIES=all`, and if the previews are still tinted, also start the container with `--runtime=nvidia`. |
@@ -4519,9 +4519,9 @@ cap and the position windows that catch a wrong source don't apply.
 | `queued_job_id` | The follow-up job's id, or `null` when every server took the save. |
 
 Each call to a server waits at most 8 s. A server the publish hasn't started on 25 s after it began isn't contacted: its
-row is `failed` with "Couldn't publish to this server in time; the next Intro & Credits run publishes it". A job already
-running on the file gives a `waiting` row: "Intro & Credits is running for this file; the next run publishes your marker".
-When any row is `waiting` or `failed`, the save queues that next run: one HIGH-priority, not forced, single-file job
+row is `failed` with "Couldn't publish to this server in time; the next Intro & Credits job publishes it". A job already
+running on the file gives a `waiting` row: "Intro & Credits is running for this file; the next job publishes your marker".
+When any row is `waiting` or `failed`, the save queues that next job: one HIGH-priority, not forced, single-file job
 (`source: "inspector"`) that publishes the saved markers and retries a server that hasn't indexed the file yet. A job for
 the file that hasn't started yet is reused.
 
@@ -4544,7 +4544,7 @@ decides those types again.
 
 **Response:** `200` with `canonical_path`, `unlocked` (the requested types that were locked), `markers` (the file's
 remaining stored markers) and `decisions` for the requested types that have one, for example
-`{"intro": {"status": "no_evidence", "reason": "unlocked; the next run decides this type again"}}`. `400`, `404` and `503`
+`{"intro": {"status": "no_evidence", "reason": "unlocked; the next job decides this type again"}}`. `400`, `404` and `503`
 as above. `409` when the server is off or the file was never analysed.
 
 #### GET /api/markers/season
@@ -4568,7 +4568,7 @@ audio has a `label`, for example `"10/10"`; markers already on servers are left 
 (`{server_id: {state, message}}`). `state` is `ok` (last publish wrote this app's markers), `none`, `waiting`, `failed`, `skipped`
 or `off` (Intro & Credits is off there, or this episode's library isn't selected or is excluded).
 
-`400` `{"error": "Path is not a file inside any server library"}` (also for a missing `path`) or
+`400` `{"error": "That path isn't a file in any server library."}` (also for a missing `path`) or
 `{"error": "Not a TV episode"}` (no `SxxEyy` in the name). `500` `{"error": "Couldn't build the Season view for this file"}`.
 
 #### POST /api/markers/season/publish
@@ -4581,8 +4581,8 @@ server that doesn't show them yet. Undecided ones are checked again. While a Pub
 running, its id is returned instead. For example `{"path": "/tv/Show/S01E02.mkv"}` in a flat `Show` folder that also holds
 `S02E01.mkv` queues "Intro & Credits: Show · Season 1" for `S01E01.mkv` and `S01E02.mkv` only.
 
-`400` `{"error": "The request body must be a JSON object with a path"}`, `{"error": "Path is not a file inside any server
-library"}` or `{"error": "Not a TV episode"}`. `503` when the config directory isn't writable.
+`400` `{"error": "The request body must be a JSON object with a path"}`, `{"error": "That path isn't a file in any server
+library."}` or `{"error": "Not a TV episode"}`. `503` when the config directory isn't writable.
 
 #### GET /api/markers/sources/local
 
@@ -4874,7 +4874,7 @@ Information about the current access token (setup wizard step 5).
 Set a custom access token during setup. Body `{"token": "my-custom-password", "confirm_token": "my-custom-password"}`.
 Returns `{"success": true}`, or `{"success": false, "error": "..."}` with one of:
 
-- `"Tokens do not match."`
+- `"Access tokens do not match."`
 - `"Token must be at least 8 characters long."`
 - `"Token is controlled by WEB_AUTH_TOKEN environment variable and cannot be changed."`
 
@@ -5559,7 +5559,7 @@ Receive a Radarr webhook.
 }
 ```
 
-**Response (202):** `{"success": true, "message": "Processing queued for 'Inception'"}`
+**Response (202):** `{"success": true, "message": "Job created for 'Inception'"}`
 
 **Test event:** `{"eventType": "Test"}` returns `200` `{"success": true, "message": "Radarr webhook configured successfully"}`.
 
@@ -5606,7 +5606,7 @@ Multiple files:
 | `title` | string | No | Display label for history and jobs. |
 | `eventType` | string | No | `"Test"` verifies connectivity. |
 
-**Response (202):** `{"success": true, "message": "Processing queued for 1 file"}`
+**Response (202):** `{"success": true, "message": "Job created for 1 file"}`
 
 **Test event:** `{"eventType": "Test"}` returns `200` `{"success": true, "message": "Custom webhook configured successfully"}`.
 

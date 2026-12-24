@@ -819,9 +819,9 @@ cap and the position windows that catch a wrong source don't apply.
 | `queued_job_id` | The follow-up job's id, or `null` when every server took the save. |
 
 Each call to a server waits at most 8 s. A server the publish hasn't started on 25 s after it began isn't contacted: its
-row is `failed` with "Couldn't publish to this server in time; the next Intro & Credits run publishes it". A job already
-running on the file gives a `waiting` row: "Intro & Credits is running for this file; the next run publishes your marker".
-When any row is `waiting` or `failed`, the save queues that next run: one HIGH-priority, not forced, single-file job
+row is `failed` with "Couldn't publish to this server in time; the next Intro & Credits job publishes it". A job already
+running on the file gives a `waiting` row: "Intro & Credits is running for this file; the next job publishes your marker".
+When any row is `waiting` or `failed`, the save queues that next job: one HIGH-priority, not forced, single-file job
 (`source: "inspector"`) that publishes the saved markers and retries a server that hasn't indexed the file yet. A job for
 the file that hasn't started yet is reused.
 
@@ -844,7 +844,7 @@ decides those types again.
 
 **Response:** `200` with `canonical_path`, `unlocked` (the requested types that were locked), `markers` (the file's
 remaining stored markers) and `decisions` for the requested types that have one, for example
-`{"intro": {"status": "no_evidence", "reason": "unlocked; the next run decides this type again"}}`. `400`, `404` and `503`
+`{"intro": {"status": "no_evidence", "reason": "unlocked; the next job decides this type again"}}`. `400`, `404` and `503`
 as above. `409` when the server is off or the file was never analysed.
 
 #### GET /api/markers/season
@@ -868,7 +868,7 @@ audio has a `label`, for example `"10/10"`; markers already on servers are left 
 (`{server_id: {state, message}}`). `state` is `ok` (last publish wrote this app's markers), `none`, `waiting`, `failed`, `skipped`
 or `off` (Intro & Credits is off there, or this episode's library isn't selected or is excluded).
 
-`400` `{"error": "Path is not a file inside any server library"}` (also for a missing `path`) or
+`400` `{"error": "That path isn't a file in any server library."}` (also for a missing `path`) or
 `{"error": "Not a TV episode"}` (no `SxxEyy` in the name). `500` `{"error": "Couldn't build the Season view for this file"}`.
 
 #### POST /api/markers/season/publish
@@ -881,8 +881,8 @@ server that doesn't show them yet. Undecided ones are checked again. While a Pub
 running, its id is returned instead. For example `{"path": "/tv/Show/S01E02.mkv"}` in a flat `Show` folder that also holds
 `S02E01.mkv` queues "Intro & Credits: Show · Season 1" for `S01E01.mkv` and `S01E02.mkv` only.
 
-`400` `{"error": "The request body must be a JSON object with a path"}`, `{"error": "Path is not a file inside any server
-library"}` or `{"error": "Not a TV episode"}`. `503` when the config directory isn't writable.
+`400` `{"error": "The request body must be a JSON object with a path"}`, `{"error": "That path isn't a file in any server
+library."}` or `{"error": "Not a TV episode"}`. `503` when the config directory isn't writable.
 
 #### GET /api/markers/sources/local
 
@@ -1174,7 +1174,7 @@ Information about the current access token (setup wizard step 5).
 Set a custom access token during setup. Body `{"token": "my-custom-password", "confirm_token": "my-custom-password"}`.
 Returns `{"success": true}`, or `{"success": false, "error": "..."}` with one of:
 
-- `"Tokens do not match."`
+- `"Access tokens do not match."`
 - `"Token must be at least 8 characters long."`
 - `"Token is controlled by WEB_AUTH_TOKEN environment variable and cannot be changed."`
 
@@ -1859,7 +1859,7 @@ Receive a Radarr webhook.
 }
 ```
 
-**Response (202):** `{"success": true, "message": "Processing queued for 'Inception'"}`
+**Response (202):** `{"success": true, "message": "Job created for 'Inception'"}`
 
 **Test event:** `{"eventType": "Test"}` returns `200` `{"success": true, "message": "Radarr webhook configured successfully"}`.
 
@@ -1906,7 +1906,7 @@ Multiple files:
 | `title` | string | No | Display label for history and jobs. |
 | `eventType` | string | No | `"Test"` verifies connectivity. |
 
-**Response (202):** `{"success": true, "message": "Processing queued for 1 file"}`
+**Response (202):** `{"success": true, "message": "Job created for 1 file"}`
 
 **Test event:** `{"eventType": "Test"}` returns `200` `{"success": true, "message": "Custom webhook configured successfully"}`.
 
