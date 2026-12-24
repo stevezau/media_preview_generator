@@ -1,7 +1,8 @@
-"""Sharing with TheIntroDB: chained overlaps and whose ids a saved file is sent under."""
+"""Sharing with TheIntroDB: chained overlaps, whose ids a saved file is sent under, and waiting for another sender."""
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
@@ -141,3 +142,66 @@ class TestIdsFromTheServers:
         self._save(store, saved_file, {"first": first, "second": self._server("Living room", return_value=EPISODE_IDS)})
         failed = [r.getMessage() for r in loguru_caplog.records if "External ids for sharing" in r.getMessage()]
         assert failed == ["External ids for sharing couldn't be read from Attic: ConnectionError"]
+
+
+class TestWaitingForAnotherSender:
+    """One job sends at a time; the ones behind it wait, but not past their own cancel or pause."""
+
+    @pytest.fixture
+    def held(self, monkeypatch):
+        """Another job is sending."""
+        monkeypatch.setattr(share, "_TURN_POLL_S", 0.01)
+        assert share._send_lock.acquire(timeout=1)
+        yield
+        if share._send_lock.locked():
+            share._send_lock.release()
+
+    @pytest.fixture
+    def due(self, store, saved_file):
+        """The saved file's intro is queued and ready to send."""
+        identity = share.server_identity(EPISODE_IDS)
+        share.queue_file(
+            store,
+            saved_file,
+            store.get_locked(saved_file.id),
+            mode="sure",
+            ref=lambda: share.share_ref(PATH, identity),
+            log_title="Show S02E03",
+            now=NOW,
+        )
+        return saved_file
+
+    @staticmethod
+    def _start(store, **checks) -> tuple[threading.Thread, list]:
+        returned: list = []
+
+        def send() -> None:
+            kwargs = {"cancel_check": None, "pause_check": None, **checks}
+            returned.append(share.send_ready(store=store, settings=SETTINGS, now=NOW, **kwargs))
+
+        thread = threading.Thread(target=send, daemon=True)
+        thread.start()
+        return thread, returned
+
+    @pytest.mark.parametrize("check", ["cancel_check", "pause_check"])
+    def test_a_cancelled_or_paused_job_stops_waiting(self, store, session, due, held, check):
+        stopped = threading.Event()
+        thread, returned = self._start(store, **{check: stopped.is_set})
+        thread.join(0.1)
+        assert thread.is_alive()  # the other sender isn't done and nobody stopped this job: it waits its turn
+        stopped.set()
+        thread.join(5)
+        assert returned == [[]]
+        assert share._send_lock.locked()  # still the other sender's
+        assert session.get.call_count == 0
+        assert store.share_rows(due.id)[MarkerType.INTRO].status == store_mod.SHARE_WAITING
+
+    def test_it_sends_once_the_other_is_done(self, store, session, due, held):
+        thread, returned = self._start(store, cancel_check=lambda: False)
+        thread.join(0.1)
+        assert thread.is_alive() and session.get.call_count == 0
+        share._send_lock.release()
+        thread.join(5)
+        assert returned == [[]]
+        assert store.share_rows(due.id)[MarkerType.INTRO].status == store_mod.SHARE_SENT
+        assert not share._send_lock.locked()

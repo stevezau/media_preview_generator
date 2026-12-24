@@ -104,6 +104,8 @@ _DETAIL_MAX = 120
 _WARNING_STATUSES = frozenset({SHARE_REFUSED, SHARE_EPISODE_MISMATCH})
 
 _send_lock = threading.Lock()
+# How often a job waiting for another job's sending checks whether it was cancelled or paused meanwhile.
+_TURN_POLL_S = 1.0
 
 
 @dataclass(frozen=True)
@@ -740,6 +742,21 @@ def _stop_on(outcome: str, limiter_name: str) -> None:
         raise _Transient
 
 
+def _wait_for_turn(stopped: Callable[[], bool]) -> bool:
+    """Take ``_send_lock``, which the caller then releases.
+
+    Args:
+        stopped: Whether the caller was cancelled or paused; checked while another sender has the lock.
+
+    Returns:
+        False when the caller was stopped before its turn came; it doesn't have the lock then.
+    """
+    while not _send_lock.acquire(timeout=_TURN_POLL_S):
+        if stopped():
+            return False
+    return True
+
+
 def send_ready(
     *,
     store: MarkerStore,
@@ -752,7 +769,7 @@ def send_ready(
 ) -> list[str]:
     """Send the spans that are due: look each up, check the episode against TheIntroDB's, submit.
 
-    One sender at a time. A span TheIntroDB already has and
+    One sender at a time: a job waits for its turn until it is cancelled or paused. A span TheIntroDB already has and
     an episode it numbers differently are recorded and looked at again after ``RECHECK_AFTER``; a refusal is final for
     those times and ids. A failure to reach TheIntroDB leaves the span queued. Nothing is sent while TheIntroDB says
     the day's sharing limit is used up.
@@ -776,7 +793,13 @@ def send_ready(
     now = now or utcnow()
     warnings: list[str] = []
     counts = {SHARE_SENT: 0, SHARE_ALREADY_THERE: 0, "skipped": 0}
-    with _send_lock:
+
+    def stopped() -> bool:
+        return (cancel_check is not None and cancel_check()) or (pause_check is not None and pause_check())
+
+    if not _wait_for_turn(stopped):
+        return []
+    try:
         rows = store.ready_shares(now=now, recheck_before=now - RECHECK_AFTER, limit=cap, file_id=file_id)
         if not rows:
             return []
@@ -789,7 +812,7 @@ def send_ready(
         failures_in_a_row = 0
         try:
             for row in rows:
-                if (cancel_check is not None and cancel_check()) or (pause_check is not None and pause_check()):
+                if stopped():
                     break
                 if not row.identity_complete:
                     store.drop_share(row.file_id, row.type)
@@ -821,6 +844,8 @@ def send_ready(
                 job_log.write_line(stop.note)
             elif stop.warning:
                 warnings.append(stop.warning)
+    finally:
+        _send_lock.release()
     if any(counts.values()):
         job_log.write_line(
             f"Shared with TheIntroDB: {counts[SHARE_SENT]} sent, {counts[SHARE_ALREADY_THERE]} already there, "
