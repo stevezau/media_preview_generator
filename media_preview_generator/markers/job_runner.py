@@ -1148,8 +1148,6 @@ def _run_intro_credits_pass(job_id: str) -> bool | None:
     Returns:
         True when the job parked itself and should run again after its availability window.
     """
-    from loguru import logger as loguru_logger
-
     jm = get_job_manager()
     job = jm.get_job(job_id)
     if job is None:
@@ -1164,7 +1162,7 @@ def _run_intro_credits_pass(job_id: str) -> bool | None:
         logger.info("Intro & Credits job {} not started: processing is paused, so it stays pending.", job_id)
         return None
     register_job_thread(job_id)
-    handler_id = loguru_logger.add(
+    handler_id = logger.add(
         JobLogSink(jm, job_id),
         level=str(settings.get("log_level", "INFO")).upper(),
         format="{message}",
@@ -1192,7 +1190,7 @@ def _run_intro_credits_pass(job_id: str) -> bool | None:
     except Exception as exc:
         _fail_job(jm, job_id, exc, state.dispatcher)
     finally:
-        _tear_down_pass(jm, job_id, state, handler_id, loguru_logger)
+        _tear_down_pass(jm, job_id, state, handler_id)
     return None
 
 
@@ -1223,7 +1221,7 @@ def _fail_job(jm, job_id: str, exc: Exception, dispatcher) -> None:
         logger.warning("Could not mark Intro & Credits job {} failed: {}", job_id, complete_exc)
 
 
-def _tear_down_pass(jm, job_id: str, state: _PassState, handler_id: int, loguru_logger) -> None:
+def _tear_down_pass(jm, job_id: str, state: _PassState, handler_id: int) -> None:
     """End a job pass: give the slot back, clear its per-job flags, start the cache sweep, drop its log handler.
 
     Args:
@@ -1231,7 +1229,6 @@ def _tear_down_pass(jm, job_id: str, state: _PassState, handler_id: int, loguru_
         job_id: The job that ran.
         state: What the pass kept as it went.
         handler_id: The job log handler to remove.
-        loguru_logger: The loguru logger the handler was added to.
     """
     # Same teardown as the preview runner (web/routes/job_runner.py run_job finally): slot first (a job that
     # ended before submitting its files still holds one), then per-job flags, then worker cards once nothing
@@ -1258,8 +1255,8 @@ def _tear_down_pass(jm, job_id: str, state: _PassState, handler_id: int, loguru_
     if state.sweep_store is not None:
         _start_fingerprint_sweep(state.cfg, state.sweep_store, state.sweep_configs)
     try:
-        loguru_logger.complete()
-        loguru_logger.remove(handler_id)
+        logger.complete()
+        logger.remove(handler_id)
     except (ValueError, TypeError):
         logger.debug("Could not remove the job log handler for {}", job_id)
 
