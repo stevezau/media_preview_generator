@@ -591,11 +591,11 @@ function getCsrfToken() {
  * @param {string} method - HTTP method.
  * @param {string} url - Path on this app.
  * @param {Object|FormData} [body] - Sent as JSON, or as a form when it is a FormData.
- * @param {{signInOn401?: boolean}} [options]
+ * @param {{signInOn401?: boolean, text?: boolean}} [options] - ``text``: the answer is plain text, not JSON.
  * @returns {Promise<{ok: boolean, status: number, data: any}>} ``status`` is 0 when no answer came (``data.error``
- *     says so); ``data`` is the JSON body, or null when the answer has none.
+ *     says so); ``data`` is the body, or null when it can't be read.
  */
-async function apiRequest(method, url, body, { signInOn401 = true } = {}) {
+async function apiRequest(method, url, body, { signInOn401 = true, text = false } = {}) {
     const options = { method };
     if (body instanceof FormData) {
         options.body = body;
@@ -611,12 +611,12 @@ async function apiRequest(method, url, body, { signInOn401 = true } = {}) {
         return { ok: false, status: 0, data: { error: "The app didn't answer. Check that it's running and that you can reach it." } };
     }
     if (response.status === 401 && signInOn401) window.location.href = '/login';
-    const data = await response.json().catch(() => null);
+    const data = await (text ? response.text() : response.json()).catch(() => null);
     return { ok: response.ok, status: response.status, data };
 }
 
-// apiRequest() for callers that only go on when it worked: returns the JSON body, or throws an Error whose message is
-// the server's own reason when it gave one. The error carries ``status`` and ``data``.
+// apiRequest() for callers that only go on when it worked: returns the body, or throws an Error whose message is the
+// server's own reason when it gave one. The error carries ``status`` and ``data``.
 async function _apiCall(method, url, body, options) {
     const { ok, status, data } = await apiRequest(method, url, body, options);
     if (ok && data !== null) return data;
@@ -1241,46 +1241,27 @@ function updateSystemStatus(status) {
     // center (see loadNotifications()), not as dashboard banners.
 }
 
-// Copy the plain-text Vulkan diagnostic bundle from /api/system/vulkan/debug
-// to the clipboard. Bound to the "Copy diagnostic bundle" button inside
-// the dashboard and settings-page vulkan warning banners.
-function copyVulkanDiagnosticBundle(btn) {
-    var originalHtml = btn ? btn.innerHTML : '';
-    function restore(html, ms) {
-        if (!btn) return;
-        setTimeout(function () { btn.innerHTML = originalHtml; }, ms || 2000);
-        btn.innerHTML = html;
+// The "Copy diagnostic bundle" buttons of the bell's Vulkan warnings and the Settings Vulkan line.
+async function copyVulkanDiagnosticBundle(btn) {
+    let bundle;
+    try {
+        bundle = await apiGet('/api/system/vulkan/debug', { text: true });
+    } catch (error) {
+        showFailure('load the diagnostic bundle', error);
+        return;
     }
-    fetch('/api/system/vulkan/debug')
-        .then(function (r) {
-            if (!r.ok) throw new Error(`The app answered with an error (HTTP ${r.status}).`);
-            return r.text();
-        })
-        .then(function (text) {
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                return navigator.clipboard.writeText(text).then(function () { return text; });
-            }
-            // Fallback for older browsers / non-secure contexts.
-            var ta = document.createElement('textarea');
-            ta.value = text;
-            ta.setAttribute('readonly', '');
-            ta.style.position = 'absolute';
-            ta.style.left = '-9999px';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
-            return text;
-        })
-        .then(function () {
-            restore('<i class="bi bi-check2 me-1"></i>Copied to clipboard');
-        })
-        .catch(function (err) {
-            console.error('copyVulkanDiagnosticBundle failed:', err);
-            restore('<i class="bi bi-x-circle me-1"></i>Couldn\'t copy. Try again.', 4000);
-        });
+    const copied = await copyToClipboard(bundle, 'Diagnostic bundle copied to clipboard.',
+        'Open /api/system/vulkan/debug in a new tab and copy it from there.');
+    // A second click while the button still says "Copied" would take that as its own label.
+    if (!copied || !btn || btn.dataset.copied) return;
+    const label = btn.innerHTML;
+    btn.dataset.copied = 'true';
+    btn.innerHTML = '<i class="bi bi-check2 me-1"></i>Copied to clipboard';
+    setTimeout(() => {
+        btn.innerHTML = label;
+        delete btn.dataset.copied;
+    }, 2000);
 }
-
 
 function renderNoWorkersWarning(message) {
     let banner = document.getElementById('noWorkersWarningBanner');

@@ -498,11 +498,11 @@ async function saveWebhookSettings() {
     }
 }
 
-function copyUrl(elementId) {
+async function copyUrl(elementId) {
     const input = document.getElementById(elementId);
-    copyToClipboard(input.value, 'URL copied to clipboard.', 'Select the URL and copy it yourself.');
+    const copied = await copyToClipboard(input.value, 'URL copied to clipboard.', 'Select the URL and copy it yourself.');
     const button = input.nextElementSibling;
-    if (!button) return;
+    if (!copied || !button) return;
     button.classList.add('copied');
     setTimeout(function() { button.classList.remove('copied'); }, 1200);
 }
