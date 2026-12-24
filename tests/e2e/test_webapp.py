@@ -8,7 +8,7 @@ Tests core functionality:
 """
 
 import pytest
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
 
 
 @pytest.mark.e2e
@@ -43,14 +43,9 @@ class TestAuthentication:
 
         # After login, navigate to settings.
         page.goto(f"{app_url}/settings")
-        # Pin the actual destination — accept either /settings (setup
-        # complete) or /setup (the redirect when setup isn't done).
-        # A regression returning 500 or 404 would fall through neither
-        # branch and fail visibly.
         page.wait_for_load_state("domcontentloaded")
-        assert page.url.endswith("/settings") or page.url.endswith("/setup"), (
-            f"Expected /settings or /setup after login; got {page.url!r}"
-        )
+        assert page.url.endswith("/settings"), f"Expected /settings after login; got {page.url!r}"
+        expect(page.locator("#section-workers")).to_be_visible()
 
 
 @pytest.mark.e2e
