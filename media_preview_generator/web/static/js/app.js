@@ -687,6 +687,7 @@ const _MEDIA_SERVER_DOT_CLASS = {
     disabled:      '',
 };
 
+// Class names that go into HTML unescaped: keep this a fixed list, never filled from stored text.
 const _MEDIA_SERVER_TYPE_ICONS = {
     plex:     'bi-play-btn',
     emby:     'bi-emoji-laughing',
@@ -1388,38 +1389,44 @@ function _serverBadge(item) {
         const logo = logoTag ? logoTag.replace('margin-right: 4px;', 'margin-right: 3px; vertical-align: -2px;') : '';
         return ` <span class="badge ${cls} ms-1" title="${escapeHtml(tooltip)}">${logo}${escapeHtml(label)}</span>`;
     }
-    // Fallback for non-server-pinned jobs: surface the trigger source (Sonarr,
-    // Radarr, manual scan, schedule etc.) so the user can tell "what server it
-    // ran on" / "where the work came from". Without this, every webhook
-    // job and every "All Servers" scan was an unlabelled row.
-    const cfg = (item && item.config) || {};
-    const src = String(cfg.source || '').trim().toLowerCase();
-    const triggerPalette = {
-        radarr:      { cls: 'bg-warning text-dark', label: 'Radarr' },
-        sonarr:      { cls: 'bg-info text-dark',    label: 'Sonarr' },
-        sportarr:    { cls: 'bg-info text-dark',    label: 'Sportarr' },
-        tdarr:       { cls: 'bg-secondary',         label: 'Tdarr' },
-        plex:        { cls: 'bg-warning text-dark', label: 'Plex Direct' },
-        emby:        { cls: 'bg-success',           label: 'Emby webhook' },
-        jellyfin:    { cls: 'bg-info text-dark',    label: 'Jellyfin webhook' },
-        custom:      { cls: 'bg-secondary',         label: 'Custom webhook' },
-        scheduled:   { cls: 'bg-secondary',         label: 'Scheduled' },
-        schedule:    { cls: 'bg-secondary',         label: 'Scheduled' },
-        recently_added: { cls: 'bg-secondary',      label: 'Recently added' },
-        scheduled_recently_added: { cls: 'bg-secondary', label: 'Scheduled scan' },
-        theintrodb_recheck: { cls: 'bg-secondary',  label: 'TheIntroDB recheck' },
-        version_rerun: { cls: 'bg-secondary',       label: 'App update' },
-        library_health: { cls: 'bg-secondary',      label: 'Library Health', title: 'Started by the Library Health check' },
-    };
-    if (src && triggerPalette[src]) {
-        const t = triggerPalette[src];
-        return ` <span class="badge ${t.cls} ms-1" title="${escapeHtml(t.title || 'Triggered by ' + t.label)}">${escapeHtml(t.label)}</span>`;
-    }
-    if (src) {
-        // Unknown source — render as-is so the user still sees something
-        return ` <span class="badge bg-secondary ms-1" title="Trigger: ${escapeHtml(src)}">${escapeHtml(src)}</span>`;
-    }
-    return '';
+    // Jobs not pinned to a server show what started them instead.
+    const src = String(item?.config?.source || '').trim().toLowerCase();
+    if (!src) return '';
+    const t = _triggerSource(src);
+    return ` <span class="badge ${t.cls} ms-1" title="${escapeHtml(t.title)}">${escapeHtml(t.label)}</span>`;
+}
+
+// Every ``config.source`` a job can carry (and the retired ones old history rows still have), for the queue's badge
+// and the job dialog's chip. The job search's labels (api_jobs.py) name the same sources.
+const TRIGGER_SOURCES = {
+    radarr:      { cls: 'bg-warning text-dark', icon: 'film', label: 'Radarr' },
+    sonarr:      { cls: 'bg-info text-dark', icon: 'tv', label: 'Sonarr' },
+    sportarr:    { cls: 'bg-info text-dark', icon: 'tv', label: 'Sportarr' },
+    tdarr:       { cls: 'bg-secondary', icon: 'plug', label: 'Tdarr' },
+    plex:        { cls: 'bg-warning text-dark', icon: 'play-circle', label: 'Plex Direct' },
+    emby:        { cls: 'bg-success', icon: 'plug', label: 'Emby webhook' },
+    jellyfin:    { cls: 'bg-info text-dark', icon: 'plug', label: 'Jellyfin webhook' },
+    custom:      { cls: 'bg-secondary', icon: 'plug', label: 'Custom webhook' },
+    scheduled:   { cls: 'bg-secondary', icon: 'calendar-event', label: 'Scheduled' },
+    schedule:    { cls: 'bg-secondary', icon: 'calendar-event', label: 'Scheduled' },
+    recently_added: { cls: 'bg-secondary', icon: 'clock-history', label: 'Recently added' },
+    scheduled_recently_added: { cls: 'bg-secondary', icon: 'calendar-event', label: 'Scheduled scan' },
+    manual:      { cls: 'bg-secondary', icon: 'person', label: 'Manual' },
+    inspector:   { cls: 'bg-secondary', icon: 'search', label: 'Inspector' },
+    inspector_season: { cls: 'bg-secondary', icon: 'search', label: 'Inspector season' },
+    reconcile:   { cls: 'bg-secondary', icon: 'arrow-repeat', label: 'Check servers' },
+    results_versions: { cls: 'bg-secondary', icon: 'arrow-up-circle', label: 'Redo older results' },
+    theintrodb_recheck: { cls: 'bg-secondary', icon: 'arrow-repeat', label: 'TheIntroDB recheck' },
+    version_rerun: { cls: 'bg-secondary', icon: 'arrow-up-circle', label: 'App update' },
+    library_health: { cls: 'bg-secondary', icon: 'heart-pulse', label: 'Library Health', title: 'Started by the Library Health check' },
+};
+
+// Badge class, icon, label and tooltip for a source. One this page doesn't know is shown as stored.
+function _triggerSource(source) {
+    const key = String(source || '').trim().toLowerCase();
+    const known = TRIGGER_SOURCES[key];
+    if (known) return { title: 'Triggered by ' + known.label, ...known };
+    return { cls: 'bg-secondary', icon: 'globe2', label: key, title: 'Trigger: ' + key };
 }
 
 // Single source of truth for status chip label + color, shared
@@ -1677,7 +1684,7 @@ function _queueFileRows(files) {
         const basename = String(file.name || path.split(/[\\/]/).pop() || file.title || 'File');
         const title = String(file.title || '');
         const inspector = /\.(mkv|mp4|avi|m4v|ts|wmv|mov|flv|webm)$/i.test(path) && (/^\//.test(path) || /^[a-z]:[\\/]/i.test(path) || /^\\\\/.test(path))
-            ? `<a class="ibtn queue-inspector" href="/inspector?path=${escapeHtml(encodeURIComponent(path))}" target="_blank" rel="noopener" title="Open in Inspector" aria-label="Inspect ${escapeHtml(basename)}"><i class="bi bi-eye" aria-hidden="true"></i></a>` : '';
+            ? `<a class="ibtn queue-inspector" href="/inspector?path=${escapeHtml(encodeURIComponent(path))}" target="_blank" rel="noopener" title="Open in the Inspector" aria-label="Open in the Inspector: ${escapeHtml(basename)}"><i class="bi bi-eye" aria-hidden="true"></i></a>` : '';
         return `<div class="queue-file-row"><div class="queue-file-text">${path
             ? `<details data-file-index="${index}"><summary>${escapeHtml(basename)}</summary><div class="queue-full-path">${escapeHtml(path)}</div></details>`
             : `<span>${escapeHtml(basename)}</span>`}${title && title !== basename ? `<span class="queue-file-title text-body-secondary">${escapeHtml(title)}</span>` : ''}</div>${inspector}</div>`;
@@ -2005,6 +2012,14 @@ function _pickRetryInfoTpl(job) {
     return t === 'plex' ? 'infoRetryChainPlexTpl' : 'infoRetryChainJellyfinTpl';
 }
 
+// Why an Intro & Credits, loudness or voice activity retry chain retries. The preview info templates
+// (_pickRetryInfoTpl) explain preview files, so these job types get one line of their own instead.
+function _ownRunnerRetryTip(job) {
+    if (job.kind === JOB_KIND_LOUDNESS) return 'Checks loudness again when Plex or the file is available.';
+    if (job.kind === JOB_KIND_VOICE) return 'Checks voice activity again when Plex or the file is available.';
+    return 'Checks these files again. A server hadn\'t added them to its library yet.';
+}
+
 // Retry chip rendered next to the title on retry-chain rows. Shows
 // ONLY while the chain is actually in flight — any other status
 // (completed / failed / cancelled / paused) falls through the
@@ -2027,16 +2042,9 @@ function _renderRetryChip(job) {
     const activelyRetrying = status === 'running' || status === 'pending';
     if (!activelyRetrying) return '';
     const attempt = typeof cfg.retry_attempt === 'number' ? cfg.retry_attempt : 0;
-    // An Intro & Credits chain retries files a server hadn't added to its library yet; the info templates below
-    // explain preview tiles, so its chip goes without them.
     if (_hasOwnRunner(job)) {
-        const retryTip = job.kind === JOB_KIND_LOUDNESS
-            ? 'Checks loudness again when Plex or the file is available.'
-            : job.kind === JOB_KIND_VOICE
-                ? 'Checks voice activity again when Plex or the file is available.'
-                : 'Checks these files again. A server hadn\'t added them to its library yet.';
         return ' <span class="badge bg-warning text-dark ms-1 markers-chain-retry-chip" '
-            + 'title="' + escapeHtml(retryTip) + '">'
+            + 'title="' + escapeHtml(_ownRunnerRetryTip(job)) + '">'
             + '<i class="bi bi-arrow-clockwise me-1"></i>Retry ' + attempt + '/' + max + '</span>';
     }
     // Trailing info-icon opens the shared #globalInfoModal with the
@@ -2488,40 +2496,38 @@ function renderJobPagination() {
     const end = Math.min(jobPage * jobPerPage, jobTotal);
     info.textContent = `Showing ${start.toLocaleString()} to ${end.toLocaleString()} of ${jobTotal.toLocaleString()}`;
 
-    let pagesHtml = '';
-    pagesHtml += `<li class="page-item ${jobPage <= 1 ? 'disabled' : ''}">
-        <a class="page-link" href="#" onclick="goToJobPage(${jobPage - 1}); return false;" aria-label="Previous">&lsaquo;</a></li>`;
+    renderPager(controls, jobPage, jobTotalPages, goToJobPage);
+}
+
+// Page links for a list: previous, a window of five pages with the first and last, next.
+function renderPager(controls, page, totalPages, onPage) {
+    const item = (target, html, {label = '', current = false, disabled = false} = {}) =>
+        `<li class="page-item${current ? ' active' : ''}${disabled ? ' disabled' : ''}">`
+        + `<a class="page-link" href="#" data-page="${target}"${label ? ` aria-label="${label}"` : ''}`
+        + `${current ? ' aria-current="page"' : ''}${disabled ? ' aria-disabled="true" tabindex="-1"' : ''}>${html}</a></li>`;
+    const gap = '<li class="page-item disabled"><span class="page-link">&hellip;</span></li>';
 
     const maxVisible = 5;
-    let rangeStart = Math.max(1, jobPage - Math.floor(maxVisible / 2));
-    let rangeEnd = Math.min(jobTotalPages, rangeStart + maxVisible - 1);
-    if (rangeEnd - rangeStart + 1 < maxVisible) {
-        rangeStart = Math.max(1, rangeEnd - maxVisible + 1);
-    }
+    let rangeStart = Math.max(1, page - Math.floor(maxVisible / 2));
+    const rangeEnd = Math.min(totalPages, rangeStart + maxVisible - 1);
+    rangeStart = Math.max(1, Math.min(rangeStart, rangeEnd - maxVisible + 1));
 
-    if (rangeStart > 1) {
-        pagesHtml += `<li class="page-item"><a class="page-link" href="#" onclick="goToJobPage(1); return false;">1</a></li>`;
-        if (rangeStart > 2) {
-            pagesHtml += `<li class="page-item disabled"><span class="page-link">&hellip;</span></li>`;
-        }
-    }
+    let html = item(page - 1, '&lsaquo;', {label: 'Previous', disabled: page <= 1});
+    if (rangeStart > 1) html += item(1, '1') + (rangeStart > 2 ? gap : '');
+    for (let p = rangeStart; p <= rangeEnd; p++) html += item(p, String(p), {current: p === page});
+    if (rangeEnd < totalPages) html += (rangeEnd < totalPages - 1 ? gap : '') + item(totalPages, String(totalPages));
+    html += item(page + 1, '&rsaquo;', {label: 'Next', disabled: page >= totalPages});
 
-    for (let p = rangeStart; p <= rangeEnd; p++) {
-        pagesHtml += `<li class="page-item ${p === jobPage ? 'active' : ''}">
-            <a class="page-link" href="#" onclick="goToJobPage(${p}); return false;">${p}</a></li>`;
-    }
-
-    if (rangeEnd < jobTotalPages) {
-        if (rangeEnd < jobTotalPages - 1) {
-            pagesHtml += `<li class="page-item disabled"><span class="page-link">&hellip;</span></li>`;
-        }
-        pagesHtml += `<li class="page-item"><a class="page-link" href="#" onclick="goToJobPage(${jobTotalPages}); return false;">${jobTotalPages}</a></li>`;
-    }
-
-    pagesHtml += `<li class="page-item ${jobPage >= jobTotalPages ? 'disabled' : ''}">
-        <a class="page-link" href="#" onclick="goToJobPage(${jobPage + 1}); return false;" aria-label="Next">&rsaquo;</a></li>`;
-
-    controls.innerHTML = pagesHtml;
+    controls.onclick = (event) => {
+        const link = event.target.closest('a[data-page]');
+        if (!link) return;
+        event.preventDefault();
+        onPage(Number(link.dataset.page));
+    };
+    // A list that reloads on a timer must not drop the focused page link.
+    if (controls._renderedHtml === html && controls.firstChild) return;
+    controls._renderedHtml = html;
+    controls.innerHTML = html;
 }
 
 function goToJobPage(page) {
@@ -3023,7 +3029,7 @@ function showNewJobModal() {
     _updateJobScopeBadge();
     document.getElementById('jobLibrariesError')?.setAttribute('hidden', '');
 
-    const modal = new bootstrap.Modal(document.getElementById('newJobModal'));
+    const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('newJobModal'));
     modal.show();
 }
 
@@ -3488,12 +3494,17 @@ async function cancelJob(jobId) {
     if (!await appConfirm('Cancel this job? Files being processed stop now.', { title: 'Cancel job', confirmText: 'Cancel job', cancelText: 'Keep running' })) return;
 
     try {
-        await apiPost(`/api/jobs/${jobId}/cancel`);
-        loadJobs();
-        loadJobStats();
+        await requestJobCancel(jobId);
     } catch (error) {
         showFailure('cancel the job', error);
     }
+}
+
+// Cancel a job (or stop a retry chain) and reload the list. Callers ask for confirmation in their own words.
+async function requestJobCancel(jobId) {
+    await apiPost(`/api/jobs/${encodeURIComponent(jobId)}/cancel`);
+    await loadJobs({ force: true });
+    loadJobStats();
 }
 
 async function pauseJob(jobId) {
@@ -3576,6 +3587,21 @@ async function clearJobsByStatus() {
 }
 
 // Helper Functions
+const LOG_LEVEL_CLASS = {
+    DEBUG: 'log-level-debug',
+    INFO: 'log-level-info',
+    SUCCESS: 'log-level-info',
+    WARNING: 'log-level-warning',
+    ERROR: 'log-level-error',
+    CRITICAL: 'log-level-critical',
+};
+
+// Job log lines read "[clock] LEVEL - message". The colour follows that prefix only, never a level word in the message.
+function logLevelClass(line) {
+    const match = /^\[[^\]]*\] (DEBUG|INFO|SUCCESS|WARNING|ERROR|CRITICAL) - /.exec(line);
+    return match ? LOG_LEVEL_CLASS[match[1]] : '';
+}
+
 // Every outcome the job counted, in STATUS_META's order, ready for a title attribute.
 function _buildOutcomeTooltip(outcome) {
     if (!outcome || typeof outcome !== 'object') return '';
@@ -3689,15 +3715,16 @@ function _formatCountdown(seconds) {
     return seconds >= 90 ? `in ${Math.round(seconds / 60)} min` : `in ${seconds} s`;
 }
 
+// "6s", "1m 8s", "2h 14m": parts that are zero are left out.
+function formatDuration(totalSeconds) {
+    const secs = Math.max(0, Math.floor(totalSeconds));
+    const parts = [[Math.floor(secs / 3600), 'h'], [Math.floor((secs % 3600) / 60), 'm'], [secs % 60, 's']];
+    return parts.filter(([n]) => n > 0).map(([n, unit]) => n + unit).join(' ') || '0s';
+}
+
 function formatElapsed(startDateStr) {
     if (!startDateStr) return '';
-    const elapsed = Math.max(0, Math.floor((Date.now() - new Date(startDateStr).getTime()) / 1000));
-    const h = Math.floor(elapsed / 3600);
-    const m = Math.floor((elapsed % 3600) / 60);
-    const s = elapsed % 60;
-    if (h > 0) return `${h}h ${m}m ${s}s`;
-    if (m > 0) return `${m}m ${s}s`;
-    return `${s}s`;
+    return formatDuration((Date.now() - new Date(startDateStr).getTime()) / 1000);
 }
 
 function _updateElapsedTimers() {
@@ -3966,7 +3993,7 @@ async function checkWhatsNew() {
         body.innerHTML = html;
 
         const modalEl = document.getElementById('whatsNewModal');
-        const modal = new bootstrap.Modal(modalEl);
+        const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
         modal.show();
 
         modalEl.addEventListener('hidden.bs.modal', function () {

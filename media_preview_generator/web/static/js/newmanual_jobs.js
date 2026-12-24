@@ -393,7 +393,7 @@ function showManualTriggerModal() {
     manualRenderChips();
     _showManualKindControls();
     _wireManualModal();
-    new bootstrap.Modal(document.getElementById('manualTriggerModal')).show();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('manualTriggerModal')).show();
 }
 
 async function startManualJob() {
