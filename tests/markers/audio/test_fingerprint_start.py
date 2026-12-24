@@ -1,5 +1,4 @@
-"""When this machine can't start what a fingerprint needs: ffmpeg or its progress pipe.
-None of it is the file's fault, and none of it may be recorded against the file."""
+"""When this machine can't start what a fingerprint needs: ffmpeg, its progress pipe, the muxer check. None of it is the file's fault, and none of it may be recorded against the file."""
 
 from __future__ import annotations
 
@@ -116,3 +115,12 @@ class TestNothingIsRecordedAgainstTheFile:
         assert computed == episodes[: failing + 1]  # the next sibling would meet the same machine: not tried
         assert store.get_detector_failure(rec.id, Source.SEASON_AUDIO) is None
         assert store.member_fingerprint_failed_at(_identity(episodes[failing])) is None
+
+
+def test_the_status_names_the_wait_the_muxer_check_uses(monkeypatch):
+    monkeypatch.setattr(fingerprint, "CHROMAPRINT_RETRY_S", 1_800.0)
+    monkeypatch.setattr(fingerprint, "_ffmpeg_candidates", lambda _configured: ["ffmpeg"])
+    monkeypatch.setattr(fingerprint, "muxer_state", lambda _ffmpeg: fingerprint.ChromaprintState.UNKNOWN)
+    found, reason = fingerprint.chromaprint_status(None)
+    assert found is None
+    assert reason == "ffmpeg didn't answer the check for the chromaprint muxer; it is checked again in 30 minutes"

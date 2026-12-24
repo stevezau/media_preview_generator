@@ -229,7 +229,10 @@ def chromaprint_status(configured: str | None) -> tuple[str | None, str]:
     if found:
         return found, ""
     if chromaprint_state(configured) is ChromaprintState.UNKNOWN:
-        return None, "ffmpeg didn't answer the check for the chromaprint muxer; it is checked again in 10 minutes"
+        minutes = round(CHROMAPRINT_RETRY_S / 60)
+        return None, (
+            f"ffmpeg didn't answer the check for the chromaprint muxer; it is checked again in {minutes} minutes"
+        )
     return None, "Needs an ffmpeg with the chromaprint muxer (jellyfin-ffmpeg in the amd64 image); none was found"
 
 
