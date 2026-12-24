@@ -7,7 +7,8 @@ from typing import Any
 
 from flask import jsonify
 
-from .api_markers import _param_to_bool, job_title, parse_job_request, parse_scan_filters
+from ._helpers import _param_to_bool
+from .api_markers import job_title, parse_job_request, parse_scan_filters
 
 SORT_ORDERS = ("default", "newest", "oldest", "random")
 
