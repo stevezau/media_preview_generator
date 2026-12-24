@@ -27,11 +27,16 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 22
+DECIDE_RULES_VERSION = 23
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
 INTRO_END_TOLERANCE_MS = 5_000
+# How near another source's start has to be to back an agreed intro's start (:func:`_backed_starts`).
+INTRO_START_BACKED_MS = 5_000
+# How much further from another source's start an intro may end up when its times are read at the other speed
+# (:func:`_on_file_clock`): an early intro's start hardly moves, and may be a second or two off for other reasons.
+SCALED_START_SLACK_MS = 2_000
 # Season audio and an online listing with the same titles at another time are this close in length.
 SAME_TITLES_LENGTH_MS = 3_000
 CREDITS_START_TOLERANCE_MS = 10_000
@@ -1041,6 +1046,21 @@ def _safer_other_edge(
     return value, [c for c in suppliers if resolve_end_ms(c, ctx.duration_ms) == value]
 
 
+def _backed_starts(suppliers: list[Candidate]) -> list[Candidate]:
+    """The candidates whose start another source has too, within ``INTRO_START_BACKED_MS``; all of them when none is.
+
+    One source alone can list the titles from partway in (Cosmos S01E08: 93 s, where two others have 60 and 64 s). A
+    server's own marker backs a start as any other does: it can take the skip back to where another source has it, never
+    before that. An importer plugin's copy says nothing its database doesn't.
+    """
+
+    def backs(o: Candidate, c: Candidate) -> bool:
+        copied = Source.SERVER_MARKERS_IMPORTED in (o.source, c.source) and _group(o) == _group(c)
+        return o.source is not c.source and not copied and abs(o.start_ms - c.start_ms) <= INTRO_START_BACKED_MS
+
+    return [c for c in suppliers if any(backs(o, c) for o in suppliers)] or suppliers
+
+
 def _edges(mtype: MarkerType, checked: int, other: int) -> tuple[int, int]:
     """(start_ms, end_ms) from the checked edge and the unchecked edge."""
     return (other, checked) if mtype in _START_SEGMENTS else (checked, other)
@@ -1067,10 +1087,11 @@ def _compose_cluster(
 
     Only confirming candidates (those agreeing with a member of a different independent group)
     may supply times. The checked edge comes from the best-ranked confirming non-server candidate
-    (source order first, see :func:`_sort_key`). The unchecked edge is the safer value across every confirming candidate, server markers
-    included -- intro/recap start = the latest start, credits/preview end = the earliest end (a
-    missing/EOF end resolves to duration first) -- so a server marker can shorten the skip but
-    never lengthen it or set the checked edge. :func:`_agreeing_cliques` only
+    (source order first, see :func:`_sort_key`). The unchecked edge is the safer value across every confirming
+    candidate, server markers included -- intro/recap start = the latest start another source backs
+    (:func:`_backed_starts`), credits/preview end = the earliest end (a missing/EOF end resolves to duration first) --
+    so a server marker can shorten the skip, or take its start back to where another source has it, but never sets
+    the checked edge. :func:`_agreeing_cliques` only
     returns clusters holding a non-server candidate, and every member of one confirms.
 
     decided_by names the winner, whichever candidate(s) supplied the unchecked edge, and every
@@ -1096,8 +1117,10 @@ def _compose_cluster(
         text = min((c for c in confirmed_non_server if c.source is Source.CREDITS_TEXT), key=rank, default=None)
         if text is not None and _text_starts_over(text, winner, ctx):
             winner = text
-    edge_pool = [c for c in confirmed if not _partial_season_match(c, confirmed)] if mtype in _START_SEGMENTS else []
-    other_edge, edge_suppliers = _safer_other_edge(mtype, edge_pool or confirmed, ctx)
+    edge_pool = confirmed
+    if mtype in _START_SEGMENTS:
+        edge_pool = _backed_starts([c for c in confirmed if not _partial_season_match(c, confirmed)] or confirmed)
+    other_edge, edge_suppliers = _safer_other_edge(mtype, edge_pool, ctx)
     agreeing_with_winner = [c for c in confirmed if _agree(winner, c, ctx.duration_ms)]
     sources = {c.source for c in [winner, *edge_suppliers, *agreeing_with_winner]}
     return _composed_marker(mtype, _agree_value(winner, ctx.duration_ms), other_edge, sources, ctx), winner
@@ -1754,13 +1777,30 @@ def file_clock_may_matter(candidates: Iterable[Candidate], duration_ms: int) -> 
     return False
 
 
+def _read_at_the_other_speed(
+    raw: Candidate, scaled: Candidate, agreeing: list[Candidate], duration_ms: int
+) -> Candidate:
+    """An online answer whose end agrees with other sources' once scaled, with the edges it counts with.
+
+    A release at another speed is off at both ends. Where scaling an intro or recap only brings the ends together, the
+    listing just stops short of the titles (Hijack S02E07: 222-267 s, where Plex has 214-278 s), and its scaled start is
+    in the middle of them: then it keeps the start it has and ends no later than those sources do.
+    """
+    if raw.type not in _START_SEGMENTS or any(
+        abs(scaled.start_ms - o.start_ms) <= abs(raw.start_ms - o.start_ms) + SCALED_START_SLACK_MS for o in agreeing
+    ):
+        return scaled
+    ends = [resolve_end_ms(c, duration_ms) for c in (scaled, *agreeing)]
+    return replace(raw, end_ms=min(ends))
+
+
 def _on_file_clock(of_type: list[Candidate], ctx: DecisionContext) -> list[Candidate]:
     """One type's candidates that pass :func:`sanity_problem`, with online times read on the file's own clock where
     they were timed on a release at the other speed (``speed.online_time_scale``: a 25 fps file and a film-rate one).
 
     An answer :func:`timed_on_any_release` is read scaled only when, as it is, it agrees with no sane candidate of
-    another independent group and, scaled, it is sane and agrees with one; that includes an answer that fails sanity as
-    it is (credits timed on the longer film-rate release can start after a 25 fps file ends). A raw reading that agrees
+    another independent group and, scaled, it is sane and agrees with one, at the edges
+    :func:`_read_at_the_other_speed` gives it; that includes an answer that fails sanity as it is (credits timed on the longer film-rate release can start after a 25 fps file ends). A raw reading that agrees
     is always kept: an early intro can agree both ways (4.3 % of a 60 s end is 2.6 s), and scaling it then would move an
     edge no source reported. An answer that agrees neither way stays as it is, so it still disagrees (or, failing
     sanity, is left out). A server's own marker counts as on any file: one made for an earlier file of the item
@@ -1788,12 +1828,14 @@ def _on_file_clock(of_type: list[Candidate], ctx: DecisionContext) -> list[Candi
             others = [o for o in sane if _group(o) != _group(c)]
             end_ms = None if c.end_ms is None else round(c.end_ms * scale)
             scaled = replace(c, start_ms=round(c.start_ms * scale), end_ms=end_ms)
+            agreeing = [o for o in others if _agree(scaled, o, d)]
             if (
-                not (raw_sane and any(_agree(c, o, d) for o in others))
+                agreeing
+                and not (raw_sane and any(_agree(c, o, d) for o in others))
                 and sanity_problem(scaled, ctx) is None
-                and any(_agree(scaled, o, d) for o in others)
             ):
-                out.append(scaled)
+                read = _read_at_the_other_speed(c, scaled, agreeing, d)
+                out.append(read if sanity_problem(read, ctx) is None else scaled)
                 continue
         if raw_sane:
             out.append(c)
