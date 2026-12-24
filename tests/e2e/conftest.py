@@ -4,7 +4,7 @@ Two app subprocesses are exposed:
 
 * ``app_url`` — session-scoped, used by every test that needs the app
   in its "setup complete" state (dashboard, settings, servers, etc.).
-  An autouse fixture for those tests POSTs ``/api/setup/complete`` once.
+  The fixture finishes setup itself, so a test only has to ask for it.
   Wizard tests do NOT use this fixture.
 * ``app_url_wizard`` — session-scoped, separate CONFIG_DIR, never
   marked complete. Used exclusively by ``tests/e2e/test_wizard_*``.
@@ -141,14 +141,28 @@ def _start_app(config_dir: str, port: int, extra_env: dict | None = None) -> sub
     return proc
 
 
+def _complete_setup(app_url: str) -> None:
+    """Finish first-run setup, so every page loads instead of sending the browser to the wizard."""
+    req = urllib.request.Request(
+        f"{app_url}/api/setup/complete",
+        method="POST",
+        headers={"X-Auth-Token": "e2e-test-token", "Content-Type": "application/json"},
+        data=b"{}",
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310 (test-only localhost)
+        assert resp.status == 200
+
+
 @pytest.fixture(scope="session")
 def app_url(tmp_path_factory) -> Generator[str, None, None]:
-    """Main app (used by non-wizard tests)."""
+    """Main app with setup complete (used by non-wizard tests)."""
     config_dir = tmp_path_factory.mktemp("config_main")
     port = get_free_port()
     proc = _start_app(str(config_dir), port)
     try:
-        yield f"http://localhost:{port}"
+        url = f"http://localhost:{port}"
+        _complete_setup(url)
+        yield url
     finally:
         proc.terminate()
         try:
@@ -295,22 +309,6 @@ def session_cookie_wizard(app_url_wizard: str) -> dict:
     valid for the whole session.
     """
     return _capture_session_cookie(app_url_wizard)
-
-
-@pytest.fixture(scope="session")
-def complete_setup(app_url: str) -> None:
-    """Mark setup complete on the main app. Use in non-wizard tests via
-    ``@pytest.fixture(autouse=True)`` at module level, or as a direct
-    fixture dep.
-    """
-    req = urllib.request.Request(
-        f"{app_url}/api/setup/complete",
-        method="POST",
-        headers={"X-Auth-Token": "e2e-test-token", "Content-Type": "application/json"},
-        data=b"{}",
-    )
-    with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310 (test-only localhost)
-        assert resp.status == 200
 
 
 @pytest.fixture

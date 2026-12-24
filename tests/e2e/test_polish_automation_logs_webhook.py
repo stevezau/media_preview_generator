@@ -7,12 +7,6 @@ from playwright.sync_api import Page
 
 from ._mocks import _fulfill_json
 
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 _LOG_LINE = """() => {
     const c = document.getElementById('logContainer');
     c.innerHTML = '<span class="log-line log-level-info"><span class="log-ts">t</span>'

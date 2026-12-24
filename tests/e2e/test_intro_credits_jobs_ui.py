@@ -57,11 +57,6 @@ _LIBRARIES = [
 ]
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _job(job_id: str, **overrides) -> dict:
     job = {
         "id": job_id,

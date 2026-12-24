@@ -27,11 +27,6 @@ from ._mocks import (
 )
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _stub_jellyfin_card(page: Page) -> None:
     mock_servers_list(
         page,

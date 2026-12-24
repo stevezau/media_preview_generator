@@ -12,11 +12,6 @@ from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_worker_groups
 LONG_DEVICE = "Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770] (rev 04)"
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _schedule(schedule_id: str, name: str, hours: int) -> dict:
     return {
         "id": schedule_id,

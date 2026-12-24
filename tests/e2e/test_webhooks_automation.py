@@ -11,11 +11,6 @@ import pytest
 from playwright.sync_api import Page, expect
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 @pytest.mark.e2e
 class TestAutomationCopy:
     def test_old_patronising_line_is_gone(self, authed_page: Page, app_url: str) -> None:

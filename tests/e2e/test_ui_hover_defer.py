@@ -13,11 +13,6 @@ from playwright.sync_api import Page
 from ._mocks import mock_dashboard_defaults
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 @pytest.mark.e2e
 class TestQueueHoverDefer:
     @pytest.mark.parametrize("hover_target", ["container", "descendant"])

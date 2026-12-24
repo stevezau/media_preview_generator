@@ -30,11 +30,6 @@ def _capture(locator: Locator, filename: str, tmp_path: Path) -> None:
     locator.screenshot(path=str(evidence / filename), animations="disabled")
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup: None) -> None:
-    return complete_setup
-
-
 def _fits(page: Page) -> None:
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     assert page.locator(".modal.show .modal-body").evaluate_all(

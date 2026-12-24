@@ -26,11 +26,6 @@ from playwright.sync_api import Page, expect
 from ._mocks import mock_dashboard_defaults, mock_worker_groups
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 @pytest.mark.e2e
 class TestWorkersPanelInPlaceUpdate:
     """Workers panel must do per-card in-place updates, not wholesale

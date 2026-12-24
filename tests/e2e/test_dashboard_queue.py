@@ -15,11 +15,6 @@ from ._mocks import _fulfill_json
 dashboard = jobs_ui.dashboard
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup: None) -> None:
-    return complete_setup
-
-
 def _job(job_id: str, status: str, priority: int = 2, **overrides) -> dict:
     return jobs_ui._job(job_id, status=status, priority=priority, **overrides)
 

@@ -17,11 +17,6 @@ from playwright.sync_api import Locator, Page, expect
 from . import _inspector_fixtures as fx
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _api_with(*boards: tuple[dict, dict]) -> fx.InspectorApi:
     api = fx.InspectorApi()
     for file, item in boards:

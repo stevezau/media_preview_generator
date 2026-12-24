@@ -47,11 +47,6 @@ from .test_worker_groups import group_api, settings_page  # noqa: F401  (a fixtu
 pytestmark = pytest.mark.e2e
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _voice_plex(voice: dict | None = None) -> dict:
     server = _plex_server(_plex_markers_on())
     # Plex names a TV library's kind "episode"; the shared fixture says "show".

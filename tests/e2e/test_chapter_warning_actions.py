@@ -12,11 +12,6 @@ from .test_intro_credits_jobs_ui import _job
 pytestmark = pytest.mark.e2e
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup):
-    return complete_setup
-
-
 @pytest.fixture
 def warning_page(authed_page, app_url):
     page = authed_page

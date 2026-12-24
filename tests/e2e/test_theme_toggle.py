@@ -8,11 +8,6 @@ from playwright.sync_api import Page
 from ._mocks import mock_dashboard_defaults
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 @pytest.mark.e2e
 class TestThemeToggle:
     def test_toggle_flips_data_bs_theme(self, authed_page: Page, app_url: str) -> None:

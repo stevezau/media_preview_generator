@@ -12,11 +12,6 @@ from playwright.sync_api import Page, expect
 from . import _inspector_fixtures as fx
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _api_with(file: dict, item: object) -> fx.InspectorApi:
     api = fx.InspectorApi()
     api.add(file, item, fx.default_kinds(file["canonical_path"]))

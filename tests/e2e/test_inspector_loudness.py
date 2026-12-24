@@ -14,11 +14,6 @@ from ._mocks import _fulfill_json
 from .test_inspector_behaviours import _SOCKET_STUB, _emit
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _stream(**overrides: object) -> dict:
     return {
         "item_id": "100",

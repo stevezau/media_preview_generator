@@ -12,11 +12,6 @@ from .test_intro_credits_jobs_ui import _job
 pytestmark = pytest.mark.e2e
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def test_system_quick_actions_and_job_stats_cards_have_the_same_height(authed_page: Page, app_url: str) -> None:
     page = authed_page
     mock_dashboard_defaults(page)

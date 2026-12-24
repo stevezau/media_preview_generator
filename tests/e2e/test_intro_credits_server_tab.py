@@ -29,11 +29,6 @@ SAME_HOST_HINT = (
 )
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _libraries() -> list[dict]:
     return [
         {"id": "1", "name": "Movies", "kind": "movie", "enabled": True, "remote_paths": []},

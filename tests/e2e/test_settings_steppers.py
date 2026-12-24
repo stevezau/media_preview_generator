@@ -21,11 +21,6 @@ from ._mocks import (
 )
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 @pytest.fixture
 def settings_page(authed_page: Page, app_url: str) -> Page:
     mock_settings_get(authed_page)

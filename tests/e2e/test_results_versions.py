@@ -63,11 +63,6 @@ def _card(*, previews: bool = True, intro: bool = True) -> dict:
     }
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 class _Card:
     """Mocked bell card: the notification list shrinks as sections are redone or kept."""
 

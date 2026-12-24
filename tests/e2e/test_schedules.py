@@ -20,11 +20,6 @@ from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_s
 from .conftest import expect_modal_shown, watch_modal_shown
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _seed_servers_for_schedule_modal(page: Page) -> None:
     """Common setup for the schedule modal: dashboard defaults + server list +
     /api/schedules with one Jellyfin schedule and one Plex schedule already in

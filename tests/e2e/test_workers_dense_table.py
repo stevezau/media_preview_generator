@@ -15,11 +15,6 @@ ROWS = "#workerGroupLiveRows .worker-slot:visible"
 JOB = "abcd1234-0000-4000-8000-0000000000{:02d}"
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _member(member_id: str, count: int, resource: str = "cpu", types: tuple[str, ...] = ("previews",)) -> dict:
     return {
         "id": member_id,

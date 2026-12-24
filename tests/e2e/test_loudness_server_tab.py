@@ -22,11 +22,6 @@ from .test_intro_credits_server_tab import (
 )
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _confirmed_plex(loudness: dict | None = None) -> dict:
     server = _plex_server(_plex_markers_on())
     # Plex names a TV library's kind "episode" (plexapi's METADATA_TYPE); the shared fixture says "show".

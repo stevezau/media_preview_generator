@@ -19,11 +19,6 @@ from ._mocks import (
 )
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _settings_page(authed_page: Page, app_url: str, *, interval: int) -> Page:
     """Open /settings with a mocked thumbnail_interval value."""
     mock_settings_get(authed_page, settings=_settings_payload(interval))

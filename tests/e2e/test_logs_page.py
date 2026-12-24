@@ -8,11 +8,6 @@ from playwright.sync_api import Page, expect
 from ._mocks import _fulfill_json
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 @pytest.mark.e2e
 class TestLogsPage:
     def test_logs_page_loads(self, authed_page: Page, app_url: str) -> None:

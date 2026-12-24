@@ -62,11 +62,6 @@ def _focus_in_dialog(page: Page, modal_id: str) -> bool:
     return page.evaluate("(id) => !!(document.activeElement && document.activeElement.closest('#' + id))", modal_id)
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _capture(locator: Locator, filename: str, tmp_path: Path) -> None:
     evidence = Path(os.environ.get("MPG_UX_EVIDENCE_DIR", str(tmp_path)))
     evidence.mkdir(parents=True, exist_ok=True)

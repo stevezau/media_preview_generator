@@ -147,7 +147,7 @@ def _activity(page):
     page.route("**/api/webhooks/history", lambda route: _fulfill_json(route, {"events": events}))
 
 
-def test_activity_filters_compose_and_distinguish_empty_errors(authed_page, app_url, complete_setup):
+def test_activity_filters_compose_and_distinguish_empty_errors(authed_page, app_url):
     _activity(authed_page)
     authed_page.goto(app_url + "/webhook-activity")
     expect(authed_page.locator("#historyFilterCount")).to_have_text("2 of 2 webhooks")
@@ -198,7 +198,7 @@ def _logs(page):
     )
 
 
-def test_logs_raw_structured_group_filter_and_download_keep_facts(authed_page, app_url, complete_setup):
+def test_logs_raw_structured_group_filter_and_download_keep_facts(authed_page, app_url):
     _logs(authed_page)
     authed_page.goto(app_url + "/logs")
     expect(authed_page.locator(".log-line")).to_have_count(2)
@@ -223,14 +223,14 @@ def test_logs_raw_structured_group_filter_and_download_keep_facts(authed_page, a
     expect(authed_page.locator("#logFeedback")).to_contain_text("invalid")
 
 
-def test_logs_history_failure_is_not_empty_state(authed_page, app_url, complete_setup):
+def test_logs_history_failure_is_not_empty_state(authed_page, app_url):
     authed_page.route("**/api/logs/history**", lambda route: _fulfill_json(route, {"error": "offline"}, status=503))
     authed_page.goto(app_url + "/logs")
     expect(authed_page.locator("#logFeedback")).to_contain_text("Couldn't load log history")
     expect(authed_page.locator("#logContainer")).not_to_contain_text("No log history")
 
 
-def test_older_logs_failure_remains_visible_after_filtering(authed_page, app_url, complete_setup):
+def test_older_logs_failure_remains_visible_after_filtering(authed_page, app_url):
     _logs(authed_page)
 
     def history(route):

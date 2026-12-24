@@ -20,11 +20,6 @@ from ._mocks import (
 pytestmark = pytest.mark.e2e
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 @pytest.fixture
 def group_api(authed_page: Page) -> dict:
     state = {

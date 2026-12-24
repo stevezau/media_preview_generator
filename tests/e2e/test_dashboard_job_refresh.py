@@ -14,11 +14,6 @@ from .test_intro_credits_jobs_ui import _job
 pytestmark = pytest.mark.e2e
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _open_with_held_queue(page: Page, app_url: str, *, fake_clock: bool) -> tuple[Page, list[Route]]:
     mock_dashboard_defaults(page)
     page.add_init_script(_SOCKET_STUB)

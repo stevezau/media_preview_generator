@@ -95,11 +95,6 @@ _LANDED = """(id) => {
 }"""
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 @pytest.fixture
 def nav_page(authed_page: Page) -> Generator[Page, None, None]:
     """The signed-in page, failing the test on any uncaught script error (a key reaching Bootstrap's handler throws)."""

@@ -15,11 +15,6 @@ from .test_intro_credits_jobs_ui import _job
 pytestmark = pytest.mark.e2e
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _mixed_jobs() -> list[dict]:
     return [
         _job(

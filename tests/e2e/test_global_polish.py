@@ -14,11 +14,6 @@ dashboard = jobs_ui.dashboard
 LONG_TITLE = "The Extremely Long Library Name For Television Shows (Remastered) S01E01-E24 Collection"
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup: None) -> None:
-    return complete_setup
-
-
 def _jobs() -> list[dict]:
     return [
         jobs_ui._job(

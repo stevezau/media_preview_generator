@@ -43,11 +43,6 @@ _NOTIFICATIONS = {
 }
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 @pytest.fixture
 def overlay_page(authed_page: Page, app_url: str) -> tuple[Page, list[dict]]:
     """The dashboard with servers, libraries and notifications mocked; every write is captured and answered."""

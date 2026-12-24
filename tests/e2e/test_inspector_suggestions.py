@@ -14,11 +14,6 @@ from playwright.sync_api import Page, Request, expect
 from . import _inspector_fixtures as fx
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _open_adjust(page: Page, app_url: str, api: fx.InspectorApi) -> None:
     page.goto(f"{app_url}/inspector?path={quote(fx.EPISODE)}")
     expect(page.locator("#inspLoading")).to_have_count(0, timeout=10_000)

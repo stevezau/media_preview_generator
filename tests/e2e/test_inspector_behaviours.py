@@ -20,12 +20,6 @@ from playwright.sync_api import Page, Response, expect
 
 from . import _inspector_fixtures as fx
 
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 # The socket.io client script sets window.io as it loads; this stub keeps its place, records the handlers the
 # Inspector registers on '/jobs', and lets a test call them as if the server had sent the event.
 _SOCKET_STUB = """

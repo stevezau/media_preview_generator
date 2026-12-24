@@ -9,8 +9,7 @@ Covers the page surface that ships with multi-server support:
   picker; Plex shows the OAuth + manual-token block).
 * The webhook URL block renders with a non-empty URL.
 
-Shared fixtures (``app_url`` / ``session_cookie`` / ``servers_page`` /
-``complete_setup``) live in ``tests/e2e/conftest.py``.
+Shared fixtures (``app_url`` / ``session_cookie``) live in ``tests/e2e/conftest.py``.
 """
 
 import pytest
@@ -25,12 +24,6 @@ from ._mocks import (
     mock_servers_refresh_libraries,
     mock_servers_test_connection,
 )
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    """Auto-apply the shared setup-complete fixture for this file."""
-    return complete_setup
 
 
 @pytest.fixture

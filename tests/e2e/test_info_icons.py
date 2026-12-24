@@ -27,11 +27,6 @@ _AUDIT_JS = """() => Array.from(document.querySelectorAll('.info-icon')).map((el
 })"""
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _open(page: Page, app_url: str, path: str) -> list[dict]:
     mock_settings_get(page)
     mock_setup_status(page, complete=True, plex_authenticated=True)

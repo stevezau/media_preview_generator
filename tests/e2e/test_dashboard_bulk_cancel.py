@@ -15,11 +15,6 @@ from .test_intro_credits_jobs_ui import _job
 pytestmark = pytest.mark.e2e
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def test_cancel_selected_cancels_only_ticked_rows_including_running(authed_page: Page, app_url: str) -> None:
     page = authed_page
     mock_dashboard_defaults(page)

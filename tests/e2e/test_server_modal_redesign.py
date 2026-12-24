@@ -29,11 +29,6 @@ URLS = {"plex": "http://plex.invalid:32400", "emby": "http://emby.invalid:8096",
 PHONE = {"width": 390, "height": 844}
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 # ---------------------------------------------------------------------------
 # Fixtures: servers and mocked API
 # ---------------------------------------------------------------------------

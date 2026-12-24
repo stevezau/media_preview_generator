@@ -15,11 +15,6 @@ from .test_operational_followup import _fulfill_json, _logs
 pytestmark = pytest.mark.e2e
 
 
-@pytest.fixture(autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _server(server_id: str, name: str, *, enabled: bool = True, libraries: int = 3, enabled_libraries: int = 3) -> dict:
     return {
         "id": server_id,

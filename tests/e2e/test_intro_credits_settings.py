@@ -27,11 +27,6 @@ from ._mocks import (
 SOURCE_ORDER = ["chapters", "theintrodb", "introdb", "skipdb", "season_audio", "credits_text", "server_markers"]
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _default_markers() -> dict:
     return {
         "detect": {"intro": True, "credits": True, "recap": False},

@@ -13,11 +13,6 @@ pytestmark = pytest.mark.e2e
 _ACCENT_INK = "rgb(26, 18, 3)"
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _resume_colors(page: Page) -> list[str]:
     return page.evaluate(
         """() => {

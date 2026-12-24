@@ -16,11 +16,6 @@ from .test_intro_credits_jobs_ui import _job
 dashboard = jobs_ui.dashboard
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup: None) -> None:
-    return complete_setup
-
-
 @pytest.mark.e2e
 def test_queue_filters_keep_exact_library_pair_and_reset_pagination(authed_page: Page, app_url: str) -> None:
     page = authed_page

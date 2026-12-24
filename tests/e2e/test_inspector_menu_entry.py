@@ -10,11 +10,6 @@ from playwright.sync_api import Page, expect
 from . import _inspector_fixtures as fx
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 @pytest.mark.e2e
 class TestToolsMenuEntry:
     def test_one_entry_opens_the_inspector(self, authed_page: Page, app_url: str) -> None:

@@ -21,11 +21,6 @@ REMOVE = "/api/markers/item/remove-server-markers"
 DELETE = "/api/inspector/delete-preview"
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _open(page: Page, app_url: str, path: str) -> None:
     page.goto(f"{app_url}/inspector?path={quote(path)}")
     expect(page.locator("#inspLoading")).to_have_count(0, timeout=10_000)

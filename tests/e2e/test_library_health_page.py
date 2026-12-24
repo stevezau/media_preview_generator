@@ -23,11 +23,6 @@ from media_preview_generator.library_health.store import HealthStore
 TODO_PATHS = [f"/media/Movies/Film {n}/Film {n}.mkv" for n in (1, 2, 3)]
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _result() -> ServerResult:
     movies = LibraryResult(
         library_id="1",

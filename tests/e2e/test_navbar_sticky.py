@@ -39,11 +39,6 @@ _HIT_INSIDE = """([selector, x, y]) => {
 }"""
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _open(page: Page, app_url: str, name: str) -> None:
     if name.startswith("inspector"):
         fx.install(page)

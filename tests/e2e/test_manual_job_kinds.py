@@ -22,11 +22,6 @@ _KINDS = [
 ]
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 @pytest.fixture
 def creation_page(authed_page: Page, app_url: str) -> tuple[Page, list[dict]]:
     page = authed_page

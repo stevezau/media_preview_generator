@@ -32,11 +32,6 @@ SERVER_ID = "plex-1"
 LIBRARY_HEALTH_SERVER_ID = "e2e-plex"
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _fulfill(route: Route, body: object, status: int = 200) -> None:
     route.fulfill(status=status, content_type="application/json", body=json.dumps(body))
 

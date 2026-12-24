@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from ._mocks import mock_dashboard_defaults
-from .test_worker_groups import _complete_setup, group_api, settings_page  # noqa: F401
+from .test_worker_groups import group_api, settings_page  # noqa: F401
 
 pytestmark = pytest.mark.e2e
 

@@ -8,11 +8,6 @@ from playwright.sync_api import Page, expect
 from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status, mock_servers_list, pick_job_kind
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _seed(page: Page, schedules: list[dict] | None = None, libraries: list[dict] | None = None) -> None:
     mock_dashboard_defaults(page)
     servers = [{"id": "plex-1", "name": "Plex", "type": "plex", "enabled": True, "status": "connected"}]

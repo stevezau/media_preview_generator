@@ -21,7 +21,7 @@ def _capture(page, name):
 
 
 @pytest.mark.parametrize("width,theme", SIZES)
-def test_operational_pages_fit_viewport(authed_page, app_url, complete_setup, width, theme):
+def test_operational_pages_fit_viewport(authed_page, app_url, width, theme):
     page = authed_page
     page.set_viewport_size({"width": width, "height": 900 if width > 400 else 844})
     page.add_init_script(f"localStorage.setItem('theme', '{theme}')")
