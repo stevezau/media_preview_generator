@@ -40,12 +40,14 @@ from media_preview_generator.markers.decide import (
     file_clock_may_matter,
     fit_markers_to_end,
     fit_to_readable_end,
+    heard_after_a_scene,
     intro_chapter_length_ms,
     intro_chapter_limit_ms,
     listing_shift_ms,
     rests_on_a_disagreement,
     sanity_problem,
     shortened_by,
+    support_of,
     unusable_server_marker,
 )
 from media_preview_generator.markers.models import SERVER_SOURCES, Candidate, Marker, MarkerType, Source, spans_problem
@@ -5956,6 +5958,23 @@ class TestAPartialSeasonMatchDoesntSetTheStart:
         ]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
         assert d.markers[0].start_ms == 63_406  # SkipDB starts only 3.4 s earlier; the server's marker never counts
+
+
+class TestSupportOfASeasonAudioAnswer:
+    """How many other episodes share the sound, which season audio writes into the answer's label."""
+
+    @pytest.mark.parametrize(
+        ("label", "support"),
+        [("8/9", 8), ("1/1", 1), ("12/23", 12), ("", 0), ("3", 0), ("Title Sequence", 0), ("a/b", 0)],
+    )
+    def test_it_is_read_from_the_label_and_0_without_one(self, label, support):
+        assert support_of(intro(S.SEASON_AUDIO, 60_000, 90_000, label)) == support
+
+    @pytest.mark.parametrize(("label", "outweighs"), [("3/9", True), ("2/9", False), ("", False), ("Titles", False)])
+    def test_titles_outweigh_a_listing_only_where_three_others_play_them(self, label, outweighs):
+        audio = replace(intro(S.SEASON_AUDIO, 60_000, 90_000, label), shows_name=False)
+        listed = [intro(S.INTRODB, 200_000, 230_000)]
+        assert heard_after_a_scene(audio, listed, DUR) is outweighs
 
 
 class TestFitToReadableEnd:

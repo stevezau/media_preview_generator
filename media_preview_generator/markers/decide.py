@@ -328,7 +328,9 @@ COPIED_TIMES_MS = 60
 # How many other episodes must play titles after a scene to outweigh a listing when neither shows the show's name: a name
 # in script letters or drawn as a logo can't be read (The Cook of Castamar, ONE PIECE).
 MIN_HEARD_OVER_LISTED = 3
-# Sound before this can be a logo or a rating card that every episode opens with.
+# Sound this early in the file itself can be a logo or a rating card that every episode opens with, so it never outweighs
+# a listing (:func:`heard_after_a_scene`). ``audio.season.MIN_OPENING_SCENE_S`` (20 s) measures something else: how much
+# later than this file other episodes play the sound it opens on.
 HEARD_AFTER_A_SCENE_MS = 30_000
 # An intro season audio and another source have, but start or end apart (:func:`_part_both_have`).
 SHARED_PART_REASON = "sources disagree on where the titles start or end, so only the part they share counts"
@@ -521,6 +523,13 @@ def fits_anywhere(candidate: Candidate, duration_ms: int) -> bool:
     return candidate.type is MarkerType.INTRO and sanity_problem(candidate, anywhere) is None
 
 
+def support_of(audio: Candidate) -> int:
+    """How many other episodes of the season share the sound of a season audio answer, read from its label
+    (``Candidate.origin``, "support/others": "8/9"); 0 when it has no such label."""
+    support, _, others = audio.origin.partition("/")
+    return int(support) if support.isdecimal() and others.isdecimal() else 0
+
+
 def is_short_opening(candidate: Candidate, duration_ms: int) -> bool:
     """An intro starting in the first 2 s and shorter than 20 s (``ONLINE_LOGO_BEFORE_MS``,
     ``MIN_ONLINE_INTRO_AT_START_MS``)."""
@@ -540,8 +549,7 @@ def heard_after_a_scene(
     if (audio.shows_name is not False and not on_a_server) or audio.start_ms < HEARD_AFTER_A_SCENE_MS:
         return False
     end_ms = resolve_end_ms(audio, duration_ms)
-    support = int(audio.origin.partition("/")[0] or 0)
-    return support >= MIN_HEARD_OVER_LISTED and all(
+    return support_of(audio) >= MIN_HEARD_OVER_LISTED and all(
         c.start_ms >= end_ms or resolve_end_ms(c, duration_ms) <= audio.start_ms for c in listed
     )
 
@@ -1217,12 +1225,12 @@ def _text_starts_over(text: Candidate, winner: Candidate, ctx: DecisionContext) 
 
 def _partial_season_match(candidate: Candidate, confirmed: list[Candidate]) -> bool:
     """Whether a season audio intro may be only part of the opening, so it doesn't set an agreed intro's start (rule 4):
-    one other episode supports it (its label ``support/others``), and an agreeing answer of another source that isn't a
+    one other episode supports it (:func:`support_of`), and an agreeing answer of another source that isn't a
     server's marker starts more than ``OTHER_RELEASE_MIN_SHIFT_MS`` (15 s) before it. Two files can share only part of their
     opening (a season split over three disks left two episodes matched with each other alone, at 63-112 s of a 5-112 s
     title sequence IntroDB had right), where a stretch more episodes share is the opening itself.
     """
-    if candidate.source is not Source.SEASON_AUDIO or candidate.origin.split("/")[0] != "1":
+    if candidate.source is not Source.SEASON_AUDIO or support_of(candidate) != 1:
         return False
     return any(
         c.source not in SERVER_SOURCES
@@ -1246,10 +1254,14 @@ def _contradicting_groups(marker: Marker, pool: list[Candidate], ctx: DecisionCo
     return sorted({_group(c) for pair in pairs for c in pair})
 
 
-def _chapter_choice_key(c: Candidate, duration_ms: int) -> tuple[int, int]:
-    """First intro/recap chapter or last credits/preview chapter; on a start tie, the earlier end (shorter skip)."""
-    start = c.start_ms if c.type in _START_SEGMENTS else -c.start_ms
-    return start, resolve_end_ms(c, duration_ms)
+def _chosen_chapter(chapters: Iterable[Candidate], duration_ms: int) -> Candidate:
+    """The chapter of a type the rules decide from (rule 3), of at least one: the first intro or recap chapter, or the
+    last credits or preview one; on a tied start, the one with the earlier end (shorter skip)."""
+
+    def key(c: Candidate) -> tuple[int, int]:
+        return c.start_ms if c.type in _START_SEGMENTS else -c.start_ms, resolve_end_ms(c, duration_ms)
+
+    return min(chapters, key=key)
 
 
 def intro_chapter_length_ms(candidates: Iterable[Candidate], duration_ms: int) -> int | None:
@@ -1270,7 +1282,7 @@ def intro_chapter_length_ms(candidates: Iterable[Candidate], duration_ms: int) -
     ]
     if not chapters:
         return None
-    chosen = min(chapters, key=lambda c: _chapter_choice_key(c, duration_ms))
+    chosen = _chosen_chapter(chapters, duration_ms)
     return resolve_end_ms(chosen, duration_ms) - chosen.start_ms
 
 
@@ -1314,7 +1326,7 @@ def _decide_from_chapters(
     while credit text is among the sources and hasn't answered, so the file's frames are read
     (``TEXT_CHECKS_CHAPTER_REASON``).
     """
-    chosen = min(chapters, key=lambda c: _chapter_choice_key(c, ctx.duration_ms))
+    chosen = _chosen_chapter(chapters, ctx.duration_ms)
     chapter_marker = _own_marker(chosen, ctx)
     chapter_value = _checked_value(mtype, chapter_marker)
     tol = _tolerance_ms(mtype)
@@ -1523,7 +1535,7 @@ def credits_chapter_start_ms(
     ]
     if not chapters:
         return None
-    return min(chapters, key=lambda c: _chapter_choice_key(c, duration_ms)).start_ms
+    return _chosen_chapter(chapters, duration_ms).start_ms
 
 
 def _text_moves_chapter(
@@ -1601,7 +1613,7 @@ def _audio_should_check_chapter(chapter: Marker, others: list[Candidate], ctx: D
     does, wherever they end (:func:`_audio_over_chapter`)."""
     if Source.SEASON_AUDIO.value not in ctx.source_order:
         return False
-    if any(c.source in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS) for c in others):
+    if any(c.source in _SEASON_AUDIO_GROUP for c in others):
         return False
     tol = _tolerance_ms(MarkerType.INTRO)
     ends = [(c, resolve_end_ms(c, ctx.duration_ms)) for c in others]
@@ -2026,7 +2038,7 @@ def _decide_type(
         decision = _decide_from_chapters(mtype, chapters, others, ctx)
         # Another chapter of this type can be one side of a contradicting pair (e.g. a second "Intro"
         # chapter that SkipDB agrees with); only the chosen chapter itself is left out.
-        chosen = min(chapters, key=lambda c: _chapter_choice_key(c, ctx.duration_ms))
+        chosen = _chosen_chapter(chapters, ctx.duration_ms)
         guard_pool = [c for c in sane if c is not chosen]
     elif cliques := _agreeing_cliques(sane, mtype, ctx):
         decision = _decide_from_cliques(mtype, cliques, ctx)
@@ -2072,7 +2084,7 @@ def _settle_a_contradiction(
     if not decision.reason.startswith((_CHAPTERS_CONTRADICTED, _SOURCES_CONFLICT, _RESULT_CONTRADICTED)):
         return None
     chapters = [c for c in sane if c.source is Source.CHAPTERS]
-    chosen = min(chapters, key=lambda c: _chapter_choice_key(c, ctx.duration_ms), default=None)
+    chosen = _chosen_chapter(chapters, ctx.duration_ms) if chapters else None
     if chosen is not None and (reads := _reads_that_agree(_own_marker(chosen, ctx), [*sections, *sane], ctx)):
         confirmed = _chapter_a_read_confirms(chosen, reads, ctx)
         return replace(confirmed, reason=f"{confirmed.reason}; {decision.reason}")
@@ -2142,7 +2154,7 @@ def _from_another_chapter(
     confirmed = [c for c in chapters if c is not chosen and any(_agree(c, o, d) for o in others)]
     if not confirmed:
         return None
-    chapter = min(confirmed, key=lambda c: _chapter_choice_key(c, d))
+    chapter = _chosen_chapter(confirmed, d)
     decision = _decide_from_chapters(mtype, [chapter], others, ctx)
     decision = _undone_if_contradicted(decision, sane, [c for c in sane if c is not chapter], ctx)
     if decision.status is not DecisionStatus.DECIDED:
