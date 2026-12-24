@@ -46,7 +46,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator, Sequence
 from enum import Enum
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from loguru import logger
 
@@ -325,6 +325,36 @@ FALLBACK_SIGNAL = "signal"
 GPU_LACKS_FORMAT = "this GPU has no decoder for"
 
 
+class InputVideoStream(NamedTuple):
+    """The input's video stream as FFmpeg lists it.
+
+    Attributes:
+        codec: FFmpeg's name for the codec (``h264``).
+        pixel_format: The pixel format (``yuv420p10le``), or None when the line gives none.
+        line: The whole line; it also names the profile.
+    """
+
+    codec: str
+    pixel_format: str | None
+    line: str
+
+
+def input_video_stream(stderr_lines: list[str]) -> InputVideoStream | None:
+    """The first video stream in FFmpeg's listing of the input. Cover art (an attached picture) doesn't count.
+
+    Args:
+        stderr_lines: One FFmpeg run's stderr lines, stripped or as printed.
+
+    Returns:
+        The stream, or None when the listing is missing or names no video.
+    """
+    for line in stderr_lines:
+        found = _INPUT_VIDEO_STREAM_RE.match(line)
+        if found is not None and "(attached pic)" not in line:
+            return InputVideoStream(found.group(1), found.group(2), line)
+    return None
+
+
 def gpu_lacks_the_format(stderr_lines: list[str], stderr_lines_all: list[str]) -> bool:
     """Whether a codec the GPU couldn't decode is one a working GPU may lack: anything but 8-bit 4:2:0 H.264.
 
@@ -346,11 +376,10 @@ def gpu_lacks_the_format(stderr_lines: list[str], stderr_lines_all: list[str]) -
         lines_all = [line for line in lines_all if _HWACCEL_INIT_FAILED not in line.lower()]
     if _detect_hwaccel_runtime_error(lines_all):
         return False
-    for line in stderr_lines:
-        found = _INPUT_VIDEO_STREAM_RE.match(line)
-        if found is not None and "(attached pic)" not in line:
-            return not (found.group(1) == "h264" and found.group(2) in ("yuv420p", "yuvj420p"))
-    return False
+    video = input_video_stream(stderr_lines)
+    if video is None:
+        return False
+    return not (video.codec == "h264" and video.pixel_format in ("yuv420p", "yuvj420p"))
 
 
 def _io_error_places() -> str:
@@ -1108,11 +1137,8 @@ def h264_side_data_twice(rc: int, stderr_lines: list[str]) -> bool:
     """
     if rc == 0 or not any(line.lstrip().startswith("[vf#") and _SIDE_DATA_TWICE_LINE in line for line in stderr_lines):
         return False
-    for line in stderr_lines:
-        found = _INPUT_VIDEO_STREAM_RE.match(line)
-        if found is not None and "(attached pic)" not in line:
-            return found.group(1) == "h264"
-    return False
+    video = input_video_stream(stderr_lines)
+    return video is not None and video.codec == "h264"
 
 
 def _decoded_in_software(stderr_lines: list[str], hwaccel: str | None) -> bool:
@@ -1127,17 +1153,14 @@ def _decoded_in_software(stderr_lines: list[str], hwaccel: str | None) -> bool:
         H.264 4:2:2 or 4:4:4 on VAAPI), or the video isn't 4:2:0 (MPEG-2 4:2:2, VP9 4:4:4: true of a run whose frames
         the GPU scaler refused, see ``_NOT_4_2_0_PIXEL_FORMAT_RE``); False when it has one, or the listing is missing.
     """
-    for line in stderr_lines:
-        found = _INPUT_VIDEO_STREAM_RE.match(line)
-        if found is None or "(attached pic)" in line:
-            continue
-        codec = found.group(1)
-        if hwaccel is None or _NOT_4_2_0_PIXEL_FORMAT_RE.match(found.group(2) or ""):
-            return True
-        if codec == "h264":
-            return any(chroma in line for chroma in _H264_SOFTWARE_ONLY_CHROMA)
-        return codec not in _GPU_DECODABLE_CODECS.get(hwaccel, frozenset())
-    return False
+    video = input_video_stream(stderr_lines)
+    if video is None:
+        return False
+    if hwaccel is None or _NOT_4_2_0_PIXEL_FORMAT_RE.match(video.pixel_format or ""):
+        return True
+    if video.codec == "h264":
+        return any(chroma in video.line for chroma in _H264_SOFTWARE_ONLY_CHROMA)
+    return video.codec not in _GPU_DECODABLE_CODECS.get(hwaccel, frozenset())
 
 
 def _without_metadata_tags(stderr_lines: list[str]) -> list[str]:
