@@ -2,6 +2,7 @@
 
 # ruff: noqa: F811 - imported fixture
 
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -140,6 +141,57 @@ def test_invalid_input_never_falls_back_to_all_libraries(tmp_path, damage):
         stored.symlink_to(other)
     with pytest.raises((OSError, ValueError)):
         inputs.read_file_paths(tmp_path, config)
+
+
+def _settings_beside_the_inputs(tmp_path) -> Path:
+    """settings.json, with the inputs folder in place so a path through it resolves."""
+    (tmp_path / "loudness_inputs").mkdir()
+    settings = tmp_path / "settings.json"
+    settings.write_text("{}")
+    return settings
+
+
+def test_deleting_a_job_never_removes_a_file_outside_the_inputs_folder(tmp_path):
+    settings = _settings_beside_the_inputs(tmp_path)
+    manager = JobManager(config_dir=str(tmp_path))
+    created = manager.create_job(kind="loudness", config={"file_paths_ref": "../settings.json"})
+
+    assert manager.delete_job(created.id)
+
+    assert manager.get_job(created.id) is None
+    assert settings.read_text() == "{}"
+
+
+@pytest.mark.parametrize("reference", ["../settings.json", "settings.json", "a" * 64 + ".json/../../settings.json", ""])
+def test_only_a_saved_inputs_own_name_can_be_deleted(tmp_path, reference):
+    settings = _settings_beside_the_inputs(tmp_path)
+
+    with pytest.raises(ValueError, match="saved file list"):
+        inputs.delete_file_paths(tmp_path, reference)
+
+    assert settings.exists()
+
+
+@pytest.mark.parametrize("damage", ["changed", "count", "reference", "format", "retry-results"])
+def test_a_damaged_input_names_the_jobs_file_list_not_one_feature(tmp_path, damage):
+    """Loudness and voice activity jobs both save their list here, and the text is shown as the job's error."""
+    config = inputs.store_file_paths(tmp_path, {"file_paths": _selection(), "retry_baseline": {"outcome": {}}})
+    stored = tmp_path / "loudness_inputs" / config["file_paths_ref"]
+    if damage == "changed":
+        stored.write_text("{}")
+    elif damage == "count":
+        config["file_paths_count"] -= 1
+    elif damage == "reference":
+        config["file_paths_ref"] = "../settings.json"
+    elif damage == "format":
+        payload = b'{"version":2}'
+        config["file_paths_ref"] = hashlib.sha256(payload).hexdigest() + ".json"
+        (stored.parent / config["file_paths_ref"]).write_bytes(payload)
+
+    with pytest.raises(ValueError, match="This job's saved (file list|results from earlier attempts)") as caught:
+        inputs.load_file_input(tmp_path, config)
+
+    assert "loudness" not in str(caught.value).lower()
 
 
 def test_failed_input_write_creates_no_job_or_partial_selection(tmp_path, monkeypatch):

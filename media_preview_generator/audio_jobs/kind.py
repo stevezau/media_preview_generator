@@ -190,7 +190,7 @@ def not_on_disk(path: str, ctx: PlexAudioContext) -> ItemOutcome:
         return ItemOutcome(FILE_NOT_FOUND, "Not on disk")
     logger.bind(**{JOB_LOG_SKIP: True}).info(
         "{} was replaced by a newer file ({}), so it is skipped. "
-        "The newer file is measured on its own webhook or the next scan.",
+        "The newer file gets its own job, from its webhook or the next scan.",
         path,
         replaced.removeprefix("Skipped: "),
     )
