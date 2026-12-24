@@ -237,7 +237,6 @@ NO_DATA_RETRY_SPREAD_DAYS = 14
 SERIES_NO_ENTRY_MISSES = 3
 SERIES_NO_ENTRY_PAUSE = timedelta(days=7)
 _SERIES_PAUSED_SOURCES = frozenset({Source.THEINTRODB})
-# Types still worth another source's answer once a file's run ends.
 # Servers detect their own markers on a schedule (Plex overnight), so "none there" is asked again a day later.
 EMPTY_SERVER_MARKERS_RETRY = timedelta(days=1)
 # Check servers asks a server again for a decided file it had no markers for once the answer is this old, a step further
