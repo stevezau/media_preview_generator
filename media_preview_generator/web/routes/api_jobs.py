@@ -328,6 +328,29 @@ def _job_rows(
     return rows
 
 
+# What a job's saved ``source`` is called in the Jobs search; the badge on the row (app.js) uses the same names.
+_SOURCE_LABELS = {
+    "plex": "Plex Direct",
+    "emby": "Emby Webhook",
+    "jellyfin": "Jellyfin Webhook",
+    "custom": "Custom Webhook",
+    "scheduled": "Scheduled",
+    "schedule": "Scheduled",
+    "recently_added": "Recently Added",
+    "scheduled_recently_added": "Scheduled scan",
+    "theintrodb_recheck": "TheIntroDB recheck",
+    "version_rerun": "App update",
+    "library_health": "Library Health",
+    "manual": "Manual",
+    "inspector": "Inspector",
+    "inspector_season": "Inspector",
+    "reconcile": "Check servers",
+    "results_versions": "Redo older results",
+    "retry": "Retry",
+    "verify": "Check",
+}
+
+
 def _filter_jobs_by_query(
     jobs: list, query: str, configs: list | None = None, scopes: dict | None = None, path_cache: dict | None = None
 ) -> list:
@@ -346,19 +369,6 @@ def _filter_jobs_by_query(
         scopes = {}
     if path_cache is None:
         path_cache = {}
-    source_labels = {
-        "plex": "Plex Direct",
-        "emby": "Emby Webhook",
-        "jellyfin": "Jellyfin Webhook",
-        "custom": "Custom Webhook",
-        "scheduled": "Scheduled",
-        "schedule": "Scheduled",
-        "recently_added": "Recently Added",
-        "scheduled_recently_added": "Scheduled scan",
-        "theintrodb_recheck": "TheIntroDB recheck",
-        "version_rerun": "App update",
-        "library_health": "Library Health",
-    }
     kind_labels = {
         "previews": "Video previews",
         "intro_credits": "Intro & Credits",
@@ -369,7 +379,7 @@ def _filter_jobs_by_query(
     for job in jobs:
         cfg = job.config or {}
         labels = [job.id, job.library_name, job.server_name, job.server_type, job.kind]
-        labels.extend((kind_labels.get(job.kind, ""), source_labels.get(cast(str, cfg.get("source")), "")))
+        labels.extend((kind_labels.get(job.kind, ""), _SOURCE_LABELS.get(cast(str, cfg.get("source")), "")))
         labels.extend(job_library_names(job, configs))
         if job.id not in scopes:
             scopes[job.id] = job_library_scope(job, configs, path_cache)
