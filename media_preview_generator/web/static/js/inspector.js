@@ -14,8 +14,8 @@
 // POST /api/markers/item/redetect. A job on the /jobs socket that works on the open file shows as a live banner, and
 // the file is read again when it ends.
 //
-// Every piece of text goes in through textContent. Depends on app.js globals: showToast,
-// _initBootstrapTooltips, _disposeBootstrapTooltips; window.bootstrap; window.io.
+// Every piece of text goes in through textContent. base.html loads app.js (the shared helpers and job kinds),
+// Bootstrap and Socket.IO before this file.
 // =========================================================================
 (function () {
     'use strict';
@@ -58,7 +58,6 @@
     const EXACT_COUNT = 7;
     const ADJUST_COUNT = 8;
     const ADJUST_BEFORE = 3;
-    const MARKERS_JOB = 'intro_credits';
     const ADD_HEAD_MS = 30000;
     const ADD_TAIL_MS = 60000;
     // A new credits section starts this long after the last one ends and runs this long. MAX_CREDITS_SECTIONS is the
@@ -158,11 +157,10 @@
         return i;
     }
 
-    function button(text, className, onClick, tip) {
+    function button(text, className, onClick) {
         const b = el('button', className || 'btn insp-btn', text);
         b.type = 'button';
         if (onClick) b.addEventListener('click', onClick);
-        if (tip) b.dataset.tip = tip;
         return b;
     }
 
@@ -637,9 +635,8 @@
 
     function setUrl(params, replace) {
         const url = window.location.pathname + (params ? '?' + params.toString() : '');
-        const data = { path: state.path, bif: state.bifOnly, title: state.titleHint };
-        if (replace) window.history.replaceState(data, '', url);
-        else window.history.pushState(data, '', url);
+        if (replace) window.history.replaceState(null, '', url);
+        else window.history.pushState(null, '', url);
     }
 
     function fold(folded) {
@@ -1263,7 +1260,7 @@
         if (state.path !== path) return;
         await loadFile();
         if (jobId && state.path === path && !state.job) {
-            state.job = { id: jobId, kind: MARKERS_JOB, status: 'pending', name: 'Intro & Credits', percent: 0 };
+            state.job = { id: jobId, kind: JOB_KIND_INTRO_CREDITS, status: 'pending', name: 'Intro & Credits', percent: 0 };
             render();
         }
     }
@@ -2609,7 +2606,7 @@
         return dots;
     }
 
-    function seasonSummary(episodes, list, counts) {
+    function seasonSummary(episodes, list) {
         const node = el('div', 'insp-season-sub');
         node.id = 'inspSeasonSub';
         const has = function (t) { return episodes.filter(function (e) { return e[t] && e[t].status === 'decided'; }).length; };
@@ -2653,7 +2650,7 @@
         const total = counts.total_episodes || counts.episodes || 0;
         const title = el('div', 'insp-season-title', `${payload.season || ''} · ${total > MAX_GROUP_EPISODES
             ? `${total} episodes (showing the ${MAX_GROUP_EPISODES} nearest)` : `${total} episode${total === 1 ? '' : 's'}`}`);
-        titles.append(title, seasonSummary(episodes, list, counts));
+        titles.append(title, seasonSummary(episodes, list));
         const acts = el('div', 'insp-season-acts');
         const legend = el('div', 'insp-legend');
         ['intro', 'credits'].forEach(function (t) {
@@ -2701,7 +2698,7 @@
             const data = await sendJson('POST', '/api/markers/season/publish', { path: path });
             toast('Publish season', 'Pending on the Dashboard.', 'success');
             if (state.path === path) {
-                state.job = { id: data.job_id, kind: MARKERS_JOB, status: 'pending', name: 'Publish season', percent: 0 };
+                state.job = { id: data.job_id, kind: JOB_KIND_INTRO_CREDITS, status: 'pending', name: 'Publish season', percent: 0 };
             }
         } catch (e) {
             showFailure('publish the season', e);
@@ -3945,7 +3942,7 @@
         try {
             const data = await sendJson('POST', '/api/markers/item/redetect', { path: path });
             if (state.path === path) {
-                state.job = { id: data.job_id, kind: MARKERS_JOB, status: 'pending', name: 'Intro & Credits', percent: 0 };
+                state.job = { id: data.job_id, kind: JOB_KIND_INTRO_CREDITS, status: 'pending', name: 'Intro & Credits', percent: 0 };
             }
             toast('Intro & Credits', 'Pending. This page updates when the job finishes.', 'success');
         } catch (e) {
@@ -4071,7 +4068,6 @@
         const bif = (params.get('bif') || '').trim();
         if (path.startsWith('/')) {
             openFile(path, { replace: replace, fromHistory: !replace, scope: params.get('view') === 'season' ? 'season' : 'episode' });
-            if (replace && !params.get('path')) setUrl(new URLSearchParams({ path: path }), true);
             return true;
         }
         if (bif) {
@@ -4146,8 +4142,6 @@
         loadServers();
         openFromUrl(true);
     }
-
-    window.inspector = { openFile: openFile, state: state };
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();
