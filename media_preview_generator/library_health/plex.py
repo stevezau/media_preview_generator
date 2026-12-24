@@ -14,7 +14,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any, cast
 
 from loguru import logger
@@ -37,7 +37,16 @@ from ..servers.plex import photo_videos_key, preview_flag_shown
 from ..voice.guard import create_voice_db, read_blob_part_ids
 from ..voice.plex_db import mark_done, mark_of
 from .markers_db import path_key
-from .models import Cell, CellState, CheckCancelled, Feature, LibraryResult, ServerResult, TodoFile
+from .models import (
+    REASON_MAX_CHARS,
+    Cell,
+    CellState,
+    CheckCancelled,
+    Feature,
+    LibraryResult,
+    ServerResult,
+    TodoFile,
+)
 from .plex_rows import PHOTO_LIBRARY_CAPABILITY, query_rows
 from .scope import LibraryScope, excluded, library_scopes
 
@@ -142,6 +151,7 @@ def count_plex(
     cancel_check: Callable[[], bool],
     progress: Callable[[str, int, int], None],
     unreadable: Mapping[Feature, frozenset[str]] | None = None,
+    markers_error: str = "",
 ) -> ServerResult:
     """Count previews, loudness and intro/credits for every library of a Plex server.
 
@@ -153,6 +163,7 @@ def count_plex(
         progress: Called as ``progress(step, done, total)``.
         unreadable: Per feature, the paths a job found it can never do (``failures.unreadable_paths``); counted as
             "can't" rather than to do.
+        markers_error: Why ``nothing_found`` couldn't be read; intro and credits are then errors, not counts.
 
     Returns:
         The server's per-library cells and the files still to do.
@@ -160,7 +171,6 @@ def count_plex(
     Raises:
         CheckCancelled: ``cancel_check`` returned True.
     """
-    scopes = library_scopes(cfg)
     db = _open_db(cfg)
     # A node checks its own disk; this app's view of the database path only matters when it opens the file itself.
     share = _network_share(cfg) if isinstance(db, LocalPlexDb) else None
@@ -170,7 +180,7 @@ def count_plex(
             cfg,
             server,
             db,
-            scopes,
+            library_scopes(cfg, markers_error=markers_error),
             nothing_found=nothing_found,
             cancel_check=cancel_check,
             progress=progress,
@@ -181,7 +191,7 @@ def count_plex(
         unavailable, access = NEEDS_DATABASE, ACCESS_API_ONLY
         if refused:
             logger.warning("Library Health: the Plex database node for {} can't count: {}", cfg.name, refused)
-            unavailable = refused[:200]
+            unavailable = refused
         elif share:
             logger.warning(
                 "Library Health: Plex's database on {} is on a network share ({}); counting previews through Plex's API",
@@ -191,26 +201,17 @@ def count_plex(
             unavailable = f"Can't read Plex's database over a network share ({share})"
             access = f"Plex's database is on a network share ({share}), so only previews are counted"
         libraries, todo = _count_from_api(
-            cfg, server, scopes, unavailable=unavailable, cancel_check=cancel_check, progress=progress
+            cfg,
+            server,
+            library_scopes(cfg),
+            unavailable=unavailable,
+            cancel_check=cancel_check,
+            progress=progress,
+            unreadable=unreadable,
         )
     return ServerResult(
         server_id=cfg.id, name=cfg.name, type=cfg.type.value, libraries=libraries, todo=todo, access=access
     )
-
-
-def _fixed_cells(scope: LibraryScope, counted: Callable[[], Cell]) -> dict[Feature, Cell]:
-    """Copies of the scope's fixed cells, with ``counted()`` for every feature to be counted."""
-    return {feature: replace(fixed) if fixed is not None else counted() for feature, fixed in scope.features.items()}
-
-
-def _error_library(scope: LibraryScope, message: str) -> LibraryResult:
-    cells = _fixed_cells(scope, lambda: Cell(CellState.ERROR, reason=message[:200]))
-    return LibraryResult(scope.library_id, scope.name, scope.kind, 0, cells)
-
-
-def _unavailable_library(scope: LibraryScope, reason: str) -> LibraryResult:
-    cells = _fixed_cells(scope, lambda: Cell(CellState.UNAVAILABLE, reason=reason))
-    return LibraryResult(scope.library_id, scope.name, scope.kind, 0, cells)
 
 
 def _episode_title(show: str | None, season_index: int | None, index: int | None, title: str | None) -> str:
@@ -228,7 +229,7 @@ def _section_ids(scopes: list[LibraryScope]) -> list[int]:
     """Plex section ids of the libraries with anything to count."""
     ids = []
     for scope in scopes:
-        if any(cell is None for cell in scope.features.values()) and scope.library_id.isdigit():
+        if scope.to_count and scope.library_id.isdigit():
             ids.append(int(scope.library_id))
     return ids
 
@@ -327,7 +328,7 @@ def _read_voice_blobs(cfg: ServerConfig, server: MediaServer) -> tuple[frozenset
         return read_blob_part_ids(db, deadline=time.monotonic() + _DB_WAIT_S), ""
     except (PublishError, sqlite3.Error, ValueError) as exc:
         logger.warning("Library Health: could not read Plex's voice activity on {}: {}", cfg.name, exc)
-        return frozenset(), str(exc)[:200] or "Can't read Plex's voice activity"
+        return frozenset(), str(exc)[:REASON_MAX_CHARS] or "Can't read Plex's voice activity"
 
 
 def _voice_done(part: _Part, blobs: frozenset[int]) -> bool:
@@ -457,8 +458,8 @@ def _tally_library(
     voice_unavailable: str = "",
 ) -> tuple[LibraryResult, list[TodoFile]]:
     unreadable = unreadable or {}
-    cells = _fixed_cells(scope, lambda: Cell(CellState.COUNTED))
-    counted = {feature for feature, fixed in scope.features.items() if fixed is None}
+    cells = scope.cells(Cell(CellState.COUNTED))
+    counted = scope.to_count
     if voice_unavailable and Feature.VOICE in counted:
         counted.discard(Feature.VOICE)
         cells[Feature.VOICE] = Cell(CellState.UNAVAILABLE, reason=voice_unavailable)
@@ -546,8 +547,8 @@ def _count_from_db(
     section_ids = _section_ids(scopes)
     if not section_ids:
         return [
-            LibraryResult(s.library_id, s.name, s.kind, 0, _fixed_cells(s, lambda: Cell(CellState.COUNTED)))
-            for s in scopes
+            LibraryResult(scope.library_id, scope.name, scope.kind, 0, scope.cells(Cell(CellState.COUNTED)))
+            for scope in scopes
         ], []
     want_markers = any(
         scope.features.get(feature) is None for scope in scopes for feature in (Feature.INTRO, Feature.CREDITS)
@@ -564,7 +565,7 @@ def _count_from_db(
         )
     except (PublishError, sqlite3.Error, ValueError) as exc:
         logger.warning("Library Health: could not read Plex's database on {}: {}", cfg.name, exc)
-        return [_error_library(scope, str(exc)) for scope in scopes], []
+        return [scope.uncounted(CellState.ERROR, str(exc)) for scope in scopes], []
 
     by_library = _build_parts(cfg, rows, scopes)
     folder = str(cfg.output["plex_config_folder"])
@@ -592,7 +593,7 @@ def _count_from_db(
     for scope in scopes:
         if photo_needs_newer_node and scope.kind == PHOTO_LIBRARY_KIND:
             reason = f"Update the Plex database node to {PHOTO_LIBRARY_AGENT_VERSION} to count this library"
-            libraries.append(_unavailable_library(scope, reason))
+            libraries.append(scope.uncounted(CellState.UNAVAILABLE, reason))
             continue
         try:
             result, library_todo = _tally_library(
@@ -609,7 +610,7 @@ def _count_from_db(
             )
         except Exception as exc:  # noqa: BLE001 - one library failing must not hide the others
             logger.warning("Library Health: could not count {} on {}: {}", scope.name, cfg.name, exc)
-            libraries.append(_error_library(scope, str(exc)))
+            libraries.append(scope.uncounted(CellState.ERROR, str(exc)))
             continue
         libraries.append(result)
         todo.extend(library_todo)
@@ -624,15 +625,17 @@ def _count_from_api(
     unavailable: str,
     cancel_check: Callable[[], bool],
     progress: Callable[[str, int, int], None],
+    unreadable: Mapping[Feature, frozenset[str]] | None = None,
 ) -> tuple[list[LibraryResult], list[TodoFile]]:
     is_excluded = excluded(cfg)
+    no_preview_possible = (unreadable or {}).get(Feature.PREVIEWS, frozenset())
     libraries: list[LibraryResult] = []
     todo: list[TodoFile] = []
     for number, scope in enumerate(scopes):
         if cancel_check():
             raise CheckCancelled()
         progress("Checking previews", number, len(scopes))
-        cells = _fixed_cells(scope, lambda: Cell(CellState.UNAVAILABLE, reason=unavailable))
+        cells = scope.cells(Cell(CellState.UNAVAILABLE, reason=unavailable[:REASON_MAX_CHARS]))
         total = 0
         if scope.features.get(Feature.PREVIEWS) is None:
             cell = Cell(CellState.COUNTED)
@@ -662,6 +665,8 @@ def _count_from_api(
                         cell.total += 1
                         if part.get("indexes") == "sd":
                             cell.done += 1
+                        elif path_key(path) in no_preview_possible:
+                            cell.cant_do += 1
                         else:
                             library_todo.append(
                                 TodoFile(
@@ -673,7 +678,7 @@ def _count_from_api(
                 todo.extend(library_todo)
             except Exception as exc:  # noqa: BLE001 - one library failing must not hide the others
                 logger.warning("Library Health: could not count {} on {}: {}", scope.name, cfg.name, exc)
-                cells[Feature.PREVIEWS] = Cell(CellState.ERROR, reason=str(exc)[:200])
+                cells[Feature.PREVIEWS] = Cell(CellState.ERROR, reason=str(exc)[:REASON_MAX_CHARS])
         libraries.append(LibraryResult(scope.library_id, scope.name, scope.kind, total, cells))
     return libraries, todo
 

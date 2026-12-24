@@ -14,8 +14,8 @@ from ..servers.registry import ServerRegistry
 from . import embyish as embyish_counter
 from . import plex as plex_counter
 from .failures import unreadable_paths
+from .markers_db import MarkersDbError, nothing_found
 from .markers_db import markers_db_path as default_markers_db_path
-from .markers_db import nothing_found
 from .models import CellState, CheckCancelled, CheckProgress, Feature, LibraryResult, ServerResult
 from .store import HealthStore, default_store
 
@@ -278,7 +278,12 @@ class HealthRunner:
             with self._lock:
                 self._last_error = _NO_REGISTRY_MESSAGE
             return
-        found = nothing_found(self._markers_db_path())
+        found: dict[str, set[Feature]] = {}
+        markers_error = ""
+        try:
+            found = nothing_found(self._markers_db_path())
+        except MarkersDbError as exc:
+            markers_error = str(exc)
         configs = [c for c in registry.configs() if c.enabled and (server_ids is None or c.id in server_ids)]
         enabled_ids = {c.id for c in registry.configs() if c.enabled}
         with self._lock:
@@ -291,30 +296,29 @@ class HealthRunner:
             if self._is_cancelled():
                 raise CheckCancelled
             self._set_server_name(cfg.name)
-            self._check_one(registry, cfg, found)
+            self._check_one(registry, cfg, found, markers_error)
         # Enabled ids, not just the ones checked now, so a limited check keeps other servers' rows.
         self._store.remove_missing_servers(enabled_ids)
 
-    def _check_one(self, registry: ServerRegistry, cfg: ServerConfig, found: dict) -> None:
+    def _check_one(
+        self, registry: ServerRegistry, cfg: ServerConfig, found: dict[str, set[Feature]], markers_error: str
+    ) -> None:
         """Count one server; a failure is remembered for that server and leaves its saved rows alone."""
         server = registry.get(cfg.id)
         started = time.monotonic()
         try:
             if server is None:
                 raise RuntimeError("This server type isn't supported")
-            if cfg.type is ServerType.PLEX:
-                result: ServerResult = plex_counter.count_plex(
-                    cfg,
-                    server,
-                    nothing_found=found,
-                    cancel_check=self._is_cancelled,
-                    progress=self._report,
-                    unreadable=unreadable_paths(self._store),
-                )
-            else:
-                result = embyish_counter.count_embyish(
-                    cfg, server, nothing_found=found, cancel_check=self._is_cancelled, progress=self._report
-                )
+            count = plex_counter.count_plex if cfg.type is ServerType.PLEX else embyish_counter.count_embyish
+            result = count(
+                cfg,
+                server,
+                nothing_found=found,
+                cancel_check=self._is_cancelled,
+                progress=self._report,
+                unreadable=unreadable_paths(self._store),
+                markers_error=markers_error,
+            )
             self._carry_forward_errors(result)
             result.checked_at = time.time()
             result.duration_s = time.monotonic() - started

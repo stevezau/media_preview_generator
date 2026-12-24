@@ -337,6 +337,73 @@ def test_database_on_a_network_share_counts_previews_through_the_api_and_says_wh
     assert "network share (9p)" in loudness.reason
 
 
+def test_the_api_count_counts_a_file_no_job_could_read_as_cant_not_todo(tmp_path):
+    root = ET.fromstring(
+        "<MediaContainer>"
+        '<Video ratingKey="7" type="movie" title="A"><Media><Part file="/plex/a.mkv"/></Media></Video>'
+        '<Video ratingKey="8" type="movie" title="B"><Media><Part file="/plex/b.mkv"/></Media></Video>'
+        '<Video ratingKey="9" type="movie" title="C"><Media><Part file="/plex/c.mkv" indexes="sd"/></Media></Video>'
+        "</MediaContainer>"
+    )
+    server = MagicMock()
+    server._connect.return_value.query.return_value = root
+    cfg = _cfg(tmp_path, [_lib()], path_mappings=[{"plex_prefix": "/plex", "local_prefix": "/m"}])
+    cfg.output = {}
+
+    result = plex.count_plex(
+        cfg,
+        server,
+        nothing_found={},
+        cancel_check=lambda: False,
+        progress=lambda *_: None,
+        unreadable={Feature.PREVIEWS: frozenset({"/m/a.mkv", "/m/c.mkv"}), Feature.LOUDNESS: frozenset({"/m/b.mkv"})},
+    )
+
+    previews = _cell(result, "1", Feature.PREVIEWS)
+    assert (previews.total, previews.done, previews.cant_do, previews.todo) == (3, 1, 1, 1)
+    assert [t.path for t in result.todo] == ["/m/b.mkv"]
+
+
+def test_unreadable_marker_results_are_an_error_and_the_rest_is_still_counted(monkeypatch, tmp_path):
+    db_path = tmp_path / "plex.db"
+    build_plex_db(db_path, [_episode("Pilot", "/tv/e.mkv", tags=["intro"])])
+    monkeypatch.setattr(plex, "_open_db", lambda _cfg: FakeLocalDb(db_path))
+
+    result = plex.count_plex(
+        _cfg(tmp_path, [_lib("2", "TV", "show")]),
+        MagicMock(),
+        nothing_found={},
+        cancel_check=lambda: False,
+        progress=lambda *_: None,
+        markers_error="Couldn't read markers.db",
+    )
+
+    for feature in (Feature.INTRO, Feature.CREDITS):
+        cell = _cell(result, "2", feature)
+        assert (cell.state, cell.reason) == (CellState.ERROR, "Couldn't read markers.db")
+    assert _cell(result, "2", Feature.PREVIEWS).todo == 1
+    assert not [t for t in result.todo if t.feature in (Feature.INTRO, Feature.CREDITS)]
+
+
+def test_without_the_database_intro_and_credits_need_it_whatever_state_the_marker_results_are_in(tmp_path):
+    server = MagicMock()
+    server._connect.return_value.query.return_value = ET.fromstring("<MediaContainer/>")
+    cfg = _cfg(tmp_path, [_lib("2", "TV", "show")])
+    cfg.output = {}
+
+    result = plex.count_plex(
+        cfg,
+        server,
+        nothing_found={},
+        cancel_check=lambda: False,
+        progress=lambda *_: None,
+        markers_error="Couldn't read markers.db",
+    )
+
+    intro = _cell(result, "2", Feature.INTRO)
+    assert (intro.state, intro.reason) == (CellState.UNAVAILABLE, plex.NEEDS_DATABASE)
+
+
 def test_database_on_a_local_disk_is_read_directly(monkeypatch, tmp_path):
     monkeypatch.setattr(plex, "filesystem_type", lambda _path: "ext4")
     assert plex._network_share(_cfg(tmp_path, [_lib()])) is None

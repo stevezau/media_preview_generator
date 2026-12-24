@@ -70,8 +70,10 @@ def _cfg(server_type=ServerType.JELLYFIN, kind="show", markers=None, extra_libra
     )
 
 
-def _run(cfg, server, nothing_found=None, cancel=lambda: False):
-    return count_embyish(cfg, server, nothing_found=nothing_found or {}, cancel_check=cancel, progress=lambda *a: None)
+def _run(cfg, server, nothing_found=None, cancel=lambda: False, **kwargs):
+    return count_embyish(
+        cfg, server, nothing_found=nothing_found or {}, cancel_check=cancel, progress=lambda *a: None, **kwargs
+    )
 
 
 def _item(n, path=None, **extra):
@@ -133,6 +135,59 @@ def test_jellyfin_few_segment_errors_count_as_todo():
     result = _run(_cfg(), _Server(items, segments))
     assert _cells(result)[Feature.INTRO].state == CellState.COUNTED
     assert _cells(result)[Feature.INTRO].todo == 1
+
+
+@pytest.mark.parametrize(
+    ("server_type", "server"),
+    [
+        (ServerType.EMBY, _Server([_item(1), _item(2)])),
+        (ServerType.JELLYFIN, _Server([_item(1), _item(2)], segments={"i1": [], "i2": []})),
+    ],
+    ids=["emby", "jellyfin"],
+)
+def test_a_file_a_job_could_not_read_counts_as_cant_not_todo(server_type, server):
+    broken = frozenset({"/media/f1.mkv"})
+    unreadable = {Feature.PREVIEWS: broken, Feature.INTRO: broken}
+
+    result = _run(_cfg(server_type), server, unreadable=unreadable)
+
+    cells = _cells(result)
+    for feature in (Feature.PREVIEWS, Feature.INTRO):
+        assert (cells[feature].total, cells[feature].cant_do, cells[feature].todo) == (2, 1, 1), feature
+    # The credits step never failed on it, so its credits are still to do.
+    assert (cells[Feature.CREDITS].cant_do, cells[Feature.CREDITS].todo) == (0, 2)
+    assert {(t.feature, t.item_id) for t in result.todo} == {
+        (Feature.PREVIEWS, "i2"),
+        (Feature.INTRO, "i2"),
+        (Feature.CREDITS, "i1"),
+        (Feature.CREDITS, "i2"),
+    }
+
+
+def test_what_an_unreadable_file_already_has_still_counts_as_done():
+    server = _Server([_item(1, Trickplay={"i1": {"320": {}}})], segments={"i1": [{"Type": "Intro"}]})
+    broken = frozenset({"/media/f1.mkv"})
+    unreadable = {Feature.PREVIEWS: broken, Feature.INTRO: broken, Feature.CREDITS: broken}
+
+    result = _run(_cfg(), server, nothing_found={"/media/f1.mkv": {Feature.CREDITS}}, unreadable=unreadable)
+
+    cells = _cells(result)
+    assert (cells[Feature.PREVIEWS].done, cells[Feature.PREVIEWS].cant_do) == (1, 0)
+    assert (cells[Feature.INTRO].done, cells[Feature.INTRO].cant_do) == (1, 0)
+    assert (cells[Feature.CREDITS].nothing_found, cells[Feature.CREDITS].cant_do) == (1, 0)
+
+
+@pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
+def test_unreadable_marker_results_are_an_error_not_work_to_do(server_type):
+    server = _Server([_item(1, Trickplay={"i1": {"320": {}}})], segments={"i1": []})
+
+    result = _run(_cfg(server_type), server, markers_error="Couldn't read markers.db")
+
+    cells = _cells(result)
+    for feature in (Feature.INTRO, Feature.CREDITS):
+        assert (cells[feature].state, cells[feature].reason) == (CellState.ERROR, "Couldn't read markers.db")
+    assert cells[Feature.PREVIEWS].state == CellState.COUNTED
+    assert {t.feature for t in result.todo} <= {Feature.PREVIEWS}
 
 
 def test_emby_markers_from_chapters():

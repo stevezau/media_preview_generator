@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+# A reason is one note under a cell, and an exception's text can run to pages.
+REASON_MAX_CHARS = 200
+
 
 class CheckCancelled(Exception):
     """Raised inside a running check when the user cancels it."""
@@ -42,7 +45,7 @@ class Cell:
     nothing_found: int = 0
     not_showing: int = 0  # Plex previews only
     waiting: int = 0  # Plex previews only: made, and Plex hasn't read them yet
-    cant_do: int = 0  # Plex chapters only: files the chapter step can never finish
+    cant_do: int = 0  # files a job can't do as they are now: unreadable, or refused by the chapter step
     reason: str = ""  # shown for OFF / NOT_APPLICABLE / UNAVAILABLE / ERROR
 
     @property
