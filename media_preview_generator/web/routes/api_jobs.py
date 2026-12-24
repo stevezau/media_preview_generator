@@ -39,11 +39,11 @@ from ._helpers import (
     SERVER_NOT_FOUND,
     _ensure_gpu_cache,
     _param_to_bool,
-    _safe_resolve_within,
     limiter,
     read_json_object,
     read_priority,
     refuse,
+    user_path_within,
 )
 from .job_runner import _start_job_async
 
@@ -77,26 +77,20 @@ def _parse_worker_request(data: dict) -> tuple[str, int] | tuple[None, tuple]:
     return worker_type, count
 
 
-def _resolve_server_context(server_id: str | None) -> tuple[str | None, str | None, str | None]:
-    """Look up a configured media-server by id and return (id, name, type).
+def _requested_server(server_id: str | None) -> tuple[str | None, str | None, str | None]:
+    """The ``(id, name, type)`` of the server a request names, or three Nones when it names none (every server).
 
-    Returns (None, None, None) when ``server_id`` is missing or unknown — the
-    job is then treated as "all servers" (legacy behaviour). Used by job
-    creation endpoints to attribute the job to the right server.
+    An id that isn't configured ends the request with a 400: without its pin the job would publish to servers the
+    caller didn't ask for.
     """
     if not server_id:
         return None, None, None
-    try:
-        from ..settings_manager import get_settings_manager
+    from ..settings_manager import get_settings_manager
 
-        raw = get_settings_manager().get("media_servers") or []
-    except Exception:
-        return None, None, None
-    if not isinstance(raw, list):
-        return None, None, None
-    entry = next((e for e in raw if isinstance(e, dict) and e.get("id") == server_id), None)
+    servers = get_settings_manager().get("media_servers") or []
+    entry = next((e for e in servers if isinstance(e, dict) and e.get("id") == server_id), None)
     if entry is None:
-        return None, None, None
+        refuse(SERVER_NOT_FOUND)
     return (
         entry.get("id"),
         entry.get("name") or entry.get("id"),
@@ -875,8 +869,7 @@ def create_job() -> Any:
             if library_id not in ids:
                 ids.append(library_id)
         for sid in ids_by_server:
-            if not _resolve_server_context(sid)[0]:
-                return jsonify({"error": SERVER_NOT_FOUND}), 400
+            _requested_server(sid)
         if len(ids_by_server) == 1:
             ((server_id, ids),) = ids_by_server.items()
             job = _create_scan_job(data, raw_config, [], server_id, ids, data.get("library_name", ""))
@@ -924,7 +917,7 @@ def _create_scan_job(
     server's own libraries.
     """
     priority = read_priority(data, PRIORITY_NORMAL)
-    server_id, server_name, server_type = _resolve_server_context(requested_server_id)
+    server_id, server_name, server_type = _requested_server(requested_server_id)
 
     # With no server_id but libraries from a single server, infer it so the Jobs row gets a server chip and
     # publishing is scoped to that server (otherwise the multi-server fan-out also publishes to Emby/Jellyfin
@@ -1014,48 +1007,41 @@ def create_manual_job() -> Any:
     if not raw_paths:
         return jsonify({"error": "file_paths is required and must not be empty"}), 400
 
-    resolved_paths: list[str] = []
+    paths: list[str] = []
     for raw in raw_paths:
         path_str = str(raw).strip()
         if not path_str:
             continue
-        resolved = _safe_resolve_within(path_str, MEDIA_ROOT)
-        if resolved is None:
+        path = user_path_within(path_str, MEDIA_ROOT)
+        if path is None:
             return jsonify({"error": f"{PATH_OUTSIDE_MEDIA_ROOT} ({path_str})"}), 400
-        resolved_paths.append(resolved)
+        paths.append(path)
 
-    if not resolved_paths:
+    if not paths:
         return jsonify({"error": "No valid file paths provided"}), 400
 
-    if len(resolved_paths) == 1:
-        label = f"Manual: {os.path.basename(resolved_paths[0])}"
+    if len(paths) == 1:
+        label = f"Manual: {os.path.basename(paths[0])}"
     else:
-        label = f"Manual: {len(resolved_paths)} files"
+        label = f"Manual: {len(paths)} files"
 
-    server_id, server_name, server_type = _resolve_server_context(data.get("server_id"))
+    server_id, server_name, server_type = _requested_server(data.get("server_id"))
 
-    job_manager = get_job_manager()
-    job = job_manager.create_job(
+    # The saved config carries the pin too: a restart before the job's thread starts revives the job from it.
+    config_overrides = {
+        "webhook_paths": paths,
+        "force_generate": force_regenerate,
+        **({"redo_older": redo_older} if redo_older else {}),
+        **({"server_id": server_id} if server_id else {}),
+    }
+    job = get_job_manager().create_job(
         library_name=label,
-        config={
-            "webhook_paths": resolved_paths,
-            "force_generate": force_regenerate,
-            **({"redo_older": redo_older} if redo_older else {}),
-        },
+        config=dict(config_overrides),
         priority=priority,
         server_id=server_id,
         server_name=server_name,
         server_type=server_type,
     )
-
-    config_overrides = {
-        "webhook_paths": resolved_paths,
-        "force_generate": force_regenerate,
-    }
-    if redo_older:
-        config_overrides["redo_older"] = redo_older
-    if server_id:
-        config_overrides["server_id"] = server_id
     _start_job_async(job.id, config_overrides)
 
     return jsonify(job.to_dict()), 201

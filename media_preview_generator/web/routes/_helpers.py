@@ -181,6 +181,20 @@ def _safe_resolve_within(user_path: str, allowed_root: str) -> str | None:
     return resolved
 
 
+def user_path_within(user_path: str, allowed_root: str) -> str | None:
+    """A user's path to work on, made absolute, with its symlinks kept; None when it leaves *allowed_root*.
+
+    ``_safe_resolve_within`` makes the check, on the path the links lead to. The path itself is returned as it was
+    given because libraries are matched by folder: a show folder that links to another disk is in its library, and
+    the place it links to is in none.
+    """
+    if _safe_resolve_within(user_path, allowed_root) is None:
+        return None
+    absolute = os.path.abspath(user_path)
+    # POSIX keeps two leading slashes, and "//media/TV" is in no library either.
+    return absolute[1:] if absolute.startswith("//") else absolute
+
+
 def _ensure_gpu_cache() -> list[dict]:
     """Run GPU detection once, cache the result and return it.
 

@@ -1,0 +1,150 @@
+"""What POST /api/jobs, /api/jobs/manual and the audio and marker job routes make of the request they are sent."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from media_preview_generator.servers.ownership import server_owns_path
+from media_preview_generator.web.jobs import get_job_manager
+from media_preview_generator.web.routes import api_jobs, api_markers
+from media_preview_generator.web.routes._helpers import PATH_OUTSIDE_MEDIA_ROOT, SERVER_NOT_FOUND
+from media_preview_generator.web.settings_manager import get_settings_manager
+
+SHARED_FLASK_APP = "signed_in"
+
+
+@pytest.fixture
+def client(shared_flask_app):
+    get_settings_manager().set(
+        "media_servers",
+        [
+            {"id": "plex", "type": "plex", "name": "Plex", "enabled": True, "libraries": [{"id": "1", "name": "TV"}]},
+            {"id": "jf", "type": "jellyfin", "name": "Jellyfin", "enabled": True, "libraries": []},
+        ],
+    )
+    client = shared_flask_app.test_client()
+    with client.session_transaction() as session:
+        session["authenticated"] = True
+    return client
+
+
+@pytest.fixture
+def started():
+    """Every ``(job id, overrides)`` the scan and manual routes start, without starting a thread."""
+    calls: list[tuple] = []
+    with patch.object(api_jobs, "_start_job_async", side_effect=lambda *args: calls.append(args)):
+        yield calls
+
+
+@pytest.fixture
+def episode(tmp_path, monkeypatch) -> Path:
+    """An episode in a library whose show folder links to another disk, both inside the media folder."""
+    disk = tmp_path / "disk1" / "Show"
+    disk.mkdir(parents=True)
+    (disk / "S01E01.mkv").touch()
+    library = tmp_path / "media" / "TV"
+    library.mkdir(parents=True)
+    (library / "Show").symlink_to(disk)
+    monkeypatch.setattr(api_jobs, "MEDIA_ROOT", str(tmp_path))
+    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(tmp_path))
+    return library / "Show" / "S01E01.mkv"
+
+
+class TestTheServerARequestNames:
+    BODIES = [
+        ("/api/jobs", {}),
+        ("/api/jobs", {"library_ids": ["1"]}),
+        ("/api/jobs", {"library_names": ["TV"]}),
+        ("/api/jobs/manual", {"file_paths": ["/media/TV/ep.mkv"]}),
+    ]
+    IDS = ["every-library", "library-of-another-server", "library-by-name", "files"]
+
+    @pytest.mark.parametrize(("path", "body"), BODIES, ids=IDS)
+    @pytest.mark.parametrize("server_id", ["deleted-server", ["plex"], {"id": "plex"}, 7])
+    def test_a_server_that_isnt_configured_is_refused(self, client, started, path, body, server_id):
+        response = client.post(path, json={**body, "server_id": server_id})
+
+        assert response.status_code == 400
+        assert response.get_json() == {"error": SERVER_NOT_FOUND}
+        assert started == []
+        assert get_job_manager().get_all_jobs() == []
+
+    @pytest.mark.parametrize(("path", "body"), BODIES, ids=IDS)
+    @pytest.mark.parametrize("unset", [{}, {"server_id": None}, {"server_id": ""}], ids=["absent", "null", "empty"])
+    def test_no_server_id_leaves_the_choice_to_the_app(self, client, started, path, body, unset):
+        response = client.post(path, json={**body, **unset})
+
+        assert response.status_code == 201
+        ((_job_id, overrides),) = started
+        # The library id belongs to one server only, so that job is pinned to it; the others go to every server.
+        assert overrides.get("server_id") == ("plex" if "library_ids" in body else None)
+
+    @pytest.mark.parametrize(("path", "body"), BODIES, ids=IDS)
+    def test_a_configured_server_pins_the_job(self, client, started, path, body):
+        response = client.post(path, json={**body, "server_id": "jf"})
+
+        assert response.status_code == 201
+        ((job_id, overrides),) = started
+        job = get_job_manager().get_job(job_id)
+        assert overrides["server_id"] == "jf"
+        # What a restart before the job's thread starts would revive it from.
+        assert job.config == overrides
+        assert (job.server_id, job.server_name, job.server_type) == ("jf", "Jellyfin", "jellyfin")
+
+
+class TestAFileBehindASymlinkedFolder:
+    """A library is a folder prefix, so a job has to keep the path the library has, not the one the link leads to."""
+
+    @staticmethod
+    def _owned(path: str, episode: Path) -> bool:
+        library = Library(id="1", name="TV", remote_paths=(str(episode.parent.parent),), enabled=True)
+        server = ServerConfig(
+            id="plex", type=ServerType.PLEX, name="Plex", enabled=True, url="", auth={}, libraries=[library]
+        )
+        return server_owns_path(path, server) is not None
+
+    def test_a_preview_job_keeps_the_library_path(self, client, started, episode):
+        response = client.post("/api/jobs/manual", json={"file_paths": [str(episode)]})
+
+        assert response.status_code == 201
+        ((_job_id, overrides),) = started
+        assert overrides["webhook_paths"] == [str(episode)]
+        assert self._owned(overrides["webhook_paths"][0], episode)
+
+    @pytest.mark.parametrize("path", ["/api/markers/jobs", "/api/loudness/jobs", "/api/voice/jobs"])
+    def test_the_other_jobs_keep_the_library_path(self, client, episode, path):
+        with (
+            patch("media_preview_generator.markers.triggers.start_intro_credits_job_async"),
+            patch("media_preview_generator.loudness.job.start_loudness_job_async"),
+            patch("media_preview_generator.voice.job.start_voice_job_async"),
+        ):
+            response = client.post(path, json={"file_paths": [str(episode)]})
+
+        assert response.status_code == 201, response.get_json()
+        (job,) = get_job_manager().get_all_jobs()
+        assert job.config["file_paths"] == [str(episode)]
+        assert self._owned(job.config["file_paths"][0], episode)
+
+    @pytest.mark.parametrize("path", ["/api/jobs/manual", "/api/markers/jobs", "/api/loudness/jobs", "/api/voice/jobs"])
+    def test_a_link_out_of_the_media_folder_is_refused(self, client, started, episode, monkeypatch, path):
+        media = str(episode.parent.parent.parent)
+        monkeypatch.setattr(api_jobs, "MEDIA_ROOT", media)
+        monkeypatch.setattr(api_markers, "MEDIA_ROOT", media)
+
+        response = client.post(path, json={"file_paths": [str(episode)]})
+
+        assert response.status_code == 400
+        assert response.get_json()["error"] == f"{PATH_OUTSIDE_MEDIA_ROOT} ({episode})"
+        assert get_job_manager().get_all_jobs() == []
+
+    @pytest.mark.parametrize("typed", ["{folder}//{name}", "{folder}/../Show/./{name}", "/{folder}/{name}"])
+    def test_a_loosely_typed_path_is_tidied(self, client, started, episode, typed):
+        body = {"file_paths": [typed.format(folder=episode.parent, name=episode.name)]}
+
+        assert client.post("/api/jobs/manual", json=body).status_code == 201
+        ((_job_id, overrides),) = started
+        assert overrides["webhook_paths"] == [str(episode)]

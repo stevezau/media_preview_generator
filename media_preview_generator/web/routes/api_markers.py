@@ -24,6 +24,7 @@ from ._helpers import (
     _safe_resolve_within,
     read_json_object,
     read_priority,
+    user_path_within,
 )
 from .api_bif import _validate_path_under_any_server
 from .api_jobs import _check_servers_answer, _config_unwritable_response
@@ -40,12 +41,12 @@ _PLEX_ITEM_ID_RE = re.compile(r"[0-9]+")
 _EMBYISH_ITEM_ID_RE = re.compile(r"[0-9a-fA-F][0-9a-fA-F-]{0,35}|[0-9]+")
 
 
-def job_title(label: str, library_name: str | None, libraries: list, resolved_paths: list) -> str:
+def job_title(label: str, library_name: str | None, libraries: list, paths: list) -> str:
     """A started job's title: the one sent, else ``<label>: N files``, ``<label>: N libraries`` or all libraries."""
     if (library_name or "").strip():
         return cast(str, library_name).strip()
-    if resolved_paths:
-        count = len(resolved_paths)
+    if paths:
+        count = len(paths)
         return f"{label}: {count} file{'' if count == 1 else 's'}"
     if libraries:
         count = len(libraries)
@@ -57,7 +58,7 @@ def parse_job_request():
     """Read a "start a job" body: ``libraries`` or ``file_paths``, ``priority`` and ``library_name``.
 
     Returns:
-        ``((libraries, resolved_paths, priority, library_name, data), None)``, or ``(None, response)`` for an invalid
+        ``((libraries, paths, priority, library_name, data), None)``, or ``(None, response)`` for an invalid
         body or an unwritable config directory.
     """
     blocked = _config_unwritable_response()
@@ -79,14 +80,14 @@ def parse_job_request():
     library_name = data.get("library_name")
     if library_name is not None and not isinstance(library_name, str):
         return None, (jsonify({"error": "library_name must be a string"}), 400)
-    resolved_paths = []
+    paths = []
     for raw in file_paths:
-        resolved = _safe_resolve_within(raw.strip(), MEDIA_ROOT)
-        if resolved is None:
+        path = user_path_within(raw.strip(), MEDIA_ROOT)
+        if path is None:
             return None, (jsonify({"error": f"{PATH_OUTSIDE_MEDIA_ROOT} ({raw.strip()})"}), 400)
-        resolved_paths.append(resolved)
+        paths.append(path)
     libraries = [{"server_id": str(x["server_id"]), "library_id": str(x["library_id"])} for x in libraries]
-    return (libraries, resolved_paths, priority, library_name, data), None
+    return (libraries, paths, priority, library_name, data), None
 
 
 def parse_scan_filters(data: dict) -> tuple[dict | None, Any]:
@@ -129,16 +130,16 @@ def create_marker_job():
     parsed, error = parse_job_request()
     if error is not None:
         return error
-    libraries, resolved_paths, priority, library_name, data = parsed
+    libraries, paths, priority, library_name, data = parsed
     scan_filters, bad_filters = parse_scan_filters(data)
     if bad_filters is not None:
         return bad_filters
     job = create_intro_credits_job(
-        library_name=job_title("Intro & Credits", library_name, libraries, resolved_paths),
+        library_name=job_title("Intro & Credits", library_name, libraries, paths),
         priority=priority,
         source="manual",
         libraries=libraries,
-        file_paths=resolved_paths,
+        file_paths=paths,
         force=_param_to_bool(data.get("force"), False),
         redo_older=_param_to_bool(data.get("redo_older"), False),
         scan_filters=scan_filters,
