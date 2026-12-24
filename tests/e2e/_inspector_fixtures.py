@@ -15,6 +15,7 @@ import copy
 import io
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,7 @@ FILM = "/data/movies/The Matrix (1999) {tmdb-603}/The Matrix (1999) {imdb-tt0133
 FILM_1080 = (
     "/data/movies/The Matrix (1999) {tmdb-603}/The Matrix (1999) {imdb-tt0133093} - [Bluray-1080p][DTS 5.1][x264].mkv"
 )
+FILM_BIF = "/plex/Media/localhost/b/matrix01.bundle/Contents/Indexes/index-sd.bif"
 FILM_MS = 8_178_000
 UNDECIDED = "/data/movies/10 Things I Hate About You (1999)/10 Things I Hate About You (1999) - [Bluray-1080p].mkv"
 UNDECIDED_MS = 5_820_000
@@ -262,7 +264,7 @@ def unchecked_film() -> tuple[dict, dict]:
         "plex-1",
         "Plex",
         "plex",
-        path="/plex/Media/localhost/b/matrix01.bundle/Contents/Indexes/index-sd.bif",
+        path=FILM_BIF,
         exists=True,
         frame_count=4089,
         interval_ms=2000,
@@ -366,6 +368,7 @@ def undecided_film() -> tuple[dict, dict]:
 FILM_CREDITS_MS = 7_765_000
 EMBY_FILM_BIF = f"{os.path.dirname(FILM)}/The Matrix (1999) {{imdb-tt0133093}} - [Bluray-2160p]-320-10.bif"
 LONG_FILM = "/data/movies/The Long Film (2020)/The Long Film (2020) - [Bluray-1080p].mkv"
+LONG_FILM_BIF = "/plex/Media/localhost/d/longfilm.bundle/Contents/Indexes/index-sd.bif"
 LONG_FILM_MS = 10_800_000
 
 
@@ -438,7 +441,7 @@ def long_film() -> tuple[dict, dict]:
         "plex-1",
         "Plex",
         "plex",
-        path="/plex/Media/localhost/d/longfilm.bundle/Contents/Indexes/index-sd.bif",
+        path=LONG_FILM_BIF,
         exists=True,
         frame_count=5400,
         interval_ms=2000,
@@ -712,8 +715,9 @@ class InspectorApi:
     frames_error: tuple[int, dict] | None = None
     file_requests: list[str] = field(default_factory=list)
     item_requests: list[str] = field(default_factory=list)
-    # GET /api/bif/frame and /api/bif/trickplay/frame: the frame index of every image the page asked for.
-    image_requests: list[int] = field(default_factory=list)
+    # GET /api/bif/frame and /api/bif/trickplay/frame: (preview file or sheets folder, frame index) of every image the
+    # page asked for, also of one no mocked file has (which gets a 404).
+    image_requests: list[tuple[str, int]] = field(default_factory=list)
     search_requests: list[dict] = field(default_factory=list)
 
     def release(self) -> None:
@@ -738,6 +742,29 @@ class InspectorApi:
         self.files[path] = copy.deepcopy(file)
         self.items[path] = copy.deepcopy(item)
         self.kinds[path] = kinds or []
+
+    def image_sources(self) -> set[str]:
+        """Every preview the page asked an image of."""
+        return {source for source, _index in self.image_requests}
+
+    def bif_preview(self, bif_path: str) -> tuple[str, dict] | None:
+        """The file a BIF belongs to and its preview row; a ``?bif=`` open has no file, so the BIF stands for it."""
+        if bif_path in self.bif_info:
+            return bif_path, {"interval_ms": self.bif_info[bif_path]["frame_interval_ms"]}
+        return self._find_preview(lambda row: row["path"] == bif_path)
+
+    def trickplay_preview(self, server_id: str, sheets_dir: str) -> tuple[str, dict] | None:
+        """The file a server's trickplay folder belongs to and its preview row."""
+        return self._find_preview(lambda row: row["server_id"] == server_id and row.get("sheets_dir") == sheets_dir)
+
+    def _find_preview(self, matches: Callable[[dict], bool]) -> tuple[str, dict] | None:
+        for path, file in self.files.items():
+            if not isinstance(file, dict):
+                continue
+            for row in (file["preview"], *file["previews"]):
+                if row and row["exists"] and matches(row):
+                    return path, row
+        return None
 
     def kind_at(self, path: str, t_ms: int) -> str:
         for start, end, kind in self.kinds.get(path, []):
@@ -947,15 +974,20 @@ def install(page: Page, api: InspectorApi | None = None) -> InspectorApi:
             ]
             _fulfill_json(route, {"path": path, "start_ms": start, "step_ms": 1000, "frames": frames})
         elif p == "/api/bif/frame" or p == "/api/bif/trickplay/frame":
-            index = int(q.get("index", "0"))
-            api.image_requests.append(index)
-            files = {f: file for f, file in api.files.items() if isinstance(file, dict)}
-            path = next(
-                (f for f, file in files.items() if (file.get("preview") or {}).get("path") == q.get("path")), ""
-            )
-            if not path:
-                path = next(iter(files), "")
-            step = ((files.get(path) or {}).get("preview") or {}).get("interval_ms") or 2000
+            index = int(q["index"])
+            if p == "/api/bif/frame":
+                source = q.get("path", "")
+                found = api.bif_preview(source)
+            else:
+                source = q.get("sheets_dir", "")
+                found = api.trickplay_preview(q.get("server_id", ""), source)
+            api.image_requests.append((source, index))
+            if found is None:
+                _fulfill_json(route, {"error": f"No mocked file has the preview {source!r}"}, status=404)
+                return
+            path, row = found
+            # A preview with no stated interval has no times, so any step draws it.
+            step = row["interval_ms"] or 2000
             route.fulfill(
                 status=200,
                 content_type="image/jpeg",
