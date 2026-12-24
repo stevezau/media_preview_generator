@@ -36,21 +36,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  tests:
-    name: Plex database tests on macOS
+  # One job: GitHub cancels a macOS job that waits 15 minutes for a machine, so each extra job is another chance to
+  # test nothing.
+  node:
+    name: Test, build and run the macOS node against a real Plex
     runs-on: macos-15
     timeout-minutes: 30
+    env:
+      PORT: "9497"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0  # setuptools-scm works the app version out from the tags
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
         with:
           python-version: "3.12"
           cache: pip
       - name: Install the app with dev extras
         run: pip install -e ".[dev]"
+      # First, on a clean machine. A failure doesn't stop the build and real-Plex steps; the last step fails the job.
       - name: Run the Plex database tests
+        id: tests
+        continue-on-error: true
         run: |
           set -euo pipefail
           files=()
@@ -70,20 +79,6 @@ jobs:
             [[ -f "$f" ]] && files+=("$f")
           done
           python -m pytest --no-cov -n 2 -q -rfEs -p no:cacheprovider "${files[@]}"
-
-  build:
-    name: Build, smoke-test and install the macOS node
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0  # setuptools-scm works the app version out from the tags
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        id: python
-        with:
-          python-version: "3.12"
       - name: Build
         env:
           PYTHON: ${{ steps.python.outputs.python-path }}
@@ -185,39 +180,16 @@ jobs:
           "$work/PlexDbNode-macos/uninstall.sh" --remove-undo-record
           [[ ! -e "$node_dir/loudness-writes.jsonl" ]] || { echo "::error::--remove-undo-record left it"; exit 1; }
           echo "ok   --remove-undo-record deleted the undo record"
+          rm -rf "$plex"
+          defaults delete com.plexapp.plexmediaserver
       - name: Upload the build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: PlexDbNode-macos
           path: dist/PlexDbNode-macos.tar.gz
           retention-days: 7
-
-  real-plex:
-    # The node against Plex Media Server for macOS itself: Plex's own SQLite holding its database open (the lock proof
-    # with the SQLite Plex ships, not Python's), Plex's server id from its own preferences, a marker written while Plex
-    # runs and read back with Plex's SQLite, then all of it again with Plex's data moved to another disk.
-    name: The macOS node against a real Plex
-    needs: build
-    runs-on: macos-15
-    timeout-minutes: 30
-    env:
-      PORT: "9497"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-          cache: pip
-      - name: Install the app (the proof drives the node with the app's own client)
-        run: pip install -e .
-      - name: Download the node
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: PlexDbNode-macos
-          path: dist
       - name: Download Plex Media Server for macOS
+        id: plex
         run: |
           set -euo pipefail
           url="$(curl -fsSL https://plex.tv/api/downloads/5.json | jq -r '.computer.MacOS.releases[0].url')"
@@ -234,6 +206,9 @@ jobs:
           key="$(openssl rand -hex 24)"
           echo "::add-mask::$key"
           echo "NODE_KEY=$key" >> "$GITHUB_ENV"
+      # The node against Plex Media Server for macOS itself: Plex's own SQLite holding its database open (the lock proof
+      # with the SQLite Plex ships, not Python's), Plex's server id from its own preferences, a marker written while Plex
+      # runs and read back with Plex's SQLite, then all of it again with Plex's data moved to another disk.
       - name: Plex's default folder, with the node installed beside it
         run: |
           set -euo pipefail
@@ -268,7 +243,7 @@ jobs:
           python nodes/standalone/real_plex_proof.py --node "http://127.0.0.1:$PORT" --media-dir /Volumes/PlexData/tv \
             --plex-sqlite "$PLEX_SQLITE" --plex-db "$data/$DB_RELATIVE" --plex-token-file "$data/.LocalAdminToken"
       - name: What Plex for macOS left (preferences and data folder)
-        if: always()
+        if: always() && steps.plex.outcome != 'skipped'
         run: |
           defaults read com.plexapp.plexmediaserver 2>&1 | sed -E 's/(Token|token)[^;]*/\1 = ****/' | head -40 || true
           ls -la "$HOME/Library/Application Support/Plex Media Server" /Volumes/PlexData/"Plex Media Server" 2>&1 || true
@@ -279,7 +254,12 @@ jobs:
           done
           tail -50 "$HOME/Library/Application Support/MediaPreviewGenerator/node/logs/node.log" 2>/dev/null || true
       - name: Uninstall the node
-        if: always()
+        if: always() && steps.plex.outcome != 'skipped'
         run: |
           "$HOME/Library/Application Support/MediaPreviewGenerator/PlexDbNode/uninstall.sh" --remove-data \
             --remove-undo-record || true
+      - name: The Plex database tests passed
+        if: steps.tests.outcome == 'failure'
+        run: |
+          echo "::error::The Plex database tests failed; see their step."
+          exit 1
