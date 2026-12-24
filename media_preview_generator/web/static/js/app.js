@@ -7,16 +7,11 @@ let socket = null;
 let libraries = [];
 let jobs = [];
 let schedules = [];
-let _lastNotifiedJobId = null;
 let processingPaused = false;
 const expandedJobFileRows = new Set();
-const expandedActiveJobFiles = new Set();
-let cachedWorkerConfigCounts = null;
 // Tracks previous fallback state per worker_id so we show a toast exactly
 // once when a worker switches from GPU to CPU (not on every poll tick).
 const _fallbackStateByWorker = new Map();
-let cachedGpuConfig = null;
-let cachedDetectedGpus = null;
 let _elapsedTimerInterval = null;
 let jobsLoadedOnce = false;
 let jobPage = 1;
@@ -405,12 +400,12 @@ function initDashboard() {
         perPageSelect.value = String(jobPerPage);
     }
 
-    loadJobs().then(() => loadWorkerStatuses());
+    loadJobs();
+    loadWorkerStatuses();
     refreshStatus();
     loadLibraries();
     loadSchedules().then(() => maybeAutoOpenScheduleEdit());
     loadJobStats();
-    loadWorkerConfigCounts();
     loadProcessingState();
     loadPendingWebhooks();
     requestNotificationPermission();
@@ -521,19 +516,13 @@ function connectSocket() {
     });
 
     socket.on('worker_update', function(data) {
-        const workers = data.workers || [];
-        if (workers.length > 0) {
-            updateWorkerStatuses(workers);
-        } else {
-            updateWorkerStatuses([], { keepBadgeCounts: true });
-        }
+        updateWorkerStatuses(data.workers || []);
     });
 
     socket.on('job_completed', function(job) {
         loadJobs();
         loadJobStats();
         loadWorkerStatuses();
-        removeActiveJob(job.id);
         if (!_isUserVisibleJob(job)) return;
         if (job.error) {
             showToast('Job completed with warnings', job.error, 'warning');
@@ -548,7 +537,6 @@ function connectSocket() {
         loadJobs();
         loadJobStats();
         loadWorkerStatuses();
-        removeActiveJob(job.id);
         if (!_isUserVisibleJob(job)) return;
         showToast('Job failed', job.error ? `Job ${job.id.substring(0, 8)}: ${job.error}` : `Job ${job.id.substring(0, 8)} failed. Open the job logs for the reason.`, 'danger');
         showNotification('Job failed', job.error || 'Open the job logs for the reason.', 'error');
@@ -558,7 +546,6 @@ function connectSocket() {
         loadJobs();
         loadJobStats();
         loadWorkerStatuses();
-        removeActiveJob(job.id);
         if (!_isUserVisibleJob(job)) return;
         showToast('Job cancelled', `Job ${job.id.substring(0, 8)} cancelled`, 'warning');
     });
@@ -662,10 +649,8 @@ async function apiPut(url, data = {}) {
 
 // Load Functions
 async function refreshStatus() {
-    // Each section is independently try-caught so a failure in one
-    // (e.g. /api/system/config) does not cascade to others.
-
-    // --- System status (GPU info + running job) ---
+    // Each of these handles its own failure, so one that can't be read leaves the others alone.
+    checkWorkersConfigured();
     try {
         const status = await apiGet('/api/system/status');
         updateSystemStatus(status);
@@ -677,46 +662,17 @@ async function refreshStatus() {
         }
     }
 
-    // --- Media servers status (one row per configured server) ---
     await updateMediaServersStatus();
-
-    // --- Worker thread counts ---
-    // Keep config counts cached for idle-state badge rendering. Actual live
-    // worker badges are updated by /api/jobs/workers to avoid race/flicker.
-    try {
-        await loadWorkerConfigCounts(true);
-        renderDashboardGpuConfig();
-    } catch (e) {
-        console.warn('Failed to load worker config:', e);
-    }
 }
 
-function normalizeWorkerConfigCounts(config) {
-    // gpu_threads is the total across all enabled GPUs (computed from gpu_config)
-    return {
-        gpu_threads: Number(config?.gpu_threads ?? 0),
-        cpu_threads: Number(config?.cpu_threads ?? 1),
-        // The server rejects a saved CPU count above this; unknown until the config loads.
-        cpu_threads_max: Number(config?.cpu_threads_max ?? Infinity)
-    };
-}
-
-async function loadWorkerConfigCounts(forceRefresh = false) {
-    if (cachedWorkerConfigCounts && !forceRefresh) {
-        return cachedWorkerConfigCounts;
-    }
-
+// The server says when its saved workers leave nothing to process files with.
+async function checkWorkersConfigured() {
     try {
         const config = await apiGet('/api/system/config');
-        cachedWorkerConfigCounts = normalizeWorkerConfigCounts(config);
-        cachedGpuConfig = config.gpu_config || [];
         renderNoWorkersWarning(config.config_warning || '');
-        return cachedWorkerConfigCounts;
-    } catch (e) {
-        console.warn('Failed to cache worker config counts:', e);
+    } catch (error) {
+        console.warn('Failed to load the worker configuration:', error);
     }
-
-    return cachedWorkerConfigCounts;
 }
 
 // Tracks whether the last /api/libraries call failed so modal renderers
@@ -987,13 +943,6 @@ async function _loadJobsPage(request) {
         if (wasFirstLoad && typeof _autoOpenModalFromUrl === 'function') {
             _autoOpenModalFromUrl();
         }
-
-        // Active Jobs shows only running jobs (status='running'). Pre-dispatch
-        // states (retry-backoff wait, queued-at-gate) keep status='pending'
-        // and stay in the lower Job Queue table.
-        // An Intro & Credits job paused on its own is running but does no work, so it isn't active.
-        const activeJobs = jobs.filter(j => j.status === 'running' && _markersPauseState(j) !== 'own');
-        updateActiveJobs(activeJobs, force);
 
         // Replay any progress events that arrived before the DOM was ready.
         for (const jid of Object.keys(_pendingProgress)) {
@@ -1291,13 +1240,6 @@ async function resumeProcessing() {
 function updateSystemStatus(status) {
     let html = '';
 
-    // Cache detected GPUs for the GPU Workers section
-    if (status.gpus && status.gpus.length > 0) {
-        cachedDetectedGpus = status.gpus;
-    } else {
-        cachedDetectedGpus = [];
-    }
-
     if (status.running_job) {
         html = '<span class="pill run"><span class="dot run live" aria-hidden="true"></span>Processing</span>';
     } else if (status.pending_jobs > 0) {
@@ -1310,8 +1252,6 @@ function updateSystemStatus(status) {
 
     // Timezone + Vulkan warnings live in the bell-icon notification
     // center (see loadNotifications()), not as dashboard banners.
-
-    renderDashboardGpuConfig();
 }
 
 // Copy the plain-text Vulkan diagnostic bundle from /api/system/vulkan/debug
@@ -1380,155 +1320,6 @@ function renderNoWorkersWarning(message) {
     banner.classList.remove('d-none');
 }
 
-function renderDashboardGpuConfig() {
-    const container = document.getElementById('gpuWorkerConfig');
-    if (!container) return;
-
-    const gpus = cachedDetectedGpus || [];
-    const gpuConfig = cachedGpuConfig || [];
-
-    if (gpus.length === 0) {
-        container.innerHTML = '<span class="text-muted small">No GPUs found. Previews will use the CPU.</span>';
-        return;
-    }
-
-    const configByDevice = {};
-    gpuConfig.forEach(c => { if (c.device) configByDevice[c.device] = c; });
-
-    let html = '<h6 class="mb-2"><i class="bi bi-gpu-card me-2"></i>GPU workers</h6>';
-    for (const gpu of gpus) {
-        const device = gpu.device || '';
-        const saved = configByDevice[device] || {};
-        const safeDevice = escapeHtml(device);
-        const isFailed = gpu.status === 'failed';
-
-        const fullNameTitle = escapeHtml(`${gpu.name || 'GPU'}${device ? ' · ' + device : ''}`);
-        if (isFailed) {
-            const errorTitle = escapeHtml(gpu.error || 'GPU unusable');
-            const errorDetail = escapeHtml(gpu.error_detail || '');
-            const failedVendorMark = _gpuVendorLogo(gpu.type, 18)
-                || `<span class="badge bg-primary me-1" style="font-size: 0.65em;">${escapeHtml(gpu.type).toUpperCase()}</span>`;
-            html += `<div class="d-flex justify-content-between align-items-center mb-2">`;
-            html += `<span class="text-truncate me-2" style="max-width: 70%;" title="${fullNameTitle}">`;
-            html += failedVendorMark;
-            html += `${escapeHtml(gpu.name)} <span class="badge bg-danger">failed</span>`;
-            html += `</span>`;
-            html += `<span><i class="bi bi-exclamation-triangle-fill text-danger" style="cursor:pointer;" `;
-            html += `data-bs-toggle="popover" data-bs-trigger="click" data-bs-placement="left" `;
-            html += `data-bs-title="${errorTitle}" `;
-            html += `data-bs-content="${errorDetail}"></i></span>`;
-            html += `</div>`;
-            continue;
-        }
-
-        const enabled = saved.enabled !== undefined ? saved.enabled : true;
-        const workers = saved.workers !== undefined ? saved.workers : 1;
-
-        // Enabled/disabled was shown as a "enabled"/"disabled" badge
-        // next to the GPU name, but on long names (e.g. "NVIDIA GeForce
-        // RTX 4070 Ti SUPER") the surrounding text-truncate clipped the
-        // badge — and the badge duplicated info already carried by the
-        // right-side controls (workers ±  vs. an "Enable" button).
-        // Drop the badge; signal disabled state by greying the whole
-        // row instead. The Enable button on the right still surfaces
-        // the action when the user does want to bring the GPU back.
-        const rowStateCls = enabled ? '' : ' text-muted opacity-75';
-
-        const vendorMark = _gpuVendorLogo(gpu.type, 18)
-            || `<span class="badge bg-primary me-1" style="font-size: 0.65em;">${escapeHtml(gpu.type).toUpperCase()}</span>`;
-        html += `<div class="d-flex justify-content-between align-items-center mb-2${rowStateCls}">`;
-        // No status badge any more → give the name slot more room.
-        // 70% leaves a comfortable margin for the right-side controls
-        // even for the widest button (the "Enable" button on the
-        // disabled-row path).
-        html += `<span class="text-truncate me-2" style="max-width: 70%;" title="${fullNameTitle}${enabled ? '' : ' · disabled'}">`;
-        html += vendorMark;
-        html += `${escapeHtml(gpu.name)}`;
-        html += `</span>`;
-        if (enabled) {
-            html += `<span class="d-flex align-items-center gap-1">`;
-            html += `<button type="button" class="btn btn-sm btn-outline-secondary gpu-scale-btn" onclick="scaleGpuWorkers('${safeDevice}', -1)" title="Remove one worker" aria-label="Remove one worker"${workers <= 0 ? ' disabled' : ''}><i class="bi bi-dash-lg"></i></button>`;
-            html += `<span class="badge bg-primary gpu-worker-badge" data-device="${safeDevice}" style="min-width: 1.5rem;">${workers}</span>`;
-            html += `<button type="button" class="btn btn-sm btn-outline-success gpu-scale-btn" onclick="scaleGpuWorkers('${safeDevice}', 1)" title="Add one worker" aria-label="Add one worker"><i class="bi bi-plus-lg"></i></button>`;
-            html += `</span>`;
-        } else {
-            const enableTitle = (saved.workers || 0) > 0
-                ? `Re-enable GPU (${saved.workers} worker${saved.workers === 1 ? '' : 's'})`
-                : 'Enable with 1 worker';
-            html += `<button type="button" class="btn btn-sm btn-outline-success" onclick="scaleGpuWorkers('${safeDevice}', 1)" title="${enableTitle}"><i class="bi bi-power me-1"></i>Enable</button>`;
-        }
-        html += `</div>`;
-    }
-    html += `<div class="mt-1"><a href="/settings#gpu-configuration" class="small text-decoration-none"><i class="bi bi-gear me-1"></i>Configure GPUs in Settings</a></div>`;
-    container.innerHTML = html;
-
-    container.querySelectorAll('[data-bs-toggle="popover"]').forEach(el => {
-        new bootstrap.Popover(el, { html: false });
-    });
-}
-
-async function scaleGpuWorkers(device, direction) {
-    const detectedGpu = (cachedDetectedGpus || []).find(g => g.device === device);
-    if (detectedGpu && detectedGpu.status === 'failed') return;
-
-    const gpuConfig = cachedGpuConfig ? JSON.parse(JSON.stringify(cachedGpuConfig)) : [];
-    let entry = gpuConfig.find(e => e.device === device);
-
-    if (!entry) {
-        if (!detectedGpu) return;
-        entry = {
-            device: device,
-            name: detectedGpu.name || 'GPU',
-            type: detectedGpu.type || '',
-            enabled: true,
-            workers: 1,
-            ffmpeg_threads: 2
-        };
-        gpuConfig.push(entry);
-    }
-
-    const prevWorkers = entry.workers || 0;
-    const prevEnabled = entry.enabled !== false;
-    let newWorkers;
-    let newEnabled;
-    if (!prevEnabled && direction > 0) {
-        // Re-enabling a disabled GPU: restore its previous worker count
-        // rather than bumping it by +1. Disabling via the settings-page
-        // toggle leaves the saved `workers` value untouched (only flips
-        // `enabled` → false), so plain `prevWorkers + 1` turned "had 2
-        // workers, toggled off in settings, hit Enable on dashboard"
-        // into 3 workers.
-        newWorkers = Math.max(1, prevWorkers);
-        newEnabled = true;
-    } else {
-        newWorkers = Math.max(0, prevWorkers + direction);
-        newEnabled = newWorkers > 0;
-    }
-    if (newWorkers === prevWorkers && newEnabled === prevEnabled) return;
-    entry.workers = newWorkers;
-    entry.enabled = newEnabled;
-
-    try {
-        const saveResult = await apiPost('/api/settings', { gpu_config: gpuConfig });
-        cachedGpuConfig = gpuConfig;
-        cachedWorkerConfigCounts = null;
-        await loadWorkerConfigCounts(true);
-        renderDashboardGpuConfig();
-        await Promise.all([loadJobs(), loadWorkerStatuses(), refreshStatus()]);
-
-        if (saveResult.warning) {
-            showToast('Saved with a warning', saveResult.warning, 'warning');
-        } else {
-            showToast('Workers updated', `${device} now has ${newWorkers} ${newWorkers === 1 ? 'worker' : 'workers'}.`, 'success');
-        }
-    } catch (error) {
-        entry.workers = prevWorkers;
-        entry.enabled = prevEnabled;
-        renderDashboardGpuConfig();
-        showFailure('update the GPU workers', error);
-    }
-}
-
 // Library ids repeat across servers (Plex numbers from "1" on each), so DOM ids carry the server too.
 function _libraryDomId(prefix, lib) {
     const server = String(lib.server_id || '').replace(/[^A-Za-z0-9_-]/g, '_');
@@ -1555,26 +1346,6 @@ function toggleJobFiles(jobId) {
         icon.classList.toggle('bi-chevron-up', !isExpanded);
     }
     btn.setAttribute('aria-expanded', isExpanded ? 'false' : 'true');
-}
-
-function toggleActiveJobFiles(jobId) {
-    const filesDiv = document.getElementById('active-job-files-' + jobId);
-    const btn = filesDiv ? filesDiv.previousElementSibling : null;
-    if (!filesDiv) return;
-    const isExpanded = !filesDiv.classList.contains('d-none');
-    filesDiv.classList.toggle('d-none');
-    if (isExpanded) {
-        expandedActiveJobFiles.delete(jobId);
-    } else {
-        expandedActiveJobFiles.add(jobId);
-    }
-    if (btn) {
-        const icon = btn.querySelector('i');
-        if (icon) {
-            icon.classList.toggle('bi-chevron-down', isExpanded);
-            icon.classList.toggle('bi-chevron-up', !isExpanded);
-        }
-    }
 }
 
 const PRIORITY_LABELS = {1: 'High', 2: 'Normal', 3: 'Low'};
@@ -1795,8 +1566,7 @@ const JOB_KIND_LABELS = {
     [JOB_KIND_VOICE]: 'Plex voice activity',
 };
 
-// The one place every job's kind tag is built — the queue table row, the "waiting to retry" active-job
-// card and the modal header (job_modal.js) all call this so the label and markup can't drift between them.
+// The one place every job's kind tag is built: the queue table row and the modal header (job_modal.js) both call it.
 function _jobKindBadgeHtml(job) {
     const label = JOB_KIND_LABELS[job && job.kind] || JOB_KIND_LABELS[JOB_KIND_PREVIEWS];
     const icon = ({previews: 'bi-film', intro_credits: 'bi-skip-forward', loudness: 'bi-soundwave', voice: 'bi-chat-quote'})[job?.kind] || 'bi-film';
@@ -2120,9 +1890,8 @@ function _renderPublishersBlock(job, options) {
     // Per-server aggregate (one row per registered server with
     // status counts), NOT per-file. Per-file × per-server attribution
     // lives in the Files panel; rendering it here on jobs with hundreds
-    // of files would stack hundreds of rows in the Active Jobs and
-    // History sections. Each entry: {server_id, server_name, server_type,
-    // counts: {published: N, failed: M, ...}}.
+    // of files would stack hundreds of rows in the queue. Each entry:
+    // {server_id, server_name, server_type, counts: {published: N, failed: M, ...}}.
     const rows = (job && Array.isArray(job.publishers)) ? job.publishers : [];
     // File-level issues (not found on disk, no media parts, …) aren't
     // attributable to a single server, but they belong WITH the per-server
@@ -2514,6 +2283,7 @@ function updateJobQueue(force) {
                 </tr>
             `;
         }
+        _syncElapsedTimer();
         return;
     }
 
@@ -2615,12 +2385,6 @@ function updateJobQueue(force) {
             </div>`;
         }
 
-        let webhookBasenames = job.config && Array.isArray(job.config.webhook_basenames) && job.config.webhook_basenames.length > 0
-            ? job.config.webhook_basenames
-            : [];
-        if (webhookBasenames.length === 0 && job.config && Array.isArray(job.config.webhook_paths) && job.config.webhook_paths.length > 0) {
-            webhookBasenames = job.config.webhook_paths.map(function (p) { return p.split('/').pop() || p; });
-        }
         const isFilesExpanded = expandedJobFileRows.has(String(job.id));
         const filesToggleBtn = `<button type="button" class="exp job-details-toggle" id="job-files-toggle-${escapeHtml(job.id)}"
                         onclick="toggleJobFiles('${escapeHtml(job.id)}')" aria-expanded="${isFilesExpanded ? 'true' : 'false'}" aria-controls="job-detail-${escapeHtml(job.id)}" title="Job details" aria-label="Job details">
@@ -2664,16 +2428,14 @@ function updateJobQueue(force) {
                 : job.status === 'running' ? 'Retry in progress' : 'Waiting to retry';
             progressCell = `<span class="small text-warning">${retryLabel}${chapterRetry ? ' · Chapter thumbnails' : ''}</span>${checked}`;
         } else {
-            // Bar colour per status comes from queue.css via [data-status]; a
-            // paused Intro & Credits job does no work.
-            const barClass = '';
+            // Bar colour per status comes from queue.css via [data-status].
             const processed = Number(job.progress.processed_items) || 0;
             const total = Number(job.progress.total_items) || 0;
             const hasProgress = total > 0 || Number(progress) > 0;
             progressCell = job.status === 'pending' && !processed && Number(progress) === 0
                 ? `<span class="small text-body-secondary">Pending${total ? ` · ${total.toLocaleString()} ${total === 1 ? 'file' : 'files'}` : ''}</span>`
                 : hasProgress
-                ? `<div class="mini"><div class="progress queue-progress" data-status="${escapeHtml(job.status)}"${markersPause ? ' data-held="true"' : ''}><div class="progress-bar ${barClass}" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" style="transform: scaleX(${Math.min(100, Math.max(0, Number(progress))) / 100})"></div></div><span class="mini-pct" data-queue-percent>${progress}%</span></div>
+                ? `<div class="mini"><div class="progress queue-progress" data-status="${escapeHtml(job.status)}"${markersPause ? ' data-held="true"' : ''}><div class="progress-bar" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" style="transform: scaleX(${Math.min(100, Math.max(0, Number(progress))) / 100})"></div></div><span class="mini-pct" data-queue-percent>${progress}%</span></div>
                     <div class="queue-items" data-queue-items>${processed.toLocaleString()} / ${total ? total.toLocaleString() : '?'}</div>`
                 : `<span class="small text-body-secondary">${job.status === 'pending' ? 'Pending' : job.status === 'running' ? 'Starting…' : 'No progress recorded'}</span>`;
 
@@ -2756,20 +2518,7 @@ function updateJobQueue(force) {
     // Status badges and ⓘs (the Retry chip's) get their tooltips; ⓘs also get the app-wide ⓘ rule.
     _initBootstrapTooltips(tbody);
 
-    // Start the 1Hz ticker when ANY live countdown is on the page —
-    // retry (`data-scheduled-at`) OR webhook debounce
-    // (`data-webhook-fire-at`). Pre-fix the webhook branch was missing
-    // here so a webhook-only queue (no retry rows) left the ticker
-    // un-started — the row's "Webhook firing in Xs" text only
-    // refreshed when ``loadJobs`` re-rendered the table (every 5s),
-    // looking like the countdown was running slow.
-    if (
-        document.querySelector('[data-elapsed-since]')
-        || document.querySelector('[data-scheduled-at]')
-        || document.querySelector('[data-webhook-fire-at]')
-    ) {
-        _ensureElapsedTimer();
-    }
+    _syncElapsedTimer();
 }
 
 function renderJobPagination() {
@@ -2841,203 +2590,7 @@ function changeJobPerPage(value) {
     loadJobs();
 }
 
-function updateActiveJobs(runningJobs, force) {
-    const container = document.getElementById('activeJobsContainer');
-    const countBadge = document.getElementById('activeJobsCount');
-    if (!container || !countBadge) return;
-
-    // Same defer-on-hover guard as updateJobQueue: the wholesale
-    // ``container.innerHTML = html`` rebuild every poll destroys the
-    // Cancel-job button mid-hover, making the icon flicker (loses
-    // hover state for ~1 frame) and — when the rebuild lands between
-    // mousedown and mouseup — ate the click entirely. The hover
-    // check defers the rebuild until the cursor moves out; pending
-    // updates land on the next tick.
-    if (force !== true && container && (container.matches(':hover') || container.querySelector(':hover'))) {
-        return;
-    }
-
-    if (!runningJobs || runningJobs.length === 0) {
-        countBadge.textContent = 'Idle';
-        countBadge.className = 'badge bg-secondary';
-        // Compact one-line empty state — the previous big-icon block was
-        // ~200px of vertical space spent saying nothing. Match the
-        // template's static empty-state markup so first paint and the
-        // post-load JS render are visually identical.
-        container.innerHTML = `
-            <div class="text-muted small d-flex align-items-center justify-content-center gap-2 py-1">
-                <i class="bi bi-inbox"></i>
-                <span>No jobs running.</span>
-            </div>
-        `;
-        _stopElapsedTimer();
-        return;
-    }
-
-    countBadge.textContent = `${runningJobs.length} running`;
-    countBadge.className = 'badge bg-primary pulse';
-
-    let html = '';
-    for (const job of runningJobs) {
-        const jid = escapeHtml(job.id);
-        const markersPause = _markersPauseState(job);
-        const isPaused = !!job.paused || markersPause === 'all';
-        const retryEta = job.progress && job.progress.retry_eta;
-        const retryWaitTotal = job.progress && job.progress.retry_wait_total;
-        // Worker has picked the job up but is sleeping out the retry
-        // backoff — render this as its own state, not as "Running 0%."
-        const isRetryWaiting = !isPaused && !!retryEta && new Date(retryEta).getTime() > Date.now() - 1500;
-        const retryChip = _renderRetryChip(job);
-        const retryAttempt = (job.config && job.config.retry_attempt) || 0;
-        const maxRetries = job.config && job.config.max_retries;
-        let statusBadge;
-        if (isPaused) {
-            const note = _markersPauseNote(markersPause, job);
-            statusBadge = `<span class="badge bg-warning text-dark"${note ? ` title="${escapeHtml(note)}"` : ''}>Paused</span>`;
-        } else if (isRetryWaiting) {
-            const waitText = _isMarkersVerifyJob(job)
-                ? 'Waiting to check again'
-                : (_isWebhookStartWait(job) ? 'Waiting to start' : 'Waiting to retry');
-            statusBadge = `<span class="badge bg-warning text-dark"><i class="bi bi-hourglass-split me-1"></i>${waitText}</span>`;
-        } else {
-            statusBadge = '<span class="badge bg-primary pulse">Running</span>';
-        }
-        const progress = (Number(job.progress?.percent) || 0).toFixed(1);
-
-        // Build collapsible file list (matching Job Queue pattern)
-        let webhookFilesHtml = '';
-        let webhookFiles = job.config && Array.isArray(job.config.webhook_basenames) && job.config.webhook_basenames.length > 0
-            ? job.config.webhook_basenames
-            : null;
-        if (!webhookFiles && job.config && Array.isArray(job.config.webhook_paths) && job.config.webhook_paths.length > 0) {
-            webhookFiles = job.config.webhook_paths.map(function (p) { return p.split('/').pop() || p; });
-        }
-        if (webhookFiles && webhookFiles.length > 1) {
-            const filesId = `active-job-files-${jid}`;
-            const isExpanded = expandedActiveJobFiles.has(String(job.id));
-            const pathCount = (job.config && typeof job.config.path_count === 'number') ? job.config.path_count : webhookFiles.length;
-            const filesList = webhookFiles.map(function (b) { return `<div class="text-muted">${escapeHtml(b)}</div>`; }).join('');
-            const overflow = pathCount > webhookFiles.length
-                ? `<div class="text-muted mt-1">(+${pathCount - webhookFiles.length} more)</div>`
-                : '';
-            webhookFilesHtml = `
-                <div class="mt-1 small">
-                    <strong>Files:</strong> ${pathCount}
-                    <button type="button" class="btn job-details-toggle" onclick="toggleActiveJobFiles('${jid}')"
-                            aria-expanded="${isExpanded}" title="Show files"><span>Show files</span>
-                        <i class="bi ${isExpanded ? 'bi-chevron-up' : 'bi-chevron-down'}"></i>
-                    </button>
-                    <div id="${filesId}" class="${isExpanded ? '' : 'd-none'} mt-1 ms-3">${filesList}${overflow}</div>
-                </div>`;
-        }
-        // Single-file jobs intentionally omit the "File:" line here — the
-        // library_name already contains the filename (e.g.
-        // "Manual: Foo.mkv", "Sonarr: Show S01E01") so showing it twice
-        // is redundant noise. Multi-file jobs keep the expandable list.
-
-        // Start time and elapsed
-        const startedLine = job.started_at
-            ? `<span class="text-muted small"><i class="bi bi-clock me-1"></i>Started ${formatDate(job.started_at)} (<span data-elapsed-since="${escapeHtml(job.started_at)}">${formatElapsed(job.started_at)}</span>)</span>`
-            : '';
-
-        const activePri = job.priority || 2;
-        const activePriBadge = `<span class="badge ${PRIORITY_BADGE_CLASS[activePri] || 'bg-primary'} priority-badge ms-1">${PRIORITY_LABELS[activePri] || 'Normal'}</span>`;
-
-        // Strip the worker's "Retry: " library_name prefix while in the
-        // waiting state — the chip already says "Retry N/M" and the
-        // status pill says "Waiting to retry," so the prefix is noise.
-        let libraryDisplay = escapeHtml(job.library_name) || 'All Libraries';
-        if (isRetryWaiting && job.library_name && job.library_name.startsWith('Retry: ')) {
-            libraryDisplay = escapeHtml(job.library_name.slice('Retry: '.length));
-        }
-        if (_isMarkersJob(job)) {
-            libraryDisplay = (escapeHtml(_markersDisplayName(job.library_name)) || 'All Libraries')
-                + _renderMarkersRetryChip(job);
-        }
-        libraryDisplay = _jobKindBadgeHtml(job) + libraryDisplay;
-
-        let progressBlock;
-        if (isRetryWaiting) {
-            const totalSec = retryWaitTotal && retryWaitTotal > 0 ? retryWaitTotal : 30;
-            const remaining = Math.max(0, Math.ceil((new Date(retryEta).getTime() - Date.now()) / 1000));
-            const fillPct = Math.max(0, Math.min(100, ((totalSec - remaining) / totalSec) * 100)).toFixed(1);
-            const waitWord = _countdownWord(job, 'Next attempt');
-            // A verify job isn't recovering from a failure: it checks replaced files again once servers had time to rescan.
-            const waitNote = _isMarkersVerifyJob(job)
-                ? 'Waiting before another check. Servers often rescan a file after markers are sent.'
-                : 'Waiting after a failure. The app retries on its own.';
-            progressBlock = `
-            <div class="progress retry-countdown-bar" style="height: 24px;"
-                 data-retry-eta="${escapeHtml(retryEta)}" data-retry-wait-total="${totalSec}" data-countdown-label="${escapeHtml(waitWord)}">
-                <div class="progress-bar bg-warning text-dark progress-bar-striped progress-bar-animated"
-                     role="progressbar" style="width: ${fillPct}%"
-                     id="activeJobProgress-${jid}">
-                    <span class="retry-countdown-label">${waitWord} ${_formatCountdown(remaining)}</span>
-                </div>
-            </div>
-            <div class="d-flex justify-content-between mt-1 small">
-                <span class="text-warning" id="activeJobItem-${jid}">
-                    <i class="bi bi-hourglass-split me-1"></i>${waitNote}
-                </span>
-                <span class="text-muted" id="activeJobItems-${jid}">${retryAttempt > 0 ? `Attempt ${retryAttempt}${maxRetries ? ` of ${maxRetries}` : ''}` : ''}</span>
-            </div>`;
-        } else {
-            progressBlock = `
-            <div class="progress" style="height: 24px;">
-                <div class="progress-bar progress-bar-striped progress-bar-animated"
-                     role="progressbar" style="width: ${progress}%" id="activeJobProgress-${jid}">
-                    ${progress}%
-                </div>
-            </div>
-            <div class="d-flex justify-content-between mt-1 small text-muted">
-                <span id="activeJobItem-${jid}">${escapeHtml(job.progress.current_item) || 'Starting…'}</span>
-                <span id="activeJobItems-${jid}">${job.progress.processed_items || 0} of ${job.progress.total_items || '?'} files</span>
-            </div>`;
-        }
-
-        html += `
-        <div class="active-job-card mb-3 p-3 border rounded${isRetryWaiting ? ' retry-waiting' : ''}" id="active-job-${jid}">
-            <div class="d-flex justify-content-between align-items-start mb-2 gap-2 flex-wrap">
-                <div class="d-flex align-items-center flex-wrap gap-2 min-w-0">
-                    <span><strong>Job:</strong> <code>${jid.substring(0, 8)}</code></span>
-                    ${statusBadge}${retryChip}${activePriBadge}
-                </div>
-                <div class="btn-group btn-group-sm icon-btn-group flex-shrink-0" role="group">
-                    <button class="btn btn-outline-info" onclick="showLogsModal('${jid}')" title="View logs" aria-label="View logs">
-                        <i class="bi bi-file-text"></i>
-                    </button>${_markersPauseButton(job)}
-                    <button class="btn btn-outline-danger" onclick="cancelJob('${jid}')" title="Cancel job" aria-label="Cancel job">
-                        <i class="bi bi-x-lg"></i>
-                    </button>
-                </div>
-            </div>
-            <div class="mb-2 small">
-                <strong>Job:</strong> ${libraryDisplay}${_serverBadge(job)}${webhookFilesHtml}
-            </div>
-            ${startedLine ? `<div class="mb-2">${startedLine}</div>` : ''}
-            <div class="job-current-activity"><h3 class="job-detail-heading">Current activity</h3>${progressBlock}</div>
-            <div id="activeJobPublishers-${jid}">${_renderPublishersBlock(job)}</div>
-        </div>`;
-    }
-
-    _disposeBootstrapTooltips(container);
-    container.innerHTML = html;
-    _initBootstrapTooltips(container);
-    _ensureElapsedTimer();
-}
-
-function removeActiveJob(jobId) {
-    const el = document.getElementById('active-job-' + jobId);
-    if (el) el.remove();
-
-    const container = document.getElementById('activeJobsContainer');
-    if (container && container.querySelectorAll('.active-job-card').length === 0) {
-        updateActiveJobs([]);
-    }
-}
-
-// Cache latest progress per job so events arriving before the active-job
-// DOM card is created can be replayed once loadJobs() renders it.
+// Latest progress of a job that has no row yet, replayed once loadJobs() renders one.
 const _pendingProgress = {};
 
 function updateJobProgress(jobId, progress, publishers) {
@@ -3114,11 +2667,7 @@ function renderWorkersOccupancy(workers) {
     renderGlobalPauseResume();
 }
 
-function updateWorkerStatuses(workers, options = {}) {
-    const {
-        fallbackCounts = null,
-        keepBadgeCounts = false
-    } = options;
+function updateWorkerStatuses(workers) {
     const container = document.getElementById('workerStatusContainer');
     // Bail when the dashboard's worker container isn't on the current page
     // — otherwise SocketIO reconnect from /settings et al. crashes here.
@@ -3127,23 +2676,12 @@ function updateWorkerStatuses(workers, options = {}) {
     }
     _latestDashboardWorkers = workers || [];
     window.WorkerGroups?.setWorkerActivity(_latestDashboardWorkers);
-    const cpuWorkersEl = document.getElementById('cpuWorkers');
 
     if (!workers || workers.length === 0) {
         container.querySelectorAll('[data-worker-key]').forEach(node => node.remove());
         renderWorkersOccupancy([]);
-        if (keepBadgeCounts) {
-            return;
-        }
-        const counts = fallbackCounts || cachedWorkerConfigCounts;
-        if (counts) {
-            if (cpuWorkersEl) cpuWorkersEl.textContent = String(counts.cpu_threads);
-        }
         return;
     }
-
-    const cpuCount = workers.filter(w => w.worker_type === 'CPU').length;
-    if (cpuWorkersEl) cpuWorkersEl.textContent = String(cpuCount);
 
     // Workers panel header: one pill per worker (filled = busy) and "N / M busy" beside it.
     renderWorkersOccupancy(workers);
@@ -3490,21 +3028,7 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
 async function loadWorkerStatuses() {
     try {
         const data = await apiGet('/api/jobs/workers');
-        const workers = data.workers || [];
-
-        if (workers.length === 0) {
-            if (!jobsLoadedOnce) {
-                // First load — avoid flash of config defaults before jobs are fetched.
-                updateWorkerStatuses([], { keepBadgeCounts: true });
-                return;
-            }
-            // No pool exists yet (no job has ever run); show config defaults.
-            const fallbackCounts = await loadWorkerConfigCounts(false);
-            updateWorkerStatuses([], { fallbackCounts });
-            return;
-        }
-
-        updateWorkerStatuses(workers);
+        updateWorkerStatuses(data.workers || []);
     } catch (error) {
         // The cards keep the last state that was read: an unanswered poll says nothing about the workers.
         console.error('Failed to load worker statuses:', error);
@@ -4363,39 +3887,18 @@ function _updateElapsedTimers() {
             el.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Starting…';
         }
     });
-    // Active-jobs retry countdown bars (data-retry-eta on the .progress
-    // wrapper). Tick the inner bar's width + label in lockstep so the
-    // bar visibly fills as the wait elapses, rather than sitting at 0%
-    // until the retry actually fires.
-    document.querySelectorAll('.retry-countdown-bar[data-retry-eta]').forEach(function (wrap) {
-        var eta = new Date(wrap.getAttribute('data-retry-eta')).getTime();
-        var total = parseInt(wrap.getAttribute('data-retry-wait-total') || '30', 10);
-        var remaining = Math.max(0, Math.ceil((eta - Date.now()) / 1000));
-        var fill = Math.max(0, Math.min(100, ((total - remaining) / total) * 100));
-        var bar = wrap.querySelector('.progress-bar');
-        if (bar) {
-            bar.style.width = fill.toFixed(1) + '%';
-            var label = bar.querySelector('.retry-countdown-label');
-            if (label) {
-                var word = wrap.getAttribute('data-countdown-label') || 'Next attempt';
-                label.textContent = remaining > 0 ? word + ' ' + _formatCountdown(remaining) : 'Starting…';
-            }
-        }
-    });
 }
 
-function _ensureElapsedTimer() {
-    if (_elapsedTimerInterval) return;
-    _elapsedTimerInterval = setInterval(_updateElapsedTimers, 1000);
-}
-
-function _stopElapsedTimer() {
-    if (!_elapsedTimerInterval) return;
-    if (document.querySelector('[data-scheduled-at]')) return;
-    if (document.querySelector('[data-webhook-fire-at]')) return;
-    if (document.querySelector('.retry-countdown-bar[data-retry-eta]')) return;
-    clearInterval(_elapsedTimerInterval);
-    _elapsedTimerInterval = null;
+// One 1 Hz ticker runs while the page shows something that counts: a retry's or a webhook's countdown, or a running
+// job's elapsed time.
+function _syncElapsedTimer() {
+    const counting = !!document.querySelector('[data-elapsed-since], [data-scheduled-at], [data-webhook-fire-at]');
+    if (counting && !_elapsedTimerInterval) {
+        _elapsedTimerInterval = setInterval(_updateElapsedTimers, 1000);
+    } else if (!counting && _elapsedTimerInterval) {
+        clearInterval(_elapsedTimerInterval);
+        _elapsedTimerInterval = null;
+    }
 }
 
 // A dialog opened over another one (an ⓘ or a confirmation inside Start job) must own the keyboard: Bootstrap's focus

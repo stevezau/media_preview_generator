@@ -17,7 +17,7 @@
 // the polling loop also refreshes files when the Files tab is active).
 //
 // External dependencies (defined in app.js, available as window globals):
-//   _lastNotifiedJobId, jobs, _renderPublishersBlock, escapeHtml,
+//   jobs, _renderPublishersBlock, escapeHtml,
 //   apiGet, copyToClipboard, showToast, plus bootstrap.Modal /
 //   bootstrap.Tab. Loaded AFTER app.js in base.html so those refs
 //   resolve at call time.
@@ -510,8 +510,7 @@ function openJobDetails(jobId, tab = 'logs', fileView = 'results') {
     showLogsModal(jobId);
 }
 
-async function showLogsModal(jobId) {
-    const targetId = jobId || _lastNotifiedJobId;
+async function showLogsModal(targetId) {
     if (!targetId) return;
     const opening = ++_modalOpenSequence;
     let targetJob = jobs.find(job => job.id === targetId);
