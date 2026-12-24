@@ -11,6 +11,7 @@ import pytest
 import requests
 from werkzeug.serving import make_server
 
+from media_preview_generator import __version__
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.client import (
     NodeAddress,
@@ -122,17 +123,15 @@ def _wait(client: NodeClient, task_id: str) -> dict:
 
 
 class TestRoundTrip:
-    def test_health_and_info(self, node):
+    def test_info(self, node):
         url, app = node
         client = _client(url)
 
-        health = client.health()
         details = client.info()
 
         node_id = app.extensions[node_app.EXTENSION].identity.id
-        assert health["node"] == {"id": node_id, "name": "test-node", "version": health["node"]["version"],
-                                  "build": health["node"]["build"], "protocols": [1], "roles": ["worker"]}  # fmt: skip
-        assert details["node"]["id"] == node_id
+        assert details["node"] == {"id": node_id, "name": "test-node", "version": __version__,
+                                   "build": protocol.build_sha(), "protocols": [1], "roles": ["worker"]}  # fmt: skip
         assert details["worker"]["gpus"] == [] and details["worker"]["busy"] == 0
         assert client.rescan_gpus()["worker"]["gpus"] == []
 
@@ -403,7 +402,7 @@ class TestANodeThatIsStopping:
         # A file requeued during that wait was started there again, never cancelled, and failed as "dropped twice".
         url, app = node
         client = _client(url)
-        assert client.info()["stopping"] is False and client.health()["stopping"] is False
+        assert client.info()["stopping"] is False
         app.extensions[node_app.EXTENSION].close()  # what the stop does first
         media = write_file(str(tmp_path / "data" / "Movie.mkv"), b"0123456789")
         registry = identity_registry(client)
@@ -417,7 +416,7 @@ class TestANodeThatIsStopping:
         assert raised.value.started is False and "is restarting" in str(raised.value)
         assert requeue_for(raised.value).reason == REQUEUE_NODE_NOT_STARTED
         assert registry.reports == [("unavailable", NODE_ID)]
-        assert client.info()["stopping"] is True and client.health()["stopping"] is True
+        assert client.info()["stopping"] is True
         assert app.extensions[node_app.EXTENSION].tasks.busy() == 0
 
     def test_the_file_it_was_running_goes_back_in_the_queue_without_a_drop(self, node, tmp_path):

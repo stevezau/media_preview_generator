@@ -33,6 +33,7 @@ APP_INSTANCE_HEADER = "X-MPG-App-Instance"
 # address never writes into its Plex what was meant for this node's (agent protocol 2, ``plex_remote``).
 NODE_UID_HEADER = "X-MPG-Node-Uid"
 
+# The port a node listens on unless it is told another one (NODE_PORT).
 DEFAULT_PORT = 9494
 
 ROLE_WORKER = "worker"
@@ -281,9 +282,9 @@ class PathMapping:
         return cls(app_prefix, node_prefix)
 
 
-def _prefix_matches(path: str, prefix: str, sep: str) -> bool:
-    trimmed = prefix.rstrip("/\\") or prefix
-    return path == trimmed or path.startswith(trimmed + sep) or (trimmed.endswith(sep) and path.startswith(trimmed))
+def _prefix_matches(path: str, app_prefix: str) -> bool:
+    trimmed = app_prefix.rstrip("/\\") or app_prefix
+    return path == trimmed or path.startswith(trimmed + "/") or (trimmed.endswith("/") and path.startswith(trimmed))
 
 
 def map_app_path(path: str, mappings: list[PathMapping], *, node_sep: str = "/") -> str | None:
@@ -302,7 +303,7 @@ def map_app_path(path: str, mappings: list[PathMapping], *, node_sep: str = "/")
     """
     best: PathMapping | None = None
     for row in mappings:
-        if _prefix_matches(path, row.app_prefix, "/") and (best is None or len(row.app_prefix) > len(best.app_prefix)):
+        if _prefix_matches(path, row.app_prefix) and (best is None or len(row.app_prefix) > len(best.app_prefix)):
             best = row
     if best is None:
         return None

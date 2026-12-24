@@ -76,7 +76,16 @@ from ...markers.publishers.plex_db import (
 )
 from ...voice import plex_db as voice_db
 from ...voice.guard import VoicePlexDb
-from ..protocol import KIND_PROTOCOL, KIND_RATE_LIMITED, KIND_WRONG_NODE, NODE_UID_HEADER, sendable_key, whole_number
+from ..protocol import (
+    KIND_AUTH,
+    KIND_PROTOCOL,
+    KIND_RATE_LIMITED,
+    KIND_REQUEST,
+    KIND_WRONG_NODE,
+    NODE_UID_HEADER,
+    sendable_key,
+    whole_number,
+)
 from .app import SERVER_THREADS
 from .identity import wrong_key_limit
 
@@ -110,7 +119,6 @@ LOUDNESS_OPERATIONS = frozenset({"file_checks", "check", "streams", "snapshot", 
 VOICE_OPERATIONS = ("file_checks", "check", "parts", "blob_ids", "write")
 # A speech map is one bit per second of audio, a few kilobytes; Plex's own are no larger than this by a wide margin.
 VOICE_MAX_BLOB_BYTES = 1024 * 1024
-DEFAULT_PORT = 9494
 # Each request here can wait minutes for Plex's database on one of the server's threads (a nightly Optimize or a big
 # scan holds its write lock), so at most half the threads run them. A request that finds them all taken waits for one
 # only while the longest-running has run under SLOT_WAIT_S (a burst of quick ones); past that they are stuck on the
@@ -345,7 +353,7 @@ def _refused(exc: PublishError) -> Any:
 
 
 def _bad_request(message: str) -> Any:
-    return jsonify({"ok": False, "agent": agent_block(), "error": {"kind": "request", "message": message}}), 400
+    return jsonify({"ok": False, "agent": agent_block(), "error": {"kind": KIND_REQUEST, "message": message}}), 400
 
 
 def _streamed_rows(queries: Mapping[str, Iterator[Sequence[Any]]]) -> Generator[str, None, None]:
@@ -617,7 +625,7 @@ def register_plex_db(
             return jsonify({"ok": False, "agent": agent_block(), "error": error}), 429, {"Retry-After": str(wait_s)}
         if not authorised(caller):
             # No detail: an unauthenticated caller learns nothing about this Plex.
-            return jsonify({"ok": False, "agent": agent_block(), "error": {"kind": "auth"}}), 401
+            return jsonify({"ok": False, "agent": agent_block(), "error": {"kind": KIND_AUTH}}), 401
         # /v1/ping is exempt from the protocol check on purpose: when the two sides disagree about the protocol,
         # "which version are you?" is the question the operator needs answered.
         if request.path != "/v1/ping" and not speaks_our_protocol():
@@ -626,7 +634,7 @@ def register_plex_db(
                     "ok": False,
                     "agent": agent_block(),
                     "error": {
-                        "kind": "protocol",
+                        "kind": KIND_PROTOCOL,
                         "message": (
                             f"This Plex database node is version {AGENT_VERSION} and speaks protocol "
                             f"{', '.join(str(p) for p in PROTOCOLS)}; the app asked for "

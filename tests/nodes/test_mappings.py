@@ -107,14 +107,21 @@ class TestLibraryRoots:
         ]
 
 
-class TestSampleFiles:
+def _sampled(folder, *, limit=nm.SAMPLES_PER_ROOT, walk_limit=nm.WALK_LIMIT) -> list[dict]:
+    """The files Test access picks from ``folder``, with no deadline."""
+    sampling = nm._Sampling()
+    nm._sample_into(sampling, str(folder), limit=limit, walk_limit=walk_limit, deadline=None)
+    return sampling.found
+
+
+class TestSampling:
     def test_it_picks_videos_breadth_first_with_size_and_mtime(self, tmp_path):
         root = tmp_path / "Movies"
         _video(root / "b.mkv", b"12345")
         _video(root / "notes.txt")
         _video(root / "A Film" / "a.MP4")
         _video(root / ".hidden" / "h.mkv")
-        found = nm.sample_files(str(root))
+        found = _sampled(root)
         assert [os.path.basename(f["path"]) for f in found] == ["b.mkv", "a.MP4"]
         assert found[0]["size"] == 5
         assert found[0]["mtime_ns"] == (root / "b.mkv").stat().st_mtime_ns
@@ -125,39 +132,39 @@ class TestSampleFiles:
         _video(root / "@eaDir" / "x.mkv")
         _video(root / ".Trash-1000" / "t.mkv")
         _video(root / "Film" / "real.mkv")
-        assert [os.path.basename(f["path"]) for f in nm.sample_files(str(root))] == ["real.mkv"]
+        assert [os.path.basename(f["path"]) for f in _sampled(root)] == ["real.mkv"]
 
     def test_it_skips_filesystem_housekeeping_folders(self, tmp_path):
         root = tmp_path / "Movies"
         _video(root / "lost+found" / "#1234.mkv")
         _video(root / "System Volume Information" / "x.mkv")
         _video(root / "Film" / "real.mkv")
-        assert [os.path.basename(f["path"]) for f in nm.sample_files(str(root))] == ["real.mkv"]
+        assert [os.path.basename(f["path"]) for f in _sampled(root)] == ["real.mkv"]
 
     def test_film_folders_named_with_hash_or_at_are_sampled(self, tmp_path):
         root = tmp_path / "Movies"
         _video(root / "#Alive (2020)" / "a.mkv")
         _video(root / "@midnight (2013)" / "m.mkv")
         _video(root / "#Recycle" / "deleted.mkv")
-        assert sorted(os.path.basename(f["path"]) for f in nm.sample_files(str(root))) == ["a.mkv", "m.mkv"]
+        assert sorted(os.path.basename(f["path"]) for f in _sampled(root)) == ["a.mkv", "m.mkv"]
 
     def test_it_stops_at_the_limit_and_the_walk_bound(self, tmp_path):
         root = tmp_path / "Movies"
         for i in range(6):
             _video(root / f"{i}.mkv")
-        assert len(nm.sample_files(str(root))) == 3
-        assert len(nm.sample_files(str(root), walk_limit=2)) == 2
+        assert len(_sampled(root)) == 3
+        assert len(_sampled(root, walk_limit=2)) == 2
 
     def test_a_library_of_thousands_of_folders_still_gives_videos(self, tmp_path):
         root = tmp_path / "Movies"
         for i in range(nm.WALK_LIMIT + 100):
             _video(root / f"Film {i:05d}" / f"Film {i:05d}.mkv")
-        found = nm.sample_files(str(root))
+        found = _sampled(root)
         assert len(found) == 3
         assert len({os.path.dirname(f["path"]) for f in found}) == 3
 
     def test_a_missing_folder_gives_nothing(self, tmp_path):
-        assert nm.sample_files(str(tmp_path / "nope")) == []
+        assert _sampled(tmp_path / "nope") == []
 
     def test_symlinked_show_folders_are_walked(self, tmp_path):
         _video(tmp_path / "disk3" / "tv" / "Show" / "s01e01.mkv")
@@ -165,7 +172,7 @@ class TestSampleFiles:
         library.mkdir(parents=True)
         os.symlink(tmp_path / "disk3" / "tv" / "Show", library / "Show")
 
-        found = nm.sample_files(str(library))
+        found = _sampled(library)
 
         assert [f["path"] for f in found] == [str(library / "Show" / "s01e01.mkv")]
 
@@ -175,7 +182,7 @@ class TestSampleFiles:
         os.symlink(library, library / "Show" / "again")
         os.symlink(library / "Show", library / "Show" / "self")
 
-        found = nm.sample_files(str(library), limit=10)
+        found = _sampled(library, limit=10)
 
         assert [f["path"] for f in found] == [
             str(library / "Show" / "s01e01.mkv"),

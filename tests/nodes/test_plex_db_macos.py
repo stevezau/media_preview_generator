@@ -24,6 +24,7 @@ import pytest
 from media_preview_generator.markers import fs
 from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability
+from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.server import identity, macplatform
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 
@@ -298,6 +299,11 @@ def _entry_point():
 
 
 class TestTheMacEntryPoint:
+    def test_it_listens_on_the_port_every_node_uses(self, monkeypatch):
+        """The entry point spells the port out, so the two must be changed together."""
+        monkeypatch.delenv("NODE_PORT", raising=False)
+        assert _entry_point()._parse([]).port == protocol.DEFAULT_PORT
+
     def test_the_nodes_folder_is_in_application_support(self, monkeypatch, tmp_path):
         monkeypatch.setenv("HOME", str(tmp_path))
         entry = _entry_point()
