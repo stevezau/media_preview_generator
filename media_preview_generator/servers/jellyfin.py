@@ -31,8 +31,9 @@ import requests
 from loguru import logger
 
 from ..config import resolve_frame_interval
-from ._embyish import NO_ANSWER_ERRORS, EmbyApiClient, is_video_library_folder, library_folder_id
-from .base import FlagTarget, HealthCheckIssue, ServerType, WebhookEvent
+from ._embyish import NO_ANSWER_ERRORS
+from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting, library_options
+from .base import ServerType, WebhookEvent
 from .ownership import apply_inverse_path_mappings
 
 # Floor on how often a single Jellyfin server may receive a full
@@ -77,7 +78,7 @@ def _release_full_refresh(key: str, claimed_at: float) -> None:
             del _full_refresh_sent_at[key]
 
 
-class JellyfinServer(EmbyApiClient):
+class JellyfinServer(EmbyishHealthClient):
     """Wrap a single Jellyfin server in the :class:`MediaServer` interface.
 
     Args:
@@ -857,7 +858,7 @@ class JellyfinServer(EmbyApiClient):
     # pages, especially when getting any one wrong silently breaks
     # the pipeline.
 
-    def _recommended_settings(self) -> tuple[tuple[str, str, bool, str, str], ...]:
+    def _recommended_settings(self) -> tuple[RecommendedSetting, ...]:
         """Settings + rationale, parameterised by plugin presence.
 
         ``ExtractTrickplayImagesDuringLibraryScan`` is the only flag
@@ -912,7 +913,7 @@ class JellyfinServer(EmbyApiClient):
             )
 
         return (
-            (
+            RecommendedSetting(
                 "EnableTrickplayImageExtraction",
                 "Trickplay enabled in Jellyfin",
                 True,
@@ -920,21 +921,21 @@ class JellyfinServer(EmbyApiClient):
                 "Without this, Jellyfin ignores this app's previews and deletes them on the next "
                 "library refresh. Keep it on.",
             ),
-            (
+            RecommendedSetting(
                 "SaveTrickplayWithMedia",
                 save_with_media_label,
                 not off_media,
                 "critical",
                 save_with_media_rationale,
             ),
-            (
+            RecommendedSetting(
                 "ExtractTrickplayImagesDuringLibraryScan",
                 "Jellyfin scan-time extraction",
                 scan_ext_recommended,
                 scan_ext_severity,
                 scan_ext_rationale,
             ),
-            (
+            RecommendedSetting(
                 "EnableRealtimeMonitor",
                 "Auto-detect new files (real-time monitoring)",
                 True,
@@ -943,64 +944,6 @@ class JellyfinServer(EmbyApiClient):
                 'so they stay "not in library yet" longer.',
             ),
         )
-
-    def check_settings_health(self) -> list[HealthCheckIssue]:
-        """Return a per-library audit of preview-relevant Jellyfin settings.
-
-        Walks ``/Library/VirtualFolders`` once and emits one
-        :class:`HealthCheckIssue` per (library, mis-set flag) pair.
-        Empty list means all libraries are configured correctly.
-
-        The flags inspected are documented in :meth:`_recommended_settings`
-        — extending the audit means adding a tuple there; check + apply
-        + UI explanation stay in sync automatically.
-        """
-        try:
-            response = self._request("GET", "/Library/VirtualFolders")
-            response.raise_for_status()
-            folders = response.json()
-        except Exception as exc:
-            logger.warning(
-                "Could not load Jellyfin library settings for health check on {!r}: {}. "
-                "Setup Health will report 'unknown' until the server is reachable again.",
-                self.name,
-                exc,
-            )
-            return []
-
-        if not isinstance(folders, list):
-            return []
-
-        issues: list[HealthCheckIssue] = []
-        recommended = self._recommended_settings()
-        for raw in folders:
-            if not isinstance(raw, dict):
-                continue
-            # Issue #237: music/photo/book libraries don't expose the
-            # trickplay flags — skip them before per-flag evaluation.
-            if not is_video_library_folder(raw):
-                continue
-            lib_id = library_folder_id(raw)
-            lib_name = str(raw.get("Name") or "")
-            options = raw.get("LibraryOptions") or {}
-            for flag, label, want, severity, rationale in recommended:
-                current = bool(options.get(flag, False))
-                if current == want:
-                    continue
-                issues.append(
-                    HealthCheckIssue(
-                        library_id=lib_id,
-                        library_name=lib_name,
-                        flag=flag,
-                        label=label,
-                        rationale=rationale,
-                        current=current,
-                        recommended=want,
-                        severity=severity,
-                        fixable=True,
-                    )
-                )
-        return issues
 
     # ------------------------------------------------------------------
     # UX metadata for per-check toggles + tooltips
@@ -1057,30 +1000,8 @@ class JellyfinServer(EmbyApiClient):
         ),
     }
 
-    # Per-flag metadata — structured so the ⓘ popover, the
-    # enable-confirm dialog, and the disable-confirm dialog all read
-    # from the same source of truth. Keys:
-    #
-    #   check_id / docs_anchor — stable identifiers for the API + docs.
-    #   tooltip                — short one-line label (shown inline beside
-    #                            the row; NOT the popover body).
-    #   explanation            — multi-paragraph rich HTML for the ⓘ
-    #                            popover: what / why / what-happens-if-you
-    #                            -flip-it. Covers BOTH directions. Rendered
-    #                            via innerHTML (only server-controlled
-    #                            literals land here — no user input).
-    #   enable_body            — PLAIN-TEXT prose for the "Enable" confirm
-    #                            dialog (no HTML tags — rendered via
-    #                            textContent). Explains what turning the
-    #                            flag ON does and what it costs.
-    #   disable_body           — same for "Disable", PLAIN TEXT. Destructive
-    #                            cases cite the concrete data-loss risk.
-    #   disable_kind           — "type" for data-destructive flips
-    #                            (requires the user to type the exact
-    #                            phrase), "button" otherwise. Defaults
-    #                            to "button".
-    #   disable_phrase         — required typed phrase when
-    #                            disable_kind == "type". Ignored otherwise.
+    # Keys: see ``EmbyishHealthClient._FLAG_METADATA``. ``disable_body_with_plugin`` and ``disable_body_no_plugin``
+    # stand in for ``disable_body`` where the answer depends on the Bridge plugin (``_flag_texts``).
     _FLAG_METADATA: dict[str, dict[str, Any]] = {
         "EnableTrickplayImageExtraction": {
             "check_id": "enable_trickplay",
@@ -1200,151 +1121,13 @@ class JellyfinServer(EmbyApiClient):
             return cls._CONFIRM_ENABLE_TRICKPLAY_OFF["phrase"]
         return None
 
-    def _flag_actions(self, flag: str, current: bool, plugin_installed: bool) -> dict[str, Any]:
-        """Build the ``actions`` blob for a flag row.
-
-        Each action carries ``{action, args, confirm}`` — rendered into
-        the server payload verbatim so the UI's dispatcher is
-        data-driven (no frontend heuristics for which toggles are safe).
-
-        Every enable/disable carries a confirm blob so users always see
-        an explanation of what they're about to do before the POST
-        fires. ``kind`` is "button" for reversible flips and "type" for
-        data-destructive flips (only ``EnableTrickplayImageExtraction →
-        false`` today).
-
-        The plugin-state-dependent disable copy for
-        ``ExtractTrickplayImagesDuringLibraryScan`` is resolved here
-        (the disable is less urgent with the plugin installed).
-        """
-        meta = self._FLAG_METADATA.get(flag, {})
-
-        disable_body = meta.get("disable_body") or ""
-        # Plugin-state-dependent disable body for scan-extraction.
+    def _flag_texts(self, flag: str) -> dict[str, Any]:
+        """Adds the scan-extraction confirm text that fits the plugin state: turning it off matters less with it."""
+        texts = super()._flag_texts(flag)
         if flag == "ExtractTrickplayImagesDuringLibraryScan":
-            if plugin_installed:
-                disable_body = meta.get("disable_body_with_plugin") or disable_body
-            else:
-                disable_body = meta.get("disable_body_no_plugin") or disable_body
-
-        disable_kind = meta.get("disable_kind", "button")
-        disable_phrase = meta.get("disable_phrase", "")
-
-        actions: dict[str, Any] = {}
-        # Only expose the action that would CHANGE state — offering an
-        # "enable" toggle on an already-enabled flag is UX noise.
-        if not current:
-            actions["enable"] = {
-                "action": "apply_flag",
-                "args": {"flag": flag, "value": True},
-                "confirm": {
-                    "kind": "button",
-                    "phrase": "",
-                    "body": meta.get("enable_body") or "",
-                },
-            }
-        if current:
-            actions["disable"] = {
-                "action": "apply_flag",
-                "args": {"flag": flag, "value": False},
-                "confirm": {
-                    "kind": disable_kind,
-                    "phrase": disable_phrase,
-                    "body": disable_body,
-                },
-            }
-        return actions
-
-    def apply_flag_values(self, targets: list[FlagTarget]) -> dict[str, str]:
-        """Set each ``(flag, value)`` pair to its explicit value across libraries.
-
-        Jellyfin's ``/Library/VirtualFolders/LibraryOptions`` is a
-        wholesale replace — we POST the full existing ``LibraryOptions``
-        dict back with just the targeted flags rewritten. Fields we
-        omit revert to their defaults (same pattern as
-        :meth:`apply_recommended_settings`).
-
-        Args:
-            targets: List of ``{flag, value, library_ids}`` rows. When
-                ``library_ids`` is ``None`` or missing, the flag is
-                applied to every library; otherwise only the listed
-                ids are touched.
-
-        Returns:
-            Dict keyed ``"<library_id>:<flag>"`` so the UI can render a
-            per-row outcome.
-        """
-        if not targets:
-            return {}
-
-        per_flag: dict[str, list[FlagTarget]] = {}
-        for target in targets:
-            flag = str(target.get("flag") or "")
-            if not flag:
-                continue
-            per_flag.setdefault(flag, []).append(target)
-
-        def edit(lib_id: str, options: dict) -> list[str]:
-            changed: list[str] = []
-            for flag, target_rows in per_flag.items():
-                # An entry with matching library_ids wins over a
-                # wildcard (library_ids=None) entry.
-                chosen: FlagTarget | None = None
-                for row in target_rows:
-                    lib_ids = row.get("library_ids")
-                    if lib_ids is None:
-                        if chosen is None:
-                            chosen = row
-                    elif lib_id in lib_ids:
-                        chosen = row
-                        break
-                if chosen is None:
-                    continue
-                want = chosen.get("value")
-                # Normalise booleans so "true"/"True" etc. compare right.
-                if isinstance(want, str):
-                    want = want.lower() in ("true", "1", "yes", "on")
-                if bool(options.get(flag, False)) == bool(want):
-                    continue
-                options[flag] = bool(want)
-                changed.append(flag)
-            return changed
-
-        return self._update_video_library_options(edit)
-
-    def apply_recommended_settings(self, flags: list[str] | None = None) -> dict[str, str]:
-        """Flip every mis-set flag to its recommended value across all libraries.
-
-        Args:
-            flags: Restrict to the named flag list, or ``None`` for "every
-                fixable issue currently surfaced by ``check_settings_health``".
-                Names are the API-side flag keys (e.g. ``"EnableRealtimeMonitor"``).
-
-        Returns dict keyed ``"<library_id>:<flag>"`` so the UI can render
-        a per-row outcome ("✓ ok" or "✗ <error>"). Errors fetching the
-        library list collapse to a single ``{"_global": "..."}`` entry.
-
-        Implementation note: Jellyfin's ``/Library/VirtualFolders/LibraryOptions``
-        is a wholesale replace, not a diff — we POST the full existing
-        ``LibraryOptions`` dict back with just the targeted flags
-        rewritten. Any field we omit reverts to its default, which has
-        bitten previous one-off update attempts.
-        """
-        target_flags = set(flags) if flags is not None else None
-        recommended = self._recommended_settings()
-
-        def edit(_lib_id: str, options: dict) -> list[str]:
-            changed: list[str] = []
-            for flag, _label, want, _sev, _rationale in recommended:
-                if target_flags is not None and flag not in target_flags:
-                    continue
-                if bool(options.get(flag, False)) == want:
-                    continue
-                options[flag] = want
-                changed.append(flag)
-            return changed
-
-        return self._update_video_library_options(edit)
+            plugin = "with_plugin" if self._media_preview_bridge_installed else "no_plugin"
+            return {**texts, "disable_body": texts[f"disable_body_{plugin}"]}
+        return texts
 
     # ------------------------------------------------------------------
     # Unified "Previews readiness" probe + auto-fix
@@ -1555,10 +1338,9 @@ class JellyfinServer(EmbyApiClient):
         # whether plugin absence is a real break (any library in Mode A —
         # ``ExtractTrickplayImagesDuringLibraryScan = false`` — requires
         # the plugin to adopt our tiles; without it, scrubbing previews
-        # never render). The library-settings section below reuses the
-        # same ``folders`` payload.
-        folders = self._fetch_library_folders()
-        mode_a_library_names = self._mode_a_library_names(folders)
+        # never render). The library sections below reuse the same read.
+        libraries = self._read_libraries()
+        mode_a_library_names = self._mode_a_library_names(libraries)
         # Off-media mode requires the plugin unconditionally: the app writes
         # tiles into Jellyfin's data folder and the plugin is the only thing
         # that registers them there with the correct ThumbnailCount.
@@ -1585,13 +1367,13 @@ class JellyfinServer(EmbyApiClient):
         if off_media:
             sections.append(self._config_folder_section())
 
-        library_section, library_section_ok = self._library_settings_section(folders, plugin_installed)
+        library_section = self._library_settings_section(libraries)
         sections.append(library_section)
 
         server_section, server_ok = self._server_options_section()
         sections.append(server_section)
 
-        sections.append(self._vendor_extraction_section(plugin_installed))
+        sections.append(self._vendor_extraction_section(plugin_installed, libraries))
 
         scheduled_section = self._scheduled_trickplay_section(plugin_installed)
         if scheduled_section is not None:
@@ -1599,7 +1381,7 @@ class JellyfinServer(EmbyApiClient):
         sched_section_ok = scheduled_section is None or bool(scheduled_section["ok"])
 
         overall_ok = (
-            connection_ok and version_ok and plugin_ok and library_section_ok and server_ok and sched_section_ok
+            connection_ok and version_ok and plugin_ok and library_section["ok"] and server_ok and sched_section_ok
         )
         return {
             "vendor": "jellyfin",
@@ -1607,44 +1389,13 @@ class JellyfinServer(EmbyApiClient):
             "sections": sections,
         }
 
-    def _fetch_library_folders(self) -> Any:
-        """Fetch ``/Library/VirtualFolders``, returning ``[]`` when the probe fails.
-
-        Returns:
-            The decoded JSON payload (normally a list of folder dicts).
-        """
-        try:
-            response = self._request("GET", "/Library/VirtualFolders")
-            response.raise_for_status()
-            folders = response.json()
-        except Exception as exc:
-            logger.debug("Library flags probe failed for {!r}: {}", self.name, exc)
-            folders = []
-        return folders
-
-    def _mode_a_library_names(self, folders: Any) -> list[str]:
-        """Names of video libraries with scan-time trickplay extraction disabled (Mode A).
-
-        Args:
-            folders: Payload from :meth:`_fetch_library_folders`.
-
-        Returns:
-            Library names, in folder order.
-        """
-        mode_a_library_names: list[str] = []
-        if isinstance(folders, list):
-            for raw in folders:
-                if not isinstance(raw, dict):
-                    continue
-                # Issue #237: music/photo libraries don't influence
-                # plugin-required logic — they can't be in Mode A
-                # meaningfully (no video tiles to register).
-                if not is_video_library_folder(raw):
-                    continue
-                options = raw.get("LibraryOptions") or {}
-                if options.get("ExtractTrickplayImagesDuringLibraryScan") is False:
-                    mode_a_library_names.append(str(raw.get("Name") or "").strip() or "library")
-        return mode_a_library_names
+    def _mode_a_library_names(self, libraries: LibraryRead) -> list[str]:
+        """Names of the video libraries with scan-time trickplay extraction off (Mode A), in library order."""
+        return [
+            str(raw.get("Name") or "").strip() or "library"
+            for _lib_id, raw in libraries.folders
+            if library_options(raw).get("ExtractTrickplayImagesDuringLibraryScan") is False
+        ]
 
     def _connection_version_sections(self) -> tuple[list[dict[str, Any]], bool, bool]:
         """Build the ``connection`` and ``version`` sections.
@@ -1652,7 +1403,6 @@ class JellyfinServer(EmbyApiClient):
         Returns:
             ``(sections, connection_ok, version_ok)``.
         """
-        sections: list[dict[str, Any]] = []
         version_value, connection_reason = self._probe_system_version()
         connection_ok = not connection_reason
         version_ok = True
@@ -1660,38 +1410,7 @@ class JellyfinServer(EmbyApiClient):
         if connection_ok:
             version_ok, version_reason = self._check_min_version(version_value)
 
-        sections.append(
-            {
-                "id": "connection",
-                "title": "Connection",
-                "docs_anchor": "connection",
-                "ok": connection_ok,
-                "severity": "critical",
-                "checks": [
-                    {
-                        "id": "reachable",
-                        "label": "Jellyfin reachable",
-                        "docs_anchor": "connection",
-                        "tooltip": "This app can reach Jellyfin and Jellyfin accepted the credentials",
-                        "explanation": (
-                            "<p>This app asked Jellyfin for its system information and got an answer. Every "
-                            "other check on this card depends on it.</p>"
-                            "<p>If it fails, check the URL (<code>localhost</code> inside this container is "
-                            "the container itself, so use the host's IP), that the API key is still valid, "
-                            "and that Jellyfin is running. Fix them in Edit server, Connection tab.</p>"
-                        ),
-                        "ok": connection_ok,
-                        "severity": "critical",
-                        "current": "reachable" if connection_ok else "unreachable",
-                        "recommended": "reachable",
-                        "actions": {},
-                        "reason": connection_reason,
-                        "meta": {},
-                    }
-                ],
-            }
-        )
-
+        sections = [self._connection_section(connection_reason)]
         sections.append(
             {
                 "id": "version",
@@ -2011,89 +1730,6 @@ class JellyfinServer(EmbyApiClient):
             ],
         }
 
-    def _library_settings_section(self, folders: Any, plugin_installed: bool) -> tuple[dict[str, Any], bool]:
-        """Build the per-library per-flag ``library_settings`` section.
-
-        Args:
-            folders: Payload from :meth:`_fetch_library_folders`.
-            plugin_installed: Whether the Bridge plugin is installed.
-
-        Returns:
-            ``(section, library_section_ok)``.
-        """
-        # --- Library settings — per-library per-flag rows ------------
-        # ``folders`` was fetched above (needed for the plugin section's
-        # Mode A detection). Reuse it here instead of hitting Jellyfin twice.
-        recommended = self._recommended_settings()
-        library_checks: list[dict[str, Any]] = []
-
-        library_section_ok = True
-        library_severity = "info"
-        if isinstance(folders, list):
-            for raw in folders:
-                if not isinstance(raw, dict):
-                    continue
-                # Issue #237: skip music/photo/book libraries — they
-                # don't expose the trickplay flags, so emitting per-flag
-                # rows for them tells users to disable settings the host
-                # UI doesn't show.
-                if not is_video_library_folder(raw):
-                    continue
-                lib_id = library_folder_id(raw)
-                lib_name = str(raw.get("Name") or "")
-                options = raw.get("LibraryOptions") or {}
-                for flag, label, want, severity, rationale in recommended:
-                    current = bool(options.get(flag, False))
-                    row_ok = current == want
-                    if not row_ok:
-                        library_section_ok = False
-                        if severity == "critical":
-                            library_severity = "critical"
-                        elif library_severity != "critical":
-                            library_severity = "recommended"
-                    meta = self._FLAG_METADATA.get(flag, {})
-                    actions = self._flag_actions(flag, current, plugin_installed)
-                    # Scope actions to THIS library rather than the wildcard
-                    # so a broken flag on one library doesn't surprise users
-                    # with a server-wide flip.
-                    for key in ("enable", "disable"):
-                        if key in actions:
-                            actions[key]["args"] = {
-                                **actions[key]["args"],
-                                "library_ids": [lib_id] if lib_id else None,
-                            }
-                    library_checks.append(
-                        {
-                            "id": f"{meta.get('check_id', flag)}:{lib_id}",
-                            "label": f"{lib_name or 'library'}: {label}",
-                            "docs_anchor": meta.get("docs_anchor", "library-settings"),
-                            "tooltip": meta.get("tooltip", rationale),
-                            # Rich-HTML multi-paragraph what/why/impact for
-                            # the ⓘ popover. Falls back to tooltip + rationale
-                            # when a flag hasn't been enriched yet so old
-                            # rows still render something.
-                            "explanation": meta.get("explanation")
-                            or f"<p>{meta.get('tooltip', '') or ''}</p><p>{rationale}</p>",
-                            "ok": row_ok,
-                            "severity": severity,
-                            "current": current,
-                            "recommended": want,
-                            "actions": actions,
-                            "reason": None if row_ok else rationale,
-                            "meta": {"flag": flag, "library_id": lib_id, "library_name": lib_name},
-                        }
-                    )
-
-        library_section = {
-            "id": "library_settings",
-            "title": "Library settings",
-            "docs_anchor": "library-settings",
-            "ok": library_section_ok,
-            "severity": library_severity,
-            "checks": library_checks,
-        }
-        return library_section, library_section_ok
-
     def _server_options_section(self) -> tuple[dict[str, Any], bool]:
         """Build the ``server_options`` section (server-wide TrickplayOptions geometry).
 
@@ -2155,34 +1791,16 @@ class JellyfinServer(EmbyApiClient):
         }
         return server_section, server_ok
 
-    def _vendor_extraction_section(self, plugin_installed: bool) -> dict[str, Any]:
+    def _vendor_extraction_section(self, plugin_installed: bool, libraries: LibraryRead) -> dict[str, Any]:
         """Build the advisory ``vendor_extraction`` section.
 
         Args:
             plugin_installed: Whether the Bridge plugin is installed.
+            libraries: The libraries, read once for the whole card.
 
         Returns:
             The section dict.
         """
-        # --- Vendor-side extraction (advisory for Jellyfin) ----------
-        vendor_probe_ok = True
-        vendor_probe_reason = ""
-        try:
-            extraction_status = self.get_vendor_extraction_status()
-        except Exception as exc:
-            logger.debug("Jellyfin preview-generation status probe failed for {!r}: {}", self.name, exc)
-            extraction_status = {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
-            vendor_probe_ok = False
-            vendor_probe_reason = f"Could not read library extraction state: {exc}"
-        stopped = extraction_status.get("stopped_count", 0)
-        extracting = extraction_status.get("extracting_count", 0)
-        if not vendor_probe_ok:
-            vendor_current = "unknown (probe failed)"
-        elif stopped + extracting:
-            vendor_current = f"stopped on {stopped}/{stopped + extracting}"
-        else:
-            vendor_current = "unknown"
-
         # Same plugin-aware rule as the per-library row in
         # ``_recommended_settings``: without the plugin, scan-time
         # extraction is how Jellyfin adopts our tiles, so never offer to
@@ -2238,6 +1856,7 @@ class JellyfinServer(EmbyApiClient):
                 },
             }
 
+        state = self._vendor_extraction_state(libraries)
         return {
             "id": "vendor_extraction",
             "title": "Jellyfin's own preview generation",
@@ -2246,7 +1865,7 @@ class JellyfinServer(EmbyApiClient):
             # severity for this flag. When the probe itself fails we
             # surface that (ok=False, info) so the UI doesn't lie
             # about state we couldn't read.
-            "ok": vendor_probe_ok,
+            "ok": state["ok"],
             "severity": "info",
             "checks": [
                 {
@@ -2258,16 +1877,13 @@ class JellyfinServer(EmbyApiClient):
                         "<p>Whether Jellyfin makes its own trickplay previews during library scans, set for "
                         "every library at once.</p>" + vendor_why
                     ),
-                    "ok": vendor_probe_ok,
+                    **state,
                     "severity": "info",
-                    "current": vendor_current,
                     "recommended": vendor_recommended,
                     # ``recommended`` is a descriptive string, so the JS
                     # direction-picker needs this hint to pick the right key.
                     "fix_action": vendor_fix_action,
-                    "actions": vendor_actions,
-                    "reason": vendor_probe_reason or None,
-                    "meta": extraction_status,
+                    "actions": vendor_actions if state["ok"] else {},
                 }
             ],
         }
@@ -2603,38 +2219,6 @@ class JellyfinServer(EmbyApiClient):
             ("ExtractTrickplayImagesDuringLibraryScan", False),
             ("SaveTrickplayWithMedia", not self._off_media()),
         )
-
-    def get_vendor_extraction_status(self) -> dict[str, int]:
-        """Report per-library vendor-extraction state without writing.
-
-        A library counts as ``stopped`` only when EVERY flag in
-        :meth:`_vendor_extraction_flags` matches its recommended value;
-        if any one is wrong it counts as ``extracting`` (the bulk apply
-        would still touch this library).
-        """
-        try:
-            folders = self._video_library_folders()
-        except Exception as exc:
-            logger.debug("Jellyfin preview-generation status probe failed for {!r}: {}", self.name, exc)
-            return {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
-
-        extracting = stopped = 0
-        for _lib_id, raw in folders:
-            options = raw.get("LibraryOptions") or {}
-            all_recommended = all(
-                bool(options.get(flag, False)) == want for flag, want in self._vendor_extraction_flags()
-            )
-            if all_recommended:
-                stopped += 1
-            else:
-                extracting += 1
-
-        return {
-            "extracting_count": extracting,
-            "stopped_count": stopped,
-            "skipped_count": 0,  # Jellyfin's per-library API never refuses, no skips
-            "total": extracting + stopped,
-        }
 
     def set_vendor_extraction(
         self,

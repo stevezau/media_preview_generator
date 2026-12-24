@@ -19,8 +19,8 @@ from loguru import logger
 
 from ..config.paths import _normalize_prefix
 from ._answer_cache import AnswerCache
-from ._embyish import EmbyApiClient, is_video_library_folder, library_folder_id
-from .base import FlagTarget, HealthCheckIssue, ServerType, WebhookEvent
+from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting, library_options
+from .base import ServerType, WebhookEvent
 
 # Emby's /Packages answer is its whole public plugin catalog (about 1.4 MB), so whether it lists the Bridge plugin is
 # kept per server URL: reused for an hour, and for up to a day while the catalog can't be read.
@@ -31,6 +31,8 @@ CATALOG_KEEP_ON_ERROR_S = 86_400.0
 REGISTRATION_TTL_S = 3_600.0
 REGISTRATION_ERROR_TTL_S = 300.0
 REGISTRATION_TIMEOUT_S = 10
+# The library option for making trickplay during scans. Libraries of an Emby older than 4.8 don't have it.
+_SCAN_TRICKPLAY_FLAG = "ExtractTrickplayImagesDuringLibraryScan"
 # A Bridge marker store with nothing in it (see EmbyServer.get_emby_marker_state).
 NOTHING_STORED: dict[str, Any] = {
     "intro_start_ticks": None,
@@ -71,7 +73,7 @@ def clear_catalog_cache() -> None:
         answers.clear()
 
 
-class EmbyServer(EmbyApiClient):
+class EmbyServer(EmbyishHealthClient):
     """Wrap a single Emby Server in the :class:`MediaServer` interface."""
 
     vendor_name = "Emby"
@@ -415,97 +417,41 @@ class EmbyServer(EmbyApiClient):
 
         def edit(_lib_id: str, options: dict) -> list[str]:
             options["ExtractChapterImagesDuringLibraryScan"] = bool(scan_extraction)
-            # Older Emby libraries never had the trickplay key; adding it would be a stray setting.
-            if "ExtractTrickplayImagesDuringLibraryScan" in options:
-                options["ExtractTrickplayImagesDuringLibraryScan"] = bool(scan_extraction)
+            if self._flag_applies(_SCAN_TRICKPLAY_FLAG, options):
+                options[_SCAN_TRICKPLAY_FLAG] = bool(scan_extraction)
             return ["extraction"]
 
         return self._update_video_library_options(
             edit, library_ids=set(library_ids) if library_ids else None, key_per_flag=False
         )
 
-    # The flag(s) that ``set_vendor_extraction`` flips for Emby. Both are
-    # set to false by the apply path — chapter is the older Emby
-    # mechanism, trickplay is Emby 4.8+. We treat both as
-    # "vendor-stopped" when set to false; a library missing the
-    # trickplay key (older Emby) is considered fine for that flag.
-    _VENDOR_EXTRACTION_FLAGS: tuple[tuple[str, bool], ...] = (
-        ("ExtractChapterImagesDuringLibraryScan", False),
-        ("ExtractTrickplayImagesDuringLibraryScan", False),
-    )
-
-    def get_vendor_extraction_status(self) -> dict[str, int]:
-        """Report per-library vendor-extraction state without writing.
-
-        Same shape as the Jellyfin variant but checks Emby's flag set.
-        Older Emby installs that don't return ``ExtractTrickplayImagesDuringLibraryScan``
-        in their LibraryOptions skip the audit for that flag (the field
-        not being present means the library can't have it on, so it's
-        already at the recommended state by absence).
-        """
-        try:
-            folders = self._video_library_folders()
-        except Exception as exc:
-            logger.debug("Emby preview-generation status probe failed for {!r}: {}", self.name, exc)
-            return {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
-
-        extracting = stopped = 0
-        for _lib_id, raw in folders:
-            options = raw.get("LibraryOptions") or {}
-            all_recommended = True
-            for flag, want in self._VENDOR_EXTRACTION_FLAGS:
-                if flag not in options:
-                    # Older Emby: field not present → can't be wrong.
-                    continue
-                if bool(options.get(flag, False)) != want:
-                    all_recommended = False
-                    break
-            if all_recommended:
-                stopped += 1
-            else:
-                extracting += 1
-
-        return {
-            "extracting_count": extracting,
-            "stopped_count": stopped,
-            "skipped_count": 0,
-            "total": extracting + stopped,
-        }
+    def _vendor_extraction_flags(self) -> tuple[tuple[str, bool], ...]:
+        """The flags ``set_vendor_extraction`` turns off: chapter images, and trickplay where the library has it."""
+        return (
+            ("ExtractChapterImagesDuringLibraryScan", False),
+            (_SCAN_TRICKPLAY_FLAG, False),
+        )
 
     # ------------------------------------------------------------------
     # Per-library settings health check
     # ------------------------------------------------------------------
-    #
-    # Mirrors the JellyfinServer pattern but with Emby's flag set:
-    #
-    # * EnableTrickplayImageExtraction — only present on Emby 4.8+.
-    #   Older Emby uses chapter-image extraction instead, surfaced via
-    #   the separate ExtractChapterImagesDuringLibraryScan flag below.
-    # * ExtractTrickplayImagesDuringLibraryScan — Emby 4.8+ trickplay.
-    # * ExtractChapterImagesDuringLibraryScan — older Emby preview
-    #   pipeline. We turn it off because chapter images aren't what
-    #   our publisher writes; if Emby keeps generating them on scans
-    #   it's wasted CPU regardless of our trickplay output.
-    # * EnableRealtimeMonitor — Emby's "watch the filesystem for new
-    #   files" toggle. Default off; on means new Sonarr/Radarr files
-    #   show up without waiting for a manual scan or our scan-nudge.
 
-    _RECOMMENDED_SETTINGS: tuple[tuple[str, str, bool, str, str], ...] = (
-        (
-            "ExtractTrickplayImagesDuringLibraryScan",
+    _RECOMMENDED_SETTINGS: tuple[RecommendedSetting, ...] = (
+        RecommendedSetting(
+            _SCAN_TRICKPLAY_FLAG,
             "Skip Emby's own trickplay generation",
             False,
             "recommended",
             "This app makes the previews, so Emby making its own during scans is duplicate work and extra CPU.",
         ),
-        (
+        RecommendedSetting(
             "ExtractChapterImagesDuringLibraryScan",
             "Skip Emby's chapter-image extraction",
             False,
             "recommended",
             "This app doesn't use chapter images, so leaving this on makes Emby spend CPU on them every scan.",
         ),
-        (
+        RecommendedSetting(
             "EnableRealtimeMonitor",
             "Auto-detect new files (real-time monitoring)",
             True,
@@ -515,69 +461,17 @@ class EmbyServer(EmbyApiClient):
         ),
     )
 
-    def check_settings_health(self) -> list[HealthCheckIssue]:
-        """Return a per-library audit of preview-relevant Emby settings.
+    def _recommended_settings(self) -> tuple[RecommendedSetting, ...]:
+        return self._RECOMMENDED_SETTINGS
 
-        Walks ``/Library/VirtualFolders`` once and emits one
-        :class:`HealthCheckIssue` per (library, mis-set flag) pair.
-        Empty list means all libraries are configured correctly.
-        Flags are documented in :data:`_RECOMMENDED_SETTINGS`.
-        """
-        try:
-            response = self._request("GET", "/Library/VirtualFolders")
-            response.raise_for_status()
-            folders = response.json()
-        except Exception as exc:
-            logger.warning(
-                "Could not load Emby library settings for health check on {!r}: {}. "
-                "Setup Health will report 'unknown' until the server is reachable again.",
-                self.name,
-                exc,
-            )
-            return []
-
-        if not isinstance(folders, list):
-            return []
-
-        issues: list[HealthCheckIssue] = []
-        for raw in folders:
-            if not isinstance(raw, dict):
-                continue
-            # Issue #237: music/photo/book libraries don't expose the
-            # preview flags — surfacing a HealthCheckIssue against them
-            # tells users to disable a toggle that doesn't exist.
-            if not is_video_library_folder(raw):
-                continue
-            lib_id = library_folder_id(raw)
-            lib_name = str(raw.get("Name") or "")
-            options = raw.get("LibraryOptions") or {}
-            for flag, label, recommended, severity, rationale in self._RECOMMENDED_SETTINGS:
-                # ExtractTrickplayImagesDuringLibraryScan is Emby 4.8+
-                # only — if the older flag is the only one present we
-                # silently skip the modern one (no issue to surface).
-                if flag == "ExtractTrickplayImagesDuringLibraryScan" and flag not in options:
-                    continue
-                current = bool(options.get(flag, False))
-                if current == recommended:
-                    continue
-                issues.append(
-                    HealthCheckIssue(
-                        library_id=lib_id,
-                        library_name=lib_name,
-                        flag=flag,
-                        label=label,
-                        rationale=rationale,
-                        current=current,
-                        recommended=recommended,
-                        severity=severity,
-                        fixable=True,
-                    )
-                )
-        return issues
+    def _flag_applies(self, flag: str, options: dict[str, Any]) -> bool:
+        """False for the trickplay flag where the library has no such option: a missing one can't be set wrong, and
+        writing it would add a stray setting."""
+        return flag != _SCAN_TRICKPLAY_FLAG or flag in options
 
     # Turning these on or off deletes nothing, so every confirm is a plain button.
     _FLAG_METADATA: dict[str, dict[str, Any]] = {
-        "ExtractTrickplayImagesDuringLibraryScan": {
+        _SCAN_TRICKPLAY_FLAG: {
             "check_id": "scan_extraction",
             "docs_anchor": "scan-extraction",
             "tooltip": "Emby's own preview generation during library scans",
@@ -635,83 +529,6 @@ class EmbyServer(EmbyApiClient):
         },
     }
 
-    def _flag_actions(self, flag: str, current: bool) -> dict[str, Any]:
-        """Build ``actions`` blob — expose the toggle that changes state,
-        and attach a button-confirm blob with the enable/disable body so
-        users see what they're about to do before clicking.
-        """
-        meta = self._FLAG_METADATA.get(flag, {})
-        actions: dict[str, Any] = {}
-        if not current:
-            actions["enable"] = {
-                "action": "apply_flag",
-                "args": {"flag": flag, "value": True},
-                "confirm": {
-                    "kind": "button",
-                    "phrase": "",
-                    "body": meta.get("enable_body") or "",
-                },
-            }
-        if current:
-            actions["disable"] = {
-                "action": "apply_flag",
-                "args": {"flag": flag, "value": False},
-                "confirm": {
-                    "kind": "button",
-                    "phrase": "",
-                    "body": meta.get("disable_body") or "",
-                },
-            }
-        return actions
-
-    def apply_flag_values(self, targets: list[FlagTarget]) -> dict[str, str]:
-        """Set each ``(flag, value)`` pair explicitly across libraries.
-
-        Same wholesale-replace pattern as
-        :meth:`apply_recommended_settings` but accepts explicit values
-        so users can flip flags AWAY from the recommended state.
-        Older-Emby libraries that don't expose ``ExtractTrickplayImagesDuringLibraryScan``
-        skip that flag silently (it can't be mis-set if it's not present).
-        """
-        if not targets:
-            return {}
-
-        per_flag: dict[str, list[FlagTarget]] = {}
-        for target in targets:
-            flag = str(target.get("flag") or "")
-            if not flag:
-                continue
-            per_flag.setdefault(flag, []).append(target)
-
-        def edit(lib_id: str, options: dict) -> list[str]:
-            changed: list[str] = []
-            for flag, target_rows in per_flag.items():
-                # Older Emby: skip 4.8+ trickplay flag when the library
-                # can't hold it.
-                if flag == "ExtractTrickplayImagesDuringLibraryScan" and flag not in options:
-                    continue
-                chosen: FlagTarget | None = None
-                for row in target_rows:
-                    lib_ids = row.get("library_ids")
-                    if lib_ids is None:
-                        if chosen is None:
-                            chosen = row
-                    elif lib_id in lib_ids:
-                        chosen = row
-                        break
-                if chosen is None:
-                    continue
-                want = chosen.get("value")
-                if isinstance(want, str):
-                    want = want.lower() in ("true", "1", "yes", "on")
-                if bool(options.get(flag, False)) == bool(want):
-                    continue
-                options[flag] = bool(want)
-                changed.append(flag)
-            return changed
-
-        return self._update_video_library_options(edit)
-
     def previews_readiness(self) -> dict[str, Any]:
         """Unified readiness payload for the Previews readiness card.
 
@@ -731,12 +548,13 @@ class EmbyServer(EmbyApiClient):
         ``overall_ok`` is always True.
         """
         sections, connection_ok = self._connection_version_sections()
+        libraries = self._read_libraries()
 
         marker_sections, markers_section_ok = self._markers_sections()
         sections.extend(marker_sections)
 
-        sections.append(self._library_settings_section())
-        sections.append(self._vendor_extraction_section())
+        sections.append(self._library_settings_section(libraries))
+        sections.append(self._vendor_extraction_section(libraries))
 
         scheduled_section = self._scheduled_trickplay_section()
         if scheduled_section is not None:
@@ -745,10 +563,11 @@ class EmbyServer(EmbyApiClient):
 
         return {
             "vendor": "emby",
-            # Emby library-flag issues are advisory; scheduled-task absence
-            # breaks registration entirely, so it joins overall_ok. So does a
-            # missing markers plugin on a server set to receive markers.
-            "overall_ok": connection_ok and sched_section_ok and markers_section_ok,
+            # Emby library-flag issues are advisory, but settings that
+            # couldn't be read aren't known to be fine. A scheduled task that
+            # can't run breaks registration entirely, so it counts too, as
+            # does a missing markers plugin on a server set to receive markers.
+            "overall_ok": connection_ok and libraries.error is None and sched_section_ok and markers_section_ok,
             "sections": sections,
         }
 
@@ -758,43 +577,8 @@ class EmbyServer(EmbyApiClient):
         Returns:
             ``(sections, connection_ok)``.
         """
-        sections: list[dict[str, Any]] = []
-
         version_value, connection_reason = self._probe_system_version()
-        connection_ok = not connection_reason
-
-        sections.append(
-            {
-                "id": "connection",
-                "title": "Connection",
-                "docs_anchor": "connection",
-                "ok": connection_ok,
-                "severity": "critical",
-                "checks": [
-                    {
-                        "id": "reachable",
-                        "label": "Emby reachable",
-                        "docs_anchor": "connection",
-                        "tooltip": "This app can reach Emby and Emby accepted the credentials",
-                        "explanation": (
-                            "<p>This app asked Emby for its system information and got an answer. Every other "
-                            "check on this card depends on it.</p>"
-                            "<p>If it fails, check the URL (<code>localhost</code> inside this container is "
-                            "the container itself, so use the host's IP), that the API key is still valid, "
-                            "and that Emby is running. Fix them in Edit server, Connection tab.</p>"
-                        ),
-                        "ok": connection_ok,
-                        "severity": "critical",
-                        "current": "reachable" if connection_ok else "unreachable",
-                        "recommended": "reachable",
-                        "actions": {},
-                        "reason": connection_reason,
-                        "meta": {},
-                    }
-                ],
-            }
-        )
-
+        sections = [self._connection_section(connection_reason)]
         sections.append(
             {
                 "id": "version",
@@ -823,7 +607,7 @@ class EmbyServer(EmbyApiClient):
                 ],
             }
         )
-        return sections, connection_ok
+        return sections, not connection_reason
 
     def _markers_sections(self) -> tuple[list[dict[str, Any]], bool]:
         """Build the Intro & Credits ``plugin`` / ``markers`` section, if any applies.
@@ -857,79 +641,18 @@ class EmbyServer(EmbyApiClient):
                 )
         return sections, markers_section_ok
 
-    def _library_settings_section(self) -> dict[str, Any]:
-        """Build the per-library per-flag ``library_settings`` section.
-
-        Returns:
-            The section dict.
-        """
-        library_checks: list[dict[str, Any]] = []
-        library_section_ok = True
-        try:
-            response = self._request("GET", "/Library/VirtualFolders")
-            response.raise_for_status()
-            folders = response.json()
-        except Exception as exc:
-            logger.debug("Library flags probe failed for {!r}: {}", self.name, exc)
-            folders = []
-
-        any_modern_trickplay_flag = False
-        any_libraries_seen = False
-        if isinstance(folders, list):
-            for raw in folders:
-                if not isinstance(raw, dict):
-                    continue
-                # Issue #237: skip music/photo/book libraries — they don't
-                # have video preview flags, so emitting per-flag rows for
-                # them tells users to disable settings that don't exist.
-                if not is_video_library_folder(raw):
-                    continue
-                any_libraries_seen = True
-                lib_id = library_folder_id(raw)
-                lib_name = str(raw.get("Name") or "")
-                options = raw.get("LibraryOptions") or {}
-                if "ExtractTrickplayImagesDuringLibraryScan" in options:
-                    any_modern_trickplay_flag = True
-                for flag, label, recommended, severity, rationale in self._RECOMMENDED_SETTINGS:
-                    if flag == "ExtractTrickplayImagesDuringLibraryScan" and flag not in options:
-                        continue
-                    current = bool(options.get(flag, False))
-                    row_ok = current == recommended
-                    if not row_ok:
-                        library_section_ok = False
-                    meta = self._FLAG_METADATA.get(flag, {})
-                    actions = self._flag_actions(flag, current)
-                    for key in ("enable", "disable"):
-                        if key in actions:
-                            actions[key]["args"] = {
-                                **actions[key]["args"],
-                                "library_ids": [lib_id] if lib_id else None,
-                            }
-                    library_checks.append(
-                        {
-                            "id": f"{meta.get('check_id', flag)}:{lib_id}",
-                            "label": f"{lib_name or 'library'}: {label}",
-                            "docs_anchor": meta.get("docs_anchor", "library-settings"),
-                            "tooltip": meta.get("tooltip", rationale),
-                            "explanation": meta.get("explanation")
-                            or f"<p>{meta.get('tooltip', '') or ''}</p><p>{rationale}</p>",
-                            "ok": row_ok,
-                            "severity": severity,
-                            "current": current,
-                            "recommended": recommended,
-                            "actions": actions,
-                            "reason": None if row_ok else rationale,
-                            "meta": {"flag": flag, "library_id": lib_id, "library_name": lib_name},
-                        }
-                    )
-
+    def _library_settings_section(self, libraries: LibraryRead) -> dict[str, Any]:
+        """The shared section, plus a note on an Emby whose libraries have no trickplay option."""
+        section = super()._library_settings_section(libraries)
         # Emby <4.8 doesn't expose ExtractTrickplayImagesDuringLibraryScan
         # at all. Silently skipping the check (line above) made libraries
         # show fewer rows on older Embys with no explanation — users
         # wondered if a config change had eaten the row. Surface a single
         # info note so the gap is intentional and visible.
-        if any_libraries_seen and not any_modern_trickplay_flag:
-            library_checks.append(
+        if libraries.folders and not any(
+            _SCAN_TRICKPLAY_FLAG in library_options(raw) for _id, raw in libraries.folders
+        ):
+            section["checks"].append(
                 {
                     "id": "trickplay_flag_unavailable",
                     "label": "Emby's trickplay setting is not available",
@@ -947,38 +670,53 @@ class EmbyServer(EmbyApiClient):
                     "recommended": None,
                     "actions": {},
                     "reason": None,
-                    "meta": {"flag": "ExtractTrickplayImagesDuringLibraryScan"},
+                    "meta": {"flag": _SCAN_TRICKPLAY_FLAG},
                 }
             )
+        return section
 
-        return {
-            "id": "library_settings",
-            "title": "Library settings",
-            "docs_anchor": "library-settings",
-            "ok": library_section_ok,
-            "severity": "recommended" if not library_section_ok else "info",
-            "checks": library_checks,
-        }
-
-    def _vendor_extraction_section(self) -> dict[str, Any]:
+    def _vendor_extraction_section(self, libraries: LibraryRead) -> dict[str, Any]:
         """Build the ``vendor_extraction`` section.
+
+        Args:
+            libraries: The libraries, read once for the whole card.
 
         Returns:
             The section dict.
         """
-        try:
-            extraction_status = self.get_vendor_extraction_status()
-        except Exception as exc:
-            logger.debug("Emby preview-generation status probe failed for {!r}: {}", self.name, exc)
-            extraction_status = {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
-        stopped = extraction_status.get("stopped_count", 0)
-        extracting = extraction_status.get("extracting_count", 0)
-        vendor_current = f"stopped on {stopped}/{stopped + extracting}" if (stopped + extracting) else "unknown"
+        actions = {
+            "disable": {
+                "action": "set_vendor_extraction",
+                "args": {"scan_extraction": False},
+                "confirm": {
+                    "kind": "button",
+                    "phrase": "",
+                    "body": (
+                        "Stops Emby making its own trickplay previews and chapter images during "
+                        "library scans, in all libraries. Existing previews are kept."
+                    ),
+                },
+            },
+            "enable": {
+                "action": "set_vendor_extraction",
+                "args": {"scan_extraction": True},
+                "confirm": {
+                    "kind": "button",
+                    "phrase": "",
+                    "body": (
+                        "Lets Emby make its own previews during library scans again, in all "
+                        "libraries. That is duplicate CPU work and loses no data. Only turn it on "
+                        "if you plan to stop using this app for Emby previews."
+                    ),
+                },
+            },
+        }
+        state = self._vendor_extraction_state(libraries)
         return {
             "id": "vendor_extraction",
             "title": "Emby's own preview generation",
             "docs_anchor": "vendor-extraction",
-            "ok": True,
+            "ok": state["ok"],
             "severity": "info",
             "checks": [
                 {
@@ -991,39 +729,10 @@ class EmbyServer(EmbyApiClient):
                         "scans, in every library at once.</p>"
                         "<p>Turn it off. This app makes the previews, so Emby's copy is duplicate CPU work.</p>"
                     ),
-                    "ok": True,
+                    **state,
                     "severity": "info",
-                    "current": vendor_current,
                     "recommended": "stopped",
-                    "actions": {
-                        "disable": {
-                            "action": "set_vendor_extraction",
-                            "args": {"scan_extraction": False},
-                            "confirm": {
-                                "kind": "button",
-                                "phrase": "",
-                                "body": (
-                                    "Stops Emby making its own trickplay previews and chapter images during "
-                                    "library scans, in all libraries. Existing previews are kept."
-                                ),
-                            },
-                        },
-                        "enable": {
-                            "action": "set_vendor_extraction",
-                            "args": {"scan_extraction": True},
-                            "confirm": {
-                                "kind": "button",
-                                "phrase": "",
-                                "body": (
-                                    "Lets Emby make its own previews during library scans again, in all "
-                                    "libraries. That is duplicate CPU work and loses no data. Only turn it on "
-                                    "if you plan to stop using this app for Emby previews."
-                                ),
-                            },
-                        },
-                    },
-                    "reason": None,
-                    "meta": extraction_status,
+                    "actions": actions if state["ok"] else {},
                 }
             ],
         }
@@ -1118,32 +827,6 @@ class EmbyServer(EmbyApiClient):
             "severity": sched_section_severity,
             "checks": [sched_check],
         }
-
-    def apply_recommended_settings(self, flags: list[str] | None = None) -> dict[str, str]:
-        """Flip mis-set Emby library flags to their recommended values.
-
-        Same wholesale-replace pattern as the Jellyfin variant
-        (``/Library/VirtualFolders/LibraryOptions`` is a full POST
-        of the existing options block with just our targeted flags
-        rewritten — fields we omit revert to their defaults).
-        Returns dict keyed ``"<library_id>:<flag>"``.
-        """
-        target_flags = set(flags) if flags is not None else None
-
-        def edit(_lib_id: str, options: dict) -> list[str]:
-            changed: list[str] = []
-            for flag, _label, recommended, _sev, _rationale in self._RECOMMENDED_SETTINGS:
-                if target_flags is not None and flag not in target_flags:
-                    continue
-                if flag == "ExtractTrickplayImagesDuringLibraryScan" and flag not in options:
-                    continue
-                if bool(options.get(flag, False)) == recommended:
-                    continue
-                options[flag] = recommended
-                changed.append(flag)
-            return changed
-
-        return self._update_video_library_options(edit)
 
     def parse_webhook(
         self,
