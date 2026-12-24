@@ -1068,7 +1068,9 @@ How a file is decided:
   database, or a server's own marker. IntroDB and TheIntroDB count as one source.
 - When season audio and an online database both have the titles but don't agree on where they end, the intro is the part
   both cover. That part has to be at least 20 seconds long, or 10 when the show's name is on screen in season audio's
-  intro. With the name on screen and a season audio intro under 10 seconds, the listing has to cover all of it.
+  intro. With the name on screen and a season audio intro under 10 seconds, the listing has to cover all of it. When
+  one of your servers has its own intro marker, that part isn't written: the other rules here decide, or the server
+  keeps its marker.
 - Online databases sometimes list the recap or a scene as the intro. When season audio hears the titles somewhere else
   and no two sources agree, season audio's intro is used if one of these is true:
   - the show's name is on screen during it, or in the 2 seconds after it;

@@ -27,7 +27,7 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 23
+DECIDE_RULES_VERSION = 24
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
@@ -1686,7 +1686,8 @@ def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionConte
     apart to agree: the part they share, at least ``MIN_ONLINE_INTRO_AT_START_MS`` long, or ``MIN_SHORT_OPENING_MS`` (or
     all of season audio's) with the show's name on screen in season audio's. People leave a cast card or a fade out of the titles, and season
     audio stops where a season's episodes stop sounding alike. Whichever of the two is right, what they share lies
-    inside the titles. A server's own marker isn't such a source: with nothing written, its intro stays as it is.
+    inside the titles. A server's own marker isn't such a source, and nothing is decided where a server has one: with
+    nothing written, that marker stays as it is.
 
     Args:
         mtype: The marker type (only intros are decided so).
@@ -1698,12 +1699,14 @@ def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionConte
     """
     if mtype is not MarkerType.INTRO or ctx.publish_when != "medium":
         return None
+    if any(c.source is Source.SERVER_MARKERS for c in sane):
+        return None
     shared = []
     for audio in (c for c in sane if c.source is Source.SEASON_AUDIO):
         least_ms = MIN_ONLINE_INTRO_AT_START_MS
         if audio.shows_name:  # a title card can be shorter: then all of it must be listed
             least_ms = min(MIN_SHORT_OPENING_MS, resolve_end_ms(audio, ctx.duration_ms) - audio.start_ms)
-        for other in (c for c in sane if _group(c) != _group(audio) and c.source is not Source.SERVER_MARKERS):
+        for other in (c for c in sane if _group(c) != _group(audio)):
             spans = [(c.start_ms, resolve_end_ms(c, ctx.duration_ms)) for c in (audio, other)]
             start, end = max(a for a, _ in spans), min(b for _, b in spans)
             if end - start >= least_ms:
