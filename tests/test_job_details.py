@@ -10,6 +10,8 @@ import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
 from media_preview_generator.markers.titles import TITLE_CACHE
+from media_preview_generator.servers.base import PHOTO_LIBRARY_KIND
+from media_preview_generator.servers.ownership import find_library_matches, webhook_path_candidates
 from media_preview_generator.web.job_details import (
     job_file_list,
     job_file_paths,
@@ -534,13 +536,15 @@ class TestCompiledLibraryScope:
             "/",
         ],
     )
-    def test_compiled_matching_preserves_alias_overlap_unicode_and_server_semantics(self, path):
+    def test_compiled_matching_gives_what_the_ownership_rule_gives(self, path):
         from media_preview_generator.web import job_details
 
         server = _server(
             "plex",
             "plex",
             [
+                # Listed first, yet matched after the TV library on the same folder.
+                {"id": "5", "name": "Photos", "remote_paths": ["/plex/tv"], "kind": PHOTO_LIBRARY_KIND},
                 {"id": "1", "name": "TV", "remote_paths": ["/plex/tv", "D:\\TV"]},
                 {"id": "2", "name": "4K", "remote_paths": ["/plex/tv/4k"], "enabled": False},
                 {"id": "3", "name": "Unicode", "remote_paths": ["/media/café"]},
@@ -554,9 +558,9 @@ class TestCompiledLibraryScope:
         configs = saved_server_configs(
             [server, {**server, "id": "peer", "type": "jellyfin"}, {**server, "id": "off", "enabled": False}]
         )
-        assert job_details._library_matches(path, configs, job_details._library_index(configs)) == (
-            job_details._library_matches(path, configs)
-        )
+        held = (find_library_matches(candidate, configs) for candidate in webhook_path_candidates(path, configs))
+        expected = next((matches for matches in held if matches), [])
+        assert job_details._library_matches(path, configs, job_details._library_index(configs)) == expected
 
 
 class TestActiveJobsFilter:

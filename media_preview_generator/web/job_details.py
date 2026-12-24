@@ -13,8 +13,8 @@ from collections.abc import Iterable, Sequence
 from loguru import logger
 
 from ..job_kinds import JOB_KIND_PREVIEWS
-from ..servers.base import ServerConfig
-from ..servers.ownership import OwnershipMatch, apply_path_mappings, find_library_matches, webhook_path_candidates
+from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig
+from ..servers.ownership import OwnershipMatch, apply_path_mappings, webhook_path_candidates
 from ..servers.registry import server_config_from_dict
 from .jobs import Job, JobStatus, is_user_visible_job
 
@@ -229,12 +229,13 @@ def job_library_scope(
 
 
 def _library_index(configs: Sequence[ServerConfig]) -> LibraryIndex:
-    """Translate library roots once instead of repeating that work for every file."""
+    """Translate library roots once instead of repeating that work for every file, in the order
+    ``ownership.find_library_matches`` gives: by server, photo libraries last."""
     index: LibraryIndex = []
     for server in configs:
         if not server.enabled:
             continue
-        for library in server.libraries:
+        for library in sorted(server.libraries, key=lambda library: library.kind == PHOTO_LIBRARY_KIND):
             prefixes = []
             for remote in library.remote_paths:
                 if not (remote or "").strip():
@@ -247,16 +248,14 @@ def _library_index(configs: Sequence[ServerConfig]) -> LibraryIndex:
     return index
 
 
-def _library_matches(path: str, configs: list[ServerConfig], index: LibraryIndex | None = None) -> list[OwnershipMatch]:
+def _library_matches(path: str, configs: list[ServerConfig], index: LibraryIndex) -> list[OwnershipMatch]:
     """The libraries holding a file, whether the path is this app's or the sender's (Sonarr's ``/data/...``): the
     first of its local forms (``webhook_path_candidates``) that any library holds."""
-    if index is not None:
-        matches = _indexed_matches(path, index)
-        if matches:
-            return matches
-    candidates = webhook_path_candidates(path, configs)
-    for candidate in candidates if index is None else candidates[1:]:
-        matches = find_library_matches(candidate, configs) if index is None else _indexed_matches(candidate, index)
+    matches = _indexed_matches(path, index)
+    if matches:
+        return matches
+    for candidate in webhook_path_candidates(path, configs)[1:]:
+        matches = _indexed_matches(candidate, index)
         if matches:
             return matches
     return []
