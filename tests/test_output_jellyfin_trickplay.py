@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import errno
 import os
+import shutil
 import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -287,35 +288,6 @@ class TestPublish:
         assert sheets_dir.is_dir()
         assert not staging_dir.exists()
 
-    def test_fallback_on_rename_failure(self, tmp_path):
-        """If os.rename raises OSError (exotic filesystems — FUSE, SMB,
-        overlayfs), the adapter falls back to the legacy in-place write
-        rather than losing the publish entirely. Users see a warning in
-        the logs but tiles still land."""
-        frame_dir = tmp_path / "frames"
-        _populate_frames(frame_dir, count=5)
-
-        media_file = tmp_path / "F.mkv"
-        media_file.write_bytes(b"")
-
-        adapter = JellyfinTrickplayAdapter(width=320)
-        bundle = _make_bundle(str(media_file), frame_dir, frame_count=5)
-        sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
-
-        def _always_fail(src, dst):
-            raise OSError("simulated exotic filesystem")
-
-        with patch(
-            "media_preview_generator.output.jellyfin_trickplay.os.rename",
-            side_effect=_always_fail,
-        ):
-            adapter.publish(bundle, [sheet0], item_id=None)
-
-        # Fallback wrote in-place — final dir exists with sheet 0.
-        sheets_dir = tmp_path / "F.trickplay" / "320 - 10x10"
-        assert sheets_dir.is_dir()
-        assert (sheets_dir / "0.jpg").is_file()
-
     def test_empty_frame_dir_raises(self, tmp_path):
         frame_dir = tmp_path / "empty_frames"
         frame_dir.mkdir()
@@ -356,6 +328,176 @@ class TestPublish:
         with Image.open(sheets[0]) as sheet:
             # Tile size = first frame's size = 320x180.
             assert sheet.size == (3200, 1800)
+
+
+class TestFolderRenameRefused:
+    """Some filesystems (pooled disks, network shares) refuse to rename a folder. The finished sheets are then copied in.
+
+    Whatever goes wrong on that path, the previous set stays complete or reads as missing, and nothing hidden is left
+    beside the video.
+    """
+
+    PRIOR = {"0.jpg": b"prior 0", "1.jpg": b"prior 1", "2.jpg": b"prior 2"}
+
+    @pytest.fixture
+    def media_file(self, tmp_path) -> Path:
+        media_file = tmp_path / "media" / "Foo.mkv"
+        media_file.parent.mkdir()
+        media_file.write_bytes(b"film")
+        return media_file
+
+    @pytest.fixture
+    def sheets_dir(self, media_file) -> Path:
+        return media_file.parent / "Foo.trickplay" / "320 - 10x10"
+
+    @pytest.fixture
+    def prior(self, sheets_dir) -> Path:
+        sheets_dir.mkdir(parents=True)
+        for name, data in self.PRIOR.items():
+            (sheets_dir / name).write_bytes(data)
+        return sheets_dir
+
+    @staticmethod
+    def _publish(tmp_path, media_file) -> None:
+        """Publish two sheets (101 frames)."""
+        _populate_frames(tmp_path / "frames", count=101)
+        bundle = _make_bundle(str(media_file), tmp_path / "frames", frame_count=101)
+        adapter = JellyfinTrickplayAdapter(width=320)
+        adapter.publish(bundle, adapter.compute_output_paths(bundle, None, item_id=None))
+
+    @staticmethod
+    def _refuse_renames(monkeypatch, *, calls: tuple[int, ...] | None = None, code: int = errno.EXDEV) -> None:
+        """Make ``os.rename`` fail: always, or only on the given calls (1: old set aside, 2: new in, 3: old back)."""
+        real, seen = os.rename, []
+
+        def rename(src, dst):
+            seen.append(src)
+            if calls is None or len(seen) in calls:
+                raise OSError(code, os.strerror(code), str(src))
+            return real(src, dst)
+
+        monkeypatch.setattr(os, "rename", rename)
+
+    @staticmethod
+    def _fail_second(monkeypatch, module, name: str, code: int = errno.ENOSPC) -> None:
+        """Make the second call of ``module.name`` fail."""
+        real, seen = getattr(module, name), []
+
+        def call(src, dst, **kwargs):
+            seen.append(src)
+            if len(seen) == 2:
+                raise OSError(code, os.strerror(code), str(dst))
+            return real(src, dst, **kwargs)
+
+        monkeypatch.setattr(module, name, call)
+
+    @staticmethod
+    def _contents(folder: Path) -> dict[str, bytes]:
+        return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+    @pytest.mark.parametrize("refused", [None, (2,)], ids=["every-rename", "only-the-new-set"])
+    def test_new_sheets_replace_the_whole_prior_set(self, tmp_path, monkeypatch, media_file, prior, refused):
+        (prior / ".7.jpg.new").write_bytes(b"left by a copy that was killed")
+        self._refuse_renames(monkeypatch, calls=refused)
+
+        self._publish(tmp_path, media_file)
+
+        assert sorted(self._contents(prior)) == ["0.jpg", "1.jpg"]
+        for sheet_path in prior.iterdir():
+            with Image.open(sheet_path) as sheet:
+                assert sheet.size == (3200, 1800)
+        assert sorted(p.name for p in media_file.parent.iterdir()) == ["Foo.mkv", "Foo.trickplay"]
+
+    def test_first_publish_lands_too(self, tmp_path, monkeypatch, media_file, sheets_dir):
+        self._refuse_renames(monkeypatch)
+
+        self._publish(tmp_path, media_file)
+
+        assert sorted(self._contents(sheets_dir)) == ["0.jpg", "1.jpg"]
+        assert sorted(p.name for p in media_file.parent.iterdir()) == ["Foo.mkv", "Foo.trickplay"]
+
+    @pytest.mark.parametrize("refused", [None, (2,)], ids=["every-rename", "only-the-new-set"])
+    def test_a_full_disk_while_copying_keeps_the_prior_set(self, tmp_path, monkeypatch, media_file, prior, refused):
+        self._refuse_renames(monkeypatch, calls=refused)
+        self._fail_second(monkeypatch, shutil, "copyfile")
+
+        with pytest.raises(OSError, match="No space left"):
+            self._publish(tmp_path, media_file)
+
+        assert self._contents(prior) == self.PRIOR
+        assert sorted(p.name for p in media_file.parent.iterdir()) == ["Foo.mkv", "Foo.trickplay"]
+
+    def test_a_first_publish_that_fails_leaves_the_media_folder_as_it_was(self, tmp_path, monkeypatch, media_file):
+        self._refuse_renames(monkeypatch)
+        self._fail_second(monkeypatch, shutil, "copyfile")
+
+        with pytest.raises(OSError, match="No space left"):
+            self._publish(tmp_path, media_file)
+
+        assert [p.name for p in media_file.parent.iterdir()] == ["Foo.mkv"]
+
+    @pytest.mark.parametrize("noted", [True, False], ids=["old-note", "no-note"])
+    def test_a_swap_cut_short_between_sheets_is_not_taken_for_a_preview(
+        self, tmp_path, monkeypatch, media_file, prior, noted
+    ):
+        from media_preview_generator.output.journal import outputs_fresh_for_source, write_meta
+
+        sheet0 = prior / "0.jpg"
+        if noted:
+            write_meta([sheet0], str(media_file))
+        assert outputs_fresh_for_source([sheet0], str(media_file))
+        self._refuse_renames(monkeypatch)
+        self._fail_second(monkeypatch, os, "replace")
+
+        with pytest.raises(OSError, match="No space left"):
+            self._publish(tmp_path, media_file)
+
+        assert not sheet0.exists()
+        assert not outputs_fresh_for_source([sheet0], str(media_file))
+        assert not [p.name for p in prior.iterdir() if p.name.startswith(".")]
+        assert sorted(p.name for p in media_file.parent.iterdir()) == ["Foo.mkv", "Foo.trickplay"]
+
+    def test_the_only_copy_of_the_prior_set_is_kept_when_it_cannot_be_put_back(
+        self, tmp_path, monkeypatch, media_file, prior
+    ):
+        self._refuse_renames(monkeypatch, calls=(2, 3))
+        self._fail_second(monkeypatch, shutil, "copyfile")
+
+        with pytest.raises(OSError, match="No space left"):
+            self._publish(tmp_path, media_file)
+
+        set_aside = media_file.parent / ".Foo.trickplay.old"
+        assert self._contents(set_aside) == self.PRIOR
+        assert not (media_file.parent / ".Foo.trickplay.staging").exists()
+
+        # The next publish that gets as far as a finished set clears it.
+        monkeypatch.undo()
+        self._publish(tmp_path, media_file)
+        assert sorted(self._contents(prior)) == ["0.jpg", "1.jpg"]
+        assert sorted(p.name for p in media_file.parent.iterdir()) == ["Foo.mkv", "Foo.trickplay"]
+
+    def test_a_folder_this_app_may_not_change_gets_the_permission_advice(
+        self, tmp_path, monkeypatch, media_file, prior
+    ):
+        self._refuse_renames(monkeypatch, code=errno.EACCES)
+
+        def refuse_copy(src, dst, **kwargs):
+            raise OSError(errno.EACCES, os.strerror(errno.EACCES), str(dst))
+
+        monkeypatch.setattr(shutil, "copyfile", refuse_copy)
+        messages: list[str] = []
+        sink_id = logger.add(lambda msg: messages.append(str(msg)), level="ERROR", format="{message}")
+        try:
+            with pytest.raises(PermissionError):
+                self._publish(tmp_path, media_file)
+        finally:
+            logger.remove(sink_id)
+
+        assert self._contents(prior) == self.PRIOR
+        assert sorted(p.name for p in media_file.parent.iterdir()) == ["Foo.mkv", "Foo.trickplay"]
+        assert len(messages) == 1, messages
+        assert str(prior) in messages[0]
+        assert "permission denied" in messages[0] and "PUID and PGID" in messages[0]
 
 
 class TestTileWidthMatchesTheRegisteredWidth:
