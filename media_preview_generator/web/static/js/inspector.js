@@ -111,8 +111,10 @@
         season: null,
         seasonError: '',
         seasonSeq: 0,
-        publishing: false,
-        busy: '',
+        // The action in flight on the open file, and the season publish: an object of its own for each, so a finished
+        // one clears only itself (the same file can be left and opened again meanwhile).
+        publishing: null,
+        busy: null,
         job: null,
     };
     const exactCache = new Map();
@@ -711,6 +713,8 @@
         state.season = null;
         state.seasonError = '';
         state.job = null;
+        state.busy = null;
+        state.publishing = null;
         timeline = null;
         exactCache.clear();
         exactDone.clear();
@@ -1206,7 +1210,7 @@
             ? 'Send this app\'s Intro & Credits markers for this file to its servers, replacing the ones they detected themselves? The file is read again as a job. You can switch back from this menu.'
             : 'Go back to each server\'s setting for this file? Markers already sent stay until the next job.';
         return confirmReset(text, on ? 'Use this app\'s markers' : 'Keep the server\'s markers', function () {
-            return runReset('use-ours', '/api/markers/item/use-ours', { path: state.path, on: on }, 'change which markers this file uses', function () {
+            return runReset('/api/markers/item/use-ours', { path: state.path, on: on }, 'change which markers this file uses', function () {
                 toast('Intro & Credits', on ? 'Pending. This page updates when the job finishes.' : 'Each server\'s own setting applies to this file again.', 'success');
             });
         });
@@ -1216,7 +1220,7 @@
         const name = server.server_name;
         const text = `Delete ${name}'s own Intro & Credits markers for this file? Markers this app sent stay. The file is read again as a job. ${name} may detect its own again the next time it analyses the file.`;
         return confirmReset(text, 'Remove markers', function () {
-            return runReset('remove-markers', '/api/markers/item/remove-server-markers', { path: state.path, server_id: server.server_id }, `remove ${name}'s markers`, function (data) {
+            return runReset('/api/markers/item/remove-server-markers', { path: state.path, server_id: server.server_id }, `remove ${name}'s markers`, function (data) {
                 (data.results || []).forEach(function (r) { toast(r.server_name, r.message, r.removed && r.removed.length ? 'success' : 'warning'); });
             });
         });
@@ -1225,7 +1229,7 @@
     function askForget() {
         const text = 'Clear everything this app found for this file, including markers you adjusted or locked? Servers keep their current markers until the file is read again, which starts now as a job.';
         return confirmReset(text, 'Clear', function () {
-            return runReset('forget', '/api/markers/item/forget', { path: state.path }, 'clear what this app found', function () {
+            return runReset('/api/markers/item/forget', { path: state.path }, 'clear what this app found', function () {
                 toast('Intro & Credits', 'Pending. This page updates when the job finishes.', 'success');
             });
         });
@@ -1235,7 +1239,7 @@
         const names = existingPreviews().map(function (p) { return p.server_name; });
         const text = `Delete this file's preview on ${joinWith(names, 'and')}? Only previews made by this app are removed. Nothing is made again until the next job.`;
         return confirmReset(text, 'Delete preview', function () {
-            return runReset('delete-preview', '/api/inspector/delete-preview', { path: state.path }, 'delete the preview', function (data) {
+            return runReset('/api/inspector/delete-preview', { path: state.path }, 'delete the preview', function (data) {
                 (data.results || []).forEach(function (r) { toast(r.server_name, r.message, r.status === 'failed' ? 'danger' : (r.status === 'deleted' ? 'success' : 'warning')); });
             });
         });
@@ -1248,9 +1252,10 @@
     }
 
     // The redetect() pattern: busy while the request runs, a job banner from its job_id, then the file is read again.
-    async function runReset(kind, url, body, failure, onDone) {
+    async function runReset(url, body, failure, onDone) {
         const path = state.path;
-        state.busy = kind;
+        const action = {};
+        state.busy = action;
         render();
         let jobId = null;
         try {
@@ -1260,7 +1265,7 @@
         } catch (e) {
             showFailure(failure, e);
         }
-        state.busy = '';
+        if (state.busy === action) state.busy = null;
         if (state.path !== path) return;
         await loadFile();
         if (jobId && state.path === path && !state.job) {
@@ -2662,7 +2667,7 @@
         const publish = button(state.publishing ? 'Publishing…' : `Publish ${counts.ready || 0} to ${on} server${on === 1 ? '' : 's'}`,
             'btn insp-btn is-strong', publishSeason);
         publish.id = 'inspPublishSeason';
-        publish.disabled = state.publishing || !counts.ready || !on;
+        publish.disabled = !!state.publishing || !counts.ready || !on;
         acts.appendChild(withInfo(publish, TIPS.publish));
         head.append(titles, acts);
         card.appendChild(head);
@@ -2691,7 +2696,8 @@
 
     async function publishSeason() {
         const path = state.path;
-        state.publishing = true;
+        const action = {};
+        state.publishing = action;
         render();
         try {
             const data = await sendJson('POST', '/api/markers/season/publish', { path: path });
@@ -2702,7 +2708,7 @@
         } catch (e) {
             showFailure('publish the season', e);
         }
-        state.publishing = false;
+        if (state.publishing === action) state.publishing = null;
         if (state.path === path) render();
     }
 
@@ -3878,7 +3884,8 @@
     // Both answer after an await: the job banner is only set when the file it was asked for is still the one open.
     async function regenerate() {
         const path = state.path;
-        state.busy = 'regenerate';
+        const action = {};
+        state.busy = action;
         render();
         try {
             const job = await sendJson('POST', '/api/jobs/manual', { file_paths: [path], force_regenerate: true, priority: 1 });
@@ -3889,13 +3896,14 @@
         } catch (e) {
             showFailure('regenerate the preview', e);
         }
-        state.busy = '';
+        if (state.busy === action) state.busy = null;
         render();
     }
 
     async function redetect() {
         const path = state.path;
-        state.busy = 'redetect';
+        const action = {};
+        state.busy = action;
         render();
         try {
             const data = await sendJson('POST', '/api/markers/item/redetect', { path: path });
@@ -3906,7 +3914,7 @@
         } catch (e) {
             showFailure('check Intro & Credits', e);
         }
-        state.busy = '';
+        if (state.busy === action) state.busy = null;
         render();
     }
 
