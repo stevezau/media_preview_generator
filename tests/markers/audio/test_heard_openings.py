@@ -1200,8 +1200,9 @@ class TestIntroListedAfter35Percent:
     def test_a_long_files_titles_past_its_fingerprinted_start_are_heard(self, late):
         duration_ms = 4_200_000
         season_ = late(_whole(_everywhere(1020.0), duration_ms=duration_ms), duration_ms=duration_ms)
-        season_.lists(1, 2, 3, 4, at_s=(1020.0, 1110.0))
-        season_.detect()
+        season_.lists(1, 2, 3, 4, at_s=(1010.0, 1110.0))
+        audio = season_.detect()
+        assert {path for path, _span in audio.stretches} == set(season_.paths)
         # Before 35% of the file the usual rules decide: the part the listing and the sound share.
         assert season_.intro() == [(1020, 1110)]
 
@@ -1214,18 +1215,15 @@ class TestIntroListedAfter35Percent:
         assert before_listening and before_listening[0][1] < 470
         assert season_.intro() == [(390, 490)]
 
-    def test_the_same_season_in_another_order_ends_the_same(self, late):
-        def run(order):
-            season_ = late()
-            season_.lists(1, 2, 3, 4, at_s=(603.0, 690.0))
-            for _pass in range(2):
-                for number in order:
-                    if season_.due(number) or _pass == 0:
-                        season_.detect(number)
-            return [season_.intro(number) for number in (1, 2, 3, 4)]
-
-        first = run((1, 2, 3, 4))
-        assert first == [[(600, 700)]] * 4
+    @pytest.mark.parametrize("order", [(1, 2, 3, 4), (4, 3, 2, 1), (2, 4, 1, 3)])
+    def test_the_same_season_in_another_order_ends_the_same(self, late, order):
+        season_ = late()
+        season_.lists(1, 2, 3, 4, at_s=(603.0, 690.0))
+        for pass_ in range(2):
+            for number in order:
+                if pass_ == 0 or season_.due(number):
+                    season_.detect(number)
+        assert [season_.intro(number) for number in (1, 2, 3, 4)] == [[(600, 700)]] * 4
 
 
 class TestAShortTitleSoundMostOfTheSeasonPlays:
@@ -1233,14 +1231,14 @@ class TestAShortTitleSoundMostOfTheSeasonPlays:
 
     SIX = tuple(f"Show - S01E0{n}" for n in range(1, 7))
 
-    def _answer(self, late, playing, listed, length_s, at_s=300.0):
+    def _answer(self, late, playing, listed, length_s, at_s=300.0, after_35_percent=False):
         at = {n: at_s if n == 1 else 200.0 + 40 * n if n <= playing + 1 else None for n in range(1, 7)}
         season_ = late(_whole(at, length_s), self.SIX)
         season_.lists(1, at_s=listed, source="theintrodb")
         season_.detect()
         rec = season_.store.get_file(season_.paths[0])
         ctx = _context(season_.store, season_.paths[0])
-        return season.listed_titles(ctx, rec, season._enabled_evidence(ctx, rec))
+        return season.listed_titles(ctx, rec, season._enabled_evidence(ctx, rec), late=after_35_percent)
 
     @pytest.mark.parametrize(
         ("listed", "length_s"), [((300.0, 305.5), 5.5), ((290.0, 309.0), 8.0)], ids=["a-5-s-card", "a-longer-listing"]
@@ -1266,6 +1264,17 @@ class TestAShortTitleSoundMostOfTheSeasonPlays:
         whole = Candidate(MarkerType.INTRO, 270_000, 308_000, Source.SEASON_AUDIO)
         monkeypatch.setattr(season, "known_titles", lambda *_args: whole)
         assert self._answer(late, 5, (290.0, 309.0), 8.0) is None
+
+    def test_the_end_of_the_other_episodes_titles_goes_first(self, late, monkeypatch):
+        monkeypatch.setattr(season, "_ending_as_known_titles", lambda *_args: (285_000, 308_000))
+        found = self._answer(late, 5, (290.0, 309.0), 8.0)
+        assert (found.start_ms, found.end_ms) == (285_000, 308_000)
+
+    def test_an_early_intro_of_theirs_says_nothing_about_a_late_listing(self, late, monkeypatch):
+        early = Candidate(MarkerType.INTRO, 270_000, 308_000, Source.SEASON_AUDIO)
+        monkeypatch.setattr(season, "known_titles", lambda *_args: early)
+        found = self._answer(late, 5, (590.0, 609.0), 8.0, at_s=600.0, after_35_percent=True)
+        assert (found.start_ms / 1000, found.end_ms / 1000) == pytest.approx((600.0, 608.0), abs=1.0)
 
 
 class TestTheNameWhereAnIntroIsListedLate:
@@ -1327,6 +1336,17 @@ class TestTheNameWhereAnIntroIsListedLate:
         evidence = season_.store.get_evidence(season_.store.get_file(season_.paths[0]).id)
         found = [c for c in evidence if c.source is Source.SEASON_AUDIO]
         assert [c.start_ms >= 600_000 for c in found] == [False, True]
+
+    @pytest.mark.parametrize("beside", [True, False], ids=["unread-pictures", "nothing-to-read"])
+    def test_it_doesnt_hide_the_openings_unread_pictures_from_the_due_check(self, late, monkeypatch, beside):
+        season_ = self._detect(late, lambda _path: [[]] * 4 + [["SHOW"]] * 5)
+        unread = [season._ToRead(30.0, 40.0, lambda _shown: None)] if beside else []
+        monkeypatch.setattr(season, "_pictures_can_tell", lambda *_args: True)
+        monkeypatch.setattr(season, "_pictures_wanted", lambda *_args: None)
+        monkeypatch.setattr(season, "_beside_shared_pictures", lambda *_args: iter(unread))
+        path = season_.paths[0]
+        ctx = _context(season_.store, path, sources=self.sources)
+        assert season.season_audio_needs_worker(season_.store.get_file(path), ctx) is beside
 
     def test_each_of_two_stored_answers_keeps_its_times(self, late):
         season_ = late()

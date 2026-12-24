@@ -1090,9 +1090,8 @@ How a file is decided:
 - Answers fail the sanity checks if an intro runs to the end of the file, or credits start before the last 25%. On an
   episode under 30 minutes, credit text and an online database that agree on a credits start may place it anywhere in the
   part searched for credit text.
-- An intro that starts after 35% of the file needs two separate proofs, and has to end before the credits (5 seconds of
-  overlap is allowed) without overlapping the recap by more than 5 seconds. A recap that starts after 35% fails the
-  sanity checks.
+- An intro that starts after 35% of the file needs two separate proofs, and has to end before the credits. It may run
+  into the credits, or overlap the recap, by up to 5 seconds. A recap that starts after 35% fails the sanity checks.
   - A proof is one of these: IntroDB or TheIntroDB (they count as one), SkipDB, the file's own "Intro" chapter, a
     server's own marker, the same sound in the show's other episodes (in at least three, or in two that have it as
     their own intro), or a title card with only the show's name on screen. An intro that rests on the card has to end
@@ -1290,8 +1289,8 @@ Season audio compares an episode with the other episodes of its season.
     card. The worker reads those frames only when the sound doesn't tell.
 - When an online database or the file's "Intro" chapter lists an intro after 35% of the file or past its first 15
   minutes, season audio also listens there, 30 seconds either side of the listing, in this episode and in the others of
-  the season that list one. The intro ends where the shared sound does. It starts where the sound does, or later when
-  a listing with the same end starts later.
+  the season that list one. The intro is the part they share. If a listing with the same end starts later
+  than the sound, the intro starts there.
 - When nothing else gives an episode an intro, the show's other episodes can. It gets one if two of them already have an
   intro whose sound this episode plays in its first 10 minutes: at least half of it, and 6 seconds or more. A file that
   starts partway through the titles needs less: 6 seconds or more of their end, and a quarter of what it plays until then.
