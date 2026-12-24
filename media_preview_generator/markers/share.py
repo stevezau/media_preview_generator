@@ -853,13 +853,15 @@ def send_soon(canonical_path: str, file_id: int, registry: Any) -> None:
 
 
 def _identity_from_servers(store: MarkerStore, file_id: int, registry: Any) -> ServerIdentity | None:
+    """What the first server that has the file says it is; None when none of them can say."""
     for state in store.publish_states(file_id):
-        if not state.item_id:
+        server = registry.get(state.server_id)
+        if server is None or not state.item_id:  # removed from this app since, or never found the file
             continue
         try:
-            raw = registry.get(state.server_id).get_external_ids(state.item_id)
+            raw = server.get_external_ids(state.item_id)
         except Exception as exc:
-            logger.debug("External ids for sharing failed: {}", type(exc).__name__)
+            logger.debug("External ids for sharing couldn't be read from {}: {}", server.name, type(exc).__name__)
             continue
         if isinstance(raw, dict):
             return server_identity(raw)
