@@ -2938,10 +2938,12 @@ def _ref_part_both_have(mtype, sane, x):
     show's name on screen in season audio's): (marker, reason), or None."""
     if mtype is not T.INTRO or x.publish_when != "medium":
         return None
+    if any(c.source is S.SERVER_MARKERS for c in sane):
+        return None
     best = None
     for a in sane:
         for o in sane:
-            if a.source is not S.SEASON_AUDIO or o.source in (*_REF_AUDIO, S.SERVER_MARKERS):
+            if a.source is not S.SEASON_AUDIO or o.source in _REF_AUDIO:
                 continue
             start, end = max(a.start_ms, o.start_ms), min(_ref_end(a, x.duration_ms), _ref_end(o, x.duration_ms))
             if end - start < (min(10_000, _ref_end(a, x.duration_ms) - a.start_ms) if a.shows_name else 20_000):
@@ -3714,14 +3716,14 @@ class TestThePartBothHave:
         d = self._decide(intro(S.SEASON_AUDIO, 0, 44_000), intro(S.SERVER_MARKERS, 1_000, 60_000, "plex"))
         assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, "sources disagree: season_audio, server_markers")
 
-    def test_a_longer_server_marker_doesnt_stretch_it(self):
+    def test_a_servers_own_marker_stays_as_it_is(self):
         plex = intro(S.SERVER_MARKERS, 1_000, 60_000, "plex")
         d = self._decide(intro(S.SEASON_AUDIO, 0, 44_500), intro(S.INTRODB, 0, 32_000), plex)
-        assert [(m.start_ms, m.end_ms) for m in d.markers] == [(0, 32_000)]
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
 
     def test_the_source_that_shares_the_most_is_taken(self):
         audio, apart = intro(S.SEASON_AUDIO, 0, 114_000), intro(S.THEINTRODB, 183_000, 293_000)
-        d = self._decide(audio, intro(S.INTRODB, 0, 124_000), apart, intro(S.SERVER_MARKERS, 1_000, 107_000, "plex"))
+        d = self._decide(audio, intro(S.INTRODB, 0, 124_000), apart)
         assert d.markers == (Marker(T.INTRO, 0, 114_000, d.markers[0].decided_by),)
         assert set(d.markers[0].decided_by) == {"season_audio", "introdb"}
 
@@ -5475,6 +5477,24 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
         d = self._decide([intro(S.INTRODB, 232_000, 334_000), self._audio(288_051, 385_018)], 3_617_638)
         assert d.markers == (Marker(T.INTRO, 288_051, 334_000, ("introdb", "season_audio")),)
         assert d.reason.startswith(SHARED_PART_REASON)
+
+    DISAGREEING = (intro(S.INTRODB, 285_000, 345_000), Candidate(T.INTRO, 300_000, 360_000, S.SEASON_AUDIO, 1.0, "5/5"))
+
+    @pytest.mark.parametrize("server", [(150_000, 210_000), (5_000, 65_000)])
+    def test_a_servers_own_intro_elsewhere_stays_instead_of_the_part_they_share(self, server):
+        assert self._decide(self.DISAGREEING).reason.startswith(SHARED_PART_REASON)
+
+        d = self._decide([*self.DISAGREEING, intro(S.SERVER_MARKERS, *server)])
+
+        # Nothing is written, so the server keeps its own intro.
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+
+    def test_a_server_intro_the_sanity_checks_reject_doesnt_hold_the_shared_part_back(self):
+        late = intro(S.SERVER_MARKERS, 600_000, 660_000)  # past 35% of the file with nothing to back it
+
+        d = self._decide([*self.DISAGREEING, late])
+
+        assert d.markers == (Marker(T.INTRO, 300_000, 345_000, ("introdb", "season_audio")),)
 
     @pytest.mark.parametrize(
         ("online", "left_out"),
