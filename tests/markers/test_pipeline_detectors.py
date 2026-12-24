@@ -929,6 +929,25 @@ class TestContradictionsAreSettledLast:
         intro, reason = self._intro(store, media, self.CHAPTER)
         assert intro == [(120_000, 165_000)] and not decide.rests_on_a_disagreement(reason)
 
+    @pytest.mark.parametrize("told_by", ["listed_titles", "known_titles"])
+    @pytest.mark.parametrize(
+        ("server", "span"),
+        [((317_000, 359_000), (320_000, 361_000)), ((200_000, 240_000), (0, 18_600))],
+        ids=["server-has-them-too", "server-elsewhere"],
+    )
+    def test_titles_the_season_and_a_server_have_come_before_a_listed_prologue(
+        self, store, media, monkeypatch, told_by, server, span
+    ):
+        """Battlestar Galactica S03E11: SkipDB lists the prologue every episode opens on; the titles come after a scene."""
+        prologue = Candidate(T.INTRO, 0, 18_600, Source.SEASON_AUDIO, 1.0, "2/2", shows_name=True)
+        for tell in ("listed_titles", "known_titles"):
+            monkeypatch.setattr(pipeline, tell, lambda *_args, _found=prologue if tell == told_by else None: _found)
+        monkeypatch.setattr(pipeline, "_answered_at_this_version", MagicMock(return_value=True))
+        answers = {Source.SKIPDB: [(0, 18_600)], Source.SERVER_MARKERS: [server]}
+        titles = Candidate(T.INTRO, 320_000, 361_000, Source.SEASON_AUDIO, 0.9, "17/19")
+        intro, reason = self._intro(store, media, answers, titles)
+        assert intro == [span], reason
+
     def test_a_listed_opening_the_season_plays_does_not_settle_one(self, store, media, monkeypatch):
         """Alien: Earth S01E03: the listing holds the channel's logos and the start of the titles in the chapter."""
         opening = Candidate(T.INTRO, 0, 20_310, Source.SEASON_AUDIO, 1.0, "3/3", shows_name=True)

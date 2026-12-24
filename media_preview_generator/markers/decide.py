@@ -459,11 +459,14 @@ def is_short_opening(candidate: Candidate, duration_ms: int) -> bool:
     return candidate.start_ms < ONLINE_LOGO_BEFORE_MS and length < MIN_ONLINE_INTRO_AT_START_MS
 
 
-def heard_after_a_scene(audio: Candidate, listed: Sequence[Candidate], duration_ms: int) -> bool:
+def heard_after_a_scene(
+    audio: Candidate, listed: Sequence[Candidate], duration_ms: int, *, on_a_server: bool = False
+) -> bool:
     """Whether titles season audio heard outweigh the times listed online without the show's name on screen in either
     (``Candidate.shows_name``): at least ``MIN_HEARD_OVER_LISTED`` other episodes play them, after a scene, and none of
-    the times listed holds a part of them (longer titles can)."""
-    if audio.shows_name is not False or audio.start_ms < HEARD_AFTER_A_SCENE_MS:
+    the times listed holds a part of them (longer titles can). Their frames aren't read for the name where a server has
+    the same titles (``on_a_server``), which says as much."""
+    if (audio.shows_name is not False and not on_a_server) or audio.start_ms < HEARD_AFTER_A_SCENE_MS:
         return False
     end_ms = resolve_end_ms(audio, duration_ms)
     support = int(audio.origin.partition("/")[0] or 0)

@@ -2457,7 +2457,9 @@ How a file is decided:
   and no two sources agree, season audio's intro is used if one of these is true:
   - the show's name is on screen during it, or in the 2 seconds after it;
   - the name isn't on screen in either place, at least three other episodes play the same sound, it starts 30 seconds or
-    more into the file, and the listing doesn't overlap it.
+    more into the file, and the listing doesn't overlap it;
+  - one of your servers has its own intro marker that ends within 5 seconds of it, at least three other episodes play
+    the same sound, it starts 30 seconds or more into the file, and the listing doesn't overlap it.
 
   An opening under 20 seconds at the very start of the file doesn't count here, and neither does one that a chapter or a
   server's own marker contradicts.
@@ -2673,9 +2675,9 @@ Season audio compares an episode with the other episodes of its season.
     30 seconds either side of the listing and uses all of the sound they share;
   - the show's name is on screen in this episode during what is listed, or just after it. The intro is then that title
     card. The worker reads those frames only when the sound doesn't tell.
-- When an online database or the file's "Intro" chapter lists an intro after 35% of the file or past its first 15
-  minutes, season audio also listens there, 30 seconds either side of the listing, in this episode and in the others of
-  the season that list one. The intro is the part they share. If a listing with the same end starts later
+- When an online database lists an intro after 35% of the file or past its first 15 minutes, or the file's "Intro"
+  chapter lists one after 35% of the file, season audio also listens there, 30 seconds either side of the listing, in
+  this episode and in the others of the season that list one. The intro is the part they share. If a listing with the same end starts later
   than the sound, the intro starts there.
 - When nothing else gives an episode an intro, the show's other episodes can. It gets one if two of them already have an
   intro whose sound this episode plays in its first 10 minutes: at least half of it, and 6 seconds or more. A file that

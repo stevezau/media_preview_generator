@@ -65,6 +65,7 @@ from .decide import (
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
     HEARD_OVER_LISTED_REASON,
+    INTRO_END_TOLERANCE_MS,
     INTRO_RECAP_OVERLAP_REASON,
     KNOWN_PICTURES_REASON,
     KNOWN_TITLES_REASON,
@@ -1572,16 +1573,18 @@ def _decide_over_other_listings(
 ) -> dict[MarkerType, TypeDecision] | None:
     """:func:`_decide` without the intros listed online, where season audio heard the titles elsewhere: people also list
     the recap or a scene, and no two sources agree on one here. The titles show the show's name; or neither they nor
-    what is listed do, and enough other episodes play them after a scene. None for a short opening (a promo names the
+    what is listed do, or a server has the same titles, and enough other episodes play them after a scene. None for a short opening (a promo names the
     show too), where an answer that isn't online contradicts them, or with an intro chapter: one that doesn't decide
     is contradicted by listings that agree."""
     order = _decision_order(ctx.settings)
     enabled = [c for c in evidence if c.source.value in order]
+    duration_ms = rec.duration_ms or 0
     online = [c for c in enabled if c.type is MarkerType.INTRO and c.source in ONLINE_SOURCES]
+    on_a_server = _heard_where_a_server_has_it(enabled, duration_ms)
     if any(c.type is MarkerType.INTRO and c.source is Source.CHAPTERS for c in enabled) or not any(
         c.source is Source.SEASON_AUDIO
-        and not is_short_opening(c, rec.duration_ms or 0)
-        and (c.shows_name or heard_after_a_scene(c, online, rec.duration_ms or 0))
+        and not is_short_opening(c, duration_ms)
+        and (c.shows_name or heard_after_a_scene(c, online, duration_ms, on_a_server=c in on_a_server))
         for c in enabled
     ):
         return None
@@ -1591,6 +1594,18 @@ def _decide_over_other_listings(
     if intro.status is not DecisionStatus.DECIDED:
         return None
     return {**decisions, MarkerType.INTRO: replace(intro, reason=f"{HEARD_OVER_LISTED_REASON}; {intro.reason}")}
+
+
+def _heard_where_a_server_has_it(evidence: Iterable[Candidate], duration_ms: int) -> list[Candidate]:
+    """The titles season audio heard in this file that end where one of the servers has its own intro end."""
+    intros = [c for c in evidence if c.type is MarkerType.INTRO and not c.stale]
+    ends = [resolve_end_ms(c, duration_ms) for c in intros if c.source is Source.SERVER_MARKERS]
+    return [
+        c
+        for c in intros
+        if c.source is Source.SEASON_AUDIO
+        and any(abs(resolve_end_ms(c, duration_ms) - end) <= INTRO_END_TOLERANCE_MS for end in ends)
+    ]
 
 
 def _decide_by_other_episodes(
@@ -1603,7 +1618,9 @@ def _decide_by_other_episodes(
     """:func:`_decide` with the titles the show's other episodes tell in place of what season audio found in the season:
     the ones listed online that they play too (``listed_titles``), or the ones they have as their intro, by their sound
     (``known_titles``) or their pictures (``pictured_titles``). None when they tell none, or the other sources
-    contradict them. Season audio looks first.
+    contradict them. Season audio looks first, and where a server has the titles it heard too, none elsewhere replace
+    them: every episode can also open on the same prologue, which people list (Battlestar Galactica: 0-18 s, the titles
+    at 663-706 s).
 
     One online listing alone doesn't contradict their own intros: it can be timed on another release, or list the recap.
     In a sample of 22 files where one did, these were the titles each time.
@@ -1616,6 +1633,8 @@ def _decide_by_other_episodes(
         for c in evidence
         if c.source.value in enabled and c.source not in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS)
     ]
+    duration_ms = rec.duration_ms or 0
+    heard = _heard_where_a_server_has_it((c for c in evidence if c.source.value in enabled), duration_ms)
     listed = {c.source for c in others if c.type is MarkerType.INTRO}
     without_listing = [c for c in others if c.type is not MarkerType.INTRO]
     alone = len(listed) == 1 and listed <= ONLINE_SOURCES
@@ -1626,6 +1645,9 @@ def _decide_by_other_episodes(
         (KNOWN_PICTURES_REASON, lambda: pictured_titles(ctx, rec), over_a_listing),
     ):
         if (titles := tell()) is None:
+            continue
+        titles_end_ms = resolve_end_ms(titles, duration_ms)
+        if any(titles_end_ms <= c.start_ms or titles.start_ms >= resolve_end_ms(c, duration_ms) for c in heard):
             continue
         for answers in against:
             decisions = _decide_by(ctx, rec, types, [*answers, titles], intro_chapter_limit)
