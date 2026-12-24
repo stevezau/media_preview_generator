@@ -111,9 +111,6 @@ _EMPTY_ANSWER = {
 }
 # The pipeline's note for a source skipped because the types it answers were already decided; its line says how.
 ALREADY_DECIDED = "not needed (already decided)"
-# An answer this file's run used without asking the source (stored by an earlier run, or by a sibling's season step),
-# when the source's rows don't say when (``_saved_note`` prefers the stored date).
-SAVED = "saved earlier"
 # A source's own answer this job asked for and got, when nothing more specific (a read's time and device) says so.
 ASKED_NOW = "asked now"
 # A server's stored answer this job cleared without asking the server (an older reader's answer, dropped once the
@@ -913,9 +910,8 @@ class _SourceView:
 
 
 def _saved_note(rows: Iterable[EvidenceRow]) -> str:
-    """When a reused answer was last stored, from its rows' own ``fetched_at`` (their date; ``SAVED`` when none say)."""
-    dates = [r.fetched_at[:10] for r in rows if r.fetched_at]
-    return f"saved {max(dates)}" if dates else SAVED
+    """When a reused answer was last stored: the newest date of its rows (at least one)."""
+    return f"saved {max(r.fetched_at[:10] for r in rows)}"
 
 
 def make_source_view(
