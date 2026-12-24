@@ -3506,12 +3506,8 @@ async function loadWorkerStatuses() {
 
         updateWorkerStatuses(workers);
     } catch (error) {
+        // The cards keep the last state that was read: an unanswered poll says nothing about the workers.
         console.error('Failed to load worker statuses:', error);
-        const container = document.getElementById('workerStatusContainer');
-        if (container && !error.message.includes('Authentication')) {
-            const fallbackCounts = await loadWorkerConfigCounts(false);
-            updateWorkerStatuses([], { fallbackCounts });
-        }
     }
 }
 
