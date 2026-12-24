@@ -1889,33 +1889,24 @@ def get_job_file_results(job_id: str) -> Any:
             }
         )
 
-    all_results = job_manager.get_file_results(job_id)
-
-    # The per-job JSONL is soft-capped per-outcome at
-    # ``_FILE_RESULTS_PER_OUTCOME_CAP`` entries (see
-    # ``JobManager.record_file_result``). Past that, a one-shot
-    # ``"truncated:<outcome>"`` marker row is written and later rows
-    # with that outcome are dropped — but aggregate counters on
-    # ``job.progress.outcome`` keep counting. The UI needs both numbers
-    # to render "Generated: 5,000 of 95,318 shown · Failed: all 47
-    # shown" on huge scans.
-    #
-    # Pre-fix runs wrote a generic ``"truncated"`` marker with no
-    # per-outcome suffix; keep matching that too so historical jobs
-    # still render the legacy banner.
+    # The per-job JSONL holds a capped number of rows for each outcome. Past the cap, one marker row
+    # (``truncated:<outcome>``, or plain ``truncated`` in older files) records that later rows were dropped. A marker
+    # is not a file, so it is reported in its own fields and left out of the rows and counts.
+    files: list[dict] = []
     truncated_outcomes_set: set[str] = set()
-    legacy_truncated = False
-    for r in all_results:
-        oc = r.get("outcome", "")
-        if oc == "truncated":
-            legacy_truncated = True
-        elif oc.startswith("truncated:"):
-            truncated_outcomes_set.add(oc[len("truncated:") :])
+    list_truncated = False
+    for row in job_manager.get_file_results(job_id):
+        kind, _, outcome = str(row.get("outcome", "")).partition(":")
+        if kind != "truncated":
+            files.append(row)
+            continue
+        list_truncated = True
+        if outcome:
+            truncated_outcomes_set.add(outcome)
     truncated_outcomes = sorted(truncated_outcomes_set)
-    list_truncated = legacy_truncated or bool(truncated_outcomes)
     processed_total = sum((job.progress.outcome or {}).values()) if job.progress else 0
 
-    filtered = all_results
+    filtered = files
     if outcome_filter.startswith("chapters_"):
         wanted = outcome_filter[len("chapters_") :]
         filtered = [r for r in filtered if wanted in chapter_artifact_statuses(r.get("servers"))]
@@ -1937,13 +1928,10 @@ def get_job_file_results(job_id: str) -> Any:
             "files": page_slice,
             "count": len(page_slice),
             "filtered_count": filtered_count,
-            "total": len(all_results),
+            "total": len(files),
             "processed_total": processed_total,
             "list_truncated": list_truncated,
-            # Per-outcome list — which outcome buckets hit their cap on
-            # this job. Empty when nothing was truncated. The UI can use
-            # this to render bucket-specific "X of Y shown" messaging
-            # instead of one global banner.
+            # Which outcomes hit their cap on this job; empty when none did.
             "truncated_outcomes": truncated_outcomes,
             "page": page,
             "per_page": per_page,
