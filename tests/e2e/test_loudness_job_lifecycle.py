@@ -15,7 +15,7 @@ _HEADERS = {"X-Auth-Token": "e2e-test-token"}
 @pytest.mark.e2e
 @pytest.mark.parametrize("viewport", [{"width": 1280, "height": 720}, {"width": 390, "height": 844}])
 def test_paused_loudness_job_is_queued_and_cancellable_without_review(
-    shared_backend_app, shared_backend_page, viewport, tmp_path
+    shared_backend_app, shared_backend_page, viewport
 ):
     """Create through the real API; neither queue data nor browser events are stubbed."""
     url, config_dir = shared_backend_app
@@ -41,7 +41,6 @@ def test_paused_loudness_job_is_queued_and_cancellable_without_review(
     expect(row.locator(".status-dot")).to_have_text("Paused")
     expect(row).not_to_contain_text("Review")
     expect(row.locator('[aria-label="Cancel job"]')).to_be_enabled()
-    row.screenshot(path=str(tmp_path / "loudness-paused.png"))
     current = requests.get(f"{url}/api/jobs/{job_id}", headers=_HEADERS, timeout=15).json()
     assert current["status"] == "pending" and current["started_at"] is None
     with sqlite3.connect(Path(config_dir) / "jobs.db") as db:

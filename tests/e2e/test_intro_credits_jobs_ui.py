@@ -1401,9 +1401,7 @@ class TestFilesPanel:
         expect(page.locator("#logsModalHeader .job-kind-badge")).to_have_text("Previews")
 
     @pytest.mark.parametrize("viewport", [{"width": 1440, "height": 1000}, {"width": 390, "height": 844}])
-    def test_chapter_states_explain_failures_and_waits_without_promising_a_retry(
-        self, dashboard, tmp_path, viewport
-    ) -> None:
+    def test_chapter_states_explain_failures_and_waits_without_promising_a_retry(self, dashboard, viewport) -> None:
         preview = _preview_job()
         page = dashboard([preview])
         page.set_viewport_size(viewport)
@@ -1484,11 +1482,6 @@ class TestFilesPanel:
             re.compile(r"pending|queued|scheduled|auto-retrying", re.I)
         )
         expect(page.locator("#fileResultsBody [onerror]")).to_have_count(0)
-        if viewport["width"] < 600:
-            notes.nth(1).scroll_into_view_if_needed()
-        page.locator("#logsModal .modal-content").screenshot(
-            path=str(tmp_path / f"chapter-status-{viewport['width']}.png")
-        )
 
     @pytest.mark.parametrize("has_frame_sources", [True, False])
     def test_chapter_aggregate_preserves_legacy_uncertainty_without_promising_retry(
@@ -1519,9 +1512,7 @@ class TestFilesPanel:
         expect(page.locator("#logsModal")).to_contain_text("Chapters failed × 3")
 
     @pytest.mark.parametrize("viewport", [{"width": 1440, "height": 1000}, {"width": 390, "height": 844}])
-    def test_chapter_updates_stay_visible_when_every_scrubber_already_existed(
-        self, dashboard, tmp_path, viewport
-    ) -> None:
+    def test_chapter_updates_stay_visible_when_every_scrubber_already_existed(self, dashboard, viewport) -> None:
         preview = _preview_job()
         preview["publishers"][0].update(
             counts={"published": 9, "skipped_output_exists": 2379},
@@ -1547,9 +1538,6 @@ class TestFilesPanel:
         expect(modal).to_contain_text("Preview already existed × 2388")
         expect(modal).to_contain_text("Chapters updated × 9")
         expect(modal).to_contain_text("Chapters already existed × 487")
-        modal.locator(".modal-content").screenshot(
-            path=str(tmp_path / f"chapter-summary-{viewport['width']}.png"), animations="disabled"
-        )
 
     @pytest.mark.parametrize("has_frame_sources", [True, False])
     def test_typed_chapter_counts_distinguish_waiting_failure_and_legacy_without_duplicate_badges(
@@ -1576,9 +1564,7 @@ class TestFilesPanel:
         expect(details).not_to_contain_text("Chapters already existed")
 
     @pytest.mark.parametrize("viewport", [{"width": 1440, "height": 1000}, {"width": 390, "height": 844}])
-    def test_legacy_published_files_remain_visible_without_inventing_chapter_counts(
-        self, dashboard, tmp_path, viewport
-    ) -> None:
+    def test_legacy_published_files_remain_visible_without_inventing_chapter_counts(self, dashboard, viewport) -> None:
         preview = _preview_job()
         preview["publishers"][0].update(
             counts={"published": 9, "skipped_output_exists": 2379},
@@ -1600,9 +1586,6 @@ class TestFilesPanel:
         expect(modal).to_contain_text("Preview already existed × 2388")
         expect(modal).to_contain_text("Previews updated × 9")
         expect(modal).not_to_contain_text("Chapters")
-        modal.locator(".modal-content").screenshot(
-            path=str(tmp_path / f"legacy-preview-summary-{viewport['width']}.png"), animations="disabled"
-        )
 
     def test_legacy_mixed_scrubber_results_do_not_attribute_publication_to_chapters(self, dashboard) -> None:
         preview = _preview_job()

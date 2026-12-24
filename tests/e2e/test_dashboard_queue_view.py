@@ -110,15 +110,11 @@ def queue_view(authed_page: Page, app_url: str):
 
 
 @pytest.mark.parametrize("width", [1440, 390], ids=["desktop", "mobile"])
-def test_unfinished_default_keeps_paused_and_retries_with_accessible_history(queue_view, width: int, tmp_path) -> None:
+def test_unfinished_default_keeps_paused_and_retries_with_accessible_history(queue_view, width: int) -> None:
     page, app_url, queries = queue_view
     page.set_viewport_size({"width": width, "height": 1000})
     page.goto(f"{app_url}/")
     expect(page.locator("#job-row-running-preview")).to_be_visible()
-    page.locator(".card").filter(has=page.locator("#jobQueue")).screenshot(
-        path=str(tmp_path / f"queue-initial-{width}.png"),
-        style=".navbar, .skip-link { visibility: hidden !important; }",
-    )
     expect(page.locator("#jobStatusFilter")).to_have_value("active")
     expect(page.locator("#jobQueue [id^='job-row-']")).to_have_count(5)
     assert queries[0].get("status") == ["active"]

@@ -1,22 +1,21 @@
 """E2E: the Nodes page (list, Add node, node dialog) and the Plex server's "Plex database" selector.
 
-Every /api/nodes* route is mocked with ``page.route``, so these run against the page alone. Screenshots go to
-``MPG_UX_EVIDENCE_DIR`` when it is set (else the test's tmp dir).
+Every /api/nodes* route is mocked with ``page.route``, so these run against the page alone. Screenshots are saved only when
+``MPG_UX_EVIDENCE_DIR`` is set.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
-from pathlib import Path
 
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
 from media_preview_generator.nodes.client import unreachable_advice
 
+from ._mocks import capture_evidence
 from .conftest import accept_app_confirm, expect_modal_shown, watch_modal_shown
 from .test_info_icons import _AUDIT_JS, MORE
 from .test_intro_credits_server_tab import (
@@ -60,12 +59,6 @@ def _health(*checks: dict) -> dict:
 def _focus_in_dialog(page: Page, modal_id: str) -> bool:
     """Whether focus is inside the dialog: on the page behind it, Esc no longer closes it."""
     return page.evaluate("(id) => !!(document.activeElement && document.activeElement.closest('#' + id))", modal_id)
-
-
-def _capture(locator: Locator, filename: str, tmp_path: Path) -> None:
-    evidence = Path(os.environ.get("MPG_UX_EVIDENCE_DIR", str(tmp_path)))
-    evidence.mkdir(parents=True, exist_ok=True)
-    locator.screenshot(path=str(evidence / filename), animations="disabled")
 
 
 def _fulfill(route: Route, body: object, status: int = 200) -> None:
@@ -757,9 +750,7 @@ class TestAddNode:
         page.keyboard.press("Escape")
         expect(modal).to_be_hidden(timeout=5000)
 
-    def test_connect_save_test_access_use_suggestion_and_save(
-        self, authed_page: Page, app_url: str, tmp_path: Path
-    ) -> None:
+    def test_connect_save_test_access_use_suggestion_and_save(self, authed_page: Page, app_url: str) -> None:
         page = authed_page
         api = _open_nodes(page, app_url, _four_nodes()[:1])
         modal = _open_add(page)
@@ -841,7 +832,7 @@ class TestAddNode:
                 ]
             }
         ]
-        _capture(modal.locator(".modal-content"), "nodes-add-step2-failed-library.png", tmp_path)
+        capture_evidence(modal.locator(".modal-content"), "nodes-add-step2-failed-library.png")
 
         with page.expect_response(lambda r: r.url.endswith("/test-access")):
             card.locator(".nd-use").click()
@@ -2271,11 +2262,3 @@ def test_use_this_edits_the_row_of_the_library_it_was_suggested_for(authed_page:
     nodes = pane.locator(".nd-node")
     expect(nodes.nth(1)).to_have_value("/mnt/media/Movies")  # the Movies row
     expect(nodes.nth(0)).to_have_value("/mnt/media")  # the TV row is left alone
-
-
-@pytest.mark.e2e
-def test_nodes_page_screenshot(authed_page: Page, app_url: str, tmp_path: Path) -> None:
-    authed_page.set_viewport_size({"width": 1440, "height": 900})
-    _open_nodes(authed_page, app_url, _four_nodes())
-    expect(authed_page.locator("#nodeList .nd-row")).to_have_count(4)
-    _capture(authed_page.locator(".nodes-page"), "nodes-page.png", tmp_path)

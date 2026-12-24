@@ -89,7 +89,7 @@ def frame_jpeg(kind: str, seed: int, width: int = 320) -> bytes:
     return buf.getvalue()
 
 
-def _type(status: str | None, marker: dict | None = None, *, reason: str = "", proposed: dict | None = None) -> dict:
+def decision(status: str | None, marker: dict | None = None, *, reason: str = "", proposed: dict | None = None) -> dict:
     return {
         "status": status,
         "reason": reason,
@@ -99,7 +99,7 @@ def _type(status: str | None, marker: dict | None = None, *, reason: str = "", p
     }
 
 
-def _marker(mtype: str, start: int, end: int, decided_by: list[str], *, locked: bool = False) -> dict:
+def marker(mtype: str, start: int, end: int, decided_by: list[str], *, locked: bool = False) -> dict:
     return {
         "type": mtype,
         "start_ms": start,
@@ -110,7 +110,7 @@ def _marker(mtype: str, start: int, end: int, decided_by: list[str], *, locked: 
     }
 
 
-def _server(sid: str, name: str, stype: str, **over: Any) -> dict:
+def server_row(sid: str, name: str, stype: str, **over: Any) -> dict:
     row = {
         "server_id": sid,
         "server_name": name,
@@ -134,7 +134,7 @@ def _server(sid: str, name: str, stype: str, **over: Any) -> dict:
     return row
 
 
-def _evidence(source: str, mtype: str | None, start: int | None, end: int | None, **over: Any) -> dict:
+def evidence_row(source: str, mtype: str | None, start: int | None, end: int | None, **over: Any) -> dict:
     row = {
         "source": source,
         "origin": "",
@@ -150,7 +150,7 @@ def _evidence(source: str, mtype: str | None, start: int | None, end: int | None
     return row
 
 
-def _preview_row(sid: str, name: str, stype: str, **over: Any) -> dict:
+def preview_row(sid: str, name: str, stype: str, **over: Any) -> dict:
     row = {
         "server_id": sid,
         "server_name": name,
@@ -168,9 +168,9 @@ def _preview_row(sid: str, name: str, stype: str, **over: Any) -> dict:
 
 def checked_episode() -> tuple[dict, dict]:
     """Board 2: an episode with a decided intro and credits; Plex shows them, Jellyfin gets them on the next job."""
-    intro = _marker("intro", 165_000, 179_000, ["season_audio"])
-    credits = _marker("credits", 1_499_000, EPISODE_MS, ["chapters", "credits_text"])
-    plex_preview = _preview_row(
+    intro = marker("intro", 165_000, 179_000, ["season_audio"])
+    credits = marker("credits", 1_499_000, EPISODE_MS, ["chapters", "credits_text"])
+    plex_preview = preview_row(
         "plex-1",
         "Plex",
         "plex",
@@ -182,7 +182,7 @@ def checked_episode() -> tuple[dict, dict]:
         created_at="2026-09-27T14:19:00+00:00",
         item_id="557676",
     )
-    jf_preview = _preview_row(
+    jf_preview = preview_row(
         "jf-1",
         "Jellyfin",
         "jellyfin",
@@ -216,18 +216,20 @@ def checked_episode() -> tuple[dict, dict]:
         "duration_ms": EPISODE_MS,
         "is_movie": False,
         "decisions": {
-            "intro": _type("decided", intro),
-            "credits": _type("decided", credits),
-            "recap": _type("disabled", reason="detection off"),
-            "preview": _type("disabled", reason="detection off"),
+            "intro": decision("decided", intro),
+            "credits": decision("decided", credits),
+            "recap": decision("disabled", reason="detection off"),
+            "preview": decision("disabled", reason="detection off"),
         },
         "evidence": [
-            _evidence("season_audio", "intro", 165_000, 179_000, label="20/20"),
-            _evidence("chapters", "credits", 1_499_000, None, label="Credits"),
-            _evidence("credits_text", "credits", 1_502_000, None, detail="Read on the GPU (NVIDIA TITAN RTX) in 4.9 s"),
-            _evidence("introdb", None, None, None, detail="IntroDB has no entry for this episode"),
-            _evidence("skipdb", None, None, None, detail="SkipDB has no entry for this episode"),
-            _evidence(
+            evidence_row("season_audio", "intro", 165_000, 179_000, label="20/20"),
+            evidence_row("chapters", "credits", 1_499_000, None, label="Credits"),
+            evidence_row(
+                "credits_text", "credits", 1_502_000, None, detail="Read on the GPU (NVIDIA TITAN RTX) in 4.9 s"
+            ),
+            evidence_row("introdb", None, None, None, detail="IntroDB has no entry for this episode"),
+            evidence_row("skipdb", None, None, None, detail="SkipDB has no entry for this episode"),
+            evidence_row(
                 "server_markers",
                 "credits",
                 1_499_000,
@@ -237,7 +239,7 @@ def checked_episode() -> tuple[dict, dict]:
             ),
         ],
         "servers": [
-            _server(
+            server_row(
                 "plex-1",
                 "Plex",
                 "plex",
@@ -252,7 +254,7 @@ def checked_episode() -> tuple[dict, dict]:
                     {"type": "credits", "start_ms": 1_499_000, "end_ms": EPISODE_MS},
                 ],
             ),
-            _server("jf-1", "Jellyfin", "jellyfin", plan="will_add"),
+            server_row("jf-1", "Jellyfin", "jellyfin", plan="will_add"),
         ],
     }
     return file, item
@@ -260,7 +262,7 @@ def checked_episode() -> tuple[dict, dict]:
 
 def unchecked_film() -> tuple[dict, dict]:
     """Board 3: a film Intro & Credits hasn't checked; Plex shows two credits markers near the end."""
-    plex_preview = _preview_row(
+    plex_preview = preview_row(
         "plex-1",
         "Plex",
         "plex",
@@ -290,10 +292,10 @@ def unchecked_film() -> tuple[dict, dict]:
         "canonical_path": FILM,
         "duration_ms": None,
         "is_movie": None,
-        "decisions": {t: _type(None) for t in ("intro", "credits", "recap", "preview")},
+        "decisions": {t: decision(None) for t in ("intro", "credits", "recap", "preview")},
         "evidence": [],
         "servers": [
-            _server(
+            server_row(
                 "plex-1",
                 "Plex",
                 "plex",
@@ -311,7 +313,7 @@ def unchecked_film() -> tuple[dict, dict]:
 
 def undecided_film() -> tuple[dict, dict]:
     """Board 4: the credits weren't found; the chapter and the on-screen text disagree by 28 s."""
-    plex_preview = _preview_row(
+    plex_preview = preview_row(
         "plex-1",
         "Plex",
         "plex",
@@ -342,18 +344,18 @@ def undecided_film() -> tuple[dict, dict]:
         "duration_ms": UNDECIDED_MS,
         "is_movie": True,
         "decisions": {
-            "intro": _type("disabled", reason="detection off"),
-            "credits": _type("no_evidence", reason="sources disagree"),
-            "recap": _type("disabled", reason="detection off"),
-            "preview": _type("disabled", reason="detection off"),
+            "intro": decision("disabled", reason="detection off"),
+            "credits": decision("no_evidence", reason="sources disagree"),
+            "recap": decision("disabled", reason="detection off"),
+            "preview": decision("disabled", reason="detection off"),
         },
         "evidence": [
-            _evidence("chapters", "credits", 5_529_000, None, label="Credits"),
-            _evidence("credits_text", "credits", 5_557_000, None),
-            _evidence("server_markers", "credits", 5_557_000, None, origin="plex-1"),
+            evidence_row("chapters", "credits", 5_529_000, None, label="Credits"),
+            evidence_row("credits_text", "credits", 5_557_000, None),
+            evidence_row("server_markers", "credits", 5_557_000, None, origin="plex-1"),
         ],
         "servers": [
-            _server(
+            server_row(
                 "plex-1",
                 "Plex",
                 "plex",
@@ -379,7 +381,7 @@ def checked_film() -> tuple[dict, dict]:
     jf_dir = f"{os.path.dirname(FILM)}/trickplay/The Matrix (1999)/320 - 10x10"
     file["known"] = True
     file["previews"] += [
-        _preview_row(
+        preview_row(
             "jf-1",
             "Jellyfin",
             "jellyfin",
@@ -391,33 +393,33 @@ def checked_film() -> tuple[dict, dict]:
             tile_width=10,
             tile_height=10,
         ),
-        _preview_row("emby-1", "Emby", "emby", path=EMBY_FILM_BIF, exists=True, frame_count=818, interval_ms=10_000),
+        preview_row("emby-1", "Emby", "emby", path=EMBY_FILM_BIF, exists=True, frame_count=818, interval_ms=10_000),
     ]
-    credits = _marker("credits", FILM_CREDITS_MS, FILM_MS, ["skipdb"])
+    credits = marker("credits", FILM_CREDITS_MS, FILM_MS, ["skipdb"])
     ours = [{"type": "credits", "start_ms": FILM_CREDITS_MS, "end_ms": None, "ours": True, "stale": False}]
     item.update(
         known=True,
         duration_ms=FILM_MS,
         is_movie=True,
         decisions={
-            "intro": _type("disabled", reason="films have no intro"),
-            "credits": _type("decided", credits),
-            "recap": _type("disabled", reason="detection off"),
-            "preview": _type("disabled", reason="detection off"),
+            "intro": decision("disabled", reason="films have no intro"),
+            "credits": decision("decided", credits),
+            "recap": decision("disabled", reason="detection off"),
+            "preview": decision("disabled", reason="detection off"),
         },
         evidence=[
-            _evidence("chapters", None, None, None, detail="Chapter names inside the file"),
-            _evidence("skipdb", "credits", FILM_CREDITS_MS, None),
-            _evidence("server_markers", "credits", 7_680_000, 7_710_000, origin="plex-1"),
-            _evidence("server_markers", "credits", 7_768_000, None, origin="plex-1"),
+            evidence_row("chapters", None, None, None, detail="Chapter names inside the file"),
+            evidence_row("skipdb", "credits", FILM_CREDITS_MS, None),
+            evidence_row("server_markers", "credits", 7_680_000, 7_710_000, origin="plex-1"),
+            evidence_row("server_markers", "credits", 7_768_000, None, origin="plex-1"),
         ],
     )
     item["servers"][0].update(plan="keeps_plex", markers_enabled=True)
     item["servers"] += [
-        _server(
+        server_row(
             "jf-1", "Jellyfin", "jellyfin", current=copy.deepcopy(ours), plan="up_to_date", publish_status="written"
         ),
-        _server("emby-1", "Emby", "emby", current=copy.deepcopy(ours), plan="up_to_date", publish_status="written"),
+        server_row("emby-1", "Emby", "emby", current=copy.deepcopy(ours), plan="up_to_date", publish_status="written"),
     ]
     return file, item
 
@@ -437,7 +439,7 @@ def mixed_film() -> tuple[dict, dict]:
 
 def long_film() -> tuple[dict, dict]:
     """A three-hour film with a preview frame every 2 s (5,400 frames): the strip must stay light on it."""
-    preview = _preview_row(
+    preview = preview_row(
         "plex-1",
         "Plex",
         "plex",
@@ -462,21 +464,21 @@ def long_film() -> tuple[dict, dict]:
         "versions": [],
         "job": None,
     }
-    credits = _marker("credits", 10_500_000, LONG_FILM_MS, ["chapters"])
+    credits = marker("credits", 10_500_000, LONG_FILM_MS, ["chapters"])
     item = {
         "known": True,
         "canonical_path": LONG_FILM,
         "duration_ms": LONG_FILM_MS,
         "is_movie": True,
         "decisions": {
-            "intro": _type("disabled"),
-            "credits": _type("decided", credits),
-            "recap": _type("disabled"),
-            "preview": _type("disabled"),
+            "intro": decision("disabled"),
+            "credits": decision("decided", credits),
+            "recap": decision("disabled"),
+            "preview": decision("disabled"),
         },
-        "evidence": [_evidence("chapters", "credits", 10_500_000, None, label="Credits")],
+        "evidence": [evidence_row("chapters", "credits", 10_500_000, None, label="Credits")],
         "servers": [
-            _server(
+            server_row(
                 "plex-1",
                 "Plex",
                 "plex",
@@ -486,14 +488,6 @@ def long_film() -> tuple[dict, dict]:
         ],
     }
     return file, item
-
-
-# Public names for the builders above, for tests that assemble their own payloads.
-decision = _type
-marker = _marker
-server_row = _server
-evidence_row = _evidence
-preview_row = _preview_row
 
 
 def save_row(sid: str, name: str, stype: str, result: str = "written", **over: Any) -> dict:
@@ -623,16 +617,16 @@ def season_payload(*, ready: int | None = None, total: int | None = None, marker
     for i, dur in enumerate(durations):
         n = i + 1
         path = EPISODE if n == 1 else f"{folder}/Blood Legacy (2024) - S01E{n:02d} - [WEBDL-1080p].mkv"
-        intro = _type("decided", _marker("intro", 165_000 + i * 2000, 179_000 + i * 2000, ["season_audio"]))
-        credits = _type(
-            "decided", _marker("credits", (dur or EPISODE_MS) - 157_000, dur or EPISODE_MS, ["chapters"], locked=n == 2)
+        intro = decision("decided", marker("intro", 165_000 + i * 2000, 179_000 + i * 2000, ["season_audio"]))
+        credits = decision(
+            "decided", marker("credits", (dur or EPISODE_MS) - 157_000, dur or EPISODE_MS, ["chapters"], locked=n == 2)
         )
         if n == 4:
-            intro = _type("no_evidence")
+            intro = decision("no_evidence")
         if n == 7:
-            intro, credits = _type(None), _type(None)
+            intro, credits = decision(None), decision(None)
         if n == 10:
-            credits = _type("no_evidence", reason="Sources disagree: chapters, credits_text")
+            credits = decision("no_evidence", reason="Sources disagree: chapters, credits_text")
         for d in (intro, credits):
             d.pop("shortened_by", None)
         dots = {

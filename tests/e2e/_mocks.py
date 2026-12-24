@@ -24,11 +24,22 @@ together. ``route.continue_()`` would send them to the network past the other mo
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 from typing import Any
 
-from playwright.sync_api import Page, Route
+from playwright.sync_api import Locator, Page, Route
 
 from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
+
+
+def capture_evidence(locator: Locator, filename: str) -> None:
+    """Save a picture of ``locator`` when ``MPG_UX_EVIDENCE_DIR`` asks for them, for a person to check."""
+    folder = os.environ.get("MPG_UX_EVIDENCE_DIR")
+    if not folder:
+        return
+    Path(folder).mkdir(parents=True, exist_ok=True)
+    locator.screenshot(path=str(Path(folder) / filename), animations="disabled")
 
 
 def _fulfill_json(route: Route, body: Any, status: int = 200) -> None:

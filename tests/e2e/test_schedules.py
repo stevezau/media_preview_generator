@@ -681,7 +681,7 @@ class TestScheduleListRowLayout:
     """Each row keeps the job chips under the name, which files under the library, and the schedule in words."""
 
     def test_row_puts_files_under_library_and_reads_schedule_and_next_run_in_words(
-        self, authed_page: Page, app_url: str, tmp_path
+        self, authed_page: Page, app_url: str
     ) -> None:
         _seed_servers_for_schedule_modal(authed_page)
         nightly = {
@@ -722,7 +722,6 @@ class TestScheduleListRowLayout:
             "Recently added, last 1 hour"
         )
         expect(recent_row.locator("td").nth(2).locator(".sched-main")).to_have_text("Every 15 minutes")
-        authed_page.locator("#scheduleList").screenshot(path=str(tmp_path / "schedule_rows.png"))
 
 
 def _mock_builtin_jobs(page: Page) -> list[tuple[str, dict]]:

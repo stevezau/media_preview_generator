@@ -24,7 +24,7 @@ def _open_adjust(page: Page, app_url: str, api: fx.InspectorApi) -> None:
 def _episode_api() -> fx.InspectorApi:
     api = fx.InspectorApi()
     file, item = fx.checked_episode()
-    item["evidence"].append(fx._evidence("introdb", "intro", 160_000, 175_000))
+    item["evidence"].append(fx.evidence_row("introdb", "intro", 160_000, 175_000))
     api.add(file, item, fx.default_kinds(fx.EPISODE))
     return api
 

@@ -57,7 +57,7 @@ def warning_page(authed_page, app_url):
 
 
 @pytest.mark.parametrize("width", [1440, 390], ids=["desktop", "mobile"])
-def test_warning_notice_survives_unfinished_filter_and_review_clears_other_filters(warning_page, width, tmp_path):
+def test_warning_notice_survives_unfinished_filter_and_review_clears_other_filters(warning_page, width):
     page, app_url, queries, _posts, _state = warning_page
     page.set_viewport_size({"width": width, "height": 1000})
     errors = []
@@ -84,10 +84,6 @@ def test_warning_notice_survives_unfinished_filter_and_review_clears_other_filte
     expect(page.locator("#jobSearch")).to_have_value("")
     assert queries[-1].get("status") == ["chapter_warnings"]
     assert "kind" not in queries[-1] and "q" not in queries[-1]
-    page.locator(".card").filter(has=page.locator("#jobQueue")).screenshot(
-        path=str(tmp_path / f"chapter-warnings-{width}.png"),
-        style=".navbar, .skip-link { visibility: hidden !important; }",
-    )
     page.locator("#job-row-chapter-warning").get_by_role("button", name="View logs", exact=True).click()
     expect(page.locator("#logsModal")).to_be_visible()
     expect(page.locator("#opActionReprocess")).to_be_visible()
