@@ -666,6 +666,9 @@ All need the access token or a signed-in session. From a browser, `POST` and `DE
 | GET | `/api/markers/sources/usage` | Today's online lookup usage per source. |
 | GET | `/api/markers/item` | Inspector data for one file (see also [Inspector endpoints](#inspector-endpoints)). |
 | POST | `/api/markers/item/redetect` | Re-run Intro & Credits for one file, asking every source again. |
+| POST | `/api/markers/item/use-ours` | Send this app's markers for one file to every server, or go back to each server's own setting. |
+| POST | `/api/markers/item/forget` | Clear everything found for one file, locked markers included, and read it again. |
+| POST | `/api/markers/item/remove-server-markers` | Delete the markers a Plex server shows of its own for one file, then read it again. |
 | POST | `/api/markers/item/markers` | Save your own markers for one file, lock them and publish to every owning server. |
 | DELETE | `/api/markers/item/markers` | Unlock one or more marker types of one file. |
 | GET | `/api/markers/season` | Inspector Season view data for one episode's season. |
@@ -731,6 +734,7 @@ item with several versions, asked for without `version_file`, opens the first ve
 | Field | Meaning |
 |---|---|
 | `known`, `canonical_path`, `duration_ms`, `is_movie` | The file. |
+| `use_ours` | `true` when this app's markers are sent to every server for this file. |
 | `decisions` | By marker type. |
 | `evidence` | Rows, each with a `label`: a chapter's title, season audio's `"10/10"`, or `""`. |
 | `servers` | One row per owning server (below). |
@@ -761,6 +765,32 @@ isn't on this disk, `404` carries `{"error": "This version's file isn't on this 
 **Response:** `202` with `{"job_id"}`: a HIGH-priority, forced, single-file job. When the file already has a re-detect
 pending or running, that job's id is returned instead. `400` when the path isn't a file inside a server library. `503` when
 the config directory isn't writable.
+
+#### POST /api/markers/item/use-ours
+
+**Request:** `{"path", "on"}`, `on` being `true` or `false`.
+
+**Response:** turning it on answers `202` with `{"use_ours": true, "job_id"}`. Turning it off answers `200` with
+`{"use_ours": false}`, and markers already sent stay until the next job. `400` for a bad body or a path that isn't a file
+inside a server library. `409` when the file was never checked, or a job is working on it while turning it on. `503` when
+the config directory isn't writable.
+
+#### POST /api/markers/item/forget
+
+**Request:** `{"path"}`.
+
+**Response:** `202` with `{"job_id"}`. The file's **use this app's markers** choice is kept. Servers keep showing what
+they show until the job finishes. `400`, `409` and `503` as for `use-ours`.
+
+#### POST /api/markers/item/remove-server-markers
+
+**Request:** `{"path", "server_id"}`. Leave `server_id` out to ask every Plex server that has the file. Markers this app
+sent stay.
+
+**Response:** `202` with `{"job_id", "results": [{"server_id", "server_name", "removed", "message"}]}`. `job_id` is `null`
+when nothing was removed. `400` for a bad body or a path that isn't a file inside a server library. `409` when the file
+was never checked, a job is working on it, or every server asked failed (with `results`). `503` when the config directory
+isn't writable.
 
 #### POST /api/markers/item/markers
 
@@ -1710,6 +1740,7 @@ routes also the CSRF token from a browser).
 | POST | `/api/inspector/show` | A show's seasons and episodes, each with its Intro & Credits state. |
 | GET | `/api/inspector/file?path=...` | Where each server keeps one file's preview, its Plex loudness measurements and voice activity, a job working on the file, other versions. |
 | GET | `/api/inspector/frames?path=...&start_ms=...&count=...&width=...` | Exact frames one second apart, read from the video. |
+| POST | `/api/inspector/delete-preview` | Delete the previews this app made for one file, on every server that has it. Body `{"path"}`. Returns `{"results": [{server_id, server_name, server_type, status, message}]}`, `status` being `deleted`, `none`, `left` (not provably this app's) or `failed`. `400` for a path that isn't a file inside a server library, `409` while a job has the file. |
 
 #### POST /api/inspector/status
 
@@ -2153,6 +2184,17 @@ The Library Health page (`/library-health`) uses these routes.
 | POST | `/api/library-health/plex-reread` | Ask Plex to re-read the items whose previews exist but aren't showing. Body `{"server_id": "..."}`. `202` with `{"started": true, "progress"}`. `400` without `server_id`. |
 | POST | `/api/library-health/chapters-job` | Start preview jobs for the chapter thumbnails a library still needs. Body `{"server_id", "library_id"}`. Existing previews are skipped. `202` with `{"started": true, "files": n}`. `400` when nothing is left to do or chapter thumbnails are off for the server. `404` for an unknown server. |
 
+### Older results
+
+What an upgrade can redo ([After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone)).
+`{feature}` is `previews`, `chapter_thumbnails`, `intro_credits`, `loudness` or `voice`.
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/results-versions` | `{"features": [{key, label, count, since, line, offer, show, enabled}]}`. |
+| POST | `/api/results-versions/{feature}/redo` | Redo only the older results, or return the job already doing it. `202` with `{"job_ids"}`. `400` when the feature is off on every server, `404` for an unknown feature. |
+| POST | `/api/results-versions/{feature}/keep` | Keep the older results. `{"ok": true}`. `404` for an unknown feature. |
+
 ### Pause schedule
 
 | Method | Endpoint | Description |
@@ -2234,6 +2276,7 @@ Only these endpoints are limited, per client address:
 | `POST /api/auth/login` | 10 per minute |
 | `POST /api/inspector/status`, `GET /api/inspector/frames` | 120 per minute |
 | `POST /api/inspector/show` | 60 per minute |
+| `POST /api/inspector/delete-preview` | 30 per minute |
 | `GET /api/media/search` | 20 per minute |
 | `GET /api/bif/search`, `GET /api/bif/servers/{id}/search` | 10 per minute |
 
