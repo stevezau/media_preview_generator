@@ -509,6 +509,8 @@ def clear_failures() -> None:
 
 _file_result_callback_lock = threading.Lock()
 _file_result_callbacks: dict[str, Callable[..., Any]] = {}
+# Jobs already warned that a row couldn't be added: a full config disk loses every row of a job, one per file.
+_file_result_warned_jobs: set[str] = set()
 
 
 def set_file_result_callback(callback, *, job_id: str | None = None) -> None:
@@ -526,6 +528,7 @@ def set_file_result_callback(callback, *, job_id: str | None = None) -> None:
     """
     key = job_id if job_id is not None else (_failure_job_id_var.get() or "")
     with _file_result_callback_lock:
+        _file_result_warned_jobs.discard(key)
         if callback is None:
             _file_result_callbacks.pop(key, None)
         else:
@@ -567,8 +570,18 @@ def _notify_file_result(
     if cb is not None:
         try:
             cb(file_path, outcome.value, reason, worker, servers or [])
-        except Exception:
-            logger.debug("File result callback error for {}", file_path, exc_info=True)
+        except Exception as exc:
+            with _file_result_callback_lock:
+                first_of_the_job = key not in _file_result_warned_jobs
+                _file_result_warned_jobs.add(key)
+            if first_of_the_job:
+                logger.warning(
+                    "Couldn't add {} to the job's Files panel: {}. The panel may miss other files of this job too. "
+                    "Check that the config folder is writable and has free space.",
+                    file_path,
+                    exc,
+                )
+            logger.opt(exception=exc).debug("The Files panel row for {} was lost", file_path)
 
 
 def log_failure_summary() -> None:
