@@ -88,7 +88,7 @@ function renderChapterNotice() {
     if (review) review.hidden = inView;
     text.textContent = inView
         ? 'These jobs finished with chapter problems. Open a job to see which files.'
-        : `${_chapterWarningCount.toLocaleString()} ${_chapterWarningCount === 1 ? 'job finished' : 'jobs finished'} with chapter problems. Open one to see which files.`;
+        : `${countNoun(_chapterWarningCount, 'job')} finished with chapter problems. Open one to see which files.`;
 }
 
 async function dismissChapterWarnings() {
@@ -107,7 +107,7 @@ function updateClearJobsButton() {
     if (!text || !button) return;
     const checked = Array.from(document.querySelectorAll('.clear-status-cb:checked')).map(cb => cb.value);
     const total = checked.reduce((sum, status) => sum + Number((_jobStats || {})[status] || 0), 0);
-    text.textContent = `Clear ${total.toLocaleString()} ${total === 1 ? 'job' : 'jobs'}`;
+    text.textContent = `Clear ${countNoun(total, 'job')}`;
     button.disabled = checked.length === 0;
 }
 document.addEventListener('change', event => {
@@ -136,8 +136,8 @@ function updateJobFilterSummary() {
         const everything = Number(_jobStats?.total);
         count.textContent = Number.isFinite(everything) && everything >= jobTotal
             ? `${jobTotal.toLocaleString()} of ${everything.toLocaleString()}`
-            : `${jobTotal.toLocaleString()} ${jobTotal === 1 ? 'job' : 'jobs'}`;
-        count.title = `${jobTotal.toLocaleString()} ${jobTotal === 1 ? 'job matches' : 'jobs match'} these filters`;
+            : countNoun(jobTotal, 'job');
+        count.title = `${countNoun(jobTotal, 'job')} ${jobTotal === 1 ? 'matches' : 'match'} these filters`;
     }
     const dropdownFilters = [jobServerFilter, jobLibraryFilter, jobKindFilter].filter(Boolean).length;
     const toggleCount = document.getElementById('queueFiltersToggleCount');
@@ -228,6 +228,11 @@ function escapeHtml(str) {
         return '';
     }
     return String(str).replace(/[&<>"']/g, (c) => _HTML_ESCAPES[c]);
+}
+
+// "1 job", "1,234 jobs". ``plural`` is for a noun that doesn't take a plain "s".
+function countNoun(count, noun, plural = noun + 's') {
+    return `${Number(count).toLocaleString()} ${Number(count) === 1 ? noun : plural}`;
 }
 
 /**
@@ -1250,7 +1255,7 @@ function updateSystemStatus(status) {
     if (status.running_job) {
         html = '<span class="pill run"><span class="dot run live" aria-hidden="true"></span>Processing</span>';
     } else if (status.pending_jobs > 0) {
-        html = `<span class="pill"><span class="dot" aria-hidden="true"></span>${status.pending_jobs} ${status.pending_jobs === 1 ? 'job' : 'jobs'} pending</span>`;
+        html = `<span class="pill"><span class="dot" aria-hidden="true"></span>${countNoun(status.pending_jobs, 'job')} pending</span>`;
     } else {
         html = '<span class="pill"><span class="dot" aria-hidden="true"></span>Idle</span>';
     }
@@ -1585,7 +1590,7 @@ function _queueMetadataHtml(job, title) {
     const source = trigger ? `<span class="queue-trigger-context">${_serverBadge({config: {source: trigger}})}</span>` : '';
     const failedFiles = job.status === 'failed' ? Number(job.progress?.outcome?.failed) || 0 : 0;
     const failure = failedFiles > 0
-        ? `<span class="queue-fail-note">${failedFiles.toLocaleString()} ${failedFiles === 1 ? 'file' : 'files'} failed</span>` : '';
+        ? `<span class="queue-fail-note">${countNoun(failedFiles, 'file')} failed</span>` : '';
     return _libraryTagHtml(job, title) + servers + source + _jobKindBadgeHtml(job) + failure;
 }
 
@@ -1993,7 +1998,7 @@ function _renderPublishersBlock(job, options) {
     const cfg = (job && job.config) || {};
     const totalRuns = (cfg.retry_attempt || 0) + 1;
     const scope = cfg.is_retry_chain
-        ? `<p class="small text-muted mb-2">Counts include all ${totalRuns} ${totalRuns === 1 ? 'attempt' : 'attempts'}.</p>` : '';
+        ? `<p class="small text-muted mb-2">Counts include all ${countNoun(totalRuns, 'attempt')}.</p>` : '';
     const header = '<h3 class="job-detail-heading">Results so far</h3>' + scope;
     const servers = lines ? `<div class="job-server-grid">${lines}</div>` : '';
     const issues = fileIssues
@@ -2184,7 +2189,7 @@ async function cancelSelectedJobs() {
     const ids = _selectedByKind().active;
     if (ids.length === 0) return;
     const noun = ids.length === 1 ? 'job' : 'jobs';
-    if (!await appConfirm(`Cancel ${ids.length} ${noun}? Running jobs stop now, and a job waiting to retry is cancelled with its retry.`, { title: 'Cancel jobs', confirmText: `Cancel ${noun}`, cancelText: `Keep ${noun}` })) return;
+    if (!await appConfirm(`Cancel ${countNoun(ids.length, 'job')}? Running jobs stop now, and a job waiting to retry is cancelled with its retry.`, { title: 'Cancel jobs', confirmText: `Cancel ${noun}`, cancelText: `Keep ${noun}` })) return;
 
     try {
         const result = await apiPost('/api/jobs/cancel-bulk', { job_ids: ids });
@@ -2192,7 +2197,7 @@ async function cancelSelectedJobs() {
         await loadJobs({ force: true });
         loadJobStats();
         const skipped = (result.skipped || []).length;
-        showToast('Jobs cancelled', `Cancelled ${result.cancelled.length} ${result.cancelled.length === 1 ? 'job' : 'jobs'}${skipped ? `. ${skipped} couldn't be cancelled (already finished or removed).` : '.'}`, skipped ? 'warning' : 'info');
+        showToast('Jobs cancelled', `Cancelled ${countNoun(result.cancelled.length, 'job')}${skipped ? `. ${skipped} couldn't be cancelled (already finished or removed).` : '.'}`, skipped ? 'warning' : 'info');
     } catch (error) {
         showFailure('cancel the jobs', error);
     }
@@ -2202,7 +2207,7 @@ async function deleteSelectedFinishedJobs() {
     const ids = _selectedByKind().finished;
     if (ids.length === 0) return;
     const noun = ids.length === 1 ? 'finished job' : 'finished jobs';
-    if (!await appConfirm(`Delete ${ids.length} ${noun} from the history? Their logs and results are removed too.`, { title: 'Delete finished jobs', confirmText: `Delete ${noun}`, cancelText: 'Keep' })) return;
+    if (!await appConfirm(`Delete ${countNoun(ids.length, 'finished job')} from the history? Their logs and results are removed too.`, { title: 'Delete finished jobs', confirmText: `Delete ${noun}`, cancelText: 'Keep' })) return;
 
     try {
         const result = await apiPost('/api/jobs/clear', { job_ids: ids });
@@ -2210,7 +2215,7 @@ async function deleteSelectedFinishedJobs() {
         await loadJobs({ force: true });
         loadJobStats();
         const skipped = (result.skipped || []).length;
-        showToast('Jobs deleted', `Deleted ${result.cleared} ${result.cleared === 1 ? 'job' : 'jobs'}${skipped ? `. ${skipped} couldn't be deleted (still running or retrying).` : '.'}`, skipped ? 'warning' : 'info');
+        showToast('Jobs deleted', `Deleted ${countNoun(result.cleared, 'job')}${skipped ? `. ${skipped} couldn't be deleted (still running or retrying).` : '.'}`, skipped ? 'warning' : 'info');
     } catch (error) {
         showFailure('delete the jobs', error);
     }
@@ -2420,7 +2425,7 @@ function updateJobQueue(force) {
             const total = Number(job.progress.total_items) || 0;
             const hasProgress = total > 0 || Number(progress) > 0;
             progressCell = job.status === 'pending' && !processed && Number(progress) === 0
-                ? `<span class="small text-body-secondary">Pending${total ? ` · ${total.toLocaleString()} ${total === 1 ? 'file' : 'files'}` : ''}</span>`
+                ? `<span class="small text-body-secondary">Pending${total ? ` · ${countNoun(total, 'file')}` : ''}</span>`
                 : hasProgress
                 ? `<div class="mini"><div class="progress queue-progress" data-status="${escapeHtml(job.status)}"${markersPause ? ' data-held="true"' : ''}><div class="progress-bar" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" style="transform: scaleX(${Math.min(100, Math.max(0, Number(progress))) / 100})"></div></div><span class="mini-pct" data-queue-percent>${progress}%</span></div>
                     <div class="queue-items" data-queue-items>${processed.toLocaleString()} / ${total ? total.toLocaleString() : '?'}</div>`
@@ -2515,7 +2520,7 @@ function renderJobPagination() {
 
     const start = (jobPage - 1) * jobPerPage + 1;
     const end = Math.min(jobPage * jobPerPage, jobTotal);
-    info.textContent = `Showing ${start}\u2013${end} of ${jobTotal}`;
+    info.textContent = `Showing ${start.toLocaleString()} to ${end.toLocaleString()} of ${jobTotal.toLocaleString()}`;
 
     let pagesHtml = '';
     pagesHtml += `<li class="page-item ${jobPage <= 1 ? 'disabled' : ''}">
@@ -3090,7 +3095,7 @@ function _renderJobLibraryList(libs, prefix = 'job') {
         }
         const serverCount = distinctServers.size;
         captionEl.innerHTML = serverCount > 0
-            ? `<i class="bi bi-collection me-1"></i>${(libs || []).length} libraries across ${serverCount} server${serverCount === 1 ? '' : 's'}`
+            ? `<i class="bi bi-collection me-1"></i>${countNoun((libs || []).length, 'library', 'libraries')} across ${countNoun(serverCount, 'server')}`
             : '';
     }
     if (!libs || libs.length === 0) {
@@ -3264,7 +3269,7 @@ function _syncJobDialog(prefix = 'job') {
     if (summary) {
         const all = document.getElementById(`${prefix}LibraryAll`)?.checked;
         const picked = _libraryCheckboxes(prefix, true).length;
-        const scope = all ? 'All libraries' : `${picked} ${picked === 1 ? 'library' : 'libraries'}`;
+        const scope = all ? 'All libraries' : countNoun(picked, 'library', 'libraries');
         const priorityName = _JOB_PRIORITY_NAMES[parseInt(priority?.value, 10)] || (prefix === 'schedule' ? 'Default priority' : 'Normal');
         const parts = [scope];
         if (prefix === 'schedule') {
@@ -3669,7 +3674,7 @@ async function reprocessJob(jobId) {
         showToast('Job re-run started', `Job ${job.id.substring(0, 8)} is pending.`, 'success');
     } catch (error) {
         if (error.status === 409) {
-            showToast('Can\'t re-run yet', 'The job is still running or waiting.', 'warning');
+            showToast('Can\'t re-run yet', 'The job is still running or pending.', 'warning');
         } else {
             showFailure('re-run the job', error);
         }
@@ -3692,7 +3697,7 @@ async function clearJobsByStatus() {
         const result = await apiPost('/api/jobs/clear', { statuses });
         loadJobs();
         loadJobStats();
-        showToast('Jobs cleared', `Cleared ${result.cleared} ${labels} jobs.`, 'info');
+        showToast('Jobs cleared', `Cleared ${countNoun(result.cleared, `${labels} job`)}.`, 'info');
     } catch (error) {
         showFailure('clear the jobs', error);
     }
@@ -4244,7 +4249,7 @@ async function refreshBackupsPanel() {
             const selectHtml = backups.length
                 ? `
                     <div class="backup-controls">
-                        <span class="backup-count">${backups.length} ${backups.length === 1 ? 'backup' : 'backups'}</span>
+                        <span class="backup-count">${countNoun(backups.length, 'backup')}</span>
                         <select id="${selectId}" class="form-select form-select-sm"
                                 aria-label="Backup for ${escapeHtml(f.name)}">
                             ${backups.map((b) => {
