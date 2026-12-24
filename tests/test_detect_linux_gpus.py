@@ -11,6 +11,11 @@ from media_preview_generator.gpu.enumeration import DRIVER_VENDOR_MAP
 
 NODE = "/dev/dri/renderD128"
 RTX_3090 = {"index": "0", "name": "NVIDIA GeForce RTX 3090", "uuid": "GPU-A"}
+RTX_3060 = {"index": "1", "name": "NVIDIA GeForce RTX 3060", "uuid": "GPU-B"}
+
+
+def test_every_vendor_a_driver_maps_to_has_an_acceleration_method():
+    assert set(DRIVER_VENDOR_MAP.values()) <= set(detect.GPU_ACCELERATION_MAP)
 
 
 @pytest.fixture
@@ -131,3 +136,50 @@ class TestAFailedCard:
             ("INTEL", NODE, "failed"),
             ("AMD", "/dev/dri/renderD129", "ok"),
         ]
+
+
+class TestAFailedNvidiaCard:
+    @pytest.mark.parametrize("works", [set(), {"cuda:0"}], ids=["all_fail", "one_fails"])
+    @pytest.mark.parametrize(
+        "cards",
+        [[], [("card0", NODE, "nvidia"), ("card1", "/dev/dri/renderD129", "nvidia")]],
+        ids=["no_drm", "drm"],
+    )
+    def test_keeps_the_index_nvidia_smi_gave_it(self, host, cards, works):
+        # The DRM cards are the same two, so they add nothing, whether or not a card works.
+        host.smi, host.cards, host.works = [RTX_3090, RTX_3060], cards, works
+
+        gpus = detect._detect_linux_gpus()
+
+        assert _rows(gpus) == [
+            ("NVIDIA", "cuda:0", "ok" if works else "failed"),
+            ("NVIDIA", "cuda:1", "failed"),
+        ]
+        assert host.tested == ["cuda:0", "cuda:1"]
+        detail = gpus[1][2].pop("error_detail")
+        assert detect.NVIDIA_DRIVER_MISSING_FIX in detail
+        assert gpus[1][2] == {
+            "name": "NVIDIA GeForce RTX 3060",
+            "acceleration": "CUDA",
+            "device_path": "cuda:1",
+            "render_device": None,
+            "card": "nvidia-1",
+            "driver": "nvidia",
+            "uuid": "GPU-B",
+            "status": "failed",
+            "error": "CUDA acceleration test failed",
+        }
+
+    def test_leaves_an_intel_card_beside_it_working(self, host):
+        host.smi, host.cards, host.works = [RTX_3090], [("card0", NODE, "i915")], {NODE}
+
+        assert _rows(detect._detect_linux_gpus()) == [("NVIDIA", "cuda:0", "failed"), ("INTEL", NODE, "ok")]
+
+    def test_says_why_in_the_log(self, host, loguru_caplog):
+        host.smi = [RTX_3090]
+
+        ((_, _, info),) = detect._detect_linux_gpus()
+
+        (warning,) = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert warning.startswith("NVIDIA GPU 0 (NVIDIA GeForce RTX 3090): CUDA acceleration test failed.")
+        assert info["error_detail"] in warning

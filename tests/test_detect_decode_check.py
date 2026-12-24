@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 
 import pytest
 from loguru import logger
@@ -45,9 +46,20 @@ class TestATracebackIsLogged:
         monkeypatch.setattr(detect, "_check_device_access", lambda _path: (False, "permission_denied"))
         monkeypatch.setattr(os, "stat", stale_handle)
 
-        error, detail = detect._build_gpu_error_detail("VAAPI", node, node, detect.GPU_ACCELERATION_MAP["INTEL"])
+        error, detail = detect._build_gpu_error_detail("VAAPI", node)
 
         assert error == f"VAAPI device {node} permission denied"
         assert "--device /dev/dri:/dev/dri" in detail
         (record,) = [r for r in records if "could not inspect" in r["message"]]
         assert record["exception"].type is OSError
+
+
+def test_a_hang_names_the_card_that_was_tested(monkeypatch, records):
+    def hang(cmd, timeout, **_):
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    monkeypatch.setattr(detect.subprocess, "run", hang)
+
+    assert detect._test_hwaccel_functionality("cuda", cuda_device_index="1") is False
+
+    assert any("timed out after 20s on cuda:1." in r["message"] for r in records)

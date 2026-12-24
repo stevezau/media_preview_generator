@@ -11,7 +11,6 @@ import os
 import platform
 import shutil
 import subprocess
-from typing import Any, cast
 
 from loguru import logger
 
@@ -58,19 +57,16 @@ def nvidia_gpu_without_driver() -> bool:
     return os.path.exists(_NVIDIA_CONTROL_NODE) and not shutil.which("nvidia-smi")
 
 
-# How FFmpeg decodes on each vendor's GPUs. ``requires_runtime`` marks a method that only works in a container
-# started with the vendor's own runtime (the NVIDIA Container Toolkit).
-GPU_ACCELERATION_MAP: dict[str, dict[str, Any]] = {
-    "NVIDIA": {"primary": "CUDA", "requires_runtime": True},
-    "AMD": {"primary": "VAAPI", "requires_runtime": False},
-    # VAAPI only. QSV is not implemented: on Linux it runs through the
-    # same iHD/oneVPL runtime as VAAPI (no decode-only speed gain) and
-    # has documented H.264 instability on Intel Arc.
-    "INTEL": {"primary": "VAAPI", "requires_runtime": False},
-    "ARM": {"primary": "VAAPI", "requires_runtime": False},
-    "VIDEOCORE": {"primary": "VAAPI", "requires_runtime": False},
-    "APPLE": {"primary": "VIDEOTOOLBOX", "requires_runtime": False},
-    "WINDOWS_GPU": {"primary": "D3D11VA", "requires_runtime": False},
+# How FFmpeg decodes on each vendor's GPUs. Intel is VAAPI only: on Linux QSV runs through the same iHD/oneVPL runtime
+# (no decode-only speed gain) and has documented H.264 instability on Intel Arc.
+GPU_ACCELERATION_MAP: dict[str, str] = {
+    "NVIDIA": "CUDA",
+    "AMD": "VAAPI",
+    "INTEL": "VAAPI",
+    "ARM": "VAAPI",
+    "VIDEOCORE": "VAAPI",
+    "APPLE": "VIDEOTOOLBOX",
+    "WINDOWS_GPU": "D3D11VA",
 }
 
 
@@ -137,6 +133,7 @@ def _test_hwaccel_functionality(
         bool: True if hardware acceleration works, False otherwise
 
     """
+    device = device_path or (f"cuda:{cuda_device_index}" if cuda_device_index else "the default device")
     try:
         # For VAAPI, check device accessibility first
         if hwaccel == "vaapi" and device_path:
@@ -295,7 +292,7 @@ def _test_hwaccel_functionality(
             "stuck NVIDIA contexts or an overloaded host). "
             "This GPU is marked failed and the CPU is used instead.",
             hwaccel,
-            device_path or "default device",
+            device,
         )
         if e.stderr:
             stderr_text = e.stderr.decode("utf-8", "ignore").strip()
@@ -318,7 +315,7 @@ def _test_hwaccel_functionality(
             "This GPU is skipped and the CPU is used instead. "
             "The traceback is below. Paste it into a GitHub issue if you can't tell what went wrong.",
             hwaccel,
-            device_path or "default device",
+            device,
         )
         return False
 
@@ -371,74 +368,66 @@ def _test_acceleration_method(vendor: str, acceleration: str, device_path: str |
     return test_passed
 
 
-def _build_gpu_error_detail(
-    acceleration: str,
-    device_path: str | None,
-    render_device: str,
-    accel_config: dict,
-) -> tuple[str, str]:
+def _build_gpu_error_detail(acceleration: str, device: str) -> tuple[str, str]:
     """Build a user-facing error/detail pair for a failed GPU.
 
     Args:
-        acceleration: Primary acceleration method that was attempted.
-        device_path: Device path used for the test (may be 'cuda' or a /dev/dri path).
-        render_device: The /dev/dri render device for this GPU.
-        accel_config: Entry from GPU_ACCELERATION_MAP for this vendor.
+        acceleration: The acceleration method that was tested.
+        device: What it was tested on: a /dev/dri render node, ``cuda:<index>`` or ``cuda``.
 
     Returns:
         (error, error_detail): Short headline and longer actionable fix.
 
     """
     # VAAPI: check whether the failure is a permission issue
-    if acceleration == "VAAPI" and render_device:
-        check_path = device_path if device_path and device_path.startswith("/dev/") else render_device
-        accessible, reason = _check_device_access(check_path)
+    if acceleration == "VAAPI":
+        accessible, reason = _check_device_access(device)
         if not accessible and reason == "permission_denied":
             try:
-                device_gid = os.stat(check_path).st_gid
+                device_gid = os.stat(device).st_gid
                 user_groups = os.getgroups()
                 if device_gid not in user_groups:
                     return (
-                        f"VAAPI device {check_path} permission denied",
+                        f"VAAPI device {device} permission denied",
                         f"Device group is {device_gid} but container runs as groups {user_groups}. "
                         f"The container auto-detects GPU device groups at startup. "
                         f"Verify --device /dev/dri:/dev/dri is passed (not a single sub-device). "
                         f"Check container startup logs for 'adding' and 'permissions' messages.",
                     )
                 return (
-                    f"VAAPI device {check_path} permission denied",
+                    f"VAAPI device {device} permission denied",
                     f"You are in group {device_gid} but the device is still not accessible. "
-                    f"Check host device permissions: ls -l {check_path}",
+                    f"Check host device permissions: ls -l {device}",
                 )
             except Exception:
                 logger.opt(exception=True).debug(
                     "VAAPI diagnostic: could not inspect {} gid/groups; falling back to generic permission-denied message.",
-                    check_path,
+                    device,
                 )
                 return (
-                    f"VAAPI device {check_path} permission denied",
+                    f"VAAPI device {device} permission denied",
                     "Verify --device /dev/dri:/dev/dri is passed and the device is readable on the host.",
                 )
         if not accessible and reason == "not_found":
             return (
-                f"Device {check_path} not found",
+                f"Device {device} not found",
                 "The render device does not exist. Ensure --device /dev/dri:/dev/dri is passed to docker.",
             )
         if accessible:
             return (
-                f"VAAPI test failed on {check_path} (device accessible)",
+                f"VAAPI test failed on {device} (device accessible)",
                 "FFmpeg could not use this device for hardware decoding. "
-                f"Run 'vainfo --display drm --device {check_path}' inside the "
+                f"Run 'vainfo --display drm --device {device}' inside the "
                 "container to check driver support. Check container logs for "
                 "FFmpeg error output.",
             )
 
-    # CUDA: likely missing nvidia-docker runtime
-    if acceleration == "CUDA" and accel_config.get("requires_runtime"):
+    if acceleration == "CUDA":
         return (
             "CUDA acceleration test failed",
-            "This usually means the NVIDIA Container Toolkit runtime is not configured. "
-            "See: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html",
+            "FFmpeg couldn't decode a test video on this GPU. Its error is in the container log. "
+            f"The usual fix: {NVIDIA_DRIVER_MISSING_FIX} "
+            "See https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html",
         )
 
     return (
@@ -447,270 +436,234 @@ def _build_gpu_error_detail(
     )
 
 
+def _linux_gpu_row(
+    vendor: str,
+    acceleration: str,
+    device: str,
+    *,
+    name: str,
+    render_device: str | None,
+    card: str,
+    driver: str,
+    failure: tuple[str, str] | None = None,
+    **extra: str,
+) -> tuple[str, str, dict]:
+    """One entry of the GPU list.
+
+    Args:
+        vendor: The GPU's type (``NVIDIA``, ``INTEL``...).
+        acceleration: How FFmpeg decodes on it: ``CUDA`` or ``VAAPI``.
+        device: What jobs run on: ``cuda:<index>``, ``cuda`` or a render node.
+        name: The model name people see.
+        render_device: The card's render node, None when it was found without one.
+        card: Which card of the host it is, for the log.
+        driver: Its kernel driver.
+        failure: ``(error, error_detail)`` of a GPU that failed its decode test, None for one that works.
+        **extra: More fields of the GPU's details.
+
+    Returns:
+        ``(gpu_type, gpu_device, gpu_info_dict)``.
+    """
+    info = {
+        "name": name,
+        "acceleration": acceleration,
+        "device_path": device,
+        "render_device": render_device,
+        "card": card,
+        "driver": driver,
+        **extra,
+        "status": "failed" if failure else "ok",
+    }
+    if failure:
+        info["error"], info["error_detail"] = failure
+    return vendor, device, info
+
+
+def _explain_failed_gpu(gpu: str, acceleration: str, device: str) -> tuple[str, str]:
+    """Log why a GPU failed its decode test; the ``(error, error_detail)`` for its row."""
+    error, error_detail = _build_gpu_error_detail(acceleration, device)
+    logger.warning(
+        "{}: {}. This GPU is marked failed and the CPU is used instead. {}",
+        gpu,
+        error,
+        error_detail,
+    )
+    return error, error_detail
+
+
+def _nvidia_smi_gpus() -> list[tuple[str, str, dict]]:
+    """A row for every card nvidia-smi lists, each tested on its own index.
+
+    CUDA goes through /dev/nvidia* and needs no render node, which the NVIDIA container runtime doesn't pass in, so
+    this covers bare metal, containers and WSL2 alike (issue #221).
+    """
+    cards = _enumerate_nvidia_gpus_via_smi()
+    if cards and _is_wsl2():
+        # INFO: Docker Desktop on Windows always runs on WSL2, so a warning would flag every working Windows install.
+        logger.info(
+            "WSL2 detected: only NVIDIA GPUs work here (through CUDA passthrough). "
+            "Detection is less reliable than on a native Linux host. "
+            "Turn off Intel and AMD GPUs in {}. If GPU jobs misbehave, run the container on Linux.",
+            gpu_settings_hint(),
+        )
+
+    rows = []
+    for card in cards:
+        index, name = card["index"], card["name"]
+        device = f"cuda:{index}"
+        logger.info("  Checking NVIDIA GPU {} ({})...", index, name)
+        logger.info("    Testing CUDA acceleration...")
+        failure = None
+        if _test_hwaccel_functionality("cuda", cuda_device_index=index):
+            logger.info("  NVIDIA CUDA working: GPU {} ({})", index, name)
+        else:
+            failure = _explain_failed_gpu(f"NVIDIA GPU {index} ({name})", "CUDA", device)
+        rows.append(
+            _linux_gpu_row(
+                "NVIDIA",
+                "CUDA",
+                device,
+                name=name,
+                render_device=None,
+                card=f"nvidia-{index}",
+                driver="nvidia",
+                failure=failure,
+                uuid=card["uuid"],
+            )
+        )
+    return rows
+
+
+def _render_node_gpus() -> list[tuple[str, str, dict]]:
+    """A row for every /dev/dri render node, for containers without /sys/class/drm (TrueNAS Scale, Kubernetes)."""
+    render_devices = _scan_dev_dri_render_devices()
+    if not render_devices or not _is_hwaccel_available("vaapi"):
+        return []
+    logger.info("  /sys/class/drm unavailable, probing /dev/dri render devices directly")
+    vendor = _detect_gpu_type_from_lspci()
+    if vendor == "UNKNOWN":
+        logger.debug("  lspci could not identify GPU vendor")
+
+    rows = []
+    for device in render_devices:
+        node = os.path.basename(device)
+        logger.info("    Testing VAAPI on {}...", device)
+        failure = None
+        if _test_hwaccel_functionality("vaapi", device):
+            name = get_gpu_name(vendor, device) if vendor in GPU_ACCELERATION_MAP else "GPU"
+            logger.info("  VAAPI working on {}: {}", device, name)
+        else:
+            name = f"GPU ({node})"
+            failure = _explain_failed_gpu(name, "VAAPI", device)
+        rows.append(
+            _linux_gpu_row(
+                vendor,
+                "VAAPI",
+                device,
+                name=name,
+                render_device=device,
+                card=f"dri-{node}",
+                driver="unknown",
+                failure=failure,
+            )
+        )
+    return rows
+
+
+def _unidentified_card_is_nvidia(card_name: str) -> bool:
+    """Whether a card whose driver and lspci line name no vendor is an NVIDIA one.
+
+    nvidia-smi decides. Under WSL2, where it can be missing although CUDA works, a CUDA decode test decides instead.
+    """
+    if not _is_hwaccel_available("cuda"):
+        logger.debug("Skipping {} - unknown vendor and CUDA not available", card_name)
+        return False
+    wsl2 = _is_wsl2()
+    if _detect_nvidia_via_nvidia_smi() == "NVIDIA":
+        logger.info("  Detected NVIDIA GPU via nvidia-smi for {} (vendor was unknown)", card_name)
+        confirmed_by = "nvidia-smi worked"
+    elif not wsl2:
+        logger.debug("Skipping {} - unknown vendor and nvidia-smi did not confirm NVIDIA", card_name)
+        return False
+    else:
+        logger.info("  Checking {} (UNKNOWN vendor, attempting CUDA)...", card_name)
+        logger.info("    Testing CUDA acceleration...")
+        if not _test_hwaccel_functionality("cuda"):
+            logger.debug("Skipping {} - CUDA acceleration test failed", card_name)
+            return False
+        confirmed_by = "its CUDA hardware-decode test passed"
+    if wsl2:
+        logger.warning(
+            "WSL2 detected and the GPU vendor couldn't be identified, so it is treated as NVIDIA "
+            "because {}. Only NVIDIA GPUs work under WSL2. "
+            "Turn off Intel and AMD GPUs in {}. If GPU jobs misbehave, run the container on Linux.",
+            confirmed_by,
+            gpu_settings_hint(),
+        )
+    return True
+
+
 def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
-    """Detect Linux GPUs from /dev/dri devices.
+    """Detect Linux GPUs: NVIDIA cards from nvidia-smi, the others from /sys/class/drm or /dev/dri.
 
     Returns:
         List[Tuple[str, str, dict]]: List of (gpu_type, gpu_device, gpu_info_dict)
 
     """
-    detected_gpus = []
-    detected_vendors = set()  # Track which vendors we've already detected
-
-    # NVIDIA CUDA is driven through /dev/nvidia* and does not require
-    # /dev/dri render nodes — nvidia-container-runtime deliberately does
-    # not expose DRM nodes to containers.  Enumerate NVIDIA GPUs via
-    # nvidia-smi first so multi-GPU hosts (issue #221) register one
-    # entry per physical card, each tested with -hwaccel_device <index>.
-    # This covers bare metal, nvidia-container-runtime, and WSL2
-    # uniformly; the DRM loop below handles AMD/Intel only.
-    if _is_hwaccel_available("cuda"):
-        smi_gpus = _enumerate_nvidia_gpus_via_smi()
-        if smi_gpus:
-            logger.debug("=== Testing {} NVIDIA GPU(s) via nvidia-smi ===", len(smi_gpus))
-            if _is_wsl2():
-                # Fires on the fully-successful nvidia-smi path (Docker Desktop on
-                # Windows always reports a WSL2 /proc/version), so this is advisory
-                # only — a WARNING here would flag every working Windows install.
-                logger.info(
-                    "WSL2 detected: only NVIDIA GPUs work here (through CUDA passthrough). "
-                    "Detection is less reliable than on a native Linux host. "
-                    "Turn off Intel and AMD GPUs in {}. If GPU jobs misbehave, run the container on Linux.",
-                    gpu_settings_hint(),
-                )
-            for g in smi_gpus:
-                idx = g["index"]
-                device = f"cuda:{idx}"
-                logger.info("  Checking NVIDIA GPU {} ({})...", idx, g["name"])
-                logger.info("    Testing CUDA acceleration...")
-                if _test_hwaccel_functionality("cuda", cuda_device_index=idx):
-                    gpu_info = {
-                        "name": g["name"],
-                        "acceleration": "CUDA",
-                        "device_path": device,
-                        "render_device": None,
-                        "card": f"nvidia-{idx}",
-                        "driver": "nvidia",
-                        "uuid": g.get("uuid", ""),
-                        "status": "ok",
-                    }
-                    detected_gpus.append(("NVIDIA", device, gpu_info))
-                    detected_vendors.add("NVIDIA")
-                    logger.info("  NVIDIA CUDA working: GPU {} ({})", idx, g["name"])
-                else:
-                    # Silent skip (matches legacy WSL2/container fallback
-                    # behaviour) — the warning below tells the user what
-                    # to check without cluttering the UI with a failed
-                    # row that they can't act on individually.
-                    logger.warning(
-                        "NVIDIA GPU {} ({}): CUDA hardware-decode test failed. "
-                        "This GPU is not used and the CPU is used instead. Fix: "
-                        "start the container with the NVIDIA runtime (docker run --gpus all, or the NVIDIA Container "
-                        "Toolkit runtime). "
-                        "Set NVIDIA_DRIVER_CAPABILITIES=all (its 'graphics' capability adds the Vulkan driver that "
-                        "credits text and Dolby Vision profile 5 can use). "
-                        "Then run nvidia-smi inside the container. If it fails, the toolkit isn't set up.",
-                        idx,
-                        g["name"],
-                    )
+    detected_gpus = _nvidia_smi_gpus() if _is_hwaccel_available("cuda") else []
 
     if nvidia_gpu_without_driver():
         logger.warning("{} Fix: {}", NVIDIA_DRIVER_MISSING_WHY, NVIDIA_DRIVER_MISSING_FIX)
 
-    # Enumerate physical GPUs from /dev/dri
     logger.debug("=== Enumerating Physical GPUs ===")
-    physical_gpus = _get_gpu_devices()  # Returns: [(card_name, render_device, driver)]
-
+    physical_gpus = _get_gpu_devices()
     if not physical_gpus:
-        logger.debug("No physical GPUs found in /dev/dri")
+        logger.debug("No physical GPUs found in /sys/class/drm")
+        # Only when no NVIDIA card works: beside one, a render node is most likely that card's own, which VAAPI can't use.
+        if not any(info["status"] == "ok" for _, _, info in detected_gpus):
+            detected_gpus += _render_node_gpus()
+        return detected_gpus
 
-        # Container fallback: /sys/class/drm unavailable but /dev/dri render
-        # devices may be mounted directly (e.g. TrueNAS Scale, Kubernetes).
-        # Only meaningful for VAAPI (AMD/Intel) — NVIDIA was handled above.
-        if not [g for g in detected_gpus if g[2].get("status") == "ok"]:
-            render_devices = _scan_dev_dri_render_devices()
-            if render_devices and _is_hwaccel_available("vaapi"):
-                logger.info("  /sys/class/drm unavailable, probing /dev/dri render devices directly")
-                vendor = _detect_gpu_type_from_lspci()
-                if vendor == "UNKNOWN":
-                    logger.debug("  lspci could not identify GPU vendor")
+    logger.debug("Found {} physical GPU(s) in /sys/class/drm", len(physical_gpus))
+    for card_name, render_device, driver in physical_gpus:
+        logger.debug("  {}: {} ({})", card_name, render_device, _format_driver_label(render_device, driver))
 
-                device_path: str | None
-                for device_path in render_devices:
-                    logger.info("    Testing VAAPI on {}...", device_path)
-                    if _test_hwaccel_functionality("vaapi", device_path):
-                        if vendor in GPU_ACCELERATION_MAP:
-                            gpu_name = get_gpu_name(vendor, device_path)
-                        else:
-                            gpu_name = "GPU"
-                        gpu_info = {
-                            "name": gpu_name,
-                            "acceleration": "VAAPI",
-                            "device_path": device_path,
-                            "render_device": device_path,
-                            "card": f"dri-{os.path.basename(device_path)}",
-                            "driver": "unknown",
-                            "status": "ok",
-                        }
-                        detected_gpus.append((vendor, device_path, gpu_info))
-                        logger.info("  VAAPI working on {}: {}", device_path, gpu_name)
-                    else:
-                        logger.debug("  ✗ VAAPI test failed on {}", device_path)
-                        vaapi_cfg = GPU_ACCELERATION_MAP.get(vendor, {})
-                        error, error_detail = _build_gpu_error_detail("VAAPI", device_path, device_path, vaapi_cfg)
-                        gpu_info = {
-                            "name": f"GPU ({os.path.basename(device_path)})",
-                            "acceleration": "VAAPI",
-                            "device_path": device_path,
-                            "render_device": device_path,
-                            "card": f"dri-{os.path.basename(device_path)}",
-                            "driver": "unknown",
-                            "status": "failed",
-                            "error": error,
-                            "error_detail": error_detail,
-                        }
-                        detected_gpus.append((vendor, device_path, gpu_info))
-    else:
-        logger.debug("Found {} physical GPU(s) in /dev/dri", len(physical_gpus))
-        for card_name, render_device, driver in physical_gpus:
-            label = _format_driver_label(render_device, driver)
-            logger.debug("  {}: {} ({})", card_name, render_device, label)
-
-    # For each physical GPU, test appropriate acceleration methods
     logger.debug("=== Testing GPU Acceleration Methods ===")
     for card_name, render_device, driver in physical_gpus:
         vendor = _get_gpu_vendor_from_driver(driver)
 
-        # NVIDIA cards are enumerated authoritatively via nvidia-smi at
-        # the top of this function.  Skip them in the DRM loop so a
-        # two-GPU host doesn't double-register or collapse both cards
-        # onto a single "cuda" device path (issue #221).
-        if (driver == "nvidia" or vendor == "NVIDIA") and "NVIDIA" in detected_vendors:
-            logger.debug("Skipping {}: NVIDIA already registered via nvidia-smi", card_name)
+        # nvidia-smi lists every NVIDIA card, working or not, so this is one of them. Without its list every NVIDIA card
+        # is plain "cuda", and one row stands for them all.
+        if vendor in ("NVIDIA", "UNKNOWN") and any(gpu_type == "NVIDIA" for gpu_type, _, _ in detected_gpus):
+            logger.debug("Skipping {}: NVIDIA already listed", card_name)
             continue
-
-        # Handle UNKNOWN vendor with special fallback logic for CUDA
         if vendor == "UNKNOWN":
-            # Check if CUDA acceleration is available (useful for WSL2 NVIDIA GPUs)
-            if _is_hwaccel_available("cuda"):
-                logger.debug("Unknown vendor for {}, but CUDA is available - attempting NVIDIA detection", card_name)
-                nvidia_vendor = _detect_nvidia_via_nvidia_smi()
-                if nvidia_vendor == "NVIDIA":
-                    logger.info("  Detected NVIDIA GPU via nvidia-smi for {} (vendor was unknown)", card_name)
-                    vendor = "NVIDIA"
-                    if _is_wsl2():
-                        logger.warning(
-                            "WSL2 detected and the GPU vendor couldn't be identified, so it is treated as NVIDIA "
-                            "because nvidia-smi worked. Only NVIDIA GPUs work under WSL2. "
-                            "Turn off Intel and AMD GPUs in {}. If GPU jobs misbehave, run the container on Linux.",
-                            gpu_settings_hint(),
-                        )
-                else:
-                    # Even if nvidia-smi didn't confirm, try CUDA anyway if available
-                    # This allows unofficial WSL2 support where detection may be unreliable
-                    logger.debug("nvidia-smi did not confirm NVIDIA, but will attempt CUDA acceleration anyway")
-                    if _is_wsl2():
-                        logger.debug("WSL2 detected: trying CUDA with an unknown vendor (unofficial support)")
-                        # Test CUDA directly - if it works, treat as NVIDIA
-                        logger.info("  Checking {} (UNKNOWN vendor, attempting CUDA)...", card_name)
-                        logger.info("    Testing CUDA acceleration...")
-                        if _test_hwaccel_functionality("cuda"):
-                            # CUDA works! Treat as NVIDIA even though we couldn't confirm
-                            vendor = "NVIDIA"
-                            logger.warning(
-                                "CUDA hardware-decode works on this GPU but the vendor couldn't be confirmed, so it is "
-                                "treated as NVIDIA. Only NVIDIA GPUs work under WSL2. "
-                                "Turn off Intel and AMD GPUs in {}. If GPU jobs misbehave, run the container on Linux.",
-                                gpu_settings_hint(),
-                            )
-                            # Fall through to normal NVIDIA processing
-                        else:
-                            logger.debug("Skipping {} - CUDA acceleration test failed", card_name)
-                            continue
-                    else:
-                        # Not WSL2, skip unknown vendor
-                        logger.debug("Skipping {} - unknown vendor and nvidia-smi did not confirm NVIDIA", card_name)
-                        continue
-            else:
-                # No CUDA available and vendor is unknown, skip
-                logger.debug("Skipping {} - unknown vendor '{}' and CUDA not available", card_name, vendor)
+            if not _unidentified_card_is_nvidia(card_name):
                 continue
+            vendor = "NVIDIA"
 
-        # After UNKNOWN→NVIDIA promotion, skip if nvidia-smi already
-        # registered this GPU at the top of the function (issue #221).
-        if vendor == "NVIDIA" and "NVIDIA" in detected_vendors:
-            logger.debug("Skipping {}: NVIDIA already registered via nvidia-smi", card_name)
-            continue
-
-        if vendor not in GPU_ACCELERATION_MAP:
-            logger.debug("Skipping {} - vendor '{}' not in GPU acceleration map", card_name, vendor)
-            continue
-
-        logger.debug("Testing {} ({} - {})...", card_name, vendor, driver)
         logger.info("  Checking {} ({})...", card_name, vendor)
+        method = GPU_ACCELERATION_MAP[vendor]
+        device = "cuda" if method == "CUDA" else render_device
 
-        accel_config = GPU_ACCELERATION_MAP[vendor]
-        primary_method: str = accel_config["primary"]
-
-        # Determine device path for testing
-        if primary_method == "CUDA":
-            device_path = "cuda"
-        elif primary_method == "VAAPI":
-            device_path = render_device
+        logger.info("    Testing {} acceleration...", method)
+        failure = None
+        if _test_acceleration_method(vendor, method, device):
+            logger.info("  {}: {} {} working", card_name, vendor, method)
         else:
-            device_path = None
-
-        logger.info("    Testing {} acceleration...", primary_method)
-        if _test_acceleration_method(vendor, primary_method, device_path):
-            gpu_name = get_gpu_name(vendor, cast(str, device_path))
-            gpu_info = {
-                "name": gpu_name,
-                "acceleration": primary_method,
-                "device_path": device_path,
-                "render_device": render_device,
-                "card": card_name,
-                "driver": driver,
-                "status": "ok",
-            }
-            detected_gpus.append((vendor, cast(str, device_path), gpu_info))
-            detected_vendors.add(vendor)
-            logger.info("  {}: {} {} working", card_name, vendor, primary_method)
-            continue
-
-        if accel_config["requires_runtime"]:
-            logger.warning(
-                "{}: {} {} hardware-decode test failed. "
-                "This usually means the NVIDIA Container Toolkit runtime isn't configured. "
-                "This GPU is unusable until fixed and the CPU is used instead. "
-                "Install and configure the toolkit: "
-                "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html",
-                card_name,
+            failure = _explain_failed_gpu(f"{card_name} ({vendor})", method, device)
+        detected_gpus.append(
+            _linux_gpu_row(
                 vendor,
-                primary_method,
+                method,
+                device,
+                name=get_gpu_name(vendor, device),
+                render_device=render_device,
+                card=card_name,
+                driver=driver,
+                failure=failure,
             )
-        logger.warning(
-            "{}: {} {} hardware-decode test failed. "
-            "This GPU is skipped and the CPU is used instead. "
-            "See {} for the error detail.",
-            card_name,
-            vendor,
-            primary_method,
-            gpu_details_hint(),
         )
-        error, error_detail = _build_gpu_error_detail(primary_method, device_path, render_device, accel_config)
-        gpu_name = get_gpu_name(vendor, device_path or render_device)
-        gpu_info = {
-            "name": gpu_name or f"{vendor} GPU ({card_name})",
-            "acceleration": primary_method,
-            "device_path": device_path,
-            "render_device": render_device,
-            "card": card_name,
-            "driver": driver,
-            "status": "failed",
-            "error": error,
-            "error_detail": error_detail,
-        }
-        detected_gpus.append((vendor, device_path or render_device, gpu_info))
 
     return detected_gpus
 

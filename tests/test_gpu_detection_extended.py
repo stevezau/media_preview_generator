@@ -992,8 +992,6 @@ class TestCheckDeviceAccess:
 class TestBuildGpuErrorDetail:
     """Test _build_gpu_error_detail error messages."""
 
-    VAAPI_CONFIG = {"primary": "VAAPI"}
-
     @patch("os.getgroups", return_value=[1000])
     @patch("os.stat")
     @patch("os.access", return_value=False)
@@ -1002,9 +1000,7 @@ class TestBuildGpuErrorDetail:
         """Error detail must not suggest --group-add (it doesn't work through gosu)."""
         mock_stat.return_value = MagicMock(st_gid=105)
 
-        error, detail = _build_gpu_error_detail(
-            "VAAPI", "/dev/dri/renderD128", "/dev/dri/renderD128", self.VAAPI_CONFIG
-        )
+        error, detail = _build_gpu_error_detail("VAAPI", "/dev/dri/renderD128")
         assert "permission denied" in error.lower()
         assert "--group-add" not in detail
         assert "auto-detect" in detail.lower()
@@ -1017,9 +1013,7 @@ class TestBuildGpuErrorDetail:
         """When already in the device group, suggest checking host permissions."""
         mock_stat.return_value = MagicMock(st_gid=105)
 
-        error, detail = _build_gpu_error_detail(
-            "VAAPI", "/dev/dri/renderD128", "/dev/dri/renderD128", self.VAAPI_CONFIG
-        )
+        error, detail = _build_gpu_error_detail("VAAPI", "/dev/dri/renderD128")
         assert "permission denied" in error.lower()
         assert "host device permissions" in detail.lower()
 
@@ -1028,9 +1022,7 @@ class TestBuildGpuErrorDetail:
     @patch("os.path.exists", return_value=True)
     def test_vaapi_permission_denied_stat_fails(self, _exists, _access, _stat):
         """Fallback message when stat() fails must not suggest --group-add."""
-        error, detail = _build_gpu_error_detail(
-            "VAAPI", "/dev/dri/renderD128", "/dev/dri/renderD128", self.VAAPI_CONFIG
-        )
+        error, detail = _build_gpu_error_detail("VAAPI", "/dev/dri/renderD128")
         assert "permission denied" in error.lower()
         assert "--group-add" not in detail
 
@@ -1038,30 +1030,24 @@ class TestBuildGpuErrorDetail:
     @patch("os.path.exists", return_value=False)
     def test_vaapi_device_not_found(self, _exists, _access):
         """Missing device should suggest --device flag."""
-        error, detail = _build_gpu_error_detail(
-            "VAAPI", "/dev/dri/renderD128", "/dev/dri/renderD128", self.VAAPI_CONFIG
-        )
+        error, detail = _build_gpu_error_detail("VAAPI", "/dev/dri/renderD128")
         assert "not found" in error.lower()
         assert "--device" in detail
 
     @patch("media_preview_generator.gpu.detect._check_device_access", return_value=(True, "accessible"))
     def test_vaapi_device_accessible(self, _access):
         """A device the app can open failed in FFmpeg, so the advice is about the driver, not permissions."""
-        error, detail = _build_gpu_error_detail(
-            "VAAPI", "/dev/dri/renderD128", "/dev/dri/renderD128", self.VAAPI_CONFIG
-        )
+        error, detail = _build_gpu_error_detail("VAAPI", "/dev/dri/renderD128")
         assert error == "VAAPI test failed on /dev/dri/renderD128 (device accessible)"
         assert "vainfo --display drm --device /dev/dri/renderD128" in detail
 
-    def test_cuda_points_at_the_container_toolkit(self):
-        error, detail = _build_gpu_error_detail(
-            "CUDA", "cuda", "/dev/dri/renderD128", {"primary": "CUDA", "requires_runtime": True}
-        )
+    def test_cuda_points_at_the_nvidia_runtime(self):
+        error, detail = _build_gpu_error_detail("CUDA", "cuda:0")
         assert error == "CUDA acceleration test failed"
-        assert "NVIDIA Container Toolkit" in detail
+        assert "NVIDIA_DRIVER_CAPABILITIES=all" in detail
 
     def test_any_other_method_is_named_and_points_at_the_log(self):
-        error, detail = _build_gpu_error_detail("VIDEOTOOLBOX", None, "", {"primary": "VIDEOTOOLBOX"})
+        error, detail = _build_gpu_error_detail("VIDEOTOOLBOX", "videotoolbox")
         assert error == "VIDEOTOOLBOX acceleration test failed"
         assert "container logs" in detail
 
@@ -1553,9 +1539,9 @@ class TestWSL2NoDRMDevices:
         _mock_windows,
         _mock_macos,
     ):
-        """WSL2 + nvidia-smi confirms + CUDA functional test fails -> no GPU (silent skip)."""
-        gpus = detect_all_gpus()
-        assert gpus == []
+        """WSL2 + nvidia-smi lists the card + its CUDA test fails -> a failed row that says so."""
+        ((vendor, device, info),) = detect_all_gpus()
+        assert (vendor, device, info["status"]) == ("NVIDIA", "cuda:0", "failed")
 
 
 class TestLinuxContainerNvidiaFallback:
@@ -1711,14 +1697,15 @@ class TestLinuxContainerNvidiaFallback:
         _mock_windows,
         _mock_macos,
     ):
-        """Non-WSL2 Linux + nvidia-smi confirms + CUDA functional test fails -> no GPU (silent skip).
+        """Non-WSL2 Linux + nvidia-smi lists the card + its CUDA test fails -> a failed row that says what to do.
 
         This is the scenario where the container has nvidia-smi but is missing the
         'video' driver capability (NVIDIA_DRIVER_CAPABILITIES lacks 'video'), so
         NVDEC/NVENC cannot initialize.
         """
-        gpus = detect_all_gpus()
-        assert gpus == []
+        ((vendor, device, info),) = detect_all_gpus()
+        assert (vendor, device, info["status"]) == ("NVIDIA", "cuda:0", "failed")
+        assert "NVIDIA_DRIVER_CAPABILITIES=all" in info["error_detail"]
 
 
 class TestDetectWindowsGPUs:
@@ -3495,11 +3482,10 @@ class TestDetectLinuxGpusMultiNvidia:
 
         gpus = _detect_linux_gpus()
 
-        # Silent-skip on failure (matches legacy fallback-path behaviour):
-        # only the GPU that passed its CUDA test registers.
-        assert len(gpus) == 1
-        assert gpus[0][1] == "cuda:0"
-        assert gpus[0][2]["status"] == "ok"
+        assert [(vendor, device, info["status"]) for vendor, device, info in gpus] == [
+            ("NVIDIA", "cuda:0", "ok"),
+            ("NVIDIA", "cuda:1", "failed"),
+        ]
 
     @patch("media_preview_generator.gpu.detect._test_acceleration_method")
     @patch("media_preview_generator.gpu.detect._get_gpu_vendor_from_driver")
