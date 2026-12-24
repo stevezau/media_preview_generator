@@ -22,12 +22,14 @@ from ._helpers import (
     SERVER_NOT_FOUND,
     _param_to_bool,
     _safe_resolve_within,
+    config_unwritable_response,
     read_json_object,
     read_priority,
+    require_writable_config,
     user_path_within,
 )
 from .api_bif import _validate_path_under_any_server
-from .api_jobs import _check_servers_answer, _config_unwritable_response
+from .api_jobs import _check_servers_answer
 
 FILE_NOT_CHECKED = "Intro & Credits hasn't checked this file yet. Click Check Intro & Credits now first."
 FILE_CHANGED_SINCE_CHECK = "This file changed on disk since Intro & Credits checked it. Check it again first."
@@ -61,7 +63,7 @@ def parse_job_request():
         ``((libraries, paths, priority, library_name, data), None)``, or ``(None, response)`` for an invalid
         body or an unwritable config directory.
     """
-    blocked = _config_unwritable_response()
+    blocked = config_unwritable_response()
     if blocked is not None:
         return None, blocked
     data = read_json_object(may_be_empty=True)
@@ -149,6 +151,7 @@ def create_marker_job():
 
 @api.route("/markers/reconcile", methods=["POST"])
 @api_token_required
+@require_writable_config
 def marker_reconcile():
     """Queue Intro & Credits · Check servers now: read back what servers show and publish again where they changed.
 
@@ -161,9 +164,6 @@ def marker_reconcile():
     """
     from ...markers.reconcile import run_markers_reconcile
 
-    blocked = _config_unwritable_response()
-    if blocked is not None:
-        return blocked
     priority = read_priority(read_json_object(may_be_empty=True), PRIORITY_LOW)
     return _check_servers_answer(run_markers_reconcile(priority=priority))
 
@@ -402,6 +402,7 @@ def marker_item():
 
 @api.route("/markers/item/redetect", methods=["POST"])
 @api_token_required
+@require_writable_config
 def marker_item_redetect():
     """Run Intro & Credits again for one file, asking every source again.
 
@@ -418,9 +419,6 @@ def marker_item_redetect():
     safe = _library_file(data.get("path"), _registry())
     if safe is None:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
-    blocked = _config_unwritable_response()
-    if blocked is not None:
-        return blocked
     return jsonify({"job_id": submit_redetect(safe)}), 202
 
 
@@ -449,9 +447,6 @@ def _reset_target(data: dict, *, needs_idle: bool = True) -> _ResetTarget | tupl
     safe = _library_file(data.get("path"), _registry())
     if safe is None:
         return (jsonify({"error": PATH_NOT_IN_LIBRARY}), 400)
-    blocked = _config_unwritable_response()
-    if blocked is not None:
-        return blocked
     rec = get_marker_store().get_file(safe)
     if rec is None:
         return (jsonify({"error": FILE_NOT_CHECKED, "reason": "not_analysed"}), 409)
@@ -462,6 +457,7 @@ def _reset_target(data: dict, *, needs_idle: bool = True) -> _ResetTarget | tupl
 
 @api.route("/markers/item/use-ours", methods=["POST"])
 @api_token_required
+@require_writable_config
 def marker_item_use_ours():
     """Send this app's markers for one file to every server, or go back to each server's own setting for it.
 
@@ -492,6 +488,7 @@ def marker_item_use_ours():
 
 @api.route("/markers/item/forget", methods=["POST"])
 @api_token_required
+@require_writable_config
 def marker_item_forget():
     """Clear everything this app found for one file, locked markers included, and read it again as a job.
 
@@ -552,6 +549,7 @@ def _remove_row(target: Any, publisher: Any) -> dict:
 
 @api.route("/markers/item/remove-server-markers", methods=["POST"])
 @api_token_required
+@require_writable_config
 def marker_item_remove_server_markers():
     """Delete the markers a Plex server shows of its own for one file, then read the file again as a job.
 
@@ -759,6 +757,7 @@ def _editor_server_row(
 
 @api.route("/markers/item/markers", methods=["POST"])
 @api_token_required
+@require_writable_config
 def marker_item_save():
     """Save the user's own markers for one file, lock them, and publish to every owner inside this request.
 
@@ -800,9 +799,6 @@ def marker_item_save():
     safe = _library_file(path, registry)
     if safe is None:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
-    blocked = _config_unwritable_response()
-    if blocked is not None:
-        return blocked
 
     store = get_marker_store()
     rec = store.get_file(safe)
@@ -876,6 +872,7 @@ def _queue_delivery(path: str, rows: list[dict]) -> str | None:
 
 @api.route("/markers/item/markers", methods=["DELETE"])
 @api_token_required
+@require_writable_config
 def marker_item_unlock():
     """Drop the user's lock on one or more marker types for a file.
 
@@ -902,9 +899,6 @@ def marker_item_unlock():
     types, problem = _marker_types(data.get("types"))
     if types is None:
         return jsonify({"error": problem}), 400
-    blocked = _config_unwritable_response()
-    if blocked is not None:
-        return blocked
     store = get_marker_store()
     rec = store.get_file(safe)
     if rec is None:
@@ -965,6 +959,7 @@ def marker_season():
 
 @api.route("/markers/season/publish", methods=["POST"])
 @api_token_required
+@require_writable_config
 def marker_season_publish():
     """Queue the Season view's "Publish": a NORMAL-priority Intro & Credits job over the episodes the Season view lists.
 
@@ -980,9 +975,6 @@ def marker_season_publish():
     safe, refused = _library_episode(data.get("path"), _registry())
     if refused is not None:
         return refused
-    blocked = _config_unwritable_response()
-    if blocked is not None:
-        return blocked
     return jsonify({"job_id": submit_season_publish(safe)}), 202
 
 

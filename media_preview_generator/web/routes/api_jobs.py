@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from flask import Response, current_app, jsonify, request, session
+from flask import Response, jsonify, request, session
 from loguru import logger
 
 from ...config import MAX_CPU_THREADS
@@ -45,6 +45,7 @@ from ._helpers import (
     read_json_object,
     read_priority,
     refuse,
+    require_writable_config,
     user_path_within,
 )
 from .job_runner import _start_job_async
@@ -797,32 +798,10 @@ def get_chain_attempts(chain_id: str) -> Any:
     return jsonify(
         {
             "chain_id": chain_id,
-            "max_attempts": int(chain.config.get("retry_max_attempts") or 0),
+            "max_attempts": _saved_number(chain.config, "retry_max_attempts"),
             "attempts": attempts,
         }
     )
-
-
-def _config_unwritable_response():
-    """Return a 503 (payload, status) tuple when /config isn't writable, else None.
-
-    Starting a scan on a read-only /config lets FFmpeg burn CPU while every
-    job-state persist to jobs.db fails and the UI looks frozen (issue #278).
-    Refuse up front with the actionable fix instead. Returns ``None`` when
-    the config dir is writable so callers can proceed.
-    """
-    from ..config_health import probe_config_health
-
-    config_dir = current_app.config.get("CONFIG_DIR", "/config")
-    health = probe_config_health(config_dir)
-    if health["writable"]:
-        return None
-    logger.error(
-        "Refusing to start a job: {} {}",
-        health["detail"],
-        health["hint"],
-    )
-    return jsonify({"error": health["detail"], "hint": health["hint"], "config_health": health}), 503
 
 
 def _check_servers_answer(queued: "ReconcileQueued") -> tuple[Response, int]:
@@ -846,6 +825,7 @@ def _check_servers_answer(queued: "ReconcileQueued") -> tuple[Response, int]:
 
 @api.route("/jobs", methods=["POST"])
 @api_token_required
+@require_writable_config
 def create_job() -> Any:
     """Create a new job.
 
@@ -857,9 +837,6 @@ def create_job() -> Any:
     * ``library_names: list[str]`` — back-compat from older clients.
     * ``library_id: str`` — back-compat single-library shape.
     """
-    blocked = _config_unwritable_response()
-    if blocked is not None:
-        return blocked
 
     data = read_json_object()
     try:
@@ -991,6 +968,7 @@ def _create_scan_job(
 
 @api.route("/jobs/manual", methods=["POST"])
 @api_token_required
+@require_writable_config
 def create_manual_job() -> Any:
     """Create a job that processes specific file paths.
 
@@ -1004,9 +982,6 @@ def create_manual_job() -> Any:
         201 with job dict on success, 400 on validation failure.
 
     """
-    blocked = _config_unwritable_response()
-    if blocked is not None:
-        return blocked
 
     data = read_json_object()
     raw_paths = data.get("file_paths") or []
@@ -1263,29 +1238,11 @@ _BULK_CANCEL_MAX = 500
 @api.route("/jobs/<job_id>/cancel", methods=["POST"])
 @api_token_required
 def cancel_job(job_id):
-    """Cancel a job."""
-    job_manager = get_job_manager()
-    job = job_manager.get_job(job_id)
-    if not job:
+    """Cancel a job; one that has already finished is answered as it is."""
+    job, _skipped = get_job_manager().cancel_job_if_active(job_id)
+    if job is None:
         return jsonify({"error": "Job not found"}), 404
-
-    updated = _cancel_job_by_user(job_manager, job_id)
-    return jsonify((updated or job).to_dict())
-
-
-def _cancel_job_by_user(job_manager, job_id: str):
-    """Flag, log and cancel one job; shared by the single and bulk cancel routes.
-
-    Args:
-        job_manager: The job manager holding the job.
-        job_id: Id of an existing job.
-
-    Returns:
-        The updated job, or None when the manager no longer has it.
-    """
-    job_manager.request_cancellation(job_id)
-    job_manager.add_log(job_id, "WARNING - Cancellation requested by user")
-    return job_manager.cancel_job(job_id)
+    return jsonify(job.to_dict())
 
 
 @api.route("/jobs/cancel-bulk", methods=["POST"])
@@ -1320,6 +1277,7 @@ def cancel_jobs_bulk() -> Any:
 
 @api.route("/jobs/<job_id>/retry-now", methods=["POST"])
 @api_token_required
+@require_writable_config
 def retry_now(job_id):
     """Fire the next pending retry attempt immediately.
 
@@ -1332,11 +1290,11 @@ def retry_now(job_id):
 
     Mechanism: find the chain's pending retry child Job (is_retry=true,
     parent_job_id=chain, status=PENDING) and set ``force_fire_now`` on
-    its config. The child's backoff-wait loop (job_runner.py:464-509)
-    polls this flag each tick and breaks out early when set.
+    its config. The child's back-off wait in ``job_runner`` polls this
+    flag each tick and breaks out early when set.
 
     Only valid on chain heads (``is_retry_chain``). Returns:
-        200 + updated Job dict on successful fire
+        200 + ``{"fired": True, "job_id", "retry_job_id"}`` on successful fire
         404 when ``job_id`` is unknown
         400 when the job is not a chain head
         409 when no retry is currently pending (chain is terminal,
@@ -1370,12 +1328,7 @@ def retry_now(job_id):
             409,
         )
 
-    # Signal the pending child's backoff-wait loop to skip the rest of
-    # its countdown. Merged into existing config so other fields are
-    # preserved.
-    new_cfg = dict(pending_child.config or {})
-    new_cfg["force_fire_now"] = True
-    job_manager.update_job_config(pending_child.id, new_cfg)
+    job_manager.merge_job_config(pending_child.id, {"force_fire_now": True})
 
     # The child's wait loop only reacts on its next poll, and the chain head (the row the queue shows) keeps its
     # countdown until then, so stop the countdown on the head now.
@@ -1387,6 +1340,7 @@ def retry_now(job_id):
 
 @api.route("/jobs/<job_id>/fire-webhook-now", methods=["POST"])
 @api_token_required
+@require_writable_config
 def fire_webhook_now(job_id):
     """Skip the debounce window for a webhook-batch Job and dispatch
     immediately.
@@ -1451,6 +1405,7 @@ def pause_job(job_id):
 
 @api.route("/jobs/<job_id>/resume", methods=["POST"])
 @api_token_required
+@require_writable_config
 def resume_job(job_id):
     """Clear this job's manual hold, retaining its schedule and global holds."""
     job_manager = get_job_manager()
@@ -1530,22 +1485,36 @@ def pause_processing():
 
 @api.route("/processing/resume", methods=["POST"])
 @api_token_required
+@require_writable_config
 def resume_processing():
     """Clear only the manual global hold and wake pending jobs when no global hold remains."""
+    reasons = _clear_manual_pause()
+    return jsonify({"paused": bool(reasons), "reasons": reasons})
+
+
+def _clear_manual_pause() -> list[str]:
+    """Clear Pause all and, when nothing else holds the queue, start every job that waited.
+
+    Admissions are prepared while the queue is still held, so the waiting jobs start in priority order.
+
+    Returns:
+        The reasons that still hold the queue (``quiet_hours`` for a Pause schedule); empty when it is running.
+    """
+    from ...jobs.admission import prepare_admissions
     from ..settings_manager import get_settings_manager
     from .job_runner import resume_running_and_drain_pending
 
     sm = get_settings_manager()
     job_manager = get_job_manager()
-    from ...jobs.admission import prepare_admissions
-
+    was_manual = "manual" in sm.processing_pause_reasons
     prepare_admissions(job_manager, job_manager.get_pending_jobs())
     sm.processing_paused = False
     job_manager.emit_processing_paused_changed(sm.processing_paused)
-    if not sm.processing_paused:
+    if was_manual:
         logger.info("Manual global pause cleared")
+    if not sm.processing_paused:
         resume_running_and_drain_pending()
-    return jsonify({"paused": sm.processing_paused, "reasons": sm.processing_pause_reasons})
+    return sm.processing_pause_reasons
 
 
 def _change_saved_cpu_worker_count(worker_pool, delta: int) -> tuple[dict, int, int] | tuple[None, int, int]:
@@ -2125,8 +2094,44 @@ def delete_job(job_id):
     return jsonify({"error": "Job not found or is running"}), 404
 
 
+def _per_run_config_keys() -> tuple[str, ...]:
+    """The saved config keys that describe one run of a job; a Re-run starts without them.
+
+    What the job is asked to do (its files, libraries, filters, ``verify``, a results version redo) is kept.
+    """
+    from ...markers.job_runner import FILES_SEALED
+    from ...markers.reconcile import LISTING_CONFIG_KEY
+
+    return (
+        *RETRY_STATE_CONFIG_KEYS,
+        # Retry chains from older versions, and this run's retry count.
+        "is_retry_attempt",
+        "parent_chain_id",
+        "chain_attempt",
+        "force_fire_now",
+        # What the old run already did or listed: a Re-run does and lists it again.
+        "regenerated_paths",
+        "file_counts_from_retry",
+        LISTING_CONFIG_KEY,
+        # The old run's read of its files. Copied, a re-run webhook follow-up would not take the episodes that arrive
+        # while it waits, and a re-run Season job would not count as waiting.
+        FILES_SEALED,
+        PAUSED_BY_SCHEDULE,
+        # A restart must age the new job from its own wait for a slot.
+        SLOT_WAIT_SINCE,
+        "chapter_warning_dismissed",
+        "webhook_debounce_pending",
+        "webhook_delay_mode",
+        "webhook_fire_at",
+        "webhook_server_id",
+        "webhook_batch_opened_at",
+        "webhook_batch_max_wait",
+    )
+
+
 @api.route("/jobs/<job_id>/reprocess", methods=["POST"])
 @api_token_required
+@require_writable_config
 def reprocess_job(job_id):
     """Create and start a new job with the same parameters as the given job.
 
@@ -2145,17 +2150,22 @@ def reprocess_job(job_id):
             jsonify({"error": "Cannot reprocess job that is running or pending"}),
             409,
         )
+    from ..settings_manager import get_settings_manager
+
     if job.kind == JOB_KIND_INTRO_CREDITS and (job.config or {}).get("reconcile"):
         # Check servers runs one at a time: a Re-run goes through the same queueing as a click or a schedule tick.
         # Pause all is cleared first: a job started while it's still on returns at once and could be left PENDING.
         from ...markers.reconcile import run_markers_reconcile
         from ...markers.triggers import markers_enabled_anywhere
 
-        if markers_enabled_anywhere():
-            _clear_pause_all_for_rerun()
-        return _check_servers_answer(run_markers_reconcile(priority=job.priority))
+        held = []
+        if markers_enabled_anywhere() and get_settings_manager().processing_paused:
+            held = _clear_manual_pause()
+        queued = run_markers_reconcile(priority=job.priority)
+        if held and queued.created:
+            _note_rerun_held(queued.job_id)
+        return _check_servers_answer(queued)
     new_config = dict(job.config or {})
-    new_config.pop("chapter_warning_dismissed", None)
 
     # When reprocessing a retry, restore the original job's full file set
     # and library name so all files are processed again.
@@ -2167,41 +2177,11 @@ def reprocess_job(job_id):
             parent_cfg = parent_job.config or {}
             if parent_cfg.get("webhook_paths"):
                 new_config["webhook_paths"] = parent_cfg["webhook_paths"]
-            if parent_cfg.get("webhook_basenames"):
-                new_config["webhook_basenames"] = parent_cfg["webhook_basenames"]
             if parent_cfg.get("path_count"):
                 new_config["path_count"] = parent_cfg["path_count"]
             library_name = parent_job.library_name or library_name
 
-    # Strip every retry-related key the old job's config might carry.
-    # Issue #242: leaving ``is_retry_chain`` set on the new job routed
-    # ``complete_job`` into the "chain drives lifecycle" branch
-    # (jobs.py:1677), which skips the COMPLETED transition entirely
-    # and left manually-rerun jobs stuck in RUNNING forever once the
-    # all-fresh fast path (no retries needed) was taken. The key set
-    # is owned by ``RETRY_STATE_CONFIG_KEYS`` (jobs.py) so this list
-    # can't drift from the actual writes ``upsert_retry_chain_job``
-    # and ``_spawn_retry_job`` perform.
-    for key in RETRY_STATE_CONFIG_KEYS:
-        new_config.pop(key, None)
-    from ...markers.job_runner import FILES_SEALED
-
-    # The seal belongs to the old run's read of its files. Copied, it would keep a reprocessed webhook follow-up from
-    # taking the episodes that arrive while it waits (they'd get jobs of their own), and a reprocessed Season job from
-    # counting as waiting, so a Season request would list its files in another job too.
-    new_config.pop(FILES_SEALED, None)
-    # The new job was never paused by its schedule's stop time, so that schedule's start doesn't resume it.
-    new_config.pop(PAUSED_BY_SCHEDULE, None)
-    # The new job hasn't waited for a slot yet: a restart must age it from its own wait, not the old job's.
-    new_config.pop(SLOT_WAIT_SINCE, None)
-    for key in (
-        "webhook_debounce_pending",
-        "webhook_delay_mode",
-        "webhook_fire_at",
-        "webhook_server_id",
-        "webhook_batch_opened_at",
-        "webhook_batch_max_wait",
-    ):
+    for key in _per_run_config_keys():
         new_config.pop(key, None)
     new_job = job_manager.create_job(
         library_id=job.library_id,
@@ -2215,34 +2195,21 @@ def reprocess_job(job_id):
         parent_schedule_id=job.parent_schedule_id if job.kind == JOB_KIND_INTRO_CREDITS else "",
         kind=job.kind,
     )
-    if not _clear_pause_all_for_rerun():
+    if not get_settings_manager().processing_paused:
         _start_job_async(new_job.id, new_job.config)
-    return jsonify(new_job.to_dict()), 201
+        return jsonify(new_job.to_dict()), 201
+    # Re-run is the user asking for it to run, so it clears Pause all. That starts every waiting job, this one too.
+    held = _clear_manual_pause()
+    body = new_job.to_dict()
+    if held:
+        _note_rerun_held(new_job.id)
+        body["processing_paused"] = True
+    return jsonify(body), 201
 
 
-def _clear_pause_all_for_rerun() -> bool:
-    """Clear Pause all for a Re-run (the user's explicit intent to run) and resume the whole queue.
-
-    Clearing it must fully resume the queue — draining every PENDING job,
-    not just the new one — or jobs revived PENDING-while-paused at boot
-    (pause now survives restarts) would strand. resume_running_and_drain_
-    pending starts the new job too (it's PENDING; job starts are
-    idempotent), so no double-start.
-
-    Returns:
-        True when Pause all was on and is now cleared; False when it was off (the caller starts its job itself).
-    """
-    from ..settings_manager import get_settings_manager
-    from .job_runner import resume_running_and_drain_pending
-
-    sm = get_settings_manager()
-    if not sm.processing_paused:
-        return False
-    sm.processing_paused = False
-    get_job_manager().emit_processing_paused_changed(sm.processing_paused)
-    logger.info("Manual processing pause cleared: user requested reprocess")
-    resume_running_and_drain_pending()
-    return True
+def _note_rerun_held(job_id: str) -> None:
+    """Say in a re-run job's log why it doesn't start: a Pause schedule still holds the queue."""
+    get_job_manager().add_log(job_id, "INFO - Waiting: the Pause schedule is holding all jobs")
 
 
 @api.route("/jobs/clear", methods=["POST"])

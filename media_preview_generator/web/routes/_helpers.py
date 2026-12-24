@@ -4,6 +4,7 @@ Provides request parsing, path validation, GPU cache, and utility functions used
 the routes package.
 """
 
+import functools
 import itertools
 import os
 import threading
@@ -11,7 +12,7 @@ import time
 from collections.abc import Callable
 from typing import NoReturn
 
-from flask import Response, abort, g, jsonify, make_response, request
+from flask import Response, abort, current_app, g, jsonify, make_response, request
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from loguru import logger
@@ -98,6 +99,30 @@ _gpu_last_found: list[dict] = []
 _gpu_retry_running = False
 # The error that ended the last detection, for any other reason; empty when it ran through.
 _gpu_check_error = ""
+
+
+def config_unwritable_response() -> tuple[Response, int] | None:
+    """The 503 for starting a job while the config folder can't be written; None when it can.
+
+    FFmpeg would burn CPU while every job-state save fails and the Jobs page looks frozen.
+    """
+    from ..config_health import probe_config_health
+
+    health = probe_config_health(current_app.config.get("CONFIG_DIR", "/config"))
+    if health["writable"]:
+        return None
+    logger.error("Refusing to start a job: {} {}", health["detail"], health["hint"])
+    return jsonify({"error": health["detail"], "hint": health["hint"], "config_health": health}), 503
+
+
+def require_writable_config(view: Callable) -> Callable:
+    """Answer 503 instead of running a route while :func:`config_unwritable_response` has one."""
+
+    @functools.wraps(view)
+    def wrapper(*args, **kwargs):
+        return config_unwritable_response() or view(*args, **kwargs)
+
+    return wrapper
 
 
 def _param_to_bool(value, default: bool) -> bool:
