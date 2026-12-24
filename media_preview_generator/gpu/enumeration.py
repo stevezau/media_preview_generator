@@ -197,6 +197,12 @@ def _scan_dev_dri_render_devices() -> list[str]:
         return []
 
 
+# nvidia-smi numbers cards by PCI bus, CUDA by speed unless told otherwise. ``cuda:<index>`` holds nvidia-smi's index,
+# so CUDA must count the same way in every process the app starts (they inherit this environment), whatever the
+# container was started with: on a host with unlike cards the index would otherwise reach the wrong one.
+os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+
+
 def _enumerate_nvidia_gpus_via_smi() -> list[dict[str, str]]:
     """Enumerate NVIDIA GPUs via nvidia-smi with per-GPU metadata.
 
