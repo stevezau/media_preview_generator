@@ -166,16 +166,6 @@ def _path_in_media_root(path: object) -> str | None:
     return cleaned
 
 
-def _worker_files(job: Any) -> list[str]:
-    files = [getattr(job.progress, "current_file", "") or ""]
-    files.extend(getattr(job.progress, "current_files", None) or [])
-    for worker in getattr(job.progress, "workers", None) or []:
-        files.append(
-            worker.get("current_file", "") if isinstance(worker, dict) else getattr(worker, "current_file", "")
-        )
-    return [f for f in files if f]
-
-
 def active_job_for(path: str) -> dict | None:
     """The queued or running job that works on ``path``: one started for it, or one whose worker has it now.
 
@@ -189,14 +179,18 @@ def active_job_for(path: str) -> dict | None:
     from ..job_details import job_file_paths
     from ..jobs import get_job_manager
 
+    manager = get_job_manager()
+    # A scan's config names no files, so only its workers' live rows say which ones it has.
+    on_workers = {row.job_id for row in manager.get_worker_statuses() if row.current_file == path}
     found = []
-    for job in get_job_manager().get_all_jobs():
+    for job in manager.get_all_jobs():
         status = getattr(job.status, "value", job.status)
         if status not in _ACTIVE_STATUSES:
             continue
         cfg = job.config or {}
         listed = path in job_file_paths(job) or path in (cfg.get("webhook_paths") or [])
-        if listed or path in _worker_files(job):
+        in_progress = path == job.progress.current_file or path in job.progress.current_files
+        if listed or in_progress or job.id in on_workers:
             found.append((status != "running", job))
     if not found:
         return None
