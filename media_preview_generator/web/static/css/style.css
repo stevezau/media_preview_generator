@@ -996,6 +996,21 @@ a:focus-visible > .sponsor-cup {
     overflow: hidden;
     text-overflow: ellipsis;
 }
+/* Two links share the one-row bar, so neither can be 44px tall without making it grow over the page. A finger gets the
+ * bar's own padding as extra tap area instead: above and beside the home link, below and beside the version. The
+ * negative margins cancel the padding, so nothing moves. */
+@media (pointer: coarse) {
+    .navbar-brand-group .navbar-brand {
+        max-width: calc(100% + 1rem);
+        margin: calc(var(--bs-navbar-padding-y) * -1) -0.5rem 0;
+        padding: var(--bs-navbar-padding-y) 0.5rem 0;
+    }
+    .navbar-version {
+        margin-right: -0.5rem;
+        margin-bottom: calc(var(--bs-navbar-padding-y) * -1);
+        padding: 0 0.5rem var(--bs-navbar-padding-y) 0;
+    }
+}
 .navbar-version-dot {
     flex: none;
     width: 7px;
@@ -2581,9 +2596,6 @@ html[data-bs-theme="light"] .card-header { border-bottom-color: var(--surface-bo
 
 /* Numbers that change are tabular so a ticking count does not shimmer. */
 .stat, .queue-progress, .queue-created, .wh-time, .occ-chip, input[type="number"] { font-variant-numeric: tabular-nums; }
-@media (pointer: coarse) {
-    .navbar-brand, .navbar-version { display: inline-flex; align-items: center; min-height: 44px; }
-}
 /* The bar is a fixed 57px whatever the wordmark size: the logo mark, not the text, sets its line box. */
 nav.navbar { min-height: 57px; }
 
