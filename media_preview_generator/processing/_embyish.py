@@ -18,10 +18,16 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from ..servers._embyish import _NO_BOXSET_COLLAPSE, EmbyApiClient
+from loguru import logger
+
+from ..scan_filters import parse_added_at
+from ..servers._embyish import _NO_BOXSET_COLLAPSE, EmbyApiClient, _format_emby_title
 from ..servers.base import ServerConfig, different_title
 from ._shared import _MediaServerProcessor, previews_library_ids
 from .types import ProcessableItem
+
+# Items asked for per request. Smaller than the full scan's page because these requests get the client's default timeout.
+_RECENT_PAGE_SIZE = 500
 
 
 class _EmbyishProcessor(_MediaServerProcessor):
@@ -39,9 +45,7 @@ class _EmbyishProcessor(_MediaServerProcessor):
     ) -> Iterator[ProcessableItem]:
         """Walk items added in the last ``lookback_hours``.
 
-        Uses ``/Items?SortBy=DateCreated&SortOrder=Descending`` and filters
-        client-side. Both vendors return ``DateCreated`` in ISO format on
-        the item payload.
+        Asks each library for its newest items first and stops at the first one older than that.
         """
         client: EmbyApiClient = self._make_client(server_config)
         params: dict[str, Any] = {
@@ -50,7 +54,7 @@ class _EmbyishProcessor(_MediaServerProcessor):
             "Fields": "Path,DateCreated,MediaSourceCount,OriginalTitle",
             "SortBy": "DateCreated",
             "SortOrder": "Descending",
-            "Limit": 500,
+            "Limit": _RECENT_PAGE_SIZE,
             **_NO_BOXSET_COLLAPSE,
         }
         wanted = previews_library_ids(server_config, library_ids)
@@ -62,7 +66,7 @@ class _EmbyishProcessor(_MediaServerProcessor):
 
         for parent_id in parent_ids:
             query = {**params, "ParentId": parent_id} if parent_id else params
-            yield from self._recent_items(client, query, cutoff, server_config)
+            yield from self._recent_items(client, query, cutoff, server_config, library_id=parent_id)
 
     def _recent_items(
         self,
@@ -70,35 +74,58 @@ class _EmbyishProcessor(_MediaServerProcessor):
         params: dict[str, Any],
         cutoff: datetime,
         server_config: ServerConfig,
+        *,
+        library_id: str | None,
     ) -> Iterator[ProcessableItem]:
         """Yield one ProcessableItem per version of each item ``params`` returns that was added after ``cutoff``."""
-        # Public query helper introduced for this exact use case — no
-        # private-method reach-across required, errors logged at the
-        # client layer.
-        for raw in client.query_items(params):
-            if not isinstance(raw, dict):
-                continue
-            created_str = str(raw.get("DateCreated") or "")
-            if not created_str or not _within_lookback(created_str, cutoff):
-                continue
+        for raw in _rows_added_since(client, params, cutoff):
             # #268 (Emby/Jellyfin): emit one ProcessableItem per *version*
             # so a recently-added multi-version item previews every version,
             # keyed by each version's own MediaSource id (off-media trickplay
             # is per-GUID). Single-version items pay no extra round-trip.
-            title = _format_title(raw)
-            library_id = str(raw.get("ParentId") or "") or None
+            title = _format_emby_title(raw)
             is_movie = str(raw.get("Type") or "").lower() == "movie"
-            original_title = different_title(raw.get("OriginalTitle"), str(raw.get("Name") or "")) if is_movie else None
+            original_title = different_title(raw.get("OriginalTitle"), title) if is_movie else None
             for version_id, version_path in client.media_item_versions(raw):
                 for canonical in self._canonical_paths_for(version_path, server_config):
                     yield ProcessableItem(
                         canonical_path=canonical,
                         server_id=server_config.id,
                         item_id_by_server={server_config.id: version_id},
-                        title=title,
+                        title=title or version_path,
                         library_id=library_id,
                         original_title=original_title,
                     )
+
+
+def _rows_added_since(client: EmbyApiClient, params: dict[str, Any], cutoff: datetime) -> Iterator[dict[str, Any]]:
+    """Yield the ``/Items`` rows added after ``cutoff``, a page at a time.
+
+    Args:
+        client: The server to ask.
+        params: The query, sorted newest first; its ``Limit`` is the page size.
+        cutoff: The oldest added date wanted.
+    """
+    start_index = 0
+    while True:
+        rows = client.query_items({**params, "StartIndex": start_index})
+        for raw in rows:
+            if not isinstance(raw, dict):
+                continue
+            added_at = parse_added_at(raw.get("DateCreated"), naive_is_utc=True)
+            if added_at is None:
+                logger.debug(
+                    "Recently added scan left out {!r}: its added date {!r} can't be read.",
+                    raw.get("Name") or raw.get("Path"),
+                    raw.get("DateCreated"),
+                )
+                continue
+            if added_at < cutoff:
+                return
+            yield raw
+        if len(rows) < params["Limit"]:
+            return
+        start_index += len(rows)
 
 
 def _within_lookback(created_iso: str, cutoff: datetime) -> bool:
