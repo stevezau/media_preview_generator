@@ -5,7 +5,9 @@ paths:
   - "DOCKERHUB_README.md"
   - "docs/**"
   - "unraid-templates/**"
-  - "nodes/**/README.md"
+  - "nodes/**/README*.md"
+  - "emby-plugin/**/README.md"
+  - "jellyfin-plugin/**/README.md"
   - "media_preview_generator/**"
 ---
 
