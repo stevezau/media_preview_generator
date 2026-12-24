@@ -56,7 +56,8 @@ Inside `media_preview_generator/`:
 - `config/`: the `Config` dataclass, `load_config()`, paths and validation.
 - `upgrade.py`: first-start migration of env vars and the settings schema steps (`_migrate_schema`).
 - `jobs/`: `orchestrator.py` (`run_processing`), `dispatcher.py` (`JobDispatcher`, several jobs at once),
-  `worker.py` (`Worker`, `WorkerPool`, `resolve_per_item_pin`), `gpu_fallback.py` (GPU to CPU).
+  `worker.py` (`Worker`, `WorkerPool`, `resolve_per_item_pin`), `gpu_fallback.py` (files in a row
+  that needed the CPU, per GPU).
 - `servers/`: one client per server type (`plex.py`, `emby.py`, `jellyfin.py`) behind `MediaServer` in `base.py`;
   `registry.py` (`ServerRegistry`) and `ownership.py` (`find_owning_servers`) decide who owns a path.
 - `processing/`: `multi_server.py` (`process_canonical_path`, the per-file entry point), `ffmpeg_runner.py`,
@@ -80,8 +81,9 @@ Inside `media_preview_generator/`:
   the UI and survives a container rebuild. Only infrastructure values (`CONFIG_DIR`, `WEB_PORT`, `PUID`, `PGID`,
   `TZ`, `CORS_ORIGINS`) stay live env vars. A schema change is a step in `upgrade.py`.
 - **Workers follow their device.** A worker group is a set of workers on one device (a GPU or the CPU) with its own
-  settings. A GPU worker uses the GPU and a CPU worker uses the CPU. The one fallback is GPU to CPU when FFmpeg
-  raises `CodecNotSupportedError`.
+  settings. A GPU worker uses the GPU and a CPU worker uses the CPU. When a GPU can't run a file
+  (`CodecNotSupportedError`), another GPU that runs the same kind of job tries it, and the last GPU to fail it reruns
+  it on its CPU. A disk stall or read error goes straight to the CPU rerun.
 - **One entry point per file.** Webhooks, full scans and schedules all reach `process_canonical_path`, so a file is
   handled the same way whichever way it arrived. A job can pin itself to one server; a webhook from Emby or
   Jellyfin pins to the sender.
@@ -115,8 +117,9 @@ Inside `media_preview_generator/`:
   episode. A recap, a cold open, a network ident and an episode title card are not part of it.
 - **Voice activity matches Plex's own detector**: the same model, audio filter and track choice, so Plex's subtitle
   sync works from it as from its own. The one difference: when FFmpeg can't decode that track, another one is tried.
-- **Docker only for the app.** The container is the supported deployment of the app; the worker and Plex database
-  nodes may also run natively on macOS. `utils.is_docker_environment()` gates container-specific behaviour.
+- **Docker only for the app.** The container is the supported deployment of the app; worker nodes may also run
+  natively on macOS, and Plex database nodes on macOS or Windows. `utils.is_docker_environment()` gates
+  container-specific behaviour.
 
 ## Testing and CI
 
@@ -134,7 +137,7 @@ Inside `media_preview_generator/`:
 
 ## Where AI agents fit
 
-The repo is built with a small team of Claude Code agents: a scout, planner, implementer, verifier, and three
+The repo is built with a small team of Claude Code agents: a scout, planner, implementer, verifier and
 reviewers. A person approves each plan before code is written and reads and merges every pull request. Agents never
 merge, never push `dev` or `main`, and never touch a real media server. Hooks enforce the coding rules and the
 tests. The map is in [.claude/README.md](.claude/README.md); the rules agents follow are in [AGENTS.md](AGENTS.md).

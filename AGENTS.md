@@ -5,8 +5,8 @@ This file is for coding agents and the people steering them. Every tool reads it
 
 GPU-accelerated preview thumbnails (BIF files and Jellyfin trickplay) for Plex, Emby and Jellyfin. FFmpeg does
 the work with hardware decoding (CUDA, VAAPI, QSV, VideoToolbox) in parallel workers. Docker is the only way to
-deploy the app; worker and Plex database nodes may also run natively on macOS. The web UI is the only interface (no
-CLI). The app also detects Intro & Credits markers and analyses loudness.
+deploy the app; worker nodes may also run natively on macOS, and Plex database nodes on macOS or Windows. The web UI is
+the only interface (no CLI). The app also detects Intro & Credits markers and analyses loudness.
 
 Before feature work, read [ARCHITECTURE.md](ARCHITECTURE.md) (ten-minute tour: code map, data flow, decisions).
 Environment-specific notes live in the gitignored `CLAUDE.local.md`.
@@ -57,7 +57,7 @@ publisher in `output/` writes the preview.
 - On a shared host keep `PYTEST_XDIST_AUTO_NUM_WORKERS` at 8 (`.claude/settings.json` sets it) and run one pytest
   at a time. `.claude/hooks/pytest-serialize.sh` denies a pytest while another is in flight; wait and retry.
 - `-m e2e`: cap at `-n 8`, never `-n auto`. Each worker starts about five Chromium processes, and enough of them
-  exhaust the host's memory and get killed mid-test. CI runs e2e in 4 serial shards.
+  exhaust the host's memory and get killed mid-test. CI runs e2e in 4 shards of 2 workers.
 - External dependencies (Plex API, FFmpeg, filesystem) are mocked; see `.claude/rules/testing.md`.
 - Break the code on purpose to prove a test has teeth only when the logic is risky. Undo it from a backup or by
   hand: `git checkout <file>` also wipes uncommitted work.
