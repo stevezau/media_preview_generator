@@ -943,7 +943,7 @@ The app reads the path from `movieFile.path` (Radarr) or `episodeFile.path` (Son
 - Grouping: on the Radarr, Sonarr and Sportarr URLs, files are grouped per source. A group runs once the delay (default 60 seconds) passes with no new files from that source, and each new file restarts the wait. A group also runs 10 minutes after its first file, or after the longest delay in it if that is longer, so a long import doesn't wait forever. A season pack becomes one job. The Delay before processing setting takes 10 to 300 seconds in the web UI, and a `delay` value from 1 to 3600 in the webhook URL overrides it ([Batching and the delay](https://mediapreviewgenerator.dev/guides/#batching-and-the-delay)).
 - Finding the servers: Each path is mapped to the container's view, and every configured server whose enabled libraries contain the file gets it. A path outside every enabled library is skipped, not retried.
 - Publishing: FFmpeg runs once per file, and each server that owns the file gets its own format ([Output formats for each server type](https://mediapreviewgenerator.dev/multi-server/#per-vendor-output-formats)).
-- Priority: New imports run at **High** priority by default (**Settings → Processing → Job execution → Incoming job priority**). They overtake a running full-library job file by file, without cancelling it ([details](https://mediapreviewgenerator.dev/guides/#letting-new-imports-jump-the-queue)).
+- Priority: New imports run at **High** priority by default (**Settings → Processing options → Job execution → Incoming job priority**). They overtake a running full-library job file by file, without cancelling it ([details](https://mediapreviewgenerator.dev/guides/#letting-new-imports-jump-the-queue)).
 
 ## Retries for files the server hasn't indexed yet
 
@@ -1167,7 +1167,7 @@ Plex's **Normalize Loudness** needs each audio track analysed first. Plex does t
 ## Turning it on
 
 1. Run this app on the same machine as Plex with the Plex config folder mounted locally, or run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) (version 1.2.2 or newer) beside a Plex on another machine. Plex must be running and must be version 1.43.4 or newer. A network-mounted database is refused.
-2. Under **Servers → Edit → Processing → Loudness**, switch on **Analyse loudness for this server**. It is off by default for each Plex server.
+2. Under **Servers → Edit → Processing → Loudness**, switch on **Analyze loudness for this server**. It is off by default for each Plex server.
 3. On the **Libraries** tab, choose movie and TV libraries in the **Loudness** column. Both start on. Music and other non-video libraries can't be selected.
 4. In **Settings → Workers**, enable a group with a CPU device that allows **Plex loudness**, with hours outside the **Pause schedule**. One worker runs one audio analysis at a time. GPU-only setups need CPU capacity added.
 
@@ -1579,7 +1579,7 @@ the **Automation** page, under **Schedules**. **Add schedule** asks for:
 - **Libraries**: all, or specific ones.
 - **Files**: **Whole library**, or **Recently added** (see [Auto-trigger from Plex](https://mediapreviewgenerator.dev/guides/#auto-trigger-from-plex-no-sonarrradarr)).
   Recently added makes previews only if Previews is ticked, then adds the other ticked job types for the files it finds.
-- **Schedule type**: **Specific time**, **Interval** or **Cron expression**.
+- **When**: **Specific time**, **Interval** or **Cron expression**.
 - **Stop time** (optional): pauses the schedule's running jobs at that time of day.
 - **Job priority**, and for a whole library **Processing order** (Previews, loudness and voice activity) and the same media filters as
   **Start new job**.
@@ -1769,7 +1769,7 @@ used. The frame must fall within 5 seconds of the chapter start. A stall follows
 isn't retried. A partial chapter set is never registered with Plex, and the app never overwrites references another
 publisher changed. **Ready** also needs Plex's API to show the expected image references.
 
-The Jobs page reports how many past jobs ended with chapter issues. **Review chapter warnings** opens those saved results.
+The Dashboard reports how many past jobs ended with chapter issues. **Review chapter warnings** opens those saved results.
 The count is of past jobs. A completed job with warnings can have working previews and incomplete chapters. Its details
 offer **Re-run job**, which starts a new job with the original full selection and settings and keeps the old result.
 **Retry now** applies only while a retry is pending.
@@ -2394,7 +2394,7 @@ several scanners with different libraries, intervals or look-back windows. For e
 
 1. Open **Automation → Schedules** and click **Add schedule** (or **Edit** on an existing scanner). The **Recently added scan**
    card under **Servers → Edit → Webhook & Scanner** has **Edit schedules** and **Scan all now**.
-2. Under **Files**, choose **Recently added**. Pick your **Schedule type** (an interval suits a scanner) and frequency.
+2. Under **Files**, choose **Recently added**. Under **When**, pick how often it runs (an interval suits a scanner).
 3. Choose a **Look back** window: 15 minutes, 30 minutes, 1 hour (default), 2 hours, 6 hours, 24 hours, 3 days or 7 days.
 4. Pick a server and libraries (or leave all) and save.
 
@@ -3099,7 +3099,7 @@ A file's row for one server (the job's Files panel, the Inspector) can also say:
 | **Failed**: "Couldn't read this server's saved settings (…)" | Check the config volume and the log. The next job tries again. |
 | **Failed**: "Plex's database was busy (held by another program) for N s; this job tries again in a few minutes" | The job's retry writes it. The log says "N file(s) not written to Plex's busy database yet; retry 1 of 5 in 60s". A file still refused after the last retry stays **Failed**, and Check servers tries it again the next day. |
 | Job **Failed**: "All N file(s) weren't found on disk" | None of the job's files is on disk where the app looks. Open the Files panel for each file's reason. If the files should exist, check the disk is mounted and the server's path mappings. |
-| **Not Found**: "File not found on disk" | The file is gone from its library (a series removed by Sonarr, or an upgrade that renamed the file). Its markers, including ones you locked or edited, are kept. A file is not marked missing while its library's folder is missing, empty or not answering (an unmounted or stalled disk), or while a symlink is still at the path. If it comes back, the next job that sees it takes the mark off. A file moved to another folder (same size and modified time) keeps everything at its new path. |
+| **Not found**: "File not found on disk" | The file is gone from its library (a series removed by Sonarr, or an upgrade that renamed the file). Its markers, including ones you locked or edited, are kept. A file is not marked missing while its library's folder is missing, empty or not answering (an unmounted or stalled disk), or while a symlink is still at the path. If it comes back, the next job that sees it takes the mark off. A file moved to another folder (same size and modified time) keeps everything at its new path. |
 | Job warning: "Couldn't share with TheIntroDB: it refused your key." | TheIntroDB turned down the key. Check the key under **Settings → Intro & Credits**, then run an Intro & Credits job. Times waiting to be sent stay queued. |
 | Job warning: "Couldn't share with TheIntroDB: your TheIntroDB account is locked." | TheIntroDB locked the account the key belongs to. A new key won't help; contact TheIntroDB. Times waiting to be sent stay queued. |
 | Job warning: "TheIntroDB's daily lookup limit was reached: N files were checked without it…", or a file reason ending "…; TheIntroDB not checked (daily limit reached)" | The daily limit ran out partway through the job. The warning says when the limit resets. After that, run an Intro & Credits job or create a schedule. Add your own TheIntroDB API key for a higher limit. |
@@ -3176,7 +3176,7 @@ to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan pr
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
 | Job **Failed** (red): "N of M item(s) weren't found on disk. See each file's reason in the Files panel." | No file of the job got a preview and some weren't on disk where the app looks: files deleted or renamed since the server scanned, a path mapping mismatch between a media server and this container, or a disk that isn't mounted. | Open the Files panel for each file's reason. If the files should exist, check the disk is mounted and the server's [Path mappings](https://mediapreviewgenerator.dev/reference/#path-mappings). Each Plex, Emby and Jellyfin entry has its own list. |
-| Job **Completed with warnings** (amber): "N file(s) weren't found on disk" | Some files weren't on disk and the rest were fine, so the path mappings work. Usually files were deleted or renamed since the server last scanned. | The Files panel lists them as **Not Found**. If the files should exist, check the disk is mounted. |
+| Job **Completed with warnings** (amber): "N file(s) weren't found on disk" | Some files weren't on disk and the rest were fine, so the path mappings work. Usually files were deleted or renamed since the server last scanned. | The Files panel lists them as **Not found**. If the files should exist, check the disk is mounted. |
 | `GPU permission denied` | The container user can't access the GPU device files. | Set `PUID` and `PGID` to a user with GPU access. On Unraid use `PUID=99` and `PGID=100`. |
 | `Plex config folder does not exist` or unwritable | The mount is wrong, or the Plex config folder path on the **Servers** page doesn't match it. | Confirm the mounted `/plex` path contains `Cache`, `Media` and `Metadata` (`ls -la "/path/to/Library/Application Support/Plex Media Server"`). Setup Health shows this per Plex server. |
 | `Connection failed` on a server card | Wrong URL, unreachable host, or wrong token. | Use the server's IP address (not `localhost` in Docker), check the server is running, and test the URL and token with curl. The job log reports a Plex outage once, then stays quiet until it logs "Plex is reachable again". |
@@ -3548,7 +3548,7 @@ You can add any number of Plex, Emby and Jellyfin servers to one instance of the
 2. Open **Servers → Add server**, choose Plex, Emby or Jellyfin, and complete the connection flow. Click **Test connection**, then **Save server**. Repeat for each server. The **Connection** tab of **Edit** holds authentication and the Plex database choice.
 3. Click **Edit** on a server card, then open **Libraries** to choose which libraries get previews. Use the **Processing** tab for that server's Intro & Credits and, on a Plex server, chapter thumbnails, loudness and voice activity.
 4. Check the **Path mappings** tab when the server and container use different paths. Open **Setup Health** for each server and resolve the output and library checks (see the [Setup Health guide](https://mediapreviewgenerator.dev/guides/previews-readiness/)).
-5. Process one movie or episode that is on several servers with **Process a file or folder** on the Dashboard. Expand **All jobs → Job details** to see the result for each server, then check the preview in each server's player. **Open logs and files** shows the result for each file when one server is waiting or failed.
+5. Process one movie or episode that is on several servers with **Process a file or folder** on the Dashboard. Choose **All** in the Jobs list and open the job's details to see the result for each server, then check the preview in each server's player. **Open logs and files** shows the result for each file when one server is waiting or failed.
 
 ### Adding a server
 
@@ -3911,7 +3911,7 @@ Environment variables of the node's container: this app's image started with `MO
 
 ### Per-GPU tuning (gpu_config)
 
-**Settings → Processing → GPU device tuning** sets **FFmpeg threads per worker** for each detected GPU. Worker counts
+**Settings → Processing options → GPU device tuning** sets **FFmpeg threads per worker** for each detected GPU. Worker counts
 belong to worker groups. Each `gpu_config` entry has:
 
 | Field | Type | Description |
@@ -3935,23 +3935,23 @@ settings.
 | `cpu_threads` | none | `1` | Total CPU workers, 0-64. With worker groups, a post changes the one CPU member; `400` when several groups use CPU workers or the member shares a group. |
 | `gpu_threads` | none | `1` | Total GPU workers. Integer. Same rules as `cpu_threads`. |
 | `ffmpeg_threads` | none | `2` | CPU threads for each GPU worker's FFmpeg. 0-32, `0` = no cap. The Settings page sets this per GPU in `gpu_config`. |
-| `incoming_job_priority` | Processing → Job execution → Incoming job priority | `high` | Priority of jobs this app creates from webhooks and Recently added scans. `high`, `normal`, `low` (or `1`, `2`, `3`). |
-| `loudness_nice_level` | Processing → Job execution → Loudness analysis nice level | `10` | How far loudness analysis FFmpeg yields the CPU to previews and Intro & Credits detection. 0-19. `0` runs at the same priority. Applies to the next file analysed, on worker nodes too. |
-| `webhook_retry_count` | Processing → Retry policy → Retry count | `5` | Attempts for files a server hasn't indexed yet. 0-10. `0` turns retries off. |
-| `webhook_retry_delay` | Processing → Retry policy → Initial retry delay | `30` | Base delay in seconds. 10-300. At 30, retries wait 1 min, 2 min, 5 min, 15 min, then 1 h. |
-| `auto_requeue_on_restart` | Processing → Restart recovery | `true` | Restart jobs a restart interrupted. Jobs waiting for worker capacity come back after a restart whatever this is set to. It only controls jobs that were running. |
-| `requeue_max_age_minutes` | Processing → Restart recovery → Max requeue age | `720` | Jobs last active more than this many minutes before the app stopped aren't restarted and are marked failed. Time the app was stopped doesn't count. 5-1440. |
-| `scan_workers` | Processing → Library scanning → Files checked at once | `0` (Auto) | Full library jobs: how many files are checked in parallel for an existing preview. This is light disk reading and adds no FFmpeg or GPU load. `0` = Auto (`max(32, workers)`). Otherwise 1-256. Lower it on a single spinning disk. |
-| `thumbnail_interval` | Processing → Thumbnails | `10` | Seconds between preview images. 1-60. |
-| `thumbnail_quality` | Processing → Thumbnails | `4` | Preview quality 1-10, passed to FFmpeg as `-q:v`: lower = better quality and larger files. FFmpeg's JPEG encoder treats 1 as 2, so 2 is the best. |
-| `tonemap_algorithm` | Processing → Thumbnails → HDR tone mapping | `hable` | `hable`, `reinhard`, `mobius`, `clip`, `gamma` or `linear`. |
+| `incoming_job_priority` | Processing options → Job execution → Incoming job priority | `high` | Priority of jobs this app creates from webhooks and Recently added scans. `high`, `normal`, `low` (or `1`, `2`, `3`). |
+| `loudness_nice_level` | Processing options → Job execution → Loudness analysis priority | `10` | How far loudness analysis FFmpeg yields the CPU to previews and Intro & Credits detection. 0-19. `0` runs at the same priority. Applies to the next file analysed, on worker nodes too. |
+| `webhook_retry_count` | Processing options → Retry policy → Retry count | `5` | Attempts for files a server hasn't indexed yet. 0-10. `0` turns retries off. |
+| `webhook_retry_delay` | Processing options → Retry policy → Initial retry delay | `30` | Base delay in seconds. 10-300. At 30, retries wait 1 min, 2 min, 5 min, 15 min, then 1 h. |
+| `auto_requeue_on_restart` | Processing options → Restart recovery | `true` | Restart jobs a restart interrupted. Jobs waiting for worker capacity come back after a restart whatever this is set to. It only controls jobs that were running. |
+| `requeue_max_age_minutes` | Processing options → Restart recovery → Max requeue age | `720` | Jobs last active more than this many minutes before the app stopped aren't restarted and are marked failed. Time the app was stopped doesn't count. 5-1440. |
+| `scan_workers` | Processing options → Library scanning → Files checked at once | `0` (Auto) | Full library jobs: how many files are checked in parallel for an existing preview. This is light disk reading and adds no FFmpeg or GPU load. `0` = Auto (`max(32, workers)`). Otherwise 1-256. Lower it on a single spinning disk. |
+| `thumbnail_interval` | Processing options → Thumbnails | `10` | Seconds between preview images. 1-60. |
+| `thumbnail_quality` | Processing options → Thumbnails | `4` | Preview quality 1-10, passed to FFmpeg as `-q:v`: lower = better quality and larger files. FFmpeg's JPEG encoder treats 1 as 2, so 2 is the best. |
+| `tonemap_algorithm` | Processing options → Thumbnails → HDR tone mapping | `hable` | `hable`, `reinhard`, `mobius`, `clip`, `gamma` or `linear`. |
 | `routing_rules` | Processing options → Routing rules | `{"dolby_vision": true, "hdr": false}` | Which [routing rules](https://mediapreviewgenerator.dev/guides/#routing-rules) are on, by rule id. GET lists every rule. A POST can name some rules and the others keep their state. An unknown rule id, or a value that isn't `true` or `false`, returns `400`. |
 | `selected_libraries` | Servers → Edit → Libraries | all | Plex library ids. The per-server `libraries[].enabled` switches take precedence. |
 | `log_level` | Logging | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. |
 | `log_rotation_size` | Logging → Rotation size | `10 MB` | Size at which the log file rotates. |
 | `log_retention_count` | Logging → Retention | `5` | Rotated log files kept. |
 | `job_history_days` | Logging → Job history → Keep history for | `30` | Days finished jobs are kept. |
-| `config_backup_keep` | Backups → Keep last N backups per file | `10` | Snapshots kept per config file. 1-100. |
+| `config_backup_keep` | Backups → Backups to keep per file | `10` | Snapshots kept per config file. 1-100. |
 | `config_backup_max_age_days` | Backups → Drop backups older than | `0` | Drop snapshots older than this many days. `0` turns age pruning off. 0-365. |
 | `exclude_paths` | Servers → Edit → Exclude paths | none | See [Exclude paths](https://mediapreviewgenerator.dev/reference/#exclude-paths). |
 
@@ -4003,7 +4003,7 @@ Rules:
 ### Frame reuse (`frame_reuse`)
 
 Keeps extracted frames so a second server or webhook for the same file doesn't run FFmpeg again. Set under **Settings →
-Processing → Smart caching across servers**.
+Processing options → Frame cache across servers**.
 
 | Field | Default | Description |
 |-------|---------|-------------|
@@ -4127,7 +4127,7 @@ On the first start these variables are copied into settings.json. After that, se
   `ffmpeg_threads` and the library selection. They log a warning at startup.
 
 `REGENERATE_THUMBNAILS`, `SORT_BY`, `NICE_LEVEL` and `FALLBACK_CPU_THREADS` have no effect. Choose **Regenerate** and
-**Processing order** when you start a job, and set the loudness nice level under **Settings → Processing**.
+**Processing order** when you start a job, and set **Loudness analysis priority** under **Settings → Processing options**.
 
 ---
 
@@ -4141,8 +4141,8 @@ The setup steps are in [Webhook Integration](https://mediapreviewgenerator.dev/g
 | `webhook_enabled` | `true` | Yes | Turns webhook processing on or off. |
 | `webhook_delay` | `60` | Yes | Default wait before a webhook job starts, in seconds. The slider allows 10-300, the API 1-3600. A `delay` URL parameter overrides it. See [Webhook delay parameter](https://mediapreviewgenerator.dev/reference/#webhook-delay-parameter). |
 | `webhook_secret` | empty | Yes | Secret for webhook authentication. Falls back to the access token. |
-| `webhook_retry_count` | `5` | Processing → Retry policy | See [Other processing settings](https://mediapreviewgenerator.dev/reference/#other-processing-settings). |
-| `webhook_retry_delay` | `30` | Processing → Retry policy | See [Other processing settings](https://mediapreviewgenerator.dev/reference/#other-processing-settings). |
+| `webhook_retry_count` | `5` | Processing options → Retry policy | See [Other processing settings](https://mediapreviewgenerator.dev/reference/#other-processing-settings). |
+| `webhook_retry_delay` | `30` | Processing options → Retry policy | See [Other processing settings](https://mediapreviewgenerator.dev/reference/#other-processing-settings). |
 
 The direct Plex webhook (`/api/webhooks/server/{server_id}`) needs Plex Pass on the server-owner account and is set up per
 Plex server.
@@ -5102,7 +5102,7 @@ Worker availability never clears these holds.
 | POST | `/api/jobs` | Create a library job. |
 | GET | `/api/jobs/{id}` | Job details. `404` for an unknown id. |
 | GET | `/api/jobs/{id}/attempts` | Attempts of a retrying job. |
-| GET | `/api/jobs/{id}/file-list` | The job's first files, for its row on the Jobs page (`?limit=`, default 10, max 50): `{"files": [{"title", "name", "path"}], "total": N}`. The files it was given come first, then the files it has run. `404` for an unknown id. |
+| GET | `/api/jobs/{id}/file-list` | The job's first files, for its row on the Dashboard (`?limit=`, default 10, max 50): `{"files": [{"title", "name", "path"}], "total": N}`. The files it was given come first, then the files it has run. `404` for an unknown id. |
 | POST | `/api/jobs/{id}/cancel` | Cancel the job. |
 | POST | `/api/jobs/{id}/pause` | Pause this pending or running job, for all job kinds. Returns the job. `409` for a finished job, `404` for an unknown id. Doesn't change Pause all. |
 | POST | `/api/jobs/{id}/resume` | Remove this job's own pause. Returns the job plus `processing_paused`. A pause schedule can keep `paused` true. `409` for a finished job, `404` for an unknown id. |
@@ -5707,8 +5707,8 @@ To run a Recently added scan now, call `POST /api/schedules/{id}/run` on the sca
 
 Recent webhook events, newest first, at most 100. For an event with `status: "triggered"` (a batch that was processed), the
 response can include `job_id`, `path_count` and `files_preview` (up to 20 file names), so the UI can show which files were
-in the batch. The same lists are on the Dashboard job queue (expand a row such as "Sonarr: N files") and in the Activity
-Log on the Automation page (Triggers tab).
+in the batch. The same lists are on the Dashboard job queue (expand a row such as "Sonarr: N files") and on
+**Tools → Webhook activity**.
 
 ```json
 {

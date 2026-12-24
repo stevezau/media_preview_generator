@@ -37,7 +37,7 @@ The app reads the path from `movieFile.path` (Radarr) or `episodeFile.path` (Son
 - Grouping: on the Radarr, Sonarr and Sportarr URLs, files are grouped per source. A group runs once the delay (default 60 seconds) passes with no new files from that source, and each new file restarts the wait. A group also runs 10 minutes after its first file, or after the longest delay in it if that is longer, so a long import doesn't wait forever. A season pack becomes one job. The Delay before processing setting takes 10 to 300 seconds in the web UI, and a `delay` value from 1 to 3600 in the webhook URL overrides it ([Batching and the delay](guides.md#batching-and-the-delay)).
 - Finding the servers: Each path is mapped to the container's view, and every configured server whose enabled libraries contain the file gets it. A path outside every enabled library is skipped, not retried.
 - Publishing: FFmpeg runs once per file, and each server that owns the file gets its own format ([Output formats for each server type](multi-server.md#per-vendor-output-formats)).
-- Priority: New imports run at **High** priority by default (**Settings → Processing → Job execution → Incoming job priority**). They overtake a running full-library job file by file, without cancelling it ([details](guides.md#letting-new-imports-jump-the-queue)).
+- Priority: New imports run at **High** priority by default (**Settings → Processing options → Job execution → Incoming job priority**). They overtake a running full-library job file by file, without cancelling it ([details](guides.md#letting-new-imports-jump-the-queue)).
 
 ## Retries for files the server hasn't indexed yet
 

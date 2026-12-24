@@ -191,7 +191,7 @@ the **Automation** page, under **Schedules**. **Add schedule** asks for:
 - **Libraries**: all, or specific ones.
 - **Files**: **Whole library**, or **Recently added** (see [Auto-trigger from Plex](#auto-trigger-from-plex-no-sonarrradarr)).
   Recently added makes previews only if Previews is ticked, then adds the other ticked job types for the files it finds.
-- **Schedule type**: **Specific time**, **Interval** or **Cron expression**.
+- **When**: **Specific time**, **Interval** or **Cron expression**.
 - **Stop time** (optional): pauses the schedule's running jobs at that time of day.
 - **Job priority**, and for a whole library **Processing order** (Previews, loudness and voice activity) and the same media filters as
   **Start new job**.
@@ -381,7 +381,7 @@ used. The frame must fall within 5 seconds of the chapter start. A stall follows
 isn't retried. A partial chapter set is never registered with Plex, and the app never overwrites references another
 publisher changed. **Ready** also needs Plex's API to show the expected image references.
 
-The Jobs page reports how many past jobs ended with chapter issues. **Review chapter warnings** opens those saved results.
+The Dashboard reports how many past jobs ended with chapter issues. **Review chapter warnings** opens those saved results.
 The count is of past jobs. A completed job with warnings can have working previews and incomplete chapters. Its details
 offer **Re-run job**, which starts a new job with the original full selection and settings and keeps the old result.
 **Retry now** applies only while a retry is pending.
@@ -1006,7 +1006,7 @@ several scanners with different libraries, intervals or look-back windows. For e
 
 1. Open **Automation → Schedules** and click **Add schedule** (or **Edit** on an existing scanner). The **Recently added scan**
    card under **Servers → Edit → Webhook & Scanner** has **Edit schedules** and **Scan all now**.
-2. Under **Files**, choose **Recently added**. Pick your **Schedule type** (an interval suits a scanner) and frequency.
+2. Under **Files**, choose **Recently added**. Under **When**, pick how often it runs (an interval suits a scanner).
 3. Choose a **Look back** window: 15 minutes, 30 minutes, 1 hour (default), 2 hours, 6 hours, 24 hours, 3 days or 7 days.
 4. Pick a server and libraries (or leave all) and save.
 
@@ -1711,7 +1711,7 @@ A file's row for one server (the job's Files panel, the Inspector) can also say:
 | **Failed**: "Couldn't read this server's saved settings (…)" | Check the config volume and the log. The next job tries again. |
 | **Failed**: "Plex's database was busy (held by another program) for N s; this job tries again in a few minutes" | The job's retry writes it. The log says "N file(s) not written to Plex's busy database yet; retry 1 of 5 in 60s". A file still refused after the last retry stays **Failed**, and Check servers tries it again the next day. |
 | Job **Failed**: "All N file(s) weren't found on disk" | None of the job's files is on disk where the app looks. Open the Files panel for each file's reason. If the files should exist, check the disk is mounted and the server's path mappings. |
-| **Not Found**: "File not found on disk" | The file is gone from its library (a series removed by Sonarr, or an upgrade that renamed the file). Its markers, including ones you locked or edited, are kept. A file is not marked missing while its library's folder is missing, empty or not answering (an unmounted or stalled disk), or while a symlink is still at the path. If it comes back, the next job that sees it takes the mark off. A file moved to another folder (same size and modified time) keeps everything at its new path. |
+| **Not found**: "File not found on disk" | The file is gone from its library (a series removed by Sonarr, or an upgrade that renamed the file). Its markers, including ones you locked or edited, are kept. A file is not marked missing while its library's folder is missing, empty or not answering (an unmounted or stalled disk), or while a symlink is still at the path. If it comes back, the next job that sees it takes the mark off. A file moved to another folder (same size and modified time) keeps everything at its new path. |
 | Job warning: "Couldn't share with TheIntroDB: it refused your key." | TheIntroDB turned down the key. Check the key under **Settings → Intro & Credits**, then run an Intro & Credits job. Times waiting to be sent stay queued. |
 | Job warning: "Couldn't share with TheIntroDB: your TheIntroDB account is locked." | TheIntroDB locked the account the key belongs to. A new key won't help; contact TheIntroDB. Times waiting to be sent stay queued. |
 | Job warning: "TheIntroDB's daily lookup limit was reached: N files were checked without it…", or a file reason ending "…; TheIntroDB not checked (daily limit reached)" | The daily limit ran out partway through the job. The warning says when the limit resets. After that, run an Intro & Credits job or create a schedule. Add your own TheIntroDB API key for a higher limit. |
@@ -1788,7 +1788,7 @@ to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan pr
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
 | Job **Failed** (red): "N of M item(s) weren't found on disk. See each file's reason in the Files panel." | No file of the job got a preview and some weren't on disk where the app looks: files deleted or renamed since the server scanned, a path mapping mismatch between a media server and this container, or a disk that isn't mounted. | Open the Files panel for each file's reason. If the files should exist, check the disk is mounted and the server's [Path mappings](reference.md#path-mappings). Each Plex, Emby and Jellyfin entry has its own list. |
-| Job **Completed with warnings** (amber): "N file(s) weren't found on disk" | Some files weren't on disk and the rest were fine, so the path mappings work. Usually files were deleted or renamed since the server last scanned. | The Files panel lists them as **Not Found**. If the files should exist, check the disk is mounted. |
+| Job **Completed with warnings** (amber): "N file(s) weren't found on disk" | Some files weren't on disk and the rest were fine, so the path mappings work. Usually files were deleted or renamed since the server last scanned. | The Files panel lists them as **Not found**. If the files should exist, check the disk is mounted. |
 | `GPU permission denied` | The container user can't access the GPU device files. | Set `PUID` and `PGID` to a user with GPU access. On Unraid use `PUID=99` and `PGID=100`. |
 | `Plex config folder does not exist` or unwritable | The mount is wrong, or the Plex config folder path on the **Servers** page doesn't match it. | Confirm the mounted `/plex` path contains `Cache`, `Media` and `Metadata` (`ls -la "/path/to/Library/Application Support/Plex Media Server"`). Setup Health shows this per Plex server. |
 | `Connection failed` on a server card | Wrong URL, unreachable host, or wrong token. | Use the server's IP address (not `localhost` in Docker), check the server is running, and test the URL and token with curl. The job log reports a Plex outage once, then stays quiet until it logs "Plex is reachable again". |

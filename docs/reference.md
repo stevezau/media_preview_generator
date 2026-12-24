@@ -208,7 +208,7 @@ Environment variables of the node's container: this app's image started with `MO
 
 ### Per-GPU tuning (gpu_config)
 
-**Settings → Processing → GPU device tuning** sets **FFmpeg threads per worker** for each detected GPU. Worker counts
+**Settings → Processing options → GPU device tuning** sets **FFmpeg threads per worker** for each detected GPU. Worker counts
 belong to worker groups. Each `gpu_config` entry has:
 
 | Field | Type | Description |
@@ -232,23 +232,23 @@ settings.
 | `cpu_threads` | none | `1` | Total CPU workers, 0-64. With worker groups, a post changes the one CPU member; `400` when several groups use CPU workers or the member shares a group. |
 | `gpu_threads` | none | `1` | Total GPU workers. Integer. Same rules as `cpu_threads`. |
 | `ffmpeg_threads` | none | `2` | CPU threads for each GPU worker's FFmpeg. 0-32, `0` = no cap. The Settings page sets this per GPU in `gpu_config`. |
-| `incoming_job_priority` | Processing → Job execution → Incoming job priority | `high` | Priority of jobs this app creates from webhooks and Recently added scans. `high`, `normal`, `low` (or `1`, `2`, `3`). |
-| `loudness_nice_level` | Processing → Job execution → Loudness analysis nice level | `10` | How far loudness analysis FFmpeg yields the CPU to previews and Intro & Credits detection. 0-19. `0` runs at the same priority. Applies to the next file analysed, on worker nodes too. |
-| `webhook_retry_count` | Processing → Retry policy → Retry count | `5` | Attempts for files a server hasn't indexed yet. 0-10. `0` turns retries off. |
-| `webhook_retry_delay` | Processing → Retry policy → Initial retry delay | `30` | Base delay in seconds. 10-300. At 30, retries wait 1 min, 2 min, 5 min, 15 min, then 1 h. |
-| `auto_requeue_on_restart` | Processing → Restart recovery | `true` | Restart jobs a restart interrupted. Jobs waiting for worker capacity come back after a restart whatever this is set to. It only controls jobs that were running. |
-| `requeue_max_age_minutes` | Processing → Restart recovery → Max requeue age | `720` | Jobs last active more than this many minutes before the app stopped aren't restarted and are marked failed. Time the app was stopped doesn't count. 5-1440. |
-| `scan_workers` | Processing → Library scanning → Files checked at once | `0` (Auto) | Full library jobs: how many files are checked in parallel for an existing preview. This is light disk reading and adds no FFmpeg or GPU load. `0` = Auto (`max(32, workers)`). Otherwise 1-256. Lower it on a single spinning disk. |
-| `thumbnail_interval` | Processing → Thumbnails | `10` | Seconds between preview images. 1-60. |
-| `thumbnail_quality` | Processing → Thumbnails | `4` | Preview quality 1-10, passed to FFmpeg as `-q:v`: lower = better quality and larger files. FFmpeg's JPEG encoder treats 1 as 2, so 2 is the best. |
-| `tonemap_algorithm` | Processing → Thumbnails → HDR tone mapping | `hable` | `hable`, `reinhard`, `mobius`, `clip`, `gamma` or `linear`. |
+| `incoming_job_priority` | Processing options → Job execution → Incoming job priority | `high` | Priority of jobs this app creates from webhooks and Recently added scans. `high`, `normal`, `low` (or `1`, `2`, `3`). |
+| `loudness_nice_level` | Processing options → Job execution → Loudness analysis priority | `10` | How far loudness analysis FFmpeg yields the CPU to previews and Intro & Credits detection. 0-19. `0` runs at the same priority. Applies to the next file analysed, on worker nodes too. |
+| `webhook_retry_count` | Processing options → Retry policy → Retry count | `5` | Attempts for files a server hasn't indexed yet. 0-10. `0` turns retries off. |
+| `webhook_retry_delay` | Processing options → Retry policy → Initial retry delay | `30` | Base delay in seconds. 10-300. At 30, retries wait 1 min, 2 min, 5 min, 15 min, then 1 h. |
+| `auto_requeue_on_restart` | Processing options → Restart recovery | `true` | Restart jobs a restart interrupted. Jobs waiting for worker capacity come back after a restart whatever this is set to. It only controls jobs that were running. |
+| `requeue_max_age_minutes` | Processing options → Restart recovery → Max requeue age | `720` | Jobs last active more than this many minutes before the app stopped aren't restarted and are marked failed. Time the app was stopped doesn't count. 5-1440. |
+| `scan_workers` | Processing options → Library scanning → Files checked at once | `0` (Auto) | Full library jobs: how many files are checked in parallel for an existing preview. This is light disk reading and adds no FFmpeg or GPU load. `0` = Auto (`max(32, workers)`). Otherwise 1-256. Lower it on a single spinning disk. |
+| `thumbnail_interval` | Processing options → Thumbnails | `10` | Seconds between preview images. 1-60. |
+| `thumbnail_quality` | Processing options → Thumbnails | `4` | Preview quality 1-10, passed to FFmpeg as `-q:v`: lower = better quality and larger files. FFmpeg's JPEG encoder treats 1 as 2, so 2 is the best. |
+| `tonemap_algorithm` | Processing options → Thumbnails → HDR tone mapping | `hable` | `hable`, `reinhard`, `mobius`, `clip`, `gamma` or `linear`. |
 | `routing_rules` | Processing options → Routing rules | `{"dolby_vision": true, "hdr": false}` | Which [routing rules](guides.md#routing-rules) are on, by rule id. GET lists every rule. A POST can name some rules and the others keep their state. An unknown rule id, or a value that isn't `true` or `false`, returns `400`. |
 | `selected_libraries` | Servers → Edit → Libraries | all | Plex library ids. The per-server `libraries[].enabled` switches take precedence. |
 | `log_level` | Logging | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. |
 | `log_rotation_size` | Logging → Rotation size | `10 MB` | Size at which the log file rotates. |
 | `log_retention_count` | Logging → Retention | `5` | Rotated log files kept. |
 | `job_history_days` | Logging → Job history → Keep history for | `30` | Days finished jobs are kept. |
-| `config_backup_keep` | Backups → Keep last N backups per file | `10` | Snapshots kept per config file. 1-100. |
+| `config_backup_keep` | Backups → Backups to keep per file | `10` | Snapshots kept per config file. 1-100. |
 | `config_backup_max_age_days` | Backups → Drop backups older than | `0` | Drop snapshots older than this many days. `0` turns age pruning off. 0-365. |
 | `exclude_paths` | Servers → Edit → Exclude paths | none | See [Exclude paths](#exclude-paths). |
 
@@ -300,7 +300,7 @@ Rules:
 ### Frame reuse (`frame_reuse`)
 
 Keeps extracted frames so a second server or webhook for the same file doesn't run FFmpeg again. Set under **Settings →
-Processing → Smart caching across servers**.
+Processing options → Frame cache across servers**.
 
 | Field | Default | Description |
 |-------|---------|-------------|
@@ -424,7 +424,7 @@ On the first start these variables are copied into settings.json. After that, se
   `ffmpeg_threads` and the library selection. They log a warning at startup.
 
 `REGENERATE_THUMBNAILS`, `SORT_BY`, `NICE_LEVEL` and `FALLBACK_CPU_THREADS` have no effect. Choose **Regenerate** and
-**Processing order** when you start a job, and set the loudness nice level under **Settings → Processing**.
+**Processing order** when you start a job, and set **Loudness analysis priority** under **Settings → Processing options**.
 
 ---
 
@@ -438,8 +438,8 @@ The setup steps are in [Webhook Integration](guides.md#webhook-integration).
 | `webhook_enabled` | `true` | Yes | Turns webhook processing on or off. |
 | `webhook_delay` | `60` | Yes | Default wait before a webhook job starts, in seconds. The slider allows 10-300, the API 1-3600. A `delay` URL parameter overrides it. See [Webhook delay parameter](#webhook-delay-parameter). |
 | `webhook_secret` | empty | Yes | Secret for webhook authentication. Falls back to the access token. |
-| `webhook_retry_count` | `5` | Processing → Retry policy | See [Other processing settings](#other-processing-settings). |
-| `webhook_retry_delay` | `30` | Processing → Retry policy | See [Other processing settings](#other-processing-settings). |
+| `webhook_retry_count` | `5` | Processing options → Retry policy | See [Other processing settings](#other-processing-settings). |
+| `webhook_retry_delay` | `30` | Processing options → Retry policy | See [Other processing settings](#other-processing-settings). |
 
 The direct Plex webhook (`/api/webhooks/server/{server_id}`) needs Plex Pass on the server-owner account and is set up per
 Plex server.
@@ -1399,7 +1399,7 @@ Worker availability never clears these holds.
 | POST | `/api/jobs` | Create a library job. |
 | GET | `/api/jobs/{id}` | Job details. `404` for an unknown id. |
 | GET | `/api/jobs/{id}/attempts` | Attempts of a retrying job. |
-| GET | `/api/jobs/{id}/file-list` | The job's first files, for its row on the Jobs page (`?limit=`, default 10, max 50): `{"files": [{"title", "name", "path"}], "total": N}`. The files it was given come first, then the files it has run. `404` for an unknown id. |
+| GET | `/api/jobs/{id}/file-list` | The job's first files, for its row on the Dashboard (`?limit=`, default 10, max 50): `{"files": [{"title", "name", "path"}], "total": N}`. The files it was given come first, then the files it has run. `404` for an unknown id. |
 | POST | `/api/jobs/{id}/cancel` | Cancel the job. |
 | POST | `/api/jobs/{id}/pause` | Pause this pending or running job, for all job kinds. Returns the job. `409` for a finished job, `404` for an unknown id. Doesn't change Pause all. |
 | POST | `/api/jobs/{id}/resume` | Remove this job's own pause. Returns the job plus `processing_paused`. A pause schedule can keep `paused` true. `409` for a finished job, `404` for an unknown id. |
@@ -2004,8 +2004,8 @@ To run a Recently added scan now, call `POST /api/schedules/{id}/run` on the sca
 
 Recent webhook events, newest first, at most 100. For an event with `status: "triggered"` (a batch that was processed), the
 response can include `job_id`, `path_count` and `files_preview` (up to 20 file names), so the UI can show which files were
-in the batch. The same lists are on the Dashboard job queue (expand a row such as "Sonarr: N files") and in the Activity
-Log on the Automation page (Triggers tab).
+in the batch. The same lists are on the Dashboard job queue (expand a row such as "Sonarr: N files") and on
+**Tools → Webhook activity**.
 
 ```json
 {
