@@ -1519,6 +1519,7 @@ def _decide_early(
     late_card = late_titles_named(ctx, rec, stored)
     evidence = [c for c in stored if c is not late_card]
     others = [c for c in evidence if not _told_by_the_name(c, rec)]
+    heard_to = None
     if len(others) < len(evidence):
         heard_to = _ends_heard_first(ctx, rec, evidence)
         decisions = _decide_by(ctx, rec, types, others, intro_chapter_limit, heard_to_ms=heard_to)
@@ -1528,7 +1529,7 @@ def _decide_early(
     decisions = _decide_by(ctx, rec, types, evidence, intro_chapter_limit)
     if MarkerType.INTRO not in types or decisions[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
         return decisions
-    if len(others) < len(evidence):
+    if heard_to is not None:  # else the first decision here asked the same; an empty tuple is an answer
         heard = _decide_by(ctx, rec, types, others, intro_chapter_limit)
         if heard[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
             return heard
@@ -1588,6 +1589,8 @@ def _decide_over_other_listings(
     enabled = [c for c in evidence if c.source.value in order]
     duration_ms = rec.duration_ms or 0
     online = [c for c in enabled if c.type is MarkerType.INTRO and c.source in ONLINE_SOURCES]
+    if not online:
+        return None  # nothing to leave out: the answers here already left the intro undecided
     on_a_server = _heard_where_a_server_has_it(enabled, duration_ms)
     if any(c.type is MarkerType.INTRO and c.source is Source.CHAPTERS for c in enabled) or not any(
         c.source is Source.SEASON_AUDIO

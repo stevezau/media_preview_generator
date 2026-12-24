@@ -897,7 +897,7 @@ class TestContradictionsAreSettledLast:
     CHAPTER = {Source.CHAPTERS: [(120_000, 150_000)], Source.INTRODB: [(120_000, 165_000)]}
     CHAPTER |= {Source.SKIPDB: [(120_000, 165_000)]}
 
-    def _intro(self, store, media, answers, heard=None):
+    def _answered(self, store, media, answers, heard=None):
         ctx = _ctx(
             store,
             _registry(media, ServerType.PLEX),
@@ -913,6 +913,10 @@ class TestContradictionsAreSettledLast:
             store.replace_evidence(rec.id, source, [Candidate(T.INTRO, *span, source) for span in spans])
         if heard:
             store.replace_evidence(rec.id, Source.SEASON_AUDIO, [heard], version=1)
+        return ctx, rec
+
+    def _intro(self, store, media, answers, heard=None):
+        ctx, rec = self._answered(store, media, answers, heard)
         decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
         return [(m.start_ms, m.end_ms) for m in decided.markers], decided.reason
 
@@ -934,6 +938,33 @@ class TestContradictionsAreSettledLast:
         named = Candidate(T.INTRO, *span, Source.SEASON_AUDIO, 0.4, "2/5", shows_name=True)
         intro, reason = self._intro(store, media, answers, named)
         assert intro == [span] and not decide.rests_on_a_disagreement(reason)
+
+    @pytest.mark.parametrize(
+        ("answers", "titles", "opens_the_file"),
+        [
+            (LISTINGS, (240_000, 262_000), False),
+            (LISTINGS, (0, 60_000), True),
+            ({Source.SERVER_MARKERS: [(120_000, 150_000)]}, (240_000, 262_000), False),
+        ],
+        ids=["titles-after-a-scene", "titles-that-open-the-file", "nothing-listed-online"],
+    )
+    def test_no_step_decides_from_what_another_already_did(
+        self, store, media, monkeypatch, answers, titles, opens_the_file
+    ):
+        named = Candidate(T.INTRO, *titles, Source.SEASON_AUDIO, 0.4, "2/5", shows_name=True)
+        ctx, rec = self._answered(store, media, answers, named)
+        decide_by, steps = pipeline._decide_by, []
+
+        def recording(ctx, rec, types, evidence, intro_chapter_limit, **how):
+            steps.append((named in evidence, len(evidence), how.get("heard_to_ms"), how.get("settle_intro", False)))
+            return decide_by(ctx, rec, types, evidence, intro_chapter_limit, **how)
+
+        monkeypatch.setattr(pipeline, "_decide_by", recording)
+        pipeline._decide(ctx, rec, frozenset({T.INTRO}))
+        assert len(steps) == len(set(steps)), steps
+        without_the_titles = [heard_to for has_titles, _count, heard_to, _settle in steps if not has_titles]
+        # Titles that open the file are weighed first against where the season hears a listed opening end, then without.
+        assert without_the_titles == ([(), None] if opens_the_file else [None])
 
     @pytest.mark.parametrize("told_by", ["listed_titles", "known_titles"])
     def test_titles_the_shows_other_episodes_tell_come_first(self, store, media, monkeypatch, told_by):
