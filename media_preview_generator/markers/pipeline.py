@@ -1433,8 +1433,8 @@ def _with_a_late_intro(
     intro_chapter_limit: int | None,
 ) -> dict[MarkerType, TypeDecision]:
     """:func:`_decide`'s answers with the intro after 35% of the file, where two separate proofs give one
-    (``decide.late_intro``). The sound is one only where season audio answered; a job without it keeps an intro the
-    sound already decided and takes no new one."""
+    (``decide.late_intro``). The sound and the show's name on screen are only where season audio answered; a job without
+    it keeps an intro they already decided and takes no new one."""
     evidence, order = ctx.store.get_evidence(rec.id), _decision_order(ctx.settings)
     enabled = [c for c in evidence if c.source.value in order]
     if not late_listings(rec, enabled):
@@ -1443,11 +1443,9 @@ def _with_a_late_intro(
     fitted = fit_to_readable_end(enabled, _readable_end_ms(rec, ctx)).candidates
     heard = named = None
     if Source.SEASON_AUDIO.value in order and _answered_at_this_version(ctx, rec, Source.SEASON_AUDIO):
-        named = late_titles_named(rec, fitted)
-        if Source.SEASON_AUDIO.value in _unavailable_sources(ctx):
-            heard = late_titles_decided(ctx, rec)
-        else:
-            heard = listed_titles(ctx, rec, fitted, late=True)
+        unavailable = Source.SEASON_AUDIO.value in _unavailable_sources(ctx)
+        named = late_titles_named(ctx, rec, fitted, only_decided=unavailable)
+        heard = late_titles_decided(ctx, rec) if unavailable else listed_titles(ctx, rec, fitted, late=True)
     late = late_intro(fitted, dctx, decisions, heard, named)
     return decisions if late is None else {**decisions, MarkerType.INTRO: late}
 
@@ -1506,8 +1504,11 @@ def _decide_early(
     types: frozenset[MarkerType],
     intro_chapter_limit: int | None,
 ) -> dict[MarkerType, TypeDecision]:
-    """:func:`_decide` by the rules that take an intro only in the first 35% of the file."""
-    evidence = ctx.store.get_evidence(rec.id)
+    """:func:`_decide` by the rules that take an intro only in the first 35% of the file, which a card read after it says
+    nothing about."""
+    stored = ctx.store.get_evidence(rec.id)
+    late_card = late_titles_named(ctx, rec, stored)
+    evidence = [c for c in stored if c is not late_card]
     others = [c for c in evidence if not _told_by_the_name(c, rec)]
     if len(others) < len(evidence):
         heard_to = _ends_heard_first(ctx, rec, evidence)

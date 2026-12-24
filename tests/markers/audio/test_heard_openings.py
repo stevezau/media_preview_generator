@@ -1287,6 +1287,30 @@ class TestTheNameWhereAnIntroIsListedLate:
         marker = decision.markers[0]
         assert self.LISTED[0] * 1000 <= marker.start_ms < marker.end_ms <= self.LISTED[1] * 1000
 
+    def test_a_job_without_season_audio_keeps_it_and_takes_no_new_one(self, late):
+        season_ = self._detect(late, lambda _path: [[]] * 4 + [["SHOW"]] * 5)
+        store, path = season_.store, season_.paths[0]
+        without = dict(sources=self.sources, detectors=())
+        assert _decide(store, path, **without)[MarkerType.INTRO].markers == ()
+        decided = _decide(store, path, sources=self.sources)
+        store.save_decisions(store.get_file(path).id, decided, settings_fingerprint="s")
+        assert _decide(store, path, **without)[MarkerType.INTRO].markers == decided[MarkerType.INTRO].markers
+
+    def test_the_card_is_stored_beside_the_short_opening_it_says_nothing_about(self, late):
+        """The opening shows no name, so the listings are read too."""
+        season_ = late(_whole(_everywhere(2.0), 15.0))
+        season_.lists(1, at_s=self.LISTED, source="theintrodb")
+
+        def words(_path: str) -> list[list[str]]:
+            read_from_s = audio.read[-1][2].get("start_s", 0.0)
+            return [[]] * 4 + [["SHOW"]] * 5 if read_from_s > 500 else []
+
+        audio = season_.audio(words=words)
+        season_.detect(audio=audio)
+        evidence = season_.store.get_evidence(season_.store.get_file(season_.paths[0]).id)
+        found = [c for c in evidence if c.source is Source.SEASON_AUDIO]
+        assert [(c.start_ms < 30_000, bool(c.shows_name)) for c in found] == [(True, False), (False, True)]
+
     @pytest.mark.parametrize("words", [[], [["SHOW", "CITY POLICE DEPARTMENT"]] * 5], ids=["nothing", "on a sign"])
     def test_without_such_a_card_it_stays_undecided(self, late, words):
         season_ = self._detect(late, lambda _path: words)

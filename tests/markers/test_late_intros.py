@@ -229,13 +229,13 @@ class TestHeard:
         marker = late([intro(S.THEINTRODB, start, end)], heard=heard).markers[0]
         assert (marker.start_ms, marker.end_ms) == (start - 20_000, end - 20_000)
 
-    def test_sound_that_starts_just_before_35_percent_is_of_the_listing_after_it(self):
+    @pytest.mark.parametrize("before_ms", [800, 25_000])
+    def test_sound_that_starts_before_35_percent_is_whole(self, before_ms):
         # The Good Fight S04E02: heard from 0.8 s before the line, listed from 5 s after it.
         line = DUR * 35 // 100
-        found = late(
-            [intro(S.INTRODB, line + 5_000, line + 100_000)], heard=intro(S.SEASON_AUDIO, line - 800, line + 90_000)
-        )
-        assert (found.markers[0].start_ms, found.markers[0].end_ms) == (line + 1, line + 90_000)
+        heard = intro(S.SEASON_AUDIO, line - before_ms, line + 90_000)
+        found = late([intro(S.INTRODB, line + 5_000, line + 101_000)], heard=heard)
+        assert (found.markers[0].start_ms, found.markers[0].end_ms) == (line - before_ms, line + 90_000)
 
     def test_a_heard_stretch_beside_the_listing_isnt_it(self):
         start, end = self.LISTED

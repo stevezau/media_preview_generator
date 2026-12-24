@@ -237,6 +237,8 @@ HEARD_OVER_LISTED_REASON = "season audio heard the titles elsewhere, so the time
 LISTED_CHAPTER_REASON = "two other episodes of the show play the sound of this file's intro chapter"
 # A late intro two separate sources agree on; the sources follow.
 LATE_SOURCES_REASON = "two separate sources agree on an intro later in the file: "
+# In the reason of every late intro: what tells it from an earlier one decided the same way.
+LATE_INTRO_NOTE = "an intro later in the file"
 # A late intro where season audio read the show's name on a card of its own at a listing.
 LATE_NAME_REASON = "the show's name is on screen where an intro is listed"
 # A title card this close before the credits is the end title (Foe: the name, then the credits).
@@ -2771,15 +2773,12 @@ def _heard_late_intro(
     if not listed:
         return None
     sources = {Source.SEASON_AUDIO, *(c.source for c in listed)}
-    # Sound that starts just before 35% of the file is still of a listing after it (The Good Fight S04E02). What is
-    # stored starts after it, no later than what is listed: season audio finds its earlier answer again by that.
-    late_from_ms = 35 * ctx.duration_ms // 100 + 1
-    agreeing = [c.start_ms for c in listed if _agree(c, heard, ctx.duration_ms)]
-    start_ms = max([heard.start_ms, late_from_ms, *agreeing])
+    # It can start before 35% of the file, when the listing starts after it (The Good Fight S04E02).
+    start_ms = max([heard.start_ms, *(c.start_ms for c in listed if _agree(c, heard, ctx.duration_ms))])
     marker = _composed_marker(MarkerType.INTRO, end_ms, start_ms, sources, ctx)
     only_the_chapter = all(c.source is Source.CHAPTERS for c in listed)
     reason = told_by or (LISTED_CHAPTER_REASON if only_the_chapter else LISTED_TITLES_REASON)
-    reason += f"; an intro later in the file: {', '.join(marker.decided_by)}"
+    reason += f"; {LATE_INTRO_NOTE}: {', '.join(marker.decided_by)}"
     return TypeDecision(MarkerType.INTRO, DecisionStatus.DECIDED, (marker,), None, reason)
 
 

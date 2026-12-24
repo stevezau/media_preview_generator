@@ -44,6 +44,8 @@ from ..decide import (
     INTRO_END_TOLERANCE_MS,
     KNOWN_PICTURES_REASON,
     KNOWN_TITLES_REASON,
+    LATE_INTRO_NOTE,
+    LATE_NAME_REASON,
     LISTED_CHAPTER_REASON,
     LISTED_PAST_OPENING_MS,
     LISTED_TITLES_REASON,
@@ -2379,14 +2381,18 @@ def _decided_listed(ctx: PipelineContext, rec: FileRecord, *, late: bool) -> Mar
     """The file's stored intro that the other episodes' sound of a listing decided, when it is one after 35% of the file
     (``late``) or before it (otherwise)."""
     before = _intro_decided_for(ctx, rec, LISTED_TITLES_REASON, LISTED_CHAPTER_REASON)
-    if before is None or starts_late(before.start_ms, rec.duration_ms or 0) != late:
+    if before is None or (LATE_INTRO_NOTE in ctx.store.get_decisions(rec.id)[MarkerType.INTRO].reason) != late:
         return None
     return before
 
 
-def late_titles_named(rec: FileRecord, evidence: Iterable[Candidate]) -> Candidate | None:
-    """Season audio's stored answer when it is a card with the show's name where an intro is listed after 35% of the
-    file: it finds nothing else there."""
+def late_titles_named(
+    ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate], *, only_decided: bool = False
+) -> Candidate | None:
+    """The card with the show's name that season audio read where an intro is listed after 35% of the file: it finds
+    nothing else there. With ``only_decided``, for a job without season audio, only when the stored intro is by it."""
+    if only_decided and _intro_decided_for(ctx, rec, LATE_NAME_REASON) is None:
+        return None
     return next(
         (
             c
@@ -3631,6 +3637,7 @@ class _ToRead(NamedTuple):
     end_s: float
     titles: Callable[[title_text.NameShown], IntroSegment | None]
     listed: bool = False  # titles only a listing gives: what the name tells is the title card
+    late: bool = False  # listed after 35% of the file: a card there says nothing about the opening
 
 
 def _listed_online(rec: FileRecord, evidence: Iterable[Candidate]) -> list[Candidate]:
@@ -3650,18 +3657,27 @@ def _listed_now(ctx: PipelineContext, rec: FileRecord) -> list[Candidate]:
     return _listed_online(rec, (c for c in ctx.store.get_evidence(rec.id) if c.source.value in enabled))
 
 
-def _listed_to_read(ctx: PipelineContext, rec: FileRecord) -> list[Candidate]:
-    """The listings whose frames can show the show's name: the online ones, and the file's own intro chapters after 35%
-    of it."""
-    online = _listed_now(ctx, rec)
-    return online + [c for c in late_listings(rec, _enabled_evidence(ctx, rec)) if c.source is Source.CHAPTERS]
+def _listed_to_read(ctx: PipelineContext, rec: FileRecord, *, late: bool) -> list[Candidate]:
+    """The listings whose frames can show the show's name: the online ones before 35% of the file, or (``late``) the
+    ones after it (:func:`late_listings`), its own chapters first and each time once."""
+    if not late:
+        return [c for c in _listed_now(ctx, rec) if not starts_late(c.start_ms, rec.duration_ms or 0)]
+    found: dict[tuple[int, int | None], Candidate] = {}
+    listings = late_listings(rec, _enabled_evidence(ctx, rec))
+    for c in sorted(listings, key=lambda c: c.source is not Source.CHAPTERS):
+        found.setdefault((c.start_ms, c.end_ms), c)
+    return list(found.values())
 
 
 def _looked_for_with(ctx: PipelineContext, rec: FileRecord, view: _SeasonView) -> str:
     """What an answer that found no titles was looked for with, besides the season: the show's other seasons, the times
     listed online, and the season's other intros and openings, whose pictures are compared. It is due again when one of
     them changes (:func:`_with_other_seasons`)."""
-    listed = sorted((c.start_ms, resolve_end_ms(c, rec.duration_ms or 0)) for c in _listed_to_read(ctx, rec))
+    listed = sorted(
+        (c.start_ms, resolve_end_ms(c, rec.duration_ms or 0))
+        for late in (False, True)
+        for c in _listed_to_read(ctx, rec, late=late)
+    )
     looked_for: list[Any] = [listed] if listed else []
     if intros := _season_intros(ctx, rec):
         looked_for.append([[path, intro.start_ms, intro.end_ms] for path, intro in sorted(intros, key=lambda i: i[0])])
@@ -3843,7 +3859,7 @@ def _frames_to_read(
         for piece in once("later titles", lambda: titles_after_a_scene(own, show())):
             yield _ToRead(first_frame_s(piece.start_s), piece.end_s, functools.partial(titles_by_name, [piece]))
         for late in (False, True):
-            listings = [c for c in _listed_to_read(ctx, rec) if starts_late(c.start_ms, rec.duration_ms or 0) == late]
+            listings = _listed_to_read(ctx, rec, late=late)
             if not listings or listed_titles(ctx, rec, listings, late=late) or known_titles(ctx, rec):
                 continue
             for listed in listings[:MAX_LISTED_SPOTS]:
@@ -3851,7 +3867,7 @@ def _frames_to_read(
                 first_s = max(0.0, titles.start_s - PIECE_NAME_BEFORE_S)
                 last_s = titles.end_s + NAME_READ_FURTHER_S
                 told = functools.partial(titles_listed, titles, recaps=not heard, alone=late)
-                yield _ToRead(first_s, last_s, told, listed=True)
+                yield _ToRead(first_s, last_s, told, listed=True, late=late)
 
     return frames(), signature
 
@@ -4378,7 +4394,7 @@ def detect_season_audio(
     if matching is not None and matching.source is Source.SEASON_AUDIO and look_elsewhere:
         to_read, of_the_others = _frames_to_read(ctx, rec, view, points, heard=contradicted is not None)
 
-        def named_titles(to_read: Iterable[_ToRead]) -> tuple[Candidate | None, bool]:
+        def named_titles(to_read: Iterable[_ToRead]) -> tuple[Candidate | None, _ToRead | None]:
             for wanted in to_read:
                 if (read := name_read(wanted, unnamed)) is None:
                     continue
@@ -4387,11 +4403,11 @@ def detect_season_audio(
                     # What season audio heard can be their first part.
                     if segment is not None and not wanted.listed and titles.start_s <= segment.end_s:
                         titles = titles._replace(start_s=min(titles.start_s, segment.start_s))
-                    return replace(candidate(titles), shows_name=True), wanted.listed
-            return None, False
+                    return replace(candidate(titles), shows_name=True), wanted
+            return None, None
 
-        named, only_the_card = named_titles(to_read)
-        if (named is None or only_the_card) and _pictures_can_tell(ctx, rec, candidates):
+        named, told_by = named_titles(to_read)
+        if (told_by is None or told_by.listed) and _pictures_can_tell(ctx, rec, candidates):
             try:
                 opening_unread = not _read_pictures(ctx, rec, end_pictures) or opening_unread
             except end_picture.CheckUnavailableError as exc:
@@ -4399,8 +4415,10 @@ def detect_season_audio(
             # Before the cards are read: an episode whose pictures are stored meanwhile makes this due.
             of_the_others = _looked_for_with(ctx, rec, view)
             if named is None:
-                named, _listed = named_titles(_beside_shared_pictures(ctx, rec))
-        if named is not None:
+                named, told_by = named_titles(_beside_shared_pictures(ctx, rec))
+        if named is not None and told_by is not None and told_by.late:
+            candidates.append(named)
+        elif named is not None:
             candidates, of_the_others = [named], None
 
     # Every file read for the match (the previous season's included, which _matching adds to records) but one left out
