@@ -51,6 +51,8 @@
     const SOURCE_ORDER = ['season_audio', 'season_audio_previous', 'chapters', 'credits_text', 'theintrodb', 'introdb',
         'skipdb', 'server_markers', 'server_markers_imported', 'user'];
     const SEARCH_DEBOUNCE_MS = 300;
+    // Job events close together (one job ending as another starts) read the file once, not once each.
+    const RELOAD_AFTER_JOB_MS = 500;
     const STATUS_BATCH = 5;
     const EXACT_COUNT = 7;
     const ADJUST_COUNT = 8;
@@ -4000,12 +4002,11 @@
                 compactJobRefreshes.add(key);
                 if (compactJobRefreshes.size > 256) compactJobRefreshes.delete(compactJobRefreshes.values().next().value);
                 clearTimeout(reloadTimer);
-                reloadTimer = setTimeout(function () { if (!state.adjust) loadFile(); }, 200);
+                reloadTimer = setTimeout(function () { if (!state.adjust) loadFile(); }, RELOAD_AFTER_JOB_MS);
             }
             return;
         }
         if (ended) {
-            const kind = job.kind || (state.job && state.job.kind);
             state.job = null;
             renderJobBanner();
             clearTimeout(reloadTimer);
@@ -4014,7 +4015,7 @@
                 if (state.adjust) return;
                 loadFile();
                 if (state.scope === 'season') loadSeason();
-            }, kind === MARKERS_JOB ? 500 : 800);
+            }, RELOAD_AFTER_JOB_MS);
             return;
         }
         state.job = {
@@ -4063,6 +4064,24 @@
             jobsSocket.on(name, function (job) { onJobEvent(job, true); });
         });
         jobsSocket.on('job_progress', onJobProgress);
+        // The Socket.IO manager reports a connection that dropped and came back; the first one isn't a "reconnect".
+        jobsSocket.io?.on('reconnect', catchUp);
+    }
+
+    // A job that ended while the socket was down sent its event to nobody, so the file is read again.
+    async function catchUp() {
+        const path = state.path;
+        if (!path) return;
+        if (!state.adjust) {
+            loadFile();
+            if (state.scope === 'season') loadSeason();
+            return;
+        }
+        // An edit is open: only the job banner is brought up to date.
+        const res = await getJson('/api/inspector/file?path=' + encodeURIComponent(path)).catch(function () { return { ok: false }; });
+        if (!res.ok || state.path !== path) return;
+        state.job = res.data.job || null;
+        renderJobBanner();
     }
 
     // -------------------------------------------------------------------- init
