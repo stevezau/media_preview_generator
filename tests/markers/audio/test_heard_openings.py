@@ -16,7 +16,7 @@ import pytest
 
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import fingerprint, season
-from media_preview_generator.markers.audio.matcher import pair_runs
+from media_preview_generator.markers.audio.matcher import IntroSegment, pair_runs
 from media_preview_generator.markers.decide import (
     HEARD_OPENING_REASON,
     LATE_NAME_REASON,
@@ -1310,6 +1310,34 @@ class TestTheNameWhereAnIntroIsListedLate:
         evidence = season_.store.get_evidence(season_.store.get_file(season_.paths[0]).id)
         found = [c for c in evidence if c.source is Source.SEASON_AUDIO]
         assert [(c.start_ms < 30_000, bool(c.shows_name)) for c in found] == [(True, False), (False, True)]
+
+    def test_it_doesnt_stop_the_search_for_the_openings_titles(self, late, monkeypatch):
+        """The season's pictures can show a card early in the episode too."""
+        early = season._ToRead(30.0, 40.0, lambda _shown: IntroSegment(30.0, 40.0, 0))
+        monkeypatch.setattr(season, "_pictures_can_tell", lambda *_args: True)
+        monkeypatch.setattr(season, "_read_pictures", lambda *_args: True)
+        monkeypatch.setattr(season, "_beside_shared_pictures", lambda *_args: iter([early]))
+        season_ = self._detect(late, lambda _path: [[]] * 4 + [["SHOW"]] * 5)
+        evidence = season_.store.get_evidence(season_.store.get_file(season_.paths[0]).id)
+        found = [c for c in evidence if c.source is Source.SEASON_AUDIO]
+        assert [c.start_ms >= 600_000 for c in found] == [False, True]
+
+    def test_each_of_two_stored_answers_keeps_its_times(self, late):
+        season_ = late()
+        rec, ctx = season_.store.get_file(season_.paths[0]), _context(season_.store, season_.paths[0])
+        opening = Candidate(MarkerType.INTRO, 2_000, 17_000, Source.SEASON_AUDIO)
+        card = Candidate(MarkerType.INTRO, 602_000, 608_000, Source.SEASON_AUDIO, shows_name=True)
+        season_.store.replace_evidence(
+            rec.id, Source.SEASON_AUDIO, [opening, card], version=season.SEASON_AUDIO_ANSWER_VERSION
+        )
+        for stored in (opening, card):
+            moved = replace(stored, start_ms=stored.start_ms + 100, end_ms=stored.end_ms - 100)
+            again = season._with_stored_times(ctx, rec, moved)
+            assert (again.start_ms, again.end_ms) == (stored.start_ms, stored.end_ms)
+
+    def test_a_card_starts_no_earlier_than_its_listing(self):
+        shown = season.title_text.NameShown([599.5, 600.0, 601.0], [])
+        assert season.titles_listed(IntroSegment(600.0, 610.0, 0), shown, alone=True).start_s == 600.0
 
     @pytest.mark.parametrize("words", [[], [["SHOW", "CITY POLICE DEPARTMENT"]] * 5], ids=["nothing", "on a sign"])
     def test_without_such_a_card_it_stays_undecided(self, late, words):

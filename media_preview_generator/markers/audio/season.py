@@ -3101,9 +3101,10 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
         read = _read_of(wanted, before)
         if read is None or ctx.force:
             return True
-        if card := wanted.titles(read.shown) is not None:
+        if wanted.titles(read.shown) is not None:
             if not wanted.listed:
                 return False
+            card = not wanted.late
             break
     found_now = [] if segment is None else [replace(found, shows_name=False)]
     if not _pictures_can_tell(ctx, rec, found_now):
@@ -3719,6 +3720,8 @@ def titles_listed(
     if not times or (near.recap and not recaps):
         return None
     start_s = min(max(listed.start_s, min(times) - CARD_FADES_IN_S), min(times))
+    if alone:  # not before 35% of the file, by which a late card is told from an opening
+        start_s = max(start_s, listed.start_s)
     return listed._replace(start_s=start_s, end_s=max(min(listed.end_s, max(times) + CARD_FADES_OUT_S), max(times)))
 
 
@@ -4099,27 +4102,22 @@ def _candidate(segment: IntroSegment, others: int, source: Source) -> Candidate:
 
 def _with_stored_times(ctx: PipelineContext, rec: FileRecord, found: Candidate) -> Candidate:
     """``found`` with the times of the episode's stored answer from the same source, when that answer is of this
-    version and neither end moved ``KEEP_STORED_TIMES_MS`` or more; ``found`` as it is otherwise.
+    version and neither end moved ``KEEP_STORED_TIMES_MS`` or more; ``found`` as it is otherwise. An opening and a card
+    read after 35% of the file are two answers (:func:`late_titles_named`), and each keeps its own.
 
     Its support (``origin``, ``confidence``) is always the new match's. The stored row is this file's as it is now:
     a changed file's evidence goes with its identity (``MarkerStore.upsert_file``).
     """
     if ctx.store.evidence_version(rec.id, found.source) != SEASON_AUDIO_ANSWER_VERSION:
         return found
-    stored = [
-        row
-        for row in ctx.store.evidence_rows(rec.id)
-        if row.source is found.source and row.type is MarkerType.INTRO and row.start_ms is not None
-    ]
-    if len(stored) != 1 or stored[0].end_ms is None or found.end_ms is None:
-        return found
-    stored_start_ms, stored_end_ms = cast(int, stored[0].start_ms), stored[0].end_ms
-    if (
-        abs(found.start_ms - stored_start_ms) >= KEEP_STORED_TIMES_MS
-        or abs(found.end_ms - stored_end_ms) >= KEEP_STORED_TIMES_MS
-    ):
-        return found
-    return replace(found, start_ms=stored_start_ms, end_ms=stored_end_ms)
+    for row in ctx.store.evidence_rows(rec.id):
+        if row.source is not found.source or row.type is not MarkerType.INTRO:
+            continue
+        if row.start_ms is None or row.end_ms is None or found.end_ms is None:
+            continue
+        if max(abs(found.start_ms - row.start_ms), abs(found.end_ms - row.end_ms)) < KEEP_STORED_TIMES_MS:
+            return replace(found, start_ms=row.start_ms, end_ms=row.end_ms)
+    return found
 
 
 def detect_season_audio(
@@ -4407,7 +4405,10 @@ def detect_season_audio(
             return None, None
 
         named, told_by = named_titles(to_read)
-        if (told_by is None or told_by.listed) and _pictures_can_tell(ctx, rec, candidates):
+        late_card = None
+        if told_by is not None and told_by.late:
+            named, late_card = None, named
+        if (named is None or cast(_ToRead, told_by).listed) and _pictures_can_tell(ctx, rec, candidates):
             try:
                 opening_unread = not _read_pictures(ctx, rec, end_pictures) or opening_unread
             except end_picture.CheckUnavailableError as exc:
@@ -4415,11 +4416,11 @@ def detect_season_audio(
             # Before the cards are read: an episode whose pictures are stored meanwhile makes this due.
             of_the_others = _looked_for_with(ctx, rec, view)
             if named is None:
-                named, told_by = named_titles(_beside_shared_pictures(ctx, rec))
-        if named is not None and told_by is not None and told_by.late:
-            candidates.append(named)
-        elif named is not None:
+                named, _told_by = named_titles(_beside_shared_pictures(ctx, rec))
+        if named is not None:
             candidates, of_the_others = [named], None
+        if late_card is not None:
+            candidates.append(late_card)
 
     # Every file read for the match (the previous season's included, which _matching adds to records) but one left out
     # for want of its retimed fingerprint: that one enters the signature as it is, so its fingerprint made later makes
