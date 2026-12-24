@@ -73,8 +73,8 @@ test = [
     "pytest-xdist>=3.0.0",
     "pytest-timeout>=2.3.0",
     "pytest-playwright>=0.4.0",
-    # Splits the unit and e2e suites across GH Actions jobs by stored test durations
-    # (.test_durations, .test_durations_e2e). Each e2e shard also gets a fresh runner =
+    # Splits the unit suite (by count) and the e2e suite (by the durations in .test_durations_e2e) across
+    # GH Actions jobs. Each e2e shard also gets a fresh runner =
     # fresh Chromium, so no cross-test state accumulates toward the known
     # Playwright-on-small-CI Chromium crash pattern (playwright#34075).
     "pytest-split>=0.10.0",

@@ -43,6 +43,7 @@ jobs:
       github.actor == github.repository_owner
       && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     strategy:

@@ -1,6 +1,7 @@
 # =============================================================================
-# Build stages: `toolchain` (compiler + Python, shared), `model` (the credit
-# text detection model) and `builder` (dependency and app wheels)
+# Build stages: `toolchain` (compiler + Python, shared), `ffmpeg-loudness-builder`
+# (the patched analyser), `model` and `voice-model` (the credit text and voice
+# activity models) and `builder` (dependency and app wheels)
 # =============================================================================
 FROM linuxserver/ffmpeg:8.1.2-cli-ls73 AS toolchain
 
@@ -51,7 +52,7 @@ WORKDIR /build
 # Python source change at the next layer would invalidate the wheel cache
 # and force pip to rebuild ~50 dep wheels (Flask, plexapi, APScheduler,
 # gunicorn, transitive deps) from scratch — adding 30-60s per build job
-# (×4 parallel jobs in CI = ~30-60s wall-clock per push).
+# (one build job per platform in CI).
 #
 # The stub uses setuptools-scm's fallback_version so no git history is
 # needed for this layer; the real version gets stamped at Layer B below.

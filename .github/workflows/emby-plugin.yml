@@ -10,7 +10,7 @@ on:
         description: "Existing release tag to build and attach to (e.g. emby-plugin-v1.0.0.0). The build uses that tag's commit."
         required: true
 
-# One job builds both Emby ABIs and attaches both DLLs to one release, so two "create release" calls never race.
+# One job builds every Emby ABI and attaches all the DLLs to one release, so two "create release" calls never race.
 permissions:
   contents: read
 
@@ -28,6 +28,7 @@ jobs:
       github.actor == github.repository_owner
       && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Resolve tag
         id: ver
@@ -71,7 +72,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          # 4.9 and 4.10 plugins aren't interchangeable, so each ABI gets its own DLL name.
+          # Plugins built for different Emby ABIs aren't interchangeable, so each ABI gets its own DLL name.
           for abi in 4.9 4.10 4.11; do
             dotnet build -c Release -p:EmbyAbi="$abi" -p:Version="$VERSION" -o "out/$abi"
             cp "out/$abi/MediaPreviewBridge.Emby.dll" "dist/MediaPreviewBridge.Emby-$abi.dll"
