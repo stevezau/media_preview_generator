@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Which reviewers a change needs: the only place that says which reviewer a path needs.
 
-scripts/ai_review.py reads it from the base checkout, so a pull request can't change its own routing. Run
+scripts/ai_review.py reads it from the gate checkout, so a pull request can't change its own routing. Run
 `python .claude/hooks/review_paths.py [BASE]` to print the reviewers the current branch needs, one per line
 (BASE defaults to origin/dev; "(opus)" follows safety-review when CI runs it on opus). The diff is the branch's
 commits since the merge base plus uncommitted and untracked changes. `--pr N` prints the same for a pull request

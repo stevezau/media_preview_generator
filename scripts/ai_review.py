@@ -2,8 +2,8 @@
 
 Six steps. The workflow runs the copy from the pull request's base commit, as
 `python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" <step> ...` with the pull request head checked out in the
-current directory (`pr/`),
-so the gate's code, agent prompts and path rules never come from the pull request being judged:
+current directory (`pr/`), so the gate's code, agent prompts and path rules never come from the pull request being
+judged. A release (dev into main) runs dev's copy, which passed this gate on its way into dev:
 
 - `select`: which reviewers the pull request needs, and whether this run reviews, is overridden by the owner, or is
   blocked because a fork can't use the model. The path rules come from .claude/hooks/review_paths.py.
@@ -34,10 +34,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-# The checkout this file sits in (the base copy in CI): hooks and agent prompts are read from here.
+# The checkout this file sits in (gate/ in CI): hooks and agent prompts are read from here.
 ROOT = Path(__file__).resolve().parents[1]
 OVERRIDE_LABEL = "ai-review-override"
-# A release pull request merges dev into one of these. Only that one gets the architecture review alone.
+# A release pull request merges dev into one of these. Only that one gets the architecture review alone, and the
+# workflow takes its gate from dev (GATE_SHA in ai-review.yml repeats this condition; a test compares them).
 RELEASE_BASES = {"main", "master"}
 RELEASE_HEAD = "dev"
 # Changing any of these changes the gate or what the agents are told, so the owner reads the change and overrides.
@@ -359,6 +360,16 @@ def load_result(path: Path) -> dict | None:
     return {**result, "findings": with_verdicts(findings, result.get("verification"))}
 
 
+def failed_step(path: Path) -> str | None:
+    """The workflow step that failed before the reviewer could run, when the placeholder result names one."""
+    try:
+        placeholder = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    step = placeholder.get("failed_step") if isinstance(placeholder, dict) else None
+    return step if isinstance(step, str) and re.fullmatch(AGENT_NAME, step) else None
+
+
 def parsed_verdict(stdout: str) -> dict | None:
     """The {confirmed, reason} answer in a CLI result, or None when it isn't a usable one."""
     try:
@@ -548,7 +559,9 @@ def aggregate(args: argparse.Namespace) -> int:
             path = newest_result(Path(args.dir), reviewer)
             result = None if path is None else load_result(path)
             if result is None:
-                failures.append(f"{esc(reviewer)}: no valid result, so the check fails.")
+                step = None if path is None else failed_step(path)
+                why = f"the reviewer never started (the step `{step}` failed)" if step else "no valid result"
+                failures.append(f"{esc(reviewer)}: {why}, so the check fails.")
             else:
                 results[reviewer] = result
         if not reviewers:
