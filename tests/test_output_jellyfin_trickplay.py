@@ -19,6 +19,7 @@ from __future__ import annotations
 import errno
 import os
 import shutil
+import time
 import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -502,6 +503,118 @@ class TestFolderRenameRefused:
         assert len(messages) == 1, messages
         assert str(prior) in messages[0]
         assert "permission denied" in messages[0] and "PUID and PGID" in messages[0]
+
+
+class TestInterruptedWritesSwept:
+    """A kill during a publish leaves the staging or set-aside folder behind; the clean-up removes it an hour later."""
+
+    @pytest.fixture
+    def folder(self, tmp_path) -> Path:
+        folder = tmp_path / "Movies"
+        folder.mkdir()
+        (folder / "Foo.mkv").write_bytes(b"film")
+        return folder
+
+    @pytest.fixture
+    def an_hour_later(self, monkeypatch) -> None:
+        """Move the sweep's clock on: a folder's change time can't be set back from a test."""
+        later = types.SimpleNamespace(time=lambda: time.time() + 3700)
+        monkeypatch.setattr("media_preview_generator.output.base.time", later)
+
+    @staticmethod
+    def _write_folder(path: Path) -> Path:
+        (path / "320 - 10x10").mkdir(parents=True)
+        (path / "320 - 10x10" / "0.jpg").write_bytes(b"jpg")
+        return path
+
+    @pytest.mark.parametrize("name", [".Gone.trickplay.staging", ".Gone.trickplay.old", ".Foo.trickplay.staging"])
+    def test_leftovers_go_after_an_hour(self, folder, an_hour_later, name):
+        leftover = self._write_folder(folder / name)
+
+        assert JellyfinTrickplayAdapter().sweep_stale_write_temps(folder) == [leftover]
+
+        assert [p.name for p in folder.iterdir()] == ["Foo.mkv"]
+
+    @pytest.mark.parametrize("name", [".Other.trickplay.staging", ".Other.trickplay.old"])
+    def test_a_folder_another_worker_may_be_using_stays(self, folder, name):
+        in_use = self._write_folder(folder / name)
+
+        assert JellyfinTrickplayAdapter().sweep_stale_write_temps(folder) == []
+
+        assert (in_use / "320 - 10x10" / "0.jpg").exists()
+
+    def test_old_sheets_set_aside_a_moment_ago_stay(self, folder):
+        # Renaming the live folder keeps its own, possibly years old, modified times.
+        live = self._write_folder(folder / "live")
+        year_ago = time.time() - 365 * 24 * 3600
+        for path in (live / "320 - 10x10" / "0.jpg", live / "320 - 10x10", live):
+            os.utime(path, (year_ago, year_ago))
+        set_aside = folder / ".Other.trickplay.old"
+        os.rename(live, set_aside)
+
+        assert JellyfinTrickplayAdapter().sweep_stale_write_temps(folder) == []
+
+        assert set_aside.is_dir()
+
+    def test_a_write_still_going_after_an_hour_stays(self, folder, an_hour_later):
+        in_use = self._write_folder(folder / ".Other.trickplay.staging")
+        just_now = time.time() + 3600
+        os.utime(in_use / "320 - 10x10" / "0.jpg", (just_now, just_now))
+
+        assert JellyfinTrickplayAdapter().sweep_stale_write_temps(folder) == []
+
+        assert in_use.is_dir()
+
+    def test_look_alikes_and_links_stay(self, folder, tmp_path, an_hour_later):
+        for name in (
+            "Foo.trickplay.staging",
+            ".Foo.staging",
+            ".Foo.trickplay.old2",
+            ".trickplay.old",
+            ".Foo.trickplay",
+        ):
+            self._write_folder(folder / name)
+        (folder / ".File.trickplay.staging").write_bytes(b"user")
+        elsewhere = self._write_folder(tmp_path / "elsewhere")
+        (folder / ".Link.trickplay.old").symlink_to(elsewhere, target_is_directory=True)
+        before = sorted(p.name for p in folder.iterdir())
+
+        assert JellyfinTrickplayAdapter().sweep_stale_write_temps(folder) == []
+
+        assert sorted(p.name for p in folder.iterdir()) == before
+        assert (elsewhere / "320 - 10x10" / "0.jpg").exists()
+
+    def test_the_folder_clean_up_reaches_them(self, folder, an_hour_later, mock_config):
+        from media_preview_generator.processing.multi_server import cleanup_orphaned_outputs
+        from media_preview_generator.servers.base import ServerConfig, ServerType
+
+        leftover = self._write_folder(folder / ".Gone.trickplay.staging")
+        registry = MagicMock()
+        registry.configs.return_value = [
+            ServerConfig(id="jf", type=ServerType.JELLYFIN, name="jf", enabled=True, url="http://x", auth={}, output={})
+        ]
+
+        removed = cleanup_orphaned_outputs(
+            str(folder / "Foo.mkv"), deleted_paths=None, registry=registry, config=mock_config
+        )
+
+        assert removed == [leftover]
+        assert not leftover.exists()
+
+    def test_an_off_media_publish_clears_its_neighbours_in_jellyfins_folder(self, folder, tmp_path, an_hour_later):
+        """No media folder clean-up reaches Jellyfin's data folder, so the publish sweeps the one it writes into."""
+        _populate_frames(tmp_path / "frames", count=2)
+        adapter = JellyfinTrickplayAdapter(save_with_media=False, jellyfin_config_folder=str(tmp_path / "jc"))
+        bundle = _make_bundle(str(folder / "Foo.mkv"), tmp_path / "frames", frame_count=2)
+        sheet0 = adapter.compute_output_paths(bundle, None, item_id=_GUID)[0]
+        shard = sheet0.parent.parent.parent
+        neighbour = "a1ffffff" + _GUID[8:]
+        for name in (f".{neighbour}.staging", f".{neighbour}.old", ".notes.old", f"{neighbour}.old"):
+            self._write_folder(shard / name)
+
+        adapter.publish(bundle, [sheet0])
+
+        assert sorted(p.name for p in shard.iterdir()) == sorted([_GUID, ".notes.old", f"{neighbour}.old"])
 
 
 class TestTileWidthMatchesTheRegisteredWidth:

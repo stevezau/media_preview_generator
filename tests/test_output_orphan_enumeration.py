@@ -13,10 +13,13 @@ Covers the matrix per .claude/rules/testing.md:
 
 from __future__ import annotations
 
+import os
+import time
 from pathlib import Path
 
 import pytest
 
+from media_preview_generator.output import journal
 from media_preview_generator.output.base import BifBundle, OutputAdapter
 from media_preview_generator.output.emby_sidecar import EmbyBifAdapter, parse_sidecar_name
 from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
@@ -180,6 +183,40 @@ class TestEmbySidecarOrphanEnumeration:
         """``str.isdigit`` accepts these; this app only ever writes 0 to 9."""
         _touch(tmp_path / name)
         assert EmbyBifAdapter().list_orphans_in_folder(tmp_path, set()) == []
+
+
+class TestInterruptedNoteWritesSwept:
+    """A kill while a ``.bif.meta`` note is written leaves its temp file beside the video."""
+
+    @staticmethod
+    def _aged(path: Path, seconds: float) -> Path:
+        stamp = time.time() - seconds
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def test_the_temp_name_the_journal_writes_is_swept_after_an_hour(self, tmp_path, monkeypatch):
+        video = _touch(tmp_path / "Movie.mkv", content=b"film")
+        sidecar = _touch(tmp_path / "Movie-320-10.bif", content=b"BIF")
+        written: list[Path] = []
+        real_replace = os.replace
+        monkeypatch.setattr(journal.os, "replace", lambda src, dst: written.append(Path(src)) or real_replace(src, dst))
+        journal.write_meta([sidecar], str(video))
+        assert len(written) == 1
+        left = _touch(written[0], content=b"{")
+
+        assert EmbyBifAdapter().sweep_stale_write_temps(tmp_path) == []
+        self._aged(left, 3700)
+        assert EmbyBifAdapter().sweep_stale_write_temps(tmp_path) == [left]
+
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["Movie-320-10.bif", "Movie-320-10.bif.meta", "Movie.mkv"]
+
+    @pytest.mark.parametrize("name", ["Movie.bif.meta.tmp", "Movie-320-10.meta.tmp", "Movie-320-10.bif.tmp", "a.tmp"])
+    def test_look_alikes_stay(self, tmp_path, name):
+        self._aged(_touch(tmp_path / name), 24 * 3600)
+
+        assert EmbyBifAdapter().sweep_stale_write_temps(tmp_path) == []
+
+        assert (tmp_path / name).exists()
 
 
 class TestSidecarNames:

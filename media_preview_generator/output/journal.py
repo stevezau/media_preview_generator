@@ -50,6 +50,10 @@ JOURNAL_SCHEMA_VERSION = 1
 PLEX_MTIME_SKEW_S = 300
 
 
+#: Ends the name a note is written under before it is renamed into place. A kill in between leaves it there.
+META_TEMP_SUFFIX = ".meta.tmp"
+
+
 def _meta_path_for(output: Path) -> Path:
     """Return the ``.meta`` sidecar path for an output file.
 
@@ -100,7 +104,7 @@ def _read_meta(meta_path: Path) -> dict | None:
 
 def _write_meta_document(meta_path: Path, payload: dict) -> None:
     """Replace a journal atomically."""
-    tmp_path = meta_path.with_suffix(meta_path.suffix + ".tmp")
+    tmp_path = meta_path.with_suffix(META_TEMP_SUFFIX)
     try:
         with open(tmp_path, "w") as fh:
             fh.write(json.dumps(payload, separators=(",", ":")))

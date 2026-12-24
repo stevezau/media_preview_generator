@@ -7,12 +7,22 @@ canonical file and fans the result out to every adapter whose owning server
 should receive the output.
 """
 
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..servers.base import MediaServer
 from .plex_hash import SourceFingerprint
+
+# A write touches its temp files and folders as it goes and finishes in seconds, so one untouched this long was left by
+# a crash. Younger ones may belong to another worker writing in the same folder right now.
+STALE_WRITE_TEMP_SECONDS = 3600
+
+
+def is_stale_write(last_change: float) -> bool:
+    """Whether a temp file or folder last changed at ``last_change`` (epoch seconds) can't belong to a running write."""
+    return last_change < time.time() - STALE_WRITE_TEMP_SECONDS
 
 
 @dataclass(frozen=True)
@@ -117,10 +127,11 @@ class OutputAdapter(ABC):
         """
 
     def sweep_stale_write_temps(self, folder: Path) -> list[Path]:
-        """Remove the temp files interrupted writes of this adapter left in ``folder``; return the ones removed.
+        """Remove what interrupted writes of this adapter left in ``folder``; return the paths removed.
 
-        Default removes nothing. An adapter that writes next to the media through a temp file (Emby's sidecar BIFs)
-        removes its own temps here, file by file, never through the generic orphan removal.
+        Default removes nothing. An adapter that writes next to the media through a temp file (Emby's sidecar BIFs) or
+        a hidden folder (Jellyfin's sheets) removes its own here, by their exact names and only when
+        :func:`is_stale_write` says no write can still be using them, never through the generic orphan removal.
         """
         del folder
         return []

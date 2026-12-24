@@ -18,14 +18,13 @@ import glob
 import os
 import re
 import stat
-import time
 from pathlib import Path
 
 from loguru import logger
 
 from ..servers.base import MediaServer
-from .base import BifBundle, OutputAdapter
-from .journal import _meta_path_for
+from .base import BifBundle, OutputAdapter, is_stale_write
+from .journal import META_TEMP_SUFFIX, _meta_path_for
 
 # ``<basename>-<width>-<interval>.bif``. The basename may hold dashes and numbers of its own, so the last two numbers
 # are the size. ASCII digits only: that is all this app writes, and a name with others belongs to someone else.
@@ -34,10 +33,6 @@ _SIDECAR_NAME = re.compile(r"(?P<stem>.+)-(?P<width>[0-9]+)-(?P<interval>[0-9]+)
 # Short hashed staging names, with an optional 32-hex UUID for concurrent writes.
 # Keep accepting the legacy fixed name so interrupted writes from older releases are swept.
 _BIF_TEMP_NAME = re.compile(r"\.[0-9a-f]{16}(?:\.[0-9a-f]{32})?\.bif-tmp")
-
-# A write updates its temp file's mtime as it goes and finishes in seconds, so one untouched this long was left by a
-# crash. Younger ones may belong to another worker writing a sibling video's BIF in the same folder right now.
-_STALE_WRITE_TEMP_SECONDS = 3600
 
 
 def parse_sidecar_name(name: str) -> tuple[str, int, int] | None:
@@ -277,7 +272,8 @@ class EmbyBifAdapter(OutputAdapter):
 
     @staticmethod
     def _stale_write_temps(folder: Path) -> list[Path]:
-        """Return the regular files in ``folder`` named exactly like a sidecar write's temp and untouched for an hour.
+        """Return the regular files in ``folder`` named exactly like a temp of a sidecar or of its ``.meta`` note and
+        untouched for an hour.
 
         Symlinks and folders are skipped whatever their name, as is anything that can't be read.
         """
@@ -285,17 +281,24 @@ class EmbyBifAdapter(OutputAdapter):
         try:
             with os.scandir(folder) as entries:
                 for entry in entries:
-                    if _BIF_TEMP_NAME.fullmatch(entry.name) and _is_stale_write_temp(Path(entry.path)):
+                    if _is_write_temp_name(entry.name) and _is_stale_write_temp(Path(entry.path)):
                         temps.append(Path(entry.path))
         except OSError:
             return []
         return temps
 
 
+def _is_write_temp_name(name: str) -> bool:
+    """Whether a sidecar write names its temp file like this: the BIF's own, or the one of its ``.meta`` note."""
+    if _BIF_TEMP_NAME.fullmatch(name):
+        return True
+    return name.endswith(META_TEMP_SUFFIX) and parse_sidecar_name(name.removesuffix(META_TEMP_SUFFIX)) is not None
+
+
 def _is_stale_write_temp(path: Path) -> bool:
-    """Whether ``path`` (not followed) is a regular file untouched for ``_STALE_WRITE_TEMP_SECONDS``."""
+    """Whether ``path`` (not followed) is a regular file no write can still be using."""
     try:
         info = os.lstat(path)
     except OSError:
         return False
-    return stat.S_ISREG(info.st_mode) and info.st_mtime < time.time() - _STALE_WRITE_TEMP_SECONDS
+    return stat.S_ISREG(info.st_mode) and is_stale_write(info.st_mtime)
