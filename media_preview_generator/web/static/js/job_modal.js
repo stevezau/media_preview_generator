@@ -1515,7 +1515,7 @@ function renderFileResultsTable(files) {
     if (!files || files.length === 0) {
         tbody.innerHTML = '<tr><td colspan="5" class="text-muted text-center">No matching files</td></tr>';
         countEl.textContent = _fileFilteredCount === 0 && _fileTotal > 0
-            ? '0 of ' + _fileTotal.toLocaleString() + ' files match'
+            ? '0 of ' + countNoun(_fileTotal, 'file') + (_fileTotal === 1 ? ' matches' : ' match')
             : '';
         return;
     }

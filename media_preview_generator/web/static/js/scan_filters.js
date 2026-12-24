@@ -108,9 +108,14 @@ window.MediaScanFilters = (() => {
             });
         }
         const parts = [];
-        if (active.days) parts.push(`Added in last ${field(el, 'added_last_days').value || '…'} days`);
+        // The fields hold strings and may be empty while the user types.
+        const counted = (key, noun) => {
+            const value = field(el, key).value || '…';
+            return `${value} ${Number(value) === 1 ? noun : `${noun}s`}`;
+        };
+        if (active.days) parts.push(`Added in last ${counted('added_last_days', 'day')}`);
         if (active.dates) parts.push(`Added ${field(el, 'added_from').value || '…'} through ${field(el, 'added_to').value || '…'}`);
-        if (active.seasons) parts.push(`TV: latest ${field(el, 'latest_seasons').value || '…'} seasons per show`);
+        if (active.seasons) parts.push(`TV: latest ${counted('latest_seasons', 'season')} per show`);
         if (active.years) {
             const from = field(el, 'movie_year_from').value;
             const to = field(el, 'movie_year_to').value;
@@ -217,7 +222,12 @@ window.OverlaySegments = (() => {
             button.type = 'button';
             button.setAttribute('role', 'radio');
             button.dataset.value = option.value;
-            button.innerHTML = `${option.textContent.replace(/ \(from Settings\)$/, '')}<span class="ov-def" hidden>default</span>`;
+            const badge = document.createElement('span');
+            badge.className = 'ov-def';
+            badge.hidden = true;
+            badge.textContent = 'default';
+            // Option text can come from a server, so it goes in as text.
+            button.append(option.textContent.replace(/ \(from Settings\)$/, ''), badge);
             button.addEventListener('click', () => choose(select, option.value));
             group.appendChild(button);
         }

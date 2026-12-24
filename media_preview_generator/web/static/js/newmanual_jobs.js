@@ -80,7 +80,7 @@ function _showManualKindControls(resetDefaults = false) {
     document.getElementById('manualMarkersForceGroup').hidden = kind !== 'intro_credits';
     document.getElementById('manualKindHelp').textContent = _MANUAL_KIND_HELP[kind] || '';
     document.getElementById('manualTriggerModal').dataset.kind = kind;
-    document.getElementById('manualStartLabel').textContent = JOB_KINDS[kind]?.start || 'Start job';
+    _manualSyncStartButton();
     const priority = document.getElementById('manualPriority');
     priority.dataset.segDefault = JOB_KINDS[kind].defaultPriority;
     if (resetDefaults) {
@@ -93,6 +93,15 @@ function _showManualKindControls(resetDefaults = false) {
     _manualSyncRegenerateHint();
     _manualHideSearch();
     _manualUpdateStartState();
+}
+
+// The button's icon and label stay in the page while a job starts: the type can change and the dialog can be opened
+// again before the answer comes.
+function _manualSyncStartButton() {
+    const icon = document.querySelector('#manualStartButton > :first-child');
+    icon.className = _manualSubmitting ? 'spinner-border spinner-border-sm me-1' : 'bi bi-play-fill me-1';
+    document.getElementById('manualStartLabel').textContent = _manualSubmitting
+        ? 'Starting…' : (JOB_KINDS[_manualJobKind()]?.start || 'Start job');
 }
 
 function _manualSyncRegenerateHint() {
@@ -207,7 +216,7 @@ function manualRenderSearchResults(results) {
         const year = r.year ? ` <small>(${r.year})</small>` : '';
         const bits = [];
         if (r.kind === 'show') {
-            if (r.child_count) bits.push(`${r.child_count} episodes`);
+            if (r.child_count) bits.push(countNoun(r.child_count, 'episode'));
             if ((r.paths || []).length > 1) bits.push(`${r.paths.length} folders`);
         }
         // Phones reuse names like IMG_0001, so the folder says which clip this is.
@@ -267,7 +276,7 @@ function _manualAddResult(r) {
     if (!r) return;
     const labelYear = r.year ? ` (${r.year})` : '';
     const sub = r.kind === 'show'
-        ? [r.child_count ? `${r.child_count} episodes` : '', `${r.paths.length} ${r.paths.length === 1 ? 'folder' : 'folders'}`].filter(Boolean).join(' · ')
+        ? [r.child_count ? countNoun(r.child_count, 'episode') : '', countNoun(r.paths.length, 'folder')].filter(Boolean).join(' · ')
         : '';
     manualAddSelection({ kind: r.kind, label: `${r.title}${labelYear}`, sublabel: sub, paths: r.paths });
 }
@@ -426,10 +435,9 @@ async function startManualJob() {
         payload.force = document.getElementById('manualMarkersForce').checked;
     }
     const label = _manualSelections.length === 1 && !document.getElementById('manualFilePaths').value.trim()
-        ? _manualSelections[0].label : `${paths.length} ${paths.length === 1 ? 'path' : 'paths'}`;
+        ? _manualSelections[0].label : countNoun(paths.length, 'path');
     _manualSubmitting = true;
-    const startButton = document.getElementById('manualStartButton');
-    startButton.innerHTML = '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>Starting…';
+    _manualSyncStartButton();
     errorText.textContent = '';
     _manualUpdateStartState();
     try {
@@ -443,8 +451,7 @@ async function startManualJob() {
         else showFailure('start job', error);
     } finally {
         _manualSubmitting = false;
-        startButton.innerHTML = '<i class="bi bi-play-fill me-1" aria-hidden="true"></i><span id="manualStartLabel"></span>';
-        document.getElementById('manualStartLabel').textContent = spec.start;
+        _manualSyncStartButton();
         _manualUpdateStartState();
     }
 }
