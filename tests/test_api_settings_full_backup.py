@@ -12,6 +12,7 @@ import pytest
 from media_preview_generator.markers.store import RESTORE_PENDING_SUFFIX, SCHEMA_VERSION, MarkerStore
 from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
 from media_preview_generator.web import config_backup
+from tests.sign_in import sign_in
 
 TOKEN_LIVE = "live-token-0000000000"
 TOKEN_BACKUP = "backup-token-1111111111"
@@ -66,8 +67,7 @@ def app(config_dir):
 @pytest.fixture
 def client(app):
     client = app.test_client()
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
     return client
 
 
@@ -388,8 +388,7 @@ def test_round_trip_into_fresh_config_dir(post, config_dir, tmp_path, monkeypatc
     fresh_app = create_app(config_dir=str(fresh))
     fresh_app.config["TESTING"] = True
     client = fresh_app.test_client()
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
     token = _page_token(client)
 
     resp = client.post(
