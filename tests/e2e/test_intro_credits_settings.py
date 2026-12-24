@@ -16,7 +16,13 @@ from collections.abc import Callable
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._mocks import mock_settings_backups, mock_setup_status, mock_system_status
+from ._mocks import (
+    capture_settings_save,
+    mock_settings_backups,
+    mock_settings_get,
+    mock_setup_status,
+    mock_system_status,
+)
 
 SOURCE_ORDER = ["chapters", "theintrodb", "introdb", "skipdb", "season_audio", "credits_text", "server_markers"]
 
@@ -55,29 +61,9 @@ def _settings_body(markers: dict) -> dict:
         "gpu_config": [],
         "path_mappings": [],
         "exclude_paths": [],
-        "media_servers": [],
         "plex_verify_ssl": True,
         "markers": markers,
     }
-
-
-def _mock_settings(page: Page, body: dict) -> list[dict]:
-    """GET returns ``body``; every POST body is captured.
-
-    One handler for both methods: ``mock_settings_get`` + ``capture_settings_save`` each ``continue_()`` the other
-    method to the real backend, so registering both would serve the real settings for GET.
-    """
-    captured: list[dict] = []
-
-    def handler(route: Route) -> None:
-        if route.request.method == "POST":
-            captured.append(route.request.post_data_json or {})
-            route.fulfill(status=200, content_type="application/json", body=json.dumps({"success": True}))
-        else:
-            route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
-
-    page.route("**/api/settings", handler)
-    return captured
 
 
 def _mock_usage(page: Page, body: object, status: int = 200) -> None:
@@ -108,7 +94,8 @@ def _open_settings(
     usage_status: int = 200,
     local: object | None = None,
 ) -> list[dict]:
-    captured = _mock_settings(page, _settings_body(markers))
+    mock_settings_get(page, _settings_body(markers))
+    captured = capture_settings_save(page)
     mock_setup_status(page, complete=True, plex_authenticated=True)
     mock_system_status(page)
     mock_settings_backups(page)
@@ -143,7 +130,8 @@ def _open_settings_and_wait_for_local(
     fetch (started from a ``DOMContentLoaded`` handler) resolves. The caller still has to assert the row's resulting
     state itself — this only removes the race against the fetch settling.
     """
-    captured = _mock_settings(page, _settings_body(markers))
+    mock_settings_get(page, _settings_body(markers))
+    captured = capture_settings_save(page)
     mock_setup_status(page, complete=True, plex_authenticated=True)
     mock_system_status(page)
     mock_settings_backups(page)
@@ -874,7 +862,8 @@ class TestIntroCreditsSettings:
     def test_missing_markers_block_falls_back_to_defaults(self, authed_page: Page, app_url: str) -> None:
         body = _settings_body(copy.deepcopy(_default_markers()))
         body.pop("markers")
-        _mock_settings(authed_page, body)
+        mock_settings_get(authed_page, body)
+        capture_settings_save(authed_page)
         mock_setup_status(authed_page, complete=True, plex_authenticated=True)
         mock_system_status(authed_page)
         mock_settings_backups(authed_page)

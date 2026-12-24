@@ -270,6 +270,44 @@ def test_every_shared_mock_has_a_contract() -> None:
     assert mocks - covered == set()
 
 
+class TestCombinedMocks:
+    """Mocks that share a URL each answer their own methods and leave the rest to the other, in either order."""
+
+    @pytest.mark.parametrize(
+        ("install", "method", "path"),
+        [
+            (_mocks.mock_servers_list, "POST", "/api/servers"),
+            (_mocks.capture_servers_save, "DELETE", "/api/servers"),
+            (_mocks.capture_servers_save, "DELETE", "/api/servers/srv-test-1"),
+            (_mocks.mock_settings_get, "POST", "/api/settings"),
+            (_mocks.capture_settings_save, "GET", "/api/settings"),
+            (_mocks.mock_settings_backups, "POST", "/api/settings/backups"),
+        ],
+    )
+    def test_a_method_a_mock_does_not_serve_reaches_the_older_one(
+        self, install: Callable[[Any], Any], method: str, path: str
+    ) -> None:
+        page = _Page()
+        page.route(f"**{path}", lambda route: route.fulfill(status=299, json={"answered_by": "the older mock"}))
+        install(page)
+
+        assert page.request(method, path) == (299, {"answered_by": "the older mock"})
+
+    @pytest.mark.parametrize("save_first", [True, False])
+    def test_settings_read_and_save_work_together_in_either_order(self, save_first: bool) -> None:
+        page = _Page()
+        saves: list[dict] = []
+        if save_first:
+            saves = _mocks.capture_settings_save(page)
+        _mocks.mock_settings_get(page, {"thumbnail_interval": 7})
+        if not save_first:
+            saves = _mocks.capture_settings_save(page)
+
+        assert page.request("GET", "/api/settings") == (200, {"thumbnail_interval": 7})
+        assert page.request("POST", "/api/settings", {"thumbnail_interval": 8}) == (200, {"success": True})
+        assert saves == [{"thumbnail_interval": 8}]
+
+
 class TestQuickConnect:
     def test_authenticates_on_the_poll_it_was_told_to(self) -> None:
         page = _Page()

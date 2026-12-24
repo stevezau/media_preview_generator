@@ -16,6 +16,9 @@ Two flavours of helper:
 Every handler that captures MUST append before it calls ``_fulfill_json``: tests wait for the *response* to know the
 body was recorded (waiting for the request doesn't, the browser sends that before this handler runs), so fulfilling
 first silently reintroduces a capture race that only shows under ``-n 8``.
+
+A handler that serves only some methods hands the others over with ``route.fallback()``, so two mocks of one URL work
+together. ``route.continue_()`` would send them to the network past the other mock.
 """
 
 from __future__ import annotations
@@ -70,7 +73,7 @@ def mock_servers_list(page: Page, servers: list[dict] | None = None) -> None:
         if route.request.method == "GET":
             _fulfill_json(route, {"servers": servers})
         else:
-            route.continue_()
+            route.fallback()
 
     page.route("**/api/servers", handler)
 
@@ -110,7 +113,7 @@ def capture_servers_save(
         elif route.request.method == "GET":
             _fulfill_json(route, {"servers": []})
         else:
-            route.continue_()
+            route.fallback()
 
     def patch_handler(route: Route) -> None:
         # PATCH /api/servers/<id> — used by the E/J wizard Step 3 to attach
@@ -119,7 +122,7 @@ def capture_servers_save(
         if route.request.method in ("GET", "PATCH", "PUT"):
             _fulfill_json(route, response)
         else:
-            route.continue_()
+            route.fallback()
 
     page.route("**/api/servers", handler)
     page.route(f"**/api/servers/{server_id}", patch_handler)
@@ -454,7 +457,7 @@ def mock_settings_get(page: Page, settings: dict | None = None) -> None:
         if route.request.method == "GET":
             _fulfill_json(route, body)
         else:
-            route.continue_()
+            route.fallback()
 
     page.route("**/api/settings", handler)
 
@@ -471,7 +474,7 @@ def capture_settings_save(page: Page) -> list[dict]:
                 captured.append({})
             _fulfill_json(route, {"success": True})
         else:
-            route.continue_()
+            route.fallback()
 
     page.route("**/api/settings", handler)
     return captured
@@ -522,7 +525,7 @@ def mock_settings_backups(
         if route.request.method == "GET":
             _fulfill_json(route, {"files": files, "markers_restore_pending": markers_restore_pending})
         else:
-            route.continue_()
+            route.fallback()
 
     page.route("**/api/settings/backups", handler)
 
