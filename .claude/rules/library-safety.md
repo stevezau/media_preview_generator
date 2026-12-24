@@ -23,14 +23,20 @@ that break them.
 1. **Write only preview outputs, only at these paths.** Nothing else under media paths, ever.
    - Plex: `{plex_config_folder}/Media/localhost/<h0>/<h[1:]>.bundle/Contents/Indexes/index-sd.bif`
      (`PlexBundleAdapter.bundle_bif_path`). `<h0>` is the first character of the bundle hash.
+   - Plex chapter thumbnails: `Contents/Chapters/` in the same bundle, holding `chapter<N>.jpg`, the app's manifest
+     `chapter-thumbnails.mpg.json` and short-lived `.mpg-chapter*` temp files and folders. Only
+     `processing/chapters.py` writes or removes anything there.
    - Emby: `<video folder>/<video name>-<width>-<interval>.bif` beside the video (`EmbyBifAdapter`), plus its
      `.bif.meta` journal.
    - Jellyfin, default layout: `<video folder>/<video name>.trickplay/<width> - <w>x<h>/` beside the video.
    - Jellyfin, off-media layout: `<jellyfin_config_folder>/<trickplay root>/<id[:2]>/<id>/<width> - <w>x<h>/`
      (`JellyfinTrickplayAdapter.offmedia_sheet_dir`). It needs the item GUID and the configured config folder, and
      raises `ValueError` without either rather than guessing a path.
-   - Intro & Credits markers and chapter thumbnails go through a server's own publisher (`markers/publishers/`),
-     never to a file under the media folder.
+   - Jellyfin, both layouts: the `0.jpg.meta` journal inside the `<width> - <w>x<h>/` folder.
+   - Intro & Credits markers, and the rows that show chapter thumbnails in Plex, go through a server's own publisher
+     (`markers/publishers/`), never to a file under the media folder.
+   - Loudness: the `ln:*` fields in Plex's `media_streams.extra_data` and `ln:loudnessAnalysisVersion` in
+     `metadata_items.extra_data`, written only by `loudness/plex_db.py` and put back only by `loudness/undo.py`.
    - Voice activity: rows of `blob_type` 8 / `media_part` in Plex's `blobs.db`, the mark in `media_parts.extra_data`,
      and removal of `at:autoOffset*` from `media_stream_settings`, written only by `voice/plex_db.py`.
    - A new output location is a new rule here first. Ask the owner.
