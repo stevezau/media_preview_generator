@@ -313,13 +313,12 @@ def _test_hwaccel_functionality(
             )
         return False
     except Exception:
-        logger.warning(
+        logger.opt(exception=True).warning(
             "{} hardware-decode test failed with an unexpected error on {}. "
             "This GPU is skipped and the CPU is used instead. "
-            "The traceback is above. Paste it into a GitHub issue if you can't tell what went wrong.",
+            "The traceback is below. Paste it into a GitHub issue if you can't tell what went wrong.",
             hwaccel,
             device_path or "default device",
-            exc_info=True,
         )
         return False
 
@@ -412,10 +411,9 @@ def _build_gpu_error_detail(
                     f"Check host device permissions: ls -l {check_path}",
                 )
             except Exception:
-                logger.debug(
+                logger.opt(exception=True).debug(
                     "VAAPI diagnostic: could not inspect {} gid/groups; falling back to generic permission-denied message.",
                     check_path,
-                    exc_info=True,
                 )
                 return (
                     f"VAAPI device {check_path} permission denied",
