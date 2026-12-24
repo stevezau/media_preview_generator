@@ -318,6 +318,7 @@
   var results = document.getElementById("search-results");
   var status = document.getElementById("search-status");
   var index = null;
+  var indexRequest = null;
   var activeIdx = -1;
   var searchOpener = null;
 
@@ -328,20 +329,25 @@
     results &&
     typeof dialog.showModal === "function"
   ) {
+    /* Resolves to whether the index is loaded. A failed download isn't kept, so the next
+       search tries again; calls made while one is running share it. */
     var loadIndex = function () {
-      if (index !== null) return Promise.resolve(index);
-      return fetch(document.body.dataset.searchIndex || "search.json")
-        .then(function (r) {
-          return r.json();
-        })
-        .then(function (data) {
-          index = data;
-          return index;
-        })
-        .catch(function () {
-          index = [];
-          return index;
-        });
+      if (index !== null) return Promise.resolve(true);
+      if (indexRequest === null)
+        indexRequest = fetch(document.body.dataset.searchIndex || "search.json")
+          .then(function (r) {
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            return r.json();
+          })
+          .then(function (data) {
+            index = data;
+            return true;
+          })
+          .catch(function () {
+            indexRequest = null;
+            return false;
+          });
+      return indexRequest;
     };
 
     var openSearch = function () {
@@ -389,24 +395,29 @@
       });
     };
 
-    var render = function (matches, query) {
+    var clearResults = function () {
       results.innerHTML = "";
       activeIdx = -1;
       input.removeAttribute("aria-activedescendant");
+    };
+
+    /* One sentence in place of results, for the eye and for a screen reader. */
+    var showMessage = function (text) {
+      clearResults();
+      results.innerHTML = '<li class="search-empty">' + escapeHtml(text) + "</li>";
+      if (status) status.textContent = text;
+    };
+
+    var render = function (matches, query) {
       if (!query) {
-        results.innerHTML =
-          '<li class="search-empty">Type to search the documentation.</li>';
-        if (status) status.textContent = "Type to search the documentation.";
+        showMessage("Type to search the documentation.");
         return;
       }
       if (!matches.length) {
-        results.innerHTML =
-          '<li class="search-empty">No matches for “' +
-          escapeHtml(query) +
-          "”.</li>";
-        if (status) status.textContent = "No results for " + query + ".";
+        showMessage("No matches for “" + query + "”.");
         return;
       }
+      clearResults();
       if (status) status.textContent = matches.length + (matches.length === 1 ? " result" : " results");
       matches.forEach(function (m, i) {
         var li = document.createElement("li");
@@ -489,8 +500,9 @@
 
     var run = function () {
       var query = input.value.trim();
-      loadIndex().then(function () {
-        render(search(query), query);
+      loadIndex().then(function (loaded) {
+        if (query && !loaded) showMessage("Couldn't load search. Check your connection and try again.");
+        else render(search(query), query);
       });
     };
 
