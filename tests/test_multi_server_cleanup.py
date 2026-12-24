@@ -20,7 +20,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.processing.multi_server import cleanup_orphaned_outputs
-from media_preview_generator.servers.base import ServerConfig, ServerType
+from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
 
 def _touch(path: Path, content: bytes = b"x") -> Path:
@@ -34,12 +34,14 @@ def _mkdir(path: Path) -> Path:
     return path
 
 
-def _make_registry_with_servers(types: list[str]) -> MagicMock:
+def _make_registry_with_servers(
+    types: list[str], *, library: Path | str | None = None, path_mappings: list[dict] | None = None
+) -> MagicMock:
     """Build a stub registry whose ``configs()`` returns ``ServerConfig`` rows.
 
     ``types`` is a list of strings like ``["jellyfin", "emby"]``. Each
-    becomes a single ServerConfig with default output shape — enough for
-    ``_adapter_for_server`` to construct the right adapter.
+    becomes a single ServerConfig with default output shape. ``library`` is the folder of the one library each
+    server has, as the server sees it; the targeted pass only touches folders inside a library.
     """
     type_map = {
         "jellyfin": ServerType.JELLYFIN,
@@ -61,6 +63,10 @@ def _make_registry_with_servers(types: list[str]) -> MagicMock:
                 url="http://localhost",
                 auth={},
                 output=output,
+                libraries=[Library(id="1", name="Library", remote_paths=(str(library),), enabled=True)]
+                if library is not None
+                else [],
+                path_mappings=path_mappings or [],
             )
         )
     registry = MagicMock()
@@ -625,3 +631,33 @@ class TestPlexOnlySkipsFolderListing:
         cleanup_orphaned_outputs(str(tmp_path / "Movie.mkv"), deleted_paths=[], registry=registry, config=mock_config)
 
         listed.assert_called_once_with(tmp_path)
+
+
+class TestCleanupBuildsOnlySidecarFormats:
+    """Cleanup runs after every published file, so a server it has no business with must not be mentioned each time."""
+
+    @pytest.mark.parametrize(
+        ("server_type", "output"),
+        [(ServerType.PLEX, {}), (ServerType.EMBY, {"adapter": "no_such_format"})],
+        ids=["plex-without-config-folder", "unknown-format"],
+    )
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_a_server_that_cannot_publish_logs_nothing(
+        self, tmp_path, mock_config, loguru_caplog, server_type, output, enabled
+    ):
+        _touch(tmp_path / "Movie.mkv")
+        orphan = _touch(tmp_path / "Gone-320-10.bif")
+        registry = _make_registry_with_servers(["emby"])
+        registry.configs.return_value = [
+            ServerConfig(
+                id="other", type=server_type, name="Other", enabled=enabled, url="http://x", auth={}, output=output
+            ),
+            *registry.configs(),
+        ]
+
+        removed = cleanup_orphaned_outputs(
+            str(tmp_path / "Movie.mkv"), deleted_paths=None, registry=registry, config=mock_config
+        )
+
+        assert removed == [orphan], "the Emby server's own cleanup must still run"
+        assert [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"] == []

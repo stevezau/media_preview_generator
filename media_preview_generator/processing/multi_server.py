@@ -311,44 +311,23 @@ def _is_bulk_scan(source: str | None, config) -> bool:
     return not (source or getattr(config, "webhook_source", None) or getattr(config, "webhook_paths", None))
 
 
-def _writes_beside_media(adapter: OutputAdapter) -> bool:
-    """True when the adapter overrides either sidecar cleanup hook."""
-    cls = type(adapter)
-    return (
-        cls.list_orphans_in_folder is not OutputAdapter.list_orphans_in_folder
-        or cls.sweep_stale_write_temps is not OutputAdapter.sweep_stale_write_temps
-    )
+# The preview formats written beside the video, by ``output.adapter`` name.
+_SIDECAR_ADAPTERS: dict[str, type[OutputAdapter]] = {
+    "emby_sidecar": EmbyBifAdapter,
+    "jellyfin_trickplay": JellyfinTrickplayAdapter,
+}
 
 
 def _adapters_for_cleanup(registry: ServerRegistry) -> list[OutputAdapter]:
-    """Return one adapter instance per configured server, for the orphan sweep.
+    """Return one adapter per preview format the configured servers write beside the video, for the orphan sweep.
 
-    The cleanup pass needs to know what artifact patterns to look for
-    (Jellyfin's ``<basename>.trickplay/``, Emby's ``<basename>-W-I.bif``).
-    Reusing :func:`_adapter_for_server` keeps the pattern definition in
-    one place — if a future server type adds another sidecar style, the
-    sweep picks it up automatically once the adapter implements
-    :meth:`OutputAdapter.list_orphans_in_folder`.
-
-    Skips adapters that don't write basename-derived sidecars (Plex's
-    bundle BIF lives under the Plex config folder, not next to the
-    media). Keeping them would list the media folder on every file —
-    a network round trip per item for nothing.
+    The names to look for don't depend on a server's own settings, so its adapter isn't built from them: a server that
+    can't publish (no Plex config folder, an unknown format) is reported where a file was meant for it, not once per
+    file cleaned up after. Plex's previews live in the Plex config folder, so a Plex-only setup never lists the media
+    folder (a network round trip per file).
     """
-    seen_kinds: set[str] = set()
-    adapters: list[OutputAdapter] = []
-    for cfg in registry.configs():
-        adapter = _adapter_for_server(cfg)
-        if adapter is None or not _writes_beside_media(adapter):
-            continue
-        # Dedupe by adapter class name — multiple Jellyfin servers all
-        # share the same artifact layout, so one JellyfinTrickplayAdapter
-        # is enough for the sweep.
-        if adapter.name in seen_kinds:
-            continue
-        seen_kinds.add(adapter.name)
-        adapters.append(adapter)
-    return adapters
+    formats = {_adapter_name(cfg) for cfg in registry.configs()}
+    return [adapter_class() for name, adapter_class in _SIDECAR_ADAPTERS.items() if name in formats]
 
 
 def cleanup_orphaned_outputs(
