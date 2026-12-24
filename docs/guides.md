@@ -544,8 +544,8 @@ Two notices can appear here and in the bell at the top of every page:
 To expose the web UI outside your local network, for example with HTTPS or a custom domain, put it behind a reverse proxy
 such as Nginx, Apache or Traefik. The app listens on port `8080` (HTTP) and the proxy forwards requests to it. The web UI
 uses WebSocket (Socket.IO) for live updates, so the proxy must forward WebSocket upgrade requests. The events are in
-[WebSocket events](reference.md#websocket-events). To let a proxy that has
-its own sign-in sign users in here too, see [Reverse proxy sign-in](reference.md#reverse-proxy-sign-in-auth_methodproxy).
+[WebSocket events](reference.md#websocket-events). A proxy that has its own sign-in can sign users in here too. See
+[Reverse proxy sign-in](reference.md#reverse-proxy-sign-in-auth_methodproxy).
 
 #### Nginx
 
@@ -1455,10 +1455,12 @@ server-wide to Never** for that, except with **Keep Plex's**. See [Setup Health]
 
 If this app and Plex run on different machines, run a **Plex database node** next to Plex, with Plex's config folder mounted.
 Use the Linux image in [`nodes/plex-db/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md)
-(`ghcr.io/stevezau/plex-marker-agent`) or the Windows build in
-[`nodes/windows/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md). The app asks the node
+(`ghcr.io/stevezau/plex-marker-agent`), the Windows build in
+[`nodes/windows/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) or the macOS build in
+[`nodes/macos/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md). The app asks the node
 to do the database write on Plex's machine. It is the only supported way to write markers to a Plex on another machine.
-Without it that Plex stays read-only for markers. If the app and Plex share a machine, don't run one.
+Without it that Plex stays read-only for markers. On one machine you need a node only when Plex is installed on Windows or
+macOS and the app runs in Docker Desktop (see [Plex on another machine](#plex-on-another-machine)).
 
 1. Run the node as its README says: the compose file, the settings (`NODE_KEY`, `PLEX_CONFIG`, `PUID`/`PGID`) and the key.
 2. In the app, open **Settings → Nodes → Add node** and enter its address (for example `http://plex-host.lan:9494`) and key.
@@ -1473,10 +1475,11 @@ Without it that Plex stays read-only for markers. If the app and Plex share a ma
 
 For Intro & Credits, the node writes one item's marker rows into Plex's library database. A compatible node also supports
 [chapter thumbnails](#plex-chapter-thumbnails), updating only existing chapter image references. A Plex database node on
-1.2.0 or newer (1.2.1 or newer for Plex 1.43.6 and later) also writes [loudness](plex-loudness-normalization.md) and runs Library Health's database counts. It refuses a
-database that isn't on a local disk of its own machine, a database schema it doesn't know, and a Plex with no marker list
-yet, with the same messages a same-machine setup gives. While the node isn't answering, markers wait in this app and the next
-Intro & Credits job sends them. Setup Health shows a row for it (see [Setup Health](guides/previews-readiness.md#intro-credits)).
+1.2.2 or newer also writes [loudness](plex-loudness-normalization.md) and runs Library Health's database counts, and one on
+1.3.0 or newer also writes [voice activity](plex-subtitle-auto-sync.md). It refuses a database that isn't on a local disk of
+its own machine, a database schema it doesn't know, and a Plex with no marker list yet, with the same messages a
+same-machine setup gives. While the node isn't answering, markers wait in this app and the next Intro & Credits job sends
+them. Setup Health shows a row for it (see [Setup Health](guides/previews-readiness.md#intro-credits)).
 
 ### Jellyfin: the Media Preview Bridge plugin
 

@@ -1166,7 +1166,7 @@ Plex's **Normalize Loudness** needs each audio track analysed first. Plex does t
 
 ## Turning it on
 
-1. Run this app on the same machine as Plex with the Plex config folder mounted locally, or run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) (version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6 and later) beside a Plex on another machine. Plex must be running and must be version 1.43.4 or newer. A network-mounted database is refused.
+1. Run this app on the same machine as Plex with the Plex config folder mounted locally, or run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) (version 1.2.2 or newer) beside a Plex on another machine. Plex must be running and must be version 1.43.4 or newer. A network-mounted database is refused.
 2. Under **Servers → Edit → Processing → Loudness**, switch on **Analyse loudness for this server**. It is off by default for each Plex server.
 3. On the **Libraries** tab, choose movie and TV libraries in the **Loudness** column. Both start on. Music and other non-video libraries can't be selected.
 4. In **Settings → Workers**, enable a group with a CPU device that allows **Plex loudness**, with hours outside the **Pause schedule**. One worker runs one audio analysis at a time. GPU-only setups need CPU capacity added.
@@ -1932,8 +1932,8 @@ Two notices can appear here and in the bell at the top of every page:
 To expose the web UI outside your local network, for example with HTTPS or a custom domain, put it behind a reverse proxy
 such as Nginx, Apache or Traefik. The app listens on port `8080` (HTTP) and the proxy forwards requests to it. The web UI
 uses WebSocket (Socket.IO) for live updates, so the proxy must forward WebSocket upgrade requests. The events are in
-[WebSocket events](https://mediapreviewgenerator.dev/reference/#websocket-events). To let a proxy that has
-its own sign-in sign users in here too, see [Reverse proxy sign-in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy).
+[WebSocket events](https://mediapreviewgenerator.dev/reference/#websocket-events). A proxy that has its own sign-in can sign users in here too. See
+[Reverse proxy sign-in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy).
 
 #### Nginx
 
@@ -2843,10 +2843,12 @@ server-wide to Never** for that, except with **Keep Plex's**. See [Setup Health]
 
 If this app and Plex run on different machines, run a **Plex database node** next to Plex, with Plex's config folder mounted.
 Use the Linux image in [`nodes/plex-db/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md)
-(`ghcr.io/stevezau/plex-marker-agent`) or the Windows build in
-[`nodes/windows/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md). The app asks the node
+(`ghcr.io/stevezau/plex-marker-agent`), the Windows build in
+[`nodes/windows/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) or the macOS build in
+[`nodes/macos/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md). The app asks the node
 to do the database write on Plex's machine. It is the only supported way to write markers to a Plex on another machine.
-Without it that Plex stays read-only for markers. If the app and Plex share a machine, don't run one.
+Without it that Plex stays read-only for markers. On one machine you need a node only when Plex is installed on Windows or
+macOS and the app runs in Docker Desktop (see [Plex on another machine](https://mediapreviewgenerator.dev/guides/#plex-on-another-machine)).
 
 1. Run the node as its README says: the compose file, the settings (`NODE_KEY`, `PLEX_CONFIG`, `PUID`/`PGID`) and the key.
 2. In the app, open **Settings → Nodes → Add node** and enter its address (for example `http://plex-host.lan:9494`) and key.
@@ -2861,10 +2863,11 @@ Without it that Plex stays read-only for markers. If the app and Plex share a ma
 
 For Intro & Credits, the node writes one item's marker rows into Plex's library database. A compatible node also supports
 [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails), updating only existing chapter image references. A Plex database node on
-1.2.0 or newer (1.2.1 or newer for Plex 1.43.6 and later) also writes [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) and runs Library Health's database counts. It refuses a
-database that isn't on a local disk of its own machine, a database schema it doesn't know, and a Plex with no marker list
-yet, with the same messages a same-machine setup gives. While the node isn't answering, markers wait in this app and the next
-Intro & Credits job sends them. Setup Health shows a row for it (see [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/#intro-credits)).
+1.2.2 or newer also writes [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) and runs Library Health's database counts, and one on
+1.3.0 or newer also writes [voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/). It refuses a database that isn't on a local disk of
+its own machine, a database schema it doesn't know, and a Plex with no marker list yet, with the same messages a
+same-machine setup gives. While the node isn't answering, markers wait in this app and the next Intro & Credits job sends
+them. Setup Health shows a row for it (see [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/#intro-credits)).
 
 ### Jellyfin: the Media Preview Bridge plugin
 
@@ -3564,7 +3567,7 @@ Or install the app on the GPU machine and leave Plex, Emby or Jellyfin on the me
 - Emby previews: the container needs write access to the media, because the preview file is saved next to each video.
 - Jellyfin previews: the default is next to each video as well. [Off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder) needs a writable Jellyfin config mount and the Media Preview Bridge plugin, and then the media may stay read-only.
 - Plex Intro & Credits and chapter thumbnails: run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside Plex.
-- Plex loudness: needs Plex 1.43.4 or newer and database access, either local or through a Plex database node (version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6 and later). A database on a network share is not supported. See [Plex loudness requirements](https://mediapreviewgenerator.dev/plex-loudness-normalization/).
+- Plex loudness: needs Plex 1.43.4 or newer and database access, either local or through a Plex database node (version 1.2.2 or newer). A database on a network share is not supported. See [Plex loudness requirements](https://mediapreviewgenerator.dev/plex-loudness-normalization/).
 - Plex voice activity: Plex only. Emby and Jellyfin have no voice activity or subtitle auto-sync, so this app does nothing for them. It needs database access, local or through a Plex database node (version 1.3.0 or newer). See [Plex voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/).
 
 Start with one file and compare the worker's activity with each server's result. A network share or a slow disk can limit speed even when the GPU is idle.
@@ -4619,7 +4622,7 @@ Plex servers only. Set it up in **Servers → Edit → Processing → Loudness**
 
 | Key | Type | Notes |
 |---|---|---|
-| `enabled` | bool | Default `false`. Independent of Intro & Credits and its write confirmation. Needs a [supported Plex](https://mediapreviewgenerator.dev/reference/#media-servers) with its database on this machine, or a Plex database node (`markers.plex.agent`, version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6 and later) beside a Plex on another machine. Setup Health checks readiness. |
+| `enabled` | bool | Default `false`. Independent of Intro & Credits and its write confirmation. Needs a [supported Plex](https://mediapreviewgenerator.dev/reference/#media-servers) with its database on this machine, or a Plex database node (`markers.plex.agent`, version 1.2.2 or newer) beside a Plex on another machine. Setup Health checks readiness. |
 | `library_ids` | array of strings or `null` | Libraries it goes to. `null` = every movie and TV library. An explicit list selects movie and TV libraries only. Photo, Music and other types are refused. |
 
 ### Jobs
