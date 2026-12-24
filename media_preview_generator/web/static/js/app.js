@@ -2383,10 +2383,9 @@ function updateJobQueue(force) {
             progressCell = `<span class="text-warning small" data-webhook-fire-at="${escapeHtml(webhookFireAt)}"><i class="bi bi-hourglass-split me-1"></i>${label}</span>`;
         } else if (isWaitingRetryRow) {
             const remaining = Math.max(0, Math.ceil((new Date(countdownTarget).getTime() - Date.now()) / 1000));
-            const waitWord = _countdownWord(job, 'Retry starting');
-            const doneWord = _isWebhookStartWait(job) ? 'Pending' : 'Waiting to retry';
+            const { wait: waitWord, done: doneWord } = _countdownWords(job);
             const label = remaining > 0 ? `${waitWord} ${_formatCountdown(remaining)}` : doneWord;
-            progressCell = `<span class="text-warning small" data-scheduled-at="${escapeHtml(countdownTarget)}" data-countdown-label="${escapeHtml(waitWord)}"><i class="bi bi-hourglass-split me-1"></i>${label}</span>`;
+            progressCell = `<span class="text-warning small" data-scheduled-at="${escapeHtml(countdownTarget)}" data-countdown-label="${waitWord}" data-countdown-done="${doneWord}"><i class="bi bi-hourglass-split me-1"></i>${label}</span>`;
         } else if (isActiveRetryChain) {
             const processed = Number(job.progress.processed_items) || 0;
             const total = Number(job.progress.total_items) || 0;
@@ -3785,11 +3784,12 @@ function _isMarkersVerifyJob(job) {
     return _isMarkersJob(job) && !!(job.config && job.config.verify);
 }
 
-// The words before a wait countdown: "Checking again" for a verify job, "Starting" for a webhook's Intro & Credits or
-// loudness job waiting out the webhook delay, the retry wording otherwise.
-function _countdownWord(job, retryWord) {
-    if (_isMarkersVerifyJob(job)) return 'Checking again';
-    return _isWebhookStartWait(job) ? 'Starting' : retryWord;
+// The words of a wait countdown: ``wait`` before the time left, ``done`` once it has run out. A verify job checks
+// again and a webhook's Intro & Credits or loudness job waits out the webhook delay; the rest are retries.
+function _countdownWords(job) {
+    if (_isMarkersVerifyJob(job)) return { wait: 'Checking again', done: 'Waiting to check again' };
+    if (_isWebhookStartWait(job)) return { wait: 'Starting', done: 'Pending' };
+    return { wait: 'Retry starting', done: 'Waiting to retry' };
 }
 
 function _isWebhookStartWait(job) {
@@ -3820,12 +3820,10 @@ function _updateElapsedTimers() {
     document.querySelectorAll('[data-scheduled-at]').forEach(function (el) {
         var scheduled = new Date(el.getAttribute('data-scheduled-at')).getTime();
         var remaining = Math.max(0, Math.ceil((scheduled - Date.now()) / 1000));
-        if (remaining > 0) {
-            var word = el.getAttribute('data-countdown-label') || 'Retry starting';
-            el.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>' + escapeHtml(word) + ' ' + _formatCountdown(remaining);
-        } else {
-            el.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Waiting to retry';
-        }
+        var text = remaining > 0
+            ? el.getAttribute('data-countdown-label') + ' ' + _formatCountdown(remaining)
+            : el.getAttribute('data-countdown-done');
+        el.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>' + escapeHtml(text);
     });
     // Webhook debounce countdown — same shape as the retry countdown
     // above, different label ("Starting in N s") and a separate
