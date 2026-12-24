@@ -142,5 +142,5 @@ details.nd-note ul { margin: 8px 0; padding-left: 22px; display: grid; gap: 4px;
 }
 
 /* The Settings sidebar beside this page (laid out by settings.css); there is no sticky page header to clear here. */
-.nodes-settings-layout { --settings-nav-h: 3.5rem; --settings-header-h: 0rem; }
+.nodes-settings-layout { --settings-nav-h: var(--navbar-h); --settings-header-h: 0rem; }
 .nodes-settings-layout .settings-mobile-nav { margin: 0 0 0.75rem; }

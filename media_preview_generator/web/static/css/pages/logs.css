@@ -8,7 +8,7 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
     display: flex;
     flex-direction: column;
     gap: 14px;
-    height: calc(100vh - 56px); /* below navbar */
+    height: calc(100vh - var(--navbar-h));
     min-height: 560px;
     padding: 24px 0 16px;
     overflow: hidden;
@@ -143,7 +143,7 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 .log-nav-btn:hover { color: #fff; }
 
 @media (max-width: 767.98px) {
-    .log-page { height: calc(100dvh - 56px); padding: 16px 0 12px; }
+    .log-page { height: calc(100dvh - var(--navbar-h)); padding: 16px 0 12px; }
     .log-heading .page-subtitle { font-size: .875rem; }
     .log-seg { width: 100%; }
     .log-seg button { flex: 1; }

@@ -75,7 +75,13 @@
     /* One page gutter and content width: .page-shell (base.html main + navbar) is the only horizontal inset a page gets. */
     --page-gutter: 24px;
     --page-max: 1440px;
+    /* Height of the pinned navbar, for anything that sits below it or scrolls to a spot under it. */
+    --navbar-h: 57px;
     --mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, monospace;
+}
+/* The bar holds a 44px control here: the menu button below 1200px, finger-sized icon buttons on touch. */
+@media (max-width: 1199.98px), (pointer: coarse) {
+    :root { --navbar-h: 61px; }
 }
 
 html[data-bs-theme="dark"] {
@@ -263,10 +269,6 @@ html[data-bs-theme="light"] .card-header > .bi {
     .dashboard-system-card .system-card-body > :nth-child(2) { grid-column: 1; grid-row: 3; }
     .dashboard-system-card .system-card-body > :nth-child(3) { grid-column: 2; grid-row: 1 / span 2; }
     .dashboard-system-card .system-card-body > :nth-child(4) { grid-column: 2; grid-row: 3; }
-}
-@media (max-width: 991.98px) {
-    #dashboard-workers,
-    #dashboard-all-jobs { scroll-margin-top: 8rem; }
 }
 
 /* ──────────────────────────────────────────────────────────────────────
@@ -943,7 +945,7 @@ a:focus-visible > .sponsor-cup {
 }
 
 /* The running version, stacked under the wordmark (see base.html). The wordmark's line box is
- * tightened so wordmark + version fit the height the brand had alone, keeping the bar 57px. */
+ * tightened so wordmark + version fit --navbar-h. */
 .navbar-brand-group {
     display: flex;
     flex-direction: column;
@@ -1317,7 +1319,7 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
      * for the frosted-glass look on desktop, but ``backdrop-filter``
      * establishes a fixed-positioning containing block — meaning any
      * ``position: fixed`` child (like our offcanvas drawer) gets
-     * clipped to the navbar's 56px height instead of spanning the
+     * clipped to the navbar's height instead of spanning the
      * full viewport. Strip the filter on mobile so the offcanvas
      * slides over the whole screen as it should. The visual loss is
      * minimal because the drawer covers the navbar anyway. Without the
@@ -2596,8 +2598,7 @@ html[data-bs-theme="light"] .card-header { border-bottom-color: var(--surface-bo
 
 /* Numbers that change are tabular so a ticking count does not shimmer. */
 .stat, .queue-progress, .queue-created, .wh-time, .occ-chip, input[type="number"] { font-variant-numeric: tabular-nums; }
-/* The bar is a fixed 57px whatever the wordmark size: the logo mark, not the text, sets its line box. */
-nav.navbar { min-height: 57px; }
+nav.navbar { min-height: var(--navbar-h); }
 
 /* Status pill shared by the dashboard and the Automation page (other pages restate their own variant). */
 .dashboard-layout .pill,

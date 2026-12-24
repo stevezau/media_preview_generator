@@ -64,6 +64,7 @@
     --insp-sans: var(--bs-body-font-family);
     --insp-mono-font: var(--mono);
     --insp-gutter: 112px;
+    --insp-section-nav-h: 54px;
 
     max-width: 1480px;
     margin: 0 auto;
@@ -838,7 +839,7 @@ button.insp-row:focus-visible {
 
 .insp-section-nav {
     position: sticky;
-    top: 57px;
+    top: var(--navbar-h);
     z-index: 20;
     display: flex;
     margin: 0;
@@ -887,7 +888,7 @@ button.insp-row:focus-visible {
 #inspLoudness,
 #inspEvidence,
 #inspServers {
-    scroll-margin-top: 120px;
+    scroll-margin-top: calc(var(--navbar-h) + var(--insp-section-nav-h) + 8px);
 }
 
 .insp-back {
@@ -2844,6 +2845,7 @@ button.insp-season-row:focus-visible {
 @media (max-width: 767.98px) {
     .insp {
         --insp-gutter: 62px;
+        --insp-section-nav-h: 68px;
     }
 
     .insp-card {
