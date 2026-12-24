@@ -36,6 +36,9 @@ ACCESS_API = "Reads the server's library over its web API"
 
 _SEGMENT_THREADS = 4
 _CANCEL_EVERY = 50
+# A few files without an answer only make the to-do list that much longer, and the next check puts them right. With more
+# than this share missing, the count would say more about the server than the library: the cells become errors instead,
+# which keeps the last good numbers on the page.
 _SEGMENT_FAILURE_LIMIT = 0.10
 _DEFAULT_WIDTH = 320
 _EMBY_FIELDS = "Path,Chapters"
@@ -319,6 +322,15 @@ def _count_library(
         if is_jellyfin:
             unanswered = _read_segments(server, items, cancel_check=cancel_check, progress=progress)
             markers_unreadable = unanswered > len(items) * _SEGMENT_FAILURE_LIMIT
+            if unanswered:
+                logger.warning(
+                    "Library Health: Jellyfin didn't answer about intro and credits for {} of {} files in {} on {}; {}",
+                    unanswered,
+                    len(items),
+                    scope.name,
+                    cfg.name,
+                    "keeping the last numbers" if markers_unreadable else "counting those as to do",
+                )
             if markers_unreadable:
                 for feature in marker_features:
                     cells[feature] = Cell(CellState.ERROR, reason=f"Jellyfin didn't answer for {unanswered} files")

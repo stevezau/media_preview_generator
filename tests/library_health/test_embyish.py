@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 import requests
+from loguru import logger
 
 from media_preview_generator.library_health import embyish
 from media_preview_generator.library_health.embyish import count_embyish
@@ -76,6 +77,14 @@ def _run(cfg, server, nothing_found=None, cancel=lambda: False, **kwargs):
     )
 
 
+@pytest.fixture
+def warnings():
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="WARNING")
+    yield lines
+    logger.remove(sink)
+
+
 def _item(n, path=None, **extra):
     return {"Id": f"i{n}", "Name": f"Name{n}", "Path": path or f"/media/f{n}.mkv", **extra}
 
@@ -119,7 +128,7 @@ def test_nothing_found_matches_a_path_in_another_unicode_form():
     assert (credits.nothing_found, credits.todo) == (1, 0)
 
 
-def test_jellyfin_segment_errors_threshold():
+def test_jellyfin_segment_errors_threshold(warnings):
     items = [_item(n) for n in range(10)]
     segments = {f"i{n}": [{"Type": "Intro"}] for n in range(8)}  # i8, i9 return None: 20% failed
     result = _run(_cfg(), _Server(items, segments))
@@ -127,14 +136,24 @@ def test_jellyfin_segment_errors_threshold():
         assert _cells(result)[feature].state == CellState.ERROR
         assert "didn't answer for 2 files" in _cells(result)[feature].reason
     assert not [t for t in result.todo if t.feature in (Feature.INTRO, Feature.CREDITS)]
+    assert len(warnings) == 1
+    assert "2 of 10 files" in warnings[0]
 
 
-def test_jellyfin_few_segment_errors_count_as_todo():
+def test_jellyfin_few_segment_errors_count_as_todo_and_are_logged(warnings):
     items = [_item(n) for n in range(20)]
     segments = {f"i{n}": [{"Type": "Intro"}, {"Type": "Outro"}] for n in range(19)}
     result = _run(_cfg(), _Server(items, segments))
     assert _cells(result)[Feature.INTRO].state == CellState.COUNTED
     assert _cells(result)[Feature.INTRO].todo == 1
+    assert len(warnings) == 1
+    assert "1 of 20 files in Lib on Server" in warnings[0]
+    assert "to do" in warnings[0]
+
+
+def test_jellyfin_answering_for_every_file_logs_nothing(warnings):
+    _run(_cfg(), _Server([_item(1)], segments={"i1": []}))
+    assert warnings == []
 
 
 @pytest.mark.parametrize(
