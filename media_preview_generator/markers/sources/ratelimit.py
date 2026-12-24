@@ -116,9 +116,9 @@ def low_priority_exhausted(
 ) -> bool:
     """Whether a LOW-priority (backfill) lookup would be refused right now.
 
-    Mirrors the check in :meth:`SourceLimiter.acquire`: true once nothing at all is left, or once only the share
-    reserved for higher-priority jobs remains. Exposed standalone so the Settings API can answer this for a merged
-    (live + stored) usage snapshot without a live limiter instance.
+    True once nothing at all is left, or once only the share reserved for higher-priority jobs remains.
+    :meth:`SourceLimiter.acquire` refuses by it, and the Settings API asks it for a merged (live + stored) usage
+    snapshot without a live limiter instance.
 
     Args:
         limit: The source's daily limit, or None when never learned.
@@ -221,6 +221,12 @@ class SourceLimiter:
             if self._reset_at is None:
                 self._replace_remaining(None)
 
+    def _low_priority_exhausted(self) -> bool:
+        """:func:`low_priority_exhausted` for this limiter's own counts. Caller holds the lock."""
+        return low_priority_exhausted(
+            limit=self._limit, remaining=self._remaining, reserve_fraction=self.reserve_fraction
+        )
+
     def _refund(self, day: str, remaining_gen: int) -> None:
         """Give back a reservation that never sent a request. Caller holds the lock."""
         if day == self._day and self._used > 0:
@@ -251,15 +257,12 @@ class SourceLimiter:
         with self._lock:
             self._roll_day()
             now = self._clock()
-            if self._remaining is not None:
-                if self._remaining <= 0:
-                    return Acquire.BUDGET_EXHAUSTED
-                if (
-                    priority >= PRIORITY_LOW
-                    and self._limit is not None
-                    and self._remaining <= self.reserve_fraction * self._limit
-                ):
-                    return Acquire.BUDGET_EXHAUSTED
+            if priority >= PRIORITY_LOW:
+                refused = self._low_priority_exhausted()
+            else:
+                refused = self._remaining is not None and self._remaining <= 0
+            if refused:
+                return Acquire.BUDGET_EXHAUSTED
             deadline = now + max_wait_s
             slot = max(now, self._next_slot, self._blocked_until)
             if slot > deadline:
@@ -444,9 +447,7 @@ class SourceLimiter:
                 "limit": self._limit,
                 "remaining": self._remaining,
                 "blocked_until_s": max(0.0, self._blocked_until - now),
-                "low_priority_exhausted": low_priority_exhausted(
-                    limit=self._limit, remaining=self._remaining, reserve_fraction=self.reserve_fraction
-                ),
+                "low_priority_exhausted": self._low_priority_exhausted(),
                 "resets_at": (
                     datetime.fromtimestamp(self._reset_at, UTC).isoformat() if self._reset_at is not None else None
                 ),
