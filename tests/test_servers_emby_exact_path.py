@@ -1,0 +1,66 @@
+"""Emby's exact-path lookup takes the item it was answered only when that item is at the path it asked for."""
+
+from __future__ import annotations
+
+import unicodedata
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from media_preview_generator.servers import EmbyServer, ServerConfig, ServerType
+
+PATH = "/media/Movies/Café (2019)/Café (2019).mkv"
+
+
+@pytest.fixture
+def emby():
+    return EmbyServer(
+        ServerConfig(
+            id="emby-1",
+            type=ServerType.EMBY,
+            name="Test Emby",
+            enabled=True,
+            url="http://emby:8096",
+            auth={"method": "api_key", "api_key": "k"},
+        )
+    )
+
+
+def _items(*items):
+    return MagicMock(status_code=200, **{"json.return_value": {"Items": list(items)}})
+
+
+def test_an_item_at_another_path_is_not_taken(emby):
+    """An Emby too old for the ``Path`` filter ignores it and answers with the library's first movie."""
+    first_movie = {"Id": "1", "Path": "/media/Movies/Alien (1979)/Alien (1979).mkv"}
+    wanted = {"Id": "77", "Path": PATH}
+
+    def request(_method, _path, *, params, **_kwargs):
+        # The shared lookup that follows asks by title, and gets the right movie.
+        return _items(first_movie) if "Path" in params else _items(first_movie, wanted)
+
+    with patch.object(emby, "_request", side_effect=request) as sent:
+        assert emby._uncached_resolve_remote_path_to_item_id(PATH) == "77"
+    assert sent.call_args_list[0].kwargs["params"]["Path"] == PATH
+
+
+def test_no_item_is_better_than_another_movie(emby):
+    first_movie = {"Id": "1", "Path": "/media/Movies/Alien (1979)/Alien (1979).mkv"}
+
+    with patch.object(emby, "_request", return_value=_items(first_movie)):
+        assert emby._uncached_resolve_remote_path_to_item_id(PATH) is None
+
+
+@pytest.mark.parametrize(
+    ("asked", "stored"),
+    [
+        (PATH, PATH),
+        (unicodedata.normalize("NFC", PATH), unicodedata.normalize("NFD", PATH)),
+        ("D:/Media/Movies/Alien.mkv", "D:\\Media\\Movies\\Alien.mkv"),
+    ],
+    ids=["same-spelling", "accents-composed-differently", "windows-separators"],
+)
+def test_the_same_path_spelled_another_way_is_taken(emby, asked, stored):
+    with patch.object(emby, "_request", return_value=_items({"Id": "77", "Path": stored})) as sent:
+        assert emby._uncached_resolve_remote_path_to_item_id(asked) == "77"
+    assert sent.call_count == 1

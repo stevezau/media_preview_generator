@@ -17,6 +17,7 @@ from typing import Any
 import requests
 from loguru import logger
 
+from ..config.paths import _normalize_prefix
 from ._answer_cache import AnswerCache
 from ._embyish import EmbyApiClient, is_video_library_folder, library_folder_id
 from .base import FlagTarget, HealthCheckIssue, ServerType, WebhookEvent
@@ -99,7 +100,9 @@ class EmbyServer(EmbyApiClient):
         client uses the Media Preview Bridge plugin instead.
 
         Falls back to the base class's library-scoped search when the
-        exact-path query returns no hit.
+        exact-path query returns no hit, or an item at another path: an
+        Emby too old to know the ``Path`` filter ignores it and answers
+        with the first item of the whole library.
         """
         if not remote_path:
             return None
@@ -126,7 +129,8 @@ class EmbyServer(EmbyApiClient):
             items = response.json().get("Items") or []
             if items and isinstance(items[0], dict):
                 item_id = str(items[0].get("Id") or "")
-                if item_id:
+                found_path = str(items[0].get("Path") or "")
+                if item_id and _normalize_prefix(found_path) == _normalize_prefix(remote_path):
                     return item_id
         except Exception as exc:
             logger.debug(
