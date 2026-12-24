@@ -21,6 +21,9 @@
     'use strict';
 
     const END_OF_FILE_MS = 2000;
+    // markers.decide's INTRO_END_TOLERANCE_MS and CREDITS_START_TOLERANCE_MS.
+    const INTRO_END_TOLERANCE_MS = 5000;
+    const CREDITS_START_TOLERANCE_MS = 10000;
     const TYPES = ['intro', 'credits', 'recap', 'preview'];
     const START_TYPES = ['intro', 'recap'];
     const TO_END_TYPES = ['credits', 'preview'];
@@ -29,7 +32,8 @@
     const TYPE_PLURALS = { intro: 'intros', credits: 'credits', recap: 'recaps', preview: 'previews' };
     const VENDOR_TILES = { plex: 'P', jellyfin: 'J', emby: 'E' };
     const VENDOR_NAMES = { plex: 'Plex', jellyfin: 'Jellyfin', emby: 'Emby' };
-    // Each source's name and what it is, in the words of the "How it was decided" card.
+    // Each source's name and what it is, in the words of the "How it was decided" card. The third entry is how a
+    // sentence names it, where lower-casing the name after "the" wouldn't read.
     const SOURCES = {
         season_audio: ['Season audio', 'The theme music heard across the season'],
         season_audio_previous: ['Previous season audio', 'The theme music of the season before'],
@@ -40,7 +44,9 @@
         skipdb: ['SkipDB', 'Online database of intros and credits'],
         server_markers: ['Server markers', 'Markers a server made itself'],
         server_markers_imported: ['Imported markers', 'Markers a server plugin copied from an online database'],
-        user: ['Your times', 'Times you set by hand'],
+        user: ['Your times', 'Times you set by hand', 'your times'],
+        // Not a source that answers: a marker kept from the file this one replaced (markers.carry_over).
+        carried_over: ['Replaced file', 'Markers kept from the file this one replaced', 'the file it replaced'],
     };
     const SOURCE_ORDER = ['season_audio', 'season_audio_previous', 'chapters', 'credits_text', 'theintrodb', 'introdb',
         'skipdb', 'server_markers', 'server_markers_imported', 'user'];
@@ -3349,6 +3355,14 @@
         return (SOURCES[row.source] || [row.source])[0];
     }
 
+    // Whether a source's answer agrees with a decided span, judged on the edge the decision judges it on: the end of
+    // an intro or recap, the start of credits or a preview, with markers.decide's tolerance for each (change both).
+    function agreement(row, m, dur) {
+        const byEnd = START_TYPES.indexOf(row.type) !== -1;
+        const gap = Math.abs(byEnd ? segmentEnd(row, dur) - segmentEnd(m, dur) : row.start_ms - m.start_ms);
+        return { agrees: gap <= (byEnd ? INTRO_END_TOLERANCE_MS : CREDITS_START_TOLERANCE_MS), gap: gap };
+    }
+
     // What the decision did with a candidate, in the words of the "How it was decided" card.
     function suggestionStatus(row, dur) {
         if (/earlier file/i.test(row.detail || '')) return 'Not used';
@@ -3361,9 +3375,8 @@
             if (start && end) return 'Used for the credits start and end';
             return start ? 'Used for the credits start' : end ? 'Used for the credits end' : 'Used';
         }
-        const gap = Math.abs(row.start_ms - m.start_ms);
-        const agrees = gap <= (START_TYPES.indexOf(row.type) !== -1 ? 5000 : 10000);
-        return agrees ? 'Used' : `Not used: ${Math.round(gap / 1000)} s from the decision`;
+        const match = agreement(row, m, dur);
+        return match.agrees ? 'Agrees with the decision' : `Not used: ${Math.round(match.gap / 1000)} s from the decision`;
     }
 
     // The stored evidence of one marker type that carries times, in the order of the "How it was decided" card.
@@ -3390,18 +3403,18 @@
         });
     }
 
-    // Puts a candidate's times in one span through the same path as typing them. A start-only candidate keeps the end.
+    // Puts a candidate's times in one span through the same path as typing them. A candidate with no end runs to the
+    // end of the file.
     function pickSuggestion(type, index, cand) {
         const dur = duration();
         const m = state.adjust.model[type];
         const span = m.sections ? m.sections[index] : m;
         state.adjust.suggest = null;
         if (m.sections) m.sel = index;
-        if (cand.end !== null) {
-            const lastSpan = !m.sections || index === m.sections.length - 1;
-            span.toEnd = TO_END_TYPES.indexOf(type) !== -1 && lastSpan && cand.end >= dur - END_OF_FILE_MS;
-            if (!span.toEnd) setEdge(type, 'end', cand.end, span);
-        }
+        const end = cand.end === null ? dur : cand.end;
+        const lastSpan = !m.sections || index === m.sections.length - 1;
+        span.toEnd = TO_END_TYPES.indexOf(type) !== -1 && lastSpan && end >= dur - END_OF_FILE_MS;
+        if (!span.toEnd) setEdge(type, 'end', end, span);
         setEdge(type, 'start', cand.start, span);
         if (!span.toEnd && span.end <= span.start) setEdge(type, 'end', dur, span);
     }
@@ -3481,19 +3494,19 @@
             return { icon: 'used', text: extra.concat([`Used for the ${TYPE_WORDS[row.type]}`]).join(' · ') };
         }
         if (m) {
-            const gap = Math.abs(row.start_ms - m.start_ms);
-            const agrees = gap <= (START_TYPES.indexOf(row.type) !== -1 ? 5000 : 10000);
+            const match = agreement(row, m, dur);
+            const agrees = match.agrees;
             // "the season audio", "the chapters", but "SkipDB" for a database and "your times" for the user's own.
             const who = (m.decided_by || []).map(function (s) {
-                const name = (SOURCES[s] || [s])[0];
-                if (s === 'user') return 'your times';
-                return /DB$/.test(name) ? name : `the ${name.toLowerCase()}`;
+                const info = SOURCES[s] || [s];
+                if (info[2]) return info[2];
+                return /DB$/.test(info[0]) ? info[0] : `the ${info[0].toLowerCase()}`;
             });
             return {
                 icon: agrees ? 'used' : 'warn',
                 text: extra.concat([agrees
                     ? `Agrees with ${joinWith(who, 'and') || 'the decision'}, so ${who.length === 1 ? 'that answer is' : 'those answers are'} kept`
-                    : `${Math.round(gap / 1000)} s from the decision, so not used`]).join(' · '),
+                    : `${Math.round(match.gap / 1000)} s from the decision, so not used`]).join(' · '),
             };
         }
         return { icon: 'none', text: extra.concat(['Not used']).join(' · ') };
