@@ -51,6 +51,7 @@ from .settings_manager import get_settings_manager
 from .webhooks import (
     _add_history_entry,
     _authenticate_webhook,
+    _normalise_path,
     _validate_webhook_delay,
     create_vendor_webhook_job,
     record_server_contact,
@@ -257,10 +258,11 @@ def _canonicalize_path(remote_path: str, server_config: ServerConfig | None) -> 
     (e.g. Sonarr/Radarr payloads) — the dispatcher's ownership
     resolver will still match if the path is already local.
     """
+    path = _normalise_path(remote_path)
     if not server_config or not server_config.path_mappings:
-        return remote_path
-    candidates = apply_path_mappings(remote_path, server_config.path_mappings)
-    return candidates[0] if candidates else remote_path
+        return path
+    candidates = apply_path_mappings(path, server_config.path_mappings)
+    return _normalise_path(candidates[0]) if candidates else path
 
 
 def _resolve_to_canonical_paths(

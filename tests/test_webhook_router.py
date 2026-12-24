@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.web import webhooks as wh
+from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 SHARED_FLASK_APP = True
@@ -1372,3 +1374,36 @@ class TestPerServerUrlMatrix:
         assert response.status_code == 202, response.get_data(as_text=True)
         assert response.get_json()["status"] == "ignored"
         proc.assert_not_called()
+
+
+_DOT_DOT_PATHS = {
+    "dot-dot": ("/media/movies/../../srv/other/x.mkv", "/srv/other/x.mkv"),
+    # Backslashes become slashes before the path is normalised, so these dots are collapsed too.
+    "backslash-dot-dot": ("/media/movies/a\\..\\..\\..\\srv\\x.mkv", "/srv/x.mkv"),
+}
+
+
+@pytest.mark.parametrize(("sent", "opened"), _DOT_DOT_PATHS.values(), ids=_DOT_DOT_PATHS.keys())
+@pytest.mark.parametrize(
+    ("url", "body"),
+    [
+        ("/api/webhooks/incoming", lambda path: {"path": path}),
+        ("/api/webhooks/server/emby-1", lambda path: {"path": path}),
+        (
+            "/api/webhooks/incoming",
+            lambda path: {"eventType": "Download", "movie": {"title": "X"}, "movieFile": {"path": path}},
+        ),
+        ("/api/webhooks/custom", lambda path: {"file_path": path}),
+    ],
+    ids=["incoming", "per-server", "incoming-radarr", "custom"],
+)
+def test_a_webhook_path_cannot_climb_out_of_a_library(client, auth_headers, sent, opened, url, body):
+    """The path checked against the libraries is the one the job opens, so ``..`` can't pass as inside a library."""
+    _seed_servers([_server("emby-1", "emby", "Emby", "a", "/media/movies")])
+
+    client.post(url, headers={**auth_headers, "Content-Type": "application/json"}, data=json.dumps(body(sent)))
+
+    stored = [p for job in get_job_manager().get_all_jobs() for p in job.config.get("webhook_paths") or []]
+    assert [p for p in stored if p.startswith("/media/movies")] == []
+    queued = [p for batch in wh._pending_batches.values() for p in batch.get("file_paths") or []]
+    assert set(stored + queued) <= {opened}

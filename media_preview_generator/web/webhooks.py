@@ -22,6 +22,7 @@ from loguru import logger
 
 from ..processing.retry_queue import retry_policy
 from ..shutdown import is_shutting_down
+from ..utils import sanitize_path
 from .auth import api_token_required, tokens_match, validate_token
 from .jobs import Job, JobStatus, get_job_manager, incoming_job_priority
 from .settings_manager import get_settings_manager
@@ -559,7 +560,7 @@ def create_vendor_webhook_job(
         delay: Initial wait in seconds; defaults to the global webhook delay.
     """
     safe_source = str(source or "vendor").strip().lower() or "vendor"
-    canonical_path = (canonical_path or "").strip()
+    canonical_path = _normalise_path(canonical_path)
     if not canonical_path:
         return None
 
@@ -687,11 +688,26 @@ def create_vendor_webhook_job(
     return job.id
 
 
+def _normalise_path(path: object) -> str:
+    """A webhook's path with forward slashes and no ``.`` or ``..`` parts; "" when there's no usable path.
+
+    Every path a webhook sends goes through here before ownership is checked, and the result is the path that is
+    opened. Backslashes become slashes first, or ``..\\..`` from a Windows-style path would survive normalising.
+
+    Args:
+        path: The path as sent.
+    """
+    text = str(path or "").strip().replace("\\", "/")
+    if not text or "\0" in text:
+        return ""
+    return sanitize_path(text).replace("\\", "/")
+
+
 def _combine_path(base_path: str, relative_path: str) -> str:
     """Combine base and relative paths into a normalized absolute-ish path."""
     if not base_path or not relative_path:
         return ""
-    return os.path.normpath(os.path.join(base_path, relative_path)).replace("\\", "/")
+    return _normalise_path(os.path.join(base_path, relative_path))
 
 
 def _extract_radarr_file_path(payload: dict) -> str:
@@ -714,8 +730,8 @@ def _dedupe_normalised_paths(paths: list[str]) -> list[str]:
     for raw in paths:
         if not raw:
             continue
-        normalised = os.path.normpath(raw).replace("\\", "/")
-        if normalised in seen:
+        normalised = _normalise_path(raw)
+        if not normalised or normalised in seen:
             continue
         seen.add(normalised)
         out.append(normalised)
@@ -1111,8 +1127,8 @@ def _schedule_webhook_job(
     """
     safe_source = str(source or "unknown")
     safe_title = str(title or "Unknown")
-    normalized_input_path = str(file_path or "").strip()
-    if not normalized_input_path:
+    normalized_path = _normalise_path(file_path)
+    if not normalized_path:
         logger.warning(
             "Webhook from {}: ignored {!r}: the payload didn't carry a file path. "
             "Other webhooks from this source are still being processed. "
@@ -1128,7 +1144,6 @@ def _schedule_webhook_job(
     # are never silently shortened by the scheduler.
     delay = _effective_webhook_delay(delay)
     debounce_key = _debounce_key(safe_source, server_id)
-    normalized_path = os.path.normpath(normalized_input_path).replace("\\", "/")
     basename = os.path.basename(normalized_path)
     b_sid, b_sname, b_stype = _resolve_webhook_server_context(server_id)
 
@@ -2424,8 +2439,8 @@ def _extract_custom_paths(data: dict) -> list[str]:
     seen: set[str] = set()
     unique: list[str] = []
     for p in raw_paths:
-        normalized = os.path.normpath(p).replace("\\", "/")
-        if normalized not in seen:
+        normalized = _normalise_path(p)
+        if normalized and normalized not in seen:
             seen.add(normalized)
             unique.append(normalized)
     return unique
