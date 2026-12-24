@@ -2446,6 +2446,13 @@ main {
     padding-bottom: 2rem;
 }
 
+/* Reduced motion, for every page: nothing pulses, slides or scrolls smoothly. Progress spinners keep turning, because a
+ * still one looks like a hang. !important because the page stylesheets that start the motion load after this one. */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { scroll-behavior: auto !important; }
+    *:not(.spinner-border, .spinner-grow, .sm-spin, .autosave-spin), *::before, *::after { animation: none !important; }
+}
+
 /* Phone menu: the Account & help rows, notifications and the pinned Logout / version foot are in overlays.css. */
 @media (max-width: 1199.98px) {
     #navbarNav.offcanvas .offcanvas-body {

@@ -246,7 +246,7 @@ body.modal-open .toast-container { top: 64px; bottom: auto !important; }
     .toast-container { width: 100%; padding: 8px !important; bottom: env(safe-area-inset-bottom) !important; }
     body.modal-open .toast-container { top: 0; }
 }
-@media (prefers-reduced-motion: reduce) { .ov-modal .modal-dialog, .toast { transition: none; } .ov-skel { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .ov-modal .modal-dialog, .toast { transition: none; } }
 
 /* ---- job details ---- */
 #logsModal .modal-dialog { max-width: 1120px; }

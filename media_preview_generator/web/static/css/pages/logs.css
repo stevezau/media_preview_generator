@@ -157,7 +157,6 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 }
 /* A near-black slab on the light page is the harshest jump in the app; use a softened slate terminal instead. */
 html[data-bs-theme="light"] #logContainer { --log-bg: #1e293b; --log-text: #cbd5e1; --log-faint: #94a3b8; --log-muted: #cbd5e1; }
-@media (prefers-reduced-motion: reduce) { #liveIndicator .live-dot { animation: none; } }
 
 @media (pointer: coarse) {
     .log-search input { height: 44px; padding-right: 100px; }
