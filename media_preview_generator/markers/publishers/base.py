@@ -236,8 +236,9 @@ class DatabaseBusyError(PublishError):
     """
 
 
-# What a busy database's message promises when nothing retries the file sooner (the Inspector's publish, a check), and
-# what a job that queues the file's retry says instead.
+# What a write that couldn't happen this time promises when nothing retries the file sooner: a busy database (the
+# Inspector's publish, a check), or an item whose files changed under the write. ``RETRY_SOON`` is what a job that queues
+# a busy file's retry says instead.
 NEXT_RUN = "trying again on the next job"
 RETRY_SOON = "this job tries again in a few minutes"
 # Plex database nodes released before this wording still send it.

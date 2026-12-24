@@ -2331,9 +2331,7 @@ class LocalPlexDb(PlexDatabase):
             tag_id = self._marker_tag_id(conn)
             fresh = self._item_parts(conn, rating_key)
             if not _same_files(fresh, parts):
-                raise PublishError(
-                    "Plex changed this item's files while this app was writing; trying again on the next job"
-                )
+                raise PublishError(f"Plex changed this item's files while this app was writing; {NEXT_RUN}")
             plan, siblings = self._plans(
                 conn,
                 rating_key,
