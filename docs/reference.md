@@ -222,9 +222,10 @@ belong to worker groups. Each `gpu_config` entry has:
 ### Other processing settings
 
 These are the top-level keys `POST /api/settings` accepts, besides `frame_reuse`, `markers` and the webhook keys
-(see [Webhook settings](#webhook-settings)). Other keys are ignored. The Plex connection keys (`plex_url`, `plex_token`,
-`plex_name`, `plex_verify_ssl`, `plex_config_folder`, `media_path`, `plex_videos_path_mapping`,
-`plex_local_videos_path_mapping`, `path_mappings`) are written to the first Plex server.
+(see [Webhook settings](#webhook-settings)). Other keys are ignored. `plex_url`, `plex_token`, `plex_verify_ssl`,
+`plex_config_folder`, `selected_libraries`, `path_mappings` and `exclude_paths` are written to the first Plex server.
+`plex_name`, `media_path`, `plex_videos_path_mapping` and `plex_local_videos_path_mapping` are saved as top-level
+settings.
 
 | Setting | Settings page | Default | Description |
 |---------|---------------|---------|-------------|
@@ -1226,8 +1227,9 @@ Current settings. Secrets are masked as `"****"`.
 }
 ```
 
-The Plex fields, `path_mappings` and `exclude_paths` come from the first Plex server. The response also includes
-`plex_videos_path_mapping`, `plex_local_videos_path_mapping`, `gpu_threads` and `ffmpeg_threads`. `incoming_job_priority`
+`plex_url`, `plex_token`, `plex_verify_ssl`, `plex_config_folder`, `selected_libraries`, `path_mappings` and
+`exclude_paths` come from the first Plex server. The response also includes `plex_videos_path_mapping`,
+`plex_local_videos_path_mapping`, `gpu_threads` and `ffmpeg_threads`. `incoming_job_priority`
 is `1` (high), `2` (normal) or `3` (low). `path_mappings[].remote_prefix` is the key for Plex, Emby and Jellyfin.
 
 On a worker group with exactly one member, `worker_groups` also shows that member's `resource`, `device`, `count` and
