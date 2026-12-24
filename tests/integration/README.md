@@ -47,19 +47,18 @@ The persisted volumes keep Plex's library, Emby's auto-seeded admin and Jellyfin
 
 ```bash
 ./tests/integration/record-cassettes.sh           # only missing
-./tests/integration/record-cassettes.sh --clean   # drop all + re-record
+./tests/integration/record-cassettes.sh --clean   # drop + re-record what this script records
 ```
 
-Reads `servers.env`, exports the env vars the cassette tests expect,
-runs `pytest --record-mode=once` against the three `test_servers_*_vcr`
-modules. Cassettes are scrubbed at record time (see
-`tests/helpers/vcr_scrub.py`) and
-land under `tests/cassettes/`.
+Reads `servers.env`, exports the env vars the cassette tests expect, and runs `pytest --record-mode=once` against the
+three `test_servers_*_vcr` modules. The other cassettes are recorded on servers of your own (see
+`tests/cassettes/README.md`); `--clean` leaves them alone. Cassettes are scrubbed at record time (see
+`tests/helpers/vcr_scrub.py`) and land under `tests/cassettes/`.
 
-After recording, verify no auth tokens leaked:
+The script ends by checking that no token reached a cassette. To run that check on its own:
 
 ```bash
-grep -rE '(X-Plex-Token|X-Emby-Token):' tests/cassettes | grep -v FAKE_ || echo OK
+pytest -m tooling --no-cov tests/integration/test_cassettes_hold_no_tokens.py
 ```
 
 Then commit the cassettes alongside the test changes that needed them.
@@ -67,12 +66,16 @@ Then commit the cassettes alongside the test changes that needed them.
 ## Running the integration suite
 
 ```bash
-pytest -m integration --no-cov tests/integration/
+pytest -m integration -n 0 --no-cov tests/integration/
 ```
 
 The integration tests are excluded from the default `pytest` run
 (which covers the fast unit suite) — they only fire when the marker is
-selected.
+selected. A test whose server isn't set up is skipped; set `REQUIRE_LIVE_SERVERS=1` to fail it instead. Run them
+serially (`-n 0`): many tests publish for the same films on the same servers.
+
+The server images are pinned to exact versions in `docker-compose.test.yml`. Nothing proposes updates for them, so
+raise a version there by hand.
 
 ## Tear-down
 

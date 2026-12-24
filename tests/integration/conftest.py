@@ -29,10 +29,9 @@ Explicit invocations:
 * ``pytest --no-cov tests/integration/`` — collects the whole directory but
   selects 0 (default ``-m`` filter still applies).  Confirms no ImportError.
 
-If you ever see ``no tests collected`` from an explicit
-``-m integration`` invocation, the most likely cause is a missing
-``servers.env`` triggering a session-scoped ``pytest.skip`` in this
-file (see ``servers_env`` fixture below) — bring the docker stack up.
+A test skips when a server, its credentials or the media isn't there. Set
+``REQUIRE_LIVE_SERVERS=1`` to make that a failure instead, so a green run
+proves every server (see ``skip_or_fail``).
 
 Note for tooling (mutmut, etc.): this directory should be excluded by
 default; mutating live-container code paths is meaningless and slow.
@@ -42,9 +41,11 @@ documents the ``integration`` marker explicitly.
 
 from __future__ import annotations
 
+import os
 import shutil
 import struct
 from pathlib import Path
+from typing import NoReturn
 from unittest.mock import MagicMock
 
 import pytest
@@ -108,42 +109,43 @@ def _parse_env(path: Path) -> dict[str, str]:
     return out
 
 
+def skip_or_fail(reason: str) -> NoReturn:
+    """Skip the test because the live stack lacks something, or fail it when ``REQUIRE_LIVE_SERVERS=1``."""
+    if os.environ.get("REQUIRE_LIVE_SERVERS") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
+def server_credentials(servers_env: dict[str, str], server: str, *names: str) -> dict[str, str]:
+    """The ``<server>_<name>`` keys of ``servers.env``; without any of them the server wasn't set up."""
+    keys = [f"{server}_{name}" for name in names]
+    missing = [key for key in keys if not servers_env.get(key)]
+    if missing:
+        skip_or_fail(f"{server} was not set up: {', '.join(missing)} missing from {SERVERS_ENV.name}")
+    return {key: servers_env[key] for key in keys}
+
+
 @pytest.fixture(scope="session")
 def servers_env() -> dict[str, str]:
     """All keys from ``tests/integration/servers.env``."""
     if not SERVERS_ENV.exists():
-        pytest.skip(f"{SERVERS_ENV} not found — run `python tests/integration/setup_servers.py --server emby` first")
+        skip_or_fail(f"{SERVERS_ENV} not found — run ./tests/integration/up.sh first")
     return _parse_env(SERVERS_ENV)
 
 
 @pytest.fixture(scope="session")
 def emby_credentials(servers_env: dict[str, str]) -> dict[str, str]:
-    """Captured Emby credentials, or skip if Emby wasn't configured."""
-    needed = ("EMBY_URL", "EMBY_SERVER_ID", "EMBY_ACCESS_TOKEN", "EMBY_USER_ID")
-    missing = [k for k in needed if not servers_env.get(k)]
-    if missing:
-        pytest.skip(f"Emby credentials missing: {missing}")
-    return {k: servers_env[k] for k in needed}
+    return server_credentials(servers_env, "EMBY", "URL", "SERVER_ID", "ACCESS_TOKEN", "USER_ID")
 
 
 @pytest.fixture(scope="session")
 def plex_credentials(servers_env: dict[str, str]) -> dict[str, str]:
-    """Captured Plex credentials, or skip if Plex wasn't configured."""
-    needed = ("PLEX_URL", "PLEX_SERVER_ID", "PLEX_ACCESS_TOKEN")
-    missing = [k for k in needed if not servers_env.get(k)]
-    if missing:
-        pytest.skip(f"Plex credentials missing: {missing}")
-    return {k: servers_env[k] for k in needed}
+    return server_credentials(servers_env, "PLEX", "URL", "SERVER_ID", "ACCESS_TOKEN")
 
 
 @pytest.fixture(scope="session")
 def jellyfin_credentials(servers_env: dict[str, str]) -> dict[str, str]:
-    """Captured Jellyfin credentials, or skip if Jellyfin wasn't configured."""
-    needed = ("JELLYFIN_URL", "JELLYFIN_SERVER_ID", "JELLYFIN_ACCESS_TOKEN")
-    missing = [k for k in needed if not servers_env.get(k)]
-    if missing:
-        pytest.skip(f"Jellyfin credentials missing: {missing}")
-    return {k: servers_env[k] for k in needed}
+    return server_credentials(servers_env, "JELLYFIN", "URL", "SERVER_ID", "ACCESS_TOKEN")
 
 
 @pytest.fixture(scope="session")
@@ -153,14 +155,10 @@ def jellyfin_config_dir(servers_env: dict[str, str]) -> str:
     Written by setup_servers.py as ``JELLYFIN_CONFIG_DIR`` (the bind-mount's
     ``data/`` subdir). The off-media test writes trickplay into its
     ``data/trickplay/`` and reads the plugin-installed Jellyfin from it, so the
-    dir must exist and be writable by this process. Skips cleanly otherwise."""
-    import os as _os
-
-    path = servers_env.get("JELLYFIN_CONFIG_DIR", "")
-    if not path:
-        pytest.skip("JELLYFIN_CONFIG_DIR not in servers.env (needs the 10.11 bind-mount harness)")
-    if not (_os.path.isdir(path) and _os.access(path, _os.W_OK)):
-        pytest.skip(f"Jellyfin config dir not writable by this process: {path}")
+    dir must exist and be writable by this process."""
+    path = server_credentials(servers_env, "JELLYFIN", "CONFIG_DIR")["JELLYFIN_CONFIG_DIR"]
+    if not (os.path.isdir(path) and os.access(path, os.W_OK)):
+        skip_or_fail(f"Jellyfin config dir not writable by this process: {path}")
     return path
 
 
@@ -169,7 +167,7 @@ def media_root() -> Path:
     """Local path to the synthetic test fixtures (mounted into containers)."""
     media_dir = HERE / "media"
     if not media_dir.exists():
-        pytest.skip(f"{media_dir} missing — run ./tests/integration/generate_test_media.sh")
+        skip_or_fail(f"{media_dir} missing — run ./tests/integration/generate_test_media.sh")
     return media_dir
 
 

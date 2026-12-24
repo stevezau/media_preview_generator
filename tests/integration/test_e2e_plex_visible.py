@@ -34,7 +34,7 @@ from media_preview_generator.processing.multi_server import (
     process_canonical_path,
 )
 from media_preview_generator.servers import ServerRegistry
-from tests.integration.conftest import BIF_MAGIC, JPEG_SOI
+from tests.integration.conftest import BIF_MAGIC, JPEG_SOI, skip_or_fail
 
 # Plex's docker-compose container name + the in-container config dir.
 PLEX_CONTAINER = "previews-test-plex"
@@ -129,7 +129,7 @@ class TestPlexServesPublishedBif:
         try:
             subprocess.run(["docker", "ps", "-q", "-f", f"name={PLEX_CONTAINER}"], check=True, capture_output=True)
         except (subprocess.CalledProcessError, FileNotFoundError):
-            pytest.skip(f"docker / {PLEX_CONTAINER} not available")
+            skip_or_fail(f"docker / {PLEX_CONTAINER} not available")
 
         canonical = str(media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv")
 
