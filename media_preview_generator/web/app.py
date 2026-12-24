@@ -820,9 +820,7 @@ def create_app(config_dir: str | None = None) -> Flask:
         # an independent manual hold and correcting missed boundaries.
         schedule_manager.apply_quiet_hours(sm.get("quiet_hours") or {}, drain=False)
     except Exception:
-        from loguru import logger as _qh_logger
-
-        _qh_logger.exception("Could not apply the Pause schedule on startup")
+        logger.exception("Could not apply the Pause schedule on startup")
 
     # Register blueprints
     # Importing webhook_router registers its routes onto webhooks_bp.
