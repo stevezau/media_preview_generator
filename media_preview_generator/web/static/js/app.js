@@ -477,15 +477,15 @@ function connectSocket() {
     socket = io('/jobs', {
         transports: ['polling'],
         reconnection: true,
-        reconnectionAttempts: 10,
         reconnectionDelay: 1000
     });
 
     socket.on('connect', function() {
-        // Reload data on reconnect to get current state
+        // Nothing sent while the page was disconnected is sent again, so everything an event would change is read here.
         loadJobs();
         loadWorkerStatuses();
         loadJobStats();
+        loadProcessingState();
     });
 
     socket.on('connect_error', function(error) {
