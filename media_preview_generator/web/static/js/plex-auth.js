@@ -5,6 +5,10 @@
  * Opens a popup window for user to authenticate with plex.tv. Depends on app.js: apiGet, apiPost.
  */
 
+// Sign-in keeps polling through a dropped answer or two, and stops with the reason after this many in a row
+// (about 5 s of the app not answering at the 1 s poll).
+const PLEX_PIN_MAX_FAILURES = 5;
+
 class PlexAuth {
     constructor(options = {}) {
         this.pollInterval = options.pollInterval || 1000;
@@ -35,10 +39,11 @@ class PlexAuth {
 
     /**
      * Open the Plex authentication popup window.
-     * @param {string} authUrl - The plex.tv auth URL
+     * @param {string} [authUrl] - The plex.tv auth URL; omitted: an empty window to point there later.
      * @returns {Window}
+     * @throws {Error} When the browser blocked the window.
      */
-    openAuthWindow(authUrl) {
+    openAuthWindow(authUrl = '') {
         const width = 600;
         const height = 700;
         const left = (window.screen.width - width) / 2;
@@ -51,6 +56,9 @@ class PlexAuth {
             'menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes'
         );
 
+        if (!this.popup) {
+            throw new Error('Your browser blocked the Plex sign-in window. Allow pop-ups for this page, then sign in again.');
+        }
         return this.popup;
     }
 
@@ -62,6 +70,7 @@ class PlexAuth {
     pollForToken(pinId) {
         return new Promise((resolve, reject) => {
             const startTime = Date.now();
+            let failures = 0;
 
             const poll = async () => {
                 // Check if timeout exceeded
@@ -74,12 +83,13 @@ class PlexAuth {
                 // Check if popup was closed
                 if (this.popup && this.popup.closed) {
                     this.cleanup();
-                    reject(new Error('Plex sign-in cancelled'));
+                    reject(Object.assign(new Error('Plex sign-in cancelled'), { cancelled: true }));
                     return;
                 }
 
                 try {
                     const result = await this.checkPin(pinId);
+                    failures = 0;
 
                     if (result.authenticated) {
                         this.cleanup();
@@ -95,8 +105,13 @@ class PlexAuth {
                         return;
                     }
                 } catch (error) {
-                    // Continue polling on network errors
                     console.warn('Poll error:', error);
+                    failures += 1;
+                    if (failures >= PLEX_PIN_MAX_FAILURES) {
+                        this.cleanup();
+                        reject(error);
+                        return;
+                    }
                 }
 
                 // Continue polling
@@ -127,24 +142,20 @@ class PlexAuth {
      */
     async login() {
         try {
-            // Step 1: Request PIN
+            // Opened before the first request, while the browser still counts it as the user's click.
+            const popup = this.openAuthWindow();
             const pinData = await this.requestPin();
-            console.log('PIN created:', pinData.id);
+            if (!popup.closed) popup.location.href = pinData.auth_url;
 
-            // Step 2: Open popup
-            this.openAuthWindow(pinData.auth_url);
-
-            // Step 3: Poll for token
             const token = await this.pollForToken(pinData.id);
-            console.log('Authentication successful');
-
-            this.onSuccess(token);
+            await this.onSuccess(token);
             return token;
 
         } catch (error) {
+            this.cleanup();
             console.error('Plex auth error:', error);
 
-            if (error.message === 'Plex sign-in cancelled') {
+            if (error.cancelled) {
                 this.onCancel();
             } else {
                 this.onError(error);
