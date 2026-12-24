@@ -251,7 +251,9 @@
         document.getElementById('folderPickerBreadcrumb').innerHTML = '';
         _loadPath(initialPath || '/');
         _syncChrome();
-        const modal = new bootstrap.Modal(document.getElementById(MODAL_ID));
-        modal.show();
+        const modalEl = document.getElementById(MODAL_ID);
+        // Browse is often pressed inside another dialog, which would otherwise keep the keyboard.
+        _pauseUnderlyingFocusTraps(modalEl);
+        bootstrap.Modal.getOrCreateInstance(modalEl).show();
     };
 })();
