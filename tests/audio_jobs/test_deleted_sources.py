@@ -60,6 +60,19 @@ def test_explicit_deleted_source_settles_existing_retry_without_analysis(lifecyc
     assert lifecycle.analyses == []
 
 
+@pytest.mark.parametrize("sender", ["sonarr", "radarr", "sportarr"])
+def test_every_sender_that_names_the_files_it_replaced_is_deletion_evidence(lifecycle: Lifecycle, sender):
+    path = lifecycle.add_file("replaced.mkv")
+    Path(path).unlink()
+    deletion(lifecycle, [path], source=sender)
+
+    parent = start_sender(lifecycle, path)
+
+    assert parent.status is JobStatus.COMPLETED
+    assert parent.progress.outcome[job.SOURCE_GONE] == 1
+    assert lifecycle.children(parent) == []
+
+
 @pytest.mark.parametrize("evidence", ["none", "wrong-server", "other-path", "untrusted-source"])
 def test_unknown_missing_sources_keep_their_failure_and_retry(lifecycle: Lifecycle, evidence):
     path = lifecycle.add_file("missing.mkv")
