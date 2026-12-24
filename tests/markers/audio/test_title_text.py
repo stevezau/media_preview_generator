@@ -198,6 +198,28 @@ class TestNameShownAt:
         path = f"/tv/Show/Season 02/Show - S02E03 - {name}.mkv"
         assert bool(title_text.name_shown_at([card], path).episode) is shown
 
+    @pytest.mark.parametrize(
+        ("file", "card", "shown"),
+        [
+            ("Black Mirror - S02E03 - The Waldo Moment Bluray-1080p", ["The Waldo Moment"], True),
+            ("Black Mirror - S02E03 - The Waldo Moment WEBDL-1080p Proper", ["The Waldo Moment"], True),
+            ("Black Mirror (2011) - s02e03 - The Waldo Moment", ["The Waldo Moment"], True),
+            ("Black.Mirror.S02E03.The.Waldo.Moment.1080p.BluRay.x264-GRP", ["The Waldo Moment"], True),
+            ("Black.Mirror.S02E01.Be.Right.Back.INTERNAL.HDTV.x264-GRP", ["Be Right Back"], True),
+            ("black_mirror_s02e03_the_waldo_moment_720p", ["The Waldo Moment"], True),
+            ("Black Mirror S02E03E04 The Waldo Moment {edition-x}", ["The Waldo Moment"], True),
+            ("Show - S01E04 - The Web [WEBDL-1080p]", ["The Web"], True),
+            ("Show - S01E04 - A Proper Gentleman HDTV-720p", ["A Proper Gentleman"], True),
+            ("The.Simpsons.S06E13.And.Maggie.Makes.Three.1080p.WEB.h264-GRP", ["Maggie"], False),
+            ("Show.S02E07.Episode.7.1080p.WEB.h264-GRP", ["Episode 7"], False),
+            ("Black.Mirror.S02E03.1080p.BluRay.x264-GROUPNAME", ["BluRay"], False),
+        ],
+    )
+    def test_the_episodes_name_is_told_however_the_file_is_named(self, file, card, shown):
+        """Black Mirror S02E03 without brackets around its quality: the card was no longer most of the name."""
+        path = f"/tv/Show/Season 02/{file}.mkv"
+        assert bool(title_text.name_shown_at([card], path).episode) is shown
+
     RESIDENT = "/tv/The Resident (2018)/Season 05/The Resident (2018) - S05E12 - Now You See Me.mkv"
     SHOWS = ("911lonestar", "thecleaninglady", "lost", "resident", "theresident", "joemillionaire")
 

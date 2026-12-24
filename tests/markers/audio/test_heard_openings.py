@@ -674,6 +674,43 @@ class TestKnownTitles:
             _know(store, paths[episode - 1], (0.0, 40.0))
         assert _intro(store, paths[0]) == found
 
+    @pytest.mark.parametrize(
+        ("pieces_s", "known", "found"),
+        [
+            (((0, 10), (24, 32)), (2, 3), [(0, 18)]),
+            (((4, 14), (24, 32)), (2, 3), [(0, 18)]),
+            (((0, 10), (24, 32)), (2,), []),
+            (((0, 10), (18, 26)), (2, 3), []),
+            (((0, 10), None, (24, 32)), (2, 3), []),
+            (((24, 32), (0, 10)), (2, 3), []),
+        ],
+        ids=["clips", "clips-after-a-shorter-start", "one-other", "without-their-end", "a-scene-between", "end-first"],
+    )
+    def test_titles_played_straight_through_where_others_have_clips(self, store, episodes, pieces_s, known, found):
+        """Top Gear S22E02: the titles without the clips from the episode that the others have in their middle."""
+        paths, titles = episodes(*SIX), noise(TITLES, pts(32.0))
+
+        def points(path: str) -> np.ndarray:
+            body, episode = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS), paths.index(path) + 1
+            if episode == 1:
+                at = 0
+                for piece in pieces_s:
+                    if piece is not None:
+                        part = titles[pts(piece[0]) : pts(piece[1])]
+                        body[at : at + len(part)] = part
+                    at += pts(8.0) if piece is None else len(part)
+            elif episode in (2, 3):
+                body[: len(titles)] = titles
+                clips = pts(14.0), pts(24.0)
+                body[slice(*clips)] = noise(100 + episode, clips[1] - clips[0])
+            return body
+
+        _fingerprint(store, paths, points)
+        _answers(store, paths[0])
+        for episode in known:
+            _know(store, paths[episode - 1], (0.0, 32.0))
+        assert _intro(store, paths[0]) == found
+
     def test_titles_others_have_with_a_recap_start_where_they_are_heard(self, store, episodes):
         """Warrior S03E03: two episodes' intros start with a recap, so this file could open inside those."""
         paths = episodes(*SIX)

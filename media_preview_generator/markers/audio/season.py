@@ -17,6 +17,7 @@ from __future__ import annotations
 import errno
 import functools
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -133,9 +134,10 @@ if TYPE_CHECKING:
 # on screen, which may stand beside a channel's mark or have one letter misread, at the file's start or after a scene, and
 # v18 most of a long name read as the name, and an opening listed from its title card on read to where that ends, and v19
 # the frames of titles read that people list elsewhere, and v20 titles told by their pictures, and a promo that names
-# other shows too no longer the titles, and v21 the show's name read where an intro is listed after 35% of the file):
-# stored with its answers, so a change to any of them is decided again.
-SEASON_AUDIO_VERSION = 21
+# other shows too no longer the titles, and v21 the show's name read where an intro is listed after 35% of the file, and
+# v22 the episode's name told however its file is named): stored with its answers, so a change to any of them is decided
+# again.
+SEASON_AUDIO_VERSION = 22
 # What a pair's cached runs are versioned by (with the speeds, below): the runs themselves (``season_pair_runs``) last
 # changed with season audio v9, so the pairs matched since stay cached through v11's new picking rules. Bump it with any
 # change to what a pair's runs are.
@@ -250,6 +252,9 @@ MIN_KNOWN_TITLES_S = 6.0
 KNOWN_TITLES_SHARE = 0.5
 THEIR_END_TOLERANCE_S = 2.0
 OPENS_INSIDE_SHARE = 0.25
+# And in a file that plays them without the clips others have in their middle (:func:`_without_their_middle`): how soon
+# their end must follow what it plays of them before.
+STRAIGHT_ON_S = 2.0
 # Where not even that finds an intro, the season's other intros are looked for by their pictures
 # (:func:`pictured_titles`): the nearest this many, from this long before the earliest of them starts to this long after
 # the last ends. Of 83 episodes without an intro in seasons that have some, 46 got one by its sound and 5 more by its
@@ -2563,11 +2568,12 @@ def _compared_with_known_titles(ctx: PipelineContext, rec: FileRecord) -> _Known
     if len(known) < MIN_SEASON_OPENINGS:
         return _KnownTitles(len(known), [], [])
     heard: list[tuple[float, float]] = []
-    inside: list[tuple[float, float]] = []
+    told_by_part: list[tuple[float, float]] = []
     ends: list[tuple[float, float]] = []
     only_part_of = 0
     for titles in known.values():
-        runs, titles_s = _longest_in_step(pair_runs(own, titles, MIN_HEARD_RUN_S)), len(titles) * POINT_S
+        shared, titles_s = pair_runs(own, titles, MIN_HEARD_RUN_S), len(titles) * POINT_S
+        runs = _longest_in_step(shared)
         if not runs:
             continue
         heard_s = sum(run.a_end_s - run.a_start_s for run in runs)
@@ -2580,15 +2586,17 @@ def _compared_with_known_titles(ctx: PipelineContext, rec: FileRecord) -> _Known
         if heard_s >= KNOWN_TITLES_SHARE * titles_s:
             found = heard
         elif to_their_end and _opens_inside(runs, titles_s):
-            found, start_s = inside, 0.0
+            found, start_s = told_by_part, 0.0
         else:
             only_part_of += 1
-            continue
+            if (straight := _without_their_middle(shared, titles_s)) is None:
+                continue
+            found, (start_s, end_s) = told_by_part, straight
         if not _mostly_silence(own, IntroSegment(start_s, end_s, 0)):
             found.append((start_s, end_s))
     heard = _without_promo(heard, only_part_of)
     # Some episodes' intros hold a recap before the titles (Warrior): a file opens inside those too.
-    return _KnownTitles(len(known), heard if _where_two_agree(heard) else [*heard, *inside], ends)
+    return _KnownTitles(len(known), heard if _where_two_agree(heard) else [*heard, *told_by_part], ends)
 
 
 def _opens_inside(runs: Sequence[Run], titles_s: float) -> bool:
@@ -2600,6 +2608,18 @@ def _opens_inside(runs: Sequence[Run], titles_s: float) -> bool:
         and end_s <= titles_s + THEIR_END_TOLERANCE_S
         and heard_s >= OPENS_INSIDE_SHARE * end_s
     )
+
+
+def _without_their_middle(shared: Sequence[Run], titles_s: float) -> tuple[float, float] | None:
+    """Where a file plays titles of this length straight through that elsewhere have clips from the episode in their
+    middle (Top Gear): a stretch of theirs, and right after it the one they end with. None when it doesn't, as with a
+    logo or a promo, which is their start only."""
+    for first, last in itertools.permutations(shared, 2):
+        gap_s, theirs_s = last.a_start_s - first.a_end_s, last.b_start_s - first.b_end_s
+        to_their_end = titles_s - last.b_end_s <= THEIR_END_TOLERANCE_S
+        if to_their_end and 0 <= gap_s <= STRAIGHT_ON_S and theirs_s > gap_s + 1:
+            return first.a_start_s, last.a_end_s
+    return None
 
 
 def _ending_as_known_titles(ends: Sequence[tuple[float, float]], listed: tuple[int, int]) -> tuple[int, int] | None:

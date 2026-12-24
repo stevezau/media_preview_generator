@@ -32,9 +32,15 @@ MISREAD_MIN_CHARS = 8
 NAME_SHARE = 0.6
 # Text up this long while the name isn't is a channel's mark ("BBC THREE"). A promo's words come and go with the name.
 MARK_MIN_S = 3.0
-# The name an episode's file gives it, up to its quality ("S02E03 - The Waldo Moment [Bluray-1080p]"), and the fewest
-# letters of it a card must read.
-_EPISODE_NAME = re.compile(r"S\d+E\d+(?:-?E?\d+)* - ([^\[(]+)", re.IGNORECASE)
+# The name an episode's file gives it: what follows its number, up to a bracket or the release's resolution, source or
+# codec, with the words that come just before those ("S02E03 - The Waldo Moment Bluray-1080p",
+# "S02E01.Be.Right.Back.INTERNAL.HDTV.x264").
+_RELEASE = (
+    r"(?:[ ._-]+(?:proper|repack|internal|extended|uncut))*"
+    r"[ ._-]+(?:\d{3,4}[ip]|web-?(?:dl|rip)|blu-?ray|(?:bd|br|dvd|hd)-?rip|[hsp]dtv|remux|[hx][ .]?26[45]|hevc|xvid)"
+    r"(?![a-z0-9])"
+)
+_EPISODE_NAME = re.compile(rf"S\d+E\d+(?:[ ._-]*E\d+|-\d+)*[ ._-]+(.*?)(?={_RELEASE}|[\[({{]|$)", re.IGNORECASE)
 _NUMBERED = re.compile(r"(?:episode|part|chapter)\d+")
 # How a recap's card starts, as :func:`..credits.credit_words.title_key` leaves it, and how long around it the show's
 # name is that card's too: its smaller words fade in later (The Night Agent).
