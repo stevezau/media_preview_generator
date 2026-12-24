@@ -2093,15 +2093,6 @@ figcaption {
   color: var(--text);
 }
 
-/* The tour's captures are cut to one idea each: four wide strips and one nearly square (the webhook
-   steps). Across the picture column the square one would show the app a third to a half larger than
-   the strips and fill the pinned frame top to bottom; narrowed to the strips' scale, it reads as one
-   more card from the same app. */
-.tour-panel--tall .frame {
-  max-width: 32rem;
-  margin-inline: auto;
-}
-
 /* Each tour picture links to the full-size capture, for a closer look. */
 .tour-panel__shot {
   display: block;
