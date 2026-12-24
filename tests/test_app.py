@@ -498,6 +498,34 @@ class TestRequeueInterruptedOnStartup:
         ]
         mock_start_job.assert_not_called()
 
+    def test_a_new_job_kind_with_its_own_runner_is_settled_too(self, monkeypatch):
+        """Only the kind lists name it: its leftovers are settled, and a failure to do so is logged by its name."""
+        from loguru import logger
+
+        monkeypatch.setattr(_app_module, "JOB_KINDS", (*_app_module.JOB_KINDS, "subtitles"))
+        monkeypatch.setattr(_app_module, "SELF_PAUSED_KINDS", _app_module.SELF_PAUSED_KINDS | {"subtitles"})
+        manager = MagicMock()
+        manager.fail_unrevived_interrupted_jobs.side_effect = lambda kind: 1 / (kind != "subtitles")
+        monkeypatch.setattr(_app_module, "get_job_manager", lambda: manager)
+        warnings: list[str] = []
+        sink = logger.add(lambda message: warnings.append(message.record["message"]), level="WARNING")
+
+        try:
+            _app_module._fail_unrevived_own_runner_jobs()
+        finally:
+            logger.remove(sink)
+
+        assert [call.args[0] for call in manager.fail_unrevived_interrupted_jobs.call_args_list] == [
+            "intro_credits",
+            "loudness",
+            "voice",
+            "subtitles",
+        ]
+        assert warnings == [
+            "Couldn't mark the subtitles jobs left over from before the restart as failed (ZeroDivisionError: division "
+            "by zero). They stay pending; cancel them on the dashboard"
+        ]
+
     @patch("media_preview_generator.markers.triggers.create_intro_credits_job")
     @patch("media_preview_generator.web.routes._start_job_async")
     @patch("media_preview_generator.web.app.get_job_manager")

@@ -19,7 +19,14 @@ from flask_wtf.csrf import CSRFProtect
 from loguru import logger
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
+from ..job_kinds import (
+    JOB_KIND_INTRO_CREDITS,
+    JOB_KIND_LOUDNESS,
+    JOB_KIND_PREVIEWS,
+    JOB_KIND_VOICE,
+    JOB_KINDS,
+    SELF_PAUSED_KINDS,
+)
 from ..nodes.protocol import APP_INSTANCE_HEADER
 from ..shutdown import on_shutdown
 from .auth import log_token_on_startup, validate_proxy_auth_config
@@ -419,59 +426,62 @@ def _warn_unhealthy_media_mounts(media_servers: list) -> list[dict[str, str]]:
     return issues
 
 
-def _fail_unrevived_own_runner_jobs() -> None:
-    """Settle the Intro & Credits, Plex loudness and Plex voice activity jobs a restart left behind and didn't revive.
+# How a job kind's leftover jobs are named in the log, and what they do while they stay pending.
+_LEFTOVER_JOBS = {
+    JOB_KIND_PREVIEWS: (
+        "preview",
+        "They stay pending and the next resume will start them; cancel them on the dashboard if you don't want them "
+        "to run",
+    ),
+    JOB_KIND_INTRO_CREDITS: (
+        "Intro & Credits",
+        "They stay pending until a later restart settles them or you cancel them on the dashboard; until then their "
+        "schedules skip every run and new webhook follow-ups for the same files can be folded into them instead of "
+        "running",
+    ),
+    JOB_KIND_LOUDNESS: ("Plex loudness", "Cancel them on the dashboard"),
+    JOB_KIND_VOICE: ("Plex voice activity", "Cancel them on the dashboard"),
+}
 
-    Left PENDING they would block their schedule and absorb webhook follow-ups for good. Failures are logged and
-    never stop the revived jobs from starting.
+
+def _settle_unrevived(kind: str) -> None:
+    """Mark a kind's jobs that a restart left behind and didn't revive as failed.
+
+    A failure is logged and goes no further, so the revived jobs still start.
+
+    Args:
+        kind: One of ``JOB_KINDS``.
     """
     try:
-        get_job_manager().fail_unrevived_interrupted_jobs(JOB_KIND_INTRO_CREDITS)
+        get_job_manager().fail_unrevived_interrupted_jobs(kind)
     except Exception as exc:
+        label, consequence = _LEFTOVER_JOBS.get(kind, (kind, "They stay pending; cancel them on the dashboard"))
         logger.warning(
-            "Couldn't mark the Intro & Credits jobs left over from before the restart as failed ({}: {}). They stay "
-            "pending until a later restart settles them or you cancel them on the dashboard; until then their "
-            "schedules skip every run (a leftover Check servers job blocks every Check servers run) and new webhook "
-            "follow-ups for the same files can be folded into them instead of running",
+            "Couldn't mark the {} jobs left over from before the restart as failed ({}: {}). {}",
+            label,
             type(exc).__name__,
             exc,
+            consequence,
         )
-    try:
-        get_job_manager().fail_unrevived_interrupted_jobs(JOB_KIND_LOUDNESS)
-    except Exception as exc:
-        logger.warning(
-            "Couldn't mark the Plex loudness jobs left over from before the restart as failed ({}: {}); cancel them on "
-            "the dashboard",
-            type(exc).__name__,
-            exc,
-        )
-    try:
-        get_job_manager().fail_unrevived_interrupted_jobs(JOB_KIND_VOICE)
-    except Exception as exc:
-        logger.warning(
-            "Couldn't mark the Plex voice activity jobs left over from before the restart as failed ({}: {}); cancel "
-            "them on the dashboard",
-            type(exc).__name__,
-            exc,
-        )
+
+
+def _fail_unrevived_own_runner_jobs() -> None:
+    """Settle the leftover jobs of every kind with its own runner.
+
+    Left PENDING they would block their schedule and absorb webhook follow-ups for good.
+    """
+    for kind in JOB_KINDS:
+        if kind in SELF_PAUSED_KINDS:
+            _settle_unrevived(kind)
 
 
 def _fail_unrevived_preview_jobs() -> None:
-    """Settle the preview jobs a restart left behind and didn't revive.
+    """Settle the leftover preview jobs.
 
-    Left PENDING with no thread behind them, the next resume (Resume all, a quiet-hours end, a Reprocess while
-    paused) would start them: work the restart decided not to revive. Its own failure is logged and never stops the
-    revived jobs from starting.
+    Left PENDING with no thread behind them, the next resume (Resume all, the end of a Pause schedule, a Reprocess while
+    paused) would start them: work the restart decided not to revive.
     """
-    try:
-        get_job_manager().fail_unrevived_interrupted_jobs(JOB_KIND_PREVIEWS)
-    except Exception as exc:
-        logger.warning(
-            "Couldn't mark the preview jobs left over from before the restart as failed ({}: {}). They stay pending "
-            "and the next resume will start them; cancel them on the dashboard if you don't want them to run",
-            type(exc).__name__,
-            exc,
-        )
+    _settle_unrevived(JOB_KIND_PREVIEWS)
 
 
 def _requeue_interrupted_on_startup(config_dir: str) -> None:
