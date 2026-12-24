@@ -55,7 +55,7 @@ WORKERS_URL = "/settings#section-workers"
 # Where this app's own path mappings and library checks live.
 SERVERS_URL = "/servers"
 # The docs section with the steps to update a node to this app's version.
-UPDATE_DOCS_URL = "https://github.com/stevezau/media_preview_generator/blob/main/docs/guides.md#updating-a-node"
+UPDATE_DOCS_URL = "https://mediapreviewgenerator.dev/guides/#updating-a-node"
 # The last Plex database check of each (address, key hash, saved node id), for the node list (cached_file_checks).
 _last_reports: dict[tuple[str, str, str], Any] = {}
 _last_reports_lock = threading.Lock()

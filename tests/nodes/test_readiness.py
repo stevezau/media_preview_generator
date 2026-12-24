@@ -633,7 +633,7 @@ def test_a_lost_gpu_the_node_still_lists_as_failed_is_one_row_not_two():
 def test_a_node_that_needs_an_update_links_the_steps():
     row = _check(_envelope(_details(reg.STATE_UPDATE_NEEDED)), "node_version")
     assert (row["docs_url"], row["help_label"]) == (UPDATE_DOCS_URL, "How to update a node")
-    assert UPDATE_DOCS_URL.endswith("docs/guides.md#updating-a-node")
+    assert UPDATE_DOCS_URL == "https://mediapreviewgenerator.dev/guides/#updating-a-node"
     assert "docs_url" not in _check(_envelope(_details()), "node_version")
 
 
