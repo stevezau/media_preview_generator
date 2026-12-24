@@ -113,6 +113,31 @@ def season_folder_number(name: str) -> int | None:
     return int(digits.group(1)) if digits else 0
 
 
+def season_label(season: int) -> str:
+    """What a season is called on a page and in a job's name.
+
+    Args:
+        season: The season number.
+
+    Returns:
+        ``Season 2``, or ``Specials`` for season 0.
+    """
+    return "Specials" if season == 0 else f"Season {season}"
+
+
+def show_folder(canonical_path: str) -> str:
+    """The folder of an episode's show.
+
+    Args:
+        canonical_path: The episode's path (``/`` separators).
+
+    Returns:
+        Its season folder's parent, or its own folder when episodes sit straight in the show folder.
+    """
+    folder = os.path.dirname(canonical_path)
+    return os.path.dirname(folder) if is_season_folder(os.path.basename(folder)) else folder
+
+
 def show_key(name: str) -> tuple[str, str]:
     """What names a show folder's show: the first id its name carries of tvdb, tmdb and imdb (``{tvdb-…}``,
     ``[tmdbid=…]``, ...), else its name without id tags, ignoring case and spacing. One key per folder, so "the same
@@ -233,13 +258,7 @@ def ids_from_path(canonical_path: str) -> MediaIds:
     m = EPISODE_CODE_RE.search(stem)
     if m:
         season, episode = int(m.group(1)), int(m.group(2))
-        show_folder: str | None = None
-        if folders:
-            if is_season_folder(folders[-1]):
-                show_folder = folders[-2] if len(folders) >= 2 else None
-            else:
-                show_folder = folders[-1]
-        found = _ids_in(show_folder) if show_folder else {}
+        found = _ids_in(os.path.basename(show_folder("/".join(parts))))
         return MediaIds("episode", found.get("tmdb"), found.get("imdb"), found.get("tvdb"), season, episode)
 
     if AIR_DATE_RE.search(stem):

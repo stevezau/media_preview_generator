@@ -97,7 +97,7 @@ from .decide import (
     unusable_server_marker,
     without_audio_openings,
 )
-from .external_ids import ServerIdentity, ids_from_path, is_extra, is_season_folder, merge_ids, server_identity
+from .external_ids import ServerIdentity, ids_from_path, is_extra, merge_ids, server_identity, show_folder
 from .job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
@@ -2441,13 +2441,6 @@ def _lookup(
     return result
 
 
-def _show_folder(path: str) -> str:
-    """The folder of an episode's show: its season folder's parent, or its own folder when episodes sit straight in the
-    show folder."""
-    folder = os.path.dirname(path)
-    return os.path.dirname(folder) if is_season_folder(os.path.basename(folder)) else folder
-
-
 def _series_lookups_paused_until(ctx: PipelineContext, source: Source, ids: MediaIds, path: str) -> datetime | None:
     """Until when ``source`` isn't asked about this episode: enough of its series' episodes had no entry there.
 
@@ -2460,7 +2453,7 @@ def _series_lookups_paused_until(ctx: PipelineContext, source: Source, ids: Medi
     if key is None or ctx.force:
         return None
     return ctx.store.series_lookups_paused_until(
-        source, key, pause=SERIES_NO_ENTRY_PAUSE, show_folder=_show_folder(path)
+        source, key, pause=SERIES_NO_ENTRY_PAUSE, show_folder=show_folder(path)
     )
 
 
@@ -2480,7 +2473,7 @@ def _note_series_answer(
         found=result.status == "ok",
         misses=SERIES_NO_ENTRY_MISSES,
         pause=SERIES_NO_ENTRY_PAUSE,
-        show_folder=_show_folder(path),
+        show_folder=show_folder(path),
     )
     if until is not None:
         logger.info(

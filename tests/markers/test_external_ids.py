@@ -13,6 +13,8 @@ from media_preview_generator.markers.external_ids import (
     merge_ids,
     same_show_names,
     season_folder_number,
+    season_label,
+    show_folder,
     show_key,
 )
 from media_preview_generator.markers.models import MediaIds
@@ -455,6 +457,26 @@ def test_is_season_folder(name, expected):
 )
 def test_season_folder_number(name, expected):
     assert season_folder_number(name) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "folder"),
+    [
+        ("/tv/Show {tvdb-1}/Season 01/Show - S01E01.mkv", "/tv/Show {tvdb-1}"),
+        ("/tv/Show {tvdb-1}/Staffel 2/Show - S02E01.mkv", "/tv/Show {tvdb-1}"),
+        ("/tv/Show {tvdb-1}/Specials/Show - S00E01.mkv", "/tv/Show {tvdb-1}"),
+        ("/tv/Show {tvdb-1}/Show - S01E01.mkv", "/tv/Show {tvdb-1}"),
+        ("/tv/Show {tvdb-1}/Season 01 Extras/Show - S01E01.mkv", "/tv/Show {tvdb-1}/Season 01 Extras"),
+    ],
+    ids=["season", "other-language", "specials", "flat", "no-season-folder"],
+)
+def test_show_folder(path, folder):
+    assert show_folder(path) == folder
+
+
+@pytest.mark.parametrize(("season", "label"), [(0, "Specials"), (1, "Season 1"), (2024, "Season 2024")])
+def test_season_label(season, label):
+    assert season_label(season) == label
 
 
 class TestShowKey:

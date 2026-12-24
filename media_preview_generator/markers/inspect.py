@@ -22,7 +22,7 @@ from ..servers.ownership import OwnershipMatch, apply_path_mappings
 from . import share
 from .audio.season import season_group, season_size, season_videos
 from .decide import CHAPTER_OVER_STORY_DETAIL, EOF_CLAMP_MS, DecisionStatus, shortened_by
-from .external_ids import ids_from_path, is_season_folder
+from .external_ids import ids_from_path, season_label, show_folder
 from .models import SERVER_SOURCES, Marker, MarkerType, Source
 from .outcomes import is_kept_own, kept_note, kept_own_reason, lock_overrides_note, with_kept_note, with_sentence
 from .ownership import allowed_matches, owning_servers
@@ -1223,19 +1223,15 @@ def _chips(rows: list[Any]) -> list[dict]:
     return [{"source": source, "label": label} for source, label in chips.items()]
 
 
-def _season_header(episode: str, folder: str) -> tuple[str, str]:
+def _season_header(episode: str) -> tuple[str, str]:
     """The show and season the Season view names, as the Publish job names them (``triggers._season_job_name``).
 
     The show is the season folder's parent, or the folder itself when episodes sit straight in the show folder; the
     season comes from the episode's name ("Season 2" / "Specials"), so two seasons of one flat folder read apart.
     """
-    show_folder = os.path.dirname(folder) if is_season_folder(os.path.basename(folder)) else folder
     season = ids_from_path(episode).season
-    if season is None:
-        label = os.path.basename(folder)
-    else:
-        label = "Specials" if season == 0 else f"Season {season}"
-    return os.path.basename(show_folder), label
+    label = os.path.basename(os.path.dirname(episode)) if season is None else season_label(season)
+    return os.path.basename(show_folder(episode)), label
 
 
 def _dot(cfg: ServerConfig, matches: list[OwnershipMatch], rec: FileRecord | None, store: MarkerStore) -> dict:
@@ -1316,7 +1312,7 @@ def season_payload(canonical_path: str, *, registry: Any, store: MarkerStore) ->
                 },
             }
         )
-    show, season = _season_header(canonical_path, group.folder)
+    show, season = _season_header(canonical_path)
     return {
         "folder": group.folder,
         "show": show,
