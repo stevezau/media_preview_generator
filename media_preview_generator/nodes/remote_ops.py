@@ -15,7 +15,6 @@ out.
 
 from __future__ import annotations
 
-import glob
 import os
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
@@ -46,6 +45,16 @@ def _rebuilt(exc: NodeTaskError, known: Mapping[str, Rebuild], cancelled: Callab
         return cancelled()
     # A copy: every caller raises this ``from exc``, and raising exc from itself makes a cause chain with no end.
     return NodeTaskError(exc.kind, exc.message, error_type=exc.error_type, extra=exc.extra)
+
+
+def _family(*bases: type[BaseException]) -> dict[str, Rebuild]:
+    """``bases`` and every class derived from them, by name: a node sends the class it raised, so a class added to a
+    step's errors comes back as itself without being listed here."""
+    known: dict[str, Rebuild] = {}
+    for cls in bases:
+        known[cls.__name__] = _plain(cls)
+        known.update(_family(*cls.__subclasses__()))
+    return known
 
 
 def _gpu(gpu: str | None, gpu_device_path: str | None) -> tuple[str, str] | None:
@@ -89,14 +98,6 @@ class _Relay:
 # --- preview.frames --------------------------------------------------------------------------------------------------
 
 
-def _remove_frames(folder: str) -> None:
-    for frame in glob.glob(os.path.join(glob.escape(folder), "*.jpg")):
-        try:
-            os.remove(frame)
-        except OSError:
-            pass
-
-
 def _written_inside(exc: OSError, folder: str) -> bool:
     """Whether ``exc`` names a file in ``folder``."""
     if not isinstance(exc.filename, str):
@@ -130,6 +131,7 @@ def generate_images(
         FOLDER_WRITE_ERRNOS,
         CancellationError,
         WorkingFolderError,
+        _clean_output_images,
         record_failure,
     )
 
@@ -144,7 +146,7 @@ def generate_images(
         "ffmpeg_threads_override": None if ffmpeg_threads_override is None else int(ffmpeg_threads_override),
     }
     # generate_images cleans the slot first, so a run only counts the frames it made itself.
-    _remove_frames(output_folder)
+    _clean_output_images(output_folder)
     relay = None
     if progress_callback is not None:
         relay = _Relay(lambda percent, args: progress_callback(percent, *args, media_file=video_file))
@@ -173,7 +175,7 @@ def generate_images(
             exc.errno in FOLDER_PERMISSION_ERRNOS and not _written_inside(exc, output_folder)
         ):
             raise
-        _remove_frames(output_folder)
+        _clean_output_images(output_folder)
         raise WorkingFolderError(exc.errno, exc.strerror or os.strerror(exc.errno), output_folder) from exc
     for failure in result.get("failures") or []:
         record_failure(
@@ -201,18 +203,7 @@ def generate_images(
 def _loudness_errors() -> dict[str, Rebuild]:
     from ..loudness import analyze
 
-    return {
-        cls.__name__: _plain(cls)
-        for cls in (
-            analyze.LoudnessError,
-            analyze.LoudnessCantMeasure,
-            analyze.LoudnessNoDecoder,
-            analyze.LoudnessFormatChanged,
-            analyze.LoudnessTooManyDropped,
-            analyze.LoudnessCancelled,
-            analyze.LoudnessTimeout,
-        )
-    }
+    return _family(analyze.LoudnessError)
 
 
 def _run_loudness(
@@ -317,10 +308,7 @@ def loudness_run_many(
 def _voice_errors() -> dict[str, Rebuild]:
     from ..voice import analyze
 
-    return {
-        cls.__name__: _plain(cls)
-        for cls in (analyze.VoiceError, analyze.VoiceNoDecoder, analyze.VoiceCancelled, analyze.VoiceTimeout)
-    }
+    return _family(analyze.VoiceError)
 
 
 def voice_run(
@@ -401,10 +389,7 @@ def compute_fingerprint(
         if step[0] is not None:
             step[0].update(done_s)
 
-    errors = {
-        cls.__name__: _plain(cls)
-        for cls in (fingerprint.FingerprintError, fingerprint.FingerprintStalledError, fingerprint._NoDecoderError)
-    }
+    errors = _family(fingerprint.FingerprintError)
     try:
         result = run_on_node(
             protocol.OP_INTRO_FINGERPRINT,
@@ -443,20 +428,14 @@ def _frame_errors() -> dict[str, Rebuild]:
     from ..markers.credits import frames
     from ..markers.credits.textdet_helper import TextDetCancelledError, TextDetUnavailableError
 
-    known: dict[str, Rebuild] = {
-        cls.__name__: _plain(cls)
-        for cls in (
-            frames.FrameDecodeError,
-            frames.ReadStalledError,
-            frames.NoDecoderError,
-            frames.DamagedVideoError,
-            frames.DecodeTimeoutError,
-            frames.DecodeCancelledError,
-            GpuAttemptFailedError,
-            TextDetCancelledError,
-            TextDetUnavailableError,
-        )
-    }
+    known = _family(
+        frames.FrameDecodeError,
+        frames.DecodeCancelledError,
+        GpuAttemptFailedError,
+        TextDetCancelledError,
+        TextDetUnavailableError,
+    )
+    # These two carry more than a message, or a message of their own.
     known["GpuReadNothingError"] = lambda message, _extra: frames.GpuReadNothingError(message)
     known["GpuDecodeError"] = lambda message, extra: frames.GpuDecodeError(
         message,
@@ -522,6 +501,7 @@ def read_opening(
     gpu: str | None,
     gpu_device_path: str | None,
     gpu_worker: bool,
+    ffmpeg: str = "",
     cancel_check: Callable[[], bool] | None = None,
     pause_check: Callable[[], bool] | None = None,
     ffmpeg_threads: int | None = None,
