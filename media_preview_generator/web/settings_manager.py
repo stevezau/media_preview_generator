@@ -6,16 +6,17 @@ configuration.  Migration/upgrade logic lives in ``upgrade.py``.
 """
 
 import copy
-import json
 import os
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
+
+from .state_files import check_shape, newest_readable_backup, read_state_file
 
 # Present (True) only while processing is paused because a settings save left no workers.
 _AUTO_PAUSED_KEY = "processing_auto_paused"
@@ -91,20 +92,13 @@ class SettingsManager:
         self._refused_write_logged = False
         if self.settings_file.exists():
             try:
-                with open(self.settings_file) as f:
-                    loaded = json.load(f)
-                if not isinstance(loaded, dict):
-                    raise ValueError(f"expected a JSON object, found {type(loaded).__name__}")
-                self._settings = loaded
+                self._settings = read_state_file(self.settings_file.name, self.settings_file)
                 logger.debug("Loaded settings from {}", self.settings_file)
             except Exception as e:
-                # When a .bak exists from a prior atomic_json_save_with_backup,
-                # surface its path in the log so users have a one-line recovery
-                # hint without having to dig through docs.
-                bak = self.settings_file.with_suffix(self.settings_file.suffix + ".bak")
-                bak_hint = (
-                    f" A backup is at {bak} (mv it to {self.settings_file} and restart to recover)."
-                    if bak.exists()
+                backup = newest_readable_backup(self.settings_file)
+                backup_hint = (
+                    f" A backup is at {backup} (mv it to {self.settings_file} and restart to recover)."
+                    if backup
                     else ""
                 )
                 logger.error(
@@ -115,7 +109,7 @@ class SettingsManager:
                     self.settings_file,
                     type(e).__name__,
                     e,
-                    bak_hint,
+                    backup_hint,
                 )
                 self._settings = {}
                 self._load_failed = True
@@ -296,8 +290,7 @@ class SettingsManager:
         """Load setup wizard state from file."""
         if self.setup_state_file.exists():
             try:
-                with open(self.setup_state_file) as f:
-                    self._setup_state = json.load(f)
+                self._setup_state = read_state_file(self.setup_state_file.name, self.setup_state_file)
                 logger.debug("Loaded setup state from {}", self.setup_state_file)
             except Exception:
                 logger.exception(
@@ -344,6 +337,25 @@ class SettingsManager:
         """Get a setting value."""
         with self._lock:
             return self._settings.get(key, default)
+
+    @contextmanager
+    def _undone_unless_saved(self, save: Callable[[], None]) -> Iterator[None]:
+        """Hold the lock while the block changes the settings or the setup state, then save them.
+
+        When the change or the save fails, memory goes back to what it held before. Otherwise the app would run on a
+        value the user was told wasn't saved, and the next save of anything else would write it.
+
+        Args:
+            save: What writes the changed state: ``self._save`` or ``self._save_setup_state``.
+        """
+        with self._lock:
+            settings, setup_state = copy.deepcopy(self._settings), copy.deepcopy(self._setup_state)
+            try:
+                yield
+                save()
+            except Exception:
+                self._settings, self._setup_state = settings, setup_state
+                raise
 
     def set(self, key: str, value: Any) -> None:
         """Set a setting value and save."""
@@ -922,13 +934,15 @@ class SettingsManager:
             step: Current step number (1-4)
             data: Step-specific data to save
 
+        Raises:
+            ValueError: ``step`` isn't a whole number, or ``data`` isn't an object. Kept, it would break every page
+                until setup is finished.
+
         """
-        with self._lock:
-            self._setup_state = {
-                "step": step,
-                "data": data,
-            }
-            self._save_setup_state()
+        state = {"step": step, "data": data}
+        check_shape(self.setup_state_file.name, state)
+        with self._undone_unless_saved(self._save_setup_state):
+            self._setup_state = state
 
     def get_setup_step(self) -> int:
         """Get the current setup wizard step (1-4, or 0 if not started)."""

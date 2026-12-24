@@ -88,6 +88,47 @@ class TestLoadFailedFlag:
         assert manager._load_failed is False
 
 
+class TestUnreadableSettingsMessage:
+    """The log names the backup to put back when settings.json can't be read."""
+
+    @staticmethod
+    def _load_error(config_dir) -> str:
+        from loguru import logger
+
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        (config_dir / "settings.json").write_text("{not json")
+        lines: list[str] = []
+        sink = logger.add(lambda m: lines.append(m.record["message"]), level="ERROR")
+        try:
+            SettingsManager(config_dir=str(config_dir))
+        finally:
+            logger.remove(sink)
+        (line,) = lines
+        return line
+
+    def test_names_the_newest_backup_that_can_be_read(self, tmp_path):
+        (tmp_path / "settings.json.20261201-000000.bak").write_text("{}")
+        newest_readable = tmp_path / "settings.json.20261202-000000.bak"
+        newest_readable.write_text("{}")
+        (tmp_path / "settings.json.20261203-000000.bak").write_text('{"cut short')
+        (tmp_path / "settings.json.bak").write_text("{}")  # written by an old app version
+
+        line = self._load_error(tmp_path)
+
+        assert f"A backup is at {newest_readable} (mv it to {tmp_path / 'settings.json'}" in line
+
+    def test_names_the_old_versions_backup_when_there_is_no_other(self, tmp_path):
+        (tmp_path / "settings.json.bak").write_text("{}")
+
+        assert f"A backup is at {tmp_path / 'settings.json.bak'} " in self._load_error(tmp_path)
+
+    def test_names_none_when_no_backup_can_be_read(self, tmp_path):
+        (tmp_path / "settings.json.20261203-000000.bak").write_text("[]")
+
+        assert "A backup is at" not in self._load_error(tmp_path)
+
+
 class TestGpuThreadsUpdate:
     def test_gpu_threads_distribution_first_gpus_get_extras(self, tmp_path):
         from media_preview_generator.web.settings_manager import SettingsManager
@@ -625,6 +666,32 @@ class TestSetupState:
 
         assert settings_manager.is_setup_complete() is True
         assert settings_manager.get_setup_state() == {}
+
+    @pytest.mark.parametrize(
+        "content",
+        ["[1]", "null", '"x"', '{"step": "2"}', '{"step": null}', '{"step": true}', '{"step": 2, "data": []}'],
+    )
+    def test_a_state_file_of_another_shape_reads_as_not_started(self, tmp_path, content):
+        """Setup isn't finished here, so every page asks is_setup_complete, which compares the step with a number."""
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        (tmp_path / "setup_state.json").write_text(content)
+
+        sm = SettingsManager(config_dir=str(tmp_path))
+
+        assert sm.get_setup_state() == {}
+        assert sm.get_setup_step() == 0
+        assert sm.is_setup_complete() is False
+
+    @pytest.mark.parametrize(("step", "data"), [("2", {}), (None, {}), (True, {}), (2, None), (2, [])])
+    def test_a_state_of_another_shape_is_refused_and_not_kept(self, settings_manager, step, data):
+        settings_manager.set_setup_state(1, {"server": "Home"})
+
+        with pytest.raises(ValueError, match="setup_state.json"):
+            settings_manager.set_setup_state(step, data)
+
+        assert settings_manager.get_setup_state() == {"step": 1, "data": {"server": "Home"}}
+        assert settings_manager.is_setup_complete() is False
 
 
 class TestApplyChanges:
