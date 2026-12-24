@@ -117,7 +117,7 @@ public static class MarkerStore
             catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
             {
                 // Type name only: the message can quote the file's content.
-                logger.LogWarning("Media Preview Bridge: ignoring unreadable marker file for {ItemId} ({Error}). The next push of markers replaces it", itemId, ex.Message);
+                logger.LogWarning("Media Preview Bridge: ignoring unreadable marker file for {ItemId} ({Error}). The next push of markers replaces it", itemId, ex.GetType().Name);
             }
 
             return StoredMarkers.Empty;

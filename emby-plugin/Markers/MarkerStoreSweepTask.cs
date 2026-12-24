@@ -78,7 +78,7 @@ namespace MediaPreviewBridge.Emby.Markers
                 {
                     // Nothing is deleted when the lookup or the delete fails. Type name only, no paths; the next run
                     // tries again.
-                    _log.Warn("Media Preview Bridge: couldn't clean up the stored markers of {0} ({1})", ids[i], ex.Message);
+                    _log.Warn("Media Preview Bridge: couldn't clean up the stored markers of {0} ({1})", ids[i], ex.GetType().Name);
                 }
 
                 progress.Report(100.0 * (i + 1) / ids.Count);
