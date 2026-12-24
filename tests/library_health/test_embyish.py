@@ -2,6 +2,7 @@
 
 import os
 import unicodedata
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -238,6 +239,64 @@ def test_emby_previews_from_sidecar_files(tmp_path):
     cell = _cells(result)[Feature.PREVIEWS]
     assert (cell.total, cell.done, cell.todo) == (3, 1, 2)
     assert {t.item_id for t in result.todo} == {"i1", "i2"}
+
+
+def test_emby_sidecars_are_looked_for_at_the_servers_own_width_and_interval(tmp_path):
+    for name in ("Film-480-5.bif", "Other-320-10.bif", "Other-480-10.bif", "Other-320-5.bif"):
+        (tmp_path / name).write_bytes(b"bif")
+    server = _Server([_item(1, str(tmp_path / "Film.mkv")), _item(2, str(tmp_path / "Other.mkv"))])
+    cfg = _cfg(ServerType.EMBY, kind="movies", markers={"enabled": False}, output={"width": 480, "frame_interval": 5})
+
+    result = _run(cfg, server)
+
+    assert _cells(result)[Feature.PREVIEWS].done == 1
+    assert [t.item_id for t in result.todo] == ["i2"]
+
+
+def test_emby_sidecars_are_looked_for_where_this_app_sees_the_video(tmp_path):
+    (tmp_path / "Film-320-10.bif").write_bytes(b"bif")
+    mappings = [{"remote_prefix": "/emby/movies", "local_prefix": str(tmp_path)}]
+    cfg = _cfg(ServerType.EMBY, kind="movies", markers={"enabled": False}, path_mappings=mappings)
+
+    result = _run(cfg, _Server([_item(1, "/emby/movies/Film.mkv"), _item(2, "/emby/movies/Other.mkv")]))
+
+    assert _cells(result)[Feature.PREVIEWS].done == 1
+    assert [t.path for t in result.todo] == [str(tmp_path / "Other.mkv")]
+
+
+def test_jellyfin_nothing_found_is_matched_by_this_apps_path():
+    mappings = [{"remote_prefix": "/jf/tv", "local_prefix": "/media/tv"}]
+    server = _Server([_item(1, "/jf/tv/a.mkv")], segments={"i1": []})
+
+    result = _run(_cfg(path_mappings=mappings), server, nothing_found={"/media/tv/a.mkv": {Feature.INTRO}})
+
+    assert (_cells(result)[Feature.INTRO].nothing_found, _cells(result)[Feature.CREDITS].todo) == (1, 1)
+
+
+@pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
+def test_a_library_with_everything_off_is_never_asked_about(server_type):
+    off = Library(id="L1", name="Lib", remote_paths=(), enabled=False, kind="show")
+    cfg = replace(_cfg(server_type, markers={"enabled": False}), libraries=[off])
+    server = _Server([_item(1)])
+
+    result = _run(cfg, server)
+
+    assert server.calls == []
+    assert _cells(result)[Feature.PREVIEWS].state == CellState.OFF
+    assert (result.libraries[0].total, result.todo) == (0, [])
+
+
+def test_jellyfin_trickplay_ids_match_with_or_without_dashes_in_any_case():
+    dashed, plain = "0123ABCD-4567-89ab-CDEF-0123456789ab", "0123abcd456789abcdef0123456789ab"
+    items = [
+        {"Id": dashed, "Name": "A", "Path": "/media/a.mkv", "Trickplay": {plain: {"320": {}}}},
+        {"Id": plain, "Name": "B", "Path": "/media/b.mkv", "Trickplay": {dashed: {"320": {}}}},
+        {"Id": plain, "Name": "C", "Path": "/media/c.mkv", "Trickplay": {"f" * 32: {"320": {}}}},
+    ]
+
+    result = _run(_cfg(markers={"enabled": False}), _Server(items))
+
+    assert [t.path for t in result.todo] == ["/media/c.mkv"]
 
 
 def test_emby_scans_each_folder_once(tmp_path, monkeypatch):
