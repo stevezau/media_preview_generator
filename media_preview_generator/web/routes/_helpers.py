@@ -56,16 +56,17 @@ _gpu_check_error = ""
 
 
 def config_unwritable_response() -> tuple[Response, int] | None:
-    """The 503 for starting a job while the config folder can't be written; None when it can.
+    """The 503 for a request that needs the config folder while it can't be written; None when it can.
 
-    FFmpeg would burn CPU while every job-state save fails and the Jobs page looks frozen.
+    A job would burn CPU while every job-state save fails and the Jobs page looks frozen; a schedule change would be
+    lost.
     """
     from ..config_health import probe_config_health
 
     health = probe_config_health(current_app.config.get("CONFIG_DIR", "/config"))
     if health["writable"]:
         return None
-    logger.error("Refusing to start a job: {} {}", health["detail"], health["hint"])
+    logger.error("Refused {} {}: {} {}", request.method, request.path, health["detail"], health["hint"])
     return jsonify({"error": health["detail"], "hint": health["hint"], "config_health": health}), 503
 
 
