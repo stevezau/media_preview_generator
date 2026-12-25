@@ -123,7 +123,11 @@ _SOCKET_STUB = """
     const sockets = [];
     const io = function (namespace, options) {
         const handlers = {};
+        const ioHandlers = {};
         const socket = {
+            // The manager, which reports a connection that dropped and came back.
+            io: { on(name, fn) { (ioHandlers[name] = ioHandlers[name] || []).push(fn); } },
+            ioHandlers: ioHandlers,
             namespace: namespace,
             options: options,
             handlers: handlers,

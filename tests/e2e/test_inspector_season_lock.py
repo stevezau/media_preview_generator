@@ -114,6 +114,25 @@ class TestWholeSeason:
         expect(authed_page.locator("#toastBody")).to_contain_text("Pending")
         expect(authed_page.locator("#inspJobBanner")).to_contain_text("Pending for this file: Intro & Credits job")
 
+    def test_another_file_opened_during_a_publish_has_its_button(self, authed_page: Page, app_url: str) -> None:
+        api = fx.install(authed_page)
+        api.hold_writes = {"publish"}
+        fx.open_file(authed_page, app_url, fx.EPISODE, view="season")
+        publish = authed_page.locator("#inspPublishSeason")
+        publish.click()
+        expect(publish).to_have_text("Publishing…")
+
+        authed_page.locator("#inspShowResults").click()
+        authed_page.locator("#inspQuery").fill(fx.FILM)
+        authed_page.locator("#inspQuery").press("Enter")
+        expect(authed_page.locator("#inspPath")).to_have_text(fx.FILM)
+        authed_page.go_back()
+        authed_page.go_back()
+
+        expect(authed_page.locator("#inspPath")).to_have_text(fx.EPISODE)
+        expect(publish).to_be_enabled()
+        expect(publish).to_contain_text("to 2 servers")
+
     @pytest.mark.parametrize(("ready", "on"), [(0, True), (9, False)])
     def test_publish_is_off_with_nothing_ready_or_no_server_on(
         self, authed_page: Page, app_url: str, ready: int, on: bool

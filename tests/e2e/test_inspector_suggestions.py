@@ -110,11 +110,27 @@ class TestSuggestions:
         expect(section.nth(0)).to_have_value("25:00")
         expect(section.nth(1)).to_have_value("26:40")
 
-        # Its start is after the end just picked, so the end moves to the file's.
+        # A candidate with no end runs to the end of the file again.
         authed_page.locator("[data-suggest='credits-0'] .insp-sugg-btn").click()
         authed_page.locator(".insp-sugg-row", has_text="SkipDB").click()
-        expect(section.nth(0)).to_have_value("27:00")
-        expect(section.nth(1)).to_have_value("27:36")
+        expect(section.first).to_have_value("27:00")
+        expect(to_end).to_be_checked()
+
+    def test_a_candidate_running_to_the_end_replaces_a_fixed_end(self, authed_page: Page, app_url: str) -> None:
+        api = fx.InspectorApi()
+        file, item = fx.checked_episode()
+        item["decisions"]["credits"]["markers"][0]["end_ms"] = 1_560_000
+        item["evidence"].append(fx.evidence_row("introdb", "credits", 1_502_000, None))
+        api.add(file, item, fx.default_kinds(fx.EPISODE))
+        fx.install(authed_page, api)
+        _open_adjust(authed_page, app_url, api)
+        shown = authed_page.locator("[data-adjust='credits'] .insp-adjust-range")
+        expect(shown).to_have_text("24:59 → 26:00")
+        authed_page.locator("[data-suggest='credits-0'] .insp-sugg-btn").click()
+
+        authed_page.locator(".insp-sugg-row").filter(has_text="IntroDB").click()
+
+        expect(shown).to_have_text("25:02 → end of file")
 
     def test_a_click_outside_closes_the_popover(self, authed_page: Page, app_url: str) -> None:
         api = _episode_api()

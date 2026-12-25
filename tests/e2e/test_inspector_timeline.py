@@ -154,6 +154,25 @@ class TestCheckedFilm:
         expect(authed_page.locator("#toastBody")).to_have_text("Copied to the clipboard.")
         assert authed_page.evaluate("navigator.clipboard.readText()") == fx.FILM
 
+    def test_bands_stay_inside_their_own_row_on_a_phone(self, authed_page: Page, app_url: str) -> None:
+        authed_page.set_viewport_size({"width": 390, "height": 844})
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
+        _open(authed_page, app_url, fx.FILM)
+
+        rows = authed_page.evaluate(
+            """() => [...document.querySelectorAll('#inspStrip .insp-lane')].map(lane => {
+                const l = lane.getBoundingClientRect();
+                return [...lane.querySelectorAll('.insp-band')].map(b => {
+                    const r = b.getBoundingClientRect();
+                    return [r.top - l.top, r.height, l.height];
+                });
+            }).flat()"""
+        )
+
+        assert rows, "no marker band was drawn"
+        for top, height, lane in rows:
+            assert (top, height) == (0, lane)
+
     def test_jump_chips_and_bands_move_the_strip(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
