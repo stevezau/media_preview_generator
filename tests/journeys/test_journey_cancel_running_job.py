@@ -28,6 +28,8 @@ from unittest.mock import patch
 
 import pytest
 
+from .waiting import wait_for
+
 pytestmark = pytest.mark.journey
 
 
@@ -61,15 +63,6 @@ def _auth_headers():
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _wait_until(predicate, timeout=3.0, interval=0.02):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if predicate():
-            return True
-        time.sleep(interval)
-    return False
 
 
 # ---------------------------------------------------------------------------
@@ -158,10 +151,10 @@ class TestCancelRunningJob:
             )
 
             # Give the daemon run_job thread time to drain after cancel.
-            assert _wait_until(
+            wait_for(
                 lambda: get_job_manager().get_job(job.id).status.value == "cancelled",
-                timeout=5.0,
-            ), "Job did not transition to CANCELLED within 5s of cancel API call"
+                what="the job to be CANCELLED after the cancel API call",
+            )
 
         # Final job state: CANCELLED, not FAILED. The dashboard renders
         # these very differently (yellow vs red) and a user-cancelled job
@@ -186,13 +179,12 @@ class TestCancelRunningJob:
         # is cleared in run_job's finally block, which runs after our cancel
         # propagation observed True — give the daemon a brief moment to
         # finish that cleanup.
-        assert _wait_until(
+        wait_for(
             lambda: not get_job_manager().is_cancellation_requested(job.id),
-            timeout=3.0,
-        ), (
-            "After cancel completes, is_cancellation_requested must clear so any "
-            "subsequent retry for this job id doesn't immediately self-cancel. "
-            "Production: run_job's finally block calls clear_cancellation_flag."
+            what=(
+                "is_cancellation_requested to clear (run_job's finally block calls clear_cancellation_flag), "
+                "so a retry of this job id doesn't immediately self-cancel"
+            ),
         )
 
     @pytest.mark.real_job_async
@@ -243,10 +235,10 @@ class TestCancelRunningJob:
             cancel_posted.set()
             assert cancel_response.status_code == 200
 
-            assert _wait_until(
+            wait_for(
                 lambda: get_job_manager().get_job(job.id).status in (JobStatus.CANCELLED, JobStatus.FAILED),
-                timeout=5.0,
-            ), "Job never reached terminal state within 5s"
+                what="the job to reach a terminal state",
+            )
 
         final_job = get_job_manager().get_job(job.id)
         assert final_job is not None
