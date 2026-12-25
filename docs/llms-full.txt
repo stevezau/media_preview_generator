@@ -5395,7 +5395,7 @@ start and stop times.
 | GET | `/api/health` | No | Health check. |
 | GET | `/api/system/status` | Yes | `gpus`, `gpu_check_unfinished` (why the GPUs aren't known yet, empty otherwise), `gpu_check_error` (why the last check failed, empty otherwise), `gpu_stats`, `running_job` and `pending_jobs`. |
 | GET | `/api/system/config` | Yes | Current configuration. |
-| GET | `/api/libraries` | Yes | Libraries across every enabled server, each tagged with `server_id`, `server_name` and `server_type`. `?server_id=` limits it to one server. `?url=&token=` lists a Plex server that isn't saved yet (setup wizard). |
+| GET | `/api/libraries` | Yes | Libraries across every enabled server, each tagged with `server_id`, `server_name` and `server_type`. `?server_id=` limits it to one server. `?url=&token=&verify_ssl=` lists the Plex server at that address instead (the saved token is only sent to the saved address). |
 
 ### Multi-media-server endpoints
 

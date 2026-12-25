@@ -13,7 +13,7 @@ def reset_app_state() -> None:
     from media_preview_generator.markers.store import reset_marker_store
     from media_preview_generator.web import jobs, scheduler, webhooks
     from media_preview_generator.web.notifications import reset_session
-    from media_preview_generator.web.routes import clear_gpu_cache, clear_library_cache
+    from media_preview_generator.web.routes import clear_gpu_cache
     from media_preview_generator.web.settings_manager import reset_settings_manager
 
     with scheduler._schedule_lock:
@@ -29,7 +29,6 @@ def reset_app_state() -> None:
             jobs._job_manager = None
     reset_session()
     clear_gpu_cache()
-    clear_library_cache()
     reset_marker_store()
     with health_store._default_lock:
         health_store._default = None

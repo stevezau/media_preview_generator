@@ -764,17 +764,13 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
        many busy CPU workers will stop after their current file.
     2. **No workers** — warn when none are enabled. Jobs then wait; the pause
        state is left alone.
-    3. **Library cache bust** — if any Plex connection field changed (URL,
-       token, verify_ssl), invalidate the cached library list. Uses
-       ``incoming_field_keys`` rather than ``updates`` so the hook still
-       fires when those fields get re-routed into ``media_servers[0]``.
-    4. **Webhook secret rotation** — if ``webhook_secret`` changed, re-
+    3. **Webhook secret rotation** — if ``webhook_secret`` changed, re-
        register each Plex server's direct webhook still on plex.tv so PMS
        picks up the new token (otherwise it keeps posting with the stale
        token), and report which servers were re-registered.
-    5. **Logging reconfiguration** — if any log_* field changed, rebuild
+    4. **Logging reconfiguration** — if any log_* field changed, rebuild
        the loguru handlers with the new level/rotation/retention.
-    6. **Thumbnail interval propagation** — if ``thumbnail_interval`` changed,
+    5. **Thumbnail interval propagation** — if ``thumbnail_interval`` changed,
        update ``frame_interval`` in every server's ``output`` config so the
        BIF writer, Jellyfin trickplay registration, Emby sidecar naming, and
        BIF viewer all use the new value immediately.
@@ -804,16 +800,6 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
     ok, _ = validate_processing_thread_totals(settings.get_all())
     if not ok:
         warnings.append("No workers are enabled. Jobs will wait until you enable a worker group.")
-
-    # Invalidate the Plex library cache when connection details change so
-    # the next libraries request fetches fresh data. Use the pre-routing
-    # field keys so the hook still fires when plex_url / plex_token /
-    # plex_verify_ssl get re-routed into media_servers[0].
-    plex_fields = {"plex_url", "plex_token", "plex_verify_ssl"}
-    if plex_fields & incoming_field_keys:
-        from .api_libraries import clear_library_cache
-
-        clear_library_cache()
 
     if "webhook_secret" in updates:
         reregistered = _reregister_plex_webhooks_after_secret_rotation(settings)

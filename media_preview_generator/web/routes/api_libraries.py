@@ -1,12 +1,9 @@
 """Library discovery API.
 
 Hosts the ``GET /api/libraries`` endpoint and the helpers that back it: multi-server
-aggregation, the Plex HTTP fast path, the in-process result cache and type classification.
-:func:`clear_library_cache` is for callers that change a Plex URL or token.
+aggregation, the Plex HTTP fast path and type classification.
 """
 
-import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
@@ -32,21 +29,6 @@ _VIDEO_SECTION_TYPES = tuple(PLEX_SECTION_KINDS)
 _DISPLAY_TYPES = {"episode": "show", "tvshows": "show", "movies": "movie"}
 
 NOT_PLEX_DATA = "Server responded but did not return valid Plex data. The URL may not be pointing at a Plex server."
-
-# Only the flat ``plex_url``/``plex_token`` path of GET /api/libraries is cached; url/token overrides bypass it.
-_library_cache: dict = {"result": None, "fetched_at": 0.0}
-_library_cache_lock = threading.Lock()
-_LIBRARY_CACHE_TTL = 300  # 5 minutes
-
-
-def clear_library_cache() -> None:
-    """Reset the Plex library cache.
-
-    Useful for tests and when settings change (e.g. Plex URL updated).
-    """
-    with _library_cache_lock:
-        _library_cache["result"] = None
-        _library_cache["fetched_at"] = 0.0
 
 
 def classify_library_type(section_type: str, agent: str) -> str:
@@ -303,8 +285,7 @@ def get_libraries():
         tagged with ``server_id`` / ``server_name`` / ``server_type``. A server
         that can't be listed is reported in ``errors``.
 
-    A config with only the flat ``plex_url``/``plex_token`` keys and no ``media_servers`` lists that Plex server,
-    cached for 5 minutes.
+    A config with only the flat ``plex_url``/``plex_token`` keys and no ``media_servers`` lists that Plex server.
     """
     server_id_arg = (request.args.get("server_id") or "").strip()
     if server_id_arg:
@@ -327,20 +308,8 @@ def get_libraries():
     if not plex_url or not plex_token:
         return jsonify({"error": "Enter the Plex URL and token.", "libraries": []}), 400
 
-    if not has_overrides:
-        with _library_cache_lock:
-            cached = _library_cache["result"]
-            age = time.monotonic() - _library_cache["fetched_at"]
-        if cached is not None and age < _LIBRARY_CACHE_TTL:
-            return jsonify({"libraries": cached})
-
     libraries, err, status = plex_libraries_or_error(plex_url, plex_token, verify_ssl=verify_ssl)
     if err:
         return jsonify({"error": err, "libraries": []}), status
-
-    if not has_overrides:
-        with _library_cache_lock:
-            _library_cache["result"] = libraries
-            _library_cache["fetched_at"] = time.monotonic()
 
     return jsonify({"libraries": libraries})

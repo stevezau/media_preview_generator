@@ -4647,62 +4647,6 @@ class TestParamToBool:
 
 
 # ---------------------------------------------------------------------------
-# Library cache
-# ---------------------------------------------------------------------------
-
-
-class TestLibraryCache:
-    """Test Plex library caching behaviour."""
-
-    @staticmethod
-    def _plex_directory_response():
-        resp = MagicMock()
-        resp.json.return_value = {"MediaContainer": {"Directory": [{"key": "1", "title": "Movies", "type": "movie"}]}}
-        resp.raise_for_status = MagicMock()
-        return resp
-
-    @patch("requests.get")
-    def test_libraries_cached_on_second_call(self, mock_get, client):
-        """Second call to /api/libraries returns cached data without re-fetching."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://plex:32400")
-        sm.set("plex_token", "test-token")
-        mock_get.return_value = self._plex_directory_response()
-
-        resp1 = client.get("/api/libraries", headers=_api_headers())
-        resp2 = client.get("/api/libraries", headers=_api_headers())
-
-        assert resp1.status_code == 200
-        assert resp2.status_code == 200
-        assert resp2.get_json()["libraries"][0]["name"] == "Movies"
-        # Only one HTTP fetch — second call served from cache.
-        assert mock_get.call_count == 1
-
-    @patch("requests.get")
-    def test_cache_bypassed_with_explicit_url(self, mock_get, client):
-        """Explicit url/token query params bypass the library cache."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://plex:32400")
-        sm.set("plex_token", "test-token")
-        mock_get.side_effect = lambda *a, **kw: self._plex_directory_response()
-
-        # First call populates cache
-        client.get("/api/libraries", headers=_api_headers())
-        # Second call with explicit overrides should bypass cache
-        client.get(
-            "/api/libraries?url=http://other:32400&token=tok",
-            headers=_api_headers(),
-        )
-        assert mock_get.call_count == 2
-        # Second call should have hit the override URL, not the cached one.
-        assert mock_get.call_args_list[1].args[0].startswith("http://other:32400")
-
-
-# ---------------------------------------------------------------------------
 # Library type classification (pure function)
 # ---------------------------------------------------------------------------
 
