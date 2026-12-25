@@ -10,7 +10,6 @@ from unittest.mock import MagicMock
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
 from media_preview_generator.jobs import group_runtime
 from media_preview_generator.jobs.dispatcher import JobDispatcher
-from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.markers import job_runner
 from media_preview_generator.markers.models import MarkerType
 from media_preview_generator.markers.outcomes import VERIFY_LATER, FileOutcome
@@ -20,6 +19,7 @@ from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web import jobs
 from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.jobs import JobManager, JobStatus
+from tests.helpers.pools import counted_pool
 from tests.helpers.waiting import wait_for
 from tests.markers.fakes import FakeRegistry, server_config
 from tests.markers.pipeline_helpers import _ctx
@@ -46,7 +46,7 @@ def test_forced_marker_job_parks_then_keeps_counts_and_verify_obligations(tmp_pa
     monkeypatch.setattr(job_runner, "runtime_capacity", group_runtime.runtime_capacity)
     manager = JobManager(str(tmp_path))
     gate = JobGate()
-    dispatcher = JobDispatcher(WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
+    dispatcher = JobDispatcher(counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
     dispatcher.worker_pool.reconcile_groups(groups, [])
     registry = FakeRegistry({"jf": server_config("jf", ServerType.JELLYFIN, root=str(tmp_path))})
     store = MarkerStore(str(tmp_path / "markers.db"))

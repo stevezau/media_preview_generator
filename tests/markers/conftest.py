@@ -116,7 +116,8 @@ def env(monkeypatch):
     kind_handlers = MagicMock(return_value=handlers)
     monkeypatch.setattr(job_runner, "kind_handlers", kind_handlers)
     dispatcher = MagicMock()
-    dispatcher.worker_pool._policies = None
+    dispatcher.worker_pool._policies = {}
+    dispatcher.worker_pool._group_refresh_at = 0.0
     tracker = MagicMock(priority=3)
     tracker.done_event = threading.Event()  # a MagicMock's is_set() is truthy and would fake "job finished"
     tracker.wait.return_value = True
@@ -177,8 +178,8 @@ def settings(monkeypatch):
 @pytest.fixture
 def engine(tmp_path, monkeypatch):
     """Real JobManager + JobGate + shared dispatcher (1 CPU worker); settings, config and GPUs stubbed."""
-    # JobManager builds the settings singleton from CONFIG_DIR: an empty folder, so the pool finds no worker groups
-    # that earlier tests saved into the shared one.
+    # JobManager builds the settings singleton from CONFIG_DIR: an empty folder, so the pool gets the default one CPU
+    # worker and not the groups an earlier test saved into the shared one.
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "settings"))
     reset_dispatcher()
     jm = JobManager(config_dir=str(tmp_path / "config"))

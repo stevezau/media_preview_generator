@@ -22,15 +22,16 @@ _capacity_changed = threading.Event()
 
 
 def current_group_policy(config: Config | None = None) -> tuple[list[dict] | None, int | None]:
-    """Read saved groups and their revision together; legacy callers return None."""
+    """Read saved groups and their revision together.
+
+    ``(None, None)`` only where there is no ``SettingsManager`` and no config to read them from.
+    """
     from ..web.settings_manager import peek_settings_manager
 
     settings = peek_settings_manager()
     if settings is not None:
         with settings.locked():
-            groups = settings.get("worker_groups")
-            if isinstance(groups, list):
-                return groups, settings.worker_groups_revision
+            return settings.worker_groups, settings.worker_groups_revision
     groups = getattr(config, "worker_groups", None)
     return (groups, None) if isinstance(groups, list) else (None, None)
 
@@ -38,25 +39,6 @@ def current_group_policy(config: Config | None = None) -> tuple[list[dict] | Non
 def current_groups(config: Config | None = None) -> list[dict] | None:
     """Prefer persisted live application policy to a job's stale config snapshot."""
     return current_group_policy(config)[0]
-
-
-def initial_pool_sizes(config: Config, selected_gpus: list) -> dict[str, int]:
-    """``WorkerPool``'s worker counts for a new pool: none when there are worker groups to size it.
-
-    Sizing it by count and then applying the groups would replace every worker at once, shifting the numbers the job
-    log names them by. The caller applies the groups (:func:`refresh_worker_groups`).
-
-    Args:
-        config: The job's config (``gpu_threads``, ``cpu_threads``, ``worker_groups``).
-        selected_gpus: ``(gpu_type, device, info)`` tuples for the enabled GPUs.
-    """
-    if current_groups(config) is not None:
-        return {"gpu_workers": 0, "cpu_workers": 0}
-    return {
-        # A configured GPU that is absent right now leaves gpu_threads above 0 with nothing to run it on.
-        "gpu_workers": int(getattr(config, "gpu_threads", 0) or 0) if selected_gpus else 0,
-        "cpu_workers": int(getattr(config, "cpu_threads", 0) or 0),
-    }
 
 
 def capacity_for_groups(
@@ -178,20 +160,18 @@ def refresh_worker_groups(
     dispatch loop only reevaluates cached hardware and current policy, at most
     once per second, unless the node registry changed since the last refresh
     (a node going offline or coming back) while a member uses a node. Returns
-    False for a pool without worker groups.
+    False when there are no saved groups to read (``current_group_policy``).
     """
     from .node_members import registry_revision
 
     now = time.monotonic()
-    if not force and config is None and selected_gpus is None and pool._policies is None:
-        return False
-    uses_nodes = any(policy.get("node") for policy in (pool._policies or {}).values())
+    uses_nodes = any(policy.get("node") for policy in pool._policies.values())
     # Only read the registry when a member uses a node: its revision syncs from settings, and this runs on every
     # dispatch pass.
     node_revision = registry_revision() if uses_nodes else None
     nodes_changed = uses_nodes and node_revision != pool._node_revision
     if not force and selected_gpus is None and not nodes_changed and now - pool._group_refresh_at < 1:
-        return pool._policies is not None
+        return True
     groups, revision = current_group_policy(config)
     if groups is None:
         return False

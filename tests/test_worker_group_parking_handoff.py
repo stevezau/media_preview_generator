@@ -160,7 +160,7 @@ def test_cancel_after_commit_is_terminal_and_never_restarts_checkpoint(handoff, 
 def test_job_parks_only_when_no_group_has_an_open_member_for_its_kind(monkeypatch, second_group_enabled, parks):
     from media_preview_generator.jobs.worker import WorkerPool
 
-    pool = WorkerPool(0, 0, [])
+    pool = WorkerPool([])
     pool.reconcile_groups(
         [
             group("closed", member(job_types=["loudness"]), enabled=False),

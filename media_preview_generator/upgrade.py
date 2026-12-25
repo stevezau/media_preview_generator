@@ -31,7 +31,12 @@ from . import utils
 from .config import PREVIEW_WIDTH
 from .config.limits import SETTING_INT_RANGES, VALID_LOG_LEVELS
 from .config.paths import legacy_settings_to_path_mappings, path_mapping_counts_differ
-from .config.validation import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
+from .config.validation import (
+    VALID_TONEMAP_ALGORITHMS,
+    get_setting,
+    usable_gpu_config,
+    validate_processing_thread_totals,
+)
 from .config.worker_split import split_workers
 from .servers.legacy import legacy_plex_to_media_server
 from .setting_values import UNREAD_OUTPUT_KEYS, WIZARD_SEED_KEYS, whole_number_setting
@@ -1735,13 +1740,28 @@ def _migrate_to_v16(sm) -> list:
     return ["v16: removed the Intro & Credits publish rule High; every file is decided at Medium's rules now"]
 
 
+def _had_workers_before_groups(settings: dict[str, Any]) -> bool:
+    """v19's "has workers" for a file without worker groups, counted as v19 has always counted it.
+
+    Unlike the groups built from such a file, an enabled GPU with no saved count reads as none.
+    """
+    if "worker_groups" in settings:
+        return validate_processing_thread_totals(settings)[0]
+    gpu_config = usable_gpu_config(settings)
+    if gpu_config:
+        gpu = sum(_int_setting(e.get("workers", 0), 0) for e in gpu_config if e.get("enabled", True))
+    else:
+        gpu = get_setting(settings, "gpu_threads", 1, int)
+    return bool(gpu) or bool(get_setting(settings, "cpu_threads", 1, int))
+
+
 def _migrate_to_v19(sm) -> list:
     """Remove a zero-workers auto-pause flag the settings no longer match.
 
     Earlier releases paused processing on a settings save that left no workers and flagged the pause. The flag means
     "paused and no workers": one that doesn't match (a ``settings.json.bak`` restored next to a pause of the user's, or
     to no pause at all) is removed, because v21 lifts a flagged pause and must leave the user's own. "No workers" is
-    ``validate_processing_thread_totals``.
+    ``_had_workers_before_groups``.
 
     A pause with no flag stays as it is: a flag inferred here would make v21 mistake the user's own pause for a proven
     auto-pause.
@@ -1753,8 +1773,7 @@ def _migrate_to_v19(sm) -> list:
 
     if sm.get(AUTO_PAUSED_KEY) is not True:
         return []
-    has_workers, _warning = validate_processing_thread_totals(sm.get_all())
-    if sm.processing_paused and not has_workers:
+    if sm.processing_paused and not _had_workers_before_groups(sm.get_all()):
         return []
     sm.apply_changes(deletes=[AUTO_PAUSED_KEY])
     return ["v19: removed a no-workers auto-pause flag the settings no longer match"]

@@ -3219,6 +3219,19 @@ class TestMigrateToV19:
         assert settings_manager.processing_paused is updates["processing_paused"]
         assert notes == ["v19: removed a no-workers auto-pause flag the settings no longer match"]
 
+    def test_a_gpu_with_no_saved_count_has_no_workers_for_this_step(self, settings_manager):
+        # The step has always read it so; the worker groups built from such a file give the GPU one worker.
+        from media_preview_generator.upgrade import _migrate_to_v19
+        from media_preview_generator.web.settings_manager import AUTO_PAUSED_KEY
+
+        gpus = [{"device": "/dev/dri/renderD128", "enabled": True}]
+        settings_manager.apply_changes(
+            updates={"processing_paused": True, "cpu_threads": 0, "gpu_config": gpus, AUTO_PAUSED_KEY: True}
+        )
+
+        assert _migrate_to_v19(settings_manager) == []
+        assert settings_manager.get(AUTO_PAUSED_KEY) is True
+
     def test_the_schema_step_runs_once(self, settings_manager):
         from media_preview_generator.upgrade import _migrate_schema
         from media_preview_generator.web.settings_manager import AUTO_PAUSED_KEY

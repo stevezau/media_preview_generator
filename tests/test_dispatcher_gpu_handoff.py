@@ -41,6 +41,7 @@ from tests.helpers.dispatch_builders import (
     queued_items,
     run_dispatch,
 )
+from tests.helpers.pools import join
 
 LACKS_HEVC = f"GPU processing failed ({GPU_LACKS_FORMAT} this video's format) for /m/hevc.mkv (exit code 1)"
 
@@ -688,7 +689,7 @@ class TestClaimCost:
         arc = Worker(2, "GPU", "INTEL", "/dev/dri/renderD129", 2, "Arc A380")
         arc.display_name = "Worker 3"
         arc._done_event = pool._worker_done_event
-        pool.workers.append(arc)
+        join(pool, arc)
         pool.workers[1].is_busy = True  # the Intel; the Quadro and the Arc are free
         dispatcher = JobDispatcher(pool)
         tracker = JobTracker("j1", queued_items(), dispatch_config(), MagicMock(), kind="intro_credits")

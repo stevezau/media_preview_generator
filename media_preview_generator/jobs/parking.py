@@ -46,8 +46,6 @@ def park_if_unavailable(
     A failed checkpoint keeps the tracker registered and admission held, and is tried again after ``PARK_RETRY_S``;
     should capacity come back first, the job goes on. A cancel is authoritative and never becomes a parked job.
     """
-    if dispatcher.worker_pool._policies is None:
-        return
     refresh_worker_groups(dispatcher.worker_pool)
     capacity = dispatcher.worker_pool.capacity_for(kind)
     if capacity["open"]:

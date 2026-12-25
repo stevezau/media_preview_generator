@@ -38,6 +38,7 @@ from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.processing.types import ProcessableItem
 from tests.conftest import _ms, _pi
 from tests.helpers import worker_groups as shapes
+from tests.helpers.pools import counted_pool, join
 
 DEVICE = "/dev/dri/renderD128"
 
@@ -201,8 +202,9 @@ class TestCustomKindOnANode:
 class TestPoolExcludesNodes:
     @staticmethod
     def _pool(*workers: Worker) -> WorkerPool:
-        pool = WorkerPool(gpu_workers=0, cpu_workers=0, selected_gpus=[])
-        pool.workers.extend(workers)
+        pool = WorkerPool(selected_gpus=[])
+        for worker in workers:
+            join(pool, worker)
         return pool
 
     def test_a_node_that_cant_see_the_file_is_skipped_and_this_apps_workers_never_are(self):
@@ -310,7 +312,7 @@ class TestCanRunOutsideWithGroups:
     @staticmethod
     def _can_run_outside_a(*groups: dict) -> bool:
         gpus = [("INTEL", DEVICE, {"name": "Arc"})]
-        pool = WorkerPool(gpu_workers=0, cpu_workers=0, selected_gpus=gpus)
+        pool = WorkerPool(selected_gpus=gpus)
         pool.reconcile_groups([_group("nas", node="a"), *groups], gpus, now=NOON)
         return pool.can_run_outside("previews", {"a"})
 
@@ -374,12 +376,12 @@ class TestCanRunOutsideWithGroups:
         assert self._can_run_outside_a(_group("other-node", node="b")) is True
 
     def test_only_members_that_cant_come_back_left_is_false(self):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=0, selected_gpus=[])
+        pool = WorkerPool(selected_gpus=[])
         pool.reconcile_groups([_group("off", node="off")], [], now=NOON)
         assert pool.can_run_outside("previews", {"a"}) is False
 
     def test_the_members_left_out_are_named_with_why(self):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=0, selected_gpus=[])
+        pool = WorkerPool(selected_gpus=[])
         groups = [
             _group("nas", node="a"),
             _group("upd", node="update"),
@@ -407,8 +409,9 @@ class TestSuspectNodes:
     def _pool() -> tuple[WorkerPool, Worker, Worker]:
         on_a = Worker(0, "GPU", "NVIDIA", "cuda:0", 0, "RTX", node_id="a", node_name="A")
         local = Worker(1, "CPU")
-        pool = WorkerPool(gpu_workers=0, cpu_workers=0, selected_gpus=[])
-        pool.workers.extend([on_a, local])
+        pool = WorkerPool(selected_gpus=[])
+        join(pool, on_a)
+        join(pool, local)
         return pool, on_a, local
 
     def test_a_node_that_dropped_a_file_gets_none_until_a_check_begun_since_comes_back_ready(self, registry):
@@ -448,7 +451,7 @@ class TestSuspectNodes:
     def test_only_the_dropping_nodes_workers_are_held(self, registry):
         pool, on_a, local = self._pool()
         on_b = Worker(2, "GPU", "NVIDIA", "cuda:0", 0, "RTX", node_id="b", node_name="B")
-        pool.workers.append(on_b)
+        join(pool, on_b)
         pool.mark_node_suspect("a")
         assert pool._find_available_worker() is on_b
 
@@ -456,7 +459,7 @@ class TestSuspectNodes:
 class TestNodeWorkerConstruction:
     @pytest.mark.parametrize("resource", ["cpu", "gpu"])
     def test_a_node_worker_without_a_node_name_is_named_by_its_node_id(self, resource):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=0, selected_gpus=[])
+        pool = WorkerPool(selected_gpus=[])
         policy = {"node": "n1", "resource": resource, "device": "cuda:0" if resource == "gpu" else None}
         gpu = {"type": "NVIDIA", "device": "cuda:0", "name": "RTX"}
         worker = pool._create_node_worker(policy, NodeMemberHardware(True, "", "", gpu=gpu, gpu_index=0))
@@ -468,13 +471,13 @@ class TestNodeWorkerConstruction:
 
 class TestPoolSizeSummary:
     def test_workers_on_nodes_are_counted_apart_from_this_apps(self):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
-        pool.workers.append(_node_gpu_worker())
-        pool.workers.append(Worker(7, "CPU", node_id="n2", node_name="lab-cpu"))
+        pool = counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
+        join(pool, _node_gpu_worker())
+        join(pool, Worker(7, "CPU", node_id="n2", node_name="lab-cpu"))
         assert pool.size_summary() == "3 worker(s): 0 GPU + 1 CPU here, 1 GPU + 1 CPU on nodes"
 
     def test_a_pool_with_no_node_workers_says_nothing_about_nodes(self):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
         assert pool.size_summary() == "2 worker(s): 0 GPU + 2 CPU"
 
 
@@ -483,7 +486,7 @@ class TestNodeWorkerLogLines:
 
     @staticmethod
     def _lines(worker: Worker, *calls: tuple) -> list[str]:
-        pool = WorkerPool(gpu_workers=0, cpu_workers=0, selected_gpus=[])
+        pool = WorkerPool(selected_gpus=[])
         worker.media_title = "Film"
         lines: list[str] = []
         sink = worker_mod.logger.add(lambda m: lines.append(m.record["message"]), level="INFO", format="{message}")

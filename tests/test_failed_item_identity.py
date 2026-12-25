@@ -18,9 +18,9 @@ from unittest.mock import MagicMock, patch
 
 from media_preview_generator.jobs import orchestrator
 from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
-from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
+from tests.helpers.pools import counted_pool
 
 MODULE = "media_preview_generator.jobs.orchestrator"
 
@@ -222,7 +222,7 @@ class TestTrackerNamesFailedItems:
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_worker_failure_named_when_middle_item_fails(self, mock_process):
         mock_process.side_effect = _process_failing({"/data/b.mkv"})
-        dispatcher = JobDispatcher(WorkerPool(gpu_workers=0, cpu_workers=2, selected_gpus=[]))
+        dispatcher = JobDispatcher(counted_pool(gpu_workers=0, cpu_workers=2, selected_gpus=[]))
         try:
             tracker = dispatcher.submit_items(
                 job_id="job-1",
@@ -254,7 +254,7 @@ class TestTrackerNamesFailedItems:
         assert tracker.get_result()["failed_paths"] == ["/data/b.mkv"]
 
     def test_unstarted_item_named(self):
-        dispatcher = JobDispatcher(WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[]))
+        dispatcher = JobDispatcher(counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[]))
         try:
             tracker = JobTracker(job_id="job-1", items=[_item("/data/a.mkv")], config=_config(), registry=MagicMock())
             worker = dispatcher.worker_pool.workers[0]

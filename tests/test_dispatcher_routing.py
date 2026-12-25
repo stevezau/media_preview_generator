@@ -40,6 +40,7 @@ from tests.helpers.dispatch_builders import (
     named_pool,
     queued_items,
 )
+from tests.helpers.pools import join
 from tests.helpers.waiting import wait_for
 
 MEDIAINFO = "media_preview_generator.processing.generator.MediaInfo"
@@ -319,7 +320,7 @@ class TestGroups:
     )
     def test_a_labelled_file_waits_only_for_a_gpu_group_that_runs_previews(self, groups, gpu_takes_it):
         selected = [("nvidia", QUADRO, {"name": "Quadro M1200", "ffmpeg_threads": 2})]
-        pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=selected)
+        pool = WorkerPool(selected_gpus=selected)
         pool.reconcile_groups(self._groups(**groups), selected)
         gpus = [w for w in pool.workers if w.worker_type == "GPU"]
         for gpu in gpus:
@@ -869,11 +870,11 @@ class TestNodeLimits:
         assert nodes_off.call_count == 0  # the 2,000 waiting files are swept past in one go
 
     def test_with_no_free_worker_a_file_no_worker_can_see_still_fails(self):
-        pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
+        pool = WorkerPool(selected_gpus=[])
         nas = Worker(0, "CPU", node_id="n1", node_name="NAS")
         nas.display_name = "Worker 1"
         nas.is_busy = True
-        pool.workers.append(nas)
+        join(pool, nas)
         tracker = _job("/m/hidden.mkv", "/m/dune.mkv", labelled=("/m/dune.mkv",))
         tracker.excluded_nodes["/m/hidden.mkv"] = {"n1": "NAS"}
         stranded: list = []

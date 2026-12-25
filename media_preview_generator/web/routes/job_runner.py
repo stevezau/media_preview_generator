@@ -836,7 +836,7 @@ def build_selected_gpus(settings, detected: list[dict] | None = None) -> list:
         entry["device"]: entry for entry in gpu_config if isinstance(entry, dict) and entry.get("device")
     }
 
-    from ...worker_groups import configured_group_totals, member_policies
+    from ...worker_groups import member_policies
 
     # A node's GPU is not this app's hardware, even when its device string matches a local one.
     policies = [p for p in member_policies(settings.worker_groups) if not p.get("node")]
@@ -848,7 +848,6 @@ def build_selected_gpus(settings, detected: list[dict] | None = None) -> list:
             continue
         info = dict(g)
         info["ffmpeg_threads"] = config_by_device.get(device, {}).get("ffmpeg_threads", 2)
-        info["workers"] = configured_group_totals([p for p in policies if p.get("device") == device])[0]
         selected.append((g["type"], device, info))
     return selected
 
@@ -877,10 +876,7 @@ def fit_pool_to_settings(pool, settings, config=None) -> bool:
             detected = latest
             with settings.locked():
                 selected = build_selected_gpus(settings, detected=detected)
-                if not refresh_worker_groups(pool, config, selected, force=True):
-                    if selected:
-                        pool.reconcile_gpu_workers(selected)
-                    pool.reconcile_cpu_workers(settings.cpu_threads)
+                refresh_worker_groups(pool, config, selected, force=True)
     except Exception:
         logger.opt(exception=True).warning(
             "Couldn't match the running workers to the saved worker settings, so they stay as they were. "

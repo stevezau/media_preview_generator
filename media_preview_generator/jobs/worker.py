@@ -6,7 +6,6 @@ multiprocessing for better simplicity and performance with FFmpeg tasks.
 
 import threading
 import time
-from collections import defaultdict
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -366,10 +365,7 @@ class Worker:
         # far apart (else None); the dispatcher folds it into the job's slow-path tally.
         self.last_task_slow_path_interval: int | None = None
 
-        # Per-worker removal flag set by reconcile_gpu_workers for busy
-        # workers that should be retired after completing their current task.
-        # Unlike the type-level _pending_removals counter, this is
-        # device-aware and avoids retiring workers from the wrong GPU.
+        # Set by reconcile_groups on a busy worker that goes once its current task is done.
         self._pending_removal = False
 
         # Optional event signalled when _process_item finishes, allowing the
@@ -1193,19 +1189,16 @@ def _group_display_name(group_name: str, worker: Worker) -> str:
 
 
 class WorkerPool:
-    """Manages a pool of workers for processing media items."""
+    """Manages a pool of workers for processing media items.
 
-    def __init__(
-        self,
-        gpu_workers: int,
-        cpu_workers: int,
-        selected_gpus: list[tuple[str, str, dict]],
-    ):
-        """Initialize worker pool.
+    The saved worker groups are the only thing that sizes a pool: it starts empty, and :meth:`reconcile_groups`
+    adds and removes its workers.
+    """
+
+    def __init__(self, selected_gpus: list[tuple[str, str, dict]]):
+        """Initialize an empty worker pool.
 
         Args:
-            gpu_workers: Number of GPU workers to create
-            cpu_workers: Number of CPU workers to create
             selected_gpus: List of (gpu_type, gpu_device, gpu_info) tuples for GPU workers
 
         """
@@ -1213,16 +1206,11 @@ class WorkerPool:
         self._workers_lock = threading.RLock()
         self._progress_lock = threading.Lock()  # Thread-safe progress updates
         self.selected_gpus = selected_gpus
-        self._next_gpu_assignment_index = 0
         self._next_worker_id = 0
-        self._next_type_index: dict[str, int] = defaultdict(lambda: 1)
-        # Deferred scale-down requests by worker type; busy workers are retired
-        # when they finish their current task.
-        self._pending_removals: defaultdict[str, int] = defaultdict(int)
         # Optional event set by worker threads on task completion to wake
         # the dispatch loop immediately (set by JobDispatcher).
         self._worker_done_event: threading.Event | None = None
-        self._policies: dict[str, dict] | None = None
+        self._policies: dict[str, dict] = {}
         self._policy_targets: dict[str, int] = {}
         self._group_revision: int | None = None
         # When the saved groups were last applied (monotonic); long past, so the first refresh applies them.
@@ -1233,10 +1221,6 @@ class WorkerPool:
         self._node_revision: int | None = None
         # Node id -> the monotonic time its hold ends at the latest.
         self._suspect_nodes: dict[str, float] = {}
-        self.add_workers("GPU", gpu_workers)
-        self.add_workers("CPU", cpu_workers)
-        # The "Created fresh worker pool" line comes from whoever made it, once its worker groups are applied:
-        # members on nodes only get their workers then.
 
     def has_busy_workers(self) -> bool:
         """Check if any workers are currently busy."""
@@ -1318,8 +1302,7 @@ class WorkerPool:
             self._resource_targets = resources
             self._node_hardware = nodes
             self.selected_gpus = list(selected_gpus)
-            self._pending_removals.clear()
-            # Legacy/unowned slots and changed resources may finish, never
+            # Unowned slots and changed resources may finish, never
             # become another member's slot while holding an assigned task.
             for worker in list(self.workers):
                 current_policy = by_id.get(worker.policy_id)
@@ -1364,11 +1347,8 @@ class WorkerPool:
                     if policy.get("node"):
                         worker = self._create_node_worker(policy, hardware or nodes.member(policy))
                     else:
-                        if policy["resource"] == "gpu":
-                            self._next_gpu_assignment_index = next(
-                                i for i, (_, device, _) in enumerate(self.selected_gpus) if device == policy["device"]
-                            )
-                        worker = self._create_worker("CPU" if policy["resource"] == "cpu" else "GPU")
+                        gpu = devices[policy["device"]] if policy["resource"] == "gpu" else None
+                        worker = self._create_worker(gpu)
                     worker.group_id = policy["group_id"]
                     worker.member_id = policy["member_id"]
                     worker.policy_id = pid
@@ -1398,8 +1378,6 @@ class WorkerPool:
             return False
         if worker.allowed_job_types is not None and kind not in worker.allowed_job_types:
             return False
-        if self._policies is None:
-            return True
         if not worker.policy_id or self._policy_targets.get(worker.policy_id, 0) <= 0:
             return False
         from ..worker_groups import group_is_available
@@ -1416,17 +1394,6 @@ class WorkerPool:
         from .group_runtime import capacity_for_groups
 
         with self._workers_lock:
-            if self._policies is None:
-                compatible = [w for w in self.workers if kind not in CPU_ONLY_KINDS or w.worker_type == "CPU"]
-                opened = len([w for w in compatible if not w._pending_removal])
-                return {
-                    "configured": opened,
-                    "open": opened,
-                    "available": sum(w.is_available() for w in compatible),
-                    "busy": sum(w.is_busy for w in compatible),
-                    "reason": "ready" if opened else "configuration",
-                    "next_opening": None,
-                }
             result = capacity_for_groups(
                 list(self._policies.values()), self.selected_gpus, kind, nodes=self._node_hardware
             )
@@ -1462,34 +1429,24 @@ class WorkerPool:
         from .node_members import member_detected
 
         with self._workers_lock:
-            if self._policies is None:
-                nodes = [
-                    w.node_id
-                    for w in self.workers
-                    if not w._pending_removal
-                    and (kind not in CPU_ONLY_KINDS or w.worker_type == "CPU")
-                    and (w.allowed_job_types is None or kind in w.allowed_job_types)
-                ]
-            else:
-                devices = {device for _gpu, device, _info in self.selected_gpus}
-                configured = [
-                    policy
-                    for policy in self._policies.values()
-                    if policy.get("enabled", True) and policy.get("count", 0) > 0 and supports_job(policy, kind)
-                ]
-                if not configured:
-                    return True
-                nodes = [
-                    policy.get("node")
-                    for policy in configured
-                    if (
-                        self._node_hardware.member_can_come_back(policy)
-                        if policy.get("node")
-                        else member_detected(policy, devices, self._node_hardware)
-                    )
-                ]
-                return any(node is None or node not in exclude_nodes for node in nodes)
-            return not nodes or any(node is None or node not in exclude_nodes for node in nodes)
+            devices = {device for _gpu, device, _info in self.selected_gpus}
+            configured = [
+                policy
+                for policy in self._policies.values()
+                if policy.get("enabled", True) and policy.get("count", 0) > 0 and supports_job(policy, kind)
+            ]
+            if not configured:
+                return True
+            nodes = [
+                policy.get("node")
+                for policy in configured
+                if (
+                    self._node_hardware.member_can_come_back(policy)
+                    if policy.get("node")
+                    else member_detected(policy, devices, self._node_hardware)
+                )
+            ]
+            return any(node is None or node not in exclude_nodes for node in nodes)
 
     def runs_kind_outside(self, kind: str, exclude_nodes: Collection[str]) -> bool:
         """Whether a worker outside ``exclude_nodes`` runs ``kind`` now, busy or not.
@@ -1554,7 +1511,7 @@ class WorkerPool:
             hardware = self._node_hardware
             stuck = [
                 f"{hardware.node_name(policy['node'])} ({hardware.member(policy).reason})"
-                for policy in (self._policies or {}).values()
+                for policy in self._policies.values()
                 if policy.get("node")
                 and policy["node"] not in exclude_nodes
                 and policy.get("enabled", True)
@@ -1564,7 +1521,7 @@ class WorkerPool:
             ]
         return list(dict.fromkeys(stuck))
 
-    def capacity_outside(self, kind: str, exclude_nodes: Collection[str]) -> dict | None:
+    def capacity_outside(self, kind: str, exclude_nodes: Collection[str]) -> dict:
         """The configured capacity for ``kind`` off ``exclude_nodes``, judged like a job's (``capacity_for_groups``).
 
         Worked out from the last reconcile's policies and node snapshot after the pool lock is released.
@@ -1574,14 +1531,11 @@ class WorkerPool:
             exclude_nodes: Node ids that can't run the item.
 
         Returns:
-            ``capacity_for_groups``' dict (``open`` 0 with the ``reason`` when no member left is open now), or None for
-            a pool without worker groups.
+            ``capacity_for_groups``' dict (``open`` 0 with the ``reason`` when no member left is open now).
         """
         from .group_runtime import capacity_for_groups
 
         with self._workers_lock:
-            if self._policies is None:
-                return None
             policies = [
                 policy
                 for policy in self._policies.values()
@@ -1596,8 +1550,6 @@ class WorkerPool:
         from ..worker_groups import group_is_available, supports_job
 
         with self._workers_lock:
-            if self._policies is None:
-                return True  # Legacy callers retain their independent checking stage.
             return any(
                 self._policy_targets.get(pid, 0) > 0 and supports_job(policy, kind) and group_is_available(policy)
                 for pid, policy in self._policies.items()
@@ -1617,7 +1569,7 @@ class WorkerPool:
         from .node_members import MEMBER_STATE_NODE_UNAVAILABLE, worker_node_id
 
         with self._workers_lock:
-            policies = dict(self._policies or {})
+            policies = dict(self._policies)
             for worker in self.workers:
                 if worker.policy_id and worker.policy_id not in policies:
                     policies[worker.policy_id] = {
@@ -1706,130 +1658,43 @@ class WorkerPool:
         worker._done_event = self._worker_done_event
         return worker
 
-    def _create_worker(self, worker_type: str) -> "Worker":
-        """Create a worker with a unique ID and display name, wired to wake the dispatch loop when it finishes."""
+    def _create_worker(self, gpu: tuple[str, str, dict] | None) -> "Worker":
+        """Create a slot on this app, wired to wake the dispatch loop when it finishes.
+
+        Caller holds ``_workers_lock``.
+
+        Args:
+            gpu: The ``selected_gpus`` entry a GPU slot runs on; None for a CPU slot.
+        """
         worker_id = self._next_worker_id
         self._next_worker_id += 1
-        normalized_type = worker_type.upper()
-        type_idx = self._next_type_index[normalized_type]
-        self._next_type_index[normalized_type] = type_idx + 1
-
-        if normalized_type == "GPU":
-            if not self.selected_gpus:
-                raise ValueError("Cannot create GPU worker: no GPUs available")
-            gpu_index = self._next_gpu_assignment_index % len(self.selected_gpus)
-            self._next_gpu_assignment_index += 1
-            gpu_type, gpu_device, gpu_info = self.selected_gpus[gpu_index]
-            gpu_name = gpu_info.get("name", f"{gpu_type} GPU")
-            per_gpu_ffmpeg = gpu_info.get("ffmpeg_threads")
+        if gpu is None:
+            worker = Worker(worker_id, "CPU")
+        else:
+            gpu_type, gpu_device, gpu_info = gpu
             worker = Worker(
                 worker_id,
                 "GPU",
                 gpu_type,
                 gpu_device,
-                gpu_index,
-                gpu_name,
-                ffmpeg_threads=per_gpu_ffmpeg,
+                self.selected_gpus.index(gpu),
+                gpu_info.get("name", f"{gpu_type} GPU"),
+                ffmpeg_threads=gpu_info.get("ffmpeg_threads"),
             )
-            worker.display_name = f"GPU Worker {type_idx} ({gpu_name})"
-            worker._done_event = self._worker_done_event
-            return worker
-
-        if normalized_type == "CPU":
-            worker = Worker(worker_id, "CPU")
-            worker.display_name = f"CPU Worker {type_idx}"
-            worker._done_event = self._worker_done_event
-            return worker
-        raise ValueError(f"Unsupported worker type: {worker_type}")
-
-    def add_workers(self, worker_type: str, count: int) -> int:
-        """Add workers of a specific type and return added count."""
-        if self._policies is not None:
-            raise ValueError("Update a worker group's saved count instead of the shared pool")
-        if count <= 0:
-            return 0
-
-        added = 0
-        with self._workers_lock:
-            for _ in range(count):
-                self.workers.append(self._create_worker(worker_type))
-                added += 1
-        if added > 0:
-            logger.info("Added {} {} worker(s)", added, worker_type.upper())
-        return added
-
-    def remove_workers(self, worker_type: str, count: int) -> dict:
-        """Remove workers of a type.
-
-        Idle workers are removed immediately. Busy workers are scheduled for
-        deferred removal and retired when they become idle.
-
-        Returns:
-            {"removed": int, "scheduled": int, "unavailable": int}
-
-        """
-        if self._policies is not None:
-            raise ValueError("Update a worker group's saved count instead of the shared pool")
-        if count <= 0:
-            return {"removed": 0, "scheduled": 0, "unavailable": 0}
-
-        normalized_type = worker_type.upper()
-        if normalized_type not in {"GPU", "CPU"}:
-            raise ValueError(f"Unsupported worker type: {worker_type}")
-
-        removed = 0
-        scheduled = 0
-        unavailable = 0
-        with self._workers_lock:
-            matches = [w for w in self.workers if w.worker_type == normalized_type]
-            unavailable = max(0, count - len(matches))
-            idle_matches = [w for w in matches if not w.is_busy]
-            busy_matches = [w for w in matches if w.is_busy]
-
-            for worker in idle_matches:
-                if removed >= count:
-                    break
-                self.workers.remove(worker)
-                removed += 1
-
-            remaining = count - removed
-            if remaining > 0 and busy_matches:
-                scheduled = min(remaining, len(busy_matches))
-                self._pending_removals[normalized_type] += scheduled
-
-        if removed > 0:
-            logger.info("Removed {} idle {} worker(s)", removed, normalized_type)
-        if scheduled > 0:
-            logger.info("Scheduled {} busy {} worker(s) for removal when idle", scheduled, normalized_type)
-        return {"removed": removed, "scheduled": scheduled, "unavailable": unavailable}
+        worker._done_event = self._worker_done_event
+        return worker
 
     def _retire_idle_worker_if_scheduled(self, worker: "Worker") -> bool:
-        """Retire an idle worker if deferred removal was requested.
-
-        Checks both the per-worker ``_pending_removal`` flag (set by
-        reconcile_gpu_workers for device-aware deferral) and the type-level
-        ``_pending_removals`` counter (set by remove_workers).
-        """
+        """Retire an idle worker the last reconcile marked to go after its file."""
         if worker.is_busy:
             return False
 
         with self._workers_lock:
-            if worker not in self.workers:
-                return False
-
-            # Per-worker flag takes priority (device-aware reconciliation)
-            if worker._pending_removal:
-                self.workers.remove(worker)
-                logger.info("Retired {} after deferred reconciliation removal", worker.display_name)
-                return True
-
-            pending = int(self._pending_removals.get(worker.worker_type, 0))
-            if pending <= 0:
+            if worker not in self.workers or not worker._pending_removal:
                 return False
             self.workers.remove(worker)
-            self._pending_removals[worker.worker_type] = pending - 1
 
-        logger.info("Retired {} after deferred removal request", worker.display_name)
+        logger.info("Retired {} after deferred reconciliation removal", worker.display_name)
         return True
 
     def _apply_deferred_removals(self) -> int:
@@ -1840,193 +1705,6 @@ class WorkerPool:
             if self._retire_idle_worker_if_scheduled(worker):
                 retired += 1
         return retired
-
-    def reconcile_gpu_workers(self, new_selected_gpus: list[tuple[str, str, dict]]) -> dict:
-        """Reconcile live GPU workers against a new GPU configuration.
-
-        Compares current GPU workers (by device path) against
-        *new_selected_gpus* and adds/removes workers so the pool matches
-        the desired state.
-
-        Idle workers are removed from the pool immediately.  Busy workers
-        are flagged with ``_pending_removal`` so the dispatcher can still
-        track their in-flight task completions; they are retired
-        automatically once they become idle.  This avoids the type-level
-        ``_pending_removals`` counter which cannot distinguish between
-        devices in a multi-GPU setup.
-
-        Flagged workers count as gone: raising a device's count first
-        clears their flags (they stay) and only then adds new workers, and
-        lowering it again flags only workers that aren't flagged yet.
-
-        GPU removals still waiting in the type-level counter (busy workers
-        removed through ``remove_workers``, i.e. the workers API) are
-        cancelled, so the pool settles at the counts passed here: an API
-        GPU change lasts only until the next reconcile.
-
-        Args:
-            new_selected_gpus: List of (gpu_type, gpu_device, gpu_info) tuples
-                for GPUs that should be active.  Each gpu_info dict must
-                contain a ``workers`` key with the desired worker count.
-
-        Returns:
-            Summary dict with keys ``added``, ``removed``, and ``deferred``.
-
-        """
-        if self._policies is not None:
-            from .group_runtime import current_group_policy
-
-            groups, revision = current_group_policy()
-            summary = self.reconcile_groups(
-                list(self._policies.values()) if groups is None else groups, new_selected_gpus
-            )
-            return {**summary, "deferred": summary["retiring"]}
-        new_by_device: dict[str, tuple] = {
-            device: (gpu_type, device, info) for gpu_type, device, info in new_selected_gpus
-        }
-
-        added = 0
-        removed = 0
-        deferred = 0
-        cancelled = 0
-
-        with self._workers_lock:
-            api_removals_cancelled = self._pending_removals["GPU"]
-            self._pending_removals["GPU"] = 0
-
-            current_by_device: dict[str, list] = defaultdict(list)
-            for w in self.workers:
-                if w.worker_type == "GPU" and w.gpu_device:
-                    current_by_device[w.gpu_device].append(w)
-
-            # Remove workers for devices no longer enabled
-            for device, workers in current_by_device.items():
-                if device not in new_by_device:
-                    for w in workers:
-                        if w.is_busy:
-                            w._pending_removal = True
-                            deferred += 1
-                        else:
-                            self.workers.remove(w)
-                            removed += 1
-
-            # Adjust worker counts for devices still enabled
-            for device, gpu_tuple in new_by_device.items():
-                _, _, info = gpu_tuple
-                desired = info.get("workers", 1)
-                current_workers = current_by_device.get(device, [])
-                staying = [w for w in current_workers if not w._pending_removal]
-                retiring = [w for w in current_workers if w._pending_removal]
-                current_count = len(staying)
-
-                if current_count > desired:
-                    excess = current_count - desired
-                    idle_first = sorted(staying, key=lambda w: w.is_busy)
-                    for w in idle_first[:excess]:
-                        if w.is_busy:
-                            w._pending_removal = True
-                            deferred += 1
-                        else:
-                            self.workers.remove(w)
-                            removed += 1
-                elif current_count < desired:
-                    kept = retiring[: desired - current_count]
-                    for w in kept:
-                        w._pending_removal = False
-                    cancelled += len(kept)
-                    deficit = desired - current_count - len(kept)
-
-                    # Put the device's new entry in selected_gpus, in its place, so
-                    # _create_worker builds from it (its ffmpeg_threads included);
-                    # the list is replaced at the end of this block.
-                    at = next((i for i, (_, d, _) in enumerate(self.selected_gpus) if d == device), None)
-                    self.selected_gpus = list(self.selected_gpus)
-                    if at is None:
-                        self.selected_gpus.append(gpu_tuple)
-                    else:
-                        self.selected_gpus[at] = gpu_tuple
-
-                    gpu_idx = next(
-                        (i for i, (_, d, _) in enumerate(self.selected_gpus) if d == device),
-                        0,
-                    )
-                    for _ in range(deficit):
-                        self._next_gpu_assignment_index = gpu_idx
-                        self.workers.append(self._create_worker("GPU"))
-                        added += 1
-
-                # A saved thread change reaches the workers already on the GPU from their next file (previews and
-                # markers alike), as a count change does; new workers got it from selected_gpus above. An entry without
-                # the key (the settings always give one) leaves their value as it was.
-                if "ffmpeg_threads" in info:
-                    for w in self.workers:
-                        if w.worker_type == "GPU" and w.gpu_device == device:
-                            w.ffmpeg_threads = info["ffmpeg_threads"]
-
-            self.selected_gpus = list(new_selected_gpus)
-            self._next_gpu_assignment_index = 0
-
-        if api_removals_cancelled:
-            logger.info(
-                "Cancelled {} pending GPU worker removal(s) from the workers API; the saved GPU counts apply",
-                api_removals_cancelled,
-            )
-        if cancelled:
-            logger.info("Kept {} busy GPU worker(s) that were due to retire", cancelled)
-        if removed or added or deferred:
-            logger.info("GPU reconciliation: added={}, removed={}, deferred={}", added, removed, deferred)
-        return {"added": added, "removed": removed, "deferred": deferred}
-
-    def reconcile_cpu_workers(self, desired: int) -> dict:
-        """Reconcile live CPU workers against the saved CPU worker count.
-
-        Busy workers already due to retire count as gone, so raising the
-        count first cancels those pending removals and only then adds new
-        workers. Lowering it removes idle workers at once; busy ones retire
-        after their current task, via the type-level ``_pending_removals``
-        counter (CPU workers have no device to tell apart).
-
-        Args:
-            desired: Number of CPU workers the pool should settle at.
-
-        Returns:
-            Summary dict with keys ``added``, ``removed``, ``deferred`` (busy
-            workers this call scheduled to retire) and ``retiring`` (every busy
-            CPU worker still due to retire, including earlier calls' ones).
-
-        """
-        if self._policies is not None:
-            from .group_runtime import current_group_policy
-
-            groups, revision = current_group_policy()
-            summary = self.reconcile_groups(
-                list(self._policies.values()) if groups is None else groups, self.selected_gpus
-            )
-            return {**summary, "deferred": summary["retiring"]}
-        desired = max(0, desired)
-        added = 0
-        removed = 0
-        deferred = 0
-        cancelled = 0
-
-        with self._workers_lock:
-            cpu_count = sum(1 for w in self.workers if w.worker_type == "CPU")
-            pending = self._pending_removals["CPU"]
-            effective = cpu_count - pending
-
-            if desired > effective:
-                cancelled = min(pending, desired - effective)
-                self._pending_removals["CPU"] = pending - cancelled
-                added = self.add_workers("CPU", desired - effective - cancelled)
-            elif desired < effective:
-                result = self.remove_workers("CPU", effective - desired)
-                removed = result["removed"]
-                deferred = result["scheduled"]
-            retiring = self._pending_removals["CPU"]
-
-        if cancelled:
-            logger.info("Kept {} busy CPU worker(s) that were due to retire", cancelled)
-        return {"added": added, "removed": removed, "deferred": deferred, "retiring": retiring}
 
     def mark_node_suspect(self, node_id: str) -> None:
         """Hold new files back from a node that just dropped one, until a check begun after the drop finds it ready.

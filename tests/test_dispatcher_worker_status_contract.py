@@ -17,6 +17,7 @@ from media_preview_generator.jobs.dispatcher import (
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.jobs.worker_naming import cpu_worker_label
 from media_preview_generator.web.jobs import JobManager, WorkerStatus
+from tests.helpers.pools import counted_pool
 
 
 def _leave_task_fields(worker) -> None:
@@ -34,14 +35,14 @@ def _leave_task_fields(worker) -> None:
 
 
 def _cpu_row(worker, **busy) -> dict:
-    """The whole row of an ungrouped CPU worker on this app: idle, with ``busy`` overriding what a task fills in."""
+    """The whole row of this app's one CPU worker: idle, with ``busy`` overriding what a task fills in."""
     return {
         "worker_id": worker.worker_id,
         "slot_number": 1,
         "worker_type": "CPU",
-        "group_id": None,
-        "member_id": None,
-        "group_name": None,
+        "group_id": "legacy-cpu",
+        "member_id": "m1",
+        "group_name": "CPU workers",
         "group_resource": "cpu",
         "retiring": False,
         "worker_name": cpu_worker_label(1),
@@ -68,7 +69,7 @@ def _cpu_row(worker, **busy) -> dict:
 
 class TestBuildWorkerStatusesContract:
     def test_busy_worker_payload_carries_the_workers_progress(self):
-        pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+        pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
         try:
             worker = pool._snapshot_workers()[0]
@@ -95,7 +96,7 @@ class TestBuildWorkerStatusesContract:
             dispatcher.shutdown()
 
     def test_idle_worker_payload_drops_what_the_last_task_left(self):
-        pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+        pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
         try:
             worker = pool._snapshot_workers()[0]
@@ -113,7 +114,7 @@ class TestBuildWorkerStatusesContract:
         the first poll that sees ``fallback_active`` already finds the worker
         idle with ``current_title`` blanked (live: ``fell back to CPU for "this file"``).
         """
-        pool = WorkerPool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
+        pool = counted_pool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
         dispatcher = JobDispatcher(pool)
         try:
             worker = pool._snapshot_workers()[0]
@@ -134,7 +135,7 @@ class TestBuildWorkerStatusesContract:
             dispatcher.shutdown()
 
     def test_an_idle_worker_stops_showing_its_last_files_fallback_once_the_polls_have_seen_it(self):
-        pool = WorkerPool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
+        pool = counted_pool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
         dispatcher = JobDispatcher(pool)
         try:
             worker = pool._snapshot_workers()[0]
@@ -152,7 +153,7 @@ class TestBuildWorkerStatusesContract:
 
     @pytest.mark.parametrize("is_busy", [True, False], ids=["running", "just-ended"])
     def test_the_payload_says_when_an_idle_workers_fallback_stops_showing(self, is_busy):
-        pool = WorkerPool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
+        pool = counted_pool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
         dispatcher = JobDispatcher(pool)
         try:
             worker = pool._snapshot_workers()[0]
@@ -192,7 +193,7 @@ class TestBuildWorkerStatusesContract:
         assert (status.fallback_active, bool(status.fallback_title)) == (shown, shown)
 
     def test_a_finished_task_stamps_when_it_ended(self):
-        pool = WorkerPool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
+        pool = counted_pool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
         worker = pool._snapshot_workers()[0]
         thread = threading.Thread(target=lambda: None)
         thread.start()
@@ -203,7 +204,7 @@ class TestBuildWorkerStatusesContract:
         assert before <= worker.task_ended_at <= time.monotonic()
 
     def test_fallback_title_is_blank_without_a_fallback(self):
-        pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+        pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
         try:
             worker = pool._snapshot_workers()[0]
@@ -218,7 +219,7 @@ class TestBuildWorkerStatusesContract:
             dispatcher.shutdown()
 
     def test_reserved_slot_never_reports_the_previous_task_as_running(self):
-        pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+        pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
         try:
             worker = pool._snapshot_workers()[0]
@@ -255,7 +256,7 @@ TWO_MEMBER_GROUP = {
 
 
 def _two_member_pool() -> WorkerPool:
-    pool = WorkerPool(0, 0, GPU_SELECTION)
+    pool = WorkerPool(GPU_SELECTION)
     pool.reconcile_groups([TWO_MEMBER_GROUP], GPU_SELECTION)
     return pool
 
@@ -308,7 +309,7 @@ class TestMemberIdOnStatusRows:
         assert sorted((r["member_id"], r["slot_number"]) for r in rows) == [("c1", 1), ("c1", 2), ("g1", 1)]
 
     def test_a_pool_without_groups_numbers_gpu_and_cpu_slots_separately(self):
-        rows = _status_rows(WorkerPool(cpu_workers=2, gpu_workers=1, selected_gpus=GPU_SELECTION))
+        rows = _status_rows(counted_pool(cpu_workers=2, gpu_workers=1, selected_gpus=GPU_SELECTION))
 
         assert sorted((r["worker_type"], r["slot_number"]) for r in rows) == [("CPU", 1), ("CPU", 2), ("GPU", 1)]
 

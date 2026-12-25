@@ -120,7 +120,7 @@ class TestCheck:
 
     @staticmethod
     def _run_check(saved_rules: dict, fields: tuple) -> tuple[JobTracker, ProcessableItem, MagicMock]:
-        pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
+        pool = WorkerPool(selected_gpus=[])
         pool.workers.extend([Worker(0, "GPU", "NVIDIA", "/dev/nvidia0", 0, "Quadro"), Worker(1, "CPU")])
         tracker = JobTracker("j1", [], MagicMock(routing_rules=saved_rules), MagicMock())
         item = ProcessableItem(canonical_path=FILM, server_id="s1", title="Film (2020).mkv")

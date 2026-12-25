@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
-from media_preview_generator.jobs.worker import Worker, WorkerPool
+from media_preview_generator.jobs.worker import Worker
 from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
     PublisherResult,
@@ -24,6 +24,7 @@ from tests.helpers.fake_ffmpeg import run_with_fake_ffmpeg
 from tests.helpers.multi_server import emby_registry as _registry
 from tests.helpers.multi_server import populate_frames as _populate_frames
 from tests.helpers.multi_server import seed_canonical_file as _seed_canonical_file
+from tests.helpers.pools import counted_pool
 
 GENERATOR = "media_preview_generator.processing.generator"
 
@@ -181,7 +182,7 @@ def _run_file(worker: Worker, result) -> None:
 
 class TestJobTally:
     def test_each_file_counts_once_however_many_servers_it_published_to(self):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
         worker = pool.workers[0]
         dispatcher = JobDispatcher(pool)
         config = MagicMock(cpu_threads=1, gpu_threads=0, scan_workers=1, regenerate_thumbnails=False)
@@ -207,7 +208,7 @@ class TestJobTally:
         ],
     )
     def test_files_that_used_no_fresh_extraction_never_count(self, frame_source, status):
-        worker = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[]).workers[0]
+        worker = counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[]).workers[0]
         _run_file(worker, _published(frame_source, 6, status))
         assert worker.last_task_slow_path_interval is None
 
@@ -295,7 +296,7 @@ class TestTallyReachesTheJob:
         assert (job.progress.slow_path_files, job.progress.slow_path_interval) == (4, 6)
 
     def test_a_parking_snapshot_carries_the_tally_to_the_next_tracker(self):
-        dispatcher = JobDispatcher(WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[]))
+        dispatcher = JobDispatcher(counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[]))
         tracker = self._tracker("job-1")
         tracker.slow_path_files, tracker.slow_path_interval = 2, 6
         tracker.park_requested = True

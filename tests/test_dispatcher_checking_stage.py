@@ -18,12 +18,12 @@ import threading
 import time
 from unittest.mock import MagicMock, patch
 
-from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing.multi_server import (
     MultiServerResult,
     MultiServerStatus,
 )
 from tests.conftest import _ms, _pi
+from tests.helpers.pools import counted_pool
 
 pytest_plugins = ("tests.helpers.dispatcher",)
 
@@ -45,7 +45,7 @@ def _needs_gen(canonical_path):
 
 
 def test_fresh_item_recorded_without_processing_worker(make_dispatcher):
-    pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+    pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
     dispatcher = make_dispatcher(pool)
     gen_calls: list[str] = []
 
@@ -70,7 +70,7 @@ def test_fresh_item_recorded_without_processing_worker(make_dispatcher):
 
 
 def test_needs_generation_item_reaches_processing_worker(make_dispatcher):
-    pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+    pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
     dispatcher = make_dispatcher(pool)
     gen_calls: list[str] = []
 
@@ -95,7 +95,7 @@ def test_needs_generation_item_reaches_processing_worker(make_dispatcher):
 
 
 def test_mixed_skip_and_generate_accounting_matches_item_count(make_dispatcher):
-    pool = WorkerPool(cpu_workers=2, gpu_workers=0, selected_gpus=[])
+    pool = counted_pool(cpu_workers=2, gpu_workers=0, selected_gpus=[])
     dispatcher = make_dispatcher(pool)
 
     def pcp(**kwargs):
@@ -124,7 +124,7 @@ def test_processing_cap_holds_under_high_check_concurrency(make_dispatcher):
     wide, simultaneous generation never exceeds the processing-worker count.
     """
     cap = 2
-    pool = WorkerPool(cpu_workers=cap, gpu_workers=0, selected_gpus=[])
+    pool = counted_pool(cpu_workers=cap, gpu_workers=0, selected_gpus=[])
     dispatcher = make_dispatcher(pool)
 
     active = 0
@@ -167,7 +167,7 @@ def test_checked_item_gone_from_disk_is_a_finished_skip_with_its_reason(make_dis
     message = "Skipped: replaced by a newer file (Slow Horses - S06E02.mkv)"
     # The row only reaches this job's callback because the check thread runs inside failure_scope(job_id);
     # outside it the row lands in the anonymous bucket and is dropped.
-    pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+    pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
     dispatcher = make_dispatcher(pool)
     gen_calls: list[str] = []
     rows: list[tuple] = []
@@ -209,7 +209,7 @@ def test_check_forwards_resolved_pin_to_process_canonical_path(make_dispatcher):
     own matrix is covered in test_worker; here we lock in that the check
     path forwards whatever it returns.
     """
-    pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+    pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
     dispatcher = make_dispatcher(pool)
     captured: dict = {}
 
@@ -237,7 +237,7 @@ def test_check_forwards_resolved_pin_to_process_canonical_path(make_dispatcher):
 
 
 def test_cancel_during_checking_completes_cleanly(make_dispatcher):
-    pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+    pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
     dispatcher = make_dispatcher(pool)
     cancelled = {"v": False}
     checked = []
@@ -287,7 +287,7 @@ def test_frame_sources_aggregated_per_server(make_dispatcher):
         PublisherStatus,
     )
 
-    pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+    pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
     dispatcher = make_dispatcher(pool)
 
     def _pub(sid, frame_source):

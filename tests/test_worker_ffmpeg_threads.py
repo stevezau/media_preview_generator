@@ -8,9 +8,10 @@ or every GPU runs with the largest GPU's thread cap.
 
 from unittest.mock import MagicMock, patch
 
-from media_preview_generator.jobs.worker import Worker, WorkerPool
+from media_preview_generator.jobs.worker import Worker
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from tests.conftest import _ms, _pi
+from tests.helpers.pools import counted_groups, counted_pool
 
 
 def _run(worker: Worker) -> None:
@@ -33,7 +34,7 @@ class TestWorkerForwardsFfmpegThreads:
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_each_gpu_in_pool_forwards_its_own_threads_when_values_differ(self, mock_process):
         mock_process.return_value = _ms("generated")
-        pool = WorkerPool(
+        pool = counted_pool(
             gpu_workers=2,
             cpu_workers=0,
             selected_gpus=[
@@ -78,7 +79,7 @@ class TestReconcileAppliesFfmpegThreads:
     """A saved per-GPU thread change applies live, like the worker count does."""
 
     def test_reconcile_leaves_other_gpus_threads_alone(self):
-        pool = WorkerPool(
+        pool = counted_pool(
             gpu_workers=2,
             cpu_workers=0,
             selected_gpus=[
@@ -87,12 +88,11 @@ class TestReconcileAppliesFfmpegThreads:
             ],
         )
 
-        pool.reconcile_gpu_workers(
-            [
-                ("NVIDIA", "cuda:0", {"name": "A", "workers": 1, "ffmpeg_threads": 7}),
-                ("INTEL", "/dev/dri/renderD128", {"name": "B", "workers": 1, "ffmpeg_threads": 4}),
-            ]
-        )
+        saved = [
+            ("NVIDIA", "cuda:0", {"name": "A", "ffmpeg_threads": 7}),
+            ("INTEL", "/dev/dri/renderD128", {"name": "B", "ffmpeg_threads": 4}),
+        ]
+        pool.reconcile_groups(counted_groups(2, 0, saved), saved)
 
         by_device = {w.gpu_device: w.ffmpeg_threads for w in pool.workers}
         assert by_device == {"cuda:0": 7, "/dev/dri/renderD128": 4}

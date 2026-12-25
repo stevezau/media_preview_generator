@@ -5,16 +5,16 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
-from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.web.jobs import JobManager
 from tests.conftest import _pi
+from tests.helpers.pools import counted_pool
 
 
 def test_the_slow_path_tally_reaches_the_job_record_while_the_job_runs(tmp_path):
     # The push is wrapped in a DEBUG-logged except: only a real JobManager shows a wrong name or argument order.
     manager = JobManager(str(tmp_path))
     job = manager.create_job(library_name="Movies")
-    pool = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
+    pool = counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
     worker = pool.workers[0]
     dispatcher = JobDispatcher(pool)
     config = MagicMock(cpu_threads=1, gpu_threads=0, scan_workers=1, regenerate_thumbnails=False)

@@ -8,12 +8,12 @@ import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, PropertyMock, call, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS
-from media_preview_generator.jobs import admission
+from media_preview_generator.jobs import admission, group_runtime
 from media_preview_generator.markers import job_runner
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
@@ -26,6 +26,7 @@ from media_preview_generator.servers.base import Library, ServerConfig, ServerTy
 from media_preview_generator.web.jobs import JobStatus
 from media_preview_generator.web.routes import _helpers
 from media_preview_generator.web.routes import job_runner as preview_runner
+from tests.helpers.pools import counted_pool
 from tests.markers.fakes import (
     NOT_IN_LIBRARY_ROW,
     FakeRegistry,
@@ -486,33 +487,20 @@ class TestRun:
         self._run()
         assert order == [("pool", "j1", env.dispatcher.worker_pool), "submit"]
 
-    def test_the_shared_pool_is_resized_to_the_saved_cpu_count_before_items_go_in(self, env):
-        # The job's config was read before the files were listed; a CPU count saved in between, while no pool
-        # existed yet, only reaches the pool here. It runs after the pool is registered, so a save that lands
-        # later finds the pool itself.
-        env.sm.cpu_threads = 4
+    def test_the_shared_pool_is_fitted_to_the_saved_groups_before_items_go_in(self, env, monkeypatch):
+        # The job's config was read before the files were listed; groups saved in between, while no pool existed
+        # yet, only reach the pool here. It runs after the pool is registered, so a save that lands later finds the
+        # pool itself.
         order = []
+        monkeypatch.setattr(group_runtime, "refresh_worker_groups", lambda pool, *a, **k: order.append(("fit", pool)))
         env.jm.set_active_worker_pool.side_effect = lambda job_id, pool: order.append("pool")
-        env.dispatcher.worker_pool.reconcile_cpu_workers.side_effect = lambda n: order.append(("cpu", n))
         env.dispatcher.submit_items.side_effect = lambda **kw: order.append("submit") or env.tracker
         self._run()
-        assert order == ["pool", ("cpu", 4), "submit"]
+        assert order == ["pool", ("fit", env.dispatcher.worker_pool), "submit"]
 
-    def test_the_saved_cpu_count_is_read_and_applied_under_the_settings_lock(self, env):
-        # A save landing between the read and the resize would otherwise be undone by this job's stale count, so
-        # the read itself must come after the lock is taken, not just the resize.
-        order = []
-        type(env.sm).cpu_threads = PropertyMock(side_effect=lambda: order.append("read") or 4)
-        env.sm.locked.return_value.__enter__.side_effect = lambda *a: order.append("lock")
-        env.sm.locked.return_value.__exit__.side_effect = lambda *a: order.append("unlock")
-        env.dispatcher.worker_pool.reconcile_cpu_workers.side_effect = lambda n: order.append(("cpu", n))
-        self._run()
-        assert order == ["lock", "read", ("cpu", 4), "unlock"]
-
-    def test_the_saved_gpu_config_is_read_and_applied_under_the_settings_lock(self, env, monkeypatch):
+    def test_the_saved_groups_and_gpu_config_are_read_and_applied_under_the_settings_lock(self, env, monkeypatch):
         # Read and applied under the lock, so a save landing in between isn't undone. Detection never runs under the
         # lock; its list is read again afterwards, for GPUs that a late check found in between.
-        env.sm.cpu_threads = 2
         order = []
         late = [{"type": "nvidia", "device": "/dev/nvidia0"}]
         lists = [[], late, late]
@@ -527,22 +515,17 @@ class TestRun:
 
         monkeypatch.setattr(_helpers, "ensure_gpu_cache", ensure_gpu_cache)
         monkeypatch.setattr(preview_runner, "build_selected_gpus", build_selected_gpus)
+        monkeypatch.setattr(
+            group_runtime,
+            "refresh_worker_groups",
+            lambda pool, config, selected, **k: order.append(("fit", selected)),
+        )
         env.sm.locked.return_value.__enter__.side_effect = lambda *a: order.append("lock")
         env.sm.locked.return_value.__exit__.side_effect = lambda *a: order.append("unlock")
-        env.dispatcher.worker_pool.reconcile_gpu_workers.side_effect = lambda gpus: order.append(("gpu", gpus))
-        env.dispatcher.worker_pool.reconcile_cpu_workers.side_effect = lambda n: order.append(("cpu", n))
         self._run()
-        fitted = [("gpu", env.gpus), ("cpu", 2), "unlock", "detect"]
+        fitted = [("fit", env.gpus), "unlock", "detect"]
         assert env.get_dispatcher.call_args.args == (env.config, env.gpus)
         assert order == ["detect", "lock", ("gpus read", []), *fitted, "lock", ("gpus read", late), *fitted]
-
-    def test_an_empty_gpu_selection_leaves_gpu_workers_alone_and_still_resizes_cpu(self, env, monkeypatch):
-        # No enabled GPU at job start (or none detected) must not strip the pool's GPU workers here.
-        env.sm.cpu_threads = 3
-        monkeypatch.setattr(preview_runner, "build_selected_gpus", lambda settings, **kw: [])
-        self._run()
-        env.dispatcher.worker_pool.reconcile_gpu_workers.assert_not_called()
-        env.dispatcher.worker_pool.reconcile_cpu_workers.assert_called_once_with(3)
 
     @pytest.mark.parametrize(("force", "expected"), [(True, True), (False, False), (None, False), ("", False)])
     def test_force_from_job_config_reaches_the_pipeline_context(self, env, force, expected):
@@ -808,7 +791,6 @@ class TestRun:
 
     def test_marker_callback_preserves_other_jobs_chapter_progress_through_socket(self, env, tmp_path, monkeypatch):
         from media_preview_generator.jobs.dispatcher import JobDispatcher
-        from media_preview_generator.jobs.worker import WorkerPool
         from media_preview_generator.web.jobs import JobManager
 
         emitted = []
@@ -821,7 +803,7 @@ class TestRun:
                 delivered.set()
 
         manager = JobManager(str(tmp_path), socketio=SimpleNamespace(emit=capture))
-        pool = WorkerPool(cpu_workers=2, gpu_workers=0, selected_gpus=[])
+        pool = counted_pool(cpu_workers=2, gpu_workers=0, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
         for method in ("update_worker_status", "prune_worker_statuses", "emit_worker_statuses"):
             monkeypatch.setattr(env.jm, method, getattr(manager, method))

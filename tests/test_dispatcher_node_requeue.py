@@ -40,6 +40,7 @@ from tests.helpers.dispatch_builders import (
     queued_items,
     run_dispatch,
 )
+from tests.helpers.pools import join
 from tests.helpers.waiting import wait_for
 from tests.nodes.registry_harness import Harness, check_now
 
@@ -72,15 +73,14 @@ def _quick_start_retries(monkeypatch):
 def _pool(*nodes: tuple[str | None, str], gpu_on: frozenset[str] = frozenset()) -> WorkerPool:
     """A pool of CPU workers, one per ``(node_id, node_name)``; a None id is this app's own worker. Workers on a node in
     ``gpu_on`` are GPU workers (the pool picks those first)."""
-    pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
+    pool = WorkerPool(selected_gpus=[])
     for index, (node_id, node_name) in enumerate(nodes):
         if node_id in gpu_on:
             worker = Worker(index, "GPU", "NVIDIA", "cuda:0", 0, "RTX", node_id=node_id, node_name=node_name)
         else:
             worker = Worker(index, "CPU", node_id=node_id, node_name=node_name)
         worker.display_name = f"CPU Worker {index + 1}"
-        worker._done_event = pool._worker_done_event
-        pool.workers.append(worker)
+        join(pool, worker)
     return pool
 
 
@@ -484,7 +484,7 @@ class TestNodeDrops:
         def group(gid: str, member: dict) -> dict:
             return shapes.group(gid, shapes.member("m", job_types=["intro_credits"], **member))
 
-        pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
+        pool = WorkerPool(selected_gpus=[])
         pool.reconcile_groups([group("a", {"resource": "cpu", "device": None, "node": "a"}), group("b", b_member)], [])
         calls: list[str | None] = []
 
@@ -777,7 +777,7 @@ class TestNotVisible:
         def group(gid: str, member: dict) -> dict:
             return shapes.group(gid, shapes.member("m", job_types=["intro_credits"], **member))
 
-        pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
+        pool = WorkerPool(selected_gpus=[])
         pool.reconcile_groups(
             [
                 group("cpu-a", {"resource": "cpu", "device": None, "node": "a"}),
@@ -928,7 +928,7 @@ class TestClaimWorker:
         pool = _pool(("a", "A"))
         tracker = self._tracker("/m/1.mkv", "/m/2.mkv")
         tracker.excluded_nodes = {"/m/1.mkv": {"a": "A"}}
-        pool.workers.append(Worker(9, "CPU", node_id="b", node_name="B"))
+        join(pool, Worker(9, "CPU", node_id="b", node_name="B"))
         pool.workers[1].is_busy = True  # B can run file 1, but it's busy
         stranded: list = []
 
@@ -954,7 +954,7 @@ class TestClaimWorker:
         pool = _pool(("a", "A"))
         busy_b = Worker(9, "CPU", node_id="b", node_name="B")
         busy_b.is_busy = True  # file 1 could still run on B, so it stays queued
-        pool.workers.append(busy_b)
+        join(pool, busy_b)
         tracker = self._tracker("/m/1.mkv", "/m/2.mkv")
         tracker.excluded_nodes = {"/m/1.mkv": {"a": "A"}}
         find = pool._find_available_worker

@@ -17,6 +17,7 @@ from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library
 from media_preview_generator.web.job_gate import format_wait_message
 from media_preview_generator.web.jobs import Job, JobManager, JobStatus
+from tests.helpers.pools import counted_pool
 from tests.retry_slot_fakes import retry_slot_of
 
 
@@ -67,7 +68,7 @@ def run(monkeypatch, tmp_path):
         return tracker
 
     dispatcher = MagicMock()
-    dispatcher.worker_pool._policies = None
+    dispatcher.worker_pool._policies = {}
     dispatcher.submit_items.side_effect = submit_items
     items = [ProcessableItem(canonical_path=p, server_id="", title=p) for p in ("/m/a.mkv", "/m/b.mkv")]
     for name, value in {
@@ -174,7 +175,6 @@ def test_a_voice_job_keeps_the_configured_ffmpeg_when_the_loudness_analyser_is_i
 
 def test_loudness_callback_preserves_shared_preview_chapter_progress(run, tmp_path, monkeypatch):
     from media_preview_generator.jobs.dispatcher import JobDispatcher
-    from media_preview_generator.jobs.worker import WorkerPool
 
     emitted = []
     delivered = threading.Event()
@@ -186,7 +186,7 @@ def test_loudness_callback_preserves_shared_preview_chapter_progress(run, tmp_pa
             delivered.set()
 
     manager = JobManager(str(tmp_path), socketio=SimpleNamespace(emit=capture))
-    pool = WorkerPool(cpu_workers=2, gpu_workers=0, selected_gpus=[])
+    pool = counted_pool(cpu_workers=2, gpu_workers=0, selected_gpus=[])
     dispatcher = JobDispatcher(pool)
     preview_job = manager.create_job(kind="previews")
     audio_job = manager.create_job(kind="loudness")

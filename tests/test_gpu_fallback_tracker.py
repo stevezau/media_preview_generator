@@ -15,7 +15,7 @@ from media_preview_generator.jobs.gpu_fallback import (
     get_gpu_fallback_tracker,
     notification_id,
 )
-from media_preview_generator.jobs.worker import Worker, WorkerPool
+from media_preview_generator.jobs.worker import Worker
 from media_preview_generator.markers.credits.textdet_helper import (
     CREDITS_GPU_UNSUPPORTED,
     CREDITS_KEPT_ON_CPU_PREFIX,
@@ -34,6 +34,7 @@ from media_preview_generator.processing.multi_server import PublisherResult, Pub
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.web.jobs import JobManager
 from tests.conftest import _ms, _pi
+from tests.helpers.pools import counted_pool
 
 KEYS = ("markers_published", "failed")
 
@@ -512,7 +513,7 @@ class TestJobTally:
         # The push is wrapped in a DEBUG-logged except: only a real JobManager shows a wrong name or argument order.
         manager = JobManager(str(tmp_path))
         job = manager.create_job(library_name="Movies")
-        pool = WorkerPool(gpu_workers=1, cpu_workers=0, selected_gpus=[("NVIDIA", "cuda", {"name": "GPU A"})])
+        pool = counted_pool(gpu_workers=1, cpu_workers=0, selected_gpus=[("NVIDIA", "cuda", {"name": "GPU A"})])
         worker = pool.workers[0]
         dispatcher = JobDispatcher(pool)
         tracker = _tracker(dispatcher, [_pi("a"), _pi("b")], job_id=job.id)
@@ -530,7 +531,7 @@ class TestJobTally:
         manager.close()
 
     def test_a_kinds_job_counts_step_level_fallbacks(self):
-        pool = WorkerPool(gpu_workers=1, cpu_workers=0, selected_gpus=[("NVIDIA", "cuda", {"name": "GPU A"})])
+        pool = counted_pool(gpu_workers=1, cpu_workers=0, selected_gpus=[("NVIDIA", "cuda", {"name": "GPU A"})])
         worker = pool.workers[0]
         dispatcher = JobDispatcher(pool)
         handlers = MagicMock(outcome_keys=KEYS)

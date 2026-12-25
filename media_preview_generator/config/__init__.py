@@ -29,7 +29,6 @@ from .validation import (  # noqa: F401
     VALID_TONEMAP_ALGORITHMS,
     ConfigValidationError,
     get_setting,
-    gpu_worker_total,
     thread_totals_from_ui_settings,
     usable_gpu_config,
     validate_paths,
@@ -115,7 +114,7 @@ class Config:
     # Per-GPU configuration: list of dicts with keys
     # device, name, type, enabled, workers, ffmpeg_threads
     gpu_config: list[dict[str, Any]] = field(default_factory=list)
-    # None supports legacy callers; [] deliberately configures no processing slots.
+    # The saved worker groups; [] deliberately configures no processing slots. None for a Config not from load_config.
     worker_groups: list[dict[str, Any]] | None = None
 
     # Library-scanning concurrency for full scans: how many items the
@@ -463,25 +462,15 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
     # Load per-GPU config from settings (populated by settings UI or migration)
     gpu_config = usable_gpu_config(ui_settings)
 
-    # Compute totals from per-GPU config
-    if gpu_config:
-        gpu_threads = gpu_worker_total(gpu_config)
-        enabled_ffmpeg = [entry.get("ffmpeg_threads", 2) for entry in gpu_config if entry.get("enabled", True)]
-        ffmpeg_threads = max(enabled_ffmpeg) if enabled_ffmpeg else 2
-    else:
-        gpu_threads = get_value("gpu_threads", 1, int)
-        ffmpeg_threads = 2
+    enabled_ffmpeg = [entry.get("ffmpeg_threads", 2) for entry in gpu_config if entry.get("enabled", True)]
+    ffmpeg_threads = max(enabled_ffmpeg) if enabled_ffmpeg else 2
 
-    cpu_threads = get_value("cpu_threads", 1, int)
-    worker_groups = None
+    from ..worker_groups import configured_group_totals, configured_node_totals, effective_worker_groups
+
+    worker_groups = effective_worker_groups(ui_settings)
+    gpu_threads, cpu_threads = configured_group_totals(worker_groups)
     # Workers on nodes: not in gpu_threads / cpu_threads (those size this app's own pool), but they run jobs.
-    node_workers = 0
-    if "worker_groups" in ui_settings:
-        from ..worker_groups import configured_group_totals, configured_node_totals, validate_worker_groups
-
-        worker_groups = validate_worker_groups(ui_settings["worker_groups"])
-        gpu_threads, cpu_threads = configured_group_totals(worker_groups)
-        node_workers = sum(gpu + cpu for gpu, cpu in configured_node_totals(worker_groups).values())
+    node_workers = sum(gpu + cpu for gpu, cpu in configured_node_totals(worker_groups).values())
 
     # Library-scanning concurrency. 0 = Auto (resolved by the orchestrator).
     # A positive value is clamped to [1, 256] so a typo can't spawn an absurd

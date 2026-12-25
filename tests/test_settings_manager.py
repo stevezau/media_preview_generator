@@ -133,8 +133,7 @@ class TestAFailedSaveChangesNothing:
         ("write", "error"),
         [
             pytest.param(lambda sm: sm.set("kept", 2), OSError, id="set"),
-            pytest.param(lambda sm: sm.update({"kept": 2, "gpu_threads": 4}), OSError, id="update"),
-            pytest.param(lambda sm: sm.update({"kept": 2, "gpu_threads": "abc"}), ValueError, id="update-bad-value"),
+            pytest.param(lambda sm: sm.update({"kept": 2, "new": 2}), OSError, id="update"),
             pytest.param(lambda sm: sm.apply_changes({"new": 2}, ["kept"]), OSError, id="apply_changes"),
             pytest.param(lambda sm: sm.dismiss_notification_permanent("new"), OSError, id="dismiss-notification"),
             pytest.param(lambda sm: sm.reset_dismissed_notifications(), OSError, id="reset-dismissed"),
@@ -220,7 +219,7 @@ class TestSettingsManagerProperties:
 
     def test_cpu_threads_zero_preserved(self, settings_manager):
         """Test cpu_threads=0 is preserved (issue #142)."""
-        settings_manager.cpu_threads = 0
+        settings_manager.set("cpu_threads", 0)
         assert settings_manager.cpu_threads == 0
         from media_preview_generator.web.settings_manager import SettingsManager
 
@@ -257,7 +256,7 @@ class TestSettingsManagerProperties:
 
         # The groups built from the old keys give a count that isn't a whole number one worker.
         assert settings_manager.gpu_threads == 2
-        assert thread_totals_from_ui_settings({"gpu_config": gpus, "cpu_threads": 0}) == (3, 0)
+        assert thread_totals_from_ui_settings({"gpu_config": gpus, "cpu_threads": 0}) == (2, 0)
 
 
 class TestGpuConfig:
@@ -316,70 +315,10 @@ class TestGpuConfig:
         )
         assert settings_manager.gpu_threads == 5
 
-    @pytest.mark.parametrize(
-        ("total", "gpus", "expected"),
-        [
-            pytest.param(4, [(True, 1), (True, 1)], [2, 2], id="even-split"),
-            pytest.param(5, [(True, 0), (True, 0)], [3, 2], id="remainder-to-the-first"),
-            pytest.param(5, [(True, 0), (True, 0), (False, 7)], [3, 2, 7], id="disabled-gpu-left-alone"),
-            pytest.param(2, [(True, 0), (True, 0), (True, 0)], [1, 1, 0], id="fewer-workers-than-gpus"),
-            pytest.param("6", [(True, 0), (True, 0)], [3, 3], id="string-from-the-web-form"),
-            pytest.param(0, [(True, 3), (True, 2)], [0, 0], id="zero"),
-        ],
-    )
-    def test_a_gpu_threads_update_is_spread_across_enabled_gpus(self, settings_manager, total, gpus, expected):
-        from media_preview_generator.web.settings_manager import SettingsManager
-
-        settings_manager.set(
-            "gpu_config",
-            [{"device": f"/dev/gpu{i}", "enabled": on, "workers": n} for i, (on, n) in enumerate(gpus)],
-        )
-
-        settings_manager.update({"gpu_threads": total})
-
-        saved = SettingsManager(config_dir=str(settings_manager.config_dir))
-        assert [e["workers"] for e in saved.gpu_config] == expected
-        assert saved.gpu_threads == int(total)
-
-    def test_a_gpu_threads_update_does_nothing_when_no_gpu_is_enabled(self, settings_manager):
-        settings_manager.set(
-            "gpu_config",
-            [
-                {
-                    "device": "/dev/gpu0",
-                    "name": "GPU 0",
-                    "type": "vaapi",
-                    "enabled": False,
-                    "workers": 0,
-                    "ffmpeg_threads": 2,
-                },
-            ],
-        )
-        settings_manager.update({"gpu_threads": 4})
-        assert settings_manager.gpu_threads == 0
-
     def test_gpu_threads_zero_with_empty_config(self, settings_manager):
         """Test gpu_threads returns 0 when gpu_config is empty."""
         assert settings_manager.gpu_config == []
         assert settings_manager.gpu_threads == 0
-
-    def test_update_spreads_gpu_threads_and_stores_the_other_keys(self, settings_manager):
-        settings_manager.set(
-            "gpu_config",
-            [
-                {
-                    "device": "/dev/gpu0",
-                    "name": "GPU 0",
-                    "type": "vaapi",
-                    "enabled": True,
-                    "workers": 1,
-                    "ffmpeg_threads": 2,
-                },
-            ],
-        )
-        settings_manager.update({"gpu_threads": 3, "cpu_threads": 2})
-        assert settings_manager.gpu_threads == 3
-        assert settings_manager.cpu_threads == 2
 
 
 class TestSettingsManagerConfigStatus:
@@ -746,33 +685,6 @@ class TestGpuConfigEdgeCases:
             [{"device": "cuda", "enabled": True}],
         )
         assert settings_manager.gpu_threads == 1
-
-    def test_distribute_gpu_threads_with_none_config(self, settings_manager):
-        """A gpu_threads update does nothing when gpu_config is None."""
-        settings_manager.set("gpu_config", None)
-        settings_manager.update({"gpu_threads": 5})
-        assert settings_manager.get("gpu_config") is None
-
-    def test_distribute_gpu_threads_with_non_list_config(self, settings_manager):
-        """A gpu_threads update does nothing when gpu_config is not a list."""
-        settings_manager.set("gpu_config", "invalid")
-        settings_manager.update({"gpu_threads": 5})
-        assert settings_manager.get("gpu_config") == "invalid"
-
-    def test_distribute_gpu_threads_with_malformed_entries(self, settings_manager):
-        """A gpu_threads update drops non-dict entries."""
-        settings_manager.set(
-            "gpu_config",
-            [
-                {"device": "cuda", "enabled": True, "workers": 0},
-                "not_a_dict",
-                None,
-            ],
-        )
-        settings_manager.update({"gpu_threads": 3})
-        config = settings_manager.gpu_config
-        assert len(config) == 1
-        assert config[0]["workers"] == 3
 
     def test_update_does_not_mutate_caller_dict(self, settings_manager):
         """update() should not modify the dict passed to it."""

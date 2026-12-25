@@ -16,7 +16,6 @@ from typing import Any, TypedDict
 
 from loguru import logger
 
-from ..config.worker_split import split_workers
 from ..setting_values import WIZARD_SEED_KEYS
 from ..utils import atomic_write_bytes, get_config_dir
 from .state_files import check_shape, newest_readable_backup, read_state_file
@@ -34,28 +33,6 @@ class WorkerGroupsConflict(ValueError):
 
 class NodesConflict(ValueError):
     """A node editor attempted to overwrite a newer saved node list."""
-
-
-def _distribute_gpu_threads_into_dict(settings: dict[str, Any], value: int) -> None:
-    """Distribute a total GPU worker count across enabled GPUs in ``gpu_config``.
-
-    Mutates ``settings`` in place. Does nothing when ``gpu_config`` is missing, isn't a list, or has no enabled GPU.
-
-    Args:
-        settings: Settings dict containing ``gpu_config``.
-        value: Total workers to assign across enabled GPUs.
-
-    """
-    raw = settings.get("gpu_config")
-    if not isinstance(raw, list):
-        return
-    config = [e for e in raw if isinstance(e, dict)]
-    enabled = [e for e in config if e.get("enabled", True)]
-    if not enabled:
-        return
-    for entry, share in zip(enabled, split_workers(value, len(enabled)), strict=True):
-        entry["workers"] = share
-    settings["gpu_config"] = config
 
 
 def _clear_config_cache() -> None:
@@ -416,16 +393,9 @@ class SettingsManager:
             return self._settings.copy()
 
     def update(self, settings: dict[str, Any]) -> None:
-        """Update multiple settings at once.
-
-        ``gpu_threads`` is special-cased: its value is distributed across
-        enabled GPUs in ``gpu_config`` rather than stored as a raw int.
-        The caller's dict is not modified.
-        """
+        """Update multiple settings at once."""
         with self._changing_settings():
-            self._settings.update({k: v for k, v in settings.items() if k != "gpu_threads"})
-            if "gpu_threads" in settings:
-                _distribute_gpu_threads_into_dict(self._settings, int(settings["gpu_threads"]))
+            self._settings.update(settings)
 
     def apply_changes(
         self,
@@ -605,10 +575,6 @@ class SettingsManager:
         from ..worker_groups import configured_group_totals
 
         return configured_group_totals(self.worker_groups)[1]
-
-    @cpu_threads.setter
-    def cpu_threads(self, value: int) -> None:
-        self.set("cpu_threads", value)
 
     @property
     def thumbnail_quality(self) -> int:

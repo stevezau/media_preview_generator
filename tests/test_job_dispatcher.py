@@ -15,9 +15,10 @@ from media_preview_generator.jobs.dispatcher import (
     JobDispatcher,
     JobTracker,
 )
-from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing.generator import CodecNotSupportedError
+from media_preview_generator.worker_groups import groups_from_legacy
 from tests.conftest import _ms, _pi
+from tests.helpers.pools import counted_pool
 from tests.helpers.waiting import wait_for
 
 pytest_plugins = ("tests.helpers.dispatcher",)
@@ -27,10 +28,9 @@ pytest_plugins = ("tests.helpers.dispatcher",)
 # ---------------------------------------------------------------------------
 
 
-def _make_config(cpu_threads=1, gpu_threads=0):
+def _make_config(cpu_threads=1):
     config = MagicMock()
-    config.cpu_threads = cpu_threads
-    config.gpu_threads = gpu_threads
+    config.worker_groups = groups_from_legacy({"cpu_threads": cpu_threads})
     config.scan_workers = 0  # unset: the dispatcher sizes the check pool itself
     return config
 
@@ -187,7 +187,7 @@ class TestJobDispatcher:
         """A single job with multiple items completes via the dispatcher."""
         mock_process.side_effect = _fake_process_item
 
-        pool = WorkerPool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
 
         items = [
@@ -212,7 +212,7 @@ class TestJobDispatcher:
         # The pickup line (preview or Intro & Credits) already names the file; this line would only duplicate it.
         mock_process.side_effect = _fake_process_item
 
-        pool = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
 
         tracker = dispatcher.submit_items(
@@ -231,7 +231,7 @@ class TestJobDispatcher:
         """Two jobs submitted concurrently share workers."""
         mock_process.side_effect = _fake_process_item
 
-        pool = WorkerPool(gpu_workers=0, cpu_workers=3, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=3, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
 
         items_a = [_pi("/a/1", "A1"), _pi("/a/2", "A2")]
@@ -281,7 +281,7 @@ class TestJobDispatcher:
 
         mock_process.side_effect = tracking_process
 
-        pool = WorkerPool(gpu_workers=0, cpu_workers=3, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=3, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
 
         tracker_a = dispatcher.submit_items(
@@ -328,7 +328,7 @@ class TestJobDispatcher:
 
         mock_process.side_effect = slow_process
 
-        pool = WorkerPool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
 
         cancelled = threading.Event()
@@ -371,7 +371,7 @@ class TestJobDispatcher:
         """Pausing one job lets other jobs continue."""
         mock_process.side_effect = _fake_process_item
 
-        pool = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
 
         paused = threading.Event()
@@ -423,10 +423,10 @@ class TestJobDispatcher:
         mock_process.side_effect = mixed_process
 
         gpus = _make_gpu_list(1)
-        pool = WorkerPool(gpu_workers=1, cpu_workers=0, selected_gpus=gpus)
+        pool = counted_pool(gpu_workers=1, cpu_workers=0, selected_gpus=gpus)
         dispatcher = make_dispatcher(pool)
 
-        config = _make_config(cpu_threads=0, gpu_threads=1)
+        config = _make_config(cpu_threads=0)
         tracker = dispatcher.submit_items(
             job_id="job-fb",
             items=[_pi("/fb/1", "Fallback Movie")],
@@ -455,7 +455,7 @@ class TestJobDispatcher:
 
         mock_process.side_effect = alternating_process
 
-        pool = WorkerPool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
 
         items = [
@@ -480,7 +480,7 @@ class TestJobDispatcher:
         """A second job can be submitted after the first finishes."""
         mock_process.side_effect = _fake_process_item
 
-        pool = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
 
         t1 = dispatcher.submit_items(
@@ -506,7 +506,7 @@ class TestJobDispatcher:
         """Per-task outcome deltas are correctly merged into the tracker."""
         mock_process.side_effect = _fake_process_item
 
-        pool = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
 
         tracker = dispatcher.submit_items(
@@ -526,7 +526,7 @@ class TestJobDispatcher:
         tracker. The earlier per-task append path made job.publishers
         grow O(files × servers); the aggregate keeps it bounded by the
         number of registered media servers, regardless of file count."""
-        pool = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
         tracker = JobTracker(
             job_id="job-agg",
@@ -576,7 +576,7 @@ class TestJobDispatcher:
 
         mock_process.side_effect = capturing_process
 
-        pool = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
 
         def cancel_fn():
@@ -607,7 +607,7 @@ class TestDispatchLoopOrdering:
     def test_first_worker_update_shows_busy_worker(self, make_dispatcher):
         """The first worker_callback emission should reflect a busy worker,
         not stale idle data from before task assignment."""
-        pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+        pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
 
         # A file is checked on its own thread before a worker gets it, and workers are idle (truthfully) until
@@ -648,7 +648,7 @@ class TestInProgressFraction:
 
     def test_fraction_from_busy_worker(self, make_dispatcher):
         """A worker at 50% on job X contributes 0.5 to that job's fraction."""
-        pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+        pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
 
         # Manually set up a worker to look busy at 50%
@@ -662,7 +662,7 @@ class TestInProgressFraction:
 
     def test_fraction_zero_when_idle(self, make_dispatcher):
         """Idle workers contribute nothing."""
-        pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+        pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
         assert dispatcher._get_in_progress_fraction("any") == pytest.approx(0.0)
 
@@ -688,7 +688,7 @@ class TestProgressIncludesInFlightWork:
             percents.append(percent_override)
 
         with patch("media_preview_generator.processing.multi_server.process_canonical_path", side_effect=process):
-            dispatcher = make_dispatcher(WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
+            dispatcher = make_dispatcher(counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
             tracker = dispatcher.submit_items(
                 job_id="pct-test",
                 items=[_pi("k1", "F1"), _pi("k2", "F2")],
@@ -727,7 +727,7 @@ class TestEmitWorkerUpdatesStateChangeBypass:
     """
 
     def _make_dispatcher_with_two_workers(self, make_dispatcher):
-        pool = WorkerPool(cpu_workers=2, gpu_workers=0, selected_gpus=[])
+        pool = counted_pool(cpu_workers=2, gpu_workers=0, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
         return dispatcher, pool
 
@@ -832,54 +832,29 @@ class TestGetOrCreateDispatcher:
 
     @pytest.fixture(autouse=True)
     def _no_settings_manager(self, monkeypatch):
-        # This class verifies the legacy embedded-caller fallback, independent
-        # of any application SettingsManager another test initialized.
+        # The groups then come from the job's config, whatever SettingsManager another test initialized.
         monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: None)
 
-    @pytest.mark.parametrize(("gpus", "expected_gpu_workers"), [([], 0), (_make_gpu_list(1), 2)])
-    def test_creates_pool_sized_from_worker_settings_when_none_exists(self, gpus, expected_gpu_workers):
+    def test_a_new_pool_gets_the_workers_of_the_groups(self):
         from media_preview_generator.jobs import dispatcher as dispatcher_mod
 
-        with patch.object(dispatcher_mod, "WorkerPool") as pool_cls:
-            created = dispatcher_mod.get_or_create_dispatcher(_make_config(cpu_threads=3, gpu_threads=2), gpus)
+        created = dispatcher_mod.get_or_create_dispatcher(_make_config(cpu_threads=3), [])
 
-        pool_cls.assert_called_once_with(gpu_workers=expected_gpu_workers, cpu_workers=3, selected_gpus=gpus)
-        assert created.worker_pool is pool_cls.return_value
+        assert [w.worker_type for w in created.worker_pool.workers] == ["CPU"] * 3
         assert dispatcher_mod.get_dispatcher() is created
 
-    def test_existing_dispatcher_is_reused_and_reconciled_to_the_gpu_selection(self):
+    def test_an_existing_pool_is_fitted_to_the_groups_and_the_gpu_selection(self):
         from media_preview_generator.jobs import dispatcher as dispatcher_mod
 
         pool = MagicMock()
         pool._snapshot_workers.return_value = []
         existing = dispatcher_mod.get_dispatcher(pool)
-        gpus = _make_gpu_list(2)
-        with patch.object(dispatcher_mod, "WorkerPool") as pool_cls:
-            got = dispatcher_mod.get_or_create_dispatcher(_make_config(cpu_threads=3, gpu_threads=2), gpus)
+        config, gpus = _make_config(), _make_gpu_list(2)
+        with patch("media_preview_generator.jobs.group_runtime.refresh_worker_groups") as refresh:
+            got = dispatcher_mod.get_or_create_dispatcher(config, gpus)
 
         assert got is existing
-        pool_cls.assert_not_called()
-        pool.reconcile_gpu_workers.assert_called_once_with(gpus)
-
-    def test_existing_dispatcher_with_no_gpu_selection_is_not_reconciled(self):
-        from media_preview_generator.jobs import dispatcher as dispatcher_mod
-
-        pool = MagicMock()
-        pool._snapshot_workers.return_value = []
-        existing = dispatcher_mod.get_dispatcher(pool)
-
-        assert dispatcher_mod.get_or_create_dispatcher(_make_config(), []) is existing
-        pool.reconcile_gpu_workers.assert_not_called()
-
-    def test_reconcile_failure_still_returns_the_dispatcher(self):
-        from media_preview_generator.jobs import dispatcher as dispatcher_mod
-
-        pool = MagicMock()
-        pool._snapshot_workers.return_value = []
-        pool.reconcile_gpu_workers.side_effect = RuntimeError("device vanished")
-        existing = dispatcher_mod.get_dispatcher(pool)
-
-        assert dispatcher_mod.get_or_create_dispatcher(_make_config(), _make_gpu_list(1)) is existing
+        refresh.assert_called_once_with(pool, config, gpus, force=True)
 
     def test_two_threads_starting_jobs_at_once_share_one_dispatcher_and_build_one_pool(self):
         from media_preview_generator.jobs import dispatcher as dispatcher_mod
@@ -979,7 +954,7 @@ class TestProgressNeverEndsOnAStaleCount:
         assert self._run_overtake(third_completion) == self._IN_ORDER
 
     def test_final_count_is_stored_last_when_a_periodic_emit_finishes_late(self, make_dispatcher):
-        pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+        pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
 
         def third_completion_then_periodic_emit(tracker):
@@ -1006,7 +981,7 @@ class TestProgressNeverEndsOnAStaleCount:
             emitted.append((current, total_items, message))
 
         tracker = _recording_tracker("monotonic-job", total, jittery_callback)
-        pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+        pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
         dispatcher._trackers[tracker.job_id] = tracker
         stop = threading.Event()
@@ -1058,7 +1033,7 @@ class TestDispatcherProgressLogSkipsRepeats:
 
     @pytest.fixture
     def dispatcher(self, make_dispatcher):
-        return make_dispatcher(WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
+        return make_dispatcher(counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
 
     @staticmethod
     def _progress_lines(caplog) -> list[str]:
@@ -1232,7 +1207,7 @@ class TestDispatchLoopWakesOnEvents:
             patch("media_preview_generator.jobs.dispatcher.BUSY_WAIT_S", 30.0),
             patch("media_preview_generator.processing.multi_server.process_canonical_path", side_effect=process),
         ):
-            pool = WorkerPool(cpu_workers=2, gpu_workers=0, selected_gpus=[])
+            pool = counted_pool(cpu_workers=2, gpu_workers=0, selected_gpus=[])
             dispatcher = make_dispatcher(pool)
             passes: list[float] = []
             handle_cancellations = dispatcher._handle_cancellations
@@ -1308,7 +1283,7 @@ class TestDispatchLoopWakesOnEvents:
 
 class TestWorkerStatusesWaitForTheProgressLock:
     def test_a_status_read_never_sees_a_half_written_progress_update(self):
-        pool = WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
+        pool = counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
         statuses: list = []
         read = threading.Thread(target=lambda: statuses.extend(dispatcher._build_worker_statuses()))
