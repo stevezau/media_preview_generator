@@ -39,7 +39,8 @@ class PlexJob:
     key: str
     label: str
     server_pref: str
-    library_pref: str | None
+    # Empty for a job Plex has no per-library switch for.
+    library_pref: str = ""
 
 
 PLEX_JOBS: tuple[PlexJob, ...] = (
@@ -47,8 +48,10 @@ PLEX_JOBS: tuple[PlexJob, ...] = (
     PlexJob("credits", "Credits markers", "GenerateCreditsMarkerBehavior", "enableCreditsMarkerGeneration"),
     PlexJob("loudness", "Loudness analysis", "LoudnessAnalysisBehavior", "enableLoudnessAnalysis"),
     PlexJob("voice", "Voice activity detection", "GenerateVADBehavior", "enableVoiceActivityGeneration"),
-    PlexJob("chapter_thumbs", "Chapter thumbnails", "GenerateChapterThumbBehavior", None),
+    PlexJob("chapter_thumbs", "Chapter thumbnails", "GenerateChapterThumbBehavior"),
 )
+# The one place Plex's job setting ids are spelled; look a job up here rather than repeating them.
+PLEX_JOBS_BY_KEY: dict[str, PlexJob] = {job.key: job for job in PLEX_JOBS}
 
 
 @dataclass(frozen=True)
@@ -203,7 +206,7 @@ def held_jobs(settings: PlexJobSettings, library_id: str | None) -> list[PlexJob
         job
         for job in PLEX_JOBS
         if settings.server.get(job.server_pref) == _SCHEDULED
-        and (job.library_pref is None or switches.get(job.library_pref, True))
+        and (not job.library_pref or switches.get(job.library_pref, True))
     ]
 
 
@@ -222,12 +225,16 @@ def window_open(settings: PlexJobSettings, now: datetime) -> bool:
 
 
 def chapter_thumbnails_on(config: ServerConfig | None) -> bool:
-    """Chapter thumbnails register only after Plex has analyzed the file, so a held refresh would starve them."""
+    """Whether this app makes chapter thumbnails for the server."""
     return config is not None and config.output.get("chapter_thumbnails") is True
 
 
 def should_hold(server: PlexServer, library_id: str | None, now: datetime | None = None) -> bool:
-    """Whether a re-read of this library's files has to wait for Plex's maintenance window."""
+    """Whether a re-read of this library's files has to wait for Plex's maintenance window.
+
+    Never with chapter thumbnails on: they register only after Plex has analyzed the file, so a held re-read would
+    starve them.
+    """
     if chapter_thumbnails_on(getattr(server, "server_config", None)):
         return False
     settings = read_settings(server)
@@ -341,7 +348,7 @@ def app_jobs(config: ServerConfig) -> set[str]:
         jobs.add("loudness")
     if load_server_voice(config).enabled:
         jobs.add("voice")
-    if config.output.get("chapter_thumbnails") is True:
+    if chapter_thumbnails_on(config):
         jobs.add("chapter_thumbs")
     return jobs
 
@@ -363,5 +370,4 @@ def wanted_prefs(server: PlexServer, config: ServerConfig) -> dict[str, str]:
     )
     if check is None:
         return {}
-    by_key = {job.key: job for job in PLEX_JOBS}
-    return {by_key[key].server_pref: value for key, value in check["meta"]["jobs"].items()}
+    return {PLEX_JOBS_BY_KEY[key].server_pref: value for key, value in check["meta"]["jobs"].items()}

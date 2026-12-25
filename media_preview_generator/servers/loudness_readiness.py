@@ -14,14 +14,15 @@ from .plex_native_job_row import (
     library_and_worker_rows,
     plex_native_job_row,
 )
+from .plex_scheduled_jobs import PLEX_JOBS_BY_KEY
 
 # Plex's own server-wide "Analyze audio tracks for loudness": one setting for every library, music included.
-PLEX_LOUDNESS_PREF = "LoudnessAnalysisBehavior"
+PLEX_LOUDNESS_PREF = PLEX_JOBS_BY_KEY["loudness"].server_pref
 _PLEX_LOUDNESS_JOB = PlexNativeJob(
     check_id="loudness_plex_analysis",
     docs_anchor="plex-loudness",
     pref=PLEX_LOUDNESS_PREF,
-    library_pref="enableLoudnessAnalysis",
+    library_pref=PLEX_JOBS_BY_KEY["loudness"].library_pref,
     music_counts=True,
     never_action="set_plex_loudness_never",
     library_action="set_plex_loudness_library_off",

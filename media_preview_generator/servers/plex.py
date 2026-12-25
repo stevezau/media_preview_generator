@@ -38,7 +38,7 @@ from .base import (
 )
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 from .path_match import ends_in, folder_and_name, path_key
-from .plex_scheduled_jobs import MOVIE_TV_SECTION_TYPES
+from .plex_scheduled_jobs import MOVIE_TV_SECTION_TYPES, PLEX_JOBS_BY_KEY
 from .rating_key import bare_rating_key
 
 if TYPE_CHECKING:
@@ -52,15 +52,11 @@ if TYPE_CHECKING:
 # serves no marker of that type in the library, its own or anyone else's, so no skip button shows there. Only TV
 # libraries have the intro one; both default to on.
 LIBRARY_MARKER_DETECTION_PREFS: dict[str, str] = {
-    "intro": "enableIntroMarkerGeneration",
-    "credits": "enableCreditsMarkerGeneration",
+    key: PLEX_JOBS_BY_KEY[key].library_pref for key in ("intro", "credits")
 }
 # Plex's server-wide detection prefs (Settings → Library → Generate intro / credits video markers). ``never`` stops its
 # own detection everywhere and leaves every marker served.
-SERVER_MARKER_DETECTION_PREFS: dict[str, str] = {
-    "intro": "GenerateIntroMarkerBehavior",
-    "credits": "GenerateCreditsMarkerBehavior",
-}
+SERVER_MARKER_DETECTION_PREFS: dict[str, str] = {key: PLEX_JOBS_BY_KEY[key].server_pref for key in ("intro", "credits")}
 
 # Plex sometimes answers Analyze without running it (seen while it was busy adding new items); one more
 # request after a short pause usually works.
@@ -2436,14 +2432,13 @@ class PlexServer(MediaServer):
     def _turn_library_job_off(self, job_key: str, label: str, library_ids: Collection[str]) -> str | None:
         """Write one Plex job's per-library switch to 0 in each given movie or TV library."""
         from ..plex_client import retry_plex_call
-        from . import plex_scheduled_jobs
 
         try:
             plex = self._connect()
             sections = retry_plex_call(plex.library.sections)
         except Exception as exc:
             return f"couldn't list Plex's libraries: {redact_secrets(str(exc))}"
-        pref = next(j.library_pref for j in plex_scheduled_jobs.PLEX_JOBS if j.key == job_key and j.library_pref)
+        pref = PLEX_JOBS_BY_KEY[job_key].library_pref
         for library_id in dict.fromkeys(str(i) for i in library_ids):
             section = _section_by_key(sections, library_id)
             if section is None:
