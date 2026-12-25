@@ -26,7 +26,7 @@ def publisher_for(
     settings_provider: Callable[[], ServerMarkersSettings] | None = None,
     ui_details: bool = True,
     db_timeout_s: float | None = None,
-) -> MarkerPublisher | None:
+) -> MarkerPublisher:
     """Build the publisher for ``config.type`` with that server's markers settings.
 
     Args:
@@ -47,7 +47,10 @@ def publisher_for(
             at ``plex_db.BUSY_TIMEOUT_S``. Other server types don't take a database lock and ignore it.
 
     Returns:
-        The publisher, or None for a server type without one.
+        The publisher.
+
+    Raises:
+        ValueError: A server type without a publisher.
     """
     if settings is None:
         settings = load_server(config.markers, config.type.value)
@@ -83,7 +86,11 @@ def publisher_for(
         from .emby import EmbyMarkerPublisher
 
         return EmbyMarkerPublisher(server, config, settings, settings_provider=settings_provider)
-    return None
+    raise _no_publisher(config.type)
+
+
+def _no_publisher(server_type: object) -> ValueError:
+    return ValueError(f"No marker publisher for server type {server_type!r}")
 
 
 def supported_types_for(server_type: ServerType) -> frozenset[MarkerType]:
@@ -95,7 +102,10 @@ def supported_types_for(server_type: ServerType) -> frozenset[MarkerType]:
         server_type: The server's type.
 
     Returns:
-        Those types; empty for a server type without a publisher.
+        Those types.
+
+    Raises:
+        ValueError: A server type without a publisher.
     """
     if server_type is ServerType.PLEX:
         from .plex_db import PlexMarkerPublisher
@@ -109,4 +119,4 @@ def supported_types_for(server_type: ServerType) -> frozenset[MarkerType]:
         from .emby import EmbyMarkerPublisher
 
         return EmbyMarkerPublisher.supported_types
-    return frozenset()
+    raise _no_publisher(server_type)
