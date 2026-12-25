@@ -939,6 +939,7 @@ class TestJobsAPI:
         job_id = create_resp.get_json()["id"]
         resp = client.post(f"/api/jobs/{job_id}/cancel", headers=_api_headers())
         assert resp.status_code == 200
+        assert client.get(f"/api/jobs/{job_id}", headers=_api_headers()).get_json()["status"] == "cancelled"
         logs_resp = client.get(f"/api/jobs/{job_id}/logs", headers=_api_headers())
         logs = logs_resp.get_json()["logs"]
         assert any("Cancellation requested by user" in line for line in logs)
@@ -969,6 +970,7 @@ class TestJobsAPI:
         resp = client.delete(f"/api/jobs/{job_id}", headers=_api_headers())
         assert resp.status_code == 200
         assert resp.get_json()["success"] is True
+        assert client.get(f"/api/jobs/{job_id}", headers=_api_headers()).status_code == 404
 
     def test_delete_nonexistent_job(self, client):
         resp = client.delete("/api/jobs/nonexistent", headers=_api_headers())
@@ -1074,10 +1076,17 @@ class TestJobsAPI:
         assert data["page"] == 3
 
     def test_get_jobs_pagination_out_of_range(self, client):
-        """Page beyond total returns empty jobs list."""
+        """A page past the last is empty but still reports the total."""
+        from media_preview_generator.web.jobs import get_job_manager
+
+        for _ in range(3):
+            get_job_manager().create_job()
+
         resp = client.get("/api/jobs?page=99&per_page=10", headers=_api_headers())
+
         data = resp.get_json()
         assert resp.status_code == 200
+        assert data["total"] == 3
         assert data["jobs"] == []
         assert data["page"] == 99
 
@@ -1095,26 +1104,22 @@ class TestJobsAPI:
         assert data["pages"] == 1
 
     def test_get_jobs_sort_order(self, client):
-        """Jobs are sorted: running first, pending oldest-first, terminal newest-first."""
+        """Running first, then pending by priority and age, then finished jobs, the last to finish first."""
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            r1 = client.post("/api/jobs", headers=_api_headers(), json={})
-            r2 = client.post("/api/jobs", headers=_api_headers(), json={})
-            r3 = client.post("/api/jobs", headers=_api_headers(), json={})
-
-        id1, id2, _id3 = r1.get_json()["id"], r2.get_json()["id"], r3.get_json()["id"]
-        jm.start_job(id1)
-        jm.complete_job(id1)
-        jm.start_job(id2)
+        first_done, second_done, third_done = (jm.create_job() for _ in range(3))
+        normal_old, low, high, normal_new = (jm.create_job(priority=priority) for priority in (2, 3, 1, 2))
+        running = jm.create_job()
+        jm.start_job(running.id)
+        for job in (third_done, first_done, second_done):
+            jm.start_job(job.id)
+            jm.complete_job(job.id)
 
         resp = client.get("/api/jobs?page=0", headers=_api_headers())
-        jobs = resp.get_json()["jobs"]
-        statuses = [j["status"] for j in jobs]
-        assert statuses[0] == "running"
-        assert statuses[1] == "pending"
-        assert statuses[2] == "completed"
+
+        expected = [running, high, normal_old, normal_new, low, second_done, first_done, third_done]
+        assert [j["id"] for j in resp.get_json()["jobs"]] == [job.id for job in expected]
 
     def test_get_job_stats(self, client):
         # Empty seed state — every counter must be 0, not None / missing.
@@ -1154,30 +1159,15 @@ class TestJobsAPI:
         assert data2["pending"] == 0
 
     def test_get_worker_statuses(self, client):
-        # Idle path: with no running job + no dispatcher pool, the route
-        # synthesises idle workers from the configured gpu_config + cpu_threads
-        # (see api_jobs._build_idle_workers_from_config).
-        # Pin per-entry shape so an empty list (or wrong-shape entries) fails
-        # — key-presence + isinstance(list) was bug-blind to both.
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        # Force a known CPU thread count so we can pin the idle worker count.
+        # With no running job and no worker pool, the route builds idle rows from the saved worker groups.
         _save_test_worker_group(count=3)
-        sm.set("gpu_config", [])
 
         resp = client.get("/api/jobs/workers", headers=_api_headers())
         assert resp.status_code == 200
         data = resp.get_json()
         assert isinstance(data["workers"], list)
-        # 3 CPU workers + 0 GPUs = 3 entries.
         assert len(data["workers"]) == 3, data
-        # Every entry must carry the FULL idle-worker contract — same key
-        # set the dispatcher's _build_worker_statuses() emits for idle rows.
-        # Without parity, a regression that drops a field from one path but
-        # not the other would silently flip the UI between rendering modes
-        # when the dispatcher takes over (e.g. missing ffmpeg_started =
-        # workers stuck in "Working…" branch as in the dev regression).
+        # The dashboard reads these keys on every row; without ffmpeg_started a card shows "Working…".
         idle_contract_keys = {
             "worker_id",
             "worker_type",
@@ -1208,45 +1198,17 @@ class TestJobsAPI:
             assert entry["current_title"] == "", entry
             assert entry["progress_percent"] == 0, entry
             assert entry["speed"] == "0.0x", entry
-            # Idle-state defaults the UI relies on.
             assert entry["ffmpeg_started"] is False, entry
             assert entry["current_phase"] == "", entry
 
     def test_workers_endpoint_returns_synth_idle_during_enumeration_phase(self, client):
-        """The Workers panel went BLANK for
-        30-60+ seconds at the start of a Jellyfin Shows scan (118k
-        items). Workers reappeared the moment the user cancelled.
+        """A running job that is still listing files has no worker rows yet, and the Workers panel must not go blank.
 
-        Root cause: the multi-server dispatcher only builds slots AND
-        emits the initial worker snapshot AFTER enumeration finishes,
-        and enumeration of a huge library takes tens of seconds. The
-        previous gate (commit 49dcd7b) returned ``[]`` during that
-        window to avoid mixing the legacy 0-based fallback with the
-        multi-server 1-based scheme — but the user's mental model is
-        "workers are always visible; jobs just feed items into them."
-
-        Fix: when a job is running AND ``_worker_statuses`` is empty
-        (enumeration phase), return synthesised idle workers from
-        the saved config using the SAME 1-based ID scheme the
-        dispatcher will use. When the dispatcher's force-emit lands,
-        ``_worker_statuses`` populates with the same keys and the
-        cards transition in place — no DOM swap, no blank panel.
-
-        Contract pinned by this test:
-        * during enumeration, API returns non-empty workers list;
-        * those workers use 1-based IDs (matching the multi-server
-          dispatcher's ``_seq_state["slot"]`` scheme, so the eventual
-          real emit doesn't trigger a card-key change);
-        * shape parity with the legacy synth path (other test pins
-          this separately, but cross-reference here is helpful).
+        The idle rows count from 1, as the dispatcher's slots do, so the cards don't change key when real rows arrive.
         """
         from media_preview_generator.web.jobs import Job, JobStatus, get_job_manager
-        from media_preview_generator.web.settings_manager import get_settings_manager
 
-        # Pin a known worker count so the assertion is deterministic.
-        sm = get_settings_manager()
         _save_test_worker_group(count=3)
-        sm.set("gpu_config", [])
 
         jm = get_job_manager()
         jm.clear_worker_statuses()
@@ -1263,25 +1225,8 @@ class TestJobsAPI:
                 jm._jobs.pop(job.id, None)
                 jm._running_job_ids.discard(job.id)
 
-        assert workers, (
-            "With a multi-server job in its enumeration phase (RUNNING + empty _worker_statuses), "
-            "the API must return synthesised idle workers so the dashboard panel doesn't go blank "
-            "for the 30-60+ seconds it takes Jellyfin to walk a 118k-item library. "
-            "Got empty list — the user sees 'No active workers' during enumeration, which "
-            "was the regression."
-        )
-        assert len(workers) == 3, f"Expected 3 idle CPU workers (cpu_threads=3); got {len(workers)}"
-        ids = [w["worker_id"] for w in workers]
-        # 1-based IDs match the multi-server dispatcher's _seq_state
-        # scheme — when the real force-emit lands, same keys are
-        # updated and cards transition in place.
-        assert ids == [1, 2, 3], (
-            f"Synth idle workers during enumeration must use 1-based IDs to match the "
-            f"multi-server dispatcher's slot IDs (so the eventual real emit doesn't "
-            f"trigger a DOM-key swap). Got IDs: {ids!r}"
-        )
-        for w in workers:
-            assert w["status"] == "idle", f"workers during enumeration are idle until dispatch: {w!r}"
+        assert [w["worker_id"] for w in workers] == [1, 2, 3], workers
+        assert all(w["status"] == "idle" for w in workers), workers
 
     def test_synth_idle_workers_match_dispatcher_idle_shape(self, client):
         """Parity guard: ``_build_idle_workers_from_config`` (used before
@@ -1294,11 +1239,8 @@ class TestJobsAPI:
         from media_preview_generator.jobs.dispatcher import JobDispatcher, reset_dispatcher
         from media_preview_generator.jobs.worker import WorkerPool
         from media_preview_generator.web.routes.api_jobs import _build_idle_workers_from_config
-        from media_preview_generator.web.settings_manager import get_settings_manager
 
-        sm = get_settings_manager()
-        sm.set("cpu_threads", 1)
-        sm.set("gpu_config", [])
+        _save_test_worker_group()
 
         synth = _build_idle_workers_from_config()
         assert synth, "Need at least one synthesised idle worker for parity check"
@@ -3515,6 +3457,7 @@ class TestSchedulesCRUD:
         resp = client.delete(f"/api/schedules/{schedule_id}", headers=_api_headers())
         assert resp.status_code == 200
         assert resp.get_json()["success"] is True
+        assert client.get(f"/api/schedules/{schedule_id}", headers=_api_headers()).status_code == 404
 
     def test_delete_nonexistent_schedule(self, client):
         resp = client.delete("/api/schedules/nonexistent", headers=_api_headers())
