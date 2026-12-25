@@ -16,7 +16,7 @@
         <span>Media Preview Generator</span>
     </span>
     <span class="setup-topbar-actions">
-        <button type="button" class="setup-icon-btn" id="setupThemeBtn" aria-label="Toggle dark/light theme" title="Toggle dark/light theme">
+        <button type="button" class="setup-icon-btn" id="setupThemeBtn" data-theme-toggle aria-label="Toggle dark/light theme" title="Toggle dark/light theme">
             <i class="bi bi-moon-stars-fill" aria-hidden="true"></i>
         </button>
         <form method="post" action="{{ url_for('main.logout') }}" class="m-0">
@@ -493,26 +493,6 @@
 <script src="{{ url_for('static', filename='js/week_graph.js') }}"></script>
 <script src="{{ url_for('static', filename='js/gpu_config_panel.js') }}"></script>
 <script src="{{ url_for('static', filename='js/servers.js') }}"></script>
-<script>
-// base.html's theme toggle lives in the navbar, which this page hides; mirror its behaviour for the slim top bar.
-(function () {
-    var btn = document.getElementById('setupThemeBtn');
-    if (!btn) return;
-    var icon = btn.querySelector('i');
-    function sync() {
-        var dark = (document.documentElement.getAttribute('data-bs-theme') || 'dark') === 'dark';
-        icon.className = dark ? 'bi bi-moon-stars-fill' : 'bi bi-sun-fill';
-        btn.setAttribute('aria-pressed', dark ? 'true' : 'false');
-    }
-    sync();
-    btn.addEventListener('click', function () {
-        var next = (document.documentElement.getAttribute('data-bs-theme') || 'dark') === 'dark' ? 'light' : 'dark';
-        document.documentElement.setAttribute('data-bs-theme', next);
-        try { localStorage.setItem('theme', next); } catch (e) { /* best-effort */ }
-        sync();
-    });
-})();
-</script>
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     // Initialize managers

@@ -27,3 +27,17 @@ def test_the_toggle_flips_the_theme_and_the_choice_survives_a_reload(authed_page
     assert authed_page.evaluate("localStorage.getItem('theme')") == chosen
     authed_page.reload()
     expect(html).to_have_attribute("data-bs-theme", chosen)
+
+
+def test_the_wizard_toggle_is_the_same_switch(authed_page: Page, app_url: str) -> None:
+    authed_page.goto(f"{app_url}/setup")
+    button = authed_page.locator("#setupThemeBtn")
+    dark = _theme(authed_page) == "dark"
+    chosen = "light" if dark else "dark"
+
+    button.click()
+
+    expect(authed_page.locator("html")).to_have_attribute("data-bs-theme", chosen)
+    expect(button).to_have_attribute("title", f"Switch to {'dark' if chosen == 'light' else 'light'} theme")
+    expect(button).to_have_attribute("aria-pressed", "true" if chosen == "dark" else "false")
+    assert authed_page.evaluate("localStorage.getItem('theme')") == chosen

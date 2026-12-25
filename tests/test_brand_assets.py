@@ -17,6 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SITE_IMG = REPO_ROOT / "docs" / "assets" / "img"
 APP_IMG = REPO_ROOT / "media_preview_generator" / "web" / "static" / "images"
 BASE_HTML = REPO_ROOT / "media_preview_generator" / "web" / "templates" / "base.html"
+HEAD_HTML = BASE_HTML.with_name("_head_common.html")
 # The path of the preview frame in the logo.
 LOGO_FRAME = "M25 8H51A5 5 0 0 1 56 13V27A5 5 0 0 1 51 32H42L38 36L34 32H25A5 5 0 0 1 20 27V13A5 5 0 0 1 25 8Z"
 
@@ -64,9 +65,9 @@ def test_app_and_site_share_their_pngs(app_copy: Path, site_copy: Path) -> None:
 
 
 def test_app_pages_use_the_favicon() -> None:
-    base = BASE_HTML.read_text(encoding="utf-8")
-    assert "filename='images/favicon.svg'" in base
-    assert "filename='images/favicon-32.png'" in base
+    head = HEAD_HTML.read_text(encoding="utf-8")
+    assert "filename='images/favicon.svg'" in head
+    assert "filename='images/favicon-32.png'" in head
 
 
 # The brand mark replaces the film-strip glyph only where it stands in for the product's own

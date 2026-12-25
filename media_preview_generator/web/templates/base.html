@@ -11,30 +11,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}Media Preview Generator{% endblock %}</title>
 
-    <!-- Apply saved theme before CSS loads to avoid a flash of the wrong
-         theme on page navigation.  Reads localStorage.theme ("dark" |
-         "light") and sets <html data-bs-theme> accordingly.  Dark is the
-         default for users who haven't chosen yet. -->
-    <script>
-        (function () {
-            try {
-                var saved = localStorage.getItem('theme');
-                if (saved === 'light' || saved === 'dark') {
-                    document.documentElement.setAttribute('data-bs-theme', saved);
-                }
-            } catch (e) { /* localStorage blocked — stay on the default */ }
-        })();
-    </script>
-
-    <!-- Favicon -->
-    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='images/favicon-32.png') }}">
-    <link rel="apple-touch-icon" href="{{ url_for('static', filename='images/icon.png') }}">
-
-    <!-- Bootstrap 5 CSS -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-T3c6CoIi6uLrA9TneNEoa7RxnatzjcDSCmG1MXxSR1GAsXEV/Dwwykc2MPK8M2HN" crossorigin="anonymous">
-    <!-- Bootstrap Icons -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css" rel="stylesheet" integrity="sha256-u2/YzYU5TLNn6KxY5HKS8taOsoj6Evq2jmVDCl3fzkg=" crossorigin="anonymous">
+    {% include "_head_common.html" %}
     <!-- Custom CSS -->
     <link href="{{ url_for('static', filename='css/style.css') }}" rel="stylesheet">
     <link href="{{ url_for('static', filename='css/overlays.css') }}" rel="stylesheet">
@@ -189,7 +166,7 @@
                             <!-- Mobile-collapsed label: when the navbar is
                                  stacked under the hamburger, an icon-only
                                  button reads as a mystery glyph. Render the
-                                 label inline below `lg` so it matches the rest
+                                 label inline below `xl` so it matches the rest
                                  of the menu. Desktop hides it (icon + tooltip
                                  is enough where horizontal space is tight). -->
                             <span class="d-xl-none ms-2" id="notificationBellLabel">Notifications</span>
@@ -299,10 +276,10 @@
                         </a>
                     </li>
                     <li class="nav-item">
-                        <button type="button" class="nav-link nav-ibtn btn btn-link d-flex align-items-center" id="themeToggleBtn"
+                        <button type="button" class="nav-link nav-ibtn btn btn-link d-flex align-items-center" id="themeToggleBtn" data-theme-toggle
                                 aria-label="Toggle dark/light theme" title="Toggle dark/light theme">
                             <i class="bi bi-moon-stars-fill" id="themeToggleIcon"></i>
-                            <span class="d-xl-none ms-2" id="themeToggleLabel">Switch to light theme</span>
+                            <span class="d-xl-none ms-2" id="themeToggleLabel" data-theme-label>Switch to light theme</span>
                         </button>
                     </li>
                     <li class="nav-item offcanvas-foot">
@@ -437,8 +414,8 @@
     </div>
 
     <!-- Bootstrap 5 JS Bundle -->
-    {# Upgrading Bootstrap: markers_server_tab.js confirmPlexMarkers() pauses the Edit dialog's private
-       Modal._focustrap while the Plex confirmation is stacked on top; re-check it
+    {# Upgrading Bootstrap: app.js _pauseUnderlyingFocusTraps() pauses a dialog's private Modal._focustrap while
+       another is stacked on top; re-check it
        (tests/e2e/test_intro_credits_server_tab.py::test_escape_closes_only_the_confirmation). #}
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js" integrity="sha384-C6RzsynM9kWDrMNeT87bh95OGNyZPhcTNXj1NW7RuBCsyN/o0jlpcV8Qyq46cDfL" crossorigin="anonymous"></script>
     <!-- Socket.IO -->
@@ -493,37 +470,35 @@
     <!-- Automation / Settings / Tools hover menus and their #section highlight. -->
     <script src="{{ url_for('static', filename='js/nav_menus.js') }}"></script>
 
-    <!-- Theme toggle — flips data-bs-theme on <html> and persists to
-         localStorage.  The pre-paint script in <head> reads the saved
-         value on load to avoid a flash of the wrong theme. -->
+    <!-- Theme toggle: every [data-theme-toggle] button flips data-bs-theme on <html> and saves the choice, which the
+         script in <head> applies before the next page paints. -->
     <script>
         (function () {
-            var btn = document.getElementById('themeToggleBtn');
-            var icon = document.getElementById('themeToggleIcon');
-            if (!btn || !icon) return;
-
-            var label = document.getElementById('themeToggleLabel');
-            function syncIcon() {
-                var current = document.documentElement.getAttribute('data-bs-theme') || 'dark';
-                icon.className = current === 'dark' ? 'bi bi-moon-stars-fill' : 'bi bi-sun-fill';
-                // Tooltip stays verbose ("Switch to …") because tooltips
-                // appear on hover and need to be self-explanatory. The
-                // mobile-collapsed label just names the destination
-                // theme — the icon implies the verb ("switch to").
-                btn.setAttribute('title',
-                    current === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
-                if (label) label.textContent = current === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
-                btn.setAttribute('aria-pressed', current === 'dark' ? 'true' : 'false');
+            var buttons = document.querySelectorAll('[data-theme-toggle]');
+            function current() {
+                return document.documentElement.getAttribute('data-bs-theme') || 'dark';
+            }
+            function sync() {
+                var dark = current() === 'dark';
+                var title = dark ? 'Switch to light theme' : 'Switch to dark theme';
+                buttons.forEach(function (button) {
+                    button.querySelector('i').className = dark ? 'bi bi-moon-stars-fill' : 'bi bi-sun-fill';
+                    button.setAttribute('title', title);
+                    button.setAttribute('aria-pressed', dark ? 'true' : 'false');
+                    var label = button.querySelector('[data-theme-label]');
+                    if (label) label.textContent = title;
+                });
             }
 
-            syncIcon();
+            sync();
 
-            btn.addEventListener('click', function () {
-                var current = document.documentElement.getAttribute('data-bs-theme') || 'dark';
-                var next = current === 'dark' ? 'light' : 'dark';
-                document.documentElement.setAttribute('data-bs-theme', next);
-                try { localStorage.setItem('theme', next); } catch (e) { /* best-effort */ }
-                syncIcon();
+            buttons.forEach(function (button) {
+                button.addEventListener('click', function () {
+                    var next = current() === 'dark' ? 'light' : 'dark';
+                    document.documentElement.setAttribute('data-bs-theme', next);
+                    try { localStorage.setItem('theme', next); } catch (e) { /* best-effort */ }
+                    sync();
+                });
             });
         })();
     </script>

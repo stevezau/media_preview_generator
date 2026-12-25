@@ -71,6 +71,13 @@ class TestLoginPage:
         assert "This sign-in page expired" in html
         assert "alert-danger" not in html
 
+    def test_head_has_the_icons_and_applies_the_saved_theme_before_any_stylesheet(self, flask_app):
+        head = _login_html(flask_app).split("</head>")[0]
+
+        for icon in ("favicon.svg", "favicon-32.png", "icon.png"):
+            assert f'href="/static/images/{icon}"' in head
+        assert head.index("localStorage.getItem('theme')") < head.index('rel="stylesheet"')
+
 
 class TestSetupPage:
     def test_step_labels_name_what_each_step_does_when_page_renders(self, setup_html):
