@@ -30,6 +30,7 @@ from ..scheduler import (
 )
 from ..settings_manager import get_settings_manager
 from . import api
+from ._helpers import _param_to_bool
 from ._request import json_object
 
 
@@ -431,7 +432,9 @@ def update_quiet_hours():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
-    qh = normalise_quiet_hours({"enabled": bool(data.get("enabled")), "windows": windows, "day_basis": "start"})
+    qh = normalise_quiet_hours(
+        {"enabled": _param_to_bool(data.get("enabled"), False), "windows": windows, "day_basis": "start"}
+    )
     sm = get_settings_manager()
     schedule_manager = get_schedule_manager()
     # One lock across save and apply, so two quick saves can't apply the older one last. Waiting jobs are started

@@ -121,6 +121,13 @@ def test_a_pause_window_is_stored_in_its_normalised_form(send):
     ]
 
 
+@pytest.mark.parametrize(("sent", "stored"), [("false", False), ("true", True)])
+def test_the_pause_switch_sent_as_text_is_read_as_its_word(send, sent, stored):
+    assert send("POST", "/api/quiet-hours", {"enabled": sent, "windows": [_WINDOW]}).status_code == 200
+
+    assert get_settings_manager().get("quiet_hours")["enabled"] is stored
+
+
 @pytest.mark.parametrize(
     "body", [{"enabled": False}, {"enabled": True, "start": "08:00", "end": "17:00"}, {"window": []}]
 )

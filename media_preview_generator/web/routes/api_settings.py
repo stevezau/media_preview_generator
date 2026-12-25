@@ -8,7 +8,7 @@ import tempfile
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 from flask import jsonify, request, send_file
@@ -1277,6 +1277,49 @@ def validate_plex_config_folder():
     return _resp(exists=True, valid=True, shard_count=shard_count, writable=True, detail=detail)
 
 
+class JellyfinFolderCheck(NamedTuple):
+    """What :func:`check_jellyfin_config_folder` found. ``error`` is ``""`` when the app can use the folder."""
+
+    exists: bool = False
+    valid: bool = False
+    writable: bool = False
+    error: str = ""
+
+
+def check_jellyfin_config_folder(raw_path: str) -> JellyfinFolderCheck:
+    """Check that a typed path is a Jellyfin config folder the app can write into (off-media trickplay).
+
+    The folder is an admin-chosen mount with no fixed allowed root, so the typed path is checked directly.
+    """
+    from ...output.jellyfin_trickplay import jellyfin_config_data_marker, looks_like_jellyfin_config_dir
+
+    path = clean_absolute_path(raw_path)
+    if path is None:
+        return JellyfinFolderCheck(error=_INVALID_PATH)
+    probe = os.path.realpath(path)
+    if not os.path.isdir(probe):
+        return JellyfinFolderCheck(error="Folder not found in this container")
+    writable = os.access(probe, os.W_OK)
+    if not looks_like_jellyfin_config_dir(probe):
+        marker = jellyfin_config_data_marker()
+        return JellyfinFolderCheck(
+            exists=True,
+            writable=writable,
+            error=(
+                f"This doesn't look like Jellyfin's config folder: it has no '{marker}/', 'plugins/' or "
+                "'config/' inside. Use the folder mounted into Jellyfin as /config "
+                f"(the one containing '{marker}/')."
+            ),
+        )
+    if not writable:
+        return JellyfinFolderCheck(
+            exists=True,
+            valid=True,
+            error="This app can't write to that folder. Check PUID and PGID, and that it isn't mounted :ro.",
+        )
+    return JellyfinFolderCheck(exists=True, valid=True, writable=True)
+
+
 @api.route("/settings/validate-jellyfin-config-folder", methods=["POST"])
 @setup_or_auth_required
 def validate_jellyfin_config_folder():
@@ -1296,7 +1339,6 @@ def validate_jellyfin_config_folder():
     Returns: ``{"exists": bool, "valid_jellyfin_structure": bool,
                 "writable": bool, "detail": str, "error": str|null}``
     """
-    from ...output.jellyfin_trickplay import jellyfin_config_data_marker, looks_like_jellyfin_config_dir
 
     def _resp(*, exists=False, valid=False, writable=False, detail="", error=None):
         return jsonify(
@@ -1313,34 +1355,14 @@ def validate_jellyfin_config_folder():
     raw_path = json_str(data, "path")
     if not raw_path:
         return _resp()
-    path = clean_absolute_path(raw_path)
-    if path is None:
-        return _resp(error=_INVALID_PATH)
-
-    probe = os.path.realpath(path)
-    if not os.path.isdir(probe):
-        return _resp(error="Folder not found in this container")
-
-    writable = os.access(probe, os.W_OK)
-    marker = jellyfin_config_data_marker()
-    if not looks_like_jellyfin_config_dir(probe):
-        return _resp(
-            exists=True,
-            writable=writable,
-            error=(
-                f"This doesn't look like Jellyfin's config folder: it has no '{marker}/', 'plugins/' or "
-                "'config/' inside. Use the folder mounted into Jellyfin as /config "
-                f"(the one containing '{marker}/')."
-            ),
-        )
-    if not writable:
-        return _resp(
-            exists=True,
-            valid=True,
-            writable=False,
-            error="This app can't write to that folder. Check PUID and PGID, and that it isn't mounted :ro.",
-        )
-    return _resp(exists=True, valid=True, writable=True, detail="valid Jellyfin config folder")
+    check = check_jellyfin_config_folder(raw_path)
+    return _resp(
+        exists=check.exists,
+        valid=check.valid,
+        writable=check.writable,
+        detail="" if check.error else "valid Jellyfin config folder",
+        error=check.error or None,
+    )
 
 
 # ============================================================================

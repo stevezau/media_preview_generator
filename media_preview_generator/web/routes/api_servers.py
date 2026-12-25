@@ -42,6 +42,7 @@ from ._helpers import (
     read_json_object,
     redacted,
 )
+from .api_settings import check_jellyfin_config_folder
 
 LOUDNESS_NO_LIBRARIES = "Choose at least one movie or TV library for loudness analysis first."
 LOUDNESS_NO_CPU_GROUP = "Add a CPU worker group for loudness analysis with hours outside the Pause schedule first."
@@ -385,6 +386,13 @@ def _validate_output(output: object, stored: dict, type_value: str) -> str:
     interval = changed.get("frame_interval", 1)
     if type(interval) is not int or not 1 <= interval <= _MAX_FRAME_INTERVAL_S:
         return f"output.frame_interval must be a whole number of seconds from 1 to {_MAX_FRAME_INTERVAL_S}"
+    # Off-media trickplay is written into Jellyfin's config folder: check it when this save turns that on or moves it.
+    if type_value == "jellyfin" and output.get("save_with_media") is False:
+        jellyfin_folder = str(output.get("jellyfin_config_folder") or "").strip()
+        if jellyfin_folder and {"save_with_media", "jellyfin_config_folder"} & changed.keys():
+            error = check_jellyfin_config_folder(jellyfin_folder).error
+            if error:
+                return f"output.jellyfin_config_folder {jellyfin_folder!r}: {error}"
     # The BIF publisher writes into the Plex config folder, so a typo or a missing mount is caught here.
     folder = str(changed.get("plex_config_folder") or "").strip() if type_value == "plex" else ""
     if not folder:
