@@ -697,7 +697,7 @@ def _chain_leftover_warning(not_found: int, failed: int) -> str | None:
     """
     parts = []
     if failed:
-        parts.append(f"{failed} file(s) failed")
+        parts.append(f"{failed:,} file(s) failed")
     if not_found:
         parts.append(_not_found_message(not_found, not_found, nothing_succeeded=False, retry_scheduled=False))
     return _join_error_clauses(parts) or None
