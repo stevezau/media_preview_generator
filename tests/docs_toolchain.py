@@ -21,6 +21,8 @@ DOCS_DIR = REPO_ROOT / "docs"
 RUBY_IMAGE = "ruby:3.4-bookworm"
 # Gems installed by the Docker path, kept between runs (outside the repo, owned by the caller).
 BUNDLE_CACHE = Path.home() / ".cache" / "mpg-docs-bundle"
+# The longest a `bundle exec` may take, gem install included.
+DOCS_BUILD_TIMEOUT_S = 900
 
 
 def _docker_works() -> bool:
@@ -41,7 +43,9 @@ def toolchain() -> str:
     pytest.skip(message)
 
 
-def run_bundle(args: list[str], *, out_dir: Path | None = None, timeout: int = 900) -> subprocess.CompletedProcess[str]:
+def run_bundle(
+    args: list[str], *, out_dir: Path | None = None, timeout: int = DOCS_BUILD_TIMEOUT_S
+) -> subprocess.CompletedProcess[str]:
     """Run `bundle exec <args>` in docs/.
 
     Args:

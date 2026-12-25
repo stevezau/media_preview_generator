@@ -56,8 +56,8 @@ interactions:
     uri: http://fake-server/MediaSegments/ffffffffffffffffffffffffffffffff
   response:
     body:
-      string: '{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.5","title":"Not
-        Found","status":404,"traceId":"00-a5440e84878bfd08facfec714d8331f9-03791a2bc9afd88f-00"}'
+      string: '{"type": "https://tools.ietf.org/html/rfc9110#section-15.5.5", "title":
+        "FAKE", "status": 404, "traceId": "00-a5440e84878bfd08facfec714d8331f9-03791a2bc9afd88f-00"}'
     headers:
       Content-Type:
       - application/json; charset=utf-8

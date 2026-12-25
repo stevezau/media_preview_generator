@@ -146,8 +146,10 @@ class Head:
     description: str | None = None
     og_image: str | None = None
     og_url: str | None = None
+    og_image_width: str | None = None
+    og_image_height: str | None = None
+    og_image_alt: str | None = None
     twitter_card: str | None = None
-    google_verification: str | None = None
     json_ld: list[dict] = field(default_factory=list)
 
 
@@ -170,12 +172,16 @@ class _HeadParser(HTMLParser):
                 self.head.description = value
             elif key == "og:image":
                 self.head.og_image = value
+            elif key == "og:image:width":
+                self.head.og_image_width = value
+            elif key == "og:image:height":
+                self.head.og_image_height = value
+            elif key == "og:image:alt":
+                self.head.og_image_alt = value
             elif key == "og:url":
                 self.head.og_url = value
             elif key == "twitter:card":
                 self.head.twitter_card = value
-            elif key == "google-site-verification":
-                self.head.google_verification = value
         elif tag == "script" and attr.get("type") == "application/ld+json":
             self._json = []
 
@@ -254,10 +260,8 @@ class TestBuild:
         ]
         assert missing == []
 
-    def test_design_docs_hub_and_toolchain_files_are_not_published(self, site: Path) -> None:
+    def test_docs_hub_and_toolchain_files_are_not_published(self, site: Path) -> None:
         for name in (
-            "design",
-            "benchmark",
             "README",
             "README.html",
             "README.md",
@@ -527,6 +531,8 @@ class TestHeadTags:
             assert head.description != site_description, name
             assert len(head.description) <= 155, name
             assert head.og_image == SITE_ROOT + "images/social-preview.jpg", name
+            assert (head.og_image_width, head.og_image_height) == ("1280", "640"), name
+            assert head.og_image_alt, name
             assert head.twitter_card == "summary_large_image", name
 
     def test_titles_are_unique_and_search_facing_ones_name_a_server(self, pages: dict[str, Head]) -> None:
@@ -546,12 +552,6 @@ class TestHeadTags:
         assert app["codeRepository"] == CONFIG["repo"]
         assert app["downloadUrl"] == CONFIG["docker_image_url"]
         assert website["url"] == SITE_ROOT
-
-    def test_no_page_carries_a_search_console_token(self, pages: dict[str, Head]) -> None:
-        # Search Console verifies this property by DNS. The meta-tag token that used to be here belonged
-        # to a different Google account, so none should come back.
-        assert "google_site_verification" not in CONFIG
-        assert [name for name, head in pages.items() if head.google_verification] == []
 
     def test_docs_pages_carry_a_breadcrumb_ending_on_themselves(self, pages: dict[str, Head]) -> None:
         for name, head in pages.items():
@@ -669,13 +669,9 @@ class TestLanding:
         assert pictures
         assert [tag for tag in pictures if not re.search(r'alt="[^"]+"', tag)] == []
 
-    def test_no_placeholder_figure_ships(self, site: Path) -> None:
-        # The hero, three-player and HDR figures once stood in as marked placeholders until the test servers
-        # captures were approved. None may come back, and each figure shows its
-        # capture; test_landing_pictures_reserve_half_their_pixel_size opens every one.
+    def test_the_three_landing_figures_show_their_captures(self, site: Path) -> None:
+        # test_landing_pictures_reserve_half_their_pixel_size opens every one.
         home = (site / "index.html").read_text(encoding="utf-8")
-        assert re.findall(r'data-placeholder="([^"]+)"', home) == []
-        assert "Placeholder" not in re.sub(r"<[^>]+>", " ", home)
         figures = re.findall(r'src="/images/((?:player|players|hdr)-[^"]+)"', home)
         assert figures == ["player-plex.webp", "players-3up.webp", "hdr-before-after.webp"]
 

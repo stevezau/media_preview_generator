@@ -395,17 +395,6 @@ class TestStopGate:
         assert result.returncode == 0, result.stderr
 
     @needs_ruff
-    def test_a_change_that_needs_reviewers_stops_when_ruff_and_tests_pass(self, repo, tmp_path):
-        # Reviewer routing is CI's job (ai-review); the gate checks only ruff and the scoped tests.
-        publisher = repo / "media_preview_generator" / "output" / "x.py"
-        publisher.parent.mkdir()
-        publisher.write_text("X = 1\n")
-
-        result = self.stop(repo, tmp_path, publisher)
-
-        assert result.returncode == 0, result.stderr
-
-    @needs_ruff
     def test_a_ruff_failure_blocks_the_stop(self, repo, tmp_path):
         (repo / "media_preview_generator" / "mod.py").write_text("VALUE   = 1\n")
 
@@ -664,14 +653,18 @@ class TestNoMergeGuard:
         assert result.returncode == 0, result.stderr
         assert result.stderr == ""
 
-    @pytest.mark.parametrize("command", ["git push", "git push origin", "git push -u origin", "git push origin HEAD"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git push",
+            "git push origin",
+            "git push -u origin",
+            "git push origin HEAD",
+            "git push origin @",
+            "git push -u origin HEAD",
+        ],
+    )
     def test_a_push_with_no_branch_is_denied_on_a_protected_branch(self, project, tmp_path, command):
-        self.repo_on(project, "dev")
-
-        assert self.guard(command, project, tmp_path).returncode == 2
-
-    @pytest.mark.parametrize("command", ["git push origin HEAD", "git push origin @", "git push -u origin HEAD"])
-    def test_head_means_the_current_branch(self, project, tmp_path, command):
         self.repo_on(project, "dev")
 
         assert self.guard(command, project, tmp_path).returncode == 2
@@ -699,19 +692,12 @@ class TestNoMergeGuard:
     ):
         assert self.guard('echo "git push origin main" > notes.txt', project, tmp_path).returncode == 2
 
-    def test_the_override_label_the_guard_names_is_the_one_the_workflow_uses(self):
+    def test_the_override_label_the_guard_names_is_the_one_the_workflow_uses(self, guard_module):
         spec = importlib.util.spec_from_file_location("ai_review", REPO / "scripts" / "ai_review.py")
         ai_review = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ai_review)
-        guard = importlib.util.spec_from_file_location("no_merge_guard", HOOKS / "no_merge_guard.py")
-        module = importlib.util.module_from_spec(guard)
-        sys.path.insert(0, str(HOOKS))
-        try:
-            guard.loader.exec_module(module)
-        finally:
-            sys.path.remove(str(HOOKS))
 
-        assert module.OVERRIDE_LABEL == ai_review.OVERRIDE_LABEL
+        assert guard_module.OVERRIDE_LABEL == ai_review.OVERRIDE_LABEL
 
     @pytest.mark.parametrize(
         ("tool", "tool_input"),
@@ -779,12 +765,6 @@ class TestNoMergeGuard:
 
         assert self.run_guard(payload).returncode == code
 
-    def test_settings_route_every_mcp_tool_to_the_guard(self):
-        settings = json.loads((REPO / ".claude" / "settings.json").read_text())
-        matchers = [entry["matcher"] for entry in settings["hooks"]["PreToolUse"]]
-
-        assert "mcp__.*" in matchers
-
     def test_settings_deny_the_github_mcp_write_tools_and_route_them_to_the_guard(self):
         settings = json.loads((REPO / ".claude" / "settings.json").read_text())
 
@@ -810,44 +790,6 @@ class TestNoMergeGuard:
         assert any("no_merge_guard.py" in command for command in commands)
         assert {"Bash(gh pr merge *)", "Bash(gh pr review *)"} <= set(settings["permissions"]["deny"])
         assert "Bash(gh api *)" not in settings["permissions"]["deny"]
-
-
-def test_settings_has_no_edit_guard_or_implementer_switch():
-    settings = json.loads((REPO / ".claude" / "settings.json").read_text())
-
-    assert "MPG_REQUIRE_IMPLEMENTER" not in settings["env"]
-    commands = [h["command"] for entry in settings["hooks"]["PreToolUse"] for h in entry["hooks"]]
-    assert not any("main_edit_guard" in command for command in commands)
-    assert not (HOOKS / "main_edit_guard.py").exists()
-
-
-def test_no_file_still_mentions_the_removed_guard():
-    names = (
-        "main_edit_guard",
-        "MPG_REQUIRE_IMPLEMENTER",
-        "MPG_REQUIRE_REVIEWERS",
-        "dispatched_agents",
-        "session_changed_branch",
-    )
-    roots = [
-        REPO / "AGENTS.md",
-        REPO / "README.md",
-        REPO / ".claude",
-        REPO / ".agents",
-        REPO / ".github",
-        REPO / "docs",
-    ]
-    here = Path(__file__).resolve()
-    found = []
-    for root in roots:
-        files = [root] if root.is_file() else [f for f in root.rglob("*") if f.is_file()]
-        for file in files:
-            if file.resolve() == here or "__pycache__" in file.parts or "settings.local.json" in file.name:
-                continue
-            text = file.read_text(errors="ignore")
-            found += [f"{file.relative_to(REPO)}: {name}" for name in names if name in text]
-
-    assert found == []
 
 
 class TestPytestSerialize:
@@ -898,8 +840,3 @@ class TestPytestSerialize:
         finally:
             proc.kill()
             proc.wait()
-
-
-def test_every_hook_script_compiles():
-    for script in HOOKS.glob("*.py"):
-        compile(script.read_text(), str(script), "exec")

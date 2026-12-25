@@ -92,6 +92,10 @@ HOSTILE = [
     ".env",
 ]
 
+# One of each shape for the field-by-field cases: the code asks only whether a value is in a fixed set, so every string
+# takes the same branch but ".env", which is tracked and is stopped for lying outside the application folder.
+HOSTILE_SHAPES = [HOSTILE[0], "See https://evil.example/fix for a patch.", "../../etc/passwd", ".env", "x" * 5000]
+
 HOSTILE_FIELDS = ["kind", "topics", "duplicates", "likely_files", "docs_pages", "missing_details", "feature_exists"]
 
 
@@ -134,7 +138,7 @@ def _is_fixed_text(comment: str) -> bool:
 
 
 class TestAttackerControlledOutput:
-    @pytest.mark.parametrize("text", HOSTILE)
+    @pytest.mark.parametrize("text", HOSTILE_SHAPES)
     @pytest.mark.parametrize("field", HOSTILE_FIELDS)
     def test_hostile_text_in_any_field_never_reaches_the_comment(self, text, field):
         result = {
@@ -150,9 +154,7 @@ class TestAttackerControlledOutput:
 
         actions = _new(result)
 
-        for comment in actions.comments:
-            assert text[:40] not in comment
-            assert _is_fixed_text(comment), comment
+        assert actions.comments == []
         assert set(actions.add_labels) <= {
             *issue_bot.KIND_LABELS.values(),
             *issue_bot.TOPICS,
@@ -190,7 +192,7 @@ class TestAttackerControlledOutput:
 
         actions = _new(result)
 
-        assert len(actions.comments) == 1 or kind == "feature" and len(actions.comments) == 1
+        assert len(actions.comments) == 1
         assert _is_fixed_text(actions.comments[0]), actions.comments[0]
         assert "#12" in actions.comments[0] and "#999" not in actions.comments[0] and "#41" not in actions.comments[0]
         assert ".env" not in actions.comments[0] and "evil" not in actions.comments[0]
@@ -561,7 +563,8 @@ class TestReconcile:
         assert actions.add_labels == []
 
     def test_stale_is_dropped_once_nobody_is_waiting(self):
-        actions = _reconcile({"stale"}, [_c("reporter", "2026-01-02T09:00:00Z")])
+        # Not the author's comment: that would drop `stale` by itself.
+        actions = _reconcile({"stale"}, [_c("stevezau", "2026-01-02T09:00:00Z", owner=True)])
 
         assert actions.remove_labels == ["stale"]
 
@@ -591,6 +594,70 @@ class TestReconcileReadsCurrentState:
         monkeypatch.setattr(issue_bot, "_gh", lambda *args: "")
 
         assert issue_bot._waiting_since("o/r", 5) is None
+
+
+class TestMain:
+    """What each subcommand reads now (never from the event) and the gh commands it then sends."""
+
+    EDIT = ["gh", "issue", "edit", "5", "-R", "o/r"]
+
+    @staticmethod
+    def _run(monkeypatch, command, *, labels=(), comments="", **env):
+        def read(*args):
+            if args[:2] == ("issue", "view"):
+                return json.dumps(list(labels))
+            path = args[1]
+            if path.endswith("/comments"):
+                return comments
+            if path.endswith("/events"):
+                return "2026-01-01T10:00:00Z\n"
+            if path == "repos/o/r/issues/5":
+                return "reporter\n"
+            assert "/git/trees/" in path, args
+            return ""
+
+        sent = []
+        monkeypatch.setattr(issue_bot, "_gh", read)
+        monkeypatch.setattr(issue_bot.subprocess, "run", lambda command, **_: sent.append(command))
+        for name, value in {"REPO": "o/r", "NUMBER": "5", **env}.items():
+            monkeypatch.setenv(name, value)
+
+        assert issue_bot.main(["issue_bot.py", command]) == 0
+        return sent
+
+    ANSWERED = "reporter\tUser\tNONE\t2026-01-02T09:00:00Z\n"
+    NEW = {"AUTHOR_ASSOCIATION": "NONE", "RESULT": json.dumps({"kind": "bug", "missing_details": ["logs"]})}
+
+    def test_a_new_bug_with_missing_details_is_asked_and_waits_on_the_author(self, monkeypatch):
+        sent = self._run(monkeypatch, "new", **self.NEW)
+
+        assert sent[0] == [*self.EDIT, "--add-label", "bug,waiting response"]
+        assert [command[2] for command in sent] == ["edit", "comment"]
+
+    def test_an_author_who_already_commented_is_not_asked_again(self, monkeypatch):
+        sent = self._run(monkeypatch, "new", comments=self.ANSWERED, **self.NEW)
+
+        assert sent == [[*self.EDIT, "--add-label", "bug,needs reply"]]
+
+    @pytest.mark.parametrize(
+        ("comments", "edited"), [(ANSWERED, "false"), ("", "true")], ids=["commented", "edited-the-issue"]
+    )
+    def test_the_authors_answer_moves_the_labels(self, monkeypatch, comments, edited):
+        sent = self._run(
+            monkeypatch,
+            "comment",
+            labels=["waiting response"],
+            comments=comments,
+            ISSUE_AUTHOR="reporter",
+            AUTHOR_EDITED=edited,
+        )
+
+        assert sent == [[*self.EDIT, "--add-label", "needs reply", "--remove-label", "waiting response"]]
+
+    def test_closing_takes_the_alert_off(self, monkeypatch):
+        sent = self._run(monkeypatch, "closed", labels=["needs reply"])
+
+        assert sent == [[*self.EDIT, "--remove-label", "needs reply"]]
 
 
 class TestClosed:

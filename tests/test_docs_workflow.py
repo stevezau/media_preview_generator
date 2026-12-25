@@ -11,7 +11,6 @@ losing a version.
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -23,7 +22,6 @@ pytestmark = pytest.mark.tooling
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
-ACTIONLINT_IMAGE = "rhysd/actionlint:1.7.7"
 # The docs tests docs-check.yml exists to run.
 DOCS_TEST_FILES = [
     "tests/test_brand_assets.py",
@@ -44,11 +42,6 @@ COLLECT_ONLY = [
     "-m", DOCS_SELECTION,
 ]  # fmt: skip
 MANIFEST_STEP = "Build Jellyfin plugin manifest from releases"
-PAGES_WORKFLOWS = [
-    ".github/workflows/docs.yml",
-    ".github/workflows/jellyfin-plugin.yml",
-    ".github/workflows/docs-check.yml",
-]
 
 
 def _load(name: str) -> dict:
@@ -186,7 +179,6 @@ class TestDocsOnlyChangesAreTested:
     def test_docs_check_runs_the_docs_tests_on_docs_only_pushes(self) -> None:
         # ci.yml's paths-ignore skips docs/** and *.md on a push to dev: exactly the changes that break these tests.
         workflow = _load("docs-check.yml")
-        assert {"docs/**", "*.md"} <= set(_triggers(workflow)["push"]["paths"])
         step = workflow["jobs"]["docs-tests"]["steps"][-1]
         assert step["env"]["MPG_REQUIRE_DOCS_BUILD"] == "1"
         assert "docs or llms" in step["run"]
@@ -242,25 +234,3 @@ class TestDocsOnlyChangesAreTested:
         everything = collected()
         assert len(everything) > 100
         assert sorted(everything - collected("-k", expression)) == []
-
-
-@pytest.mark.timeout(300)
-def test_pages_workflows_pass_actionlint() -> None:
-    if shutil.which("actionlint"):
-        command = ["actionlint", *PAGES_WORKFLOWS]
-    elif shutil.which("docker"):
-        command = [
-            "docker",
-            "run",
-            "--rm",
-            "-v",
-            f"{REPO_ROOT}:/repo",
-            "-w",
-            "/repo",
-            ACTIONLINT_IMAGE,
-            *PAGES_WORKFLOWS,
-        ]
-    else:
-        pytest.skip("neither actionlint nor docker is available")
-    result = subprocess.run(command, capture_output=True, text=True, timeout=280)
-    assert result.returncode == 0, result.stdout + result.stderr

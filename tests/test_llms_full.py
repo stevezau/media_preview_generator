@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scripts import generate_llms_full
 from scripts.generate_llms_full import (
     DOCS_DIR,
     OUTPUT_NAME,
@@ -124,6 +125,62 @@ class TestDrift:
         page.write_text(f"---\n{yaml.safe_dump(front_matter, sort_keys=False)}---\n{body}", encoding="utf-8")
         with pytest.raises(LlmsFullError, match="faq.md.*description"):
             generate(docs)
+
+    @pytest.mark.parametrize(
+        ("markdown", "message"),
+        [("{% assign x = 1 %}", "faq.md: Liquid"), ("[x](../README.md)", "faq.md.*points outside docs/")],
+        ids=["liquid", "link-out-of-docs"],
+    )
+    def test_text_that_cannot_be_published_is_an_error(self, tmp_path: Path, markdown: str, message: str) -> None:
+        with pytest.raises(LlmsFullError, match=message):
+            generate(_docs_copy_with(tmp_path, markdown))
+
+    def test_a_page_without_front_matter_is_an_error(self, tmp_path: Path) -> None:
+        docs = _docs_copy(tmp_path)
+        page = docs / "faq.md"
+        page.write_text(page.read_text(encoding="utf-8").split("---\n", 2)[2], encoding="utf-8")
+        with pytest.raises(LlmsFullError, match="faq.md has no front matter"):
+            generate(docs)
+
+    def test_a_nav_entry_without_a_page_is_an_error(self, tmp_path: Path) -> None:
+        docs = _docs_copy(tmp_path)
+        config_path = docs / "_config.yml"
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        config["nav"].append({"title": "Ghost", "url": "/ghost/"})
+        config_path.write_text(yaml.safe_dump(config, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        with pytest.raises(LlmsFullError, match="nav names pages that don't exist: ghost.md"):
+            generate(docs)
+
+
+class TestCheckCommand:
+    @pytest.fixture
+    def docs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        """main() pointed at an empty folder; generate()'s own default folder is fixed at import, so it is replaced."""
+        monkeypatch.setattr(generate_llms_full, "DOCS_DIR", tmp_path)
+        monkeypatch.setattr(generate_llms_full, "generate", lambda: "current\n")
+        return tmp_path
+
+    @pytest.mark.parametrize(
+        ("committed", "code"),
+        [("current\n", 0), ("stale\n", 1), (None, 1)],
+        ids=["current", "stale", "missing"],
+    )
+    def test_check_says_whether_the_committed_file_is_stale(self, docs: Path, committed: str | None, code: int) -> None:
+        if committed is not None:
+            (docs / OUTPUT_NAME).write_text(committed, encoding="utf-8")
+
+        assert generate_llms_full.main(["--check"]) == code
+
+    def test_check_reports_a_generator_error_apart_from_a_stale_file(
+        self, docs: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        def refuse() -> str:
+            raise LlmsFullError("faq.md: no good")
+
+        monkeypatch.setattr(generate_llms_full, "generate", refuse)
+
+        assert generate_llms_full.main(["--check"]) == 2
+        assert "faq.md: no good" in capsys.readouterr().err
 
 
 class TestContent:
