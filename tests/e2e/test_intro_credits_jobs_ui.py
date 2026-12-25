@@ -1119,7 +1119,8 @@ class TestFilesPanel:
         expect(outcome).to_have_class(re.compile(r"\bbg-secondary\b"))
         expect(row.locator("td").nth(3)).to_have_text(reason)
         # The link stays on a file that is gone: the Inspector says what happened to it.
-        expect(row.get_by_role("link", name="Open in the Inspector", exact=True)).to_have_attribute(
+        name = files[0]["file"].rsplit("/", 1)[-1]
+        expect(row.get_by_role("link", name=f"Open in the Inspector: {name}", exact=True)).to_have_attribute(
             "href", "/inspector?path=" + quote(files[0]["file"], safe="")
         )
 

@@ -1553,7 +1553,7 @@ function renderFileResultsTable(files) {
         if (inspectorHref) {
             inspectorBtn = '<a href="' + inspectorHref
                 + '" target="_blank" rel="noopener" class="btn btn-sm btn-outline-secondary job-file-inspector ms-2 flex-shrink-0"'
-                + ' title="Open in the Inspector" aria-label="Open in the Inspector"><i class="bi bi-eye"></i></a>';
+                + ' title="Open in the Inspector" aria-label="Open in the Inspector: ' + escapeHtml(shortName) + '"><i class="bi bi-eye"></i></a>';
         }
 
         var serverNotes = _renderFileServerNotes(f.servers || [], showServerStatus);

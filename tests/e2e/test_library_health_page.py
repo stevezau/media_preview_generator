@@ -117,7 +117,7 @@ class TestLibraryHealthPage:
         expect(modal.locator("#lhFilesTitle")).to_have_text("Movies · Previews")
         rows = modal.locator(".lh-file")
         expect(rows).to_have_count(3)
-        links = modal.get_by_role("link", name=re.compile("Open in Inspector"))
+        links = modal.get_by_role("link", name=re.compile("^Open in the Inspector: "))
         for index, path in enumerate(TODO_PATHS):
             href = links.nth(index).get_attribute("href")
             assert href is not None and href.startswith("/inspector?path=")

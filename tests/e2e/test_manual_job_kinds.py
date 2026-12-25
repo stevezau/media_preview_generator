@@ -221,11 +221,11 @@ def test_files_use_native_inspector_links_and_keyboard_path_disclosure(
     page.locator("#filesTab").click()
     rows = page.locator("#fileResultsBody tr")
     expect(rows).to_have_count(3)
-    for index, expected in (
-        (0, "/inspector?path=" + quote(path, safe="")),
-        (1, "/inspector?bif=" + quote(bif, safe="")),
+    for index, name, expected in (
+        (0, 'A "quoted" & special.mkv', "/inspector?path=" + quote(path, safe="")),
+        (1, "Old Film", "/inspector?bif=" + quote(bif, safe="")),
     ):
-        link = rows.nth(index).get_by_role("link", name="Open in the Inspector", exact=True)
+        link = rows.nth(index).get_by_role("link", name=f"Open in the Inspector: {name}", exact=True)
         expect(link).to_have_attribute("href", expected)
         expect(link).to_have_attribute("target", "_blank")
         expect(link).to_have_attribute("rel", "noopener")
