@@ -1,5 +1,6 @@
 """Settings and setup wizard API routes."""
 
+import json
 import os
 import re
 import shutil
@@ -1871,8 +1872,12 @@ def _put_back(name: str, src_path: str, live: str, settings: Any) -> tuple[bool,
             # Read before the snapshot: trimming the backups to the number kept (or by age) can delete this one.
             restored = Path(src_path).read_bytes()
             _snapshot_before_restore(live)
-            # The temp file it writes through is readable by this app's user alone, and so is the restored file.
-            atomic_write_bytes(live, restored)
+            if name == "schedules.json":
+                assert schedules is not None
+                schedules.restore(json.loads(restored))
+            else:
+                # The temp file it writes through is readable by this app's user alone, and so is the restored file.
+                atomic_write_bytes(live, restored)
             replaced = True
             if name == "settings.json":
                 settings.reload()
@@ -1881,9 +1886,6 @@ def _put_back(name: str, src_path: str, live: str, settings: Any) -> tuple[bool,
                 )
             elif name == "setup_state.json":
                 settings.reload_setup_state()
-            elif name == "schedules.json":
-                assert schedules is not None
-                schedules.reload_schedules()
             elif name == "webhook_history.json":
                 _load_history_from_disk()
     except Exception as exc:
@@ -2038,7 +2040,7 @@ def _restore_staged(staged: dict[str, str], config_dir: str, settings: Any):
     from ...markers.store import RESTORE_PENDING_SUFFIX, markers_db_file
 
     todo: list[str] = []
-    # In list order, which config_backup chooses. A file added to the list also needs its reload branch in _put_back.
+    # In list order, which config_backup chooses. A file added to the list also needs its reload in _put_back.
     for name in FULL_BACKUP_JSON_FILES:
         if name not in staged:
             continue

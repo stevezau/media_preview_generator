@@ -1355,8 +1355,6 @@ class ScheduleManager:
             ``status`` ``ok`` (with ``backup_path`` and ``restored_count``), ``no_backup`` or ``write_failed``; a
             failure carries ``error`` and ``recovery_hint`` for the page.
         """
-        from ..utils import atomic_json_save
-
         with self._lock:
             backups = self._enumerate_schedules_backups()
             if not backups:
@@ -1396,7 +1394,7 @@ class ScheduleManager:
                 }
 
             try:
-                atomic_json_save(self.schedules_file, data)
+                self.restore(data)
             except OSError as exc:
                 return {
                     "status": "write_failed",
@@ -1407,8 +1405,28 @@ class ScheduleManager:
                         "writable by the running process: fix ownership on the host."
                     ),
                 }
-            self.reload_schedules()
             return {"status": "ok", "backup_path": backup, "restored_count": len(self._schedules)}
+
+    def restore(self, data: Any) -> None:
+        """Replace ``schedules.json`` with a backup's content and run the schedules it holds.
+
+        Both restores go through here (Recover from backup, and Settings -> Backups). The lock is held throughout, so
+        no save lands between the write and the reload.
+
+        Args:
+            data: The backup's parsed JSON.
+
+        Raises:
+            ValueError: It doesn't have the file's shape; nothing is written.
+            OSError: The file couldn't be written.
+        """
+        from ..utils import atomic_json_save
+
+        if not is_schedules_document(data):
+            raise ValueError("expected an object with a 'schedules' object")
+        with self._lock:
+            atomic_json_save(self.schedules_file, data)
+            self.reload_schedules()
 
     @contextmanager
     def locked(self) -> Iterator["ScheduleManager"]:
