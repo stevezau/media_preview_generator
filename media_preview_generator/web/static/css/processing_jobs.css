@@ -58,8 +58,6 @@
 .job-detail-actions .btn { min-height: 44px; --bs-btn-color: var(--bs-body-color); --bs-btn-border-color: var(--bs-secondary-color); }
 .job-current-activity { overflow-wrap: anywhere; }
 .job-current-activity .d-flex { gap: .5rem 1rem; flex-wrap: wrap; }
-.job-current-activity [id^="activeJobItem-"] { min-width: 0; flex: 1 1 14rem; }
-.job-current-activity [id^="activeJobItems-"] { flex-shrink: 0; }
 #logsModalPublishers .job-results { margin-top: 0; padding-top: 0; border-top: 0; }
 @media (max-width: 575.98px) {
     .job-expanded-cell { padding: 1rem !important; }
