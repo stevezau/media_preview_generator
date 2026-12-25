@@ -28,6 +28,7 @@ from ..config import resolve_frame_interval
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..utils import redact_secrets
 from ._flag_targets import flag_refusal
+from ._readiness import has_no_critical_failure
 from .base import (
     PHOTO_LIBRARY_KIND,
     ConnectionResult,
@@ -544,7 +545,7 @@ class PlexServer(MediaServer):
         except Exception as exc:
             return {"_global": f"failed to list sections: {exc}"}
 
-        target = set(library_ids) if library_ids else None
+        target = None if library_ids is None else set(library_ids)
         results: dict[str, str] = {}
         # Setting value goes to Plex as 0/1 in the query string.
         value = 1 if scan_extraction else 0
@@ -1554,29 +1555,9 @@ class PlexServer(MediaServer):
             }
         )
 
-        # ``overall_ok`` gates the big red "action needed" banner on
-        # the modal header. Only TRUE blockers should fail it: any
-        # check (in any section) with severity=critical AND ok=False.
-        # Recommended-severity failures (library_settings FSEvent prefs
-        # post-#237, vendor_extraction per-library rows, path mapping
-        # warnings) live in the amber Recommended bucket and must not
-        # promote the header to red.
-        #
-        # Pre-#237 this was hard-coded to AND together connection_ok /
-        # library_section_ok / folder_ok / mappings_ok. After demoting
-        # FSEventLibraryUpdatesEnabled from critical to recommended,
-        # library_section_ok could still be False on a row that's only
-        # advisory — which spuriously failed overall_ok. The general
-        # form here walks the emitted checks, so new severities added
-        # later self-resolve without revisiting this line.
-        overall_ok = not any(
-            (check.get("severity") == "critical" and check.get("ok") is False)
-            for section in sections
-            for check in (section.get("checks") or [])
-        )
         return {
             "vendor": "plex",
-            "overall_ok": overall_ok,
+            "overall_ok": has_no_critical_failure(sections),
             "sections": sections,
         }
 
@@ -3034,34 +3015,23 @@ class PlexServer(MediaServer):
     def parse_webhook(self, payload: dict[str, Any] | bytes, headers: dict[str, str]) -> WebhookEvent | None:
         """Normalise a Plex webhook payload to a :class:`WebhookEvent`.
 
-        Plex sends multipart form-data with a JSON ``payload`` field. This
-        method accepts either the parsed JSON ``dict`` (when an upstream
-        layer already extracted it) or raw ``bytes`` for the multipart body.
+        Plex sends multipart form-data with a JSON ``payload`` field; the
+        webhook route passes that field parsed.
 
         Returns ``None`` when the event is not relevant to BIF generation
         (e.g. ``media.play``, ``media.pause``).
         """
-        if isinstance(payload, bytes | bytearray):
-            try:
-                data = json.loads(payload.decode("utf-8", errors="replace"))
-            except (json.JSONDecodeError, ValueError):
-                return None
-        elif isinstance(payload, dict):
-            data = payload
-        else:
+        if not isinstance(payload, dict):
             return None
 
-        if not isinstance(data, dict):
-            return None
-
-        event_type = str(data.get("event") or "")
+        event_type = str(payload.get("event") or "")
         # Only library.new is interesting for BIF generation; the others all
         # describe playback state which is irrelevant here.
         if event_type != "library.new":
             return None
 
-        metadata = data.get("Metadata") or {}
+        metadata = payload.get("Metadata") or {}
         rating_key = metadata.get("ratingKey")
         item_id = str(rating_key) if rating_key not in (None, "") else None
 
-        return WebhookEvent(event_type=event_type, item_id=item_id, raw=data)
+        return WebhookEvent(event_type=event_type, item_id=item_id, raw=payload)

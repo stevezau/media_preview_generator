@@ -1115,15 +1115,6 @@ class TestParseWebhook:
             payload = {"event": event_type, "Metadata": {"ratingKey": "1"}}
             assert plex_wrapper.parse_webhook(payload, headers={}) is None
 
-    def test_accepts_raw_bytes(self, plex_wrapper):
-        body = json.dumps({"event": "library.new", "Metadata": {"ratingKey": "7"}}).encode("utf-8")
-        ev = plex_wrapper.parse_webhook(body, headers={})
-        assert ev is not None
-        assert ev.item_id == "7"
-
-    def test_invalid_json_bytes_returns_none(self, plex_wrapper):
-        assert plex_wrapper.parse_webhook(b"not-json{", headers={}) is None
-
     def test_non_dict_payload_returns_none(self, plex_wrapper):
         assert plex_wrapper.parse_webhook("string-payload", headers={}) is None  # type: ignore[arg-type]
 
@@ -3808,3 +3799,14 @@ class TestSearchForUnderscoredTitle:
         assert [hit.title for hit in found] == [title]
         assert method == "search_items" or found[0].kind == "clip"
         assert [call.kwargs["query"] for call in fake_plex.search.call_args_list] == asked
+
+
+class TestEmptyLibrarySelection:
+    def test_set_vendor_extraction_changes_nothing_when_no_library_is_selected(self, plex_wrapper):
+        section = MagicMock(type="movie", key="1")
+        with patch.object(plex_wrapper, "_connect") as connect:
+            connect.return_value.library.sections.return_value = [section]
+            results = plex_wrapper.set_vendor_extraction(scan_extraction=False, library_ids=[])
+
+        assert results == {}
+        section.editAdvanced.assert_not_called()
