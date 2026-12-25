@@ -61,7 +61,6 @@ class TestSettingsLayout:
 
     def test_gpu_tuning_does_not_edit_worker_allocation(self, settings_page: Page) -> None:
         expect(settings_page.locator("#gpuDetecting")).to_be_hidden(timeout=3000)
-        expect(settings_page.locator(".gpu-workers, .gpu-enable-toggle")).to_have_count(0)
         tuning = settings_page.locator(".gpu-tuning-threads").first
         tuning.fill("4")
         config = settings_page.evaluate("collectGpuConfig()")

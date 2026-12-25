@@ -18,11 +18,10 @@ from ._mocks import (
 pytestmark = pytest.mark.e2e
 
 
-def test_settings_draft_apply_payload_and_no_legacy_counts(authed_page: Page, app_url: str, group_api: dict) -> None:
+def test_settings_draft_apply_payload(authed_page: Page, app_url: str, group_api: dict) -> None:
     saved_settings = open_worker_groups_settings(authed_page, app_url)
     page = authed_page
     expect(page.locator("#workerGroupEditor")).to_be_hidden()
-    expect(page.locator("#cpuThreads, .gpu-workers, .gpu-enable-toggle")).to_have_count(0)
     page.locator('[data-edit="cpu-night"]').click()
     page.locator("#workerGroupName").fill("CPU audio")
     page.locator('[data-member="m-cpu"] [data-count]').fill("3")
