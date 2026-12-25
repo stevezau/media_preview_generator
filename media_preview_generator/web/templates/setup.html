@@ -537,8 +537,17 @@ document.addEventListener('DOMContentLoaded', function() {
     // State
     let currentStep = 1;
     let isAuthenticated = false;
+    // The Plex server in use: a server from the signed-in account, or {manual: true, ...} from the manual form.
     let selectedServer = null;
+    // The browser holds a Plex token only after a sign-in or a manual test in this page view.
+    let plexToken = '';
     let selectedLibraries = [];
+    // Which server the ticks belong to (ids repeat between servers): 'saved' for the server already in the settings.
+    let tickedServer = null;
+    // What step 2's Next saves: the connection the libraries on screen were listed with.
+    let loadedConnection = null;
+    let librarySequence = 0;
+    let savedPlexPromise = readSavedPlex();
     // Tracks the vendor the user picked on Step 1 ("plex" | "emby" | "jellyfin").
     // Plex flows visit Steps 2–3 (libraries + Plex paths); Emby/Jellyfin flows
     // skip Step 2 (Plex library multi-select) and visit Step 3 only for
@@ -624,7 +633,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
         // Step-specific actions
         if (step === 2 && isAuthenticated) {
-            if (manualPlexMode && selectedServer) {
+            if (selectedServer?.manual) {
                 // Manual URL + token path: skip server discovery, pre-fill
                 // the server card, and jump straight to loading libraries.
                 document.getElementById('serverLoading').classList.add('d-none');
@@ -639,6 +648,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
                 const overrideEl = document.getElementById('serverUrlOverride');
                 document.getElementById('serverUrlInput').value = selectedServer.uri;
+                document.getElementById('setupPlexVerifySsl').checked = selectedServer.verifySsl;
                 overrideEl.classList.remove('d-none');
 
                 document.getElementById('librariesCard').style.display = 'block';
@@ -708,6 +718,9 @@ document.addEventListener('DOMContentLoaded', function() {
 
     function onAuthSuccess(token) {
         isAuthenticated = true;
+        plexToken = typeof token === 'string' ? token : '';
+        // Signing in replaces a manual connection; step 2 then lists the account's servers.
+        if (selectedServer?.manual) selectedServer = null;
         document.getElementById('authStatus').classList.remove('d-none');
         document.getElementById('authStatus').classList.add('authenticated');
         document.getElementById('authError').classList.add('d-none');
@@ -748,6 +761,7 @@ document.addEventListener('DOMContentLoaded', function() {
         // for the Plex config block visibility, which the E/J path hides.
         chosenEjServerId = '';
         chosenEjServerName = '';
+        if (selectedServer?.manual) selectedServer = null;
         document.getElementById('plexSignInPanel').classList.add('d-none');
         document.getElementById('ejConnectPanel').classList.add('d-none');
         document.getElementById('vendorPicker').classList.remove('d-none');
@@ -827,9 +841,7 @@ document.addEventListener('DOMContentLoaded', function() {
     // unreachable or OAuth discovery isn't working.  The button verifies
     // the credentials against /api/plex/libraries, then treats auth as
     // successful and synthesises a `selectedServer` so Step 2 can skip
-    // the OAuth-driven server discovery.
-    let manualPlexMode = false;
-
+    // the OAuth-driven server discovery. Nothing is saved until step 2's Next.
     document.getElementById('manualPlexTestBtn').addEventListener('click', async function() {
         const urlInput = document.getElementById('manualPlexUrl');
         const tokenInput = document.getElementById('manualPlexToken');
@@ -867,26 +879,8 @@ document.addEventListener('DOMContentLoaded', function() {
                 return;
             }
 
-            await settingsManager.save({
-                plex_url: url,
-                plex_name: 'Plex Server',
-                plex_token: token,
-                plex_verify_ssl: verifySsl
-            });
-
-            // Synthesise a "selected server" object so Step 2 can treat us
-            // the same as a user who came in via OAuth discovery.
-            selectedServer = {
-                name: 'Plex Server',
-                host: url.replace(/^https?:\/\//, '').split(':')[0] || '',
-                port: (url.match(/:(\d+)/) || [])[1] || '32400',
-                access_token: token,
-                ssl: url.startsWith('https://'),
-                local: true,
-                uri: url,
-                owned: true
-            };
-            manualPlexMode = true;
+            selectedServer = { manual: true, name: 'Plex Server', uri: url, verifySsl };
+            plexToken = token;
 
             isAuthenticated = true;
             document.getElementById('authStatus').classList.remove('d-none');
@@ -922,92 +916,151 @@ document.addEventListener('DOMContentLoaded', function() {
         select.classList.add('d-none');
 
         try {
-            const servers = await serverManager.getServers();
+            const servers = await getPlexServers();
 
             select.innerHTML = '<option value="">Select a server…</option>';
+            let previous = null;
             servers.forEach(server => {
                 const option = document.createElement('option');
                 option.value = JSON.stringify(server);
                 option.textContent = `${server.name} (${server.host}:${server.port})`;
                 if (server.owned) option.textContent += ' (owned)';
                 select.appendChild(option);
+                if (selectedServer && server.machine_id === selectedServer.machine_id) previous = option;
             });
 
             loading.classList.add('d-none');
             select.classList.remove('d-none');
 
+            if (previous) {
+                previous.selected = true;
+                await loadLibraries();
+            } else {
+                clearServerChoice();
+            }
         } catch (error) {
             loading.innerHTML = `<p class="text-danger">Couldn't load your Plex servers: ${escapeHtml(error.message)}</p>`;
         }
     }
 
+    // Lists the account's servers with the token just signed in with. Without one (after a reload) the app uses the
+    // saved token.
+    async function getPlexServers() {
+        const response = await fetch('/api/plex/servers', { headers: plexToken ? { 'X-Plex-Token': plexToken } : {} });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `The app answered with an error (HTTP ${response.status}).`);
+        return data.servers || [];
+    }
+
+    function clearServerChoice() {
+        selectedServer = null;
+        loadedConnection = null;
+        librarySequence++;
+        document.getElementById('librariesCard').style.display = 'none';
+        document.getElementById('serverUrlOverride').classList.add('d-none');
+        document.getElementById('step2Next').disabled = true;
+    }
+
+    // plex.tv's address comes first: it matches Plex's HTTPS certificate, which a bare LAN IP does not.
     function getServerUrl() {
         const protocol = selectedServer.ssl ? 'https' : 'http';
-        if (selectedServer.local) {
-            return `${protocol}://${selectedServer.host}:${selectedServer.port}`;
-        }
         return selectedServer.uri || `${protocol}://${selectedServer.host}:${selectedServer.port}`;
     }
 
     document.getElementById('serverSelect').addEventListener('change', async function() {
-        const overrideEl = document.getElementById('serverUrlOverride');
-        const urlInput = document.getElementById('serverUrlInput');
-
         if (!this.value) {
-            document.getElementById('librariesCard').style.display = 'none';
-            document.getElementById('step2Next').disabled = true;
-            overrideEl.classList.add('d-none');
+            clearServerChoice();
             return;
         }
 
         selectedServer = JSON.parse(this.value);
 
-        urlInput.value = getServerUrl();
-        overrideEl.classList.remove('d-none');
+        document.getElementById('serverUrlInput').value = getServerUrl();
+        document.getElementById('serverUrlOverride').classList.remove('d-none');
 
         document.getElementById('librariesCard').style.display = 'block';
         await loadLibraries();
     });
 
     document.getElementById('serverUrlApply').addEventListener('click', async function() {
+        if (selectedServer?.manual) selectedServer.uri = document.getElementById('serverUrlInput').value.trim();
         await loadLibraries();
     });
     document.getElementById('setupPlexVerifySsl').addEventListener('change', async function() {
+        if (selectedServer?.manual) selectedServer.verifySsl = this.checked;
         if (selectedServer) {
             await loadLibraries();
         }
     });
 
+    function normalizeUrl(url) {
+        return (url || '').trim().replace(/\/+$/, '').toLowerCase();
+    }
+
+    async function readSavedPlex() {
+        try {
+            const { servers } = await apiGet('/api/servers');
+            return servers.find(server => server.type === 'plex') || null;
+        } catch (error) {
+            console.warn("Couldn't read the saved Plex server", error);
+            return null;
+        }
+    }
+
+    function isSavedServer(saved, machineId, url) {
+        if (!saved) return false;
+        if (machineId && saved.server_identity) return saved.server_identity === machineId;
+        return normalizeUrl(saved.url) === normalizeUrl(url);
+    }
+
+    // Only the latest call may draw: an earlier, slower answer belongs to another server.
     async function loadLibraries() {
+        const sequence = ++librarySequence;
         const loading = document.getElementById('libraryLoading');
         const grid = document.getElementById('libraryGrid');
 
         loading.classList.remove('d-none');
         grid.innerHTML = '';
+        loadedConnection = null;
+        document.getElementById('step2Next').disabled = true;
+
+        const url = document.getElementById('serverUrlInput').value.trim() || getServerUrl();
+        const verifySsl = document.getElementById('setupPlexVerifySsl').checked;
+        const { name, machine_id: machineId } = selectedServer;
+        const token = plexToken;
 
         try {
-            const url = document.getElementById('serverUrlInput').value.trim() || getServerUrl();
-            const token = selectedServer.access_token;
-            const verifySsl = document.getElementById('setupPlexVerifySsl').checked;
+            let saved = await savedPlexPromise;
+            if (sequence !== librarySequence) return;
+            // The app sends the saved token only to the saved URL.
+            if (!token && normalizeUrl(url) !== normalizeUrl(saved?.url)) {
+                throw new Error('Sign in with Plex again to use this server.');
+            }
 
-            await settingsManager.save({
-                plex_url: url,
-                plex_name: selectedServer.name,
-                plex_token: token,
-                plex_verify_ssl: verifySsl
-            });
-
-            const libraries = await serverManager.getLibraries(url, token, verifySsl);
+            const libraries = await serverManager.getLibraries(url, token || null, verifySsl);
+            if (sequence !== librarySequence) return;
 
             loading.classList.add('d-none');
+
+            const ticksFor = isSavedServer(saved, machineId, url) ? 'saved' : machineId || normalizeUrl(url);
+            if (ticksFor !== tickedServer) {
+                selectedLibraries = ticksFor === 'saved'
+                    ? (saved.libraries || []).filter(lib => lib.enabled).map(lib => String(lib.id))
+                    : [];
+                tickedServer = ticksFor;
+            }
+            loadedConnection = {
+                plex_url: url,
+                plex_name: name,
+                plex_verify_ssl: verifySsl,
+                ...(token ? { plex_token: token } : {}),
+            };
 
             libraries.forEach(lib => {
                 // The card itself is a <label for="lib-X"> so the browser
                 // toggles the checkbox natively when the user clicks anywhere
-                // inside it (including the strong/small text). The previous
-                // version used a separate <label> AND a card click handler,
-                // which double-toggled (browser flip + handler flip) and
-                // left the box unchecked — see plan iridescent-churning-bear.
+                // inside it (including the strong/small text). A separate
+                // click handler on the card would toggle it a second time.
                 const card = document.createElement('label');
                 card.className = 'library-card mb-0';
                 card.dataset.id = lib.id;
@@ -1039,6 +1092,7 @@ document.addEventListener('DOMContentLoaded', function() {
             updateSelectedLibraries();
 
         } catch (error) {
+            if (sequence !== librarySequence) return;
             loading.classList.add('d-none');
             grid.innerHTML = `
                 <div class="alert alert-danger" role="alert">
@@ -1062,14 +1116,14 @@ document.addEventListener('DOMContentLoaded', function() {
             }
         });
 
-        document.getElementById('step2Next').disabled = selectedLibraries.length === 0;
+        document.getElementById('step2Next').disabled = !loadedConnection || selectedLibraries.length === 0;
     }
 
     document.getElementById('step2Back').addEventListener('click', () => goToStep(1));
     document.getElementById('step2Next').addEventListener('click', async () => {
-        // Save selected libraries
-        await settingsManager.save({ selected_libraries: selectedLibraries });
+        await settingsManager.save({ ...loadedConnection, selected_libraries: selectedLibraries });
         await saveLibraryDetails();
+        savedPlexPromise = readSavedPlex();
         goToStep(3);
     });
 
@@ -1077,12 +1131,12 @@ document.addEventListener('DOMContentLoaded', function() {
     // folders, and a Photo library is kept out of Intro & Credits by its type.
     async function saveLibraryDetails() {
         try {
-            const { servers } = await (await fetch('/api/servers')).json();
+            const { servers } = await apiGet('/api/servers');
             const plex = servers.find(server => server.type === 'plex');
-            await fetch(`/api/servers/${encodeURIComponent(plex.id)}/refresh-libraries`, { method: 'POST' });
-        } catch (err) {
-            // "Refresh libraries" on the Servers page does the same later.
-            console.warn("Couldn't read the library details from Plex", err);
+            if (plex) await apiPost(`/api/servers/${encodeURIComponent(plex.id)}/refresh-libraries`);
+        } catch (error) {
+            showToast("Couldn't read the library details from Plex",
+                `${error.message} Use Refresh libraries on the Servers page.`, 'warning');
         }
     }
 
@@ -1620,7 +1674,8 @@ document.addEventListener('DOMContentLoaded', function() {
             const state = await setupManager.getState();
             if (restoreSequence !== navigationSequence) return;
             const saved = state.data || {};
-            selectedLibraries = Array.isArray(saved.selectedLibraries) ? saved.selectedLibraries : (settings.selected_libraries || []);
+            selectedLibraries = Array.isArray(saved.selectedLibraries) ? saved.selectedLibraries : [];
+            tickedServer = saved.librariesServer || null;
             const requestedStep = Math.min(5, Math.max(1, Number(Object.keys(saved).length ? state.step : status.current_step) || 1));
 
             if (saved.chosenEjServerId && ['emby', 'jellyfin'].includes(saved.chosenVendor)) {
@@ -1682,6 +1737,7 @@ document.addEventListener('DOMContentLoaded', function() {
             await setupManager.saveState(currentStep, {
                 isAuthenticated,
                 selectedLibraries,
+                librariesServer: tickedServer,
                 chosenVendor,
                 chosenEjServerId,
                 chosenEjServerName
