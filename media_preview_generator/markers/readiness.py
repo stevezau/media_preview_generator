@@ -59,8 +59,8 @@ LOCAL_DB_TOOLTIP = (
     "Markers go straight into Plex's database, so this app must run on the Plex machine, or reach it through a Plex "
     "database node."
 )
-# With an agent the check ran on ITS machine, so the row can't say "this machine" — the app is already where it
-# belongs, and the advice above would tell the user to move the one thing the agent exists to avoid moving.
+# With a Plex database node the check ran on ITS machine, so the row can't say "this machine" — the app is already
+# where it belongs, and the advice above would tell the user to move the one thing the node exists to avoid moving.
 LOCAL_DB_LABEL_AGENT = "The Plex database node isn't on the machine with Plex's database"
 LOCAL_DB_LABEL_AGENT_OK = "The Plex database node is on the machine with Plex's database"
 LOCAL_DB_REASON_AGENT = "Run the Plex database node on the Plex machine, with Plex's config folder on a local disk."
@@ -136,7 +136,7 @@ AGENT_FALLBACK_STATE = "unreachable"
 # States where this app refused to send anything: the fix is in this app (the Nodes page, Edit → Connection), not on
 # the node's machine.
 AGENT_FIXED_IN_APP = frozenset({"disabled", "no_node", "unconfirmed_node"})
-# Connected, and refused anyway: the agent is beside a different Plex than this server (a mistyped address).
+# Connected, and refused anyway: the node is beside a different Plex than this server (a mistyped address).
 AGENT_WRONG_PLEX = (
     "The Plex database node is beside a different Plex",
     "wrong Plex server",
@@ -279,9 +279,9 @@ class MarkerFacts:
 
     @property
     def agent(self) -> dict[str, Any] | None:
-        """The Plex marker agent's block from the capability details; None when no agent did the check.
+        """The Plex database node's block from the capability details; None when no node did the check.
 
-        Its presence is what switches this server's Plex rows to the agent's wording, exactly as it does on the
+        Its presence is what switches this server's Plex rows to the node's wording, exactly as it does on the
         Edit tab (``markers_server_tab.js agentDetails``).
         """
         value = self.details.get("agent")
@@ -289,16 +289,16 @@ class MarkerFacts:
 
     @property
     def agent_state(self) -> str | None:
-        """The agent's connection state, or None when no agent did the check.
+        """The node's connection state, or None when no node did the check.
 
-        ``""`` for an agent block that doesn't say — read as :data:`AGENT_FALLBACK_STATE` where it is used.
+        ``""`` for a node block that doesn't say — read as :data:`AGENT_FALLBACK_STATE` where it is used.
         """
         agent = self.agent
         return None if agent is None else str(agent.get("state") or "")
 
     @property
     def agent_refused(self) -> bool:
-        """Whether the capability check stopped at the agent, so nothing past it was read at all."""
+        """Whether the capability check stopped at the node, so nothing past it was read at all."""
         return self.state == Capability.AGENT_UNAVAILABLE.value
 
     @property
@@ -562,9 +562,9 @@ def off_section() -> dict[str, Any]:
 
 
 def agent_check(facts: MarkerFacts) -> dict[str, Any] | None:
-    """The Plex marker agent's row, or None when no agent is configured for this server.
+    """The Plex database node's row, or None when no node is configured for this server.
 
-    The agent is the whole write path for a Plex on another machine, and a refusal by it (``AGENT_UNAVAILABLE``)
+    The node is the whole write path for a Plex on another machine, and a refusal by it (``AGENT_UNAVAILABLE``)
     stops the capability check before Plex Pass, the marker list and the database are read. Without this row those
     unknown facts emit nothing, so a Plex writing no markers at all would show either no Intro & Credits section
     or — when Plex itself still answers over HTTP — a lone green "Plex Pass is active".
@@ -573,21 +573,21 @@ def agent_check(facts: MarkerFacts) -> dict[str, Any] | None:
         facts: This server's facts, from :func:`marker_facts`.
 
     Returns:
-        The row, or None when no agent answered this check — this server has none, or the check stopped before
+        The row, or None when no node answered this check — this server has none, or the check stopped before
         it (Intro & Credits off, or the database write not confirmed yet).
     """
     if facts.agent is None and not facts.agent_refused:
         return None
     agent = facts.agent or {}
     state = facts.agent_state or AGENT_FALLBACK_STATE
-    # Connected AND not refused: an agent that answered is still refused when it turns out to be beside a
+    # Connected AND not refused: a node that answered is still refused when it turns out to be beside a
     # different Plex than this server, and that must not read as a passing row.
     ok = state == AGENT_RECOMMENDED and not facts.agent_refused
     if ok:
         label, current, reason = AGENT_LABEL_OK, AGENT_RECOMMENDED, None
     elif agent.get("wrong_plex"):
-        # Only ``_another_plexs_agent`` sets this. Inferring it from "connected yet refused" would also catch an
-        # agent whose answer simply couldn't be decoded, and send the user to change a correct address.
+        # Only ``_another_plexs_node`` sets this. Inferring it from "connected yet refused" would also catch an
+        # node whose answer simply couldn't be decoded, and send the user to change a correct address.
         label, current, reason = AGENT_WRONG_PLEX
     else:
         label, current, reason = AGENT_STATES.get(state, AGENT_STATES[AGENT_FALLBACK_STATE])

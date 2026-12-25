@@ -1,6 +1,6 @@
 """Positively identify Plex's database before loudness reads or writes, here or through its Plex database node.
 
-A Plex database node (the Plex helper) imports this module for :class:`LoudnessPlexDb`, so everything at module
+A Plex database node imports this module for :class:`LoudnessPlexDb`, so everything at module
 scope stays as light as ``markers/publishers``: the app's server and settings layers are imported where used.
 """
 
@@ -52,7 +52,7 @@ if TYPE_CHECKING:
 TRUST_S = 60.0
 # How long a node write waits after a busy slice before sending the next, so Plex can take the library lock between them.
 BUSY_SLICE_PAUSE_S = 0.4
-# The Plex helper build that first runs loudness on Plex's machine; named in the "update the helper" message.
+# The Plex database node build that first runs loudness on Plex's machine; named in the "update the node" message.
 LOUDNESS_AGENT_VERSION = "1.2.0"
 
 
@@ -398,7 +398,7 @@ class RemoteNodeDb:
             refused = {"node_refused": True} if isinstance(exc, NodeRefusedError) else {}
             report = CapabilityReport(exc.state or Capability.AGENT_UNAVAILABLE, str(exc), refused)
         except ValueError as exc:
-            logger.debug("Plex helper: unreadable {} report: {}", self.WHAT, exc)
+            logger.debug("Plex database node: unreadable {} report: {}", self.WHAT, exc)
             report = CapabilityReport(Capability.AGENT_UNAVAILABLE, self.UNREADABLE)
         # The file checks ran on the node: a refusal of theirs is about the node, not this app (and names it).
         return node_wording(
@@ -461,7 +461,7 @@ class RemoteNodeDb:
 
 
 class RemoteLoudnessDb(RemoteNodeDb):
-    """Plex's database through its Plex database node (the Plex helper), for a Plex on another machine.
+    """Plex's database through its Plex database node, for a Plex on another machine.
 
     The node runs the very functions a local database runs (``plex_db.read_streams`` … ``mark_item``) on a
     :class:`LoudnessPlexDb` there, proving its database against the identity this app reads from Plex's API on every

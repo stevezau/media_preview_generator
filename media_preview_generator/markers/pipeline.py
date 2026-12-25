@@ -280,7 +280,7 @@ _ITEM_WIDE_MARKERS = frozenset({ServerType.PLEX, ServerType.EMBY})
 # Servers where a plugin can import a crowd skip database into the server's own markers; Plex detects its own.
 _IMPORTER_PLUGIN_SERVERS = frozenset({ServerType.JELLYFIN, ServerType.EMBY})
 PLUGINS_UNKNOWN_DETAIL = "Couldn't read this server's plugins, so its markers aren't used"
-# A Plex answer stored while Plex couldn't tell which of its markers were made for an earlier file (an agent older
+# A Plex answer stored while Plex couldn't tell which of its markers were made for an earlier file (a node older
 # than that answer, a busy database): counted as before, and asked again like an unusable answer until Plex can tell.
 STALENESS_UNKNOWN_DETAIL = "Plex couldn't tell yet whether these markers were made for this file; asked again"
 UNUSABLE_SERVER_MARKERS_DETAIL = (
@@ -547,7 +547,7 @@ class PipelineContext:
     _capabilities: dict[str, tuple[float, CapabilityReport]] = field(default_factory=dict, repr=False)
     _capability_locks: dict[str, threading.Lock] = field(default_factory=dict, repr=False)
     _capability_guard: threading.Lock = field(default_factory=threading.Lock, repr=False)
-    # Server ids whose Plex can never tell on this job which of its markers were made for an earlier file (an agent
+    # Server ids whose Plex can never tell on this job which of its markers were made for an earlier file (a node
     # older than that answer, ``MarkerPublisher.stale_types_unanswerable``): not asked again for the job's other files.
     # A set's add and membership test are atomic under the GIL, so the check threads share it without a lock.
     _stale_unanswerable: set[str] = field(default_factory=set, repr=False)
@@ -2731,7 +2731,7 @@ def _drop_older_reader_answer(
     (``_read_server_markers``), it goes: kept, a stale Plex marker would still confirm online times timed on another
     release. A checked answer stays as it was stored, whatever ``READER_VERSION`` is now: counted, flagged as made for
     an earlier file (``Candidate.stale``), or counted while Plex couldn't tell (``STALENESS_UNKNOWN_DETAIL``; dropping
-    that one would take Plex's own marker away wherever Plex can never tell, e.g. an agent older than the answer). It
+    that one would take Plex's own marker away wherever Plex can never tell, e.g. a node older than the answer). It
     is recorded as today's reader's, so it isn't due, and its item looked up, on every run after a version bump.
 
     Args:
@@ -2812,14 +2812,14 @@ def _plex_types_not_made_for_file(
     """The types whose markers Plex shows for this file were made for an earlier file at its path.
 
     Plex keeps an item's markers when its file is replaced, and only its database can tell (the HTTP API has no
-    timestamps), so the publisher reads it (``types_not_made_for_file``), locally or through the Plex marker agent,
+    timestamps), so the publisher reads it (``types_not_made_for_file``), locally or through the Plex database node,
     briefly and stopping when the job is cancelled. Asked once per run for the file.
 
     Returns:
         Those types. Empty when this job may not use the server's database at all (Intro & Credits off, or the
         database write not confirmed): nothing will ever tell, so every marker counts as before. None when Plex
-        couldn't tell this time (an agent older than the answer, a busy or unreachable database): counted as before,
-        and asked again on the next run -- an agent too old to tell isn't asked again for this job's other files
+        couldn't tell this time (a node older than the answer, a busy or unreachable database): counted as before,
+        and asked again on the next run -- a node too old to tell isn't asked again for this job's other files
         (``ctx._stale_unanswerable``).
     """
     cfg = owner.config

@@ -58,13 +58,14 @@ CAPABILITY_TTL_S = 60.0
 NOT_READY_TTL_S = 5.0
 # The longest a UI capability check waits for Plex's SQLite locks, per check. ``plex_db.BUSY_TIMEOUT_S`` (120 s) is a
 # job's budget and ``capability()`` spends it twice, so an unhealthy Plex would cost a Servers-page load minutes — and,
-# through an agent that accepts but never answers, the same again. A job keeps the full wait; a page must answer.
+# through a Plex database node that accepts but never answers, the same again. A job keeps the full wait; a page must
+# answer.
 UI_DB_WAIT_S = 5.0
 # How long a page load waits for Plex's database to say which of its markers were made for an earlier file. Only a
-# label hangs on the answer, so a busy database or a slow Plex marker agent costs the page this much at most and the
+# label hangs on the answer, so a busy database or a slow Plex database node costs the page this much at most and the
 # markers are shown without it.
 UI_STALE_WAIT_S = 2.0
-# Where that read runs. Its own deadline bounds only the database's lock waits; through the Plex marker agent each of
+# Where that read runs. Its own deadline bounds only the database's lock waits; through the Plex database node each of
 # its two requests also gets a connect and an answer allowance, so the page waits on the future instead, and a read
 # that outlives the page finishes (or gives up) here. Two threads: at most two slow reads are ever in hand.
 _STALE_CHECKS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="inspector-stale")
@@ -257,7 +258,7 @@ def _settings_block(config: ServerConfig, settings: ServerMarkersSettings) -> di
         block["plex"] = {
             "db_write_confirmed_at": settings.db_write_confirmed_at,
             "on_plex_redetect": settings.on_plex_redetect,
-            # The agent's key is never in a response: only whether its node has one (``has_token``).
+            # The node's key is never in a response: only whether its node has one (``has_token``).
             "agent": {
                 "enabled": settings.agent_enabled,
                 "node_id": settings.agent_node_id,

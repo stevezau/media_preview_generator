@@ -835,7 +835,7 @@ def _end_allowance_ms(candidate: Candidate) -> int:
 class FileLimits:
     """The facts about one file that a server's own marker is checked against (:func:`unusable_server_marker`).
 
-    Plain values so they travel to the Plex marker agent with a write; a new reason's facts are added here.
+    Plain values so they travel to the Plex database node with a write; a new reason's facts are added here.
 
     Attributes:
         duration_ms: The file's duration; 0 or less when unknown.

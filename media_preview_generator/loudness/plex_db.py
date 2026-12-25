@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from .guard import RemoteLoudnessDb
 
 AUDIO = 2
-# What a Plex database node (the Plex helper) advertises when it can run the reads and writes below on Plex's machine.
+# What a Plex database node advertises when it can run the reads and writes below on Plex's machine.
 LOUDNESS_CAPABILITY = "loudness_v1"
 # The mark on the item, and on each stream beside its measurements.
 VERSION_FIELD = "ln:loudnessAnalysisVersion"
