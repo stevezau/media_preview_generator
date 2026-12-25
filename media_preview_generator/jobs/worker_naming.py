@@ -1,6 +1,7 @@
-"""Worker row labels, so the Workers panel reads the same while a job runs and while nothing does.
+"""Worker row labels for the Workers panel.
 
-``JobDispatcher._build_worker_statuses`` builds the live rows and ``web.routes.api_jobs`` the idle ones.
+``JobDispatcher._build_worker_statuses`` builds the live rows and ``web.routes.api_jobs`` the idle ones. The two don't
+match for this app's own worker groups: their idle rows are named after the group ("<group name> 1").
 """
 
 from __future__ import annotations

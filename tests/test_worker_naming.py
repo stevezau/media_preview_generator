@@ -1,4 +1,9 @@
-"""Worker row labels: every place that draws the Workers panel builds them with ``jobs.worker_naming``."""
+"""The formats of the label helpers in ``jobs.worker_naming``.
+
+The names each path puts on a row are checked where the rows are built:
+``tests/test_worker_group_nodes.py::TestWorkerStatuses`` (while a job runs) and
+``tests/test_worker_groups_nodes_api.py::TestIdleWorkers`` (while nothing does).
+"""
 
 from __future__ import annotations
 
