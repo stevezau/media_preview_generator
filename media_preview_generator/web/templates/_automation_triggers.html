@@ -330,8 +330,8 @@
                         <template id="infoWebhookSecretTpl">
     <p>Used by Sonarr/Radarr/Emby/Jellyfin/Custom webhooks and embedded in the Plex Direct webhook URL
         (Servers &rarr; your Plex card &rarr; Webhook &amp; Scanner).</p>
-    <p>Leave empty to use the access token instead.</p>
-    <p>Rotating this value automatically re-registers any Plex Direct webhook the next time you save it from the Servers page.</p>
+    <p>Without a webhook secret, senders use the access token.</p>
+    <p>Changing the secret also updates your registered Plex webhooks. Update the other senders yourself.</p>
 </template>
                     </div>
                     <div class="r">
