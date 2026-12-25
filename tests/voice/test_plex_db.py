@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.loudness.plex_db import SourceChangedError
+from media_preview_generator.audio_jobs.fingerprint import SourceChangedError
 from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError
 from media_preview_generator.plex_db.codec import decode_extra_data, encode_extra_data
 from media_preview_generator.voice import plex_db

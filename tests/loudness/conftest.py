@@ -14,6 +14,7 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from media_preview_generator import utils
+from media_preview_generator.audio_jobs import nice_level
 from media_preview_generator.loudness import job, measured, undecodable
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.plex_db import codec, locks
@@ -161,7 +162,7 @@ def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             output={"plex_config_folder": str(folder)},
             loudness={"enabled": True, "library_ids": None},
         )
-        monkeypatch.setattr(job, "get_settings_manager", lambda: settings)
+        monkeypatch.setattr(nice_level, "get_settings_manager", lambda: settings)
         monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda *args, **kwargs: True)
         monkeypatch.setattr(job.analyze.subprocess, "Popen", env.popen)
         yield env

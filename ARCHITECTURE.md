@@ -82,8 +82,9 @@ Inside `media_preview_generator/`:
   publisher per server (`publishers/`).
 - `plex_db/`: reading and writing Plex's own database safely (locks, value encoding, what to write). Markers, loudness
   and voice activity all go through it, in the app and on a Plex database node.
-- `loudness/`, `voice/`: loudness analysis and voice activity for Plex. `audio_jobs/` is the job runner they share;
-  its `file_fault.py` says whether a failure is about the file.
+- `loudness/`, `voice/`: loudness analysis and voice activity for Plex. Neither imports the other: what they share
+  (the job runner, the settings block, which files are done, the follow-up jobs) is in `audio_jobs/`, whose
+  `file_fault.py` says whether a failure is about the file.
 - `library_health/`, `inspector/`, `search/`: the Library Health checks, the Inspector page's per-file status, and
   library search.
 - `results_versions/`: which results version of a feature made a result, and the offer to redo older ones.

@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
+from ..audio_jobs.settings import library_chosen
 from ..config.paths import is_path_excluded
-from ..loudness.settings import library_chosen, load_server_loudness
+from ..loudness.settings import load_server_loudness
 from ..markers.settings import library_allowed, load_server
 from ..processing.preview_sources import MOVIE_LIBRARY_KINDS
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType, chapter_thumbnails_on

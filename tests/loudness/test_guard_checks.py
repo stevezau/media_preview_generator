@@ -23,7 +23,7 @@ def _cleared_by_another_thread(monkeypatch, db, stamp: str) -> None:
         return clock()
 
     setattr(db, stamp, clock())
-    monkeypatch.setattr(guard.time, "monotonic", monotonic)
+    monkeypatch.setattr(time, "monotonic", monotonic)
 
 
 def test_an_identity_proof_another_thread_clears_is_still_judged_as_it_was_read(guarded, monkeypatch):

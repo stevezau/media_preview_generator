@@ -1,8 +1,7 @@
-"""Positively identify Plex's databases before voice activity reads or writes them.
+"""Voice activity's databases: the proven Plex database (``plex_db.guarded``) with the blobs database beside it, on
+this machine or through a Plex database node, and the read-back through Plex's API.
 
-It builds on the loudness guard (``loudness.guard``): the same proof that the files belong to the connected Plex and
-that Plex is new enough, here for the library database and the blobs database beside it. A Plex on another machine
-is reached through its Plex database node (``RemoteVoiceDb``).
+The same proof that loudness uses (the files belong to the connected Plex and Plex is new enough) covers both files.
 """
 
 from __future__ import annotations
@@ -13,27 +12,18 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+from ..audio_jobs.db_factory import audio_capability, create_audio_db
 from ..filesystem import PROC_MOUNTINFO
-from ..loudness.guard import (
-    LoudnessPlexDb,
-    RemoteNodeDb,
-    ask_for_item,
-    audio_capability,
-    configured_plex_folder,
-    create_audio_db,
-    flag,
-    plex_identity,
-    unconfirmed,
-)
 from ..markers.publishers.base import Capability, CapabilityReport, PublishError
 from ..plex_db.database import LocalPlexDb
-from ..plex_db.errors import publish_error_from_sqlite
+from ..plex_db.errors import WrittenUnconfirmed
+from ..plex_db.guarded import ProvenPlexDb, ask_for_item, configured_plex_folder, plex_identity, unconfirmed
 from ..plex_db.locks import plex_blobs_db_path
+from ..plex_db.node_feature import RemoteNodeDb, flag
 from .plex_db import (
     CANCELLED,
     LocalVoiceDb,
     VoicePart,
-    WrittenUnconfirmed,
     check_blobs_schema,
     check_schema,
     part_from_json,
@@ -43,18 +33,19 @@ from .plex_db import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from ..loudness.plex_db import SourceFingerprint
+    from ..audio_jobs.fingerprint import SourceFingerprint
     from ..servers.base import ServerConfig
 
 # The Plex database node version that first ran voice activity.
 UNREADABLE = "The Plex database node sent a voice activity answer this app can't read"
 
 
-class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
+class VoicePlexDb(LocalVoiceDb, ProvenPlexDb):
     """The shared SQLite writer for a Plex on this machine: the library database and ``blobs.db``, both proven to be
     the connected Plex's before each use."""
 
     FEATURE_NAME = "Voice activity"
+    READY_MESSAGE = "Plex voice activity is ready"
 
     def __init__(
         self,
@@ -84,22 +75,10 @@ class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
         report = LocalPlexDb.file_checks(self, deadline=deadline)
         return self.blobs.file_checks(deadline=deadline) if report.ready else report
 
-    def capability(self, *, deadline: float) -> CapabilityReport:
-        """The file checks, then the identity and both databases' tables: ready to read and write, or why not."""
-        try:
-            report = self.file_checks(deadline=deadline)
-            if not report.ready:
-                return report
-            with self.database(read_only=True, deadline=deadline) as conn:
-                check_schema(conn)
-            with self._blobs_database(deadline=deadline) as conn:
-                check_blobs_schema(conn)
-        except PublishError as exc:
-            return CapabilityReport(exc.state or Capability.UNREACHABLE, str(exc))
-        except sqlite3.Error as exc:
-            error = publish_error_from_sqlite(exc)
-            return CapabilityReport(error.state or Capability.UNREACHABLE, str(error))
-        return CapabilityReport(Capability.READY, "Plex voice activity is ready")
+    def _check_databases(self, *, deadline: float) -> None:
+        super()._check_databases(deadline=deadline)
+        with self._blobs_database(deadline=deadline) as conn:
+            check_blobs_schema(conn)
 
 
 class GuardedVoiceDb(VoicePlexDb):
@@ -208,7 +187,7 @@ class RemoteVoiceDb(RemoteNodeDb):
 def create_voice_db(
     cfg: ServerConfig, server: Any, *, live_node_id: Callable[[], str | None] | None = None
 ) -> GuardedVoiceDb | RemoteVoiceDb:
-    """The server's voice activity database (``loudness.guard.create_audio_db``)."""
+    """The server's voice activity database (``audio_jobs.db_factory.create_audio_db``)."""
     return create_audio_db(
         cfg,
         server,

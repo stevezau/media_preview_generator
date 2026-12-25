@@ -132,7 +132,7 @@ class JobRetentionMixin(FileResultsMixin):
 
         Only pending or running jobs resume, and so do the interrupted ones a restart may still revive.
         """
-        from ..loudness.resume import delete_unneeded_ledgers
+        from ..audio_jobs.ledger import delete_unneeded_ledgers
 
         needed = {job.id for job in self._jobs.values() if job.status in (JobStatus.PENDING, JobStatus.RUNNING)}
         needed.update(job.id for job in self._interrupted_jobs)

@@ -14,8 +14,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.audio_jobs.ledger import CompletionLedger
 from media_preview_generator.loudness import job as shared
-from media_preview_generator.loudness.resume import CompletionLedger
 from media_preview_generator.markers import job_runner as shared_runner
 from media_preview_generator.markers.publishers.base import Capability, PublishError
 from media_preview_generator.output.plex_hash import calculate_plex_hash

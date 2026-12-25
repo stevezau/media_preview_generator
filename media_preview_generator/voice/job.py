@@ -20,6 +20,7 @@ from typing import Any
 
 from loguru import logger
 
+from ..audio_jobs.fingerprint import SourceChangedError, SourceFingerprint
 from ..audio_jobs.kind import (
     FAILED,
     FILE_NOT_FOUND,
@@ -27,24 +28,17 @@ from ..audio_jobs.kind import (
     SOURCE_GONE,
     AudioJobKind,
     PlexAudioContext,
-    feature_owners,
     not_on_disk,
     read_source,
     server_row,
     settle,
 )
+from ..audio_jobs.nice_level import loudness_nice_level
+from ..audio_jobs.owners import feature_owners
 from ..audio_jobs.runner import audio_handlers, create_kind_job, run_kind_job, start_kind_job_async
 from ..job_kinds import JOB_KIND_LABELS, JOB_KIND_VOICE, PARTLY_FAILED, ItemOutcome, KindHandlers
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
-from ..loudness.job import loudness_nice_level
-from ..loudness.plex_db import (
-    ANALYSED_TYPES,
-    PLEX_TYPE_EXTRA,
-    PLEX_TYPE_TRACK,
-    SourceChangedError,
-    SourceFingerprint,
-)
 from ..markers.external_ids import is_extra
 from ..markers.job_log import display_name, titled, write_line
 from ..markers.publishers.base import Capability, DatabaseBusyError, PublishError, cancellable_waits
@@ -52,7 +46,9 @@ from ..markers.publishers.plex_remote import saved_server_node_id
 from ..nodes import remote_ops
 from ..nodes.executor import current_placement
 from ..output.plex_hash import calculate_plex_hash
+from ..plex_db.errors import WrittenUnconfirmed
 from ..plex_db.locks import BUSY_TIMEOUT_S
+from ..plex_db.schema import ANALYSED_TYPES, PLEX_TYPE_EXTRA, PLEX_TYPE_TRACK
 from ..processing.types import ProcessableItem
 from ..results_versions import registry
 from ..servers.base import ServerConfig, ServerType
@@ -60,8 +56,8 @@ from ..servers.path_mapping import apply_inverse_path_mappings
 from . import analyze, written
 from . import blob as voice_blob
 from .guard import create_voice_db
-from .plex_db import VoicePart, WrittenUnconfirmed, mark_done, mark_newer
-from .settings import load_server_voice, voice_libraries
+from .plex_db import VoicePart, mark_done, mark_newer
+from .settings import load_server_voice, voice_enabled_anywhere, voice_libraries, voice_matches
 from .tracks import AudioTrack, choose_track, fallback_tracks
 
 # This module's clock, so a test can move it without moving every thread's.
@@ -611,6 +607,8 @@ VOICE_KIND = AudioJobKind(
     not_in_library=NOT_IN_LIBRARY,
     skipped=SKIPPED,
     enabled=lambda server: server.type is ServerType.PLEX and load_server_voice(server).enabled,
+    enabled_anywhere=lambda configs: voice_enabled_anywhere(configs),
+    matches=lambda path, configs: voice_matches(path, configs),
     libraries=lambda server: voice_libraries(server),
     pick_ffmpeg=lambda configured: configured,
     make_context=lambda **kwargs: VoiceContext(**kwargs),

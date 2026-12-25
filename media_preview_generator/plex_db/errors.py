@@ -258,3 +258,7 @@ def publish_error_from_sqlite(exc: sqlite3.Error) -> PublishError:
         f"Plex's database returned an unexpected error ({text})",
         state=Capability.UNSUPPORTED_SCHEMA,
     )
+
+
+class WrittenUnconfirmed(PublishError):
+    """The write is committed in Plex, but confirming it failed (the read-back, or the undo record's confirmation)."""

@@ -1,12 +1,11 @@
 """Per-server voice activity settings (``media_servers[].voice``): a switch and the libraries it goes to.
 
-Same shape and rules as the loudness block: Plex only, movie and TV libraries only, a missing block means off.
+The block and its rules are ``audio_jobs.settings``.
 """
 
 from __future__ import annotations
 
-from ..loudness.settings import (
-    DEFAULT_KINDS,
+from ..audio_jobs.settings import (
     AudioFeature,
     ServerAudioSettings,
     chosen_libraries,
@@ -18,16 +17,6 @@ from ..servers.base import Library, ServerConfig
 from ..servers.ownership import OwnershipMatch
 
 VOICE = AudioFeature("voice", "Voice activity", "voice activity")
-
-__all__ = [
-    "DEFAULT_KINDS",
-    "VOICE",
-    "load_server_voice",
-    "validate_server_voice",
-    "voice_enabled_anywhere",
-    "voice_libraries",
-    "voice_matches",
-]
 
 
 def validate_server_voice(

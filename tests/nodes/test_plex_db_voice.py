@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator.loudness.plex_db import SourceChangedError
+from media_preview_generator.audio_jobs.fingerprint import SourceChangedError
 from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role

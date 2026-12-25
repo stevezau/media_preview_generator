@@ -23,20 +23,14 @@ from typing import Any, NamedTuple
 
 from loguru import logger
 
-from ..loudness.plex_db import (
-    AUDIO,
-    NOT_OPTIMIZED_COPY,
-    UPDATE_OF,
-    SourceChangedError,
-    SourceFingerprint,
-    WrittenUnconfirmed,
-)
+from ..audio_jobs.fingerprint import SourceChangedError, SourceFingerprint
 from ..markers.publishers.base import Capability, DatabaseBusyError, PublishError
 from ..plex_db.codec import decode_extra_data, encode_extra_data
 from ..plex_db.database import LocalPlexDb
-from ..plex_db.errors import NEWER_PLEX_HINT, publish_error_from_sqlite
+from ..plex_db.errors import NEWER_PLEX_HINT, WrittenUnconfirmed, publish_error_from_sqlite
 from ..plex_db.locks import WORKER_BUSY_TIMEOUT_S
 from ..plex_db.plan import same_extra_data
+from ..plex_db.schema import AUDIO, NOT_OPTIMIZED_COPY, UPDATE_OF
 from . import blob as voice_blob
 from .tracks import AudioTrack
 

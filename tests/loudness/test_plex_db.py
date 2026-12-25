@@ -9,8 +9,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.audio_jobs import fingerprint as fingerprint_mod
 from media_preview_generator.loudness import plex_db
 from media_preview_generator.markers.publishers.base import DatabaseBusyError, PublishError
+from media_preview_generator.plex_db import schema
 from media_preview_generator.plex_db.codec import encode_extra_data
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
 from tests.loudness import plex_fixture
@@ -295,7 +297,7 @@ def test_write_refuses_a_changed_indexed_audio_target(db, mutation):
     with sqlite3.connect(db._path()) as conn:
         conn.execute(mutation)
     conn.close()
-    with pytest.raises(plex_db.SourceChangedError, match="source changed"):
+    with pytest.raises(fingerprint_mod.SourceChangedError, match="source changed"):
         plex_db.write_stream(db, 11, FIELDS, deadline=1e12, expected=stream)
     assert _extra(db, 11) == BEFORE
 
@@ -303,9 +305,9 @@ def test_write_refuses_a_changed_indexed_audio_target(db, mutation):
 def test_source_bytes_changed_during_analysis_are_not_written(db, tmp_path):
     source = tmp_path / "local.mkv"
     source.write_bytes(b"old")
-    fingerprint = plex_db.SourceFingerprint.read(str(source))
+    fingerprint = fingerprint_mod.SourceFingerprint.read(str(source))
     source.write_bytes(b"new")
-    with pytest.raises(plex_db.SourceChangedError, match="source changed"):
+    with pytest.raises(fingerprint_mod.SourceChangedError, match="source changed"):
         plex_db.write_stream(db, 11, FIELDS, deadline=1e12, source=fingerprint)
     assert _extra(db, 11) == BEFORE
 
@@ -315,7 +317,7 @@ def test_a_metadata_only_change_during_analysis_still_verifies(tmp_path, how):
     """A hard link, chmod or *arr re-import moves the change time, not the audio that was analysed."""
     source = tmp_path / "local.mkv"
     source.write_bytes(b"audio")
-    fingerprint = plex_db.SourceFingerprint.read(str(source))
+    fingerprint = fingerprint_mod.SourceFingerprint.read(str(source))
 
     change_ctime_only(source, how)
 
@@ -326,11 +328,11 @@ def test_a_metadata_only_change_during_analysis_still_verifies(tmp_path, how):
 def test_a_real_change_during_analysis_fails_verification(tmp_path, how):
     source = tmp_path / "local.mkv"
     source.write_bytes(b"audio")
-    fingerprint = plex_db.SourceFingerprint.read(str(source))
+    fingerprint = fingerprint_mod.SourceFingerprint.read(str(source))
 
     change_source(source, how)
 
-    with pytest.raises(plex_db.SourceChangedError, match="source changed"):
+    with pytest.raises(fingerprint_mod.SourceChangedError, match="source changed"):
         fingerprint.verify()
 
 
@@ -340,7 +342,7 @@ def test_item_mark_refuses_a_version_added_after_analysis_started(db):
         plex_db.write_stream(db, stream_id, FIELDS, deadline=1e12)
     _add_version(db, 2, "/data/kids/new-version.mkv")
     plex_db.write_stream(db, 20, FIELDS, deadline=1e12)
-    with pytest.raises(plex_db.SourceChangedError, match="versions changed"):
+    with pytest.raises(fingerprint_mod.SourceChangedError, match="versions changed"):
         plex_db.mark_item(db, 1, deadline=1e12, expected=snapshot)
     assert _item_extra(db) is None
     assert plex_db.mark_item(db, 1, deadline=1e12, expected=plex_db.read_item_snapshot(db, 1, deadline=1e12))
@@ -463,7 +465,7 @@ def _also_in_a_photo_library(db, *, item_type: int) -> None:
     conn = sqlite3.connect(db._path())
     conn.execute("UPDATE metadata_items SET metadata_type = ? WHERE id = 1", (item_type,))
     conn.execute(
-        "INSERT INTO metadata_items (id, metadata_type, title) VALUES (2, ?, 'Clip')", (plex_db.PLEX_TYPE_EXTRA,)
+        "INSERT INTO metadata_items (id, metadata_type, title) VALUES (2, ?, 'Clip')", (schema.PLEX_TYPE_EXTRA,)
     )
     conn.execute("INSERT INTO media_items (id, metadata_item_id, duration) VALUES (2, 2, 424000)")
     conn.execute("INSERT INTO media_parts (id, media_item_id, file) VALUES (2, 2, ?)", (FILE,))
@@ -485,7 +487,7 @@ def test_a_file_also_in_a_photo_library_gives_only_the_movie_or_episode_streams(
 
 def test_a_file_only_in_a_photo_library_is_not_analysed(db):
     conn = sqlite3.connect(db._path())
-    conn.execute("UPDATE metadata_items SET metadata_type = ? WHERE id = 1", (plex_db.PLEX_TYPE_EXTRA,))
+    conn.execute("UPDATE metadata_items SET metadata_type = ? WHERE id = 1", (schema.PLEX_TYPE_EXTRA,))
     conn.commit()
     conn.close()
     with pytest.raises(plex_db.NotAnalysedError) as caught:
@@ -493,4 +495,4 @@ def test_a_file_only_in_a_photo_library_is_not_analysed(db):
     assert str(caught.value) == (
         "Loudness analysis supports Plex movies and TV episodes; trailers and other extras aren't analysed"
     )
-    assert caught.value.plex_type == plex_db.PLEX_TYPE_EXTRA
+    assert caught.value.plex_type == schema.PLEX_TYPE_EXTRA

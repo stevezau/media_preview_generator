@@ -573,7 +573,8 @@ def _markers_block(data: dict, base: dict, type_value: str, name: str) -> dict:
 
 def _plex_feature_blocks(data: dict, base: dict, libraries: list) -> dict[str, dict]:
     """A Plex server's ``loudness`` and ``voice`` blocks; a field the client leaves out keeps its stored value."""
-    from ...loudness.settings import default_block, validate_server_loudness
+    from ...audio_jobs.settings import default_block
+    from ...loudness.settings import validate_server_loudness
     from ...voice.settings import validate_server_voice
 
     library_kinds = {str(lib.get("id")): lib.get("kind") for lib in libraries if isinstance(lib, dict)}

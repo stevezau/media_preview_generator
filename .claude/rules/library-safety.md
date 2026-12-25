@@ -6,6 +6,7 @@ paths:
   - "media_preview_generator/markers/publishers/**"
   - "media_preview_generator/loudness/**"
   - "media_preview_generator/voice/**"
+  - "media_preview_generator/audio_jobs/**"
   - "media_preview_generator/plex_db/**"
   - "media_preview_generator/nodes/**"
   - "media_preview_generator/web/webhooks.py"

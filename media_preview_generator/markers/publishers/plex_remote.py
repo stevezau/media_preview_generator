@@ -617,7 +617,8 @@ def _error_kinds() -> tuple[tuple[type[PublishError], str, dict[str, Callable[[A
     a kind reads it: the same message and state, only not retried as busy. Built on each call because the loudness and
     chapter modules import from this package.
     """
-    from ...loudness.plex_db import NotAnalysedError, SourceChangedError
+    from ...audio_jobs.fingerprint import SourceChangedError
+    from ...loudness.plex_db import NotAnalysedError
     from .plex_chapters import ChapterCode, ChapterError
 
     return (

@@ -14,13 +14,13 @@ from typing import Any
 
 from loguru import logger
 
-from ..audio_jobs.chain import previous_result
-from ..audio_jobs.kind import read_source
 from ..job_kinds import ItemOutcome
 from ..jobs.checkpoints import checkpoint_items, item_descriptor
 from ..jobs.orchestrator import fold_publisher_rows_into_aggregate
 from ..processing.types import ProcessableItem
-from .plex_db import SourceFingerprint
+from .chain import previous_result
+from .fingerprint import SourceFingerprint
+from .kind import read_source
 
 # A revived job re-checks its saved files this many at a time, in groups of ``RESTORE_CHUNK``.
 RESTORE_CHECK_THREADS = 8

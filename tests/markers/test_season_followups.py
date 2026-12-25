@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.audio_jobs import follow_ups
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
 from media_preview_generator.markers import job_runner, triggers
 from media_preview_generator.markers.audio import season
@@ -457,7 +458,7 @@ def test_a_waiting_job_saved_without_a_time_zone_can_still_be_joined(unzoned):
     times[unzoned] = times[unzoned].removesuffix("+00:00")
     job = SimpleNamespace(created_at=times["created_at"])
 
-    changed = triggers._start_after_join(job, {"retry_not_before": times["retry_not_before"]}, 60)
+    changed = follow_ups.start_after_join(job, {"retry_not_before": times["retry_not_before"]}, 60)
 
     assert set(changed) <= {"retry_not_before"}
 
@@ -465,4 +466,4 @@ def test_a_waiting_job_saved_without_a_time_zone_can_still_be_joined(unzoned):
 def test_a_waiting_job_with_an_unreadable_time_is_left_alone():
     job = SimpleNamespace(created_at="not a time")
 
-    assert triggers._start_after_join(job, {"retry_not_before": "2026-01-01T00:01:00+00:00"}, 60) == {}
+    assert follow_ups.start_after_join(job, {"retry_not_before": "2026-01-01T00:01:00+00:00"}, 60) == {}

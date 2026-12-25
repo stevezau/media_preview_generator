@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.audio_jobs import follow_ups
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS
 from media_preview_generator.loudness import job as loudness_job
@@ -418,7 +419,7 @@ class TestWebhookFollowUp:
     def test_name_falls_back_to_the_file_when_the_preview_job_has_no_name(self, env, monkeypatch, preview, priority):
         jm, create = env
         # A preview job that is gone has no priority to follow, so the incoming-job priority applies.
-        monkeypatch.setattr(triggers, "incoming_job_priority", lambda: 3)
+        monkeypatch.setattr(follow_ups, "incoming_job_priority", lambda: 3)
         jm.get_job.return_value = None if preview is None else MagicMock(library_name=preview, priority=2)
         triggers.submit_webhook_follow_up(preview_job_id="p", paths=["/media/tv/a.mkv"], source="plex")
         assert create.call_args.kwargs["library_name"] == "Intro & Credits · a.mkv"
@@ -522,7 +523,7 @@ class TestAJoiningFileGetsItsDelayToo:
         job = jm.get_job(job_id)
         created = datetime.fromisoformat(job.created_at)
         job.config["retry_not_before"] = (created + timedelta(seconds=60)).isoformat()
-        monkeypatch.setattr(triggers, "_utcnow", lambda: created + timedelta(seconds=joins_at))
+        monkeypatch.setattr(follow_ups, "_utcnow", lambda: created + timedelta(seconds=joins_at))
 
         joined = triggers.submit_webhook_follow_up(
             preview_job_id=None, paths=["/media/tv/b.mkv"], source="sonarr", delay_s=delay

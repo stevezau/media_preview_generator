@@ -383,7 +383,8 @@ class TestCodec:
 
 
 def _every_refusal() -> list[PublishError]:
-    from media_preview_generator.loudness.plex_db import NotAnalysedError, SourceChangedError
+    from media_preview_generator.audio_jobs.fingerprint import SourceChangedError
+    from media_preview_generator.loudness.plex_db import NotAnalysedError
     from media_preview_generator.markers.publishers.plex_chapters import ChapterCode, ChapterError
 
     state = Capability.UNREACHABLE

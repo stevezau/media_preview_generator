@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import pytest
+from loguru import logger
 
+from media_preview_generator.audio_jobs import settings as settings_mod
 from media_preview_generator.loudness import settings as ls
 from tests.loudness.server_configs import _cfg
 
 
 def test_off_by_default_and_for_a_missing_block():
-    assert ls.default_block() == {"enabled": False, "library_ids": None}
+    assert settings_mod.default_block() == {"enabled": False, "library_ids": None}
     assert ls.load_server_loudness(_cfg({})).enabled is False
     assert ls.loudness_libraries(_cfg({})) == []
 
@@ -31,8 +33,8 @@ def test_explicit_video_choice_does_not_enable_other_libraries():
 
 @pytest.mark.parametrize("kind", ["track", "artist", "album", "photo"])
 def test_explicit_non_video_library_is_refused_and_never_owned(kind):
-    settings = ls.ServerAudioSettings(enabled=True, library_ids=("3",))
-    assert not ls.library_chosen(settings, library_id="3", kind=kind)
+    settings = settings_mod.ServerAudioSettings(enabled=True, library_ids=("3",))
+    assert not settings_mod.library_chosen(settings, library_id="3", kind=kind)
     block, error = ls.validate_server_loudness(
         {"enabled": True, "library_ids": ["3"]}, "plex", library_kinds={"3": kind}
     )
@@ -41,8 +43,8 @@ def test_explicit_non_video_library_is_refused_and_never_owned(kind):
 
 @pytest.mark.parametrize("kind", [None, "", "movie", "episode", "show"])
 def test_explicit_video_or_legacy_untyped_library_is_supported(kind):
-    settings = ls.ServerAudioSettings(enabled=True, library_ids=("3",))
-    assert ls.library_chosen(settings, library_id="3", kind=kind)
+    settings = settings_mod.ServerAudioSettings(enabled=True, library_ids=("3",))
+    assert settings_mod.library_chosen(settings, library_id="3", kind=kind)
     block, error = ls.validate_server_loudness(
         {"enabled": True, "library_ids": ["3"]}, "plex", library_kinds={"3": kind}
     )
@@ -73,14 +75,14 @@ def test_loudness_opt_in_is_independent_of_marker_settings():
 
 
 def test_an_invalid_block_reads_as_off_and_is_warned_about_once(monkeypatch):
-    monkeypatch.setattr(ls, "_warned", set())
+    monkeypatch.setattr(settings_mod, "_warned", set())
     warnings = []
-    sink = ls.logger.add(warnings.append, level="WARNING")
+    sink = logger.add(warnings.append, level="WARNING")
     try:
         for _ in range(3):
             assert ls.load_server_loudness(_cfg({"enabled": "yes"})).enabled is False
     finally:
-        ls.logger.remove(sink)
+        logger.remove(sink)
     assert len(warnings) == 1
 
 

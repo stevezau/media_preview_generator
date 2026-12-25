@@ -17,18 +17,21 @@ from typing import Any, cast
 
 from loguru import logger
 
+from ..audio_jobs.fingerprint import SourceChangedError, SourceFingerprint
 from ..audio_jobs.kind import (
     FAILED,
     FILE_NOT_FOUND,
     SOURCE_GONE,
     AudioJobKind,
     PlexAudioContext,
-    feature_owners,
     not_on_disk,
     read_source,
     server_row,
     settle,
 )
+from ..audio_jobs.ledger import CompletionLedger
+from ..audio_jobs.nice_level import loudness_nice_level
+from ..audio_jobs.owners import feature_owners
 from ..audio_jobs.runner import (
     audio_handlers,
     create_kind_job,
@@ -47,21 +50,18 @@ from ..nodes import remote_ops
 from ..nodes.executor import current_placement
 from ..output.plex_hash import calculate_plex_hash
 from ..plex_db.database import LocalPlexDb
+from ..plex_db.errors import WrittenUnconfirmed
 from ..plex_db.locks import BUSY_TIMEOUT_S
+from ..plex_db.schema import PLEX_TYPE_EXTRA
 from ..processing.types import ProcessableItem
 from ..results_versions import registry as results_registry
 from ..servers.base import ServerConfig, ServerType
 from ..servers.path_mapping import apply_inverse_path_mappings
-from ..web.settings_manager import get_settings_manager
 from . import analyze, measured, silent, undecodable
 from .guard import GuardedLoudnessDb, RemoteLoudnessDb, create_loudness_db
 from .plex_db import (
-    PLEX_TYPE_EXTRA,
     AudioStream,
     NotAnalysedError,
-    SourceChangedError,
-    SourceFingerprint,
-    WrittenUnconfirmed,
     decode_extra_data,
     has_silent_loudness,
     mark_item,
@@ -70,8 +70,7 @@ from .plex_db import (
     read_streams,
     write_stream,
 )
-from .resume import CompletionLedger
-from .settings import load_server_loudness, loudness_libraries
+from .settings import load_server_loudness, loudness_enabled_anywhere, loudness_libraries, loudness_matches
 
 LABEL = JOB_KIND_LABELS[JOB_KIND_LOUDNESS]
 WRITTEN = "loudness_written"
@@ -81,8 +80,8 @@ NOT_IN_LIBRARY = "loudness_not_in_library"
 # Plex's database couldn't be written just then (Plex restarting, its lock busy): tried again later, like
 # NOT_IN_LIBRARY.
 WAITING = "loudness_waiting"
-# A trailer or other extra, as Plex lists it (``plex_db.PLEX_TYPE_EXTRA``), or by its path (``external_ids.is_extra``)
-# when Plex doesn't list the file: Plex reads no loudness for one, as markers check none.
+# A trailer or other extra, as Plex lists it (``plex_db.schema.PLEX_TYPE_EXTRA``), or by its path
+# (``external_ids.is_extra``) when Plex doesn't list the file: Plex reads no loudness for one, as markers check none.
 SKIPPED = "loudness_skipped"
 EXTRAS_NOT_ANALYSED = "Extras aren't analysed for loudness"
 OUTCOME_KEYS = (
@@ -99,8 +98,6 @@ OUTCOME_KEYS = (
 )
 # A batch uses one decoder and loudnorm filter per track concurrently; keep its peak CPU and memory bounded.
 MAX_AUDIO_BATCH = 3
-DEFAULT_NICE_LEVEL = 10
-MAX_NICE_LEVEL = 19
 
 
 @dataclass
@@ -201,19 +198,6 @@ class LoudnessContext(PlexAudioContext):
     def _create_db(self, cfg: ServerConfig) -> LocalPlexDb | RemoteLoudnessDb:
         # Kept for the job: the saved server's node is read per request, so a re-pointed server stops it.
         return create_loudness_db(cfg, self.registry.get(cfg.id), live_node_id=partial(saved_server_node_id, cfg.id))
-
-
-def loudness_nice_level() -> int:
-    """The saved ``loudness_nice_level``, read per analysis so a change applies to the next file.
-
-    Returns:
-        The level clamped to 0..19; 10 when it is missing or isn't a number (settings.json can be hand-edited).
-    """
-    try:
-        level = int(get_settings_manager().get("loudness_nice_level", DEFAULT_NICE_LEVEL))
-    except (TypeError, ValueError, OverflowError):
-        return DEFAULT_NICE_LEVEL
-    return max(0, min(MAX_NICE_LEVEL, level))
 
 
 def owners(canonical_path: str, registry, server_id: str | None = None) -> list[ServerConfig]:
@@ -875,6 +859,8 @@ LOUDNESS_KIND = AudioJobKind(
     not_in_library=NOT_IN_LIBRARY,
     skipped=SKIPPED,
     enabled=lambda server: server.type is ServerType.PLEX and load_server_loudness(server).enabled,
+    enabled_anywhere=lambda configs: loudness_enabled_anywhere(configs),
+    matches=lambda path, configs: loudness_matches(path, configs),
     libraries=lambda server: loudness_libraries(server),
     pick_ffmpeg=lambda configured: analyze.resolve_ffmpeg(configured),
     make_context=lambda **kwargs: LoudnessContext(**kwargs),

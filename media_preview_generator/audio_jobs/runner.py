@@ -21,7 +21,6 @@ from ..jobs.group_runtime import admission_options, runtime_capacity, wait_for_c
 from ..jobs.orchestrator import build_multi_server_registry, fold_publisher_rows_into_aggregate
 from ..jobs.parking import JobParked, park_if_unavailable
 from ..jobs.worker import JOB_LOG_SKIP, is_job_thread_for, register_job_thread, unregister_job_thread
-from ..loudness.resume import CompletionLedger, delete_ledger
 from ..markers.job_log import display_name
 from ..markers.job_runner import (
     FILES_SEALED,
@@ -55,6 +54,7 @@ from . import chain
 from .deleted_sources import confirmed_deleted_paths
 from .inputs import load_file_input
 from .kind import FAILED, FILE_NOT_FOUND, AudioJobKind, read_source, trusts_server_hash
+from .ledger import CompletionLedger, delete_ledger
 
 # Serialises a webhook's files joining a waiting loudness job with its runner sealing the files it runs.
 WEBHOOK_JOIN_LOCK = threading.Lock()

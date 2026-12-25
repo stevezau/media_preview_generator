@@ -324,7 +324,7 @@ class FileResultsMixin(JobManagerBase):
 
     def _delete_file_results(self, job_id: str) -> None:
         """Remove file results and durable loudness continuation. Caller must hold _lock."""
-        from ..loudness.resume import delete_ledger
+        from ..audio_jobs.ledger import delete_ledger
 
         try:
             delete_ledger(self.config_dir, job_id)
