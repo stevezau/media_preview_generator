@@ -655,7 +655,7 @@ def _count_from_api(
                 else:
                     item_type = _MOVIE if scope.is_movie_library else _EPISODE
                     key = f"/library/sections/{scope.library_id}/all?type={item_type}"
-                root = cast(Any, server)._connect().query(key)
+                root = cast(Any, server).query(key)
                 for video in root.findall("Video"):
                     title = (
                         _episode_title(

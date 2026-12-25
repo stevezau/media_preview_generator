@@ -18,7 +18,7 @@ PART = SimpleNamespace(metadata_item_id=1, part_id=1, file="/m/x.mkv")
 
 def _server(**query) -> MagicMock:
     server = MagicMock()
-    server._connect.return_value.query = MagicMock(**query)
+    server.query = MagicMock(**query)
     return server
 
 

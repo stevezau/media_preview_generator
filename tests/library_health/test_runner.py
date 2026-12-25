@@ -19,7 +19,7 @@ from media_preview_generator.library_health.models import (
 )
 from media_preview_generator.library_health.runner import REREAD_INTERVAL_S, HealthRunner
 from media_preview_generator.library_health.store import HealthStore
-from media_preview_generator.servers.base import ServerType
+from media_preview_generator.servers.base import ConnectionResult, ServerType
 
 
 def _cfg(server_id, server_type=ServerType.PLEX, enabled=True):
@@ -263,9 +263,7 @@ def test_reread_dedups_paces_and_rechecks(store, monkeypatch):
     store.replace_server(
         ServerResult("p", "Plex", "plex", [], [_not_showing("11"), _not_showing("12"), _not_showing("11")])
     )
-    plex_api = MagicMock()
     server = MagicMock()
-    server._connect.return_value = plex_api
     sleeps = []
     count_mock = MagicMock(return_value=_result("p"))
     monkeypatch.setattr(runner_module.plex_counter, "count_plex", count_mock)
@@ -276,10 +274,8 @@ def test_reread_dedups_paces_and_rechecks(store, monkeypatch):
 
     assert started is True
     assert progress.kind == "reread"
-    paths = [c.args[0] for c in plex_api.query.call_args_list]
-    assert paths == ["/library/metadata/11/analyze", "/library/metadata/12/analyze"]
-    for call in plex_api.query.call_args_list:
-        assert call.kwargs["method"] is plex_api._session.put
+    assert [c.args for c in server.analyze_item.call_args_list] == [("11",), ("12",)]
+    server.test_connection.assert_called_once_with()
     assert sleeps == [REREAD_INTERVAL_S]
     assert count_mock.call_count == 1
     assert count_mock.call_args.args[0].id == "p"
@@ -288,10 +284,8 @@ def test_reread_dedups_paces_and_rechecks(store, monkeypatch):
 
 def test_reread_failure_does_not_stop_the_rest(store, monkeypatch):
     store.replace_server(ServerResult("p", "Plex", "plex", [], [_not_showing("11"), _not_showing("12")]))
-    plex_api = MagicMock()
-    plex_api.query.side_effect = [RuntimeError("500"), None]
     server = MagicMock()
-    server._connect.return_value = plex_api
+    server.analyze_item.side_effect = [RuntimeError("500"), None]
     count_mock = MagicMock(return_value=_result("p"))
     monkeypatch.setattr(runner_module.plex_counter, "count_plex", count_mock)
     runner = _make_runner(store, FakeRegistry([(_cfg("p"), server)]))
@@ -299,22 +293,35 @@ def test_reread_failure_does_not_stop_the_rest(store, monkeypatch):
     runner.start_reread("p")
     runner.wait(5)
 
-    assert plex_api.query.call_count == 2
+    assert server.analyze_item.call_count == 2
     assert count_mock.call_count == 1
+
+
+def test_reread_of_an_unreachable_plex_ends_at_once(store):
+    store.replace_server(ServerResult("p", "Plex", "plex", [], [_not_showing("11"), _not_showing("12")]))
+    server = MagicMock()
+    server.test_connection.return_value = ConnectionResult(
+        ok=False, server_id=None, server_name=None, version=None, message="Couldn't reach Plex"
+    )
+    runner = _make_runner(store, FakeRegistry([(_cfg("p"), server)]))
+
+    runner.start_reread("p")
+    runner.wait(5)
+
+    server.analyze_item.assert_not_called()
+    assert "Couldn't reach Plex" in runner.last_error()
 
 
 def test_reread_skips_non_numeric_ids(store, monkeypatch):
     store.replace_server(ServerResult("p", "Plex", "plex", [], [_not_showing("11"), _not_showing("../x")]))
-    plex_api = MagicMock()
     server = MagicMock()
-    server._connect.return_value = plex_api
     monkeypatch.setattr(runner_module.plex_counter, "count_plex", MagicMock(return_value=_result("p")))
     runner = _make_runner(store, FakeRegistry([(_cfg("p"), server)]))
 
     runner.start_reread("p")
     runner.wait(5)
 
-    assert [c.args[0] for c in plex_api.query.call_args_list] == ["/library/metadata/11/analyze"]
+    assert [c.args for c in server.analyze_item.call_args_list] == [("11",)]
 
 
 def test_reread_cancel_stops_showing_sent_items_as_not_showing(store, monkeypatch):
@@ -345,7 +352,7 @@ def test_reread_cancel_skips_recheck(store, monkeypatch):
     runner.start_reread("p")
     runner.wait(5)
 
-    assert server._connect.return_value.query.call_count == 1
+    assert server.analyze_item.call_count == 1
     assert count_mock.call_count == 0
     assert runner.progress() is None
 

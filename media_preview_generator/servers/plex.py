@@ -417,6 +417,33 @@ class PlexServer(MediaServer):
     def _enabled_library_ids(self) -> set[str]:
         return {str(lib.id) for lib in self._server_config.libraries if lib.enabled}
 
+    def query(self, path: str, *, method: str | None = None) -> Any:
+        """Send one plexapi request to Plex, once: a caller that wants it tried again does that itself.
+
+        Args:
+            path: Path under the server URL, e.g. ``"/identity"``.
+            method: The session method to send it with (``"put"``); None for a GET.
+
+        Returns:
+            plexapi's answer: the parsed XML, or None for an empty body.
+
+        Raises:
+            ConnectionError: Plex couldn't be reached.
+            Exception: plexapi or requests refused the request or couldn't read the reply.
+        """
+        plex = self._connect()
+        if method is None:
+            return plex.query(path)
+        return plex.query(path, method=getattr(plex._session, method))
+
+    def analyze_item(self, item_id: str) -> None:
+        """Ask Plex to analyze one item. Plex answers only once it has finished.
+
+        Raises:
+            Exception: Plex couldn't be reached, or refused.
+        """
+        self.query(f"/library/metadata/{item_id}/analyze", method="put")
+
     def _has_credentials(self) -> bool:
         return bool(self._url.strip() and self._token)
 
@@ -474,8 +501,7 @@ class PlexServer(MediaServer):
         return None
 
     def _put_through_plexapi(self, path: str, prefs: dict[str, Any]) -> None:
-        plex = self._connect()
-        plex.query(f"{path}?{urlencode(prefs)}", method=plex._session.put)
+        self.query(f"{path}?{urlencode(prefs)}", method="put")
 
     def _put_server_prefs(self, prefs: dict[str, Any], action: str) -> str | None:
         """Set server-wide preferences in one ``PUT /:/prefs``; None on success, else why not."""
@@ -1833,7 +1859,7 @@ class PlexServer(MediaServer):
             if attempt:
                 time.sleep(_ANALYZE_RETRY_DELAY_S)
             for key in targets:
-                plex.query(f"/library/metadata/{key}/analyze", method=plex._session.put)
+                self.analyze_item(key)
             # Plex finishes Analyze before it answers, so the flag is set by now unless Plex skipped the request.
             try:
                 after = self._preview_flags_by_item(plex, bare_id, canonical_path)

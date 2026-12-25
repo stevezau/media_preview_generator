@@ -330,7 +330,7 @@ def test_database_on_a_network_share_counts_previews_through_the_api_and_says_wh
         '<Part file="/m/a.mkv" indexes="sd"/></Media></Video></MediaContainer>'
     )
     server = MagicMock()
-    server._connect.return_value.query.return_value = root
+    server.query.return_value = root
     monkeypatch.setattr(plex, "filesystem_type", lambda _path: "9p")
     monkeypatch.setattr(plex, "_read_rows", MagicMock(side_effect=AssertionError("must not open the database")))
 
@@ -354,7 +354,7 @@ def test_the_api_count_counts_a_file_no_job_could_read_as_cant_not_todo(tmp_path
         "</MediaContainer>"
     )
     server = MagicMock()
-    server._connect.return_value.query.return_value = root
+    server.query.return_value = root
     cfg = _cfg(tmp_path, [_lib()], path_mappings=[{"plex_prefix": "/plex", "local_prefix": "/m"}])
     cfg.output = {}
 
@@ -395,7 +395,7 @@ def test_unreadable_marker_results_are_an_error_and_the_rest_is_still_counted(mo
 
 def test_without_the_database_intro_and_credits_need_it_whatever_state_the_marker_results_are_in(tmp_path):
     server = MagicMock()
-    server._connect.return_value.query.return_value = ET.fromstring("<MediaContainer/>")
+    server.query.return_value = ET.fromstring("<MediaContainer/>")
     cfg = _cfg(tmp_path, [_lib("2", "TV", "show")])
     cfg.output = {}
 
@@ -419,13 +419,13 @@ def test_database_on_a_local_disk_is_read_directly(monkeypatch, tmp_path):
 
 def test_show_library_uses_episode_type_and_movie_library_uses_movie_type(tmp_path):
     server = MagicMock()
-    server._connect.return_value.query.return_value = ET.fromstring("<MediaContainer/>")
+    server.query.return_value = ET.fromstring("<MediaContainer/>")
     cfg = _cfg(tmp_path, [_lib("1"), _lib("2", "Shows", "show")])
     cfg.output = {}
 
     plex.count_plex(cfg, server, nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None)
 
-    queried = [call.args[0] for call in server._connect.return_value.query.call_args_list]
+    queried = [call.args[0] for call in server.query.call_args_list]
     assert queried == ["/library/sections/1/all?type=1", "/library/sections/2/all?type=4"]
     result = plex.count_plex(cfg, server, nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None)
     loudness = _cell(result, "1", Feature.LOUDNESS)
@@ -439,7 +439,7 @@ def test_an_unreachable_helper_counts_previews_through_the_api_and_says_why(monk
         '<Part file="/m/a.mkv" indexes="sd"/><Part file="/m/b.mkv"/></Media></Video></MediaContainer>'
     )
     server = MagicMock()
-    server._connect.return_value.query.return_value = root
+    server.query.return_value = root
     session = MagicMock()
     session.get.side_effect = requests.ConnectionError("refused")
     monkeypatch.setattr(plex, "_open_db", lambda _cfg: RemotePlexDb("http://agent:9", "k", session=session))
@@ -451,7 +451,7 @@ def test_an_unreachable_helper_counts_previews_through_the_api_and_says_why(monk
 
     previews = _cell(result, "1", Feature.PREVIEWS)
     assert (previews.total, previews.done, previews.todo) == (2, 1, 1)
-    server._connect.return_value.query.assert_called_once_with("/library/sections/1/all?type=1")
+    server.query.assert_called_once_with("/library/sections/1/all?type=1")
     loudness = _cell(result, "1", Feature.LOUDNESS)
     assert loudness.state == CellState.UNAVAILABLE and "Plex database node" in loudness.reason
     assert _cell(result, "1", Feature.INTRO).state == CellState.NOT_APPLICABLE
@@ -985,7 +985,7 @@ def test_the_chapter_queries_read_clips_of_photo_libraries_only(tmp_path):
 
 def test_the_api_count_lists_a_photo_librarys_videos_including_albums(tmp_path):
     server = MagicMock()
-    server._connect.return_value.query.return_value = ET.fromstring(
+    server.query.return_value = ET.fromstring(
         '<MediaContainer><Video ratingKey="7" type="clip" title="IMG_0001"><Media>'
         '<Part file="/p/a.mp4"/></Media></Video></MediaContainer>'
     )
@@ -994,9 +994,7 @@ def test_the_api_count_lists_a_photo_librarys_videos_including_albums(tmp_path):
 
     result = plex.count_plex(cfg, server, nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None)
 
-    server._connect.return_value.query.assert_called_once_with(
-        "/library/sections/9/all?type=12&addedAt>>=0&sort=addedAt:desc,id:asc"
-    )
+    server.query.assert_called_once_with("/library/sections/9/all?type=12&addedAt>>=0&sort=addedAt:desc,id:asc")
     assert _cell(result, "9", Feature.PREVIEWS).total == 1
     assert [(t.title, t.item_id) for t in result.todo] == [("IMG_0001", "7")]
 
@@ -1108,7 +1106,7 @@ def _api_video(number, file):
 
 def _api_count(tmp_path, cfg, query):
     server = MagicMock()
-    server._connect.return_value.query.side_effect = query
+    server.query.side_effect = query
     return plex._count_from_api(
         cfg,
         server,

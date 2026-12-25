@@ -176,7 +176,7 @@ def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     registry = ServerRegistry()
     registry._configs = {cfg.id: cfg}
-    registry._servers = {cfg.id: SimpleNamespace(_connect=lambda: SimpleNamespace(query=env.query))}
+    registry._servers = {cfg.id: SimpleNamespace(query=lambda key: env.query(key))}
     settings = SimpleNamespace(processing_paused=False, get=lambda key, default=None: env.settings.get(key, default))
     gate = JobGate()
     monkeypatch.setattr(job, "get_settings_manager", lambda: settings)

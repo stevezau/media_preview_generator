@@ -7,6 +7,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, cast
 
 from loguru import logger
 
@@ -27,6 +28,9 @@ from .models import (
     error_reason,
 )
 from .store import HealthStore, default_store
+
+if TYPE_CHECKING:
+    from ..servers.plex import PlexServer
 
 REREAD_INTERVAL_S = 0.5  # Plex analyzes before it answers; the pause leaves it room for everything else
 FILES_PER_JOB = 1000
@@ -392,7 +396,11 @@ class HealthRunner:
         step = "Asking Plex to re-read"
         total = len(item_ids)
         self._report(step, 0, total)
-        plex = server._connect()  # type: ignore[attr-defined]
+        plex = cast("PlexServer", server)
+        # Asked once, so an unreachable Plex ends the run here instead of every item waiting for its own connection.
+        connection = plex.test_connection()
+        if not connection.ok:
+            raise ConnectionError(connection.message)
         failures = 0
         sent: list[str] = []
         unrestored: list[str] = []
@@ -410,7 +418,7 @@ class HealthRunner:
                 failures += 1
             else:
                 try:
-                    plex.query(f"/library/metadata/{item_id}/analyze", method=plex._session.put)
+                    plex.analyze_item(item_id)
                     sent.append(item_id)
                     unrestored.append(item_id)
                 except Exception as exc:
@@ -463,7 +471,7 @@ _runner: HealthRunner | None = None
 _runner_lock = threading.Lock()
 
 
-def _settings_registry() -> ServerRegistry | None:
+def settings_registry() -> ServerRegistry | None:
     """Build the live registry from the saved ``media_servers`` setting; None when it can't be read."""
     from ..web.settings_manager import get_settings_manager
 
@@ -482,7 +490,7 @@ def get_runner() -> HealthRunner:
         if _runner is None:
             _runner = HealthRunner(
                 default_store(),
-                registry_factory=_settings_registry,
+                registry_factory=settings_registry,
                 markers_db_path=default_markers_db_path,
                 start_files_job=start_files_job,
             )

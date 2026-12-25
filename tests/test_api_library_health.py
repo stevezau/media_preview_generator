@@ -278,7 +278,7 @@ def chapter_server(monkeypatch):
         output={"chapter_thumbnails": True},
     )
     started: list[tuple] = []
-    monkeypatch.setattr(runner_mod, "_settings_registry", lambda: type("R", (), {"configs": lambda self: [cfg]})())
+    monkeypatch.setattr(runner_mod, "settings_registry", lambda: type("R", (), {"configs": lambda self: [cfg]})())
     monkeypatch.setattr(runner_mod, "start_files_job", lambda *args: started.append(args))
     return cfg, started
 

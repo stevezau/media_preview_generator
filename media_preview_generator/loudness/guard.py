@@ -72,7 +72,7 @@ def plex_identity(server: Any) -> tuple[object, object]:
         PublishError: UNREACHABLE when Plex didn't answer.
     """
     try:
-        identity = server._connect().query("/identity")
+        identity = server.query("/identity")
         return identity.get("machineIdentifier"), identity.get("version")
     except Exception as exc:
         raise PublishError("Cannot verify the connected Plex server identity", state=Capability.UNREACHABLE) from exc
@@ -196,7 +196,7 @@ def _ask_for_item(server: Any, item_id: int) -> Element:
             its text can hold the server's address with the token.
     """
     try:
-        metadata = server._connect().query(f"/library/metadata/{item_id}")
+        metadata = server.query(f"/library/metadata/{item_id}")
     except Exception as exc:
         raise _unconfirmed(f"Plex didn't answer ({type(exc).__name__})") from exc
     if metadata is None:  # plexapi's answer for an empty body

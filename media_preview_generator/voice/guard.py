@@ -151,7 +151,7 @@ def _ask_plex(server: Any, key: str) -> Any:
     from plexapi.exceptions import PlexApiException
 
     try:
-        answer = server._connect().query(key)
+        answer = server.query(key)
     except (OSError, PlexApiException, ElementTree.ParseError) as exc:  # requests' errors are OSErrors
         raise _not_answered(type(exc).__name__) from exc
     if answer is None:  # plexapi's answer to an empty body
