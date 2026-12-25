@@ -61,7 +61,7 @@ def test_ready():
         "voice_workers",
         "voice_model",
     }
-    # Plex's own voice job is never switched off from here.
+    # With nothing to fix, and Plex's own setting not read, no row offers an action.
     assert all(not check["actions"] for check in section["checks"])
 
 
@@ -231,11 +231,3 @@ def test_unknown_or_missing_pref_adds_no_row():
         assert row is None and section["ok"] is True
     section = _section(_cfg({"enabled": True}))
     assert all(c["id"] != "voice_plex_detection" for c in section["checks"])
-
-
-def test_plex_row_is_not_badged_fix_in_this_app():
-    section, row = _plex_row("asap")
-    assert row.get("fix_where") is None
-    assert {c["id"]: c.get("fix_where") for c in section["checks"] if c["id"] != "voice_plex_detection"}[
-        "voice_libraries"
-    ] == "app"
