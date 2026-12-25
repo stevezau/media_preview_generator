@@ -109,7 +109,7 @@ def test_server_tab_saves_and_reloads(authed_page: Page, app_url: str) -> None:
 def test_manual_modal_starts_voice_job(creation_page) -> None:
     page, writes = creation_page
     _open_manual(page, "manualKindVoice")
-    card = page.locator("#manualTriggerModal .ov-tcard[data-type='voice']")
+    card = page.locator("#manualTriggerModal .ov-tcard[data-kind='voice']")
     expect(card).to_contain_text("Plex voice activity")
     # Bootstrap's tooltip moves the title into data-bs-original-title and adds "Click for more."
     expect(card.locator(".info-icon")).to_have_attribute(
@@ -137,7 +137,7 @@ def test_schedule_offers_voice(authed_page: Page, app_url: str) -> None:
     _open_new_schedule(page, app_url)
     expect(page.locator("#scheduleKindVoice")).not_to_be_checked()
     expect(page.locator("#scheduleKindVoiceInfo")).to_have_attribute("data-bs-toggle", "tooltip")
-    expect(page.locator(".ov-tcard[data-type='voice'] .ov-tp").first).to_have_text(
+    expect(page.locator(".ov-tcard[data-kind='voice'] .ov-tp").first).to_have_text(
         "Speech map for subtitle auto-sync, stored in Plex."
     )
     page.locator("#scheduleName").fill("Voice nightly")
@@ -294,7 +294,7 @@ def test_worker_group_cpu_only(authed_page: Page, app_url: str, group_api: dict)
     open_worker_groups_settings(authed_page, app_url)
     page = authed_page
     page.locator('[data-edit="cpu-night"]').click()
-    voice = page.locator('[data-member="m-cpu"] [data-kind="voice"]')
+    voice = page.locator('[data-member="m-cpu"] .jchip[data-kind="voice"]')
     expect(voice).to_be_enabled()
     expect(voice).to_have_attribute("aria-pressed", "true")
     page.locator('[data-member="m-cpu"] [data-pick]').select_option("nvidia0")

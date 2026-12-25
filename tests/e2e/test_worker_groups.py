@@ -72,7 +72,7 @@ def test_invalid_inputs_and_gpu_capability_never_write(authed_page: Page, app_ur
     page.locator("#workerGroupApply").click()
     expect(page.locator("#workerGroupMessage")).to_contain_text("different valid")
     page.locator('[data-member="m-cpu"] [data-pick]').select_option("nvidia0")
-    loudness = page.locator('[data-member="m-cpu"] [data-kind="loudness"]')
+    loudness = page.locator('[data-member="m-cpu"] .jchip[data-kind="loudness"]')
     expect(loudness).to_be_disabled()
     expect(loudness).to_have_attribute("aria-pressed", "false")
     expect(page.locator('[data-member="m-cpu"]')).to_contain_text("Loudness removed: it runs on CPU only.")
@@ -638,14 +638,14 @@ def test_add_device_picks_next_unused_and_apply_sends_member_payload(
 def test_gpu_row_loudness_chip_is_disabled_with_explanation(authed_page: Page, app_url: str, group_api: dict) -> None:
     open_worker_groups_settings(authed_page, app_url)
     authed_page.locator('[data-edit="gpu-video"]').click()
-    chip = authed_page.locator('[data-member="m-gpu"] [data-kind="loudness"]')
+    chip = authed_page.locator('[data-member="m-gpu"] .jchip[data-kind="loudness"]')
     expect(chip).to_be_disabled()
     expect(chip).to_have_attribute("aria-pressed", "false")
     info = authed_page.locator('[data-member="m-gpu"] .chipwrap .info-icon')
     expect(info.first).to_have_attribute("data-bs-original-title", "Plex loudness runs on CPU workers only")
     # The CPU chip stays toggleable.
     authed_page.locator('[data-edit="cpu-night"]').click()
-    cpu_chip = authed_page.locator('[data-member="m-cpu"] [data-kind="loudness"]')
+    cpu_chip = authed_page.locator('[data-member="m-cpu"] .jchip[data-kind="loudness"]')
     expect(cpu_chip).to_be_enabled()
     expect(cpu_chip).to_have_attribute("aria-pressed", "true")
 

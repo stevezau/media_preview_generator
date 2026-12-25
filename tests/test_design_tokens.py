@@ -268,6 +268,19 @@ class TestTokenNames:
         assert not stale, stale
 
 
+class TestJobColours:
+    def test_every_job_type_has_a_colour_in_the_one_mapping(self) -> None:
+        # A type without a rule shows in the default colour, with no error.
+        offered = set(
+            re.findall(
+                r'name="manualJobKind"[^>]*value="(\w+)"', (WEB / "templates" / "_manual_job_modal.html").read_text()
+            )
+        )
+        assert offered >= {"previews", "intro_credits", "loudness", "voice"}
+        mapped = set(re.findall(r'\[data-kind="(\w+)"\]', STYLE))
+        assert offered | {"chapters", "intro", "credits"} <= mapped, mapped
+
+
 class TestOneAccentForControls:
     def test_checked_controls_use_the_single_accent_fill_when_in_the_global_layer(self) -> None:
         assert re.search(r"\.form-check-input:checked \{ background-color: var\(--accent-fill\)", STYLE)

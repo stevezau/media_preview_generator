@@ -66,12 +66,7 @@
 .cap, .cap-static { width:28px; height:28px; display:inline-grid; place-items:center; flex:none; border-radius:var(--radius-ctl); font-size:14px; background:var(--inset); color:var(--faint); }
 .caps { display:inline-flex; gap:4px; }
 .cap { opacity:.55; }
-.cap:is(.previews, .intro, .loud, .voice) { background:var(--tk-soft); color:var(--tk); opacity:1; }
-/* The job type colours the capability tiles, the workers' task chips and the editor's job buttons read. */
-:is(.cap, .task, .jchip).previews { --tk:var(--t-previews); --tk-soft:var(--t-previews-soft); }
-:is(.cap, .task, .jchip).intro { --tk:var(--t-intro); --tk-soft:var(--t-intro-soft); }
-:is(.cap, .task, .jchip).loud { --tk:var(--t-loud); --tk-soft:var(--t-loud-soft); }
-:is(.cap, .task, .jchip).voice { --tk:var(--t-voice); --tk-soft:var(--t-voice-soft); }
+.cap[data-kind] { background:var(--tk-soft); color:var(--tk); opacity:1; }
 .cap-static { background:transparent; }
 .occ-chip { display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 10px; border-radius:var(--radius-ctl); background:var(--inset); font-weight:600; font-size:13px; font-variant-numeric:tabular-nums; }
 .occ-chip small { color:var(--faint); font-weight:600; font-size:inherit; }

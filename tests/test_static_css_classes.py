@@ -8,15 +8,13 @@ from pathlib import Path
 PACKAGE = Path(__file__).resolve().parent.parent / "media_preview_generator"
 CSS = PACKAGE / "web" / "static" / "css"
 
-# Class names a script joins from a fixed start and a value ('lh-bar-' + feature). The start must still be in the code.
+# Class names a script joins from a fixed start and a value ('lh-logo-' + vendor). The start must still be in the code.
 BUILT_FROM_PARTS = (
     "insp-bar-",
     "insp-dot-",
     "insp-t-",
     "is-",
-    "lh-bar-",
     "lh-logo-",
-    "lh-sw-",
     "ov-nt-",
     "ov-vtag-",
 )

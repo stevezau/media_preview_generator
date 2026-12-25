@@ -399,13 +399,13 @@
     function sendsChipsHtml(server) {
         const vendor = (server.type || '').toLowerCase();
         const enabledLibs = (server.libraries || []).filter((l) => l.enabled).length;
-        const chip = (cls, icon, label, on) => `<span class="srv-fchip ${cls}${on ? '' : ' off'}"><i class="bi ${icon}"></i>${label} <span class="srv-fchip-st">${on ? 'on' : 'off'}</span></span>`;
-        let html = chip('pv', 'bi-images', 'Previews', enabledLibs > 0)
-            + chip('mk', 'bi-skip-forward-fill', 'Intro &amp; Credits', !!(server.markers && server.markers.enabled));
+        const chip = (kind, icon, label, on) => `<span class="srv-fchip${on ? '' : ' off'}"${kind ? ` data-kind="${kind}"` : ''}><i class="bi ${icon}"></i>${label} <span class="srv-fchip-st">${on ? 'on' : 'off'}</span></span>`;
+        let html = chip('previews', 'bi-images', 'Previews', enabledLibs > 0)
+            + chip('intro_credits', 'bi-skip-forward-fill', 'Intro &amp; Credits', !!(server.markers && server.markers.enabled));
         if (vendor === 'plex') {
-            html += chip('ld', 'bi-volume-up', 'Loudness', !!(server.loudness && server.loudness.enabled))
-                + chip('vo', 'bi-chat-quote', 'Voice activity', !!(server.voice && server.voice.enabled))
-                + chip('ch', 'bi-card-image', 'Chapter thumbnails', !!(server.output && server.output.chapter_thumbnails));
+            html += chip('loudness', 'bi-volume-up', 'Loudness', !!(server.loudness && server.loudness.enabled))
+                + chip('voice', 'bi-chat-quote', 'Voice activity', !!(server.voice && server.voice.enabled))
+                + chip(null, 'bi-card-image', 'Chapter thumbnails', !!(server.output && server.output.chapter_thumbnails));
         }
         return `<span class="srv-k">Sends</span>${html}`;
     }

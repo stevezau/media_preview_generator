@@ -205,7 +205,7 @@
         const head = cell.todo > 0
             ? `<span class="lh-big">${cellButton(server, lib, feature, `<span class="lh-num">${n(cell.todo)}</span> <small>to do</small>`, false, 'lh-todo')}</span>`
             : `<span class="lh-done"><i class="bi bi-check2" aria-hidden="true"></i> ${DONE_TEXT[feature]}</span>`;
-        const bar = `<div class="lh-bar lh-bar-${feature}" aria-hidden="true"><i class="lh-fill" style="width:${donePct.toFixed(2)}%"></i><i class="lh-hatch" style="width:${nonePct.toFixed(2)}%"></i></div>`;
+        const bar = `<div class="lh-bar" data-kind="${feature}" aria-hidden="true"><i class="lh-fill" style="width:${donePct.toFixed(2)}%"></i><i class="lh-hatch" style="width:${nonePct.toFixed(2)}%"></i></div>`;
         let note = '';
         const cantRead = cell.cant_do ? ` · ${n(cell.cant_do)} can't be read` : '';
         if (feature === 'chapters') {
@@ -266,7 +266,7 @@
             + (server.error ? `<span class="lh-chip lh-chip-bad" role="status"><i class="bi bi-exclamation-circle me-1" aria-hidden="true"></i>${escapeHtml(server.error)}</span>` : '');
         const features = serverFeatures(server);
         const head = features.map(function (f) {
-            return `<th scope="col"><span class="lh-sw lh-sw-${f}"></span>${FEATURE_LABEL[f]}${tip(HEADER_TIP[f], FEATURE_LABEL[f])}</th>`;
+            return `<th scope="col"><span class="lh-sw" data-kind="${f}"></span>${FEATURE_LABEL[f]}${tip(HEADER_TIP[f], FEATURE_LABEL[f])}</th>`;
         }).join('');
         const rows = libs.map(function (lib) {
             const counted = features.some(function (f) { return lib.cells && lib.cells[f] && lib.cells[f].state === 'counted'; });

@@ -65,6 +65,13 @@
     --log-warn: #e5a00d;
     --log-bad: #f0616d;
 }
+/* One colour pair per job type, named as the API names it (Library Health splits Intro & Credits and adds chapters).
+ * A component sets data-kind and reads --tk and --tk-soft. */
+[data-kind="previews"] { --tk: var(--t-previews); --tk-soft: var(--t-previews-soft); }
+[data-kind="intro_credits"], [data-kind="intro"], [data-kind="credits"] { --tk: var(--t-intro); --tk-soft: var(--t-intro-soft); }
+[data-kind="loudness"] { --tk: var(--t-loud); --tk-soft: var(--t-loud-soft); }
+[data-kind="voice"] { --tk: var(--t-voice); --tk-soft: var(--t-voice-soft); }
+[data-kind="chapters"] { --tk: var(--t-chapters); }
 /* The bar holds a 44px control here: the menu button below 1200px, finger-sized icon buttons on touch. */
 @media (max-width: 1199.98px), (pointer: coarse) {
     :root { --navbar-h: 61px; }

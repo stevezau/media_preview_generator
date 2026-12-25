@@ -12,25 +12,25 @@
                     <section class="ov-sec">
                         <div class="ov-sec-h"><span class="ov-n" aria-hidden="true"></span>Job type</div>
                         <div class="ov-tcards ov-compact" role="radiogroup" aria-label="Job type">
-                            <div class="ov-tcard" data-type="previews">
+                            <div class="ov-tcard" data-kind="previews">
                                 <input class="ov-tcard-input" type="radio" name="manualJobKind" id="manualKindPreviews" value="previews" checked>
                                 <span class="ov-tt"><span class="ov-ti" aria-hidden="true"><i class="bi bi-film"></i></span><label for="manualKindPreviews">Previews</label>
                                 <button type="button" class="info-icon" data-bs-toggle="tooltip" title="Creates previews on every Plex, Emby and Jellyfin server that has the selected files." data-explain-title="Previews" data-explain-template="infoManualPreviewsTpl" aria-label="About Previews"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
                                 <i class="bi bi-check-circle-fill ov-ok" aria-hidden="true"></i>
                             </div>
-                            <div class="ov-tcard" data-type="intro_credits">
+                            <div class="ov-tcard" data-kind="intro_credits">
                                 <input class="ov-tcard-input" type="radio" name="manualJobKind" id="manualKindMarkers" value="intro_credits">
                                 <span class="ov-tt"><span class="ov-ti" aria-hidden="true"><i class="bi bi-skip-forward"></i></span><label for="manualKindMarkers">Intro &amp; Credits</label>
                                 <button type="button" class="info-icon" data-bs-toggle="tooltip" title="Finds Intro &amp; Credits markers for the selected files on servers that have it turned on." data-explain-title="Intro &amp; Credits" data-explain-template="infoManualMarkersTpl" aria-label="About Intro and Credits"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
                                 <i class="bi bi-check-circle-fill ov-ok" aria-hidden="true"></i>
                             </div>
-                            <div class="ov-tcard" data-type="loudness">
+                            <div class="ov-tcard" data-kind="loudness">
                                 <input class="ov-tcard-input" type="radio" name="manualJobKind" id="manualKindLoudness" value="loudness">
                                 <span class="ov-tt"><span class="ov-ti" aria-hidden="true"><i class="bi bi-soundwave"></i></span><label for="manualKindLoudness">Plex loudness</label>
                                 <button type="button" class="info-icon" data-bs-toggle="tooltip" title="Analyzes audio with CPU workers on Plex libraries that have Loudness turned on." data-explain-title="Plex loudness" data-explain-template="infoManualLoudnessTpl" aria-label="About Plex loudness"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
                                 <i class="bi bi-check-circle-fill ov-ok" aria-hidden="true"></i>
                             </div>
-                            <div class="ov-tcard" data-type="voice">
+                            <div class="ov-tcard" data-kind="voice">
                                 <input class="ov-tcard-input" type="radio" name="manualJobKind" id="manualKindVoice" value="voice">
                                 <span class="ov-tt"><span class="ov-ti" aria-hidden="true"><i class="bi bi-chat-quote"></i></span><label for="manualKindVoice">Plex voice activity</label>
                                 <button type="button" class="info-icon" data-bs-toggle="tooltip" title="Finds where people speak, using CPU workers, on Plex libraries with Voice activity turned on. Plex Pass users can then turn on Auto-Sync Subtitles." data-explain-title="Plex voice activity" data-explain-template="infoManualVoiceTpl" aria-label="About Plex voice activity"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>

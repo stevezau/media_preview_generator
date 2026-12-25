@@ -92,10 +92,7 @@
 .dashboard-layout .exp:hover::before, .dashboard-layout .exp[aria-expanded="true"]::before { background: var(--inset); }
 .dashboard-layout .exp i { position: relative; font-size: 13px; }
 .dashboard-layout .tico { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; font-size: 15px; }
-.dashboard-layout .tico.previews { background: var(--t-previews-soft); color: var(--t-previews); }
-.dashboard-layout .tico.intro { background: var(--t-intro-soft); color: var(--t-intro); }
-.dashboard-layout .tico.loud { background: var(--t-loud-soft); color: var(--t-loud); }
-.dashboard-layout .tico.voice { background: var(--t-voice-soft); color: var(--t-voice); }
+.dashboard-layout .tico[data-kind] { background: var(--tk-soft); color: var(--tk); }
 .dashboard-layout .tico.bad { background: var(--bad-soft); color: var(--bad); }
 .dashboard-layout .queue-title-line { display: flex; align-items: baseline; gap: .25rem; min-width: 0; }
 .dashboard-layout .queue-job-title { font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--bs-emphasis-color); overflow-wrap: anywhere; }

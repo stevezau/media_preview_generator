@@ -108,12 +108,9 @@
 [data-layout="row"] .srv-r-sends { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); flex-direction: row; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 8px 10px; padding: 12px 22px; background: var(--inset); border-radius: 0 0 var(--radius-card) var(--radius-card); }
 .srv-r-sends .srv-k { margin-right: 4px; }
 .srv-fchip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--line); background: var(--bs-body-bg); color: var(--muted); font-size: 12px; font-weight: 600; }
-.srv-fchip i { font-size: 13px; }
-.srv-fchip.pv i { color: var(--t-previews); }
-.srv-fchip.mk i { color: var(--t-intro); }
-.srv-fchip.ld i { color: var(--t-loud); }
-.srv-fchip.vo i { color: var(--t-voice); }
-.srv-fchip.ch i { color: var(--faint); }
+/* Chapter thumbnails is not a job type, so it has no colour of its own. */
+.srv-fchip i { font-size: 13px; color: var(--faint); }
+.srv-fchip[data-kind] i { color: var(--tk); }
 .srv-fchip.off { opacity: .6; font-weight: 500; }
 .srv-fchip-st { font-weight: 500; color: var(--faint); }
 
