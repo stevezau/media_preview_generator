@@ -35,12 +35,10 @@
     const memberKey = (groupId, memberId) => `${groupId}:${memberId || 'unassigned'}`;
     const newId = prefix => window.crypto?.randomUUID?.().slice(0, 8) || prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
-    // Older servers and API-token tools may send the flat one-device shape; the UI only ever holds members.
+    // The API also gives a one-device group its member's fields at the group level and refuses a save where the two
+    // differ, so only the members are kept.
     function normalize(data) {
         for (const group of data.groups || []) {
-            if (!Array.isArray(group.members)) {
-                group.members = [{ id: 'm1', resource: group.resource, device: group.device ?? null, count: group.count, job_types: group.job_types || [] }];
-            }
             for (const key of ['resource', 'device', 'count', 'job_types']) delete group[key];
         }
         return data;
@@ -205,15 +203,13 @@
 
     function status(group) {
         const row = (snapshot.capacity?.groups || []).find(item => item.id === group.id) || {};
+        // Every state the API sends (api_worker_groups.py).
         const labels = {
-            disabled: 'Disabled', outside_hours: 'Outside hours', scheduled: 'Outside hours',
-            hardware_unavailable: 'Hardware unavailable', unavailable: 'Hardware unavailable', node_unavailable: 'Node unavailable',
+            disabled: 'Disabled', hardware_unavailable: 'Hardware unavailable', node_unavailable: 'Node unavailable',
             active: 'Within group hours', off_hours: 'Outside hours', draining: 'Finishing current files',
-            available: 'Available', open: 'Available', busy: 'Workers busy', paused: 'Paused by Pause all',
-            quiet_hours: 'Pause schedule active',
         };
         const nextOpening = group.enabled && group.availability.mode === 'scheduled'
-            && ['off_hours', 'outside_hours', 'scheduled', 'draining'].includes(row.state)
+            && ['off_hours', 'draining'].includes(row.state)
             && Date.parse(row.next_available_at) > Date.now() ? row.next_available_at : null;
         return {
             ...row, next_available_at: nextOpening, available: row.available ?? 0, busy: row.busy ?? 0, finishing: row.finishing ?? 0,
@@ -232,8 +228,7 @@
     }
 
     const STATE_TONES = {
-        'Available': 'ok', 'Within group hours': 'ok', 'Workers busy': 'run', 'Finishing current files': 'run',
-        'Paused by Pause all': 'warn', 'Pause schedule active': 'warn', 'Hardware unavailable': 'bad', 'Node unavailable': 'bad',
+        'Within group hours': 'ok', 'Finishing current files': 'run', 'Hardware unavailable': 'bad', 'Node unavailable': 'bad',
     };
     const memberLabel = (group, member) => `${group.name} · ${member.node ? nodeName(member) + ' · ' : ''}${shortDeviceName(member)} ×${member.count}`;
     const memberLanes = group => group.members.map(member => ({
@@ -252,7 +247,7 @@
         const state = status(group);
         const notes = [...activity(state), state.next_available_at ? `Next ${nextTime(state.next_available_at)}` : ''].filter(Boolean);
         // "Within group hours" on an always-on group says nothing the hours line below does not.
-        const redundant = group.availability.mode === 'always' && ['Within group hours', 'Available'].includes(state.label);
+        const redundant = group.availability.mode === 'always' && state.label === 'Within group hours';
         const chip = redundant ? '' : `<span class="wg-state ${STATE_TONES[state.label] || ''}">${escapeHtml(state.label)}</span>`;
         return `${chip}${notes.map(note => `<span>${escapeHtml(note)}</span>`).join('')}<span class="wg-hours"><i class="bi bi-clock" aria-hidden="true"></i> ${escapeHtml(hours(group))}</span>`;
     }
@@ -642,7 +637,7 @@
     function memberHead(group, member) {
         const state = memberStatus(group, member);
         const nodeDown = !!member.node && (state.state === 'node_unavailable' || (!state.state && !!nodeIssue(member)));
-        const missing = !member.node && (deviceMissing(member) || ['hardware_unavailable', 'unavailable'].includes(state.state));
+        const missing = !member.node && (deviceMissing(member) || state.state === 'hardware_unavailable');
         const name = deviceName(member);
         const title = deviceTitle(member);
         const reason = nodeDown ? state.reason || nodeIssue(member) || 'node unavailable' : '';
@@ -711,7 +706,7 @@
             for (const count of counts) {
                 if (!/^\d+ (running|available)$/.test(count)) exceptions.push(`<span>${escapeHtml(count)}</span>`);
             }
-            const stateLabel = ['Within group hours', 'Available', 'Workers busy', 'Configured'].includes(state.label) ? '' :
+            const stateLabel = ['Within group hours', 'Configured'].includes(state.label) ? '' :
                 `<span class="worker-group-state">${escapeHtml(state.label)}${state.next_available_at ? ' · Next ' + escapeHtml(nextTime(state.next_available_at)) : ''}</span>`;
             const occupancy = `${state.busy} of ${total} configured ${total === 1 ? 'worker' : 'workers'} busy. Worker counts set simultaneous tasks, not CPU cores.`;
             const clock = group.availability.mode === 'always' ? '' :
