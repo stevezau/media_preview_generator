@@ -1983,7 +1983,7 @@ class TestUntrustedInputHandling:
     @pytest.mark.parametrize(
         "make",
         [
-            lambda wh: wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv"),
+            lambda wh: wh.schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv"),
             lambda wh: wh.create_vendor_webhook_job(source="plex", canonical_path="/tv/Show/S01E01.mkv"),
         ],
         ids=["dedicated-url", "vendor"],
