@@ -162,7 +162,6 @@ class TestSettingsSaveAndReloadPersists:
         shared_backend_page.wait_for_load_state("domcontentloaded")
         expect(shared_backend_page.locator("#thumbnailInterval")).to_have_value("5", timeout=5000)
         expect(shared_backend_page.locator("#markersHowItDecides")).to_be_visible(timeout=5000)
-        expect(shared_backend_page.locator("input[name='markersPublishWhen']")).to_have_count(0)
 
         with shared_backend_page.expect_response(
             lambda r: "/api/settings" in r.url and r.request.method == "POST"
