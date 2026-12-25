@@ -27,7 +27,7 @@ from media_preview_generator.jobs.orchestrator import (
 )
 
 
-def _full_scan_config(server_id_filter: str | None = None):
+def _full_scan_config(tmp_path, server_id_filter: str | None = None):
     """Bare config that satisfies ``run_processing``'s preconditions for a
     legitimate full library scan (no webhook markers, Plex configured)."""
     return SimpleNamespace(
@@ -39,7 +39,7 @@ def _full_scan_config(server_id_filter: str | None = None):
         plex_library_ids=None,
         gpu_threads=0,
         cpu_threads=1,
-        working_tmp_folder="/tmp/test-multi-plex-routing-nonexistent",
+        working_tmp_folder=str(tmp_path / "work"),
     )
 
 
@@ -102,20 +102,39 @@ class TestShouldUseMultiServerFullScan:
                 True,
                 id="pin-to-unknown-id",
             ),
+            pytest.param(
+                [("plex-a", "plex", True), ("emby-1", "emby", True)],
+                None,
+                True,
+                id="plex-plus-emby",
+            ),
+            # With the other server switched off, the pin is the only reason left to leave the Plex-only path.
+            pytest.param(
+                [("plex-a", "plex", True), ("emby-1", "emby", False)],
+                "emby-1",
+                True,
+                id="pin-to-disabled-emby",
+            ),
+            pytest.param(
+                [("plex-a", "plex", True), ("jf-1", "jellyfin", False)],
+                "jf-1",
+                True,
+                id="pin-to-disabled-jellyfin",
+            ),
         ],
     )
-    def test_gate_matrix(self, servers, pin, expected):
+    def test_gate_matrix(self, tmp_path, servers, pin, expected):
         entries = [{"id": sid, "type": stype, "enabled": enabled} for sid, stype, enabled in servers]
         with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
             mock_sm.return_value.get.return_value = entries
-            config = _full_scan_config(server_id_filter=pin)
+            config = _full_scan_config(tmp_path, server_id_filter=pin)
             assert _should_use_multi_server_full_scan(config) is expected
 
-    def test_a_multi_server_pick_uses_the_multi_server_path_with_one_server_enabled(self):
+    def test_a_multi_server_pick_uses_the_multi_server_path_with_one_server_enabled(self, tmp_path):
         """A server disabled since the job was made must not send it down the Plex-only path (every Plex library)."""
         with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
             mock_sm.return_value.get.return_value = [{"id": "plex-a", "type": "plex", "enabled": True}]
-            config = _full_scan_config()
+            config = _full_scan_config(tmp_path)
             config.library_ids_by_server = {"plex-a": ["1"], "jf-1": ["abc"]}
             assert _should_use_multi_server_full_scan(config) is True
 
@@ -127,13 +146,13 @@ class TestRunProcessingRoutesMultiPlex:
     bug-blind (the legacy path could be called with the wrong pin and
     the test would still pass)."""
 
-    def test_multi_plex_pin_calls_multi_server_with_pin(self):
+    def test_multi_plex_pin_calls_multi_server_with_pin(self, tmp_path):
         """The full chain: 2-Plex install + Plex pin → dispatch hits
         ``_run_full_scan_multi_server`` with ``server_id_filter`` set to
         the pin. The legacy ``_run_plex_full_scan_phase`` must NOT be
         called — that path's enumerator picks ``media_servers[0]`` and
         the second Plex would never be scanned."""
-        config = _full_scan_config(server_id_filter="plex-b")
+        config = _full_scan_config(tmp_path, server_id_filter="plex-b")
         with (
             patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm,
             patch(
@@ -156,12 +175,12 @@ class TestRunProcessingRoutesMultiPlex:
         # gets all the way down to the enumerator's filter.
         assert mock_multi.call_args.kwargs.get("server_id_filter") == "plex-b"
 
-    def test_single_plex_pin_still_uses_legacy_path(self):
+    def test_single_plex_pin_still_uses_legacy_path(self, tmp_path):
         """Control: single-Plex installs keep using the legacy path so
         no callback wiring is silently lost. The pin matches the only
         Plex configured, so the legacy enumerator's first-Plex-wins
         semantics happen to do the right thing here."""
-        config = _full_scan_config(server_id_filter="plex-only")
+        config = _full_scan_config(tmp_path, server_id_filter="plex-only")
         with (
             patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm,
             patch("media_preview_generator.jobs.orchestrator._run_full_scan_multi_server") as mock_multi,
