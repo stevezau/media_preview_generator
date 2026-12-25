@@ -1696,7 +1696,8 @@ class NodeRegistry:
                 **outcome,
             )
         temp = worker.get("temp") if isinstance(worker, dict) else None
-        temp_problem = temp.get("problem") if isinstance(temp, dict) else None
+        temp = temp if isinstance(temp, dict) else {}
+        temp_problem = temp.get("problem")
         if protocol.ROLE_WORKER in roles and isinstance(temp_problem, str) and temp_problem.strip():
             # The node refuses every start while it can't make a task folder there.
             said = temp_problem.strip()[:TEMP_PROBLEM_MAX]

@@ -306,7 +306,7 @@ class QueueDepthWarnings(logging.Filter):
             return True
 
 
-def _exclusive_sockets(host: str, port: int) -> list[socket.socket]:
+def _exclusive_sockets(host: str, port: int, exclusive: int) -> list[socket.socket]:
     """Sockets no other program can bind beside, one per address ``host`` names (as waitress would bind them itself).
 
     The option can't be added to a server waitress has made: it binds in its constructor.
@@ -323,7 +323,7 @@ def _exclusive_sockets(host: str, port: int) -> list[socket.socket]:
             sockets.append(listener)
             if family == socket.AF_INET6:
                 listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-            listener.setsockopt(socket.SOL_SOCKET, _SO_EXCLUSIVEADDRUSE, 1)
+            listener.setsockopt(socket.SOL_SOCKET, exclusive, 1)
             listener.bind(address)
     except OSError:
         for listener in sockets:
@@ -362,7 +362,7 @@ def create_node_server(app: Any, *, host: str, port: int, threads: int, ident: s
     listen_map: dict = {}
     listen: dict[str, Any] = {"host": host, "port": port}
     if _SO_EXCLUSIVEADDRUSE is not None:
-        listen = {"sockets": _exclusive_sockets(host, port)}
+        listen = {"sockets": _exclusive_sockets(host, port, _SO_EXCLUSIVEADDRUSE)}
     server = create_server(
         app,
         map=listen_map,
