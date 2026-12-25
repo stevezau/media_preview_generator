@@ -25,6 +25,7 @@ from typing import Any
 import requests
 import urllib3
 
+from ..utils import redact_secrets
 from ._mediabrowser_auth import (
     _AUTH_DEVICE_ID,
     MediaBrowserAuthResult,
@@ -120,13 +121,13 @@ def _quick_connect_request(
     except requests.exceptions.ConnectionError as exc:
         return None, unreachable_message("Jellyfin", base_url, exc)
     except requests.RequestException as exc:
-        return None, f"Couldn't contact Jellyfin: {exc}"
+        return None, redact_secrets(f"Couldn't contact Jellyfin: {exc}")
 
     status = response.status_code
     if status in refusals:
         return None, refusals[status]
     if status >= 400:
-        body = response.text[:200]
+        body = redact_secrets(response.text)[:200]
         return None, f"Jellyfin returned HTTP {status}: {body}" if body else f"Jellyfin returned HTTP {status}"
 
     try:

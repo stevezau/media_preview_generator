@@ -417,7 +417,7 @@ class JellyfinServer(EmbyishHealthClient):
             )
         except NO_ANSWER_ERRORS as exc:
             # The public search would hit the same server and wait out a second timeout.
-            raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
+            raise ServerNoAnswerError(redact_secrets(f"{type(exc).__name__}: {exc}")) from exc
         except Exception as exc:
             # Any other exception (HTTPError, JSON decode errors, etc.)
             # is plugin-specific and the base resolver may still find

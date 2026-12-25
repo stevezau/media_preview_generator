@@ -31,6 +31,7 @@ from ..markers.external_ids import ORDER_UNKNOWN, is_season_folder
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..search import SearchQuery
 from ..search.rank import filter_and_rank
+from ..utils import redact_secrets
 from ._mediabrowser_auth import _AUTH_DEVICE_ID, mediabrowser_authorization_header
 from .base import (
     NO_ANSWER_ERRORS,
@@ -307,13 +308,13 @@ class EmbyApiClient(MediaServer):
         try:
             response = self._request("GET", "/ScheduledTasks", params={"IsHidden": "false"})
         except Exception as exc:
-            return missing(f"{type(exc).__name__}: {exc}"[:200])
+            return missing(redact_secrets(f"{type(exc).__name__}: {exc}")[:200])
         if response.status_code != 200:
             return missing(f"HTTP {response.status_code}")
         try:
             payload = response.json()
         except (ValueError, TypeError) as exc:
-            return missing(f"bad JSON: {exc}"[:200])
+            return missing(redact_secrets(f"bad JSON: {exc}")[:200])
         if not isinstance(payload, list):
             return missing("unexpected /ScheduledTasks shape")
         for task in payload:
@@ -367,11 +368,11 @@ class EmbyApiClient(MediaServer):
                 json_body=triggers,
             )
         except Exception as exc:
-            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
+            return {"ok": False, "error": redact_secrets(f"{type(exc).__name__}: {exc}")[:200]}
         if response.status_code not in (200, 204):
             return {
                 "ok": False,
-                "error": f"HTTP {response.status_code}: {response.text[:200] if response.text else ''}",
+                "error": f"HTTP {response.status_code}: {redact_secrets(response.text)[:200]}",
             }
         return {"ok": True, "error": ""}
 
@@ -442,7 +443,7 @@ class EmbyApiClient(MediaServer):
                 msg = f"{self.vendor_name} returned HTTP {status}"
             return ConnectionResult(ok=False, message=msg)
         except (ValueError, requests.RequestException) as exc:
-            return ConnectionResult(ok=False, message=f"Couldn't test the connection: {exc}")
+            return ConnectionResult(ok=False, message=redact_secrets(f"Couldn't test the connection: {exc}"))
 
     def _trigger_path_deleted(self, server_view_path: str) -> None:
         """Tell the server a previously-imported file is gone.
@@ -476,7 +477,7 @@ class EmbyApiClient(MediaServer):
             return str(data.get("Version") or ""), ""
         except Exception as exc:
             logger.debug("Version probe failed for {!r}: {}", self.name, exc)
-            return "", f"Could not read /System/Info: {exc}"
+            return "", redact_secrets(f"Could not read /System/Info: {exc}")
 
     def _virtual_folders(self) -> list[dict]:
         """Every library as ``/Library/VirtualFolders`` lists it.
@@ -526,9 +527,9 @@ class EmbyApiClient(MediaServer):
         try:
             folders = self._video_library_folders()
         except _VirtualFoldersShapeError as exc:
-            return {"_global": str(exc)}
+            return {"_global": redact_secrets(str(exc))}
         except Exception as exc:
-            return {"_global": f"failed to fetch libraries: {exc}"}
+            return {"_global": redact_secrets(f"failed to fetch libraries: {exc}")}
 
         results: dict[str, str] = {}
         for lib_id, raw in folders:
@@ -553,9 +554,9 @@ class EmbyApiClient(MediaServer):
                     self.vendor_name,
                     lib_id,
                     self.name,
-                    exc,
+                    redact_secrets(str(exc)),
                 )
-                outcome = f"error: {exc}"
+                outcome = redact_secrets(f"error: {exc}")
             for key in keys:
                 results[key] = outcome
         return results
@@ -1397,7 +1398,7 @@ class EmbyApiClient(MediaServer):
             # everything else, so this alone doesn't mean the server is gone.
             logger.debug("{} reverse-lookup search timed out for {}: {}", self.vendor_name, remote_path, exc)
         except NO_ANSWER_ERRORS as exc:
-            raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
+            raise ServerNoAnswerError(redact_secrets(f"{type(exc).__name__}: {exc}")) from exc
         except Exception as exc:
             logger.debug("{} reverse-lookup search failed for {}: {}", self.vendor_name, remote_path, exc)
 
@@ -1415,7 +1416,7 @@ class EmbyApiClient(MediaServer):
         try:
             return self._match_path(self.iter_items(pass2_params), wanted)
         except NO_ANSWER_ERRORS as exc:
-            raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
+            raise ServerNoAnswerError(redact_secrets(f"{type(exc).__name__}: {exc}")) from exc
         except Exception as exc:
             logger.debug("{} reverse-lookup enumerate failed for {}: {}", self.vendor_name, remote_path, exc)
             return None
@@ -1525,7 +1526,7 @@ class EmbyApiClient(MediaServer):
             candidates = body.get("Items") or []
             total = body.get("TotalRecordCount")
         except NO_ANSWER_ERRORS as exc:
-            raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
+            raise ServerNoAnswerError(redact_secrets(f"{type(exc).__name__}: {exc}")) from exc
         except Exception as exc:
             logger.debug(
                 "{} pass-0 NameStartsWith failed for {!r}: {}: falling back",
@@ -1571,7 +1572,7 @@ class EmbyApiClient(MediaServer):
                 ep_response.raise_for_status()
                 episodes = ep_response.json().get("Items") or []
             except NO_ANSWER_ERRORS as exc:
-                raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
+                raise ServerNoAnswerError(redact_secrets(f"{type(exc).__name__}: {exc}")) from exc
             except Exception as exc:
                 logger.debug(
                     "{} pass-0 episode enumerate for series {} failed: {}: trying next candidate",
