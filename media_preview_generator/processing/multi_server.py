@@ -325,9 +325,9 @@ def cleanup_orphaned_outputs(
                 # A Mac or ZFS disk can list the video's name decomposed and its preview's composed.
                 if unicodedata.normalize("NFC", adapter.source_stem(orphan)) in live_composed:
                     continue
-                for path in _remove_own(adapter, orphan):
-                    removed.append(path)
-                    logger.info("Cleanup: removed the preview {} (its video is gone)", path)
+                for gone in _remove_own(adapter, orphan):
+                    removed.append(gone)
+                    logger.info("Cleanup: removed the preview {} (its video is gone)", gone)
         except OSError as exc:
             logger.warning("Cleanup: couldn't look for leftover previews in {}: {}", media_dir, exc)
 
@@ -393,10 +393,10 @@ def _remove_previews_of_deleted(
                     # Other orphans of the folder are the sweep's business, where the sweep runs.
                     if _name_key(adapter.source_stem(orphan)) != name:
                         continue
-                    for path in _remove_own(adapter, orphan):
-                        removed.append(path)
+                    for gone in _remove_own(adapter, orphan):
+                        removed.append(gone)
                         logger.info(
-                            "Cleanup: removed the old preview {} (Radarr or Sonarr replaced {!r})", path, deleted_path
+                            "Cleanup: removed the old preview {} (Radarr or Sonarr replaced {!r})", gone, deleted_path
                         )
             except OSError as exc:
                 logger.warning("Cleanup: couldn't remove the old previews of {!r}: {}", deleted_path, exc)
