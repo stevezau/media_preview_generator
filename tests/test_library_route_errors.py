@@ -162,3 +162,39 @@ class TestAllConfiguredServers:
 
         assert body["libraries"][0]["display_type"] == label
         assert "errors" not in body
+
+
+class TestOneConfiguredServer:
+    def _ask(self, client, server_id: str, *, failure: Exception | None = None):
+        _servers("one")
+        server = MagicMock()
+        server.list_libraries.return_value = [Library(id="1", name="L", enabled=True, kind="movies", remote_paths=())]
+        server.list_libraries.side_effect = failure
+        registry = MagicMock()
+        registry.get.return_value = server
+        with patch("media_preview_generator.servers.ServerRegistry.from_settings", return_value=registry):
+            return client.get(f"/api/libraries?server_id={server_id}", headers=AUTH)
+
+    def test_lists_its_libraries(self, client):
+        resp = self._ask(client, "one")
+
+        assert resp.status_code == 200
+        assert [(row["server_id"], row["name"]) for row in resp.get_json()["libraries"]] == [("one", "L")]
+
+    def test_unknown_server_is_404(self, client):
+        resp = self._ask(client, "nope")
+
+        assert (resp.status_code, resp.get_json()["libraries"]) == (404, [])
+
+    def test_disabled_server_has_no_libraries(self, client):
+        get_settings_manager().set("media_servers", [{"id": "off", "type": "emby", "enabled": False}])
+
+        resp = client.get("/api/libraries?server_id=off", headers=AUTH)
+
+        assert (resp.status_code, resp.get_json()) == (200, {"libraries": []})
+
+    def test_failing_server_is_502_with_the_reason(self, client):
+        resp = self._ask(client, "one", failure=requests.exceptions.ConnectionError("refused"))
+
+        assert resp.status_code == 502
+        assert "refused" in resp.get_json()["error"]
