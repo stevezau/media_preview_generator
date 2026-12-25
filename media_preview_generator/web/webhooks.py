@@ -1465,7 +1465,8 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str, *more
     def _run() -> None:
         job_manager = get_job_manager()
         try:
-            from ..jobs.orchestrator import _resolve_webhook_path_to_canonical
+            from ..jobs.orchestrator import _other_local_forms, _resolve_webhook_path_to_canonical
+            from ..servers.ownership import find_owning_servers
             from ..servers.registry import ServerRegistry
 
             settings = get_settings_manager()
@@ -1479,6 +1480,13 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str, *more
                 canonical_path, matches = _resolve_webhook_path_to_canonical(
                     webhook_path, configs, log_resolution=False
                 )
+                # A server that sees the file under another local mount gets its own form of it.
+                local_paths = {match.server_id: canonical_path for match in matches}
+                covered = {match.server_id for match in find_owning_servers(canonical_path, configs)}
+                for form in _other_local_forms(webhook_path, canonical_path, configs):
+                    for owner in find_owning_servers(form, configs):
+                        if owner.server_id not in covered:
+                            local_paths[owner.server_id] = form
                 if server_id_filter:
                     matches = [m for m in matches if m.server_id == server_id_filter]
                 if not matches:
@@ -1491,21 +1499,22 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str, *more
                     server = registry.get(match.server_id)
                     if server is None:
                         continue
+                    local_path = local_paths[match.server_id]
                     try:
-                        server.trigger_refresh(item_id=None, remote_path=canonical_path)
+                        server.trigger_refresh(item_id=None, remote_path=local_path)
                         job_manager.add_log(
                             job_id,
-                            f"INFO - Early library refresh sent to {server.name} for {canonical_path}",
+                            f"INFO - Early library refresh sent to {server.name} for {local_path}",
                         )
                     except Exception as exc:
                         job_manager.add_log(
                             job_id,
-                            f"WARNING - Early library refresh on {server.name} failed for {canonical_path}: {exc}",
+                            f"WARNING - Early library refresh on {server.name} failed for {local_path}: {exc}",
                         )
                         logger.debug(
                             "Early scan-nudge failed on {} for {}: {}",
                             server.name,
-                            canonical_path,
+                            local_path,
                             exc,
                         )
         except Exception as exc:

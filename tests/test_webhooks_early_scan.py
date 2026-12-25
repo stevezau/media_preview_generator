@@ -19,6 +19,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.servers.registry import saved_server_configs
+
 pytest_plugins = ["tests.webhook_fixtures"]
 pytestmark = pytest.mark.usefixtures("clean_webhook_state", "previews_on_for_every_path")
 
@@ -195,6 +197,44 @@ def test_kick_early_scan_logs_when_no_owners(mock_job_mgr, mock_settings):
 
     log_calls = mock_job_mgr.return_value.add_log.call_args_list
     assert any("INFO - Early library refresh: no configured server owns" in c.args[1] for c in log_calls), log_calls
+
+
+@pytest.mark.parametrize("pin", [None, "emby-1"])
+@patch("media_preview_generator.web.webhooks.get_settings_manager")
+@patch("media_preview_generator.web.webhooks.get_job_manager")
+def test_kick_early_scan_gives_each_server_the_file_under_its_own_mount(mock_job_mgr, mock_settings, pin, tmp_path):
+    from media_preview_generator.web import webhooks as wh
+
+    servers, entries = {}, []
+    for server_id, kind in (("plex-1", "plex"), ("emby-1", "emby")):
+        mount = tmp_path / server_id
+        mount.mkdir()
+        (mount / "x.mkv").write_bytes(b"")
+        servers[server_id] = MagicMock()
+        servers[server_id].name = server_id
+        entries.append(
+            {
+                "id": server_id,
+                "type": kind,
+                "libraries": [{"id": "1", "name": "Movies", "remote_paths": [str(mount)]}],
+                "path_mappings": [{"remote_prefix": "/srv", "local_prefix": str(mount), "webhook_prefixes": ["/data"]}],
+            }
+        )
+    registry = MagicMock()
+    registry.configs.return_value = saved_server_configs(entries)
+    registry.get.side_effect = servers.get
+
+    with patch("media_preview_generator.servers.registry.ServerRegistry.from_settings", return_value=registry):
+        wh._kick_early_scan("/data/x.mkv", server_id_filter=pin, job_id="job-mounts")
+        _drain_thread("early-scan-")
+
+    for server_id, server in servers.items():
+        if pin in (None, server_id):
+            server.trigger_refresh.assert_called_once_with(
+                item_id=None, remote_path=str(tmp_path / server_id / "x.mkv")
+            )
+        else:
+            server.trigger_refresh.assert_not_called()
 
 
 @patch("media_preview_generator.web.webhooks.get_settings_manager")
