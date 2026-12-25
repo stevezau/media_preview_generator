@@ -118,20 +118,30 @@ class TestTally:
 
         assert snapshot == {"intro": {"skipdb": 1}}
 
-    def test_adds_from_many_threads_are_all_counted(self):
+    def test_a_second_add_waits_for_the_one_in_progress(self):
+        """Many threads adding at once never interleave by chance, so the first add is held open instead."""
         tally = DecidedByTally()
+        adding, finish = threading.Event(), threading.Event()
 
-        def add_many():
-            for _ in range(500):
-                tally.add({T.INTRO: "chapters", T.CREDITS: "credits_text"})
+        class _HeldOpen(dict):
+            def items(self):
+                adding.set()
+                finish.wait(5)
+                return super().items()
 
-        threads = [threading.Thread(target=add_many) for _ in range(8)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        first = threading.Thread(target=tally.add, args=(_HeldOpen({T.INTRO: "chapters"}),))
+        second = threading.Thread(target=tally.add, args=({T.INTRO: "chapters"},))
+        first.start()
+        assert adding.wait(5)
+        second.start()
+        second.join(0.2)
+        waited = second.is_alive()
+        finish.set()
+        first.join(5)
+        second.join(5)
 
-        assert tally.snapshot() == {"intro": {"chapters": 4000}, "credits": {"credits_text": 4000}}
+        assert waited
+        assert tally.snapshot() == {"intro": {"chapters": 2}}
 
 
 class TestStoredGroups:
