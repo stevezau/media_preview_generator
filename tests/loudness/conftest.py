@@ -3,45 +3,43 @@
 import io
 import json
 import sqlite3
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 from xml.etree import ElementTree as ET
 
 import pytest
 
-from media_preview_generator.audio_jobs import runner as audio_runner
-from media_preview_generator.jobs.dispatcher import JobDispatcher
-from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.loudness import job
-from media_preview_generator.markers import job_runner as shared_runner
 from media_preview_generator.markers.publishers import plex_db as shared_db
 from media_preview_generator.output.plex_hash import calculate_plex_hash
-from media_preview_generator.servers.base import Library, ServerConfig, ServerType
-from media_preview_generator.servers.registry import ServerRegistry
-from media_preview_generator.web import jobs
-from media_preview_generator.web.job_gate import JobGate
-from media_preview_generator.web.jobs import Job, JobManager
+from media_preview_generator.web.jobs import Job
+from tests.audio_jobs import lifecycle as audio_lifecycle
+from tests.audio_jobs.lifecycle import AudioLifecycle, lifecycle_env, wire_audio_job
 from tests.markers.conftest import app, client  # noqa: F401 - fixtures
 
 from .test_plex_db import FIELDS, FIX, PLEX_ITEM_TRIGGERS
 
+_REAL_POPEN = subprocess.Popen
 
-@dataclass
-class Lifecycle:
+
+@dataclass(kw_only=True)
+class Lifecycle(AudioLifecycle):
     """Temporary Plex storage; only the Plex/FFmpeg external boundaries are simulated."""
 
-    manager: JobManager
-    dispatcher: JobDispatcher
+    kind: ClassVar[str] = "loudness"
+    library_name: ClassVar[str] = "Loudness lifecycle"
+
     database: Path
-    media: Path
-    settings: dict = field(default_factory=lambda: {"webhook_retry_count": 1, "webhook_retry_delay": 10})
-    api_ready: bool = False
-    verified_paths: set[str] = field(default_factory=set)
     identity_unavailable: bool = False
+    verified_paths: set[str] = field(default_factory=set)
     corrupt: set[tuple[str, int]] = field(default_factory=set)
     interrupt_publication: set[tuple[str, int]] = field(default_factory=set)
-    analyses: list[tuple[str, int]] = field(default_factory=list)
+
+    def run_job(self, job_id: str) -> None:
+        job.run_loudness_job(job_id)
 
     def add_file(self, name: str, *, tracks: int = 1) -> str:
         path = self.media / name
@@ -94,7 +92,11 @@ class Lifecycle:
                     ET.SubElement(part, "Stream", **attrs)
         return root
 
-    def popen(self, command: list[str], **kwargs: object) -> SimpleNamespace:
+    def popen(self, command: list[str], **kwargs: object):
+        # Patching Popen reaches the whole process: what isn't the analysis (the app in Docker asks ``setpriv``
+        # whether it can be used) really runs.
+        if "-i" not in command:
+            return _REAL_POPEN(command, **kwargs)
         source = command[command.index("-i") + 1]
         indices = [int(command[index + 1].split(":")[1]) for index, arg in enumerate(command) if arg == "-map"]
         targets = [(source, index) for index in indices]
@@ -119,32 +121,12 @@ class Lifecycle:
             wait=lambda **kw: 0,
         )
 
-    def start(self, paths: list[str]) -> Job:
-        parent = self.manager.create_job(
-            library_name="Loudness lifecycle",
-            kind="loudness",
-            priority=2,
-            config={"kind": "loudness", "source": "manual", "file_paths": paths, "server_id": "plex"},
-        )
-        job.run_loudness_job(parent.id)
-        return parent
-
-    def children(self, parent: Job) -> list[Job]:
-        return [entry for entry in self.manager._jobs.values() if entry.config.get("parent_job_id") == parent.id]
-
-    def retry(self, child: Job) -> None:
-        self.manager.merge_job_config(child.id, {"retry_not_before": "2000-01-01T00:00:00+00:00"})
-        job.run_loudness_job(child.id)
-
     def rows(self, parent: Job) -> dict[str, dict]:
         return {row["file"]: row for row in self.manager.get_file_results(parent.id, dedup_by_path=True)}
 
 
 @pytest.fixture
 def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
-    media = tmp_path / "media"
-    media.mkdir()
     folder = tmp_path / "Plex Media Server"
     database = Path(shared_db.plex_db_path(str(folder)))
     database.parent.mkdir(parents=True)
@@ -152,56 +134,19 @@ def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     with sqlite3.connect(database) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript((FIX / "plex_schema_1_43.sql").read_text() + PLEX_ITEM_TRIGGERS)
-    manager = JobManager(config_dir=str(tmp_path))
-    dispatcher = JobDispatcher(WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
-    env = Lifecycle(manager, dispatcher, database, media)
-    config = SimpleNamespace(
-        cpu_threads=1,
-        gpu_threads=0,
-        scan_workers=1,
-        ffmpeg_path="ffmpeg",
-        regenerate_thumbnails=False,
-        server_id_filter=None,
-    )
-    cfg = ServerConfig(
-        id="plex",
-        name="Plex",
-        type=ServerType.PLEX,
-        enabled=True,
-        url="http://plex.invalid",
-        auth={},
-        libraries=[Library(id="1", name="Movies", remote_paths=(str(media),), kind="movie", enabled=True)],
-        output={"plex_config_folder": str(folder)},
-        loudness={"enabled": True, "library_ids": None},
-    )
-    registry = ServerRegistry()
-    registry._configs = {cfg.id: cfg}
-    registry._servers = {cfg.id: SimpleNamespace(_connect=lambda: SimpleNamespace(query=env.query))}
-    settings = SimpleNamespace(processing_paused=False, get=lambda key, default=None: env.settings.get(key, default))
-    gate = JobGate()
-    monkeypatch.setattr(job, "get_settings_manager", lambda: settings)
-    for module in (audio_runner, shared_runner):
-        monkeypatch.setattr(module, "get_job_manager", lambda: manager)
-        monkeypatch.setattr(module, "get_settings_manager", lambda: settings)
-        monkeypatch.setattr(module, "get_job_gate", lambda: gate)
-    monkeypatch.setattr(jobs, "get_job_manager", lambda: manager)
-    monkeypatch.setattr(audio_runner, "load_config", lambda: config)
-    monkeypatch.setattr(audio_runner, "_build_multi_server_registry", lambda: registry)
-    monkeypatch.setattr(audio_runner, "fit_pool_to_settings", lambda *args: None)
-    monkeypatch.setattr(audio_runner, "_build_selected_gpus", lambda *args, **kwargs: [])
-    monkeypatch.setattr(audio_runner, "get_or_create_dispatcher", lambda *args: dispatcher)
-    # Persist the real retry job, but advance its stored due time and run its runner explicitly in each test.
-    monkeypatch.setattr(job, "start_loudness_job_async", lambda *args, **kwargs: None)
-    monkeypatch.setattr(shared_db, "shm_lock_held_elsewhere", lambda *args, **kwargs: True)
-    monkeypatch.setattr(job.analyze.subprocess, "Popen", env.popen)
-    try:
+    with lifecycle_env(Lifecycle, tmp_path, monkeypatch, database=database) as env:
+        settings = wire_audio_job(
+            env,
+            monkeypatch,
+            job,
+            SimpleNamespace(_connect=lambda: SimpleNamespace(query=env.query)),
+            output={"plex_config_folder": str(folder)},
+            loudness={"enabled": True, "library_ids": None},
+        )
+        monkeypatch.setattr(job, "get_settings_manager", lambda: settings)
+        monkeypatch.setattr(shared_db, "shm_lock_held_elsewhere", lambda *args, **kwargs: True)
+        monkeypatch.setattr(job.analyze.subprocess, "Popen", env.popen)
         yield env
-    finally:
-        dispatcher.shutdown()
-        manager.close()
 
 
-@pytest.fixture
-def crash_keeps_ledger(monkeypatch):
-    """Tests that re-run a finished job to stand in for a crash: a real crash never reaches the ledger cleanup."""
-    monkeypatch.setattr(audio_runner, "delete_ledger", lambda *args: None)
+crash_keeps_ledger = audio_lifecycle.crash_keeps_ledger
