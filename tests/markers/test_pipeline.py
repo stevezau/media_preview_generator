@@ -1582,7 +1582,7 @@ class TestBudgetExhaustedJobWarning:
         _run(ctx, media, {"plex-1": ready_publisher()})
         assert pipeline.budget_exhausted_warnings(ctx) == [
             "TheIntroDB's daily lookup limit was reached: 1 file was checked without it. "
-            "Run Find markers again manually or with a schedule after it resets "
+            "Run an Intro & Credits job again after it resets, or let its schedule do it "
             "(or add a TheIntroDB API key for a higher limit)."
         ]
 
@@ -1595,7 +1595,7 @@ class TestBudgetExhaustedJobWarning:
             _run(ctx, p, {"plex-1": ready_publisher()})
         assert pipeline.budget_exhausted_warnings(ctx) == [
             "TheIntroDB's daily lookup limit was reached: 3 files were checked without it. "
-            "Run Find markers again manually or with a schedule after it resets "
+            "Run an Intro & Credits job again after it resets, or let its schedule do it "
             "(or add a TheIntroDB API key for a higher limit)."
         ]
 
@@ -1612,7 +1612,7 @@ class TestBudgetExhaustedJobWarning:
         _run(ctx, media, {"plex-1": ready_publisher()})
         with patch.object(pipeline, "get_limiter", return_value=MagicMock(resets_at=lambda: reset)):
             warning = pipeline.budget_exhausted_warnings(ctx)[0]
-        assert f"with a schedule {expected} (or add a TheIntroDB API key" in warning
+        assert f"job again {expected}, or let its schedule do it (or add a TheIntroDB API key" in warning
 
     def test_a_file_detected_again_after_it_changed_counts_once(self, store, media):
         reg = _registry(media, ServerType.PLEX)
@@ -1657,8 +1657,8 @@ class TestBudgetExhaustedJobWarning:
         assert "API key" not in warnings[0]
         assert warnings[1].startswith("SkipDB's daily lookup limit was reached: 1 file")
         assert "API key" not in warnings[1]
-        assert warnings[0].endswith("Run Find markers again manually or with a schedule after it resets.")
-        assert warnings[1].endswith("Run Find markers again manually or with a schedule after it resets.")
+        assert warnings[0].endswith("Run an Intro & Credits job again after it resets, or let its schedule do it.")
+        assert warnings[1].endswith("Run an Intro & Credits job again after it resets, or let its schedule do it.")
         assert warnings[2].startswith("TheIntroDB's daily lookup limit was reached: 1 file")
         assert "add a TheIntroDB API key for a higher limit" in warnings[2]
 

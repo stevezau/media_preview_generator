@@ -153,7 +153,7 @@ _USER_FACING_NOTES: dict[int, str] = {
     20: (
         "Intro & Credits no longer has a Needs review list. When it can't confirm an intro or credits from "
         "your own file, it writes nothing, and you can still add or adjust one in the Inspector. Files that "
-        "were waiting there are checked again by your next Find markers job, reusing saved answers."
+        "were waiting there are checked again by your next Intro & Credits job, reusing saved answers."
     ),
     21: "Your worker counts are now worker groups. Your hours and pauses are kept.",
     22: "Worker groups can now include several devices. Your existing groups are unchanged.",
@@ -1825,7 +1825,7 @@ def _migrate_to_v20(sm) -> list:
     """Tell an install with Intro & Credits on that the Needs review list is gone.
 
     Needs review is gone: every marker type ends decided or with nothing found. Existing rows are decided again on
-    the next manual or scheduled Find markers run. Until then the old row reads as nothing found (``store._status``).
+    the next manual or scheduled Intro & Credits job. Until then the old row reads as nothing found (``store._status``).
 
     Runs once, gated on ``_schema_version``.
 
@@ -1837,7 +1837,9 @@ def _migrate_to_v20(sm) -> list:
     """
     if not _intro_credits_on_any_server(sm):
         return []
-    return ["v20: removed Needs review; run Find markers manually or with a schedule to decide those files again"]
+    return [
+        "v20: removed Needs review; run an Intro & Credits job, by hand or on a schedule, to decide those files again"
+    ]
 
 
 def _detect_gpus_for_upgrade(lost: str) -> list[dict] | None:

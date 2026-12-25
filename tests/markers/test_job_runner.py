@@ -3082,8 +3082,8 @@ class TestBudgetExhaustedCompletionWarning:
 
     _TIDB_WARNING = (
         "TheIntroDB's daily lookup limit was reached: 39 files were checked without it. "
-        "Run Find markers again manually or with a schedule after it resets at 2026-12-11 14:32 UTC (or add a "
-        "TheIntroDB API key for a higher limit)."
+        "Run an Intro & Credits job again after it resets at 2026-12-11 14:32 UTC, or let its schedule do it (or add "
+        "a TheIntroDB API key for a higher limit)."
     )
 
     def test_the_jobs_warning_includes_it(self, env, monkeypatch):
