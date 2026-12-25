@@ -80,7 +80,8 @@ Inside `media_preview_generator/`:
 - `plex_client.py` (Plex API with `retry_plex_call`), `bif_reader.py` (BIF parsing for the web viewer),
   `utils.py` (`sanitize_path`, `is_docker_environment`), `version_check.py`, `release_notes.py` (What's New),
   `logging_config.py`.
-- Jobs and scheduling: `job_kinds.py` (the contract for job types other than previews), `worker_groups.py`,
+- Jobs and scheduling: `job_kinds.py` (the contract for job types other than previews),
+  `job_sources.py` (what started a job: its names, and whether a sender listed its files), `worker_groups.py`,
   `quiet_hours.py`, `join_delay.py`, `scan_filters.py`, `shutdown.py`.
 - Small shared modules, kept free of app imports where a Plex database node loads them: `bounded_process.py` (run a
   child process without waiting on it without limit), `ffmpeg_text.py` (reading FFmpeg's stderr),

@@ -1477,7 +1477,7 @@ function _serverBadge(item) {
 }
 
 // The colour and icon of each ``config.source`` (and of the retired ones old history rows still have). Its name is
-// the job's ``source_label`` (web/job_sources.py).
+// the job's ``source_label`` (job_sources.py).
 const TRIGGER_SOURCES = {
     radarr:      { cls: 'bg-warning text-dark', icon: 'film' },
     sonarr:      { cls: 'bg-info text-dark', icon: 'tv' },

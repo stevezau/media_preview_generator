@@ -11,8 +11,8 @@ from loguru import logger
 
 from ...config import split_library_selectors
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KINDS
+from ...job_sources import source_label, source_words
 from ...markers.external_ids import EPISODE_CODE_RE
-from ...markers.job_sources import source_words
 from ...results_versions.registry import redo_scope
 from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config
 from ..auth import (
@@ -27,7 +27,6 @@ from ..auth import (
 )
 from ..job_details import chain_attempts
 from ..job_scope import resolve_job_server, set_library_scope
-from ..job_sources import source_label
 from ..job_start import failed_unless_started
 from ..jobs import (
     PRIORITY_NORMAL,

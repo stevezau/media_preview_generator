@@ -34,12 +34,12 @@ from ..job_kinds import (
     PRIORITY_NORMAL,
     parse_job_kind,
 )
+from ..job_sources import source_label
 from ..results_versions.registry import REDO_MARKER
 from ..shutdown import is_shutting_down
 from ..sqlite_maintenance import add_missing_columns, ensure_incremental_autovacuum, reclaim_space
 from ..utils import get_config_dir, parse_utc, redact_secrets
 from .job_gate import format_wait_message
-from .job_sources import source_label
 
 # This module's clock, so a test can freeze it without freezing every other thread's.
 _monotonic = time.monotonic
