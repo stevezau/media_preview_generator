@@ -2064,6 +2064,9 @@ response can include `job_id`, `path_count` and `files_preview` (up to 20 file n
 in the batch. The same lists are on the Dashboard job queue (expand a row such as "Sonarr: N files") and on
 **Tools → Webhook activity**.
 
+`server_id`, `server_name` and `server_type` name the server the webhook is pinned to or came from. `server_id` is `"all"`
+for a webhook meant for every server.
+
 ```json
 {
   "events": [
@@ -2075,7 +2078,8 @@ in the batch. The same lists are on the Dashboard job queue (expand a row such a
       "status": "triggered",
       "job_id": "abc-123",
       "path_count": 3,
-      "files_preview": ["S01E01.mkv", "S01E02.mkv", "S01E03.mkv"]
+      "files_preview": ["S01E01.mkv", "S01E02.mkv", "S01E03.mkv"],
+      "server_id": "all"
     }
   ]
 }

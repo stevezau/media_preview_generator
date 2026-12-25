@@ -254,15 +254,17 @@ class TestOtherCauses:
             (nvidia_diagnosis(wsl2=True), "nvidia_wsl2"),
         ],
     )
-    def test_nvidia_cases(self, diag, cause):
+    def test_nvidia_cases(self, diag, cause, monkeypatch):
+        monkeypatch.setattr(vc, "diagnose_nvidia_environment", lambda: diag)
         assert vc.nvidia_cause(diag) == cause
-        check = _only(vc.check_gpus([NVIDIA], SOFTWARE, nvidia_diag=lambda: diag))
+        check = _only(vc.check_gpus([NVIDIA], SOFTWARE))
         assert (check.ok, check.cause) == (False, cause)
         assert check.title and check.why and check.fix
 
-    def test_nvidia_diag_is_read_only_for_nvidia_gpus(self, host):
+    def test_nvidia_diag_is_read_only_for_nvidia_gpus(self, host, monkeypatch):
         calls = []
-        vc.check_gpus([INTEL], SOFTWARE, nvidia_diag=lambda: calls.append(1) or nvidia_diagnosis())
+        monkeypatch.setattr(vc, "diagnose_nvidia_environment", lambda: calls.append(1) or nvidia_diagnosis())
+        vc.check_gpus([INTEL], SOFTWARE)
         assert calls == []
 
     def test_a_cause_comes_from_software_or_nothing_alike(self, host):
@@ -397,7 +399,7 @@ class TestCacheAndLogs:
     def test_one_warning_per_failing_gpu_and_none_for_ready_or_unknown(self, host, monkeypatch):
         ready = vc.VulkanCheck(True, "ready", "Vulkan ready", "Intel", "")
         failing = vc.check_gpus([AMD], SOFTWARE)[0]
-        monkeypatch.setattr(vc, "get_vulkan_checks", lambda gpus, diag=None: [ready, failing, None])
+        monkeypatch.setattr(vc, "get_vulkan_checks", lambda gpus: [ready, failing, None])
         messages = []
         sink = logger.add(lambda m: messages.append(m.record["message"]), level="WARNING")
         try:
@@ -423,7 +425,7 @@ class TestCacheAndLogs:
         monkeypatch.setattr(ffmpeg_capabilities, "log_nvidia_dv5_path", boom)
         monkeypatch.setattr(ffmpeg_capabilities, "dv5_uses_cuda", lambda gpu_type: False)
         failing = vc.VulkanCheck(False, "x", "Title", "Why.", "Fix.")
-        monkeypatch.setattr(vc, "get_vulkan_checks", lambda gpus, diag=None: [failing])
+        monkeypatch.setattr(vc, "get_vulkan_checks", lambda gpus: [failing])
         messages = []
         sink = logger.add(lambda m: messages.append((m.record["level"].name, m.record["message"])), level="DEBUG")
         try:

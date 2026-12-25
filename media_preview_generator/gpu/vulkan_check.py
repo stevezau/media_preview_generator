@@ -16,7 +16,6 @@ import glob
 import os
 import re
 import threading
-from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -440,7 +439,6 @@ def check_gpus(
     probe: VulkanProbeResult,
     *,
     ffmpeg_has_vulkan: bool = True,
-    nvidia_diag: Callable[[], dict[str, Any]] | None = None,
     debug_buffer: str = "",
 ) -> list[VulkanCheck | None]:
     """Decide, per GPU, whether it can use Vulkan and if not why.
@@ -449,8 +447,6 @@ def check_gpus(
         gpus: The detected GPUs (``type``, ``name``, ``device``, ``status``).
         probe: The cached Vulkan probe result.
         ffmpeg_has_vulkan: Whether this FFmpeg build has Vulkan at all.
-        nvidia_diag: Reads the container facts :func:`nvidia_cause` needs (:func:`diagnose_nvidia_environment` when
-            not given); called only when an NVIDIA GPU needs it.
         debug_buffer: The loader's debug capture, for its own failing line.
 
     Returns:
@@ -483,7 +479,7 @@ def check_gpus(
                 )
             )
         elif vendor == "NVIDIA":
-            cause = nvidia_cause((nvidia_diag or diagnose_nvidia_environment)())
+            cause = nvidia_cause(diagnose_nvidia_environment())
             title, why, fix = _NVIDIA_CHECKS[cause]
             checks.append(_unless_unfinished(VulkanCheck(False, cause, title, why, fix, {}), probe))
         else:
@@ -508,9 +504,7 @@ def clear_vulkan_check_cache() -> None:
         _generation += 1
 
 
-def get_vulkan_checks(
-    gpus: list[dict[str, Any]], nvidia_diag: Callable[[], dict[str, Any]] | None = None
-) -> list[VulkanCheck | None]:
+def get_vulkan_checks(gpus: list[dict[str, Any]]) -> list[VulkanCheck | None]:
     """The cached per-GPU Vulkan checks for these GPUs (see :func:`check_gpus`).
 
     Cached per (probe device, GPU device list) since the container's devices and kernel don't change while it runs. An
@@ -540,7 +534,6 @@ def get_vulkan_checks(
             gpus,
             probe,
             ffmpeg_has_vulkan=ffmpeg_has_vulkan,
-            nvidia_diag=nvidia_diag,
             debug_buffer=get_vulkan_debug_buffer(),
         )
         with _cache_lock:
@@ -577,7 +570,7 @@ def startup_warning(gpu: dict[str, Any], check: VulkanCheck) -> str:
     )
 
 
-def log_vulkan_warnings(gpus: list[dict[str, Any]], nvidia_diag: Callable[[], dict[str, Any]] | None = None) -> None:
+def log_vulkan_warnings(gpus: list[dict[str, Any]]) -> None:
     """Log one WARNING per GPU that can't use Vulkan, and once which Dolby Vision Profile 5 path NVIDIA GPUs take.
     An unfinished check is left out: the probe has already said so. Never raises: it only informs."""
     from .ffmpeg_capabilities import log_nvidia_dv5_path
@@ -587,7 +580,7 @@ def log_vulkan_warnings(gpus: list[dict[str, Any]], nvidia_diag: Callable[[], di
     except Exception as exc:  # A log line must never stop startup.
         logger.debug("Couldn't check which Dolby Vision path NVIDIA takes: {}", exc)
     try:
-        for gpu, check in zip(gpus, get_vulkan_checks(gpus, nvidia_diag), strict=True):
+        for gpu, check in zip(gpus, get_vulkan_checks(gpus), strict=True):
             if check is not None and not check.ok and check.cause != "check_unfinished":
                 logger.warning(startup_warning(gpu, check))
     except Exception as exc:  # A log line must never stop startup.

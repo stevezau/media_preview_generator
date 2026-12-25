@@ -2340,7 +2340,7 @@ say) are batched per source and server selection. Each accepted new file resets 
 timer expires or it reaches its maximum age: 10 minutes, or the longest delay accepted into the batch if that is longer,
 measured from its first file. Files arriving after that start the next batch. Radarr and Sonarr have separate batches, so a
 new episode doesn't extend a movie's wait. The `/incoming` and `/server/<server_id>` URLs keep a separate job for each file
-version, each with its own deadline. [Register with Plex](https://mediapreviewgenerator.dev/guides/#plex-webhook) uses the `/server/<server_id>` URL.
+version (a whole show or season added in Plex is one job), each with its own deadline. [Register with Plex](https://mediapreviewgenerator.dev/guides/#plex-webhook) uses the `/server/<server_id>` URL.
 
 For example, Sonarr imports 10 episodes over 30 seconds with a 60 s delay. The timer resets as each episode arrives. One job
 runs 60 seconds after the last episode and processes all 10 files.
@@ -5799,6 +5799,9 @@ response can include `job_id`, `path_count` and `files_preview` (up to 20 file n
 in the batch. The same lists are on the Dashboard job queue (expand a row such as "Sonarr: N files") and on
 **Tools → Webhook activity**.
 
+`server_id`, `server_name` and `server_type` name the server the webhook is pinned to or came from. `server_id` is `"all"`
+for a webhook meant for every server.
+
 ```json
 {
   "events": [
@@ -5810,7 +5813,8 @@ in the batch. The same lists are on the Dashboard job queue (expand a row such a
       "status": "triggered",
       "job_id": "abc-123",
       "path_count": 3,
-      "files_preview": ["S01E01.mkv", "S01E02.mkv", "S01E03.mkv"]
+      "files_preview": ["S01E01.mkv", "S01E02.mkv", "S01E03.mkv"],
+      "server_id": "all"
     }
   ]
 }

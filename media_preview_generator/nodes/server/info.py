@@ -22,7 +22,7 @@ from loguru import logger
 
 from ...gpu import vulkan_check
 from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError
-from ...gpu.vulkan_check import clear_vulkan_check_cache, diagnose_nvidia_environment, log_vulkan_warnings
+from ...gpu.vulkan_check import clear_vulkan_check_cache, log_vulkan_warnings
 from ...utils import available_cores
 from ..temp_problem import TempProblem
 from . import nodelog
@@ -67,7 +67,7 @@ def _vulkan_checks(gpus: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
     Never raises: the check is a detail on the GPU list, which must still answer.
     """
     try:
-        checks = vulkan_check.get_vulkan_checks(gpus, diagnose_nvidia_environment)
+        checks = vulkan_check.get_vulkan_checks(gpus)
         return [vulkan_check.shown_check(gpu, check) for gpu, check in zip(gpus, checks, strict=True)]
     except Exception as exc:  # see docstring
         logger.debug("Couldn't check why Vulkan is unavailable on this node: {}", exc)
@@ -364,7 +364,7 @@ class WorkerInfo:
             if detected_ok:
                 found = self._attach_vulkan(found)
             if changed:
-                log_vulkan_warnings(found, diagnose_nvidia_environment)
+                log_vulkan_warnings(found)
             return [dict(entry) for entry in found]
 
     def _attach_vulkan(self, found: list[dict[str, Any]]) -> list[dict[str, Any]]:

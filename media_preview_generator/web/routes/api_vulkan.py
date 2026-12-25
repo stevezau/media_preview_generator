@@ -57,7 +57,7 @@ def gpus_with_vulkan(gpus: list[dict]) -> list[dict]:
     Computed per response and never stored in the GPU cache, so a re-scan or a changed probe shows at once.
     """
     try:
-        checks = get_vulkan_checks(gpus, _diagnose_vulkan_environment)
+        checks = get_vulkan_checks(gpus)
     except Exception as exc:  # the check only adds detail to the GPU list
         logger.warning(
             "Couldn't work out why Vulkan is unavailable ({}: {}). The GPU list is shown without that detail; "
@@ -522,7 +522,7 @@ def _get_vulkan_info() -> dict:
 def _vulkan_check_lines(gpus: list[dict]) -> list[str]:
     """The diagnostic bundle's lines for each GPU's Vulkan check, with the raw facts behind it."""
     try:
-        checks = get_vulkan_checks(gpus, _diagnose_vulkan_environment)
+        checks = get_vulkan_checks(gpus)
     except Exception as exc:  # the rest of the bundle is still worth copying
         return [f"  (the check failed: {type(exc).__name__}: {exc})"]
     lines = []

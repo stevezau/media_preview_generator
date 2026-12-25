@@ -28,9 +28,10 @@ from ...jobs.orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
 from ...jobs.parking import JobParked
 from ...processing.retry_queue import scaled_backoff_delay
 from ...results_versions.registry import REDO_MARKER, redo_scope
-from ...results_versions.state import parse_time, read_state
+from ...results_versions.state import read_state
 from ...scan_filters import FILTER_CONFIG_KEYS
 from ...shutdown import is_shutting_down
+from ...utils import parse_utc
 from ..job_gate import format_wait_message, release_slot
 from ..jobs import (
     RUNNER_STATE_CONFIG_KEYS,
@@ -939,13 +940,9 @@ def _preview_retry_deadline(config: dict, now: datetime) -> datetime:
     Returns:
         The retry deadline as an aware UTC datetime.
     """
-    raw = config.get("scheduled_at")
-    try:
-        due = datetime.fromisoformat(raw) if raw else None
-    except (TypeError, ValueError):
-        due = None
+    due = parse_utc(config.get("scheduled_at"))
     if due is not None:
-        return due.replace(tzinfo=UTC) if due.tzinfo is None else due.astimezone(UTC)
+        return due
     return now + timedelta(seconds=max(1, int(config.get("retry_delay", 30))))
 
 
@@ -2293,8 +2290,10 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
 def _previews_since_epoch() -> float | None:
     """When the previews version was last bumped, as epoch seconds; None when it is not recorded or unreadable."""
     entry = read_state().get("previews")
-    since = parse_time(entry.since) if entry else None
-    return since.timestamp() if since else None
+    if entry is None:
+        return None
+    since = parse_utc(entry.since)
+    return None if since is None else since.timestamp()
 
 
 def _recently_added_since(job, lookback_hours) -> datetime | None:
@@ -2314,12 +2313,7 @@ def _recently_added_since(job, lookback_hours) -> datetime | None:
         hours = float(lookback_hours)
     except (TypeError, ValueError):
         return None
-    try:
-        created = datetime.fromisoformat(str(job.created_at).replace("Z", "+00:00"))
-        if created.tzinfo is None:
-            created = created.replace(tzinfo=UTC)
-    except (AttributeError, TypeError, ValueError):
-        created = datetime.now(UTC)
+    created = parse_utc(job.created_at) or datetime.now(UTC)
     return created - timedelta(hours=hours)
 
 

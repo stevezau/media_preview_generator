@@ -1,12 +1,8 @@
 """BIF files are replaced atomically, keeping the replaced file's mode and owner.
 
-``generate_bif`` used to truncate the final ``.bif`` and write into it. A
-crash or error part-way left a short BIF at the path Plex and Emby read, and
-with no ``.meta`` next to it the freshness check counts it as current. Now
-the BIF is written beside the target and renamed over it once complete.
-
-Writing in place kept the existing file's inode, so its mode and owner; the
-replacement copies them so a regenerated BIF stays readable the same way.
+A short BIF at the path Plex and Emby read, with no ``.meta`` next to it, counts as current to the freshness check,
+so ``generate_bif`` writes beside the target and renames over it once complete. The replacement copies the mode and
+owner of the file it replaces, so a regenerated BIF stays readable the same way.
 """
 
 import builtins

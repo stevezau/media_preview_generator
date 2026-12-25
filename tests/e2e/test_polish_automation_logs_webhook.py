@@ -42,6 +42,8 @@ class TestWebhookActivityPolish:
             {"timestamp": "2026-10-01T10:01:00", "source": "sonarr", "status": "queued", "title": "B"},
             {"timestamp": "2026-10-01T10:02:00", "source": "sonarr", "status": "queued", "title": "C",
              "server_name": "Home Emby", "server_type": "emby"},
+            {"timestamp": "2026-10-01T10:03:00", "source": "radarr", "status": "queued", "title": "D",
+             "server_id": "all"},
         ]  # fmt: skip
         authed_page.route("**/api/webhooks/history**", lambda r: _fulfill_json(r, {"events": events}))
         authed_page.goto(f"{app_url}/webhook-activity")
@@ -55,6 +57,15 @@ class TestWebhookActivityPolish:
         assert "All" not in texts
         assert "Home Emby" in texts
         assert "Plex" not in texts
+
+    def test_server_menu_tells_an_event_for_every_server_from_one_without_a_server(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        self._open(authed_page, app_url)
+        options = authed_page.locator("#historyServer option")
+        expect(options.filter(has_text="Not recorded")).to_have_count(1)
+        expect(options.filter(has_text="Sent to every server")).to_have_count(1)
+        expect(options.filter(has_text="All servers")).to_have_count(0)
 
     def test_source_chip_is_neutral_when_rendered(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url)

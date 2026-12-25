@@ -19,6 +19,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.servers.registry import saved_server_configs
+
 pytest_plugins = ["tests.webhook_fixtures"]
 pytestmark = pytest.mark.usefixtures("clean_webhook_state", "previews_on_for_every_path")
 
@@ -54,7 +56,7 @@ def test_batch_merge_updates_existing_job_does_not_create_a_second(webhook_mocks
     update_calls = webhook_mocks.jobs.update_job_library_name.call_args_list
     assert any(c.args[1] == "2 files" for c in update_calls), update_calls
     # Config update fires for the batch-merge so the UI sees the new path count.
-    cfg_updates = webhook_mocks.jobs.update_job_config.call_args_list
+    cfg_updates = webhook_mocks.jobs.merge_job_config.call_args_list
     assert any(c.args[1]["path_count"] == 2 for c in cfg_updates), cfg_updates
 
 
@@ -197,6 +199,44 @@ def test_kick_early_scan_logs_when_no_owners(mock_job_mgr, mock_settings):
     assert any("INFO - Early library refresh: no configured server owns" in c.args[1] for c in log_calls), log_calls
 
 
+@pytest.mark.parametrize("pin", [None, "emby-1"])
+@patch("media_preview_generator.web.webhooks.get_settings_manager")
+@patch("media_preview_generator.web.webhooks.get_job_manager")
+def test_kick_early_scan_gives_each_server_the_file_under_its_own_mount(mock_job_mgr, mock_settings, pin, tmp_path):
+    from media_preview_generator.web import webhooks as wh
+
+    servers, entries = {}, []
+    for server_id, kind in (("plex-1", "plex"), ("emby-1", "emby")):
+        mount = tmp_path / server_id
+        mount.mkdir()
+        (mount / "x.mkv").write_bytes(b"")
+        servers[server_id] = MagicMock()
+        servers[server_id].name = server_id
+        entries.append(
+            {
+                "id": server_id,
+                "type": kind,
+                "libraries": [{"id": "1", "name": "Movies", "remote_paths": [str(mount)]}],
+                "path_mappings": [{"remote_prefix": "/srv", "local_prefix": str(mount), "webhook_prefixes": ["/data"]}],
+            }
+        )
+    registry = MagicMock()
+    registry.configs.return_value = saved_server_configs(entries)
+    registry.get.side_effect = servers.get
+
+    with patch("media_preview_generator.servers.registry.ServerRegistry.from_settings", return_value=registry):
+        wh._kick_early_scan("/data/x.mkv", server_id_filter=pin, job_id="job-mounts")
+        _drain_thread("early-scan-")
+
+    for server_id, server in servers.items():
+        if pin in (None, server_id):
+            server.trigger_refresh.assert_called_once_with(
+                item_id=None, remote_path=str(tmp_path / server_id / "x.mkv")
+            )
+        else:
+            server.trigger_refresh.assert_not_called()
+
+
 @patch("media_preview_generator.web.webhooks.get_settings_manager")
 @patch("media_preview_generator.web.webhooks.get_job_manager")
 def test_kick_early_scan_respects_server_id_filter(mock_job_mgr, mock_settings):
@@ -313,7 +353,7 @@ def test_batch_merge_persists_full_webhook_paths_list(webhook_mocks):
     wh._schedule_webhook_job("sonarr", "Show S01E02", "/tv/s01e02.mkv")
     wh._schedule_webhook_job("sonarr", "Show S01E03", "/tv/s01e03.mkv")
 
-    last_update_config = webhook_mocks.jobs.update_job_config.call_args_list[-1].args[1]
+    last_update_config = webhook_mocks.jobs.merge_job_config.call_args_list[-1].args[1]
     assert sorted(last_update_config["webhook_paths"]) == [
         "/tv/s01e01.mkv",
         "/tv/s01e02.mkv",

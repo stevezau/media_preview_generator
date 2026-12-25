@@ -14,15 +14,17 @@ import pytest
 
 from media_preview_generator.web import app as _app_module
 from media_preview_generator.web.app import (
+    TimezoneSettingError,
     _derive_secret,
     _requeue_interrupted_on_startup,
     _resume_interrupted_retry_chains_on_startup,
+    create_app,
     get_cors_origins,
     get_or_create_flask_secret,
     run_scheduled_job,
+    validate_timezone_setting,
 )
 from media_preview_generator.web.jobs import Job, JobStatus
-from media_preview_generator.web.settings_manager import reset_settings_manager
 
 _REAL_PREWARM = _app_module._prewarm_caches
 
@@ -31,32 +33,6 @@ _REAL_PREWARM = _app_module._prewarm_caches
 def real_prewarm(monkeypatch):
     """Put back the real ``_prewarm_caches`` that conftest replaces with a no-op."""
     monkeypatch.setattr(_app_module, "_prewarm_caches", _REAL_PREWARM)
-
-
-@pytest.fixture(autouse=True)
-def _reset():
-    reset_settings_manager()
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    import media_preview_generator.web.scheduler as sched_mod
-
-    with sched_mod._schedule_lock:
-        sched_mod._schedule_manager = None
-    yield
-    # Stop the scheduler before resetting singletons so its background
-    # thread doesn't try to query a SQLite DB inside a deleted temp dir.
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-            sched_mod._schedule_manager = None
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
 
 
 class TestGetCorsOrigins:
@@ -277,15 +253,12 @@ def _library_server(server_id: str, library_ids: list[str], server_type: str = "
 
 
 class TestScheduledJobServerPin:
-    """Which server a schedule's previews job is pinned to, and that the job is saved the way it is started."""
+    """The pin the scheduler passed is the job's, and the job is saved the way it is started."""
 
     @pytest.mark.parametrize(
         ("library_ids", "server_id", "pin", "server_name"),
         [
-            pytest.param(["1", "2"], None, "plex-1", "Server plex-1", id="several-on-one-server"),
-            pytest.param(["1"], None, "plex-1", "Server plex-1", id="one"),
-            pytest.param(["1", "91"], None, None, None, id="on-two-servers"),
-            pytest.param(["1", "unknown"], None, None, None, id="one-unknown"),
+            pytest.param(["1", "2"], None, None, None, id="unpinned"),
             pytest.param([], None, None, None, id="every-library"),
             pytest.param(["1", "2"], "emby-1", "emby-1", "Server emby-1", id="explicit-server"),
             pytest.param(["1", "2"], "gone", "gone", None, id="deleted-server-keeps-its-pin"),
@@ -315,6 +288,30 @@ class TestScheduledJobServerPin:
         scope_key = "selected_library_ids" if len(library_ids) > 1 else "selected_libraries"
         assert started == {scope_key: library_ids, **({"server_id": pin} if pin else {})}
         assert job.config == started, "a resume or a restart replays the saved config"
+
+
+class TestTimezoneSetting:
+    @pytest.mark.parametrize("value", ["Australia/Sydny", "/no/such/zone", "../etc/passwd"])
+    def test_a_bad_tz_stops_startup_with_one_line_naming_it(self, tmp_path, monkeypatch, value):
+        monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+        monkeypatch.setenv("TZ", value)
+
+        with pytest.raises(TimezoneSettingError) as error:
+            create_app(config_dir=str(tmp_path))
+
+        message = str(error.value)
+        assert repr(value) in message and "America/New_York" in message and "\n" not in message
+
+    @pytest.mark.parametrize(
+        "value", [None, "", "Australia/Sydney", ":/usr/share/zoneinfo/UTC"], ids=["unset", "empty", "name", "file"]
+    )
+    def test_a_usable_tz_passes(self, monkeypatch, value):
+        if value is None:
+            monkeypatch.delenv("TZ", raising=False)
+        else:
+            monkeypatch.setenv("TZ", value)
+
+        validate_timezone_setting()
 
 
 class TestWsgiModule:
@@ -722,13 +719,8 @@ class TestResumeInterruptedRetryChains:
 class TestPrewarmCaches:
     """Test background cache pre-warming at startup.
 
-    The previous ``test_prewarm_called_during_create_app`` mocked
-    ``_prewarm_caches`` itself and asserted the mock was called — that's
-    a tautology (we patch it, then check the patch fired) and tells us
-    nothing about whether prewarm actually warms the caches. Replaced
-    with a real-side-effect test that mocks the *boundaries*
-    (vulkan probe, GPU detection, GitHub HTTP) and asserts those
-    boundaries got hit when create_app runs.
+    The boundaries (Vulkan probe, GPU detection, GitHub HTTP) are mocked and must be hit when create_app runs;
+    mocking ``_prewarm_caches`` itself would prove nothing.
     """
 
     @pytest.mark.usefixtures("real_prewarm")

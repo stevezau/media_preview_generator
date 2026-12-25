@@ -7,21 +7,11 @@ from datetime import UTC, datetime
 
 from ..job_kinds import JOB_KIND_PREVIEWS
 from ..servers.ownership import webhook_path_candidates
+from ..utils import parse_utc
 
 # The senders whose webhook lists the files an import replaced (``deletedFiles``), as a preview job's ``source``. Any
 # other job's deletion list is no evidence.
 DELETION_SENDERS = frozenset({"sonarr", "radarr", "sportarr"})
-
-
-def _event_time(value: object) -> datetime | None:
-    """Read an original webhook timestamp; unknown ordering cannot prove deletion."""
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
-    except (ValueError, OverflowError):
-        return None
 
 
 def confirmed_deleted_paths(jobs, registry, server_id: str | None) -> frozenset[str]:
@@ -49,10 +39,10 @@ def confirmed_deleted_paths(jobs, registry, server_id: str | None) -> frozenset[
         candidates = [server for server in configs if not pin or server.id == pin]
         if not candidates:
             continue
-        created = _event_time(entry.created_at)
+        created = parse_utc(entry.created_at)
         fire_value = cfg.get("webhook_fire_at")
-        fire = _event_time(fire_value)
-        started = _event_time(getattr(entry, "started_at", None))
+        fire = parse_utc(fire_value)
+        started = parse_utc(getattr(entry, "started_at", None))
         upper = fire if fire_value else started
         import_time = (
             max(created, upper) if created is not None and upper is not None else datetime.max.replace(tzinfo=UTC)

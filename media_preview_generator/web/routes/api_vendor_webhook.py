@@ -20,7 +20,7 @@ from flask import jsonify, request
 
 from ..auth import setup_or_auth_required
 from ..settings_manager import saved_server
-from ..webhooks import get_server_contact
+from ..webhooks import get_server_contact, stored_webhook_secret
 from . import api
 
 _PLUGIN_INSTRUCTIONS = {
@@ -112,9 +112,7 @@ def _info_handler(vendor: str):
     # screen-share of the Edit modal. The user sets or generates it under
     # Automation → Triggers → Settings. Not the sign-in token: although
     # webhooks accept it, Settings → Authentication never displays it (#432).
-    from ..settings_manager import get_settings_manager
-
-    secret_set = bool((get_settings_manager().get("webhook_secret") or "").strip())
+    secret_set = bool(stored_webhook_secret())
 
     return jsonify(
         {

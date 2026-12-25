@@ -36,6 +36,16 @@ class UnsupportedServerTypeError(RuntimeError):
     """
 
 
+def _list_value(value: object) -> list:
+    """A stored list; a hand-edited value of any other type reads as empty."""
+    return list(value) if isinstance(value, list) else []
+
+
+def _dict_value(value: object) -> dict:
+    """A stored object; a hand-edited value of any other type reads as empty."""
+    return dict(value) if isinstance(value, dict) else {}
+
+
 def server_config_from_dict(data: dict[str, Any]) -> ServerConfig:
     """Hydrate a :class:`ServerConfig` from its persisted JSON shape.
 
@@ -165,15 +175,15 @@ class ServerRegistry:
     @classmethod
     def from_settings(
         cls,
-        media_servers: list[dict[str, Any]],
+        media_servers: object,
     ) -> ServerRegistry:
         """Build a registry from the persisted ``media_servers`` array.
 
         Args:
-            media_servers: Raw ``settings.json`` ``media_servers`` list.
+            media_servers: The ``media_servers`` setting's value; anything but a list reads as no servers.
         """
         registry = cls()
-        for raw in media_servers or []:
+        for raw in _list_value(media_servers):
             try:
                 cfg = server_config_from_dict(raw)
             except Exception as exc:

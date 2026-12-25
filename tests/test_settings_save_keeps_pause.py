@@ -33,77 +33,36 @@ def _paused(app) -> bool:
         return get_settings_manager().processing_paused
 
 
+def _hold(app, hold: str | None) -> None:
+    if hold == "manual":
+        _post(app, "/api/processing/pause")
+    elif hold == "quiet_hours":
+        with app.app_context():
+            get_settings_manager().set_processing_pause_reason("quiet_hours", True)
+
+
 class TestSettingsSaveKeepsPause:
-    def test_manual_pause_kept_when_unrelated_setting_saved(self, app):
-        _post(app, "/api/processing/pause")
-
-        with patch(DRAIN) as drain:
-            _post(app, "/api/settings", {"thumbnail_quality": 3, "cpu_threads": 2})
-
-        assert _paused(app) is True
-        drain.assert_not_called()
-
-    def test_quiet_hours_pause_kept_when_unrelated_setting_saved(self, app):
+    @pytest.mark.parametrize("hold", ["manual", "quiet_hours", None], ids=["manual", "quiet-hours", "no-hold"])
+    @pytest.mark.parametrize(
+        ("before", "after"),
+        [(2, 2), (2, 0), (0, 0), (0, 2)],
+        ids=["workers-unchanged", "workers-removed", "still-no-workers", "workers-restored"],
+    )
+    def test_a_save_leaves_each_hold_as_it_found_it(self, app, hold, before, after):
+        """Having no workers is a wait for resources, so a save neither adds nor clears a pause."""
+        _post(app, "/api/settings", {"cpu_threads": before})
+        _hold(app, hold)
         with app.app_context():
-            get_settings_manager().set_processing_pause_reason("quiet_hours", True)
+            reasons = get_settings_manager().processing_pause_reasons
 
         with patch(DRAIN) as drain:
-            _post(app, "/api/settings", {"thumbnail_quality": 3, "cpu_threads": 2})
+            _post(app, "/api/settings", {"thumbnail_quality": 3, "cpu_threads": after})
 
-        assert _paused(app) is True
-        drain.assert_not_called()
-
-    def test_zero_workers_wait_without_global_pause_and_restoring_keeps_it_clear(self, app):
-        _post(app, "/api/settings", {"cpu_threads": 0})
-        assert _paused(app) is False
-
-        with patch(DRAIN) as drain:
-            _post(app, "/api/settings", {"cpu_threads": 2})
-
-        assert _paused(app) is False
-        drain.assert_not_called()
-
-    def test_zero_workers_stay_a_resource_wait_after_unrelated_save(self, app):
-        _post(app, "/api/settings", {"cpu_threads": 0})
-
-        with patch(DRAIN) as drain:
-            _post(app, "/api/settings", {"thumbnail_quality": 3, "cpu_threads": 0})
-
-        assert _paused(app) is False
-        drain.assert_not_called()
-
-    def test_manual_pause_kept_when_workers_go_to_zero_and_back(self, app):
-        _post(app, "/api/processing/pause")
-        _post(app, "/api/settings", {"cpu_threads": 0})
-
-        with patch(DRAIN) as drain:
-            _post(app, "/api/settings", {"cpu_threads": 2})
-
-        assert _paused(app) is True
-        drain.assert_not_called()
-
-    def test_manual_pause_after_auto_pause_kept_when_workers_restored(self, app):
-        _post(app, "/api/settings", {"cpu_threads": 0})
-        _post(app, "/api/processing/pause")
-
-        with patch(DRAIN) as drain:
-            _post(app, "/api/settings", {"cpu_threads": 2})
-
-        assert _paused(app) is True
-        drain.assert_not_called()
-
-    def test_quiet_hours_hold_stays_when_workers_restored(self, app):
-        _post(app, "/api/settings", {"cpu_threads": 0})
         with app.app_context():
-            get_settings_manager().set_processing_pause_reason("quiet_hours", True)
-
-        with (
-            patch("media_preview_generator.web.scheduler.is_now_in_any_quiet_window", return_value=True),
-            patch(DRAIN) as drain,
-        ):
-            _post(app, "/api/settings", {"cpu_threads": 2})
-
-        assert _paused(app) is True
+            sm = get_settings_manager()
+            assert sm.cpu_threads == after
+            assert sm.processing_pause_reasons == reasons
+        assert reasons == ([hold] if hold else [])
         drain.assert_not_called()
 
     def test_zero_workers_remain_a_resource_wait_after_restart(self, app):

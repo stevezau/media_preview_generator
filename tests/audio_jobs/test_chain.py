@@ -119,6 +119,21 @@ def test_retry_now_clears_the_countdown_on_the_job_and_its_mirror(monkeypatch):
     assert [row["retry_eta"] for row in mirrored] == [due, None]
 
 
+def test_a_saved_retry_time_without_a_zone_is_waited_for_as_utc(monkeypatch):
+    now = datetime(2026, 10, 4, tzinfo=UTC)
+    clock = [now]
+    monkeypatch.setattr(shared, "get_job_manager", lambda: MagicMock())
+    monkeypatch.setattr(shared, "get_job_gate", lambda: MagicMock())
+    monkeypatch.setattr(shared, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
+    monkeypatch.setattr(shared, "_utcnow", lambda: clock[0])
+    monkeypatch.setattr(shared, "_is_force_fire_now_set", lambda *_: False)
+    monkeypatch.setattr(shared.time, "sleep", lambda _s: clock.__setitem__(0, clock[0] + timedelta(seconds=1)))
+
+    assert shared.wait_for_retry_time("child", {"retry_not_before": "2026-10-04T00:00:02"}, lambda: False)
+
+    assert clock[0] == now + timedelta(seconds=2)
+
+
 @pytest.mark.parametrize(
     ("outcome", "expected"),
     [

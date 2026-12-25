@@ -7,6 +7,7 @@ periodic retention timer, and deletion of log files when jobs are deleted
 or cleared.
 """
 
+import logging
 import os
 import sqlite3
 import threading
@@ -1284,79 +1285,72 @@ class TestJobCreationLogLine:
         ],
         ids=["named-server", "server-id-only", "nothing-named"],
     )
-    def test_creation_writes_one_info_line_marked_to_stay_out_of_job_logs(self, config_dir, kwargs, line):
-        from loguru import logger
-
+    def test_creation_writes_one_info_line_marked_to_stay_out_of_job_logs(
+        self, config_dir, loguru_caplog, kwargs, line
+    ):
         from media_preview_generator.jobs.worker import JOB_LOG_SKIP
 
         os.makedirs(config_dir, exist_ok=True)
         jm = JobManager(config_dir=config_dir)
-        records: list[dict] = []
-        sink = logger.add(lambda m: records.append(m.record), level="INFO")
         try:
             job = jm.create_job(**kwargs)
         finally:
-            logger.remove(sink)
             jm.close()
 
-        created = [r for r in records if r["message"].startswith("Created ")]
-        assert [(r["level"].name, r["message"]) for r in created] == [("INFO", line.format(id=job.id))]
-        assert created[0]["extra"].get(JOB_LOG_SKIP) is True
+        created = [r for r in loguru_caplog.records if r.getMessage().startswith("Created ")]
+        assert [(r.levelname, r.getMessage()) for r in created] == [("INFO", line.format(id=job.id))]
+        assert created[0].extra.get(JOB_LOG_SKIP) is True
+
+
+def _app_lines(caplog):
+    """The captured lines the app log shows at its default level, as (level, message) pairs."""
+    return [(r.levelname, r.getMessage()) for r in caplog.records if r.levelno >= logging.INFO]
 
 
 class TestPriorityAndPauseAreLogged:
     """The app log records who held or reordered a job, so a scheduling incident can be reconstructed."""
 
-    @pytest.fixture
-    def app_lines(self):
-        from loguru import logger
-
-        lines: list[tuple[str, str]] = []
-        sink = logger.add(lambda m: lines.append((m.record["level"].name, m.record["message"])), level="INFO")
-        yield lines
-        logger.remove(sink)
-
-    def test_a_priority_change_logs_old_and_new_as_words(self, config_dir, app_lines):
+    def test_a_priority_change_logs_old_and_new_as_words(self, config_dir, loguru_caplog):
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Movies")
 
         jm.update_job_priority(job.id, 1)
 
-        assert ("INFO", f"Job {job.id[:8]} (Movies) priority changed: Normal -> High") in app_lines
+        assert ("INFO", f"Job {job.id[:8]} (Movies) priority changed: Normal -> High") in _app_lines(loguru_caplog)
         jm.close()
 
-    def test_an_unchanged_priority_logs_nothing(self, config_dir, app_lines):
+    def test_an_unchanged_priority_logs_nothing(self, config_dir, loguru_caplog):
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Movies")
-        app_lines.clear()
+        loguru_caplog.clear()
 
         jm.update_job_priority(job.id, 2)
 
-        assert not [line for line in app_lines if "priority" in line[1]]
+        assert not [line for line in _app_lines(loguru_caplog) if "priority" in line[1]]
         jm.close()
 
     @pytest.mark.parametrize(
         ("by_schedule", "who"), [(False, "manual"), (True, "schedule")], ids=["manual", "schedule"]
     )
-    def test_pause_and_resume_each_log_one_line(self, config_dir, app_lines, by_schedule, who):
+    def test_pause_and_resume_each_log_one_line(self, config_dir, loguru_caplog, by_schedule, who):
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Movies")
         jm.start_job(job.id)
-        app_lines.clear()
+        loguru_caplog.clear()
 
         assert jm.request_pause(job.id, by_schedule=by_schedule)
         assert jm.request_resume(job.id, only_paused_by_schedule=by_schedule)
 
-        assert [line for line in app_lines if "pause" in line[1].lower()] == [
+        assert [line for line in _app_lines(loguru_caplog) if "pause" in line[1].lower()] == [
             ("INFO", f"Job {job.id[:8]} (Movies) paused ({who})"),
             ("INFO", f"Job {job.id[:8]} (Movies) resumed ({who} pause cleared)"),
         ]
         jm.close()
 
-    def test_a_refused_pause_logs_nothing(self, config_dir, app_lines):
+    def test_a_refused_pause_logs_nothing(self, config_dir, loguru_caplog):
         jm = JobManager(config_dir=config_dir)
         assert jm.request_pause("nope") is False
-        assert not [line for line in app_lines if "paused" in line[1]]
+        assert not [line for line in _app_lines(loguru_caplog) if "paused" in line[1]]
         jm.close()
 
 
@@ -1884,19 +1878,8 @@ class TestJobLogSink:
         assert lines == ["INFO - queued", "INFO - direct"]
 
 
-@pytest.fixture
-def records():
-    """Every loguru record emitted during the test, as (level, message) pairs."""
-    from loguru import logger
-
-    seen: list[tuple[str, str]] = []
-    handler = logger.add(lambda m: seen.append((m.record["level"].name, m.record["message"])), level="DEBUG")
-    yield seen
-    logger.remove(handler)
-
-
-def _warnings(records, text):
-    return [message for level, message in records if level == "WARNING" and text in message]
+def _warnings(caplog, text):
+    return [r.getMessage() for r in caplog.records if r.levelname == "WARNING" and text in r.getMessage()]
 
 
 class TestHistoryCleanUpSurvivesABadSetting:
@@ -1929,7 +1912,7 @@ class TestHistoryCleanUpSurvivesABadSetting:
         jm.close()
 
     def test_a_clean_up_that_fails_is_warned_once_and_the_next_one_is_still_scheduled(
-        self, config_dir, monkeypatch, records
+        self, config_dir, monkeypatch, loguru_caplog
     ):
         jm = JobManager(config_dir=config_dir)
 
@@ -1941,11 +1924,11 @@ class TestHistoryCleanUpSurvivesABadSetting:
         jm._retention_tick()
         jm._retention_tick()
 
-        assert len(_warnings(records, "disk gone")) == 1
+        assert len(_warnings(loguru_caplog, "disk gone")) == 1
         assert jm._retention_timer is not None and jm._retention_timer is not first
         jm.close()
 
-    def test_a_failing_clean_up_does_not_stop_the_start(self, config_dir, monkeypatch, records):
+    def test_a_failing_clean_up_does_not_stop_the_start(self, config_dir, monkeypatch, loguru_caplog):
         def fail(self):
             raise RuntimeError("ledger folder unreadable")
 
@@ -1953,10 +1936,10 @@ class TestHistoryCleanUpSurvivesABadSetting:
 
         jm = JobManager(config_dir=config_dir)
 
-        assert _warnings(records, "ledger folder unreadable")
+        assert _warnings(loguru_caplog, "ledger folder unreadable")
         jm.close()
 
-    def test_a_heartbeat_that_fails_is_warned_and_runs_again(self, config_dir, monkeypatch, records):
+    def test_a_heartbeat_that_fails_is_warned_and_runs_again(self, config_dir, monkeypatch, loguru_caplog):
         jm = JobManager(config_dir=config_dir)
 
         def fail():
@@ -1967,13 +1950,13 @@ class TestHistoryCleanUpSurvivesABadSetting:
 
         jm._activity_tick()
 
-        assert _warnings(records, "clock broke")
+        assert _warnings(loguru_caplog, "clock broke")
         assert jm._activity_timer is not None and jm._activity_timer is not first
         jm.close()
 
 
 class TestUnreadableSavedJobs:
-    def test_a_row_with_an_unknown_status_is_skipped_and_keeps_its_files(self, config_dir, records):
+    def test_a_row_with_an_unknown_status_is_skipped_and_keeps_its_files(self, config_dir, loguru_caplog):
         jm = JobManager(config_dir=config_dir)
         good = jm.create_job(library_name="Good")
         bad = jm.create_job(library_name="Bad")
@@ -1986,7 +1969,7 @@ class TestUnreadableSavedJobs:
         restarted = JobManager(config_dir=config_dir)
 
         assert [job.id for job in restarted.get_all_jobs()] == [good.id]
-        assert _warnings(records, bad.id)
+        assert _warnings(loguru_caplog, bad.id)
         assert os.path.isfile(os.path.join(config_dir, "logs", "jobs", f"{bad.id}.log"))
         assert os.path.isfile(os.path.join(config_dir, "logs", "job_file_results", f"{bad.id}.jsonl"))
         with sqlite3.connect(os.path.join(config_dir, "jobs.db")) as conn:
@@ -2154,7 +2137,7 @@ class TestJobsDatabaseColumnsAddedLater:
         saved = JobManager(config_dir=config_dir).get_job(job.id)
         assert (saved.parent_schedule_id, saved.kind) == ("s1", "previews")
 
-    def test_a_database_that_is_locked_while_they_are_added_is_reported(self, config_dir, monkeypatch, records):
+    def test_a_database_that_is_locked_while_they_are_added_is_reported(self, config_dir, monkeypatch, loguru_caplog):
         path = self._database_without_them(config_dir)
         real_connect = sqlite3.connect
         monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: real_connect(*a, **{**kw, "timeout": 0.1}))
@@ -2167,7 +2150,7 @@ class TestJobsDatabaseColumnsAddedLater:
             holder.close()
 
         assert jm._storage is None
-        assert [message for level, message in records if level == "ERROR" and "locked" in message]
+        assert [r for r in loguru_caplog.records if r.levelname == "ERROR" and "locked" in r.getMessage()]
 
 
 class TestParkedCheckpointsGoWithTheirJob:

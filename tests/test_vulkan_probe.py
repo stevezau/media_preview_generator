@@ -243,7 +243,7 @@ class TestUnfinishedCheck:
         monkeypatch.setattr(vc, "_check_render_node", lambda node, vendor, line: cant_open)
         assert vc.check_gpus([INTEL], self.UNANSWERED) == [cant_open]
 
-    def test_nvidia_says_unfinished_only_when_its_files_are_all_there(self):
+    def test_nvidia_says_unfinished_only_when_its_files_are_all_there(self, monkeypatch):
         complete = {
             "wsl2": False,
             "nvidia_capabilities_has_graphics": True,
@@ -251,10 +251,12 @@ class TestUnfinishedCheck:
             "libnvidia_glvkspirv_found": True,
             "libegl_nvidia_found": True,
         }
-        checks = vc.check_gpus([NVIDIA], self.UNANSWERED, nvidia_diag=lambda: complete)
+        monkeypatch.setattr(vc, "diagnose_nvidia_environment", lambda: complete)
+        checks = vc.check_gpus([NVIDIA], self.UNANSWERED)
         assert checks[0].cause == "check_unfinished"
         no_caps = complete | {"nvidia_capabilities_has_graphics": False, "nvidia_icd_json_path": None}
-        checks = vc.check_gpus([NVIDIA], self.UNANSWERED, nvidia_diag=lambda: no_caps)
+        monkeypatch.setattr(vc, "diagnose_nvidia_environment", lambda: no_caps)
+        checks = vc.check_gpus([NVIDIA], self.UNANSWERED)
         assert checks[0].cause == "nvidia_no_graphics_cap"
 
     def test_ffmpeg_silent_after_an_answered_probe_is_unfinished_and_not_kept(self, ffmpeg, monkeypatch):
@@ -284,7 +286,7 @@ class TestUnfinishedCheck:
     def test_startup_adds_no_second_warning(self, monkeypatch, warnings):
         unfinished = vc.VulkanCheck(False, "check_unfinished", "t", "w", "f")
         refused = vc.VulkanCheck(False, "driver_refused", "t", "w", "f")
-        monkeypatch.setattr(vc, "get_vulkan_checks", lambda gpus, diag=None: [unfinished, refused])
+        monkeypatch.setattr(vc, "get_vulkan_checks", lambda gpus: [unfinished, refused])
         vc.log_vulkan_warnings([INTEL, INTEL | {"name": "Arc A380"}])
         assert len(warnings) == 1
         assert "Arc A380" in warnings[0]

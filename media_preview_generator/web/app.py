@@ -15,6 +15,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, url_for
 from flask_cors import CORS
@@ -65,25 +66,21 @@ def run_scheduled_job(
         library_name: Human-readable library name.
         config: Job configuration dict.
         priority: Dispatch priority (1=high, 2=normal, 3=low).
-        server_id: Configured server the schedule is pinned to. Without one, the server is inferred from the libraries
-            when a single server has them all, so their previews don't go to every server that owns the same files.
+        server_id: The server the job publishes to: the schedule's own, or the one the scheduler inferred from its
+            libraries. None publishes to every server that owns the files.
         parent_schedule_id: The schedule that spawned this job, so its stop time can pause the job and its next start
             tick can resume it.
     """
     from .job_start import start_new_job
     from .jobs import PRIORITY_NORMAL
-    from .routes.api_jobs import _infer_server_from_library_ids
     from .settings_manager import saved_server_labels
 
     job_config = dict(config or {})
     library_ids = [library_id] if library_id else list(job_config.get("selected_library_ids") or [])
-    if server_id:
-        # A deleted server keeps its pin: the job then says no enabled server matches, where an unpinned one would
-        # scan every server.
-        labels = saved_server_labels(server_id)
-        server_name, server_type = labels.get("server_name"), labels.get("server_type")
-    else:
-        server_id, server_name, server_type = _infer_server_from_library_ids(library_ids)
+    # A deleted server keeps its pin: the job then says no enabled server matches, where an unpinned one would scan
+    # every server.
+    labels = saved_server_labels(server_id)
+    server_name, server_type = labels.get("server_name"), labels.get("server_type")
 
     # The job runner applies every scope key it finds, so the job gets exactly one: an empty selected_libraries beside
     # picked ids would widen the scan to every library.
@@ -133,6 +130,29 @@ def get_cors_origins() -> tuple[str | list[str], bool]:
     if explicit:
         return ("*" if "*" in explicit else explicit), False
     return "*", True
+
+
+class TimezoneSettingError(RuntimeError):
+    """``TZ`` is neither a time zone name nor a zone file, so the scheduler can't be built."""
+
+
+def validate_timezone_setting() -> None:
+    """Refuse a ``TZ`` the scheduler can't read, before anything is started.
+
+    Raises:
+        TimezoneSettingError: With the value and what to set instead.
+    """
+    value = os.environ.get("TZ", "")
+    name = value.lstrip(":")
+    # Linux also takes TZ as the path of a zone file.
+    if not name or (os.path.isabs(name) and os.path.isfile(name)):
+        return
+    try:
+        ZoneInfo(name)
+    except (ValueError, ZoneInfoNotFoundError, OSError) as exc:
+        raise TimezoneSettingError(
+            f"TZ is set to {value!r}, which isn't a time zone name. Use one such as America/New_York, or remove TZ."
+        ) from exc
 
 
 def _derive_secret(seed: bytes, config_dir: str) -> str:
@@ -238,9 +258,8 @@ def _prewarm_caches() -> None:
             gpus = _ensure_gpu_cache()
             logger.debug("GPU cache pre-warmed")
             from ..gpu.vulkan_check import log_vulkan_warnings
-            from .routes.api_vulkan import _diagnose_vulkan_environment
 
-            log_vulkan_warnings(gpus, _diagnose_vulkan_environment)
+            log_vulkan_warnings(gpus)
         except Exception as exc:
             logger.debug("GPU cache pre-warm failed (non-fatal): {}", exc)
 
@@ -717,6 +736,7 @@ def create_app(config_dir: str | None = None) -> Flask:
     """
     _log_build_provenance()
     validate_proxy_auth_config()
+    validate_timezone_setting()
 
     if config_dir is None:
         config_dir = get_config_dir()

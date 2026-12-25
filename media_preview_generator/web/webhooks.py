@@ -25,8 +25,9 @@ from ..config.limits import SETTING_INT_RANGES
 from ..join_delay import MAX_JOIN_WAIT_S, joined_start_in_s, max_join_wait_s
 from ..markers.external_ids import EPISODE_CODE_RE
 from ..processing.retry_queue import retry_policy
+from ..servers.base import ServerConfig, ServerType
 from ..shutdown import is_shutting_down
-from ..utils import get_config_dir, normalise_server_path, redact_secrets
+from ..utils import get_config_dir, normalise_server_path, parse_utc, redact_secrets
 from .auth import api_token_required, tokens_match, validate_token
 from .job_start import fail_unstarted_job
 from .jobs import Job, JobStatus, get_job_manager, incoming_job_priority
@@ -34,7 +35,7 @@ from .settings_manager import ServerLabels, get_settings_manager, saved_server_l
 from .sign_in_limits import check_credentials
 
 if TYPE_CHECKING:
-    from ..servers.plex import PlexServer
+    pass
 
 webhooks_bp = Blueprint("webhooks_bp", __name__, url_prefix="/api/webhooks")
 
@@ -156,6 +157,14 @@ def _save_history_to_disk() -> None:
         )
 
 
+def stored_webhook_secret() -> str:
+    """The saved webhook secret without surrounding space; "" when none is set.
+
+    Every sender's token is compared stripped, so a secret saved with a stray space must be too.
+    """
+    return str(get_settings_manager().get("webhook_secret") or "").strip()
+
+
 def _authenticate_webhook(f):
     """Check X-Auth-Token, Authorization Bearer, Basic auth, or ``?token=`` query param.
 
@@ -190,8 +199,8 @@ def _authenticate_webhook(f):
                 decoded = base64.b64decode(auth_header[6:].encode()).decode("utf-8", errors="replace")
                 if ":" in decoded:
                     _, basic_pw = decoded.split(":", 1)
-                    if basic_pw:
-                        candidates.append(("Basic", basic_pw))
+                    if basic_pw.strip():
+                        candidates.append(("Basic", basic_pw.strip()))
             except (ValueError, UnicodeDecodeError):
                 logger.debug("Failed to decode Basic auth header")
 
@@ -212,8 +221,7 @@ def _authenticate_webhook(f):
             record_server_contact(kwargs.get("server_id"), "rejected", "no webhook secret was sent")
             return jsonify({"error": "Authentication required"}), 401
 
-        settings = get_settings_manager()
-        webhook_secret = settings.get("webhook_secret", "")
+        webhook_secret = stored_webhook_secret()
 
         # The inbound URL may carry ?server_id=<id> for routing (Plex Direct
         # registrations embed it so the dispatcher knows which configured
@@ -245,8 +253,8 @@ def _authenticate_webhook(f):
     return decorated_function
 
 
-# Max basenames to store per history entry (matches job config cap for UI consistency)
-_HISTORY_FILES_PREVIEW_CAP = 20
+# The history's ``server_id`` for a webhook meant for every server. webhook_activity.html labels it.
+_EVERY_SERVER = "all"
 
 
 def _add_history_entry(
@@ -266,9 +274,9 @@ def _add_history_entry(
 
     Optional batch metadata (job_id, path_count, files_preview) is included
     for triggered debounced batches so the UI can show which files were in
-    the batch. ``server_id`` / ``server_name`` / ``server_type`` capture the
-    pinned destination for multi-server-aware history (the new ``?server_id=``
-    query param on inbound webhook URLs).
+    the batch. ``server_id`` / ``server_name`` / ``server_type`` name the server
+    the webhook is pinned to or came from; without one it is recorded as meant
+    for every server.
     """
     entry: dict[str, object] = {
         "timestamp": datetime.now(UTC).isoformat(),
@@ -282,9 +290,10 @@ def _add_history_entry(
     if path_count is not None:
         entry["path_count"] = path_count
     if files_preview is not None:
-        entry["files_preview"] = files_preview[:_HISTORY_FILES_PREVIEW_CAP]
-    if server_id:
-        entry["server_id"] = server_id
+        from .routes.job_runner import _FILE_NAMES_SHOWN
+
+        entry["files_preview"] = files_preview[:_FILE_NAMES_SHOWN]
+    entry["server_id"] = server_id or _EVERY_SERVER
     if server_name:
         entry["server_name"] = server_name
     if server_type:
@@ -422,7 +431,7 @@ def _why_no_job(path: str, pin: str | None) -> str:
 
     servers, candidates = _webhook_servers(path, pin)
     if any(find_library_matches(candidate, servers) for candidate in candidates):
-        return "Previews, Intro & Credits and loudness are all off for its library"
+        return "Previews, Intro & Credits, loudness analysis and voice activity are all off for its library"
     hint = _build_path_mapping_mismatch_hints([path], servers).get(path)
     return f"no library on your servers holds {path}" + (f". {hint}" if hint else "")
 
@@ -664,14 +673,15 @@ def create_vendor_webhook_job(
         # Save the complete executable config before the job is visible to recovery.
         # These jobs retain their item hints and one-job-per-version response shape;
         # they do not join the path-only source batches used by dedicated routes.
+        from .routes.job_runner import _file_name_fields
+
         with _pending_lock:
             fire_at = datetime.now(UTC).timestamp() + delay
             job = get_job_manager().create_job(
                 library_name=library_display,
                 config={
                     **overrides,
-                    "path_count": len(wanted),
-                    "webhook_basenames": basenames[:_HISTORY_FILES_PREVIEW_CAP],
+                    **_file_name_fields(wanted),
                     "webhook_debounce_pending": True,
                     "webhook_delay_mode": "vendor",
                     "webhook_fire_at": datetime.fromtimestamp(fire_at, tz=UTC).isoformat(),
@@ -1056,24 +1066,6 @@ def _format_plex_title_from_metadata(metadata: dict) -> str | None:
     return None
 
 
-def _format_plex_title_from_item(item) -> str | None:
-    """Same format as :func:`_format_plex_title_from_metadata` but for a
-    ``plexapi`` item object. Used when the webhook payload lacks structured
-    fields and we have to fall back to a ratingKey lookup.
-    """
-    if item is None:
-        return None
-    synthetic: dict = {
-        "type": getattr(item, "type", ""),
-        "grandparentTitle": getattr(item, "grandparentTitle", ""),
-        "parentIndex": getattr(item, "parentIndex", None),
-        "index": getattr(item, "index", None),
-        "title": getattr(item, "title", ""),
-        "year": getattr(item, "year", None),
-    }
-    return _format_plex_title_from_metadata(synthetic)
-
-
 def _validate_webhook_delay(handler: Callable) -> Callable:
     """Validate the optional URL override after authentication, including test events."""
 
@@ -1170,9 +1162,9 @@ def ensure_pending_webhook(job_id: str) -> bool:
                 )
             return True
         try:
-            deadline = datetime.fromisoformat(job.config["webhook_fire_at"])
-            if deadline.tzinfo is None:
-                deadline = deadline.replace(tzinfo=UTC)
+            deadline = parse_utc(job.config["webhook_fire_at"])
+            if deadline is None:
+                raise ValueError("unreadable webhook_fire_at")
             fire_at = deadline.timestamp()
             opened_at = float(job.config.get("webhook_batch_opened_at", fire_at))
             max_wait = float(job.config.get("webhook_batch_max_wait", _WEBHOOK_BATCH_MAX_WAIT_SECONDS))
@@ -1239,7 +1231,6 @@ def _schedule_webhook_job(
     # are never silently shortened by the scheduler.
     delay = _effective_webhook_delay(delay)
     debounce_key = _debounce_key(safe_source, server_id)
-    basename = os.path.basename(normalized_path)
     b_sid, b_sname, b_stype = _resolve_webhook_server_context(server_id)
 
     if not _previews_wanted(normalized_path, b_sid):
@@ -1311,6 +1302,8 @@ def _schedule_webhook_job(
                 fire_at_ts = now_ts + wait_s
                 fire_at_iso = datetime.fromtimestamp(fire_at_ts, tz=UTC).isoformat()
 
+                from .routes.job_runner import _file_name_fields
+
                 if is_fresh_batch:
                     job_manager = get_job_manager()
                     job = job_manager.create_job(
@@ -1318,8 +1311,7 @@ def _schedule_webhook_job(
                         priority=incoming_job_priority(),
                         config={
                             "source": source,
-                            "path_count": 1,
-                            "webhook_basenames": [basename],
+                            **_file_name_fields([normalized_path]),
                             # webhook_paths must be saved when the batch opens: a restart
                             # during the debounce revives the job with this config, and
                             # without the paths it would run a full-library scan.
@@ -1375,14 +1367,11 @@ def _schedule_webhook_job(
                 if not is_fresh_batch:
                     job_manager = get_job_manager()
                     batch_paths_sorted = sorted(batch["file_paths"])
-                    batch_basenames = [os.path.basename(p) for p in batch_paths_sorted]
-                    job_manager.update_job_config(
+                    job_manager.merge_job_config(
                         batch["job_id"],
                         {
-                            **cast(Job, job_manager.get_job(batch["job_id"])).config,
                             "source": source,
-                            "path_count": path_count,
-                            "webhook_basenames": batch_basenames[:_HISTORY_FILES_PREVIEW_CAP],
+                            **_file_name_fields(batch_paths_sorted),
                             # Persist the full path list (no display-cap) so
                             # a restart-revival still finds every path the
                             # batch had accumulated. See the matching
@@ -1391,13 +1380,8 @@ def _schedule_webhook_job(
                             # Persist the new countdown before replacing the timer
                             # below so recovery and the job row share its deadline.
                             "webhook_fire_at": fire_at_iso,
-                            # This call replaces the config: keep what batch-open
-                            # persisted for a revival (see the fresh-batch branch).
-                            **({"server_id": batch["server_id_pin"]} if batch.get("server_id_pin") else {}),
-                            "webhook_debounce_pending": True,
                             "webhook_batch_opened_at": opened_at,
                             "webhook_batch_max_wait": max_wait,
-                            "webhook_server_id": server_id,
                             "webhook_deleted_paths": sorted(batch["deleted_paths"]),
                         },
                     )
@@ -1477,7 +1461,8 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str, *more
     def _run() -> None:
         job_manager = get_job_manager()
         try:
-            from ..jobs.orchestrator import _resolve_webhook_path_to_canonical
+            from ..jobs.orchestrator import _other_local_forms, _resolve_webhook_path_to_canonical
+            from ..servers.ownership import find_owning_servers
             from ..servers.registry import ServerRegistry
 
             settings = get_settings_manager()
@@ -1491,6 +1476,13 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str, *more
                 canonical_path, matches = _resolve_webhook_path_to_canonical(
                     webhook_path, configs, log_resolution=False
                 )
+                # A server that sees the file under another local mount gets its own form of it.
+                local_paths = {match.server_id: canonical_path for match in matches}
+                covered = {match.server_id for match in find_owning_servers(canonical_path, configs)}
+                for form in _other_local_forms(webhook_path, canonical_path, configs):
+                    for owner in find_owning_servers(form, configs):
+                        if owner.server_id not in covered:
+                            local_paths[owner.server_id] = form
                 if server_id_filter:
                     matches = [m for m in matches if m.server_id == server_id_filter]
                 if not matches:
@@ -1503,21 +1495,22 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str, *more
                     server = registry.get(match.server_id)
                     if server is None:
                         continue
+                    local_path = local_paths[match.server_id]
                     try:
-                        if server.trigger_refresh(item_id=None, remote_path=canonical_path):
-                            line = f"INFO - Early library refresh sent to {server.name} for {canonical_path}"
+                        if server.trigger_refresh(item_id=None, remote_path=local_path):
+                            line = f"INFO - Early library refresh sent to {server.name} for {local_path}"
                         else:
-                            line = f"INFO - {server.name} couldn't be asked to scan {canonical_path} ahead of the job"
+                            line = f"INFO - {server.name} couldn't be asked to scan {local_path} ahead of the job"
                         job_manager.add_log(job_id, line)
                     except Exception as exc:
                         job_manager.add_log(
                             job_id,
-                            f"WARNING - Early library refresh on {server.name} failed for {canonical_path}: {exc}",
+                            f"WARNING - Early library refresh on {server.name} failed for {local_path}: {exc}",
                         )
                         logger.debug(
                             "Early scan-nudge failed on {} for {}: {}",
                             server.name,
-                            canonical_path,
+                            local_path,
                             exc,
                         )
         except Exception as exc:
@@ -1559,24 +1552,32 @@ def _execute_webhook_job(debounce_key: str, token: object | None = None) -> bool
         return _dispatch_webhook_batch(debounce_key, batch)
 
 
-def _start_ready_webhook_job(job_id: str, config: dict) -> None:
-    """Consume initial wait metadata before dispatch or a later paused-job resume."""
+# Config keys that only describe the initial wait.
+_WAIT_KEYS = (
+    "webhook_debounce_pending",
+    "webhook_delay_mode",
+    "webhook_fire_at",
+    "webhook_server_id",
+    "webhook_batch_opened_at",
+    "webhook_batch_max_wait",
+)
+
+
+def _start_ready_webhook_job(job_id: str, updates: dict | None = None) -> None:
+    """Consume initial wait metadata before dispatch or a later paused-job resume.
+
+    Args:
+        job_id: The waiting job.
+        updates: Config keys to set as it starts; every other key stays as it is now.
+    """
     from .routes import _start_job_async
 
-    config = dict(config)
-    for key in (
-        "webhook_debounce_pending",
-        "webhook_delay_mode",
-        "webhook_fire_at",
-        "webhook_server_id",
-        "webhook_batch_opened_at",
-        "webhook_batch_max_wait",
-    ):
-        config.pop(key, None)
-    get_job_manager().update_job_config(job_id, config)
+    job_manager = get_job_manager()
+    if not job_manager.merge_job_config(job_id, updates or {}, remove=_WAIT_KEYS):
+        return
     # Do not create a paused worker that could absorb a concurrent resume call.
     if not get_settings_manager().processing_paused:
-        _start_job_async(job_id, config)
+        _start_job_async(job_id, dict(cast(Job, job_manager.get_job(job_id)).config))
 
 
 def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
@@ -1593,7 +1594,7 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
             job = get_job_manager().get_job(batch["job_id"])
             if job is None:
                 return False
-            _start_ready_webhook_job(job.id, job.config)
+            _start_ready_webhook_job(job.id)
             _add_history_entry(
                 source,
                 "Webhook",
@@ -1619,7 +1620,14 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
             get_job_manager().complete_job(
                 batch["job_id"], error="Couldn't start this webhook job: the webhooks named no file."
             )
-            _add_history_entry(source, "Download", "", "ignored_no_paths", job_id=batch["job_id"])
+            _add_history_entry(
+                source,
+                "Download",
+                "",
+                "ignored_no_paths",
+                job_id=batch["job_id"],
+                **saved_server_labels(batch.get("server_id")),
+            )
             return False
 
         basenames = [os.path.basename(p) for p in webhook_paths]
@@ -1673,13 +1681,9 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
             overrides["server_id"] = b_sid
         if webhook_deleted_paths:
             overrides["webhook_deleted_paths"] = webhook_deleted_paths
-        config = {
-            **job.config,
-            **overrides,
-            "path_count": len(webhook_paths),
-            "webhook_basenames": basenames[:_HISTORY_FILES_PREVIEW_CAP],
-        }
-        _start_ready_webhook_job(job.id, config)
+        from .routes.job_runner import _file_name_fields
+
+        _start_ready_webhook_job(job.id, {**overrides, **_file_name_fields(webhook_paths)})
         _add_history_entry(
             source,
             "Download",
@@ -1704,7 +1708,14 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
             title_label,
         )
         fail_unstarted_job(batch["job_id"], exc)
-        _add_history_entry(source, "Download", title_label, "error", job_id=batch["job_id"])
+        _add_history_entry(
+            source,
+            "Download",
+            title_label,
+            "error",
+            job_id=batch["job_id"],
+            **saved_server_labels(batch.get("server_id")),
+        )
         return False
 
 
@@ -2007,59 +2018,62 @@ def _resolve_plex_files_from_rating_key(
     *,
     server_id: str | None = None,
 ) -> tuple[list[tuple[str, str]], str | None]:
-    """Look up a Plex item by ratingKey and return ``(ratingKey, file)`` for
-    every file under it, and a formatted display title.
+    """Look up a Plex item by ratingKey and return ``(ratingKey, file)`` for every file under it, and a display title.
 
-    Plex's ``library.new`` payload identifies items by ratingKey but does not consistently include file paths in the
-    Metadata block, so the sending Plex is asked (``PlexServer.item_files``).
+    Plex's ``library.new`` payload names an item by ratingKey and doesn't always list its files.
 
     Args:
         rating_key: The Plex ``ratingKey`` from the webhook Metadata.
-        server_id: Optional ``media_servers[].id`` of the Plex that sent the webhook. Without it, or when it names no
-            enabled Plex, the first enabled Plex is asked.
+        server_id: The configured Plex the webhook came from. None asks the only enabled Plex; with several, nothing
+            is looked up, because the same ratingKey is another item on each.
 
-    Returns ``([], None)`` on any failure (item not found, Plex
-    unreachable, no media parts).
+    Returns:
+        ``([], None)`` when nothing can be looked up (no such server, Plex unreachable, unknown item).
     """
-    from ..servers.base import ServerType
+    from plexapi.exceptions import NotFound
+
+    from ..servers.plex import PlexServer
     from ..servers.registry import ServerRegistry
 
-    registry = ServerRegistry.from_settings(get_settings_manager().get("media_servers") or [])
-    plexes = [cfg for cfg in registry.configs() if cfg.type is ServerType.PLEX and cfg.enabled]
-    chosen = next((cfg for cfg in plexes if cfg.id == server_id), plexes[0] if plexes else None)
-    server = registry.get(chosen.id) if chosen else None
-    if server is None:
+    registry = ServerRegistry.from_settings(get_settings_manager().get("media_servers"))
+    if server_id:
+        config = registry.get_config(server_id)
+    else:
+        config = _match_sending_server(registry.configs(), ServerType.PLEX, None)
+    server = registry.get(config.id) if config is not None else None
+    if not isinstance(server, PlexServer):
         logger.warning(
-            "Plex webhook lookup: no Plex server is set up and turned on, so item ratingKey={} can't be looked up. "
-            "Add or turn on the Plex server on the Servers page.",
+            "Plex webhook lookup: couldn't tell which Plex server item ratingKey={} is on, so it wasn't looked up. "
+            "For each Plex server, open Servers, edit it, and on Webhook & Scanner click Register with Plex again, so "
+            "the address Plex calls names the server.",
             rating_key,
         )
         return [], None
 
     try:
-        files, item = cast("PlexServer", server).item_files(str(rating_key))
-    except ConnectionError as exc:
+        files, fields = server.webhook_item_files(str(rating_key))
+    except NotFound as exc:
         logger.warning(
-            "Plex webhook lookup: could not connect to Plex to look up the item ({}: {}). "
-            "The incoming webhook for this item is being skipped this time. "
-            "Verify the Plex URL/token in Settings and that Plex is reachable from this app.",
-            type(exc).__name__,
+            "Plex webhook lookup: {} doesn't know item ratingKey={} ({}). This webhook is being skipped. The item "
+            "may still be analyzing: another library.new event should fire when Plex finishes. If it doesn't, use "
+            "'Refresh Metadata' on the item.",
+            server.name,
+            rating_key,
             redact_secrets(str(exc)),
         )
         return [], None
     except Exception as exc:
         logger.warning(
-            "Plex webhook lookup: Plex returned an error when asked for item ratingKey={} ({}: {}). "
-            "This webhook is being skipped: Plex itself is reachable, but doesn't recognise that "
-            "ratingKey. The item may still be analyzing; another library.new event should fire when "
-            "Plex finishes. If it doesn't, trigger 'Refresh Metadata' on the item.",
+            "Plex webhook lookup: couldn't ask {} about item ratingKey={} ({}: {}). This webhook is being skipped. "
+            "Check the server's URL and token on the Servers page and that Plex is reachable from this app.",
+            server.name,
             rating_key,
             type(exc).__name__,
             redact_secrets(str(exc)),
         )
         return [], None
 
-    return files, _format_plex_title_from_item(item)
+    return files, _format_plex_title_from_metadata(fields)
 
 
 def _classify_plex_event(data: dict) -> tuple[str, tuple | None]:
@@ -2109,16 +2123,52 @@ def _sent_by_another_plex(payload: dict, identity: str | None) -> bool:
     return bool(uuid and identity and uuid != identity)
 
 
+def _match_sending_server(
+    configs: list[ServerConfig], server_type: ServerType, identity: str | None
+) -> ServerConfig | None:
+    """The enabled server of ``server_type`` a webhook came from.
+
+    Args:
+        configs: The configured servers.
+        server_type: The sender's vendor.
+        identity: The id the payload reports for its server (Plex machineIdentifier, Emby and Jellyfin ServerId); the
+            app's own server ids never appear in vendor payloads.
+
+    Returns:
+        The one server with that identity; without such a match, the only one of the vendor (its identity may never
+        have been saved). None when several could be meant.
+    """
+    candidates = [cfg for cfg in configs if cfg.type is server_type and cfg.enabled]
+    if identity:
+        matches = [cfg for cfg in candidates if cfg.server_identity == identity]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            # A cloned VM: refuse rather than pick one.
+            logger.warning(
+                "Two or more configured {} servers share the same server identity ({!r}, {} matches). This app "
+                "can't tell which one a webhook came from. Either re-install one server so it has a fresh identity, "
+                "or point each server at its own URL '/api/webhooks/server/<server_id>' (found on the Servers page).",
+                server_type.value.title(),
+                identity,
+                len(matches),
+            )
+            return None
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _enabled_plex_configs() -> list[ServerConfig]:
+    from ..servers.registry import saved_server_configs
+
+    configs = saved_server_configs(get_settings_manager().get("media_servers"))
+    return [cfg for cfg in configs if cfg.type is ServerType.PLEX and cfg.enabled]
+
+
 def _plex_lookup_identity(server_id: str | None) -> str | None:
-    """The saved identity of the Plex server a ratingKey would be looked up on."""
-    # As ``derive_legacy_plex_view`` picks it: the named enabled Plex, else the first enabled one.
-    enabled = [
-        e
-        for e in get_settings_manager().get("media_servers") or []
-        if isinstance(e, dict) and str(e.get("type") or "").lower() == "plex" and e.get("enabled", True)
-    ]
-    entry = next((e for e in enabled if e.get("id") == server_id), enabled[0] if enabled else {})
-    return entry.get("server_identity") or None
+    """The saved identity a Plex webhook's sender is checked against: the named server's, else the first Plex's."""
+    enabled = _enabled_plex_configs()
+    config = next((cfg for cfg in enabled if cfg.id == server_id), enabled[0] if enabled else None)
+    return config.server_identity if config else None
 
 
 def _resolve_plex_source_server_id(payload: dict) -> str | None:
@@ -2126,45 +2176,19 @@ def _resolve_plex_source_server_id(payload: dict) -> str | None:
 
     Two routing signals are checked, in precedence order:
 
-    1. ``?server_id=`` query string — explicit operator pin. The value
-       must match a persisted ``media_servers[].id`` exactly, as on the
+    1. ``?server_id=`` query string — explicit operator pin. The value must be an enabled Plex's id, as on the
        Sonarr/Radarr URLs, and beats any payload heuristic.
-    2. ``payload["Server"]["uuid"]`` — Plex sends the source server's
-       ``machineIdentifier`` in every webhook. We match it against each
-       enabled Plex's persisted ``server_identity`` (captured at
-       test-connection time). Locally-generated UUIDs never appear in
-       vendor payloads, so we match on identity, not id.
+    2. ``payload["Server"]["uuid"]`` — the sending server's ``machineIdentifier``, matched against each enabled
+       Plex's saved ``server_identity``.
 
-    Returns ``None`` when nothing matches — the caller should treat that
-    as "fall back to the first enabled Plex". Identity collisions (the
-    extremely rare cloned-VM case where two configured Plex installs
-    share the same machineIdentifier) also return ``None`` because we
-    can't tell which one to use; the warning matches webhook_router.py's
-    handling of the same case.
+    Returns:
+        None when neither names one server: the job is then not pinned.
     """
     pin_id = (request.args.get("server_id") or "").strip() or None
-
-    raw_servers: list[dict[str, Any]] = get_settings_manager().get("media_servers") or []
+    enabled = _enabled_plex_configs()
 
     if pin_id:
-        # Strict pin validation: id must point at an ENABLED PLEX entry.
-        # Accepting any id and letting ``derive_legacy_plex_view`` filter
-        # downstream would silently fall back to media_servers[0]'s view
-        # — the same first-Plex ghost this whole helper exists to
-        # eliminate — when the operator pinned a typo'd id, a disabled
-        # Plex, or (worse) an Emby/Jellyfin id by mistake.
-        match = next(
-            (
-                e
-                for e in raw_servers
-                if isinstance(e, dict)
-                and e.get("id") == pin_id
-                and (e.get("type") or "").lower() == "plex"
-                and e.get("enabled", True)
-            ),
-            None,
-        )
-        if match is not None:
+        if any(cfg.id == pin_id for cfg in enabled):
             return pin_id
         logger.warning(
             "Plex webhook routing: ``?server_id={!r}`` doesn't match any enabled Plex server "
@@ -2173,35 +2197,11 @@ def _resolve_plex_source_server_id(payload: dict) -> str | None:
             pin_id,
         )
 
-    server_block = payload.get("Server") if isinstance(payload, dict) else None
-    payload_uuid = ""
-    if isinstance(server_block, dict):
-        raw_uuid = server_block.get("uuid")
-        if isinstance(raw_uuid, str):
-            payload_uuid = raw_uuid.strip()
-    if not payload_uuid:
+    uuid = str(_as_dict(_as_dict(payload).get("Server")).get("uuid") or "").strip()
+    if not uuid:
         return None
-
-    matches = [
-        e
-        for e in raw_servers
-        if isinstance(e, dict)
-        and (e.get("type") or "").lower() == "plex"
-        and e.get("enabled", True)
-        and e.get("server_identity") == payload_uuid
-    ]
-    if len(matches) == 1:
-        return str(matches[0].get("id") or "") or None
-    if len(matches) > 1:
-        logger.warning(
-            "Plex webhook routing: two or more configured Plex servers share the same "
-            "machineIdentifier ({!r}, {} matches). Can't tell which one this webhook came from: "
-            "falling back to the default Plex server. Fix by re-installing one server so it has a "
-            "fresh identity, or pin the URL with ``?server_id=<id>``.",
-            payload_uuid,
-            len(matches),
-        )
-    return None
+    sender = _match_sending_server(enabled, ServerType.PLEX, uuid)
+    return sender.id if sender is not None and sender.server_identity == uuid else None
 
 
 def _resolve_plex_webhook_paths_and_title(
@@ -2308,8 +2308,8 @@ def plex_webhook():
     #      from a successful test-connection probe — Plex's
     #      ``machineIdentifier``). The locally-generated id never
     #      appears in vendor payloads, so we match on identity, not id.
-    # ``None`` when nothing matches: the lookup then uses the first
-    # enabled Plex.
+    # ``None`` when nothing matches: the lookup then asks the only enabled
+    # Plex, and is skipped when there are several.
     resolved_server_id = _resolve_plex_source_server_id(data)
 
     # A ``?server_id=`` pin is the user's own choice of server; without one, don't look another server's item up.
@@ -2372,7 +2372,8 @@ def plex_webhook():
     #      pin and routes the webhook job to that Plex only — without
     #      this the gate's ``enabled_plex_count >= 2`` branch fans the
     #      path out to both Plex servers (double processing).
-    # Every resolved path is scheduled: a show or season add resolves to all its episodes (PlexServer.item_files).
+    # Every resolved path is scheduled: a show or season add resolves to all its episodes
+    # (PlexServer.webhook_item_files).
     queued = _schedule_webhook_files("plex", display_title, paths, resolved_server_id)
 
     if not queued:

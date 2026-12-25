@@ -230,7 +230,9 @@ class TestWhyNoJob:
 
     def test_a_library_with_every_feature_off(self):
         get_settings_manager().set("media_servers", [_library_server("a", previews=False)])
-        assert wh._why_no_job(self.PATH, None) == "Previews, Intro & Credits and loudness are all off for its library"
+        assert wh._why_no_job(self.PATH, None) == (
+            "Previews, Intro & Credits, loudness analysis and voice activity are all off for its library"
+        )
 
     def test_no_library_holds_the_file_and_the_path_mapping_hint_follows(self):
         get_settings_manager().set("media_servers", [_library_server("a", previews=True, remote="/media/tv")])

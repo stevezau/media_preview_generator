@@ -111,7 +111,7 @@ def _card(monkeypatch, gpus, checks):
     from media_preview_generator.web.notifications import _build_vulkan_software_fallback_notification
 
     _gpu_cache["result"] = gpus
-    monkeypatch.setattr(vc, "get_vulkan_checks", lambda g, diag=None: checks)
+    monkeypatch.setattr(vc, "get_vulkan_checks", lambda g: checks)
     return _build_vulkan_software_fallback_notification()
 
 
@@ -338,7 +338,7 @@ class TestGpuListApi:
         from media_preview_generator.web.routes import api_vulkan
 
         _gpu_cache["result"] = [INTEL, AMD]
-        monkeypatch.setattr(api_vulkan, "get_vulkan_checks", lambda gpus, diag=None: [OLD_KERNEL, None])
+        monkeypatch.setattr(api_vulkan, "get_vulkan_checks", lambda gpus: [OLD_KERNEL, None])
         gpus = client.get("/api/system/status", headers=auth_headers).get_json()["gpus"]
         assert gpus[0]["vulkan"]["cause"] == "kernel_too_old"
         assert gpus[0]["vulkan"]["fix"] == OLD_KERNEL.fix
@@ -354,7 +354,7 @@ class TestGpuListApi:
 
         monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", has_filter)
         _gpu_cache["result"] = [NVIDIA, INTEL]
-        monkeypatch.setattr(api_vulkan, "get_vulkan_checks", lambda gpus, diag=None: [NVIDIA_NO_CAPS, OLD_KERNEL])
+        monkeypatch.setattr(api_vulkan, "get_vulkan_checks", lambda gpus: [NVIDIA_NO_CAPS, OLD_KERNEL])
         gpus = client.get("/api/system/status", headers=auth_headers).get_json()["gpus"]
         assert gpus[0]["vulkan"]["dv5_uses_cuda"] is has_filter
         assert gpus[1]["vulkan"]["dv5_uses_cuda"] is False
@@ -362,7 +362,7 @@ class TestGpuListApi:
     def test_rescan_clears_the_check_cache_and_includes_vulkan(self, client, auth_headers, monkeypatch):
         from media_preview_generator.web.routes import api_vulkan
 
-        monkeypatch.setattr(api_vulkan, "get_vulkan_checks", lambda gpus, diag=None: [READY] * len(gpus))
+        monkeypatch.setattr(api_vulkan, "get_vulkan_checks", lambda gpus: [READY] * len(gpus))
         cleared = []
         monkeypatch.setattr(vc, "clear_vulkan_check_cache", lambda: cleared.append(1))
         with patch(
@@ -399,7 +399,7 @@ class TestDiagnosticBundle:
             "fix",
             {"node": "/dev/dri/renderD128", "driver": "i915", "opened": True, "params": {"I915_PARAM_HAS_LLC": 1}},
         )
-        monkeypatch.setattr(api_vulkan, "get_vulkan_checks", lambda gpus, diag=None: [failing])
+        monkeypatch.setattr(api_vulkan, "get_vulkan_checks", lambda gpus: [failing])
         monkeypatch.setattr(
             "media_preview_generator.markers.credits.textdet_helper.credits_text_devices",
             lambda: [{"key": "/dev/dri/renderD128", "backend": "cpu", "reason": "Vulkan reports no hardware GPU"}],

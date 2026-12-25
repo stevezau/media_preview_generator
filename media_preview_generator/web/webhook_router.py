@@ -55,6 +55,7 @@ from .webhooks import (
     ArrEvent,
     _add_history_entry,
     _authenticate_webhook,
+    _match_sending_server,
     _new_import_paths,
     _plex_payload_field,
     _read_radarr_event,
@@ -80,12 +81,7 @@ def _build_registry_from_settings() -> ServerRegistry:
     it per request keeps the router stateless and picks up settings
     changes (added / removed servers) without any cache invalidation.
     """
-    settings = get_settings_manager()
-    raw_servers = settings.get("media_servers") or []
-    if not isinstance(raw_servers, list):
-        raw_servers = []
-
-    return ServerRegistry.from_settings(raw_servers)
+    return ServerRegistry.from_settings(get_settings_manager().get("media_servers"))
 
 
 def _classify_payload(req) -> tuple[str, dict[str, Any] | None, str]:
@@ -168,60 +164,18 @@ def _match_registry_server(
     kind: str,
     server_id_hint: str | None,
 ) -> tuple[MediaServer | None, ServerConfig | None]:
-    """Find the live ``MediaServer`` matching the payload's reported id.
+    """The live ``MediaServer`` a vendor payload came from (:func:`.webhooks._match_sending_server`).
 
-    Returns ``(None, None)`` when no match exists. Falls back to the
-    first server of the right type when the payload didn't carry an id
-    (some older webhook plugins omit it) and only one such server is
-    configured — that's safe because there's no ambiguity to resolve.
+    Returns ``(None, None)`` for another kind of payload, or when no one server can be meant.
     """
     expected_type = _VENDOR_TYPES.get(kind)
-
     if expected_type is None:
         return None, None
-
-    # Disabled servers are off the air — webhooks must not revive them.
-    # Mirror the gating that ownership.server_owns_path and the orchestrator
-    # scans already enforce; without this, a single webhook fire from a
-    # disabled vendor still creates jobs and burns CPU.
-    candidates = [(registry.get(c.id), c) for c in registry.configs() if c.type is expected_type and c.enabled]
-
-    if server_id_hint:
-        # Match against the server's *self-reported* identity
-        # captured at probe time (Plex machineIdentifier, Emby/
-        # Jellyfin ServerId). The locally-generated ``cfg.id`` UUID
-        # never appears in vendor payloads.
-        matches = [
-            (live, cfg) for live, cfg in candidates if cfg.server_identity and cfg.server_identity == server_id_hint
-        ]
-        if len(matches) == 1:
-            return matches[0]
-        if len(matches) > 1:
-            # Identity collision — extremely rare in practice (cloned-VM
-            # scenario where two Plex installs share the same
-            # machineIdentifier). The webhook can't be confidently routed
-            # so we refuse rather than silently picking one. Users hit
-            # this should give one of the two servers a fresh identity
-            # or use the per-server fallback URL ``/api/webhooks/server/<id>``.
-            logger.warning(
-                "Two or more configured {} servers share the same server identity ({!r}, {} matches). "
-                "This app can't tell which one this webhook came from, so it ignored it. Either re-install one "
-                "server so it has a fresh identity, or point each server at its own URL '/api/webhooks/server/<server_id>' "
-                "(found on the Servers page).",
-                kind,
-                server_id_hint,
-                len(matches),
-            )
-            return None, None
-
-    # Single candidate: unambiguous — use it. Covers two cases:
-    # (a) the payload omits the identity hint, (b) the configured
-    # entry's ``server_identity`` hasn't been populated yet (e.g. user
-    # added the server while it was offline and never re-probed).
-    if len(candidates) == 1:
-        return candidates[0]
-
-    return None, None
+    # Disabled servers are off the air — webhooks must not revive them, which the shared match leaves out.
+    config = _match_sending_server(registry.configs(), expected_type, server_id_hint)
+    if config is None:
+        return None, None
+    return registry.get(config.id), config
 
 
 def _webhooks_enabled() -> bool:
@@ -448,6 +402,7 @@ def _ignored(
     history_status: str = "ignored",
     http_status: int = 202,
     server_cfg: ServerConfig | None = None,
+    unknown_server_id: str = "",
     advice: str = "",
 ) -> tuple[Response, int]:
     """Log a delivery that queues nothing, put it in the webhook history and answer it.
@@ -459,6 +414,7 @@ def _ignored(
         history_status: The webhook history's status.
         http_status: The answer's status code.
         server_cfg: The server the delivery is from, when known.
+        unknown_server_id: The id a per-server URL names when no such server is configured.
         advice: What the user can do about it; makes the log line a warning.
 
     Returns:
@@ -472,7 +428,11 @@ def _ignored(
         reason,
         f". {advice}" if advice else "",
     )
-    _add_history_entry(kind, event or "Webhook", "", history_status, **_server_labels(server_cfg))
+    labels = _server_labels(server_cfg)
+    if unknown_server_id:
+        # Such a delivery reaches no server, so it must not be listed as meant for every one.
+        labels = {"server_id": unknown_server_id, "server_name": unknown_server_id}
+    _add_history_entry(kind, event or "Webhook", "", history_status, **labels)
     body = {"status": "ignored", "kind": kind, "reason": reason}
     if http_status >= 400:
         body["error"] = reason
@@ -657,7 +617,13 @@ def webhook_per_server(server_id: str):
         return _ignored(kind, "webhooks disabled", event=event, history_status="disabled", server_cfg=server_cfg)
 
     if server_cfg is None:
-        return _ignored(kind, f"server {server_id!r} not configured", event=event, http_status=404)
+        return _ignored(
+            kind,
+            f"server {server_id!r} not configured",
+            event=event,
+            http_status=404,
+            unknown_server_id=server_id,
+        )
     if not server_cfg.enabled:
         # The server exists but the user has switched it off — return 202
         # (accepted-but-ignored) so the webhook source treats it as success

@@ -65,7 +65,7 @@ def test_a_recheck_that_raises_does_not_end_the_background_checks(tmp_path, monk
 
 def test_a_vulkan_result_that_cant_be_read_leaves_the_checks_unknown(monkeypatch):
     # One check too many for the list: the zip below the probe raises.
-    monkeypatch.setattr(info.vulkan_check, "get_vulkan_checks", lambda gpus, diag: [None, None])
+    monkeypatch.setattr(info.vulkan_check, "get_vulkan_checks", lambda gpus: [None, None])
 
     assert info._vulkan_checks([{"type": "INTEL"}]) == [None]
 

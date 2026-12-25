@@ -32,7 +32,7 @@ from ..results_versions.registry import REDO_MARKER
 from ..scan_filters import ScanFilters, pick_filter_config
 from ..servers.base import ServerConfig
 from ..shutdown import is_shutting_down
-from ..utils import log_swallowed, redact_secrets, redacted_traceback
+from ..utils import log_swallowed, parse_utc, redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import (
     PAUSED_BY_SCHEDULE,
@@ -630,11 +630,7 @@ def _seal_files(jm, job_id: str, job, cfg: dict) -> dict:
 
 def _due_time(cfg: dict) -> datetime | None:
     """When a job may start (its ``retry_not_before``); None when it has no due time that can be read."""
-    raw = cfg.get("retry_not_before")
-    try:
-        return datetime.fromisoformat(raw) if raw else None
-    except (TypeError, ValueError):
-        return None
+    return parse_utc(cfg.get("retry_not_before"))
 
 
 def seal_if_due(jm, job_id: str, lock: threading.Lock) -> bool:

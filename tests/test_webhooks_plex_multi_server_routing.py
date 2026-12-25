@@ -83,26 +83,32 @@ def _multipart_post(client, payload_dict, query: str = ""):
 class TestLookupConnectsAsTheSendingServer:
     """The ratingKey lookup connects with every connection setting of the server it asks."""
 
-    @pytest.mark.parametrize(
-        ("server_id", "expected"),
-        [
-            ("plex-b", ("http://plex-b:32400", "tok-b", False, 17)),
-            (None, ("http://plex-a:32400", "tok-a", True, 45)),
-        ],
-        ids=["the-sending-server", "no-id-takes-the-first"],
-    )
-    def test_url_token_ssl_and_timeout_are_that_servers(self, app, two_plex_servers, server_id, expected):
+    def test_url_token_ssl_and_timeout_are_that_servers(self, app, two_plex_servers):
         from media_preview_generator.web.settings_manager import get_settings_manager
         from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
 
         two_plex_servers[0].update(verify_ssl=True, timeout=45)
         two_plex_servers[1].update(verify_ssl=False, timeout=17)
         get_settings_manager().set("media_servers", two_plex_servers)
+
         with patch("media_preview_generator.plex_client.plex_server") as connect:
-            _resolve_plex_paths_from_rating_key("777", server_id=server_id)
+            _resolve_plex_paths_from_rating_key("777", server_id="plex-b")
 
         used = (*connect.call_args.args, connect.call_args.kwargs["verify_ssl"], connect.call_args.kwargs["timeout"])
-        assert used == expected
+        assert used == ("http://plex-b:32400", "tok-b", False, 17)
+
+    def test_nothing_is_looked_up_when_several_servers_could_be_meant(self, app, two_plex_servers, loguru_caplog):
+        """The same ratingKey is another film on another server, so a guess would queue the wrong file."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+        from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
+
+        get_settings_manager().set("media_servers", two_plex_servers)
+
+        with patch("media_preview_generator.plex_client.plex_server") as connect:
+            assert _resolve_plex_paths_from_rating_key("777") == ([], None)
+
+        connect.assert_not_called()
+        assert any("couldn't tell which Plex server" in r.message for r in loguru_caplog.records)
 
 
 class TestPlexWebhookRoutesToOriginatingServer:
@@ -296,12 +302,10 @@ class TestPlexWebhookRoutesToOriginatingServer:
             f"got {mock_resolve.call_args.kwargs!r}"
         )
 
-    def test_identity_collision_warns_and_falls_back(self, client, loguru_caplog):
+    def test_identity_collision_warns_and_does_not_pin(self, client, loguru_caplog):
         """Two Plex servers sharing the same machineIdentifier (cloned-
-        VM edge case) — the resolver can't pick one, logs a warning,
-        and returns None so the downstream lookup falls back to
-        media_servers[0]'s view. Pin the warning fires so an operator
-        can spot the collision in their logs."""
+        VM edge case) — neither can be picked: a warning, no pin, and the
+        lookup (given no server id) then asks neither."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().set(
@@ -346,7 +350,7 @@ class TestPlexWebhookRoutesToOriginatingServer:
         )
         # The operator's only signal that collision is happening — pin it.
         warning_text = loguru_caplog.text
-        assert "share the same" in warning_text and "machineIdentifier" in warning_text, (
+        assert "share the same" in warning_text and "Plex servers" in warning_text, (
             f"missing collision warning that tells the operator to fix it; got logs={warning_text!r}"
         )
 

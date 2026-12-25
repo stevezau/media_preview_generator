@@ -7,9 +7,11 @@ fallback via Plex API), and the synthetic test.ping event.
 
 import io
 import json
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
+from plexapi.exceptions import NotFound
 
 pytest_plugins = ["tests.webhook_fixtures"]
 pytestmark = pytest.mark.usefixtures("clean_webhook_state", "no_early_scan")
@@ -31,15 +33,26 @@ def client(app):
     return app.test_client()
 
 
-@pytest.fixture()
-def one_plex(app):
-    """One Plex in ``media_servers``, the one a ratingKey is looked up on."""
+_PLEX = {"id": "plex-a", "type": "plex", "name": "Plex A", "enabled": True, "url": "http://plex-a:32400",
+         "auth": {"token": "tok-a"}}  # fmt: skip
+
+
+def _seed_plex(*entries):
     from media_preview_generator.web.settings_manager import get_settings_manager
 
-    get_settings_manager().set(
-        "media_servers",
-        [{"id": "plex-1", "type": "plex", "enabled": True, "url": "http://plex:32400", "auth": {"token": "t"}}],
-    )
+    get_settings_manager().set("media_servers", list(entries or [_PLEX]))
+
+
+@contextmanager
+def _plex_answering(item=None, **connect):
+    """The plexapi boundary: ``fetchItem`` answers ``item``; ``connect`` overrides how the connection behaves."""
+    fake_plex = MagicMock()
+    fake_plex.fetchItem.return_value = item
+    with (
+        patch("media_preview_generator.plex_client.plex_server", **(connect or {"return_value": fake_plex})),
+        patch("media_preview_generator.plex_client.retry_plex_call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
+    ):
+        yield fake_plex
 
 
 def _multipart_post(client, payload_dict):
@@ -78,7 +91,7 @@ def test_plex_webhook_extracts_paths_from_inline_media_part(mock_schedule, mock_
 
 
 @patch("media_preview_generator.web.webhooks._schedule_webhook_job")
-def test_plex_webhook_falls_back_to_plex_api_lookup(mock_schedule, client, one_plex):
+def test_plex_webhook_falls_back_to_plex_api_lookup(mock_schedule, client):
     """End-to-end: when Media.Part.file is missing, the webhook ROUTE must
     drive ``_resolve_plex_paths_from_rating_key`` which in turn must hit
     Plex via ``plex.fetchItem`` and walk media/parts. We mock at the
@@ -99,8 +112,7 @@ def test_plex_webhook_falls_back_to_plex_api_lookup(mock_schedule, client, one_p
         parentIndex=1,
         index=1,
     )
-    fake_plex = MagicMock()
-    fake_plex.fetchItem.return_value = fake_item
+    _seed_plex()
 
     payload = {
         "event": "library.new",
@@ -111,13 +123,7 @@ def test_plex_webhook_falls_back_to_plex_api_lookup(mock_schedule, client, one_p
         },
     }
 
-    with (
-        patch("media_preview_generator.plex_client.plex_server", return_value=fake_plex),
-        patch(
-            "media_preview_generator.plex_client.retry_plex_call",
-            side_effect=lambda fn, *a, **kw: fn(*a, **kw),
-        ),
-    ):
+    with _plex_answering(fake_item) as fake_plex:
         resp = _multipart_post(client, payload)
 
     assert resp.status_code == 202
@@ -150,7 +156,7 @@ def test_plex_webhook_test_ping_records_history(mock_schedule, client):
 
     import media_preview_generator.web.webhooks as wh
 
-    assert any(e.get("source") == "plex" and e.get("status") == "test" for e in wh._webhook_history)
+    assert [(e["source"], e["status"], e["server_id"]) for e in wh._webhook_history] == [("plex", "test", "all")]
 
 
 def test_plex_webhook_missing_rating_key_returns_400(client):
@@ -289,12 +295,31 @@ def test_plex_webhook_no_paths_resolved_returns_200_ignored(mock_resolve, client
     )
 
 
-def test_resolve_plex_paths_from_rating_key_handles_failure(one_plex):
-    """Plex client failures should return ([], None), not raise."""
+def _episode(number, *files):
+    return MagicMock(
+        type="episode",
+        ratingKey=number,
+        media=[MagicMock(parts=[MagicMock(file=file)]) for file in files],
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "warning"),
+    [
+        ({"side_effect": ConnectionError("refused")}, "couldn't ask Plex A about item ratingKey=1"),
+        ({"side_effect": NotFound("(404) not_found")}, "Plex A doesn't know item ratingKey=1"),
+    ],
+    ids=["unreachable", "unknown-item"],
+)
+def test_a_lookup_that_fails_says_which_way_it_failed(app, loguru_caplog, answer, warning):
     from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
 
-    with patch("media_preview_generator.plex_client.plex_server", side_effect=ConnectionError("refused")):
+    _seed_plex()
+
+    with _plex_answering(**answer):
         assert _resolve_plex_paths_from_rating_key("1") == ([], None)
+
+    assert any(warning in r.message and r.levelname == "WARNING" for r in loguru_caplog.records)
 
 
 def test_resolve_plex_paths_from_rating_key_without_a_plex_server(app):
@@ -307,98 +332,59 @@ def test_resolve_plex_paths_from_rating_key_without_a_plex_server(app):
     connect.assert_not_called()
 
 
-def test_resolve_plex_paths_from_rating_key_walks_media_parts(one_plex):
-    """When the Plex client returns an item, all part files and a formatted
-    display title should be collected from the same fetched item."""
+def test_a_lookup_returns_every_part_and_the_title(app):
     from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
 
-    fake_part_a = MagicMock(file="/data/movies/A/A.mkv")
-    fake_part_b = MagicMock(file="/data/movies/A/A-extras.mkv")
-    fake_media = MagicMock(parts=[fake_part_a, fake_part_b])
-    fake_item = MagicMock(
-        media=[fake_media],
-        type="movie",
-        title="Movie A",
-        year=2023,
-    )
+    movie = MagicMock(type="movie", title="Movie A", year=2023)
+    movie.media = [MagicMock(parts=[MagicMock(file="/data/movies/A/A.mkv"), MagicMock(file="/data/movies/A/B.mkv")])]
+    _seed_plex()
 
-    fake_plex = MagicMock()
-    fake_plex.fetchItem.return_value = fake_item
-
-    with (
-        patch("media_preview_generator.plex_client.plex_server", return_value=fake_plex),
-        patch(
-            "media_preview_generator.plex_client.retry_plex_call",
-            side_effect=lambda fn, *a, **kw: fn(*a, **kw),
-        ),
-    ):
+    with _plex_answering(movie):
         paths, display_title = _resolve_plex_paths_from_rating_key("777")
 
-    assert paths == [
-        "/data/movies/A/A.mkv",
-        "/data/movies/A/A-extras.mkv",
-    ]
+    assert paths == ["/data/movies/A/A.mkv", "/data/movies/A/B.mkv"]
     assert display_title == "Movie A (2023)"
 
 
-def test_resolve_plex_paths_from_rating_key_walks_show_to_episodes(one_plex):
-    """GitHub #227 — when Plex's library.new fires for a Show (whole-
-    series add), item.media is empty because media parts live on child
-    Episodes. The webhook resolver must walk Show → Episodes so TV
-    triggers don't silently drop with 'had no file paths'."""
+@pytest.mark.parametrize("item_type", ["show", "season"])
+def test_a_lookup_of_a_show_or_season_returns_its_episodes_files(app, item_type):
+    """GitHub #227: library.new for a whole series or season names an item with no file of its own."""
+    from media_preview_generator.web.webhooks import _resolve_plex_files_from_rating_key
+
+    parent = MagicMock(media=[], type=item_type, title="Show")
+    parent.episodes.return_value = [_episode(101, "/data/tv/1.mkv"), _episode(102, "/data/tv/2.mkv")]
+    _seed_plex()
+
+    with _plex_answering(parent):
+        files, _title = _resolve_plex_files_from_rating_key("99")
+
+    assert files == [("101", "/data/tv/1.mkv"), ("102", "/data/tv/2.mkv")]
+
+
+def test_an_episode_listing_that_fails_is_a_warning(app, loguru_caplog):
     from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
 
-    ep1_part = MagicMock(file="/data/tv/Show/S01E01.mkv")
-    ep2_part = MagicMock(file="/data/tv/Show/S01E02.mkv")
-    ep1 = MagicMock(media=[MagicMock(parts=[ep1_part])], type="episode")
-    ep2 = MagicMock(media=[MagicMock(parts=[ep2_part])], type="episode")
-    show = MagicMock(
-        media=[],  # Shows have no media, only episodes do
-        type="show",
-        title="Show",
-        year=2024,
-    )
-    show.episodes.return_value = [ep1, ep2]
+    show = MagicMock(media=[], type="show", title="Show")
+    show.episodes.side_effect = ConnectionError("reset")
+    _seed_plex()
 
-    fake_plex = MagicMock()
-    fake_plex.fetchItem.return_value = show
+    with _plex_answering(show):
+        assert _resolve_plex_paths_from_rating_key("99")[0] == []
 
-    with (
-        patch("media_preview_generator.plex_client.plex_server", return_value=fake_plex),
-        patch(
-            "media_preview_generator.plex_client.retry_plex_call",
-            side_effect=lambda fn, *a, **kw: fn(*a, **kw),
-        ),
-    ):
-        paths, _ = _resolve_plex_paths_from_rating_key("21752")
-
-    assert paths == ["/data/tv/Show/S01E01.mkv", "/data/tv/Show/S01E02.mkv"]
+    assert any("Couldn't list the episodes of 'Show'" in r.message for r in loguru_caplog.records)
 
 
-def test_resolve_plex_paths_from_rating_key_walks_season_to_episodes(one_plex):
-    """GitHub #227 — same fix for Season (e.g. when a new whole season
-    is added to an existing show). Plex sends library.new for the
-    Season; item.media is empty; episodes hold the parts."""
-    from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
+@patch("media_preview_generator.web.webhooks._schedule_webhook_job", return_value=True)
+def test_plex_webhook_for_a_whole_show_schedules_every_episode(mock_schedule, client):
+    show = MagicMock(media=[], type="show", title="Show")
+    show.episodes.return_value = [_episode(101, "/data/tv/1.mkv"), _episode(102, "/data/tv/2.mkv")]
+    _seed_plex()
 
-    ep_part = MagicMock(file="/data/tv/Show/S02/E01.mkv")
-    ep = MagicMock(media=[MagicMock(parts=[ep_part])], type="episode")
-    season = MagicMock(media=[], type="season", title="Season 2", parentTitle="Show")
-    season.episodes.return_value = [ep]
+    with _plex_answering(show):
+        resp = _multipart_post(client, {"event": "library.new", "Metadata": {"ratingKey": "99", "type": "show"}})
 
-    fake_plex = MagicMock()
-    fake_plex.fetchItem.return_value = season
-
-    with (
-        patch("media_preview_generator.plex_client.plex_server", return_value=fake_plex),
-        patch(
-            "media_preview_generator.plex_client.retry_plex_call",
-            side_effect=lambda fn, *a, **kw: fn(*a, **kw),
-        ),
-    ):
-        paths, _ = _resolve_plex_paths_from_rating_key("99")
-
-    assert paths == ["/data/tv/Show/S02/E01.mkv"]
+    assert resp.status_code == 202
+    assert [c.args[2] for c in mock_schedule.call_args_list] == ["/data/tv/1.mkv", "/data/tv/2.mkv"]
 
 
 # ---------------------------------------------------------------------------
@@ -484,26 +470,6 @@ def test_format_plex_title_from_metadata_missing_fields_returns_none():
     assert _format_plex_title_from_metadata({"type": "show", "title": "Foo"}) is None
     # Non-dict input
     assert _format_plex_title_from_metadata(None) is None
-
-
-def test_format_plex_title_from_item_uses_plexapi_attrs():
-    from media_preview_generator.web.webhooks import _format_plex_title_from_item
-
-    item = MagicMock(
-        type="episode",
-        grandparentTitle="Beyond Paradise",
-        parentIndex=4,
-        index=3,
-        title="The Whispers",
-        year=None,
-    )
-    assert _format_plex_title_from_item(item) == "Beyond Paradise - S04E03 - The Whispers"
-
-
-def test_format_plex_title_from_item_returns_none_when_item_is_none():
-    from media_preview_generator.web.webhooks import _format_plex_title_from_item
-
-    assert _format_plex_title_from_item(None) is None
 
 
 # ---------------------------------------------------------------------------

@@ -120,6 +120,23 @@ def log_swallowed(level: str, message: str, *args: object, exc: BaseException) -
     )
 
 
+def parse_utc(raw: object) -> datetime | None:
+    """A time the app stored as ISO-8601 text, as an aware UTC datetime; one without a zone is taken as UTC.
+
+    Not for dates read from a media server: Plex's times without a zone are local.
+
+    Returns:
+        The time, or None when ``raw`` is missing, isn't text, can't be read or falls outside datetime's range.
+    """
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        when = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return when.replace(tzinfo=UTC) if when.tzinfo is None else when.astimezone(UTC)
+    except (ValueError, OverflowError):
+        return None
+
+
 def to_utc_naive(value: datetime) -> datetime:
     """Convert a datetime to a UTC-naive value safe for comparison.
 

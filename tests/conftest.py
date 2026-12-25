@@ -359,7 +359,7 @@ def _no_real_vulkan_check():
     from media_preview_generator.gpu import vulkan_check
     from media_preview_generator.web.routes import api_vulkan
 
-    def no_checks(gpus, nvidia_diag=None):
+    def no_checks(gpus):
         return [None] * len(gpus)
 
     with pytest.MonkeyPatch.context() as session_patch:
@@ -486,6 +486,13 @@ def change_source(path, how: str) -> None:
         os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
         os.replace(replacement, path)
         assert os.stat(path).st_ino != before.st_ino
+
+
+@pytest.fixture
+def previews_on_for_every_path(monkeypatch):
+    """For tests of webhook batching and delays: every path gets a preview job. Which files get one is covered in
+    tests/journeys/test_journey_webhook_jobs_per_feature.py."""
+    monkeypatch.setattr("media_preview_generator.web.webhooks._previews_wanted", lambda path, pin: True)
 
 
 @pytest.fixture

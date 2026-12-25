@@ -7,7 +7,7 @@ from datetime import datetime
 
 from loguru import logger
 
-from ..utils import get_config_dir
+from ..utils import get_config_dir, parse_utc
 from . import registry, state
 from .registry import FEATURES
 
@@ -142,12 +142,12 @@ def build_report(key: str) -> FeatureReport:
     enabled = _is_enabled(key)
     counted = key == "intro_credits" or key in registry.RECORD_STORE_KEYS
     count = _count_older(key) if counted and enabled and entry is not None else None
-    since = state.parse_time(entry.since) if entry else None
+    since = parse_utc(entry.since) if entry else None
     line = _line(key, feature.label, count, since) if entry else ""
     offer = entry.offer if entry else None
     show = enabled and offer is not None and bool(line)
     if show and not counted and entry is not None:
-        redone = state.parse_time(entry.redone)
+        redone = parse_utc(entry.redone)
         show = redone is None or since is None or redone < since
     return FeatureReport(
         key=key,

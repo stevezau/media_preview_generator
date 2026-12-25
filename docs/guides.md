@@ -950,7 +950,7 @@ say) are batched per source and server selection. Each accepted new file resets 
 timer expires or it reaches its maximum age: 10 minutes, or the longest delay accepted into the batch if that is longer,
 measured from its first file. Files arriving after that start the next batch. Radarr and Sonarr have separate batches, so a
 new episode doesn't extend a movie's wait. The `/incoming` and `/server/<server_id>` URLs keep a separate job for each file
-version, each with its own deadline. [Register with Plex](#plex-webhook) uses the `/server/<server_id>` URL.
+version (a whole show or season added in Plex is one job), each with its own deadline. [Register with Plex](#plex-webhook) uses the `/server/<server_id>` URL.
 
 For example, Sonarr imports 10 episodes over 30 seconds with a 60 s delay. The timer resets as each episode arrives. One job
 runs 60 seconds after the last episode and processes all 10 files.

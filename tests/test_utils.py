@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -31,6 +32,7 @@ from media_preview_generator.utils import (
     niced,
     normalise_server_path,
     parse_bool,
+    parse_utc,
     redact_secrets,
     redacted_traceback,
     sanitize_path,
@@ -170,6 +172,27 @@ class TestIsInside:
 
         assert is_inside(str(tmp_path / "link" / "missing"), str(tmp_path / "link")) is True
         assert is_inside(str(tmp_path / "link" / "missing"), str(tmp_path / "real")) is False
+
+
+class TestParseUtc:
+    @pytest.mark.parametrize(
+        "text",
+        ["2026-10-04T10:00:00", "2026-10-04T10:00:00Z", "2026-10-04T10:00:00+00:00", "2026-10-04T21:00:00+11:00"],
+        ids=["no-zone", "z", "utc-offset", "other-offset"],
+    )
+    def test_is_the_same_moment_in_utc_when_the_text_is_readable(self, text):
+        when = parse_utc(text)
+
+        assert when == datetime(2026, 10, 4, 10, tzinfo=UTC)
+        assert when.tzinfo is UTC
+
+    @pytest.mark.parametrize(
+        "raw",
+        [None, "", "soon", 1_700_000_000, "0001-01-01T00:00:00+14:00"],
+        ids=["missing", "empty", "not-a-time", "not-text", "before-datetime-min"],
+    )
+    def test_is_none_when_the_value_cannot_be_read(self, raw):
+        assert parse_utc(raw) is None
 
 
 class TestSanitizePath:

@@ -5,10 +5,12 @@ Covers: authentication, event routing, debouncing, history endpoints,
 and the webhooks page route.
 """
 
+import base64
 import json
 import os
 from datetime import UTC
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlencode
 
 import pytest
 
@@ -592,13 +594,7 @@ def test_webhook_debounce(mock_timer_cls, client):
 def test_radarr_download_missing_file_path_logs_warning(mock_warning, client):
     """Missing Radarr file path should emit a warning log.
 
-    The previous form of this assertion was an OR over two phrasings of
-    the same warning ("missing file path" / "didn't carry a file path").
-    That made the test pass regardless of which phrasing actually
-    survived — silently allowing the wording to drift apart from
-    operator runbooks. Lock the production wording to the canonical
-    phrase and add a same-test sentinel so a regression that changes
-    the message is loud, not silent.
+    One exact phrase is checked, not either of two, so a change to the wording is noticed.
     """
     payload = {"eventType": "Download", "movie": {"title": "No Path Movie"}}
     resp = client.post("/api/webhooks/radarr", json=payload, headers=_auth_headers())
@@ -885,7 +881,7 @@ def test_an_upgrade_webhook_passes_the_replaced_files_to_the_job(webhook_mocks, 
     wh._execute_webhook_job(wh._debounce_key(source))
 
     overrides = webhook_mocks.start.call_args.args[1]
-    assert overrides.get("webhook_deleted_paths") == (["/media/old.mkv"] if replaced else None)
+    assert overrides["webhook_deleted_paths"] == (["/media/old.mkv"] if replaced else [])
 
 
 # ---------------------------------------------------------------------------
@@ -945,6 +941,24 @@ def test_create_vendor_webhook_job_regenerate_propagates_force_generate(mock_sta
     # propagated force_generate but dropped the path/hint would otherwise pass.
     assert overrides.get("webhook_paths") == ["/data/movies/Foo.mkv"]
     assert overrides.get("webhook_item_id_hints") == {"/data/movies/Foo.mkv": {"plex-1": "12345"}}
+
+
+@patch("media_preview_generator.web.routes._start_job_async")
+def test_starting_a_waiting_webhook_job_only_drops_its_wait_keys(mock_start, app):
+    """Another thread may write a config key (a pause reason) while the job waits; starting it must keep it."""
+    import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web.jobs import get_job_manager
+
+    with app.app_context():
+        job_id = wh.create_vendor_webhook_job(source="plex", canonical_path="/data/movies/Foo.mkv")
+        get_job_manager().merge_job_config(job_id, {"slot_wait_since": "2026-10-04T00:00:00+00:00"})
+
+        wh._start_ready_webhook_job(job_id)
+
+    started = mock_start.call_args.args[1]
+    assert started["slot_wait_since"] == "2026-10-04T00:00:00+00:00"
+    assert started["webhook_paths"] == ["/data/movies/Foo.mkv"]
+    assert not {"webhook_debounce_pending", "webhook_fire_at", "webhook_delay_mode"} & set(started)
 
 
 @patch("media_preview_generator.web.routes._start_job_async")
@@ -1291,8 +1305,7 @@ class TestWebhookContentTypeForceParse:
             data=body,
             headers={
                 "X-Auth-Token": "test-token-12345678",
-                # Deliberately wrong — real Tdarr/Sportarr deployments
-                # have shipped this exact misconfiguration.
+                # Deliberately wrong: Tdarr and Sportarr can be configured to send this.
                 "Content-Type": "text/plain",
             },
         )
@@ -1321,6 +1334,28 @@ class TestWebhookContentTypeForceParse:
         )
         assert resp.status_code == 202
         assert mock_schedule.call_count == 1
+
+
+@pytest.mark.parametrize("stored", ["hook-secret", "  hook-secret \n"], ids=["clean", "saved-with-spaces"])
+@pytest.mark.parametrize("sent", ["hook-secret", " hook-secret "], ids=["sent-clean", "sent-with-spaces"])
+@pytest.mark.parametrize("way", ["x-auth-token", "bearer", "basic", "query"])
+def test_a_secret_with_stray_space_matches_however_it_is_sent(client, stored, sent, way):
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    get_settings_manager().set("webhook_secret", stored)
+    url, headers = "/api/webhooks/radarr", {}
+    if way == "x-auth-token":
+        headers = {"X-Auth-Token": sent}
+    elif way == "bearer":
+        headers = {"Authorization": f"Bearer {sent}"}
+    elif way == "basic":
+        headers = {"Authorization": "Basic " + base64.b64encode(f"arr:{sent}".encode()).decode()}
+    else:
+        url += "?" + urlencode({"token": sent})
+
+    response = client.post(url, json={"eventType": "Test"}, headers=headers)
+
+    assert response.status_code == 200
 
 
 class TestWebhookAuthHeaderPrecedence:
@@ -1387,7 +1422,7 @@ class TestWebhookAuthHeaderPrecedence:
         """Negative cell: both junk → 401.
 
         Without this, the matrix would accept "any header present at
-        all" — a real bug some auth refactors have shipped.
+        all".
         """
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -1405,6 +1440,23 @@ class TestWebhookAuthHeaderPrecedence:
             },
         )
         assert resp.status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("radarr", {"eventType": "Test"}),
+        ("custom", {"file_path": "/data/movies/Foo.mkv"}),
+        ("server/gone", {"path": "/data/movies/Foo.mkv"}),
+    ],
+    ids=["test-event", "queued", "unknown-server"],
+)
+def test_a_history_entry_says_whether_it_was_meant_for_every_server(client, app, path, body):
+    import media_preview_generator.web.webhooks as wh
+
+    client.post(f"/api/webhooks/{path}", json=body, headers=_auth_headers())
+
+    assert {entry["server_id"] for entry in wh._webhook_history} == {"gone" if path == "server/gone" else "all"}
 
 
 class TestWebhookHistoryDiskRoundTrip:
@@ -1632,8 +1684,7 @@ def _no_timer_threads():
 @pytest.mark.usefixtures("_no_timer_threads")
 class TestSonarrImportComplete:
     """Sonarr v4 sends a per-file event for each imported file, then one "Import Complete" event listing them all
-    under ``episodeFiles[]``. That second event used to be logged as a payload with no file path (~960 false
-    warnings in 12 h on a production server)."""
+    under ``episodeFiles[]``. That second event is not a payload with no file path."""
 
     @staticmethod
     def _batch_paths(source: str = "sonarr", server_id: str | None = None) -> set[str]:

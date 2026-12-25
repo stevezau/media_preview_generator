@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from media_preview_generator.utils import parse_utc
 from media_preview_generator.web import app as app_mod
 from media_preview_generator.web import jobs
 
@@ -251,7 +252,7 @@ def test_a_pending_job_created_after_a_stale_liveness_file_moves_the_age_referen
     first = jobs.JobManager(str(tmp_path))
     pending = first.create_job()
     first.close()
-    created = jobs._parse_utc(pending.created_at)
+    created = parse_utc(pending.created_at)
     _write_alive(tmp_path, created - timedelta(days=28))
     manager = _reopen(tmp_path, monkeypatch, created + timedelta(days=3))
     try:

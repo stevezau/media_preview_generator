@@ -469,7 +469,7 @@ class TestVulkanCheck:
             return [check] * len(gpus)
 
         monkeypatch.setattr(info, "_vulkan_checks", slow_checks)
-        monkeypatch.setattr(info, "log_vulkan_warnings", lambda gpus, diag=None: None)
+        monkeypatch.setattr(info, "log_vulkan_warnings", lambda gpus: None)
         worker = info.WorkerInfo(
             temp_root=str(tmp_path), recheck_s=3600, detect=lambda: [("INTEL", "/dev/dri/renderD128", {})]
         )
@@ -488,7 +488,7 @@ class TestVulkanCheck:
 
     def test_the_startup_warning_is_logged_when_the_gpus_change_not_on_every_recheck(self, tmp_path, monkeypatch):
         logged = []
-        monkeypatch.setattr(info, "log_vulkan_warnings", lambda gpus, diag=None: logged.append(len(gpus)))
+        monkeypatch.setattr(info, "log_vulkan_warnings", lambda gpus: logged.append(len(gpus)))
         worker = info.WorkerInfo(temp_root=str(tmp_path), detect=lambda: [("INTEL", "/dev/dri/renderD128", {})])
 
         worker.rescan()

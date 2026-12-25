@@ -132,7 +132,7 @@ function historyServerKey(evt) {
 function populateHistoryFilters() {
     [['historySource', evt => evt.source, evt => historySourceInfo(evt.source)[0]],
      ['historyStatus', evt => evt.status, evt => evt.status.replaceAll('_', ' ')],
-     ['historyServer', historyServerKey, evt => historyServerName(evt) || 'Not recorded']
+     ['historyServer', historyServerKey, historyServerChoice]
     ].forEach(([id, key, label]) => {
         const select = document.getElementById(id);
         const value = select.value;
@@ -160,9 +160,15 @@ function historySourceInfo(source) {
     return HISTORY_SOURCES[source] || [source || 'Unknown', 'code-slash'];
 }
 
-// The server's own name, or its type when the event has only that. '' for an event without a server.
+// The server's own name, or its type when the event has only that. '' for an event that names no single server.
 function historyServerName(evt) {
     return evt.server_name || (evt.server_type ? historySourceInfo(evt.server_type)[0] : '');
+}
+
+// What the Server menu calls an event: 'all' is the history's mark for a webhook meant for every server.
+function historyServerChoice(evt) {
+    if (evt.server_id === 'all') return 'Sent to every server';
+    return historyServerName(evt) || 'Not recorded';
 }
 
 const HISTORY_STATUS_LABELS = {

@@ -207,7 +207,7 @@ class TestPreviewsOffIntroCreditsOn:
 
 
 class TestLibraryOffInTheApp:
-    """#422: a Plex webhook for a library that's off in the app (Previews, Intro & Credits and loudness all off)."""
+    """#422: a Plex webhook for a library that's off in the app (every feature off)."""
 
     @pytest.fixture()
     def app(self, make_app):
