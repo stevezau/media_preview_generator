@@ -33,20 +33,15 @@ def store(tmp_path):
     return str(tmp_path / "loudness.db")
 
 
-def _old_store(path: str, *, fingerprint_column: bool = True) -> None:
-    """A loudness.db as a released version left it: ``measured_streams`` only, with or without ``fingerprint``."""
-    columns = ", fingerprint TEXT" if fingerprint_column else ""
+def _old_store(path: str) -> None:
+    """A loudness.db as a released version left it: ``measured_streams`` only."""
     with closing(sqlite3.connect(path)) as conn:
         conn.execute(
             "CREATE TABLE measured_streams (part_hash TEXT NOT NULL, stream_index INTEGER NOT NULL, "
-            f"codec TEXT NOT NULL, results_version INTEGER NOT NULL, recorded_at TEXT NOT NULL{columns}, "
+            "codec TEXT NOT NULL, results_version INTEGER NOT NULL, recorded_at TEXT NOT NULL, fingerprint TEXT, "
             "PRIMARY KEY (part_hash, stream_index, codec))"
         )
-        for h, i, c, v, at, fp in OLD_ROWS:
-            if fingerprint_column:
-                conn.execute("INSERT INTO measured_streams VALUES (?, ?, ?, ?, ?, ?)", (h, i, c, v, at, fp))
-            else:
-                conn.execute("INSERT INTO measured_streams VALUES (?, ?, ?, ?, ?)", (h, i, c, v, at))
+        conn.executemany("INSERT INTO measured_streams VALUES (?, ?, ?, ?, ?, ?)", OLD_ROWS)
         conn.commit()
 
 
@@ -58,14 +53,13 @@ def _new_rows(path: str) -> list[tuple]:
         ).fetchall()
 
 
-@pytest.mark.parametrize("fingerprint_column", [True, False], ids=["current-old-schema", "pre-fingerprint-schema"])
-def test_migration_copies_old_rows_as_legacy(store, fingerprint_column):
-    _old_store(store, fingerprint_column=fingerprint_column)
+def test_migration_copies_old_rows_as_legacy(store):
+    _old_store(store)
     records = measured.read_records(store)
     assert records == {
-        ("", "h1", 1, "aac"): (1, "fp-1" if fingerprint_column else None),
+        ("", "h1", 1, "aac"): (1, "fp-1"),
         ("", "h1", 2, "ac3"): (1, None),
-        ("", "h2", 1, "aac"): (2, "fp-3" if fingerprint_column else None),
+        ("", "h2", 1, "aac"): (2, "fp-3"),
     }
     assert [row[0] for row in _new_rows(store)] == ["", "", ""]
 
@@ -103,9 +97,8 @@ def test_a_fresh_install_has_no_old_table(store):
     assert "measured_streams" not in names and "measured_streams_by_server" in names
 
 
-@pytest.mark.parametrize("fingerprint_column", [True, False], ids=["current-old-schema", "pre-fingerprint-schema"])
-def test_migration_concurrent_first_connect(store, fingerprint_column):
-    _old_store(store, fingerprint_column=fingerprint_column)
+def test_migration_concurrent_first_connect(store):
+    _old_store(store)
     barrier = threading.Barrier(2)
     errors: list[BaseException] = []
 

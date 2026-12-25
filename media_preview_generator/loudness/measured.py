@@ -70,20 +70,12 @@ def fingerprint(fields: Mapping[str, str]) -> str | None:
     return hashlib.sha256("\n".join(f"{name}={fields[name]}" for name in names).encode()).hexdigest()
 
 
-def _add_fingerprint_column(conn: sqlite3.Connection) -> None:
-    """Give the table of a release from before fingerprints its column, so the one-time copy can read it."""
-    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({_LEGACY_TABLE})")}
-    if "fingerprint" not in columns:
-        conn.execute(f"ALTER TABLE {_LEGACY_TABLE} ADD COLUMN fingerprint TEXT")
-
-
 def _connect(path: str | None) -> sqlite3.Connection:
     return store.connect(
         path or db_path(),
         _TABLE,
         _SCHEMA,
         migrate_from=(_LEGACY_TABLE, _COPY_LEGACY),
-        before_copy=_add_fingerprint_column,
     )
 
 
