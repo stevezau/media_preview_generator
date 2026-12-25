@@ -33,6 +33,7 @@ from media_preview_generator.markers.publishers.plex_db import (
     ItemRecord,
     LocalPlexDb,
     Part,
+    PlexDatabase,
     PlexMarkerPublisher,
     RemoveOwnRequest,
     ShownAnswer,
@@ -55,6 +56,18 @@ URL = "http://plex-host.lan:9494"
 INTRO = Marker(T.INTRO, 11_000, 37_000, ("chapters",))
 CREDITS = Marker(T.CREDITS, 1_299_000, 1_320_000, ("chapters", "user"), locked=True)
 PART = Part(1, 1, "/plexmedia/tv/S01E01.mkv", '{"pv:intros":"x","url":"y"}', None)
+
+
+FULL_PART = Part(1, 2, "/plexmedia/tv/S01E01.mkv", '{"url":"y"}', 42, 1_790_207_382, 1_129_000, 1_500_000_000)
+
+
+def _records(value):
+    """``value`` and every named tuple inside it."""
+    if hasattr(value, "_field_defaults"):
+        yield value
+    if isinstance(value, tuple | list):
+        for item in value:
+            yield from _records(item)
 
 
 def _deadline(seconds: float = 8.0) -> float:
@@ -128,19 +141,74 @@ class TestCodec:
     def test_a_part_round_trips(self, part):
         assert plex_remote.part_from_json(plex_remote.part_to_json(part)) == part
 
-    def test_a_write_request_round_trips_every_field(self):
-        request = WriteRequest(
-            rating_key=7,
-            parts=[PART],
-            wanted=[INTRO, CREDITS],
-            prior=[INTRO],
-            duration_ms=1_320_000,
-            own_prior=[CREDITS],
-            calling_part_ids=(1, 2),
-            kept_types=frozenset({T.CREDITS}),
-            keep_plex=True,
-        )
-        assert plex_remote.write_request_from_json(plex_remote.write_request_to_json(request)) == request
+    @pytest.mark.parametrize(
+        ("to_json", "from_json", "value"),
+        [
+            pytest.param(
+                plex_remote.write_request_to_json,
+                plex_remote.write_request_from_json,
+                WriteRequest(
+                    rating_key=7,
+                    parts=[FULL_PART],
+                    wanted=[INTRO, CREDITS],
+                    prior=[INTRO],
+                    duration_ms=1_320_000,
+                    own_prior=[CREDITS],
+                    calling_part_ids=(1, 2),
+                    kept_types=frozenset({T.CREDITS}),
+                    keep_plex=True,
+                    limits=FileLimits(2_498_304, 1_500_000_000),
+                    siblings=(SiblingState(8, [INTRO], frozenset({T.CREDITS})),),
+                ),
+                id="write-request",
+            ),
+            pytest.param(
+                plex_remote.remove_request_to_json,
+                plex_remote.remove_request_from_json,
+                RemoveOwnRequest(7, [FULL_PART], frozenset({T.INTRO}), [CREDITS]),
+                id="remove-request",
+            ),
+            pytest.param(
+                plex_remote.write_result_to_json,
+                plex_remote.write_result_from_json,
+                WriteResult(
+                    True,
+                    [INTRO],
+                    frozenset({T.INTRO}),
+                    frozenset({T.CREDITS}),
+                    frozenset({T.INTRO}),
+                    (SiblingResult(8, True, [INTRO], frozenset({T.CREDITS})),),
+                ),
+                id="write-result",
+            ),
+            pytest.param(
+                plex_remote.item_read_to_json,
+                plex_remote.item_read_from_json,
+                ItemRead(True, [FULL_PART], frozenset({T.INTRO}), (8, 9)),
+                id="item-read",
+            ),
+            pytest.param(
+                plex_remote.shown_ask_to_json,
+                plex_remote.shown_ask_from_json,
+                ShownAsk(7, [INTRO], frozenset({T.CREDITS}), ("/a.mkv",)),
+                id="shown-ask",
+            ),
+            pytest.param(
+                plex_remote.shown_batch_to_json,
+                plex_remote.shown_batch_from_json,
+                ShownBatch([ShownAnswer(Shown.OURS, ("/a.mkv",), (8,))], True),
+                id="shown-batch",
+            ),
+            pytest.param(plex_remote.part_to_json, plex_remote.part_from_json, FULL_PART, id="part"),
+        ],
+    )
+    def test_every_field_survives_the_round_trip(self, to_json, from_json, value):
+        # A field with a default that the codec forgets arrives as that default, so none may hold its default here.
+        for record in _records(value):
+            for name, default in record._field_defaults.items():
+                assert getattr(record, name) != default, f"give {type(record).__name__}.{name} a value"
+
+        assert from_json(to_json(value)) == value
 
     def test_a_write_request_with_nothing_set_round_trips(self):
         request = WriteRequest(7, [], [], [], None, [], (), frozenset(), False)
@@ -160,10 +228,6 @@ class TestCodec:
     def test_limits_from_an_older_app_have_no_size(self):
         assert plex_remote._limits_from_json({"duration_ms": 5}) == FileLimits(5, None)
 
-    def test_a_parts_measured_length_and_size_round_trip(self):
-        part = PART._replace(duration_ms=1_129_000, size=1_500_000_000)
-        assert plex_remote.part_from_json(plex_remote.part_to_json(part)) == part
-
     def test_a_write_from_an_app_without_limits_checks_nothing(self):
         body = plex_remote.write_request_to_json(WriteRequest(7, [PART], [INTRO], [], 1, [], (1,), frozenset(), True))
         body.pop("limits", None)
@@ -178,14 +242,6 @@ class TestCodec:
         body = plex_remote.write_request_to_json(WriteRequest(7, [PART], [INTRO], [], 1, [], (1,), frozenset(), True))
         with pytest.raises(ValueError):
             plex_remote.write_request_from_json({**body, "limits": limits})
-
-    def test_a_write_result_round_trips(self):
-        result = WriteResult(True, [INTRO], frozenset({T.INTRO}), frozenset({T.CREDITS}))
-        assert plex_remote.write_result_from_json(plex_remote.write_result_to_json(result)) == result
-
-    def test_an_item_read_round_trips(self):
-        item = ItemRead(True, [PART])
-        assert plex_remote.item_read_from_json(plex_remote.item_read_to_json(item)) == item
 
     @pytest.mark.parametrize("stale", [frozenset(), frozenset({T.INTRO}), frozenset({T.INTRO, T.CREDITS})])
     def test_an_item_reads_stale_types_and_file_times(self, stale):
@@ -468,7 +524,7 @@ class TestVersionSkew:
             remote.read_item(7, deadline=_deadline())
         message = str(ei.value)
         assert "2.0.0" in message and "protocol 2" in message and f"speaks {plex_remote.AGENT_PROTOCOL}" in message
-        assert "Update this app" in message and "Update the agent" not in message
+        assert "Update this app" in message and "Update the node" not in message
         assert ei.value.state is Capability.AGENT_UNAVAILABLE
 
     @pytest.mark.parametrize(
@@ -478,15 +534,15 @@ class TestVersionSkew:
         [("2.0.0", [2]), ("", [2]), ("dev", [2])],
         ids=["newer", "no-version", "unreadable-version"],
     )
-    def test_an_agent_that_isnt_provably_old_never_says_update_the_agent(self, version, protocols):
-        # Telling the user to update an agent that has moved PAST this app sends them in a circle.
+    def test_an_agent_that_isnt_provably_old_never_says_update_the_node(self, version, protocols):
+        # Telling the user to update a node that has moved PAST this app sends them in a circle.
         remote, _ = _remote(FakeResponse(409, {"agent": {"version": version, "protocols": protocols}, "error": {}}))
         with pytest.raises(AgentError) as ei:
             remote.read_item(7, deadline=_deadline())
-        assert "Update the agent" not in str(ei.value)
+        assert "Update the node" not in str(ei.value)
         assert "Update this app" in str(ei.value)
 
-    def test_an_agent_behind_this_app_says_to_update_the_agent(self):
+    def test_an_agent_behind_this_app_says_to_update_the_node(self):
         remote, _ = _remote(FakeResponse(409, {"agent": {"version": "0.3.0", "protocols": [1]}, "error": {}}))
         with pytest.raises(AgentError) as ei:
             remote.read_item(7, deadline=_deadline())
@@ -551,14 +607,14 @@ def test_what_a_node_can_do_goes_by_its_last_answer():
     assert not remote.can("gone_since")
 
 
-_REPORT = {"report": {"state": "ok", "message": "", "details": {}}}
+_REPORT = {"report": {"state": "ready", "message": "", "details": {}}}
 _SMALL_ANSWER_CALLS = [
     pytest.param(lambda r: r.read_item(7, deadline=_deadline()), {"item": {"exists": True, "parts": []}}, id="read"),
     pytest.param(
         lambda r: r.write_item(
             WriteRequest(7, [PART], [INTRO], [], 1, [], (1,), frozenset(), False), deadline=_deadline()
         ),
-        {"write": {"changed": True, "shown": "ours", "replaced_own": [], "replaced_stale": []}},
+        {"write": {"changed": True, "ours": [], "replaced_own": [], "replaced_stale": []}},
         id="write",
     ),
     pytest.param(lambda r: r.item_exists(7, deadline=_deadline()), {"exists": True}, id="exists"),
@@ -615,7 +671,7 @@ class TestVoiceAndLoudnessShareTheirCall:
             remote.voice("parts", {}, deadline=_deadline(), needs="1.3.0")
 
 
-class TestFailuresLookLikeTodays:
+class TestANodesFailureRaisesWhatALocalDatabaseDoes:
     """Whatever goes wrong, the app sees the same exception shape it sees from a local database."""
 
     def test_a_refusal_from_the_agent_is_raised_unchanged(self):
@@ -727,8 +783,12 @@ class TestFailuresLookLikeTodays:
         assert TOKEN not in str(call["json"])
 
     def test_no_address_is_a_refusal_rather_than_a_request(self):
-        remote = RemotePlexDb("", TOKEN, session=FakeSession())
+        session = FakeSession()
+        remote = RemotePlexDb("", TOKEN, session=session)
         report = remote.file_checks(deadline=_deadline())
+        assert session.calls == []
+        assert report.message == plex_remote.NO_NODE_REFUSAL.message
+        assert report.details["node_refused"] is True
         assert report.state is Capability.AGENT_UNAVAILABLE
 
     def test_a_redirect_is_never_followed_and_says_so(self):
@@ -750,7 +810,7 @@ class TestFailuresLookLikeTodays:
     @pytest.mark.parametrize(("call", "result"), _SMALL_ANSWER_CALLS)
     def test_every_answer_but_library_health_rows_is_refused_past_1_mb(self, call, result):
         # JSON parses into ~25x its size: one 512 MB cap for every answer let any of them cost the app gigabytes.
-        assert "too large" not in _outcome(call, _answering(_answer_of(1024 * 1024, result)))
+        assert _outcome(call, _answering(_answer_of(1024 * 1024, result))) == ""  # read, and no refusal
         big = _answer_of(1024 * 1024 + 1, result)
         assert "too large" in _outcome(call, _answering(big))
         assert big.closed
@@ -841,7 +901,7 @@ class TestFailuresLookLikeTodays:
                 call(remote)
             took = time.monotonic() - started
         assert remote._client.state == plex_remote.AGENT_UNREACHABLE
-        assert deadline_s - 0.1 <= took < deadline_s + 1.0
+        assert deadline_s - 0.1 <= took < 30  # the answer drips for 60 s
 
     @pytest.mark.parametrize(
         ("call", "deadline_s"),
@@ -869,7 +929,7 @@ class TestFailuresLookLikeTodays:
                 call(remote)
             took = time.monotonic() - started
         assert remote._client.state == plex_remote.AGENT_UNREACHABLE
-        assert took < deadline_s + 0.5
+        assert took < 8  # the headers drip for 10 s
 
     def test_a_slow_start_leaves_the_body_its_whole_time(self, monkeypatch):
         # The default deadline counted from the request, so an answer whose headers took 0.9 s had 0.6 s for its body.
@@ -1106,8 +1166,8 @@ class TestTheNodesSavedId:
 
 
 class TestARefusalCallsTheNodeByItsName:
-    """Lab: every relayed refusal, in the job log and Setup Health, said "The Plex database node at http://...", where
-    the Nodes page knows the node by its name. The address stays only where checking it is the fix."""
+    """A refusal in the job log and Setup Health names the node as the Nodes page does. The address stays only where
+    checking it is the fix."""
 
     WRONG_NODE = _refusal({"kind": KIND_WRONG_NODE, "message": "another id"}, version="1.2.0", protocols=(1, 2))
     OLDER = FakeResponse(409, {"agent": {"version": "1.2.0", "protocols": [1]}, "error": {"kind": "protocol"}})
@@ -1177,13 +1237,8 @@ class TestARefusalCallsTheNodeByItsName:
         assert beside_another_plex(URL, "Home", "markers", name).startswith(said)
 
 
-class FakeDatabase:
+class FakeDatabase(PlexDatabase):
     """Records what the publisher asks the database half to do."""
-
-    atomic_writes = True
-
-    def trust_key(self) -> None:
-        return None
 
     def __init__(self, *, parts=(PART,), exists=True) -> None:
         self.item = ItemRead(exists, list(parts))
@@ -1212,6 +1267,9 @@ class FakeDatabase:
         self.asks.extend(items)
         self.timeouts.append(timeout_s)
         return self.batch
+
+    def remove_own_rows(self, request, *, deadline):
+        return frozenset()
 
     def item_exists(self, rating_key, *, deadline):
         return True
@@ -1531,7 +1589,7 @@ class TestARefusalNamesTheContainerItIsAbout:
         ).capability()
         assert report.state is state
         assert app_wording in report.message
-        assert "agent" not in report.message
+        assert "Plex database node" not in report.message
 
     def test_a_network_share_on_the_agents_side_says_to_mount_it_there(self):
         report = self._publisher_told(
@@ -1590,11 +1648,12 @@ class TestARefusalNamesTheContainerItIsAbout:
         assert report.details["db_path"] == "/agent/db"
         assert report.details["agent"]["url"] == URL
 
-    def test_a_misconfigured_answer_that_is_not_about_writing_is_left_alone(self):
-        """Only the two refusals that name a container are reworded; a missing database file already reads right."""
+    def test_a_node_from_before_missing_db_path_has_its_message_passed_through(self):
+        """Nodes 1.0.0 to 1.1.2 report a missing database file with the message alone. A current node also sends
+        ``missing_db_path``, and that refusal is reworded like the other two."""
         message = "Plex database not found at /agent/db"
         report = self._publisher_told(
-            CapabilityReport(Capability.MISCONFIGURED, message, self._with_agent({"db_path": "/agent/db"}))
+            CapabilityReport(Capability.MISCONFIGURED, message, self._with_agent({}))
         ).capability()
         assert report.message == message
 

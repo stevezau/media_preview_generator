@@ -66,10 +66,12 @@ def test_ambiguous_or_other_malformed_json_is_not_repaired(damage):
         raw = raw.replace("{", '{"ma:\\u0074itle":"other",', 1)
     elif damage == "nontext":
         raw = raw.replace('"ma:samplingRate":"48000"', '"ma:samplingRate":48000')
-    elif damage == "empty_key":
-        raw = raw.replace('"unknown:preserve"', '""')
-    elif damage == "control_key":
-        raw = raw.replace('"unknown:preserve"', '"unknown:\\u0016preserve"')
+    elif damage in ("empty_key", "control_key"):
+        # The url mirror holds the bad key too, so only the key check can refuse it. The control character differs
+        # from the title's, which is turned back into its raw form.
+        fields = {name: value for name, value in expected.items() if name != "url"}
+        fields["" if damage == "empty_key" else "unknown:\x01preserve"] = fields.pop("unknown:preserve")
+        raw = encode_extra_data(fields).replace("\\u0016", "\x16")
     elif damage == "surrogate_key":
         raw = raw.replace('"unknown:preserve"', '"unknown:\\ud800preserve"')
     elif damage == "mirror_mismatch":
