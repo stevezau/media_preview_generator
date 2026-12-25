@@ -5972,7 +5972,7 @@ What an upgrade can redo ([After an upgrade, will files be redone?](https://medi
 | GET | `/api/system/config-health` | Whether the config folder is writable, plus advisories and unhealthy media mounts (used by the Dashboard banner). |
 | POST | `/api/system/config-health/dismiss` | Dismiss one non-fatal config-health advisory for good. |
 | POST | `/api/system/rescan-gpus` | Probe all GPUs again (refreshes the `gpu_config` candidate list). Returns `gpus` and `gpu_check_unfinished`. |
-| GET | `/api/system/version` | `current_version`, `latest_version` (`null` when GitHub can't be reached), `update_available` and `install_type`. |
+| GET | `/api/system/version` | `current_version`, `latest_version` (`null` when GitHub can't be reached), `update_available`, `install_type`, `label` (the version as the navbar shows it) and `state` (`update`, `current`, `unreleased` or `unknown`). |
 | GET | `/api/system/browse` | Folder picker: lists sub-folders of `?path=` (default `/`). `?include_files=1` also returns video files (each entry has `is_dir`). `?show_hidden=1` includes dot entries. System folders (`/proc`, `/sys`, and so on) are denied. |
 | GET | `/api/system/notifications` | The notification list (health checks, deprecations, warnings). |
 | POST | `/api/system/notifications/{id}/dismiss` | Dismiss until the next restart. `400` for an id the app doesn't show. |

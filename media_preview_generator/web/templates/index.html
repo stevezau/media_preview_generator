@@ -371,26 +371,19 @@
             const response = await fetch('/api/system/version');
             const data = await response.json();
             const versionEl = document.getElementById('dashboardVersion');
-            versionEl.textContent = data.current_version || 'unknown';
+            versionEl.textContent = data.label || 'unknown';
             versionEl.title = versionEl.textContent;
 
-            if (data.install_type === 'local_docker' || data.install_type === 'pr_build') {
-                // A local or PR build has no release to be "up to date" against; just name the latest release.
-                if (data.latest_version) {
-                    badge.textContent = `Latest ${data.latest_version}`;
-                    badge.className = 'pill text-decoration-none';
-                    badge.removeAttribute('title');
-                }
-            } else if (data.update_available) {
-                badge.textContent = data.latest_version ? `Update ${data.latest_version}` : 'Update available';
-                badge.className = 'pill warn text-decoration-none';
-            } else if (data.latest_version) {
-                badge.innerHTML = '<i class="bi bi-check2" aria-hidden="true"></i>Up to date';
-                badge.className = 'pill ok text-decoration-none';
+            const status = versionStatus(data);
+            if (!status) return;
+            badge.textContent = status.text;
+            badge.className = `pill ${status.tone} text-decoration-none`;
+            if (data.state === 'current') {
+                badge.insertAdjacentHTML('afterbegin', '<i class="bi bi-check2" aria-hidden="true"></i>');
                 badge.removeAttribute('href');
                 badge.removeAttribute('target');
-                badge.removeAttribute('title');
             }
+            if (data.state !== 'update') badge.removeAttribute('title');
         } catch (error) {
             document.getElementById('dashboardVersion').textContent = 'unknown';
         }

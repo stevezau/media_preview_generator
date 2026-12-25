@@ -163,3 +163,33 @@ class TestNavbarVersionRendering:
 
         assert f'<span id="navVersionText">{label}</span>' in link
         assert "navVersionDot" not in link
+
+
+class TestVersionApi:
+    @pytest.mark.parametrize(
+        ("install_type", "current", "latest", "update", "label", "state"),
+        [
+            ("docker", "3.4.0", "3.4.1", True, "v3.4.0", "update"),
+            ("docker", "3.4.1", "3.4.1", False, "v3.4.1", "current"),
+            ("docker", "3.4.1", None, False, "v3.4.1", "unknown"),
+            ("dev_docker", "dev@a9c8177", "dev@896c569", True, "dev@a9c8177", "update"),
+            ("local_docker", "local build", "3.4.1", False, "local build", "unreleased"),
+            ("pr_build", "PR-12", None, False, "PR-12", "unreleased"),
+        ],
+    )
+    def test_the_answer_carries_the_navbar_label_and_the_update_state(
+        self, client, install_type, current, latest, update, label, state
+    ):
+        _cache(
+            {
+                "current_version": current,
+                "latest_version": latest,
+                "update_available": update,
+                "install_type": install_type,
+            }
+        )
+
+        body = client.get("/api/system/version").get_json()
+
+        assert (body["label"], body["state"]) == (label, state)
+        assert f'<span id="navVersionText">{label}</span>' in client.get("/").get_data(as_text=True)

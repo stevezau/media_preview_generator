@@ -316,6 +316,16 @@ function sanitizeNotificationHtml(html) {
     return template.innerHTML;
 }
 
+// The words and pill tone for the ``state`` GET /api/system/version reports; null when there is nothing to say.
+function versionStatus(data) {
+    if (data.state === 'update') {
+        return { text: data.latest_version ? `Update ${data.latest_version}` : 'Update available', tone: 'warn' };
+    }
+    if (data.state === 'current') return { text: 'Up to date', tone: 'ok' };
+    if (data.state === 'unreleased') return { text: 'Unreleased build', tone: '' };
+    return null;
+}
+
 var _libraryTypeLabels = {movie: 'Movies', show: 'TV Shows', sports: 'Sports', other_videos: 'Other Videos', photo: 'Photos',
     home_videos: 'Home videos', music_videos: 'Music videos', mixed: 'Mixed'};
 

@@ -1549,7 +1549,7 @@ async function loadVersionInfo() {
         const response = await fetch('/api/system/version');
         const data = await response.json();
 
-        document.getElementById('currentVersion').textContent = data.current_version || 'unknown';
+        document.getElementById('currentVersion').textContent = data.label || 'unknown';
 
         if (data.latest_version) {
             document.getElementById('latestVersion').textContent = data.latest_version;
@@ -1559,22 +1559,17 @@ async function loadVersionInfo() {
         }
 
         const pill = document.getElementById('updateStatusPill');
-        const setPill = (text, tone) => {
-            pill.className = 'state-pill ' + tone;
+        const status = versionStatus(data);
+        if (status) {
+            pill.className = 'state-pill ' + status.tone;
             pill.innerHTML = '<span class="dot"></span>';
-            pill.append(text);
+            pill.append(status.text);
             pill.hidden = false;
-        };
-        // An unreleased build is not "behind" the latest release, so it never gets the warning colour.
-        if (data.install_type === 'local_docker' || data.install_type === 'pr_build') {
-            setPill('dev build', '');
-        } else if (data.update_available) {
-            setPill('Update ' + data.latest_version, 'warn');
-            const msg = `Version ${data.latest_version} is available (you have ${data.current_version}).`;
+        }
+        if (data.state === 'update') {
+            const msg = `Version ${data.latest_version} is available (you have ${data.label}).`;
             document.getElementById('updateMessage').textContent = msg;
             document.getElementById('updateAlert').classList.remove('d-none');
-        } else if (data.latest_version) {
-            setPill('Up to date', 'ok');
         }
     } catch (error) {
         document.getElementById('currentVersion').textContent = 'unavailable';
