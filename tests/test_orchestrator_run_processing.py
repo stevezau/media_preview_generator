@@ -13,6 +13,7 @@ from loguru import logger
 
 from media_preview_generator.jobs.orchestrator import _build_path_mapping_mismatch_hints, run_processing
 from media_preview_generator.processing import ProcessingResult
+from media_preview_generator.processing._shared import LibrariesNotListedError
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.web.jobs import PRIORITY_NORMAL
 from media_preview_generator.web.settings_manager import reset_settings_manager
@@ -730,6 +731,23 @@ class TestLibraryScanFlow:
 
         assert result == {"outcome": {r.value: 0 for r in ProcessingResult}}
         MockPool.return_value.dispatch_items.assert_not_called()
+
+    def test_a_library_that_cant_be_listed_keeps_the_files_already_listed_and_warns(self, tmp_path):
+        config = _make_config(tmp_path)
+
+        def listing():
+            yield from _processables([("k1", "M1", "movie")])
+            raise LibrariesNotListedError([("TV", "ConnectionError: Plex went away")])
+
+        with (
+            patch(f"{MODULE}._enumerate_plex_full_scan_items", return_value=listing()),
+            fake_dispatch() as MockPool,
+        ):
+            MockPool.return_value.dispatch_items.return_value = _pool_result(completed=1)
+            result = run_processing(config, selected_gpus=[])
+
+        assert len(MockPool.return_value.dispatch_items.call_args[0][0]) == 1
+        assert "TV (ConnectionError: Plex went away)" in result["warning"]
 
     def test_sort_by_random_shuffles_combined_items(self, tmp_path):
         """sort_by='random' reorders the combined cross-library list before dispatch."""

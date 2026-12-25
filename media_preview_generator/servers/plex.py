@@ -1382,6 +1382,10 @@ class PlexServer(MediaServer):
         """Yield :class:`MediaItem` objects for a single library by id.
 
         Scans one section, so the publisher-list dispatcher can request items per server.
+
+        Raises:
+            Exception: The libraries or a page of items couldn't be read, so a scan never passes off part of a library
+                as the whole of it.
         """
         from ..plex_client import (
             _build_episode_title,
@@ -1399,7 +1403,7 @@ class PlexServer(MediaServer):
                 library_id,
                 exc,
             )
-            return
+            raise
 
         target = _section_by_key(sections, library_id)
         if target is None:
@@ -1472,6 +1476,7 @@ class PlexServer(MediaServer):
                 target.title,
                 exc,
             )
+            raise
 
     def _ranked_hits(self, query: str, limit: int) -> tuple[SearchQuery, list[tuple[str, Any]]]:
         """Plex's own search for ``query``, ranked: the parsed query and ``(kind, plexapi object)`` pairs.

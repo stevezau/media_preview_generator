@@ -1026,8 +1026,8 @@ class EmbyApiClient(MediaServer):
     ) -> Iterator[MediaItem]:
         """Yield every video :class:`MediaItem` inside the given library (paged by :meth:`iter_items`).
 
-        A library whose first page can't be read is skipped with a warning. A later page that can't be read raises:
-        returning quietly would pass off part of a library as the whole of it.
+        Raises:
+            Exception: A page couldn't be read, so a scan never passes off part of a library as the whole of it.
         """
         fields = "Path,MediaSourceCount,DateCreated,OriginalTitle"
         if self.type is ServerType.EMBY:
@@ -1084,7 +1084,7 @@ class EmbyApiClient(MediaServer):
                     type(exc).__name__,
                     exc,
                 )
-                return
+                raise
             logger.error(
                 "Partial enumeration of {} library {}: the page starting at StartIndex={} couldn't be read "
                 "({}: {}). {} item(s) already listed; this library is INCOMPLETE. Re-run the scan once the "
