@@ -145,8 +145,9 @@ def test_the_main_image_exposes_only_the_web_ui_port():
     assert exposed == [["8080"]]
 
 
-# Every label linuxserver/ffmpeg:8.1.2-cli-ls73 sets (`docker image inspect`). The image inherits them, so each one
-# must be overridden or it describes linuxserver's FFmpeg image instead of this one (#428).
+# The image the app's is built on, and every label it sets (`docker image inspect`). The app's image inherits them, so
+# each one must be overridden or it describes linuxserver's FFmpeg image instead of this one (#428).
+_BASE_IMAGE = "linuxserver/ffmpeg:8.1.2-cli-ls73"
 _BASE_IMAGE_LABELS = (
     "build_version", "maintainer", "org.opencontainers.image.authors", "org.opencontainers.image.created",
     "org.opencontainers.image.description", "org.opencontainers.image.documentation",
@@ -159,7 +160,10 @@ _BASE_IMAGE_LABELS = (
 def test_the_main_image_overrides_every_label_its_base_image_sets():
     instructions = _instructions(MAIN)
     last_from = max(i for i, line in enumerate(instructions) if line.startswith("FROM "))
-    assert instructions[last_from].startswith("FROM linuxserver/ffmpeg:"), instructions[last_from]
+    assert instructions[last_from] == f"FROM {_BASE_IMAGE}", (
+        f"The base image changed: run `docker image inspect` on {instructions[last_from].split()[1]}, update "
+        "_BASE_IMAGE_LABELS with the labels it sets, then _BASE_IMAGE."
+    )
     labels = dict(
         pair.split("=", 1)
         for line in instructions[last_from:]
@@ -202,10 +206,11 @@ def _node_listens_on(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> in
 @pytest.mark.parametrize("dockerfile", [MAIN, PLEX_DB], ids=["main", "plex-db"])
 @pytest.mark.parametrize(
     "given",
-    [mix for size in range(len(_PORT_SETTINGS) + 1) for mix in itertools.combinations(_PORT_SETTINGS, size)],
+    # None, each one and each pair: a first-one-wins chain's order is fixed by its pairs.
+    [mix for size in range(3) for mix in itertools.combinations(_PORT_SETTINGS, size)],
     ids=lambda mix: "+".join(mix) or "none",
 )
-def test_the_healthcheck_asks_the_port_the_node_picks_from_every_mix_of_its_settings(
+def test_the_healthcheck_asks_the_port_the_node_picks_from_every_pair_of_its_settings(
     dockerfile, given, tmp_path, monkeypatch
 ):
     # The node takes FILE__NODE_PORT, NODE_PORT, FILE__AGENT_PORT, AGENT_PORT in that order; a check that skipped
