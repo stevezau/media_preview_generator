@@ -499,12 +499,6 @@
 <script src="{{ url_for('static', filename='js/gpu_config_panel.js') }}"></script>
 <script src="{{ url_for('static', filename='js/servers.js') }}"></script>
 <script>
-// Per-GPU panel calls markDirty() on every input change to trigger
-// /settings autosave. The wizard advances on Next, not autosave, so
-// stub this out — it's intentionally a no-op here.
-function markDirty() {}
-</script>
-<script>
 // base.html's theme toggle lives in the navbar, which this page hides; mirror its behaviour for the slim top bar.
 (function () {
     var btn = document.getElementById('setupThemeBtn');
@@ -662,7 +656,7 @@ document.addEventListener('DOMContentLoaded', function() {
             document.getElementById('step3Next').disabled = true;
             if (chosenEjServerId) {
                 fetch(`/api/servers/${encodeURIComponent(chosenEjServerId)}`).then(response => {
-                    if (!response.ok) throw new Error("Couldn't load the server. Go back and pick it again.");
+                    if (!response.ok) throw new Error();
                     return response.json();
                 }).then(server => {
                     if (sequence !== navigationSequence) return;
@@ -680,7 +674,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     folderInput.value = settings.plex_config_folder || '/plex';
                     // Checked only now, so the answer is about the saved folder and not the placeholder.
                     window.MPGShared.validateLocalPathInput(folderInput);
-                    setupRenderPathMappingRows(settings.path_mappings || setupLegacyToPathMappings(settings));
+                    setupRenderPathMappingRows(settings.path_mappings || []);
                     setupRenderExcludePathRows(settings.exclude_paths || []);
                     document.getElementById('step3Next').disabled = false;
                 }).catch(() => {
@@ -839,13 +833,6 @@ document.addEventListener('DOMContentLoaded', function() {
     // legacy global Plex keys.
     document.addEventListener('mediaServerAdded', (event) => {
         const t = (event.detail && event.detail.type) || '';
-        if (t === 'plex') {
-            // Multi-Plex add fires this too; reload so the Plex flow
-            // picks up the freshly added server(s) on its next step.
-            // (We don't short-circuit here — the Plex wizard path is
-            // the existing happy path.)
-            return;
-        }
         chosenVendor = t;
         const added = event.detail && event.detail.server;
         if (added && added.id) {
@@ -1166,21 +1153,6 @@ document.addEventListener('DOMContentLoaded', function() {
     // =========================================================================
     // Step 3: Path Configuration
     // =========================================================================
-
-    function setupLegacyToPathMappings(settings) {
-        const plex = (settings.plex_videos_path_mapping || '').trim();
-        const local = (settings.plex_local_videos_path_mapping || '').trim();
-        if (!plex || !local) return [];
-        const plexList = plex.split(';').map(s => s.trim()).filter(Boolean);
-        const localList = local.split(';').map(s => s.trim()).filter(Boolean);
-        if (localList.length === 1) {
-            return plexList.map(p => ({ plex_prefix: p, local_prefix: localList[0], webhook_prefixes: [] }));
-        }
-        if (plexList.length === localList.length) {
-            return plexList.map((p, i) => ({ plex_prefix: p, local_prefix: localList[i], webhook_prefixes: [] }));
-        }
-        return plexList.length ? [{ plex_prefix: plexList[0], local_prefix: localList[0] || local, webhook_prefixes: [] }] : [];
-    }
 
     function setupCollectPathMappingRows(includeIncomplete = false) {
         const container = document.querySelector('#setupPathMappingsContainer .path-mapping-rows');
@@ -1733,12 +1705,10 @@ document.addEventListener('DOMContentLoaded', function() {
     async function saveState() {
         try {
             await setupManager.saveState(currentStep, {
-                isAuthenticated,
                 selectedLibraries,
                 librariesServer: tickedServer,
                 chosenVendor,
-                chosenEjServerId,
-                chosenEjServerName
+                chosenEjServerId
             });
         } catch (error) {
             console.warn('Failed to save state:', error);
