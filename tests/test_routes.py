@@ -889,43 +889,37 @@ class TestJobsAPI:
         finally:
             get_settings_manager().update({"media_servers": []})
 
-    def test_create_job_ignores_credential_overrides(self, client):
-        """Job creation must STRIP credential-like keys, not just accept the request.
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("plex_token", "evil-token"),
+            ("plex_url", "http://evil.example"),
+            ("plex_config_folder", "/tmp/evil"),
+            ("ffmpeg_path", "/tmp/evil"),
+            ("path_mappings", [{"plex_prefix": "/evil", "local_prefix": "/exfil"}]),
+            ("webhook_paths", ["/etc/passwd"]),
+        ],
+    )
+    def test_create_job_drops_a_config_key_outside_the_allow_list(self, client, key, value):
+        """A caller can't swap credentials, mappings or binaries, or name files that skipped path validation.
 
-        Originally this test only asserted the request returned 201 and that
-        ``_start_job_async`` was called once — neither of which proves the
-        allow-list actually filtered the credential keys. A regression where
-        ``plex_token`` / ``plex_url`` flowed straight into the worker's
-        Config (replacing the user's real credentials with attacker-supplied
-        ones) would have passed silently. Audit fix — assert the SUT
-        contract: credentials MUST NOT appear in the overrides dict that
-        ``_start_job_async`` receives.
+        The saved config is checked too: restart revival and Re-run replay it.
         """
+        from media_preview_generator.web.jobs import get_job_manager
+
         with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
             resp = client.post(
                 "/api/jobs",
                 headers=_api_headers(),
-                json={
-                    "library_name": "Movies",
-                    "config": {
-                        "plex_token": "evil-token",
-                        "plex_url": "http://evil.com",
-                        "plex_config_folder": "/tmp/evil",
-                    },
-                },
+                json={"library_name": "Movies", "config": {key: value, "sort_by": "oldest"}},
             )
+
         assert resp.status_code == 201
-        mock_start.assert_called_once()
-        # _start_job_async(job_id, overrides) — both positional. Inspect the
-        # second arg for credential leakage.
-        call_args = mock_start.call_args
-        overrides = call_args[0][1] if len(call_args[0]) > 1 else call_args.kwargs.get("config_overrides", {})
-        assert call_args[0][0], "job_id should be present"
-        for forbidden_key in ("plex_token", "plex_url", "plex_config_folder"):
-            assert forbidden_key not in overrides, (
-                f"Credential key {forbidden_key!r} leaked into job overrides — "
-                f"the route's allow-list must strip it. overrides={overrides!r}"
-            )
+        job_id, overrides = mock_start.call_args.args
+        assert job_id == resp.get_json()["id"]
+        assert key not in overrides
+        assert overrides["sort_by"] == "oldest"
+        assert key not in get_job_manager().get_job(job_id).config
 
     def test_get_specific_job(self, client):
         with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
@@ -2519,77 +2513,6 @@ class TestJobConfigPathMappings:
         assert seen[0]["current_file"] == "/media/AV1 Clip 3.mkv"
         assert seen[0]["job_paused"] is True
         assert seen[0]["paused"] is False
-
-    def test_start_job_does_NOT_accept_path_mappings_override(self, client, tmp_path):
-        """``path_mappings`` is a Settings-level concept, not a per-job override.
-
-        Originally this test asserted that ``path_mappings`` posted via
-        ``/api/jobs`` overrode Settings' path_mappings. That permissive
-        surface is closed by the credential-stripping allow-list — see
-        ``test_create_job_ignores_credential_overrides``. ``path_mappings``
-        is now stripped along with credentials. Production callers that
-        legitimately need per-server mappings configure them in Settings
-        (Settings page → Path Mappings) which Config picks up through
-        ``load_config()``.
-        """
-        settings_mappings = [
-            {
-                "plex_prefix": "/from_settings",
-                "local_prefix": "/local",
-                "webhook_prefixes": [],
-            }
-        ]
-        client.post(
-            "/api/settings",
-            headers=_api_headers(),
-            json={"path_mappings": settings_mappings},
-        )
-
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
-            resp = client.post(
-                "/api/jobs",
-                headers=_api_headers(),
-                json={
-                    "library_name": "Movies",
-                    "config": {
-                        "path_mappings": [{"plex_prefix": "/evil", "local_prefix": "/exfil"}],
-                    },
-                },
-            )
-        assert resp.status_code == 201
-        mock_start.assert_called_once()
-        overrides = mock_start.call_args[0][1]
-        assert "path_mappings" not in overrides, (
-            f"path_mappings leaked through /api/jobs override surface — settings is the only source. overrides={overrides!r}"
-        )
-
-    def test_create_job_does_NOT_accept_webhook_paths_override(self, client):
-        """``webhook_paths`` is a webhook-only field, not a /api/jobs override.
-
-        Production webhook jobs are created by ``create_vendor_webhook_job``
-        / ``_execute_webhook_job`` which call ``_start_job_async`` directly
-        with a pre-validated path list. Manual file-list jobs use
-        ``/api/jobs/manual`` (which validates paths against MEDIA_ROOT).
-        Neither flow goes through ``/api/jobs`` with a config-block
-        ``webhook_paths`` field — accepting it there bypasses path
-        validation and lets a caller trigger processing of arbitrary
-        files. Audit fix — assert it's stripped.
-        """
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
-            resp = client.post(
-                "/api/jobs",
-                headers=_api_headers(),
-                json={
-                    "library_name": "Movies",
-                    "config": {"webhook_paths": ["/etc/passwd", "/data/secrets/key.pem"]},
-                },
-            )
-        assert resp.status_code == 201
-        mock_start.assert_called_once()
-        overrides = mock_start.call_args[0][1]
-        assert "webhook_paths" not in overrides, (
-            f"webhook_paths leaked through /api/jobs — use /api/jobs/manual or webhook routes. overrides={overrides!r}"
-        )
 
     def test_start_job_library_ids_override_sets_plex_library_ids(self, client, tmp_path):
         """library_ids request field should filter by Plex section IDs."""
