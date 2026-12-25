@@ -77,6 +77,52 @@ def test_manual_cannot_submit_empty_or_non_container_paths(creation_page: tuple[
     assert writes == []
 
 
+def test_the_type_can_change_and_the_dialog_reopen_while_a_job_starts(creation_page: tuple[Page, list[dict]]) -> None:
+    page, _writes = creation_page
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    held: list[Route] = []
+    page.route("**/api/jobs/manual", lambda route: held.append(route))
+    _open_manual(page)
+    _paste_paths(page, "/data/A.mkv")
+    page.locator("#manualStartButton").click()
+    expect(page.locator("#manualStartLabel")).to_have_text("Starting…")
+
+    page.locator("#manualKindMarkers").check()
+    page.locator("#manualTriggerModal .btn-close").click()
+    expect(page.locator("#manualTriggerModal")).to_be_hidden()
+    _open_manual(page, "manualKindLoudness")
+    _fulfill_json(held[0], {"id": "sample-created-job", "status": "pending"})
+
+    expect(page.locator("#manualStartLabel")).to_have_text("Start loudness job")
+    expect(page.locator("#manualTriggerModal")).to_be_visible()
+    assert errors == []
+
+
+def test_a_second_start_while_the_first_runs_is_ignored(creation_page: tuple[Page, list[dict]]) -> None:
+    page, writes = creation_page
+    _open_manual(page)
+    _paste_paths(page, "/data/A.mkv")
+
+    page.evaluate("() => Promise.all([startManualJob(), startManualJob()])")
+
+    assert [write["path"] for write in writes] == ["/api/jobs/manual"]
+
+
+def test_a_start_while_the_dialog_fades_out_is_ignored(creation_page: tuple[Page, list[dict]]) -> None:
+    page, writes = creation_page
+    _open_manual(page)
+    _paste_paths(page, "/data/A.mkv")
+
+    page.evaluate(
+        "() => { bootstrap.Modal.getInstance(document.getElementById('manualTriggerModal')).hide();"
+        " return startManualJob(); }"
+    )
+
+    expect(page.locator("#manualTriggerModal")).to_be_hidden()
+    assert writes == []
+
+
 @pytest.mark.parametrize(("kind", "radio"), [(kind, radio) for kind, radio, *_ in _KINDS])
 def test_search_scope_is_applied_without_changing_selection_or_submitting(
     creation_page: tuple[Page, list[dict]], kind: str, radio: str
