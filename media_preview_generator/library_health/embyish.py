@@ -301,8 +301,9 @@ def _count_library(
                     "keeping the last numbers" if markers_unreadable else "counting those as to do",
                 )
             if markers_unreadable:
+                reason = f"Jellyfin didn't answer for {unanswered} {'file' if unanswered == 1 else 'files'}"
                 for feature in marker_features:
-                    cells[feature] = Cell(CellState.ERROR, reason=f"Jellyfin didn't answer for {unanswered} files")
+                    cells[feature] = Cell(CellState.ERROR, reason=reason)
         else:
             _read_chapters(items)
     if Feature.PREVIEWS in counted and not is_jellyfin:

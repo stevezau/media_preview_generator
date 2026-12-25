@@ -1,7 +1,6 @@
 """Tests for library_health.runner: the nightly check and its catch-up, and what a failed check keeps."""
 
 import json
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -89,7 +88,7 @@ def test_a_cell_that_errored_tonight_starts_no_job_from_last_nights_rows(store, 
 def test_one_librarys_catch_up_failing_does_not_stop_the_next(store, monkeypatch, log):
     titles = []
 
-    def starter(_cfg_, _files, title):
+    def starter(_cfg_, _files, title, **_kw):
         titles.append(title)
         if len(titles) == 1:
             raise RuntimeError("no job")
@@ -104,7 +103,7 @@ def test_cancelling_during_the_catch_up_leaves_the_other_libraries_out(store, mo
     titles = []
     runner = None
 
-    def starter(_cfg_, _files, title):
+    def starter(_cfg_, _files, title, **_kw):
         titles.append(title)
         runner.cancel()
 
@@ -124,24 +123,6 @@ def test_a_nightly_check_that_cannot_start_says_what_was_running(monkeypatch, lo
     runner_module.nightly_check()
 
     assert f"Library Health: skipped the nightly check because {running} is still running" in log
-
-
-@pytest.mark.parametrize(
-    ("name", "expected"),
-    [
-        ("Catch-up for TV: 3 files", True),
-        ("Catch-up for TV: 1,000 files", True),
-        ("Catch-up for TV: Kids: 5 files", False),
-    ],
-)
-def test_a_catch_up_is_not_mistaken_for_one_of_a_library_whose_name_starts_the_same(monkeypatch, name, expected):
-    from media_preview_generator.web import jobs as jobs_module
-
-    monkeypatch.undo()
-    job = SimpleNamespace(server_id="a", status=jobs_module.JobStatus.RUNNING, library_name=name)
-    monkeypatch.setattr(jobs_module, "get_job_manager", lambda: SimpleNamespace(get_all_jobs=lambda: [job]))
-
-    assert runner_module.catch_up_in_progress(_cfg("a"), "Catch-up for TV") is expected
 
 
 @pytest.mark.parametrize("where", ["server", "run"])

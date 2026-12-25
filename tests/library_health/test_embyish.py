@@ -522,3 +522,9 @@ def test_emby_does_not_fan_out_on_media_sources(tmp_path):
     )
     result = _run(_cfg(ServerType.EMBY, kind="movies", markers={"enabled": False}), _Server([raw]))
     assert _cells(result)[Feature.PREVIEWS].total == 1
+
+
+def test_one_unanswered_file_is_worded_as_one():
+    result = _run(_cfg(), _Server([_item(1)], segments={}))
+
+    assert _cells(result)[Feature.INTRO].reason == "Jellyfin didn't answer for 1 file"

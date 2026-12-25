@@ -814,8 +814,13 @@ def test_start_files_job_splits_into_jobs_of_a_thousand(monkeypatch):
     first = manager.create_job.call_args_list[0].kwargs
     assert (first["server_id"], first["server_type"], first["priority"]) == ("p", "plex", jobs_module.PRIORITY_LOW)
     assert first["library_name"] == "Chapter thumbnails after Plex re-read: 1,000 files"
-    # Saved with the job, so a job revived after a restart keeps its item ids.
+    # Saved with the job, so a job revived after a restart keeps its item ids and its server.
     assert first["config"]["webhook_item_id_hints"]["/m/0"] == {"p": "0"}
+    assert [c.kwargs["config"]["server_id"] for c in manager.create_job.call_args_list] == ["p", "p", "p"]
+    assert (
+        manager.create_job.call_args_list[2].kwargs["library_name"] == "Chapter thumbnails after Plex re-read: 1 file"
+    )
+    assert all("catch_up_library_id" not in c.kwargs["config"] for c in manager.create_job.call_args_list)
 
 
 def test_each_episode_of_a_shared_file_gets_its_own_job(monkeypatch):
@@ -864,13 +869,13 @@ def _catch_up_runner(store, monkeypatch, result, *, chapter_thumbnails=True, in_
     cfg.output = {"chapter_thumbnails": chapter_thumbnails}
     monkeypatch.setattr(runner_module.plex_counter, "count_plex", lambda *_a, **_kw: result)
     monkeypatch.setattr(runner_module, "unreadable_paths", lambda _store: {})
-    monkeypatch.setattr(runner_module, "catch_up_in_progress", lambda _cfg, _title: in_progress)
+    monkeypatch.setattr(runner_module, "catch_up_in_progress", lambda _cfg, _library_id: in_progress)
     started = []
     runner = HealthRunner(
         store,
         registry_factory=lambda: FakeRegistry([(cfg, MagicMock())]),
         markers_db_path=lambda: "/nope",
-        start_files_job=lambda cfg_, files, title: started.append((cfg_.id, sorted(files), title)),
+        start_files_job=lambda cfg_, files, title, **_kw: started.append((cfg_.id, sorted(files), title)),
     )
     return runner, started
 
@@ -980,26 +985,28 @@ def test_catch_up_skips_a_server_whose_check_failed(store, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("status", "server_id", "name", "expected"),
+    ("status", "server_id", "config", "expected"),
     [
-        ("pending", "a", "Catch-up for TV Shows: 3 files", True),
-        ("running", "a", "Catch-up for TV Shows: 3 files", True),
-        ("completed", "a", "Catch-up for TV Shows: 3 files", False),
-        ("running", "b", "Catch-up for TV Shows: 3 files", False),
-        ("running", "a", "Catch-up for Movies: 3 files", False),
+        ("pending", "a", {"catch_up_library_id": "1"}, True),
+        ("running", "a", {"catch_up_library_id": "1"}, True),
+        ("completed", "a", {"catch_up_library_id": "1"}, False),
+        ("running", "b", {"catch_up_library_id": "1"}, False),
+        ("running", "a", {"catch_up_library_id": "2"}, False),
+        ("running", "a", {}, False),
     ],
+    ids=["pending", "running", "finished", "other-server", "other-library", "not-a-catch-up"],
 )
-def test_catch_up_in_progress_looks_for_a_live_job_of_that_library(monkeypatch, status, server_id, name, expected):
+def test_catch_up_in_progress_looks_for_a_live_job_of_that_library(monkeypatch, status, server_id, config, expected):
     from media_preview_generator.web import jobs as jobs_module
 
-    job = SimpleNamespace(server_id=server_id, status=jobs_module.JobStatus(status), library_name=name)
+    job = SimpleNamespace(server_id=server_id, status=jobs_module.JobStatus(status), config=config)
     monkeypatch.setattr(jobs_module, "get_job_manager", lambda: SimpleNamespace(get_all_jobs=lambda: [job]))
 
-    assert runner_module.catch_up_in_progress(_cfg("a"), "Catch-up for TV Shows") is expected
+    assert runner_module.catch_up_in_progress(_cfg("a"), "1") is expected
 
 
-def test_the_catch_up_title_matches_the_job_name_start_files_job_creates(monkeypatch):
-    """A running catch-up job is found by the title ``_catch_up_library`` passes; a finished one isn't."""
+def test_a_catch_up_is_found_by_its_library_not_by_the_job_name(monkeypatch):
+    """Another library of the same name on the server is not held back; the started one is, until it finishes."""
     from media_preview_generator.web import jobs as jobs_module
 
     created = []
@@ -1007,7 +1014,11 @@ def test_the_catch_up_title_matches_the_job_name_start_files_job_creates(monkeyp
     class FakeJobManager:
         def create_job(self, *, library_name, **kwargs):
             job = SimpleNamespace(
-                id="j1", server_id=kwargs["server_id"], status=jobs_module.JobStatus.RUNNING, library_name=library_name
+                id="j1",
+                server_id=kwargs["server_id"],
+                status=jobs_module.JobStatus.RUNNING,
+                library_name=library_name,
+                config=kwargs["config"],
             )
             created.append(job)
             return job
@@ -1020,24 +1031,19 @@ def test_the_catch_up_title_matches_the_job_name_start_files_job_creates(monkeyp
     monkeypatch.setattr("media_preview_generator.web.routes.job_runner._start_job_async", lambda *_a, **_kw: None)
     cfg = _cfg("a")
     cfg.output = {}
-    titles = []
-
-    def start(cfg_, files, title):
-        titles.append(title)
-        runner_module.start_files_job(cfg_, files, title)
-
     runner = HealthRunner(
         MagicMock(),
         registry_factory=lambda: None,
         markers_db_path=lambda: "/nope",
-        start_files_job=start,
+        start_files_job=runner_module.start_files_job,
     )
     runner._store.todo_for.return_value = [TodoFile(Feature.PREVIEWS, "/tv/p.mkv", "p", "1", False, "1")]
     library = _catch_up_result("a").libraries[0]
 
     runner._catch_up_library(cfg, library)
 
-    assert titles == ["Catch-up for TV Shows"]
-    assert runner_module.catch_up_in_progress(cfg, titles[0]) is True
+    assert [job.library_name for job in created] == ["Catch-up for TV Shows: 1 file"]
+    assert runner_module.catch_up_in_progress(cfg, "1") is True
+    assert runner_module.catch_up_in_progress(cfg, "2") is False
     created[0].status = jobs_module.JobStatus.COMPLETED
-    assert runner_module.catch_up_in_progress(cfg, titles[0]) is False
+    assert runner_module.catch_up_in_progress(cfg, "1") is False

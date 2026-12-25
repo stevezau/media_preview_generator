@@ -84,6 +84,14 @@ class TestNotShowingNotification:
         assert notif["dismissable"] is True
         assert notif.get("permanent_dismissable", True) is True
 
+    def test_one_preview_is_worded_as_one(self, store, runner) -> None:
+        store.replace_server(_server("plex-1", "plex", 1))
+
+        notif = _build_library_health_not_showing_notification()
+
+        assert notif["title"] == "1 preview is made but Plex isn't showing it"
+        assert "re-read it;" in notif["body_html"]
+
     def test_names_no_library_because_the_endpoint_is_open_during_setup(self, store, runner) -> None:
         store.replace_server(_server("plex-1", "plex", 5))
 
