@@ -2129,6 +2129,14 @@ class TestShortOpeningAtTheFileStart:
         with_opening = decide([*cands, intro(S.SEASON_AUDIO, 0, 15_000)], x, {})[T.INTRO]
         assert (with_opening.status, with_opening.markers) == (alone.status, alone.markers)
 
+    def test_a_short_opening_takes_no_recaps_place(self):
+        # You S04E07: logos and the title card open the file, and the recap chapter starts among them.
+        x = ctx(types=(T.INTRO, T.RECAP))
+        recap = Candidate(T.RECAP, 4_500, 52_500, S.CHAPTERS)
+        out = decide([recap, intro(S.INTRODB, 0, 16_600), intro(S.SEASON_AUDIO, 0, 16_300, "9/9")], x, {})
+        assert out[T.RECAP].markers == (Marker(T.RECAP, 4_500, 52_500, ("chapters",)),)
+        assert out[T.INTRO].status is DecisionStatus.NO_EVIDENCE
+
     def test_a_recap_over_a_confirmed_opening_stays(self):
         x = ctx(types=(T.INTRO, T.RECAP))
         recap = Candidate(T.RECAP, 0, 60_000, S.CHAPTERS)
@@ -3234,7 +3242,7 @@ def _ref_decide(cands, x, locked):
         return usual
     if (opening := _ref_short_opening(cands, x)) is not None:
         late = _ref_decide_with(cands, x, locked, opening)
-        if late[T.INTRO].status is DecisionStatus.DECIDED:
+        if late[T.INTRO].status is DecisionStatus.DECIDED and late[T.RECAP].status is usual[T.RECAP].status:
             return late
     if x.copied_opening_unheard:
         usual[T.INTRO] = replace(usual[T.INTRO], reason=COPIED_OPENING_REASON)

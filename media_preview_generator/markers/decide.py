@@ -2819,7 +2819,9 @@ def decide(
     opening = _decide_short_opening([c for c in candidates if c.type is MarkerType.INTRO], ctx)
     if opening is not None:
         with_opening = _decide_types(candidates, ctx, locked, opening)
-        if with_opening[MarkerType.INTRO].status is DecisionStatus.DECIDED:  # no recap overlaps it
+        # A short opening takes no recap's place: the logos it can be lie in front of a recap.
+        takes_none = with_opening[MarkerType.RECAP].status is out[MarkerType.RECAP].status
+        if with_opening[MarkerType.INTRO].status is DecisionStatus.DECIDED and takes_none:
             return with_opening
     if ctx.copied_opening_unheard:
         out[MarkerType.INTRO] = replace(out[MarkerType.INTRO], reason=COPIED_OPENING_REASON)
