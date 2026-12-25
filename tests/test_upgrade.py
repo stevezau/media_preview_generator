@@ -2951,7 +2951,6 @@ class TestMigrationNoticeBackupAndDismissal:
             patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=sm),
             patch.object(notif, "_build_vulkan_software_fallback_notification", return_value=None),
             patch.object(notif, "_build_timezone_misconfigured_notification", return_value=None),
-            patch.object(notif, "_build_deprecated_image_notification", return_value=None),
         ):
             active = notif.build_active_notifications(dismissed_permanent=sm.dismissed_notifications)
         assert [card["id"] for card in active] == [notif.SCHEMA_MIGRATION_ID]

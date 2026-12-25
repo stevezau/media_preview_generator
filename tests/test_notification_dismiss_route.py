@@ -8,7 +8,6 @@ from media_preview_generator.gpu import detect
 from media_preview_generator.jobs import gpu_fallback
 from media_preview_generator.markers.credits import textdet_helper
 from media_preview_generator.web import notifications as notif
-from media_preview_generator.web.routes import api_system
 
 SHARED_FLASK_APP = True
 
@@ -72,4 +71,4 @@ def test_an_id_no_card_has_is_still_refused(client, auth_headers, card_id):
         response = client.post(f"/api/system/notifications/{card_id}/{route}", headers=auth_headers)
         assert response.status_code == 400
         assert response.get_json()["error"] == "Unknown notification"
-    assert not api_system._is_known_notification_id(card_id.replace("%20", " "))
+    assert not notif.is_known_notification_id(card_id.replace("%20", " "))
