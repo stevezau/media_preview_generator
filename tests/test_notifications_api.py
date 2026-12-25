@@ -46,19 +46,11 @@ def _suppress_pending_migration_notice(client):
     flag right after the app boots and again after the test runs. Tests for
     the migration card itself re-set the flag inside their bodies.
     """
-    try:
-        from media_preview_generator.web.settings_manager import get_settings_manager
+    from media_preview_generator.web.settings_manager import get_settings_manager
 
-        get_settings_manager().set("_pending_migration_notice", None)
-    except Exception:
-        pass
+    get_settings_manager().set("_pending_migration_notice", None)
     yield
-    try:
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        get_settings_manager().set("_pending_migration_notice", None)
-    except Exception:
-        pass
+    get_settings_manager().set("_pending_migration_notice", None)
 
 
 @pytest.fixture(autouse=True)
@@ -218,52 +210,22 @@ class TestNotificationsAPI:
             resp = client.get("/api/system/notifications")
         assert resp.get_json() == {"notifications": []}
 
-    def test_reset_dismissed_restores_notification(self, client, app_with_config):
+    @pytest.mark.parametrize("dismiss", ["dismiss", "dismiss-permanent"], ids=["session", "permanent"])
+    def test_reset_dismissed_restores_notification(self, client, dismiss):
         """POST /reset-dismissed clears persistent + session dismissals."""
         with patch(
             "media_preview_generator.gpu.vulkan_probe.get_vulkan_device_info",
             return_value=VulkanProbeResult(device="llvmpipe", is_software=True),
         ):
-            client.post(f"/api/system/notifications/{VULKAN_SOFTWARE_FALLBACK_ID}/dismiss-permanent")
-            reset_resp = client.post(
-                "/api/system/notifications/reset-dismissed",
-                headers={"Authorization": "Bearer test-token-12345678"},
-            )
+            client.post(f"/api/system/notifications/{VULKAN_SOFTWARE_FALLBACK_ID}/{dismiss}")
+            assert client.get("/api/system/notifications").get_json() == {"notifications": []}
+
+            reset_resp = client.post("/api/system/notifications/reset-dismissed")
             assert reset_resp.status_code == 200
             assert reset_resp.get_json() == {"ok": True}
 
             restored = client.get("/api/system/notifications").get_json()
-        assert len(restored["notifications"]) == 1
-        assert restored["notifications"][0]["id"] == VULKAN_SOFTWARE_FALLBACK_ID
-
-
-class TestBuildActiveNotifications:
-    """Unit tests for the pure builder, without the Flask app fixture."""
-
-    def test_builder_returns_empty_list_when_healthy(self):
-        with patch(
-            "media_preview_generator.gpu.vulkan_probe.get_vulkan_device_info",
-            return_value=VulkanProbeResult(device="NVIDIA", is_software=False),
-        ):
-            notifications = build_active_notifications()
-        assert notifications == []
-
-    def test_builder_includes_vulkan_warning_when_software(self):
-        with patch(
-            "media_preview_generator.gpu.vulkan_probe.get_vulkan_device_info",
-            return_value=VulkanProbeResult(device="llvmpipe", is_software=True),
-        ):
-            notifications = build_active_notifications()
-        ids = [n["id"] for n in notifications]
-        assert VULKAN_SOFTWARE_FALLBACK_ID in ids
-
-    def test_builder_suppresses_permanently_dismissed(self):
-        with patch(
-            "media_preview_generator.gpu.vulkan_probe.get_vulkan_device_info",
-            return_value=VulkanProbeResult(device="llvmpipe", is_software=True),
-        ):
-            notifications = build_active_notifications(dismissed_permanent=[VULKAN_SOFTWARE_FALLBACK_ID])
-        assert notifications == []
+        assert [n["id"] for n in restored["notifications"]] == [VULKAN_SOFTWARE_FALLBACK_ID]
 
 
 class TestDeprecatedImageNotification:
