@@ -1,12 +1,11 @@
 """Path-mapping and library-selector helpers.
 
-The path-mapping layer translates between a file's path inside Plex
+Path mappings translate between a file's path inside Plex
 (``/media/movies/foo.mkv``) and its path on the local filesystem where
 this tool can read it (``/data/movies/foo.mkv``). Different deployment
 topologies (NAS-as-Plex, Docker bind mounts, mergefs unions) need
-different mapping shapes. A mapping row is
-``{plex_prefix, local_prefix, webhook_prefixes?}``; the resolvers here also
-take per-server rows, whose server prefix is ``remote_prefix``.
+different mapping shapes. This module reads the settings for them and checks
+the folders they name; :mod:`..servers.path_mapping` translates the paths.
 
 Also holds ``split_library_selectors`` which sorts user-provided library
 strings into IDs vs. titles.
@@ -90,29 +89,7 @@ def legacy_settings_to_path_mappings(plex_mapping: str, local_mapping: str) -> l
     ]
 
 
-# A drive letter ("D:", "D:\Media", "D:/Media") or a UNC share ("\\nas\media"): a path on a Windows server.
-_WINDOWS_PATH_RE = re.compile(r"^(?:[A-Za-z]:(?:[\\/]|$)|\\\\[^\\/])")
-
-
-def windows_native_path(prefix: str, path: str) -> str | None:
-    """``path`` with backslashes, as a server on Windows stores it, when ``prefix`` is a Windows path; else None.
-
-    The mapping helpers build every path with forward slashes, which a Plex on Windows never stores: its database
-    names ``D:\\Media\\TV\\x.mkv``, and the loudness and chapter lookups compare paths exactly.
-
-    Args:
-        prefix: The mapping prefix ``path`` was built from, as the user typed it.
-        path: The mapped path.
-    """
-    if not _WINDOWS_PATH_RE.match((prefix or "").strip()):
-        return None
-    native = path.replace("/", "\\")
-    # A prefix typed with its trailing separator ("D:\") leaves a doubled one at the join; a UNC path keeps its two.
-    head = "\\\\" if native.startswith("\\\\") else ""
-    return head + re.sub(r"\\{2,}", r"\\", native[len(head) :])
-
-
-def _path_matches_prefix(path: str, prefix: str) -> bool:
+def path_matches_prefix(path: str, prefix: str) -> bool:
     """Return True if path equals prefix or has prefix as a path prefix (no partial segment).
 
     Both sides are Unicode-NFC normalised before comparison so paths
@@ -124,37 +101,6 @@ def _path_matches_prefix(path: str, prefix: str) -> bool:
         return False
     path = unicodedata.normalize("NFC", (path or "").strip().replace("\\", "/"))
     return path == norm or path.startswith(norm.rstrip("/") + "/")
-
-
-def path_after_prefix(path: str, prefix: str) -> str:
-    """What follows ``prefix``'s folders in a forward-slashed ``path`` under it, spelled as in ``path``.
-
-    Counts folders: the two may be in different Unicode forms, whose lengths differ. The result starts with ``/``
-    unless it is empty.
-    """
-    depth = prefix.rstrip("/").count("/") + 1
-    return "".join(f"/{part}" for part in path.split("/")[depth:])
-
-
-def swap_prefix(path: str, from_prefix: str, to_prefix: str) -> str | None:
-    """Replace the folder ``from_prefix`` at the start of ``path`` with ``to_prefix``.
-
-    The two are compared composed (NFC), but the rest of the path keeps the spelling it has in ``path``: a file copied
-    from macOS is stored decomposed (NFD) and only opens under that name.
-
-    Args:
-        path: An absolute path, with either kind of slash.
-        from_prefix: The folder to replace, as the user typed it.
-        to_prefix: The folder to put there, as the user typed it.
-
-    Returns:
-        The path with forward slashes, or None when ``path`` isn't ``from_prefix`` or inside it.
-    """
-    if not _path_matches_prefix(path, from_prefix):
-        return None
-    base = to_prefix.replace("\\", "/").rstrip("/")
-    rest = path_after_prefix(path.strip().replace("\\", "/"), normalize_prefix(from_prefix)).lstrip("/")
-    return f"{base}/{rest}" if rest else (base or "/")
 
 
 def is_path_excluded(
@@ -197,7 +143,7 @@ def is_path_excluded(
                 continue
         else:
             prefix = normalize_prefix(normalise_server_path(value))
-            if prefix != "/" and _path_matches_prefix(path, prefix):
+            if prefix != "/" and path_matches_prefix(path, prefix):
                 return True
     return False
 
@@ -296,97 +242,6 @@ def media_mount_issues(media_servers: list) -> list[dict[str, str]]:
         if isinstance(rows, list):
             mappings.extend(rows)
     return detect_unhealthy_media_mounts(mappings)
-
-
-def path_to_canonical_local(path: str, path_mappings: list[dict[str, Any]]) -> str:
-    """Map any path (Plex, webhook, or local) to canonical local path.
-
-    Uses the first matching mapping: the server prefix (``remote_prefix``,
-    or legacy ``plex_prefix``) or any webhook_prefix is replaced by
-    local_prefix, and the rest of the path keeps its own spelling. If no
-    mapping matches, the path is returned unchanged (treated as already local).
-
-    Args:
-        path: Absolute path as seen by Plex, webhook, or this app.
-        path_mappings: Normalized rows or raw per-server rows (``remote_prefix`` or legacy ``plex_prefix``).
-
-    Returns:
-        Path in the form this app can use for file access / comparison.
-
-    """
-    if not path or not path_mappings:
-        return path or ""
-    path = path.strip().replace("\\", "/")
-    for m in path_mappings:
-        local_prefix = m.get("local_prefix") or ""
-        if not local_prefix:
-            continue
-        server_prefix = m.get("remote_prefix") or m.get("plex_prefix") or ""
-        for prefix in (server_prefix, *(m.get("webhook_prefixes") or [])):
-            mapped = swap_prefix(path, prefix, local_prefix)
-            if mapped is not None:
-                return mapped
-    return path
-
-
-def expand_path_mapping_candidates(path: str, path_mappings: list[dict[str, Any]]) -> list[str]:
-    """Return equivalent path candidates across all configured mapping rows.
-
-    This helper expands a single input path into every plausible equivalent path
-    using each mapping row. It is used for webhook matching so paths like
-    ``/data/...`` can be tested against all mapped Plex roots (for example
-    ``/disk...``, ``/disk2...``), not just the first matching row.
-
-    Args:
-        path: Absolute path reported by webhook/Plex/app.
-        path_mappings: Normalized rows or raw per-server rows (``remote_prefix`` or legacy ``plex_prefix``).
-
-    Returns:
-        Ordered unique list of candidate paths. The original input path is first. A mapped name with accents keeps
-        its own spelling, which is how the server stores it, followed by the composed (NFC) one.
-
-    """
-    if not path:
-        return []
-
-    cleaned_path = str(path).strip().replace("\\", "/")
-    if not cleaned_path:
-        return []
-    if not path_mappings:
-        return [cleaned_path]
-
-    candidates = [cleaned_path]
-    seen = {cleaned_path}
-
-    def _add_mapped_candidate(source_prefix: str, target_prefix: str) -> None:
-        if not target_prefix:
-            return
-        mapped = swap_prefix(cleaned_path, source_prefix, target_prefix)
-        if mapped is None:
-            return
-        for candidate in (mapped, unicodedata.normalize("NFC", mapped)):
-            for form in (candidate, windows_native_path(target_prefix, candidate)):
-                if form and form not in seen:
-                    seen.add(form)
-                    candidates.append(form)
-
-    for mapping in path_mappings:
-        plex_prefix = mapping.get("remote_prefix") or mapping.get("plex_prefix") or ""
-        local_prefix = mapping.get("local_prefix") or ""
-        webhook_prefixes = mapping.get("webhook_prefixes") or []
-
-        # Bidirectional Plex/local expansion for all rows.
-        _add_mapped_candidate(plex_prefix, local_prefix)
-        _add_mapped_candidate(local_prefix, plex_prefix)
-
-        # Webhook aliases should fan out into both local and Plex forms.
-        for webhook_prefix in webhook_prefixes:
-            _add_mapped_candidate(webhook_prefix, local_prefix)
-            _add_mapped_candidate(webhook_prefix, plex_prefix)
-            _add_mapped_candidate(local_prefix, webhook_prefix)
-            _add_mapped_candidate(plex_prefix, webhook_prefix)
-
-    return candidates
 
 
 def _is_library_id_value(value: str) -> bool:
