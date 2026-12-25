@@ -59,7 +59,8 @@ publisher in `output/` writes the preview.
   at a time. `.claude/hooks/pytest-serialize.sh` denies a pytest while another is in flight; wait and retry.
 - `-m e2e`: cap at `-n 8`, never `-n auto`. Each worker starts about five Chromium processes, and enough of them
   exhaust the host's memory and get killed mid-test. CI runs e2e in 4 shards of 2 workers.
-- External dependencies (Plex API, FFmpeg, filesystem) are mocked; see `.claude/rules/testing.md`.
+- Media servers and the network are faked outside the integration suite; real files under `tmp_path` and short
+  generated clips through real FFmpeg are fine. See `.claude/rules/testing.md`.
 - Break the code on purpose to prove a test has teeth only when the logic is risky. Undo it from a backup or by
   hand: `git checkout <file>` also wipes uncommitted work.
 
