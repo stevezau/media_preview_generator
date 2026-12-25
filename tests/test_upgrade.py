@@ -4189,7 +4189,7 @@ class TestInterruptedUpgrade:
         assert restarted.get(upgrade._UPGRADE_IN_PROGRESS_KEY) is None
 
 
-class TestV26SignedInPlexToken:
+class TestMigrateToV27:
     """A Plex server that Setup's sign-in saved without its token gets the flat ``plex_token``."""
 
     @staticmethod
@@ -4197,10 +4197,10 @@ class TestV26SignedInPlexToken:
         return {"id": "p", "type": "plex", "url": "http://p:32400", "auth": {}, **extra}
 
     def _run(self, settings_manager, servers, **flat):
-        from media_preview_generator.upgrade import _migrate_to_v26
+        from media_preview_generator.upgrade import _migrate_to_v27
 
         settings_manager.apply_changes(updates={"media_servers": servers, **flat})
-        _migrate_to_v26(settings_manager)
+        _migrate_to_v27(settings_manager)
         return settings_manager.get("media_servers")
 
     @pytest.mark.parametrize("flat_url", [{}, {"plex_url": "http://p:32400/"}], ids=["no-address", "same-address"])
@@ -4229,6 +4229,19 @@ class TestV26SignedInPlexToken:
 
     def test_no_entry_is_created(self, settings_manager):
         assert self._run(settings_manager, [], plex_token="abc") == []
+
+    def test_an_install_already_at_26_is_repaired_once(self, settings_manager):
+        from media_preview_generator.upgrade import _migrate_schema, _migrate_to_v27
+
+        settings_manager.apply_changes(
+            updates={"_schema_version": 26, "media_servers": [self._plex()], "plex_token": "abc"}
+        )
+
+        _migrate_schema(settings_manager)
+
+        assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+        assert settings_manager.get("media_servers")[0]["auth"] == {"method": "token", "token": "abc"}
+        assert _migrate_to_v27(settings_manager) == []
 
 
 class TestWrongTypedSettings:

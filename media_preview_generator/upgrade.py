@@ -41,7 +41,7 @@ from .setting_values import whole_number_setting
 # -------------------------------------------------------------------------
 # Schema version — bump when adding new migrations
 # -------------------------------------------------------------------------
-_CURRENT_SCHEMA_VERSION = 26
+_CURRENT_SCHEMA_VERSION = 27
 
 #: A flag earlier dev builds of v16, v17, v18 and v20 wrote and nothing reads; v23 deletes it.
 DECIDE_AGAIN_KEY = "_markers_decide_again"
@@ -585,8 +585,8 @@ def _migrate_schema(
                its own. Intro & Credits is offered a redo only when the markers store holds credit text or season
                audio answers an earlier version made.
         v26 -- Switches off Plex photo libraries: their Previews switch was saved on but did nothing, and an update
-               must not start on thousands of videos. Gives the Plex server the flat ``plex_token`` when Setup's
-               sign-in saved the server without one.
+               must not start on thousands of videos.
+        v27 -- Gives the Plex server the flat ``plex_token`` when Setup's sign-in saved the server without one.
 
     A step that raises :class:`_StepUnfinished` is run again on a later start.
     """
@@ -674,6 +674,7 @@ def _migrate_schema(
         (24, _migrate_to_v24),
         (25, _migrate_to_v25),
         (26, _migrate_to_v26),
+        (27, _migrate_to_v27),
     )
     for version, step in steps:
         if version <= current and version not in retries:
@@ -2175,14 +2176,11 @@ def _migrate_to_v26(sm) -> list[str]:
     """Switch off Plex photo libraries, whose Previews switch did nothing until now.
 
     Plex servers were saved with them on, so leaving them on would start previews for every video in them.
-    A library with no ``enabled`` value counts as on. Also repairs a Plex server saved without its sign-in token
-    (:func:`_copy_signed_in_plex_token`).
+    A library with no ``enabled`` value counts as on.
     """
     servers = copy.deepcopy(sm.get("media_servers"))
     if not isinstance(servers, list):
         return []
-    if _copy_signed_in_plex_token(sm, servers):
-        sm.apply_changes(updates={"media_servers": servers})
     switched = 0
     for server in servers:
         if not isinstance(server, dict) or str(server.get("type") or "").strip().lower() != "plex":
@@ -2196,3 +2194,15 @@ def _migrate_to_v26(sm) -> list[str]:
         return []
     sm.apply_changes(updates={"media_servers": servers})
     return [f"v26: switched off {switched} Plex photo library(ies)"]
+
+
+def _migrate_to_v27(sm) -> list[str]:
+    """Repair a Plex server saved without its sign-in token (:func:`_copy_signed_in_plex_token`).
+
+    A step of its own so that installs already at schema 26 get it too.
+    """
+    servers = copy.deepcopy(sm.get("media_servers"))
+    if not isinstance(servers, list) or not _copy_signed_in_plex_token(sm, servers):
+        return []
+    sm.apply_changes(updates={"media_servers": servers})
+    return ["v27: saved the Plex sign-in token on the Plex server"]
