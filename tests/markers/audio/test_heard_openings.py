@@ -35,81 +35,28 @@ from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSI
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.sources.server_markers import imported_detail
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
-from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import DUR, N_POINTS, Audio, Plant, noise, pts, season_spec
+from tests.markers.audio.season_helpers import (
+    BY_TWO,
+    ONLINE,
+    SIX,
+    TITLES,
+    _answers,
+    _context,
+    _decide,
+    _fingerprint,
+    _intro,
+    _know,
+    _points,
+    episode_files,
+)
 from tests.markers.fakes import ready_publisher
-from tests.markers.pipeline_helpers import _clients, _ctx, _registry, _run
-
-TITLES = 21
-ONLINE = ("introdb", "theintrodb", "skipdb")
-SIX = tuple(f"S01E{e:02d}" for e in range(1, 7))
-
-
-def _points(titles: dict[int, tuple[float, float] | None], length_s: float = 18.0):
-    """Each episode's own sound with the titles in it: ``(at, from)`` puts what follows ``from`` seconds of them at
-    ``at``; None leaves them out."""
-
-    def points(path: str) -> np.ndarray:
-        body = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
-        plant = titles[int(re.search(r"E(\d\d)", path).group(1))]
-        if plant is not None:
-            at, skipped = plant
-            whole = np.zeros(N_POINTS, dtype=np.uint32)
-            Plant(TITLES, 0.0, length_s).into(whole, 0)
-            first, last = round(skipped / season.POINT_S), round(length_s / season.POINT_S)
-            start = round(at / season.POINT_S)
-            body[start : start + last - first] = whole[first:last]
-        return body
-
-    return points
+from tests.markers.pipeline_helpers import _clients, _run
 
 
 @pytest.fixture
 def episodes(tmp_path):
-    def make(*names: str) -> list[str]:
-        folder = tmp_path / "media" / "tv" / "Show (2011) {tvdb-1}" / f"Season {names[0][1:3]}"
-        folder.mkdir(parents=True, exist_ok=True)
-        paths = [folder / f"Show (2011) - {name}.mkv" for name in names]
-        for size, path in enumerate(paths, 100):
-            path.write_bytes(b"x" * size)
-        return [str(path) for path in paths]
-
-    return make
-
-
-def _context(store, path, *, sources=(*ONLINE, "season_audio"), detectors=None, force=False):
-    settings = {
-        "sources": [{"id": name, "enabled": name in sources} for name in (*ONLINE, "season_audio", "server_markers")],
-        "detect": {"intro": True, "credits": False},
-    }
-    detectors = (season_spec(),) if detectors is None else detectors
-    return _ctx(store, _registry(path, ServerType.PLEX), detectors=detectors, settings_raw=settings, force=force)
-
-
-def _fingerprint(store, paths, points, *, rates=None, fail=None) -> None:
-    with Audio(fail=fail, points=points, rates=rates or {}, retimed=lambda path, _factor: points(path)):
-        probe = MediaProbe(DUR, (), frame_rate=(rates or {}).get(paths[0]))
-        _run(_context(store, paths[0]), paths[0], {"plex-1": ready_publisher()}, probe=probe, stage="process")
-
-
-def _answers(store, path, **times: tuple[int, int]) -> None:
-    """The file's stored answers: each source's intro, and nothing from season audio unless given."""
-    rec = store.get_file(path)
-    for source in (Source.INTRODB, Source.THEINTRODB, Source.SKIPDB, Source.SEASON_AUDIO, Source.SERVER_MARKERS):
-        found = [Candidate(MarkerType.INTRO, *times[source.value], source)] if source.value in times else []
-        version = season.SEASON_AUDIO_ANSWER_VERSION if source is Source.SEASON_AUDIO else None
-        store.replace_evidence(rec.id, source, found, version=version)
-
-
-def _decide(store, path, **context):
-    ctx = _context(store, path, **context)
-    return pipeline._decide(ctx, store.get_file(path), frozenset({MarkerType.INTRO}))
-
-
-def _intro(store, path, **context) -> list[tuple[int, int]]:
-    """The file's intro, to the second."""
-    markers = _decide(store, path, **context)[MarkerType.INTRO].markers
-    return [(round(m.start_ms / 1000), round(m.end_ms / 1000)) for m in markers]
+    return functools.partial(episode_files, tmp_path, "Show (2011)")
 
 
 def _at_the_start(*numbers: int) -> dict[int, tuple[float, float] | None]:
@@ -386,20 +333,7 @@ class TestOpeningOthersPlayAfterAScene:
         assert _intro(store, paths[0], force=force) == ([(0, 14)] if known and not force else [])
 
 
-BY_TWO = ("introdb", "season_audio")
 LENGTH_S = 12.0
-
-
-def _know(store, path: str, span: tuple[float, float], *, by=BY_TWO, locked=False, told_by_others=False) -> None:
-    """What an earlier job decided for a file."""
-    rec = store.get_file(path)
-    start_ms, end_ms = (round(s * 1000) for s in span)
-    marker = Marker(MarkerType.INTRO, start_ms, end_ms, by, locked)
-    if locked:
-        store.lock_marker(rec.id, (marker,))
-        return
-    decision = TypeDecision(MarkerType.INTRO, DecisionStatus.DECIDED, (marker,), None, "sources agree", told_by_others)
-    store.save_decisions(rec.id, {MarkerType.INTRO: decision}, settings_fingerprint="f")
 
 
 def _show(store, paths, at: dict[int, float | None], known=(2, 3), *, length_s=LENGTH_S, **kwargs) -> None:
@@ -1264,11 +1198,9 @@ class TestIntroListedAfter35Percent:
 class TestAShortTitleSoundMostOfTheSeasonPlays:
     """The League S06E12's 5 s card, and Scorpion S04E09's 8 s one in a listing that holds the scene before it."""
 
-    SIX = tuple(f"Show - S01E0{n}" for n in range(1, 7))
-
     def _answer(self, late, playing, listed, length_s, at_s=300.0, after_35_percent=False):
         at = {n: at_s if n == 1 else 200.0 + 40 * n if n <= playing + 1 else None for n in range(1, 7)}
-        season_ = late(_whole(at, length_s), self.SIX)
+        season_ = late(_whole(at, length_s), SIX)
         season_.lists(1, at_s=listed, source="theintrodb")
         season_.detect()
         rec = season_.store.get_file(season_.paths[0])
@@ -1570,7 +1502,7 @@ class TestListedStretches:
             ((600, 604), {}),
             ((600, 1000), {}),
             ((100, 190), {"source": Source.CHAPTERS}),
-            ((600, 690), {"source": Source.SERVER_MARKERS}),
+            ((600, 690), {"source": Source.SERVER_MARKERS, "sources": (*ONLINE, "chapters", "server_markers")}),
             ((600, 690), {"sources": ("theintrodb",)}),
         ],
         ids=["early", "too short", "too long", "early chapter", "a server's marker", "source off"],

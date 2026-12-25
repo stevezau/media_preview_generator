@@ -3,6 +3,7 @@ S03E09, Mayday S03E08 and E11: a presenter talks over them, or their music is an
 
 from __future__ import annotations
 
+import functools
 import os
 import zlib
 
@@ -18,7 +19,7 @@ from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import DUR, Audio, season_spec
-from tests.markers.audio.test_heard_openings import (
+from tests.markers.audio.season_helpers import (
     SIX,
     _answers,
     _context,
@@ -27,13 +28,18 @@ from tests.markers.audio.test_heard_openings import (
     _intro,
     _know,
     _points,
-    episodes,  # noqa: F401 (fixture)
+    episode_files,
 )
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _ctx, _registry, _run
 
 FPS = title_pictures.FPS
 TITLES_S = 12.0
+
+
+@pytest.fixture
+def episodes(tmp_path):
+    return functools.partial(episode_files, tmp_path, "Show (2011)")
 
 
 def picture(*seed: object) -> np.ndarray:
@@ -202,7 +208,7 @@ def _season(store, paths, at: dict[int, float | None], *, length_s=TITLES_S, **k
 class TestTheSeasonStep:
     """Episodes 2 and up have an intro from an earlier job; no two episodes share a sound."""
 
-    def test_two_others_tell_it(self, store, episodes):  # noqa: F811
+    def test_two_others_tell_it(self, store, episodes):
         paths = episodes(*SIX)
         at = _at(paths, {1: 100.0, 2: 40.0, 3: 90.0, 4: 80.0})
         _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0, 4: 80.0}, length_s=9.0)
@@ -218,7 +224,7 @@ class TestTheSeasonStep:
             (paths[2], 90.0, 9.0, True),
         ]
 
-    def test_they_are_read_once(self, store, episodes):  # noqa: F811
+    def test_they_are_read_once(self, store, episodes):
         paths = episodes(*SIX)
         at = _at(paths, {1: 100.0, 2: 40.0, 3: 90.0})
         _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0})
@@ -229,7 +235,7 @@ class TestTheSeasonStep:
     @pytest.mark.parametrize(
         ("length_s", "intro"), [(12.0, [(100, 112)]), (9.0, [])], ids=["long-enough", "a-short-one"]
     )
-    def test_one_other_is_enough_when_nearly_all_of_it_shows(self, store, episodes, length_s, intro):  # noqa: F811
+    def test_one_other_is_enough_when_nearly_all_of_it_shows(self, store, episodes, length_s, intro):
         """Mayday S03E08 has the pictures of one other episode's titles only."""
         paths = episodes(*SIX)
         at = _at(paths, {1: 100.0, 2: 40.0, 3: 90.0})
@@ -237,7 +243,7 @@ class TestTheSeasonStep:
         _job(store, paths[0], film({**at, paths[2]: None}, length_s))
         assert _intro(store, paths[0]) == intro
 
-    def test_none_has_them(self, store, episodes):  # noqa: F811
+    def test_none_has_them(self, store, episodes):
         paths = episodes(*SIX)
         at = _at(paths, {1: 100.0, 2: 40.0, 3: 90.0})
         _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0})
@@ -246,14 +252,14 @@ class TestTheSeasonStep:
         assert not _needs_worker(store, paths[0])
 
     @pytest.mark.parametrize(("at_s", "intro"), [(0.0, []), (5.0, [(5, 17)])], ids=["logo", "after-a-logo"])
-    def test_a_short_stretch_that_opens_the_file_isnt_the_titles(self, store, episodes, at_s, intro):  # noqa: F811
+    def test_a_short_stretch_that_opens_the_file_isnt_the_titles(self, store, episodes, at_s, intro):
         paths = episodes(*SIX)
         at = _at(paths, {1: at_s, 2: 40.0, 3: 90.0})
         _season(store, paths, {1: at_s, 2: 40.0, 3: 90.0})
         _job(store, paths[0], film(at))
         assert _intro(store, paths[0]) == intro
 
-    def test_one_told_by_pictures_doesnt_tell_the_next(self, store, episodes):  # noqa: F811
+    def test_one_told_by_pictures_doesnt_tell_the_next(self, store, episodes):
         paths = episodes(*SIX)
         at = _at(paths, {1: 100.0, 2: 40.0, 3: 90.0})
         _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0}, told_by_others=True)
@@ -261,13 +267,13 @@ class TestTheSeasonStep:
         assert _intro(store, paths[0]) == []
 
     @pytest.mark.parametrize("known", [{2: 40.0}, {}], ids=["one", "none"])
-    def test_nothing_is_read_without_two_intros_in_the_season(self, store, episodes, known):  # noqa: F811
+    def test_nothing_is_read_without_two_intros_in_the_season(self, store, episodes, known):
         paths = episodes(*SIX)
         at = _at(paths, {1: 100.0, **known})
         _season(store, paths, {1: 100.0, **known})
         assert _job(store, paths[0], film(at)).decoded == []
 
-    def test_nothing_is_read_when_other_sources_give_the_intro(self, store, episodes):  # noqa: F811
+    def test_nothing_is_read_when_other_sources_give_the_intro(self, store, episodes):
         paths = episodes(*SIX)
         _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0})
         rec = store.get_file(paths[0])
@@ -276,7 +282,7 @@ class TestTheSeasonStep:
         assert pipeline.intro_settled(ctx, rec, [], None)
         assert not season._pictures_can_tell(ctx, rec, [])
 
-    def test_the_worker_reads_and_the_check_only_asks(self, store, episodes):  # noqa: F811
+    def test_the_worker_reads_and_the_check_only_asks(self, store, episodes):
         paths = episodes(*SIX)
         at = _at(paths, {1: 100.0, 2: 40.0, 3: 90.0})
         _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0})
@@ -287,7 +293,7 @@ class TestTheSeasonStep:
         with Audio(pictures=film(at)):
             assert not _needs_worker(store, paths[0])
 
-    def test_an_episode_looked_at_before_the_others_had_theirs_is_asked_again(self, store, episodes):  # noqa: F811
+    def test_an_episode_looked_at_before_the_others_had_theirs_is_asked_again(self, store, episodes):
         paths = episodes(*SIX)
         at = _at(paths, {1: 100.0, 2: 40.0})
         _season(store, paths, {1: 100.0, 2: 40.0})
@@ -297,7 +303,7 @@ class TestTheSeasonStep:
         _job(store, paths[0], film({**at, paths[2]: 90.0}))
         assert _intro(store, paths[0]) == [(100, 112)]
 
-    def test_an_intro_corrected_since_is_read_where_it_is_now(self, store, episodes):  # noqa: F811
+    def test_an_intro_corrected_since_is_read_where_it_is_now(self, store, episodes):
         paths = episodes(*SIX)
         at = _at(paths, {1: 100.0, 2: 10.0, 3: 90.0})
         _season(store, paths, {1: 100.0, 2: 10.0, 3: 90.0})
@@ -308,7 +314,7 @@ class TestTheSeasonStep:
         assert audio.decoded == [(paths[1], 40.0, 12.0, True)]
         assert _intro(store, paths[0]) == [(100, 112)]
 
-    def test_an_intro_chapter_too_long_to_decide_alone_leaves_them_to_be_read(self, store, episodes, monkeypatch):  # noqa: F811
+    def test_an_intro_chapter_too_long_to_decide_alone_leaves_them_to_be_read(self, store, episodes, monkeypatch):
         paths = episodes(*SIX)
         rec = _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0})
         store.replace_evidence(rec.id, Source.CHAPTERS, [Candidate(MarkerType.INTRO, 0, 150_000, Source.CHAPTERS)])
@@ -323,7 +329,7 @@ class TestTheSeasonStep:
             monkeypatch.setattr(season, "season_intro_chapter_limit", lambda _ctx, _path, limit=limit_ms: limit)
             assert season._pictures_can_tell(ctx, rec, []) is read
 
-    def test_reading_an_intro_again_keeps_the_matched_sound(self, store, episodes):  # noqa: F811
+    def test_reading_an_intro_again_keeps_the_matched_sound(self, store, episodes):
         paths = episodes(*SIX)
         at = _at(paths, {1: 100.0, 2: 40.0, 3: 90.0})
         _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0}, length_s=9.0)
@@ -343,7 +349,7 @@ class TestTheSeasonStep:
         assert _job(store, paths[0], film(at, 9.0)).decoded == [(paths[1], 41.0, 8.0, True)]
         assert store.get_season_pair(first.id, second.id, version) == matched
 
-    def test_it_stays_when_the_others_are_deleted(self, store, episodes):  # noqa: F811
+    def test_it_stays_when_the_others_are_deleted(self, store, episodes):
         paths = episodes(*SIX)
         at = _at(paths, {1: 100.0, 2: 40.0, 3: 90.0})
         _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0})
@@ -353,7 +359,7 @@ class TestTheSeasonStep:
             assert store.mark_missing(store.get_file(path))
         assert _intro(store, paths[0]) == [(100, 112)]
 
-    def test_another_file_that_cant_be_read_is_left_out(self, store, episodes):  # noqa: F811
+    def test_another_file_that_cant_be_read_is_left_out(self, store, episodes):
         paths = episodes(*SIX)
         at = _at(paths, {1: 100.0, 2: 40.0, 3: 90.0, 4: 70.0})
         _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0, 4: 70.0})
@@ -369,7 +375,7 @@ class TestTheSeasonStep:
         with Audio(pictures=pictures):
             assert not _needs_worker(store, paths[0])
 
-    def test_its_own_file_that_cant_be_read_is_tried_again_a_day_later(self, store, episodes):  # noqa: F811
+    def test_its_own_file_that_cant_be_read_is_tried_again_a_day_later(self, store, episodes):
         paths = episodes(*SIX)
         _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0})
 
@@ -383,7 +389,7 @@ class TestTheSeasonStep:
         assert _job(store, paths[0], pictures).decoded == []
         assert season._OPENING_UNREAD in store.get_detector_run(store.get_file(paths[0]).id, Source.SEASON_AUDIO)
 
-    def test_another_file_only_the_gpu_failed_on_is_tried_again(self, store, episodes):  # noqa: F811
+    def test_another_file_only_the_gpu_failed_on_is_tried_again(self, store, episodes):
         paths = episodes(*SIX)
         at = _at(paths, {1: 100.0, 2: 40.0, 3: 90.0})
         rec = _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0}, length_s=9.0)
@@ -399,7 +405,7 @@ class TestTheSeasonStep:
         assert _job(store, paths[0], shown, force=True).decoded == [(paths[1], 40.0, 9.0, True)]
         assert _intro(store, paths[0]) == [(100, 109)]
 
-    def test_a_gpu_that_cant_read_its_own_file_leaves_it_to_the_cpu(self, store, episodes):  # noqa: F811
+    def test_a_gpu_that_cant_read_its_own_file_leaves_it_to_the_cpu(self, store, episodes):
         paths = episodes(*SIX)
         at = _at(paths, {1: 100.0, 2: 40.0, 3: 90.0})
         _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0})
@@ -422,7 +428,7 @@ class TestATitleCardAListingGives:
         [(100.0, (100, 130)), (None, (100, 104)), (60.0, (60, 90))],
         ids=["the-seasons-titles", "not-shown-here", "elsewhere"],
     )
-    def test_the_seasons_pictures_tell_the_whole_titles(self, store, episodes, at_s, intro):  # noqa: F811
+    def test_the_seasons_pictures_tell_the_whole_titles(self, store, episodes, at_s, intro):
         paths = episodes(*SIX)
         rec = _season(store, paths, {1: at_s, 2: 40.0, 3: 90.0}, length_s=30.0)
         _answers(store, paths[0], theintrodb=(100_000, 128_000))
@@ -453,7 +459,7 @@ class TestACardAfterPicturesOneOtherShares:
         return _intro(store, paths[0])
 
     @pytest.fixture
-    def unresolved(self, store, episodes):  # noqa: F811
+    def unresolved(self, store, episodes):
         paths = episodes("S01E01 - Collision Course", "S01E02 - Head On", *SIX[2:])
         _fingerprint(store, paths, _points(dict.fromkeys(range(1, 10))))
         for number in (3, 4):
