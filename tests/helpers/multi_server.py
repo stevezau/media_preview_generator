@@ -75,15 +75,25 @@ def server_config(
     }
 
 
-def emby_registry(tmp_path, *, with_plex: bool = False) -> ServerRegistry:
-    movies = str(tmp_path / "data" / "movies")
+def emby_registry(
+    tmp_path, *, with_plex: bool = False, media_root: Path | None = None, frame_interval: int = 10
+) -> ServerRegistry:
+    """A registry with one Emby server, and a Plex one beside it on request, both holding the same movie library.
+
+    Args:
+        tmp_path: The test's folder; the Plex config folder goes under it.
+        with_plex: Add the Plex server.
+        media_root: The library's folder (default ``tmp_path/data/movies``).
+        frame_interval: The Emby server's seconds between thumbnails.
+    """
+    movies = str(media_root or tmp_path / "data" / "movies")
     libraries = [Library(id="1", name="Movies", remote_paths=(movies,), enabled=True)]
     configs = [
         server_config(
             server_id="emby-1",
             server_type=ServerType.EMBY,
             libraries=libraries,
-            output={"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
+            output={"adapter": "emby_sidecar", "width": 320, "frame_interval": frame_interval},
         )
     ]
     if with_plex:

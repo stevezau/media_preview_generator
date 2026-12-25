@@ -1,4 +1,7 @@
-"""Fixtures the journey files share: a clean set of web singletons, and an app built from a settings dict."""
+"""Fixtures the journey files share: an app built from a settings dict.
+
+tests/conftest.py starts and ends every test without the web app's singletons, so none is reset here.
+"""
 
 from __future__ import annotations
 
@@ -11,34 +14,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.web import jobs, scheduler
 from media_preview_generator.web import webhooks as wh
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.routes import job_runner
 from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 
 JOURNEY_TOKEN = "test-token-12345678"
-
-
-def _reset_web_state() -> None:
-    wh.reset_webhook_debounce()
-    with scheduler._schedule_lock:
-        if scheduler._schedule_manager is not None:
-            scheduler._schedule_manager.stop()
-            scheduler._schedule_manager = None
-    with jobs._job_lock:
-        if jobs._job_manager is not None:
-            jobs._job_manager.close()
-            jobs._job_manager = None
-    reset_settings_manager()
-
-
-@pytest.fixture(autouse=True)
-def reset_web_singletons():
-    """Start and end every journey without the web app's settings, job and schedule managers or webhook state."""
-    _reset_web_state()
-    yield
-    _reset_web_state()
 
 
 def make_plex_config_folder(tmp_path: Path) -> str:
@@ -163,10 +144,3 @@ def delay_flow(plex_emby_app) -> Iterator[SimpleNamespace]:
             settings=settings,
         )
         wh.reset_webhook_debounce()
-
-
-@pytest.fixture
-def previews_on_for_every_path(monkeypatch):
-    """For tests of webhook batching and delays: every path gets a preview job. Which files get one is covered in
-    tests/journeys/test_journey_webhook_jobs_per_feature.py."""
-    monkeypatch.setattr("media_preview_generator.web.webhooks._previews_wanted", lambda path, pin: True)

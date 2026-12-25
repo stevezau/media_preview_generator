@@ -25,6 +25,7 @@ from media_preview_generator.output.plex_hash import (
 )
 from media_preview_generator.servers import PlexServer
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source, plex_server_config
+from tests.helpers.multi_server import populate_frames
 
 
 def _make_bundle(canonical_path: str, frame_dir: Path) -> BifBundle:
@@ -222,9 +223,7 @@ class TestPublish:
     def test_creates_parent_dirs_and_writes_bif(self, tmp_path):
         # Arrange: a frame dir with three small JPGs.
         frame_dir = tmp_path / "frames"
-        frame_dir.mkdir()
-        for i in range(3):
-            (frame_dir / f"{i:05d}.jpg").write_bytes(b"\xff\xd8\xff" + b"\x00" * 100)
+        populate_frames(frame_dir, 3, real_images=False)
 
         out_dir = tmp_path / "deeply" / "nested" / "Indexes"
         out_path = out_dir / "index-sd.bif"

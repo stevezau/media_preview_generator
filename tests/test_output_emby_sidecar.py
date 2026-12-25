@@ -20,6 +20,7 @@ from media_preview_generator.processing.generator import generate_bif
 from media_preview_generator.processing.multi_server import cleanup_orphaned_outputs
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.conftest import change_source
+from tests.helpers.multi_server import populate_frames, seed_canonical_file, server_config
 
 
 def _make_bundle(canonical_path: str, frame_dir: Path) -> BifBundle:
@@ -34,9 +35,7 @@ class TestPublish:
         # Arrange: a frame dir + an "existing" media file whose sibling
         # we expect the BIF to land beside.
         frame_dir = tmp_path / "frames"
-        frame_dir.mkdir()
-        for i in range(3):
-            (frame_dir / f"{i:05d}.jpg").write_bytes(b"\xff\xd8\xff" + b"\x00" * 100)
+        populate_frames(frame_dir, 3, real_images=False)
 
         media_dir = tmp_path / "Movies" / "Test (2024)"
         media_dir.mkdir(parents=True)
@@ -90,9 +89,7 @@ class TestSupersededSidecarsRemoved:
     @staticmethod
     def _publish(tmp_path: Path, adapter: EmbyBifAdapter, video: str = "Movie (2024).mkv") -> Path:
         frame_dir = tmp_path / "frames"
-        frame_dir.mkdir(exist_ok=True)
-        for i in range(3):
-            (frame_dir / f"{i:05d}.jpg").write_bytes(b"\xff\xd8\xff" + b"\x00" * 100)
+        populate_frames(frame_dir, 3, real_images=False)
         media = tmp_path / "media" / video
         media.parent.mkdir(exist_ok=True)
         media.write_bytes(b"x")
@@ -505,7 +502,6 @@ def test_two_emby_servers_on_one_folder_keep_each_others_sidecars_through_a_real
 
     from media_preview_generator.processing.multi_server import MultiServerStatus, process_canonical_path
     from media_preview_generator.servers import Library, ServerRegistry
-    from tests.helpers.multi_server import populate_frames, seed_canonical_file, server_config
 
     mock_config.plex_bif_frame_interval = 6
     set_frame_interval(6)

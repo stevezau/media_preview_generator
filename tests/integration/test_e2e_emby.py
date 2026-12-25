@@ -19,7 +19,6 @@ Run with::
 
 from __future__ import annotations
 
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -30,17 +29,9 @@ from media_preview_generator.processing.multi_server import (
     PublisherStatus,
     process_canonical_path,
 )
+from tests.helpers.generate_images import generate_images_result
+from tests.helpers.multi_server import populate_frames
 from tests.integration.conftest import movie_path
-
-
-def _populate_synthetic_frames(directory: Path, count: int) -> None:
-    """Write decodable JPGs that the Emby BIF packer accepts."""
-    from PIL import Image
-
-    directory.mkdir(parents=True, exist_ok=True)
-    img = Image.new("RGB", (320, 180), (10, 20, 30))
-    for i in range(count):
-        img.save(directory / f"{i:05d}.jpg", "JPEG", quality=70)
 
 
 @pytest.mark.integration
@@ -85,10 +76,10 @@ class TestEmbyEndToEndPublish:
 
         # Synthetic frames: skip FFmpeg (saves a second of test runtime
         # and keeps the assertion strict — the BIF that lands is purely
-        # a function of these inputs). The result has generate_images' shape.
+        # a function of these inputs).
         def _fake_generate_images(media, tmp_path_, *_a, **_kw):
-            _populate_synthetic_frames(Path(tmp_path_), count=5)
-            return True, 5, False, 0.1, "120x", ""
+            populate_frames(tmp_path_, 5)
+            return generate_images_result(5)
 
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",

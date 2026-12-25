@@ -32,45 +32,10 @@ from media_preview_generator.processing.multi_server import (
     process_canonical_path,
 )
 from media_preview_generator.servers import Library, ServerRegistry, ServerType
+from tests.helpers.generate_images import generate_images_result
+from tests.helpers.multi_server import populate_frames, seed_canonical_file, server_config
 
 pytestmark = pytest.mark.journey
-
-
-def _server_dict(
-    server_id: str,
-    server_type: ServerType,
-    libraries: list[Library],
-    adapter: str,
-    plex_config_folder: str = "/cfg",
-) -> dict:
-    return {
-        "id": server_id,
-        "type": server_type.value,
-        "name": server_id,
-        "enabled": True,
-        "url": "http://x",
-        "auth": {"token": "t", "method": "api_key", "api_key": "k"},
-        "libraries": [
-            {
-                "id": lib.id,
-                "name": lib.name,
-                "remote_paths": list(lib.remote_paths),
-                "enabled": lib.enabled,
-            }
-            for lib in libraries
-        ],
-        "exclude_paths": [],
-        "output": {"adapter": adapter, "plex_config_folder": plex_config_folder, "width": 320, "frame_interval": 10},
-    }
-
-
-def _populate_frames(directory: Path, count: int) -> None:
-    from PIL import Image
-
-    directory.mkdir(parents=True, exist_ok=True)
-    img = Image.new("RGB", (320, 180), (10, 20, 30))
-    for i in range(count):
-        img.save(directory / f"{i:05d}.jpg", "JPEG", quality=70)
 
 
 def test_one_publisher_unreachable_others_succeed_aggregate_is_published(mock_config, tmp_path):
@@ -85,9 +50,7 @@ def test_one_publisher_unreachable_others_succeed_aggregate_is_published(mock_co
     actually down.
     """
     media_dir = tmp_path / "data" / "movies"
-    media_dir.mkdir(parents=True)
-    media_file = media_dir / "Test (2024).mkv"
-    media_file.write_bytes(b"placeholder")
+    media_file = seed_canonical_file(media_dir)
     media_root = str(media_dir)
     plex_config = str(tmp_path / "plex_config")
     Path(plex_config).mkdir(parents=True)
@@ -96,31 +59,33 @@ def test_one_publisher_unreachable_others_succeed_aggregate_is_published(mock_co
     # publish successfully; Emby's adapter will raise on publish.
     registry = ServerRegistry.from_settings(
         [
-            _server_dict(
-                "plex-1",
-                ServerType.PLEX,
+            server_config(
+                server_id="plex-1",
+                server_type=ServerType.PLEX,
                 libraries=[Library(id="1", name="Movies", remote_paths=(media_root,), enabled=True)],
-                adapter="plex_bundle",
-                plex_config_folder=plex_config,
+                output={
+                    "adapter": "plex_bundle",
+                    "plex_config_folder": plex_config,
+                    "width": 320,
+                    "frame_interval": 10,
+                },
             ),
-            _server_dict(
-                "emby-down",
-                ServerType.EMBY,
+            server_config(
+                server_id="emby-down",
+                server_type=ServerType.EMBY,
                 libraries=[Library(id="2", name="Movies", remote_paths=(media_root,), enabled=True)],
-                adapter="emby_sidecar",
             ),
-            _server_dict(
-                "jelly-1",
-                ServerType.JELLYFIN,
+            server_config(
+                server_id="jelly-1",
+                server_type=ServerType.JELLYFIN,
                 libraries=[Library(id="3", name="Movies", remote_paths=(media_root,), enabled=True)],
-                adapter="jellyfin_trickplay",
             ),
         ],
     )
 
     def fake_generate_images(video_file, output_folder, *args, **kwargs):
-        _populate_frames(Path(output_folder), count=3)
-        return (True, 3, "h264", 1.0, 30.0, None)
+        populate_frames(output_folder, 3)
+        return generate_images_result(3)
 
     # Provide hint for Plex (so it doesn't hit /tree) and Jellyfin (so it
     # doesn't take the SKIPPED_NOT_IN_LIBRARY branch). No hint for Emby —
@@ -181,31 +146,27 @@ def test_all_publishers_fail_aggregate_is_failed(mock_config, tmp_path):
     everything succeeded when nothing did.
     """
     media_dir = tmp_path / "data" / "movies"
-    media_dir.mkdir(parents=True)
-    media_file = media_dir / "Test (2024).mkv"
-    media_file.write_bytes(b"placeholder")
+    media_file = seed_canonical_file(media_dir)
     media_root = str(media_dir)
 
     registry = ServerRegistry.from_settings(
         [
-            _server_dict(
-                "emby-1",
-                ServerType.EMBY,
+            server_config(
+                server_id="emby-1",
+                server_type=ServerType.EMBY,
                 libraries=[Library(id="1", name="Movies", remote_paths=(media_root,), enabled=True)],
-                adapter="emby_sidecar",
             ),
-            _server_dict(
-                "emby-2",
-                ServerType.EMBY,
+            server_config(
+                server_id="emby-2",
+                server_type=ServerType.EMBY,
                 libraries=[Library(id="2", name="Movies", remote_paths=(media_root,), enabled=True)],
-                adapter="emby_sidecar",
             ),
         ],
     )
 
     def fake_generate_images(video_file, output_folder, *args, **kwargs):
-        _populate_frames(Path(output_folder), count=3)
-        return (True, 3, "h264", 1.0, 30.0, None)
+        populate_frames(output_folder, 3)
+        return generate_images_result(3)
 
     from media_preview_generator.output.emby_sidecar import EmbyBifAdapter
 

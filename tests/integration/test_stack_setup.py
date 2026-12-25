@@ -395,7 +395,7 @@ class TestRecordCassettes:
         recording, token_check = (repo / "runs.log").read_text(encoding="utf-8").splitlines()
         assert recording.startswith("http://127.0.0.1:32402 plex-token -m pytest ")
         assert not {"VCR_PLEX_URL", "VCR_PLEX_TOKEN"} & {name for name, *_ in _ENV_MIGRATION_MAP}
-        assert token_check.endswith("tests/integration/test_cassettes_hold_no_tokens.py")
+        assert token_check.endswith("tests/test_cassettes_are_clean.py")
 
     def test_a_server_that_was_not_set_up_stops_it_before_anything_is_dropped(self, repo):
         before = self._cassettes(repo)

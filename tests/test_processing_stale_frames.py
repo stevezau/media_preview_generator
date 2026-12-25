@@ -15,14 +15,14 @@ real against ``tmp_path``.
 """
 
 import os
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from media_preview_generator.processing.generator import generate_images
 from tests.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
-from tests.helpers.multi_server import emby_registry
+from tests.helpers.generate_images import generate_images_result
+from tests.helpers.multi_server import emby_registry, populate_frames, seed_canonical_file
 
 pytestmark = pytest.mark.usefixtures("ffprobe_through_run")
 
@@ -185,9 +185,7 @@ def test_shared_frame_slot_is_always_under_the_generation_lock(mock_config, tmp_
     """
     from media_preview_generator.processing import multi_server as ms
 
-    media = tmp_path / "data" / "movies" / "Test (2024)" / "Test (2024).mkv"
-    media.parent.mkdir(parents=True, exist_ok=True)
-    media.write_bytes(b"placeholder")
+    media = seed_canonical_file(tmp_path / "data" / "movies" / "Test (2024)")
 
     mock_config.working_tmp_folder = str(tmp_path / "tmp")
     mock_config.tmp_folder = str(tmp_path / "tmp")
@@ -201,16 +199,11 @@ def test_shared_frame_slot_is_always_under_the_generation_lock(mock_config, tmp_
     held_while_writing: list[bool] = []
 
     def fake_generate_images(video_file, output_folder, *args, **kwargs):
-        from PIL import Image
-
         # Recorded, not asserted: the dispatch turns an exception raised here into a FAILED result.
         held_while_writing.append(lock.acquire.called and not lock.release.called)
 
-        Path(output_folder).mkdir(parents=True, exist_ok=True)
-        img = Image.new("RGB", (320, 180), (10, 20, 30))
-        for i in range(5):
-            img.save(Path(output_folder) / f"{i:05d}.jpg", "JPEG", quality=70)
-        return (True, 5, "h264", 1.0, 30.0, None)
+        populate_frames(output_folder, 5)
+        return generate_images_result(5)
 
     with (
         patch.object(ms, "get_frame_cache", return_value=spy),

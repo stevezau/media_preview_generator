@@ -21,7 +21,8 @@ from unittest.mock import patch
 
 import pytest
 
-pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("previews_on_for_every_path")]
+pytest_plugins = ["tests.webhook_fixtures"]
+pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("previews_on_for_every_path", "no_early_scan")]
 
 
 def _settings_with_debounce(debounce_seconds: int, plex_config_folder: str) -> dict:

@@ -78,8 +78,8 @@ echo "==> recording cassettes (PLEX=${PLEX_URL}  EMBY=${EMBY_URL}  JELLYFIN=${JE
 "${PYTHON}" -m pytest "${selection[@]}" --record-mode=once --no-cov -v
 
 echo
-echo "==> checking that no token reached a cassette"
-"${PYTHON}" -m pytest -m tooling --no-cov tests/integration/test_cassettes_hold_no_tokens.py
+echo "==> checking that no credential or server address reached a cassette"
+"${PYTHON}" -m pytest -m tooling --no-cov tests/test_cassettes_are_clean.py
 
 echo
 echo "==> done. inspect the changes under ${CASSETTE_DIR} before committing"

@@ -24,7 +24,6 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from PIL import Image
 
 from media_preview_generator.output import BifBundle, JellyfinTrickplayAdapter
 from media_preview_generator.processing.multi_server import (
@@ -35,6 +34,8 @@ from media_preview_generator.servers._embyish import EmbyApiClient
 from media_preview_generator.servers.base import Library
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.registry import ServerRegistry
+from tests.helpers.generate_images import generate_images_result
+from tests.helpers.multi_server import populate_frames, seed_canonical_file, server_config
 
 pytestmark = pytest.mark.journey
 
@@ -42,63 +43,11 @@ pytestmark = pytest.mark.journey
 # ----- Test helpers -----
 
 
-def _make_frame_dir(frame_dir: Path, count: int) -> None:
-    frame_dir.mkdir(parents=True, exist_ok=True)
-    img = Image.new("RGB", (320, 180), (10, 20, 30))
-    for i in range(count):
-        img.save(frame_dir / f"{i:05d}.jpg", "JPEG", quality=70)
-
-
-def _seed_canonical(media_dir: Path, name: str = "Test (2024).mkv") -> Path:
-    media_dir.mkdir(parents=True, exist_ok=True)
-    f = media_dir / name
-    f.write_bytes(b"placeholder")
-    return f
-
-
 def _make_bundle(canonical: str, frame_dir: Path) -> BifBundle:
     return BifBundle(
         canonical_path=canonical,
         frame_dir=frame_dir,
     )
-
-
-def _server_config(
-    *,
-    server_id: str,
-    server_type: ServerType,
-    libraries: list[Library],
-    output: dict | None = None,
-) -> dict:
-    return {
-        "id": server_id,
-        "type": server_type.value,
-        "name": server_id,
-        "enabled": True,
-        "url": "http://x",
-        "auth": {"token": "t", "method": "api_key", "api_key": "k"},
-        "libraries": [
-            {
-                "id": lib.id,
-                "name": lib.name,
-                "remote_paths": list(lib.remote_paths),
-                "enabled": lib.enabled,
-            }
-            for lib in libraries
-        ],
-        "exclude_paths": [],
-        "output": output
-        or {
-            "adapter": {
-                ServerType.PLEX: "plex_bundle",
-                ServerType.EMBY: "emby_sidecar",
-                ServerType.JELLYFIN: "jellyfin_trickplay",
-            }[server_type],
-            "plex_config_folder": "/cfg",
-            "width": 320,
-            "frame_interval": 10,
-        },
-    }
 
 
 @pytest.fixture
@@ -130,8 +79,8 @@ class TestAtomicPublishSemantics:
 
     def test_final_dir_never_visible_partially(self, tmp_path):
         frame_dir = tmp_path / "frames"
-        _make_frame_dir(frame_dir, count=15)
-        media_file = _seed_canonical(tmp_path / "X")
+        populate_frames(frame_dir, 15)
+        media_file = seed_canonical_file(tmp_path / "X")
 
         final_dir = tmp_path / "X" / "Test (2024).trickplay"
         original_rename = os.rename
@@ -190,12 +139,12 @@ class TestDispatcherLookupPolicy:
         """Dispatch a single file. ``lookup_mock`` / ``refresh_mock`` let the
         caller supply the outer patch so assertions run on a mock the
         test controls (instead of a shadowed inner patch)."""
-        media_file = _seed_canonical(tmp_path / "data" / "movies")
+        media_file = seed_canonical_file(tmp_path / "data" / "movies")
         media_root = str(tmp_path / "data" / "movies")
 
         registry = ServerRegistry.from_settings(
             [
-                _server_config(
+                server_config(
                     server_id="s1",
                     server_type=server_type,
                     libraries=[Library(id="1", name="M", remote_paths=(media_root,), enabled=True)],
@@ -209,8 +158,8 @@ class TestDispatcherLookupPolicy:
                 live._media_preview_bridge_installed = plugin_installed
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
-            _make_frame_dir(Path(output_folder), count=3)
-            return (True, 3, "h264", 1.0, 30.0, None)
+            populate_frames(Path(output_folder), 3)
+            return generate_images_result(3)
 
         # Only apply the default fallbacks the caller didn't override.
         patches: list = []
@@ -670,10 +619,15 @@ class TestColdPluginCacheProbe:
 
         assert server._media_preview_bridge_installed is True
 
-    def test_cold_cache_probe_failure_still_counts_as_installed(self, jellyfin_server_stub):
+    @pytest.mark.parametrize(
+        "ping",
+        [{"side_effect": RuntimeError("boom")}, {"return_value": MagicMock(status_code=503)}],
+        ids=["transport-error", "503"],
+    )
+    def test_an_unanswered_probe_still_counts_as_installed_and_is_not_kept(self, jellyfin_server_stub, ping):
         """No answer must not fail the dispatch, nor call the file published: it is still looked up and, without an
         id, waits to be registered. It must not be remembered as "no plugin"."""
-        with patch.object(JellyfinServer, "_request", side_effect=RuntimeError("boom")):
+        with patch.object(JellyfinServer, "_request", **ping):
             assert jellyfin_server_stub.looks_up_item_id() is True
 
         assert jellyfin_server_stub._media_preview_bridge_installed is None
@@ -695,7 +649,7 @@ class TestColdPluginCacheProbe:
 
 
 class TestPluginResolvePath404FallsThroughToBase:
-    """When the plugin's ResolvePath endpoint returns 404 or 500, the
+    """When the plugin's ResolvePath endpoint returns 404, the
     Jellyfin subclass must fall through to the base-class resolver
     (Pass 0/1/2). This was observed live during end-to-end testing —
     the installed plugin had Ping but not ResolvePath on 10.11.0.0.

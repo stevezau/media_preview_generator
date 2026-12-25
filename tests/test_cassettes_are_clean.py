@@ -32,7 +32,10 @@ def _interactions(path: Path) -> list[dict]:
 
 
 def _leaks(interaction: dict) -> list[str]:
-    """Every credential and server address in a recorded request and its answer that isn't a ``FAKE_`` value."""
+    """Name every credential and server address in a request and its answer that isn't a ``FAKE_`` value.
+
+    A leaked credential's value stays out: the list reaches CI logs.
+    """
     request, response = interaction["request"], interaction["response"]
     url = urlparse(request["uri"])
     named = parse_qsl(url.query)
@@ -40,15 +43,21 @@ def _leaks(interaction: dict) -> list[str]:
         named += [(name, value) for name, values in headers.items() for value in values]
 
     leaks = [] if url.netloc == "fake-server" else [f"host: {url.netloc}"]
-    leaks += [f"{name}: {value}" for name, value in named if CREDENTIAL_NAME.search(name) and "FAKE_" not in value]
+    leaks += [name for name, value in named if CREDENTIAL_NAME.search(name) and "FAKE_" not in value]
     for body in (request["body"], response["body"]["string"]):
         text = body.decode("utf-8", errors="replace") if isinstance(body, bytes) else str(body or "")
-        leaks += [f"body: {value}" for value in CREDENTIAL_IN_BODY.findall(text) if "FAKE_" not in value]
+        leaks += ["body" for value in CREDENTIAL_IN_BODY.findall(text) if "FAKE_" not in value]
     return leaks
 
 
 def test_the_cassettes_are_found():
     assert CASSETTES
+
+
+def test_every_name_scrubbed_while_recording_is_checked(vcr_config):
+    scrubbed = [name for key in ("filter_headers", "filter_query_parameters") for name, _ in vcr_config[key]]
+
+    assert [name for name in scrubbed if not CREDENTIAL_NAME.search(name)] == []
 
 
 @every_cassette
@@ -74,13 +83,13 @@ def test_the_scrubber_would_change_nothing_in_a_cassette(path):
     ("request_part", "response_part", "leak"),
     [
         ({"uri": "http://192.0.2.7:8096/Items"}, {}, "host: 192.0.2.7:8096"),
-        ({"uri": "http://fake-server/Items?api_key=real"}, {}, "api_key: real"),
-        ({"uri": "http://fake-server/?X-Plex-Token=real"}, {}, "X-Plex-Token: real"),
-        ({"headers": {"X-Emby-Token": ["real"]}}, {}, "X-Emby-Token: real"),
-        ({"headers": {"authorization": ["MediaBrowser real"]}}, {}, "authorization: MediaBrowser real"),
-        ({"body": '{"AccessToken": "real"}'}, {}, "body: real"),
-        ({}, {"headers": {"Set-Cookie": ["session=real"]}}, "Set-Cookie: session=real"),
-        ({}, {"body": {"string": '<Video thumb="/t/1?X-Plex-Token=real" />'}}, "body: real"),
+        ({"uri": "http://fake-server/Items?api_key=real"}, {}, "api_key"),
+        ({"uri": "http://fake-server/?X-Plex-Token=real"}, {}, "X-Plex-Token"),
+        ({"headers": {"X-Emby-Token": ["real"]}}, {}, "X-Emby-Token"),
+        ({"headers": {"authorization": ["MediaBrowser real"]}}, {}, "authorization"),
+        ({"body": '{"AccessToken": "real"}'}, {}, "body"),
+        ({}, {"headers": {"Set-Cookie": ["session=real"]}}, "Set-Cookie"),
+        ({}, {"body": {"string": '<Video thumb="/t/1?X-Plex-Token=real" />'}}, "body"),
     ],
     ids=[
         "host",

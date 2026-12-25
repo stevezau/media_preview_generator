@@ -55,10 +55,10 @@ three `test_servers_*_vcr` modules. The other cassettes are recorded on servers 
 `tests/cassettes/README.md`); `--clean` leaves them alone. Cassettes are scrubbed at record time (see
 `tests/helpers/vcr_scrub.py`) and land under `tests/cassettes/`.
 
-The script ends by checking that no token reached a cassette. To run that check on its own:
+The script ends by checking that no credential or server address reached a cassette. To run that check on its own:
 
 ```bash
-pytest -m tooling --no-cov tests/integration/test_cassettes_hold_no_tokens.py
+pytest -m tooling --no-cov tests/test_cassettes_are_clean.py
 ```
 
 Then commit the cassettes alongside the test changes that needed them.

@@ -223,7 +223,9 @@ class TestSiblingMountProbe:
         assert result.status is MultiServerStatus.PUBLISHED, result.message
         assert [(p.server_id, p.status) for p in result.publishers] == [("plex-1", PublisherStatus.PUBLISHED)]
 
-    def test_sibling_rebind_re_resolves_publishers_for_new_disk(self, mock_config, tmp_path):
+    def test_sibling_rebind_re_resolves_publishers_for_new_disk(
+        self, mock_config_for_processing, mock_config, tmp_path
+    ):
         """When ``_probe_sibling_mounts`` rebinds the
         canonical path to a different disk, the publisher list must be
         re-resolved. Otherwise publishers whose libraries cover the
@@ -279,7 +281,7 @@ class TestSiblingMountProbe:
             result = process_canonical_path(
                 canonical_path=stale_path,
                 registry=registry,
-                config=mock_config,
+                config=mock_config_for_processing,
             )
 
         # The rebound canonical_path is the live one.
@@ -1768,7 +1770,7 @@ class TestJellyfinWithoutItemLookup:
     lookup remains necessary for Jellyfin's separate off-media output layout.
     """
 
-    def test_jellyfin_publishes_without_item_id_lookup(self, mock_config, tmp_path):
+    def test_jellyfin_publishes_without_item_id_lookup(self, mock_config_for_processing, mock_config, tmp_path):
         """Media-adjacent Jellyfin publishes with ``item_id=None`` (the common case: Sonarr and Radarr never send
         Jellyfin item ids). ``resolve_remote_path_to_item_id`` must not be called: without the Media Preview Bridge
         plugin that lookup costs about 30 s and activation doesn't need the id. Only the off-media layout needs one.
@@ -1814,7 +1816,7 @@ class TestJellyfinWithoutItemLookup:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config,
+                config=mock_config_for_processing,
             )
 
         # Jellyfin published without needing an item_id lookup.
@@ -1831,7 +1833,7 @@ class TestJellyfinWithoutItemLookup:
         assert refresh_calls[0][0] is None  # no item_id → path-based nudge
         assert refresh_calls[0][1] == str(media_file)
 
-    def test_jellyfin_missing_item_id_still_publishes(self, mock_config, tmp_path):
+    def test_jellyfin_missing_item_id_still_publishes(self, mock_config_for_processing, mock_config, tmp_path):
         media_dir = tmp_path / "data" / "movies" / "Test"
         media_file = _seed_canonical_file(media_dir)
         media_root = str(tmp_path / "data" / "movies")
@@ -1860,7 +1862,7 @@ class TestJellyfinWithoutItemLookup:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config,
+                config=mock_config_for_processing,
             )
 
         assert result.status is MultiServerStatus.PUBLISHED
@@ -2022,7 +2024,7 @@ class TestPartialSuccessRetryIdempotency:
     """When one publisher succeeds and another fails, a second dispatch of the same path must not re-run FFmpeg or
     re-publish for the one that succeeded."""
 
-    def test_retry_publishes_only_the_failed_server(self, mock_config, tmp_path):
+    def test_retry_publishes_only_the_failed_server(self, mock_config_for_processing, mock_config, tmp_path):
         media_dir = tmp_path / "data" / "movies" / "PartialRetry (2024)"
         media_file = _seed_canonical_file(media_dir)
         media_root = str(tmp_path / "data" / "movies")
@@ -2062,7 +2064,9 @@ class TestPartialSuccessRetryIdempotency:
             first = process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
             sidecar = media_dir / "Test (2024)-320-10.bif"
             emby_bytes = sidecar.read_bytes()
-            second = process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
+            second = process_canonical_path(
+                canonical_path=str(media_file), registry=registry, config=mock_config_for_processing
+            )
 
         assert {p.server_id: p.status for p in first.publishers} == {
             "emby-1": PublisherStatus.PUBLISHED,
