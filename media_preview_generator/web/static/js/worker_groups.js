@@ -2,7 +2,7 @@
 (function () {
     'use strict';
     const JOBS = { previews: 'Previews', intro_credits: 'Intro & Credits', loudness: 'Plex loudness', voice: 'Plex voice activity' };
-    const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const { DAYS, DAY_PRESETS } = window.WeekGraph;
     const clone = value => JSON.parse(JSON.stringify(value));
     let snapshot = null;
     let draft = null;
@@ -114,16 +114,6 @@
         return issue && node && runsWorkers(node) && node.state !== 'ready' && node.reason ? node.reason : issue;
     }
 
-    // The dashboard page does not load week_graph.js, so it keeps a copy of the same palette (see week_graph.js).
-    const FALLBACK_GPU_COLORS = [
-        'var(--run)', 'var(--t-intro)', 'var(--t-loud)', 'var(--accent)', 'var(--t-chapters)',
-        'color-mix(in srgb, var(--run) 50%, var(--t-chapters))', 'color-mix(in srgb, var(--t-loud) 50%, var(--accent))',
-        'color-mix(in srgb, var(--t-intro) 50%, var(--t-loud))',
-    ];
-    const FALLBACK_CPU_COLORS = [
-        'var(--ok)', 'color-mix(in srgb, var(--ok) 55%, var(--accent))', 'color-mix(in srgb, var(--ok) 55%, var(--bs-body-color))',
-        'color-mix(in srgb, var(--ok) 45%, var(--bs-body-bg))',
-    ];
     // Local devices keep their colours; each node's follow them, so a node's CPU or a node GPU named like a local
     // one still differs.
     const paletteKey = member => {
@@ -138,15 +128,9 @@
             ...(node.devices || []).map(item => ({ device: `node:${node.id}:${item.device}` })),
         ]),
     ];
+    // Same device, same colour in every group, strip and legend (week_graph.js owns the palette).
     function deviceColor(member) {
-        const keyed = { resource: member.resource, device: paletteKey(member) };
-        const palette = paletteDevices();
-        if (window.WeekGraph) return window.WeekGraph.deviceColor(keyed, palette);
-        const cpu = member.resource === 'cpu';
-        const pool = palette.filter(item => (item.resource === 'cpu') === cpu);
-        const index = pool.findIndex(item => item.device === keyed.device);
-        const colors = cpu ? FALLBACK_CPU_COLORS : FALLBACK_GPU_COLORS;
-        return colors[(index < 0 ? (cpu ? 0 : pool.length) : index) % colors.length];
+        return window.WeekGraph.deviceColor({ resource: member.resource, device: paletteKey(member) }, paletteDevices());
     }
     const totalWorkers = group => group.members.reduce((sum, member) => sum + member.count, 0);
     const groupJobTypes = group => [...new Set(group.members.flatMap(member => member.job_types))];
@@ -251,8 +235,6 @@
         'Available': 'ok', 'Within group hours': 'ok', 'Workers busy': 'run', 'Finishing current files': 'run',
         'Paused by Pause all': 'warn', 'Pause schedule active': 'warn', 'Hardware unavailable': 'bad', 'Node unavailable': 'bad',
     };
-    const PRESETS = { all: [0, 1, 2, 3, 4, 5, 6], weekdays: [0, 1, 2, 3, 4], weekends: [5, 6] };
-    // Same device, same colour in every group, strip and legend (week_graph.js owns the palette).
     const memberLabel = (group, member) => `${group.name} · ${member.node ? nodeName(member) + ' · ' : ''}${shortDeviceName(member)} ×${member.count}`;
     const memberLanes = group => group.members.map(member => ({
         color: deviceColor(member), label: memberLabel(group, member), segments: window.WeekGraph.groupSegments(group),
@@ -277,7 +259,7 @@
 
     // The group's own week bar, only for groups with weekly hours; a global pause is overlaid when one is set.
     function settingsGroupStrip(group) {
-        if (group.availability.mode !== 'scheduled' || !window.WeekGraph) return '';
+        if (group.availability.mode !== 'scheduled') return '';
         return `<div class="wg-strip">${window.WeekGraph.render(memberLanes(group), window.WeekGraph.pauseSegments(), { timeZone: snapshot.timezone })}</div>`;
     }
 
@@ -315,7 +297,7 @@
     function renderWeekOverview(groups) {
         const graph = document.getElementById('workerWeekGraph');
         const legend = document.getElementById('workerWeekLegend');
-        if (!graph || !window.WeekGraph) return;
+        if (!graph) return;
         const enabled = groups.filter(group => group.enabled);
         const lanes = enabled.flatMap(memberLanes);
         graph.innerHTML = lanes.length ? window.WeekGraph.render(lanes, window.WeekGraph.pauseSegments(), { timeZone: snapshot.timezone })
@@ -332,7 +314,7 @@
     function paintEditorPreview() {
         const preview = document.getElementById('workerGroupPreview');
         const group = (draft || snapshot.groups).find(item => item.id === editing);
-        if (!preview || !group || !window.WeekGraph) return;
+        if (!preview || !group) return;
         preview.innerHTML = group.members.length
             ? window.WeekGraph.render(memberLanes(group), [], { timeZone: snapshot.timezone })
             : '<p class="wkg-empty">No devices yet.</p>';
@@ -1174,7 +1156,7 @@
         document.getElementById('workerGroupAddWindow').onclick = () => { group.availability.windows.push(defaultWindow()); changed(); renderEditor(); };
         container.querySelectorAll('[data-preset]').forEach(button => button.onclick = () => {
             const row = button.closest('[data-window]');
-            group.availability.windows[Number(row.dataset.window)].days = PRESETS[button.dataset.preset].slice();
+            group.availability.windows[Number(row.dataset.window)].days = DAY_PRESETS[button.dataset.preset].slice();
             changed(); renderEditor();
             document.querySelector(`[data-window="${row.dataset.window}"] [data-preset="${button.dataset.preset}"]`)?.focus();
         });
