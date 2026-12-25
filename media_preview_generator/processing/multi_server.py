@@ -48,7 +48,7 @@ from ..config.paths import expand_path_mapping_candidates
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..logging_config import per_file_logger
-from ..markers.external_ids import AIR_DATE_RE, ids_from_path, is_extra
+from ..markers.external_ids import AIR_DATE_RE, ids_from_path, is_extra, is_season_folder
 from ..markers.fs import gone_from_disk
 from ..markers.job_log import clock
 from ..markers.missing import disk_roots, library_folders
@@ -1039,7 +1039,6 @@ def _same_dated_episode(name: str, air_date: tuple[str, str, str], videos: list[
     return dated if len(dated) == 1 and not _date_title(dated[0].name) else []
 
 
-_SEASON_FOLDER_RE = re.compile(r"^(season\s*\d+|specials?)$", re.IGNORECASE)
 _MAX_SEASON_SUBFOLDERS = 50
 
 
@@ -1053,7 +1052,7 @@ def _episode_search_folders(folder: str, library_roots: Collection[str]) -> list
     folders = [folder]
     if folder.rstrip("/") in roots:
         return folders
-    if _SEASON_FOLDER_RE.match(os.path.basename(folder)):
+    if is_season_folder(os.path.basename(folder)):
         parent = os.path.dirname(folder)
         if parent.rstrip("/") not in roots and any(parent.startswith(root + "/") for root in roots):
             folders.append(parent)
@@ -1061,9 +1060,7 @@ def _episode_search_folders(folder: str, library_roots: Collection[str]) -> list
     try:
         with os.scandir(folder) as entries:
             seasons = [
-                entry.path
-                for entry in entries
-                if _SEASON_FOLDER_RE.match(entry.name) and entry.is_dir(follow_symlinks=False)
+                entry.path for entry in entries if is_season_folder(entry.name) and entry.is_dir(follow_symlinks=False)
             ]
     except OSError:
         return folders

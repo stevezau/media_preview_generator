@@ -801,6 +801,21 @@ class TestReplacementInNeighbouringFolders:
         assert result.status is MultiServerStatus.SKIPPED_SOURCE_GONE
         assert result.message == "Skipped: replaced by a newer file (Show (2020) - S01E05 - New.mkv)"
 
+    @pytest.mark.parametrize("season_folder", ["S01", "Staffel 1"])
+    def test_every_season_folder_name_is_searched_from_and_into(self, tmp_path, season_folder):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Show (2020)"
+        _video(show / season_folder / "Show (2020) - S01E05 - Season.mkv")
+        _video(show / "Show (2020) - S01E06 - Series.mkv")
+
+        def found(missing: Path) -> str | None:
+            return _replacement_video(str(missing), movie_library=False, library_roots=[str(root)])
+
+        assert found(show / "Show (2020) - S01E05 - Old.mkv") == "Show (2020) - S01E05 - Season.mkv"
+        assert found(show / season_folder / "Show (2020) - S01E06 - Old.mkv") == "Show (2020) - S01E06 - Series.mkv"
+
     def test_never_searches_above_a_library_folder(self, tmp_path):
         from media_preview_generator.processing.multi_server import _episode_search_folders, _replacement_video
 
