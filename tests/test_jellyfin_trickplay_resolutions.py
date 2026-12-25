@@ -10,6 +10,7 @@ from PIL import Image
 
 from media_preview_generator.output.base import BifBundle
 from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
+from tests.helpers.multi_server import make_bif_bundle
 
 
 def _touch(path: Path) -> Path:
@@ -22,15 +23,7 @@ def _bundle(media: Path, frame_dir: Path, count: int) -> BifBundle:
     frame_dir.mkdir(parents=True, exist_ok=True)
     for i in range(count):
         Image.new("RGB", (320, 180), (i, 0, 0)).save(frame_dir / f"{i:05d}.jpg")
-    return BifBundle(
-        canonical_path=str(media),
-        frame_dir=frame_dir,
-        bif_path=None,
-        frame_interval=10,
-        width=320,
-        height=180,
-        frame_count=count,
-    )
+    return make_bif_bundle(media, frame_dir, count)
 
 
 class TestJellyfinPublishKeepsOtherResolutions:

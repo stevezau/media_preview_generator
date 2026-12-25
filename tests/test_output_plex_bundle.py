@@ -21,18 +21,7 @@ from media_preview_generator.output.plex_hash import (
 )
 from media_preview_generator.servers import PlexServer
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
-
-
-def _make_bundle(canonical_path: str, frame_dir: Path) -> BifBundle:
-    return BifBundle(
-        canonical_path=canonical_path,
-        frame_dir=frame_dir,
-        bif_path=None,
-        frame_interval=10,
-        width=320,
-        height=180,
-        frame_count=0,
-    )
+from tests.helpers.multi_server import make_bif_bundle
 
 
 class TestComputeOutputPaths:
@@ -48,7 +37,7 @@ class TestComputeOutputPaths:
         adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
         bundle_hash = calculate_plex_hash(media)
 
-        paths = adapter.compute_output_paths(_make_bundle(str(media), tmp_path), None, item_id)
+        paths = adapter.compute_output_paths(make_bif_bundle(str(media), tmp_path), None, item_id)
 
         assert paths == [
             Path(f"/cfg/Media/localhost/{bundle_hash[0]}/{bundle_hash[1:]}.bundle/Contents/Indexes/index-sd.bif")
@@ -63,7 +52,7 @@ class TestComputeOutputPaths:
         server.get_bundle_metadata = MagicMock(side_effect=AssertionError("must not request metadata"))
         adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
 
-        paths = adapter.compute_output_paths(_make_bundle(str(media), tmp_path), server, item_id)
+        paths = adapter.compute_output_paths(make_bif_bundle(str(media), tmp_path), server, item_id)
 
         assert len(paths) == 1
         server._ensure_connected.assert_not_called()
@@ -76,7 +65,7 @@ class TestComputeOutputPaths:
             media = tmp_path / name / "movie.mkv"
             media.parent.mkdir()
             media.write_bytes(content * 20000)
-            output = adapter.compute_output_paths(_make_bundle(str(media), tmp_path), None, "42")
+            output = adapter.compute_output_paths(make_bif_bundle(str(media), tmp_path), None, "42")
             assert output == [adapter.bundle_bif_path("/cfg", calculate_plex_hash(media))]
             paths.append(output[0])
         assert paths[0] != paths[1]
@@ -85,7 +74,7 @@ class TestComputeOutputPaths:
         media = tmp_path / "movie.mkv"
         media.write_bytes(b"old content" * 20000)
         adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
-        bundle = _make_bundle(str(media), tmp_path)
+        bundle = make_bif_bundle(str(media), tmp_path)
         previous = adapter.compute_output_paths(bundle, None, None)
         replacement = tmp_path / "replacement.mkv"
         replacement.write_bytes(b"new content" * 20000)
@@ -98,7 +87,7 @@ class TestComputeOutputPaths:
 
     def test_missing_source_raises(self, tmp_path):
         media = tmp_path / "missing.mkv"
-        bundle = _make_bundle(str(media), tmp_path)
+        bundle = make_bif_bundle(str(media), tmp_path)
         adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
         with pytest.raises(FileNotFoundError):
             adapter.compute_output_paths(bundle, None, "42")
@@ -138,7 +127,7 @@ class TestOutputPathPerPart:
             local_path = tmp_path / filename
             local_path.write_bytes(content)
             local_paths.append(str(local_path))
-        bundle = _make_bundle(local_paths[selected], tmp_path)
+        bundle = make_bif_bundle(local_paths[selected], tmp_path)
         expected = Path(
             f"/cfg/Media/localhost/{expected_hash[0]}/{expected_hash[1:]}.bundle/Contents/Indexes/index-sd.bif"
         )
@@ -158,7 +147,7 @@ class TestPublish:
         output = tmp_path / "index-sd.bif"
         output.write_bytes(b"previous complete preview")
         bundle = replace(
-            _make_bundle(str(source), frames),
+            make_bif_bundle(str(source), frames),
             source_fingerprint=get_source_fingerprint(source),
         )
         real_open = builtins.open
@@ -181,7 +170,7 @@ class TestPublish:
     def test_metadata_only_source_change_before_publishing_is_not_a_change(self, tmp_path, how):
         source = tmp_path / "movie.mkv"
         source.write_bytes(b"media")
-        bundle = replace(_make_bundle(str(source), tmp_path), source_fingerprint=get_source_fingerprint(source))
+        bundle = replace(make_bif_bundle(str(source), tmp_path), source_fingerprint=get_source_fingerprint(source))
 
         change_ctime_only(source, how)
 
@@ -191,7 +180,7 @@ class TestPublish:
     def test_real_source_change_before_publishing_is_rejected(self, tmp_path, how):
         source = tmp_path / "movie.mkv"
         source.write_bytes(b"media")
-        bundle = replace(_make_bundle(str(source), tmp_path), source_fingerprint=get_source_fingerprint(source))
+        bundle = replace(make_bif_bundle(str(source), tmp_path), source_fingerprint=get_source_fingerprint(source))
 
         change_source(source, how)
 
@@ -228,7 +217,7 @@ class TestPublish:
 
     def test_empty_output_paths_raises(self, tmp_path):
         adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
-        bundle = _make_bundle("/m/foo.mkv", tmp_path)
+        bundle = make_bif_bundle("/m/foo.mkv", tmp_path)
         with pytest.raises(ValueError):
             adapter.publish(bundle, [])
 
@@ -243,7 +232,7 @@ class TestPublishWriteDenied:
         (frames / "00000.jpg").write_bytes(b"\xff\xd8\xff")
         output = tmp_path / "plex" / "Indexes" / "index-sd.bif"
         adapter = PlexBundleAdapter(str(tmp_path / "plex"), frame_interval=10)
-        bundle = _make_bundle("/m/foo.mkv", frames)
+        bundle = make_bif_bundle("/m/foo.mkv", frames)
 
         def refuse(path):
             raise OSError(err_no, os.strerror(err_no), str(path))

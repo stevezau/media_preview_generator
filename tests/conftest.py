@@ -22,6 +22,7 @@ from tests.helpers.app_state import reset_app_state
 from tests.helpers.ram_temp import ram_temp_root
 from tests.helpers.vcr_scrub import _scrub_request_uri, _scrub_response_body
 from tests.module_app import module_flask_app, shared_flask_app  # noqa: F401
+from tests.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
 # tmp_path and pytest's own base temp dir default to /tmp. The suite's
@@ -449,6 +450,17 @@ def flask_app(request):
 def client(flask_app):
     """Flask test client for ``flask_app``."""
     return flask_app.test_client()
+
+
+@pytest.fixture
+def authenticated_client(flask_app, client):
+    """``client`` on a set-up app, signed in, with CSRF off."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    get_settings_manager().complete_setup()
+    flask_app.config["WTF_CSRF_ENABLED"] = False
+    sign_in(client)
+    return client
 
 
 @pytest.fixture

@@ -26,13 +26,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 from PIL import Image
 
-from media_preview_generator.output import BifBundle, JellyfinTrickplayAdapter
+from media_preview_generator.output import JellyfinTrickplayAdapter
 from media_preview_generator.processing.multi_server import _jellyfin_plugin_cached_installed, process_canonical_path
 from media_preview_generator.servers import ServerType
 from media_preview_generator.servers._embyish import EmbyApiClient
 from media_preview_generator.servers.base import Library
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.registry import ServerRegistry
+from tests.helpers.multi_server import make_bif_bundle
 
 pytestmark = pytest.mark.journey
 
@@ -52,18 +53,6 @@ def _seed_canonical(media_dir: Path, name: str = "Test (2024).mkv") -> Path:
     f = media_dir / name
     f.write_bytes(b"placeholder")
     return f
-
-
-def _make_bundle(canonical: str, frame_dir: Path, count: int) -> BifBundle:
-    return BifBundle(
-        canonical_path=canonical,
-        frame_dir=frame_dir,
-        bif_path=None,
-        frame_interval=10,
-        width=320,
-        height=180,
-        frame_count=count,
-    )
 
 
 def _server_config(
@@ -152,7 +141,7 @@ class TestAtomicPublishSemantics:
             side_effect=spying_rename,
         ):
             adapter = JellyfinTrickplayAdapter(width=320)
-            bundle = _make_bundle(str(media_file), frame_dir, 15)
+            bundle = make_bif_bundle(str(media_file), frame_dir, 15)
             sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
             adapter.publish(bundle, [sheet0], item_id=None)
 

@@ -1,9 +1,10 @@
-"""Fakes the multi-server processing tests share: frames, a media file, server config dicts and a registry."""
+"""Fakes the multi-server processing tests share: frames, a BifBundle, a media file, server config dicts and a registry."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
+from media_preview_generator.output import BifBundle
 from media_preview_generator.servers import Library, ServerRegistry, ServerType
 
 
@@ -26,6 +27,19 @@ def populate_frames(directory: str | Path, count: int, *, real_images: bool = Tr
     else:
         for i in range(count):
             (Path(directory) / f"{i:05d}.jpg").write_bytes(b"\xff\xd8\xff" + b"\x00" * 100)
+
+
+def make_bif_bundle(canonical_path: str | Path, frame_dir: Path, frame_count: int = 0) -> BifBundle:
+    """A 320x180 bundle of one frame every 10 seconds, as an output adapter is handed it."""
+    return BifBundle(
+        canonical_path=str(canonical_path),
+        frame_dir=frame_dir,
+        bif_path=None,
+        frame_interval=10,
+        width=320,
+        height=180,
+        frame_count=frame_count,
+    )
 
 
 def seed_canonical_file(media_dir: Path, *, name: str = "Test (2024).mkv") -> Path:

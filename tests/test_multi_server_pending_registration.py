@@ -25,6 +25,7 @@ from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.plex import PlexServer
+from tests.helpers.multi_server import make_bif_bundle
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -32,15 +33,7 @@ from media_preview_generator.servers.plex import PlexServer
 
 
 def _bundle(tmp_path) -> BifBundle:
-    return BifBundle(
-        canonical_path=str(tmp_path / "Movie.mkv"),
-        frame_dir=tmp_path / "frames",
-        bif_path=None,
-        frame_interval=10,
-        width=320,
-        height=180,
-        frame_count=5,
-    )
+    return make_bif_bundle(tmp_path / "Movie.mkv", tmp_path / "frames", 5)
 
 
 def _adapter(

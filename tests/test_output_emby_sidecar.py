@@ -17,18 +17,7 @@ from media_preview_generator.output import BifBundle, EmbyBifAdapter
 from media_preview_generator.processing.generator import _bif_temp_path, generate_bif
 from media_preview_generator.processing.multi_server import cleanup_orphaned_outputs
 from media_preview_generator.servers.base import ServerConfig, ServerType
-
-
-def _make_bundle(canonical_path: str, frame_dir: Path) -> BifBundle:
-    return BifBundle(
-        canonical_path=canonical_path,
-        frame_dir=frame_dir,
-        bif_path=None,
-        frame_interval=10,
-        width=320,
-        height=180,
-        frame_count=0,
-    )
+from tests.helpers.multi_server import make_bif_bundle
 
 
 class TestPublish:
@@ -91,7 +80,7 @@ class TestPublish:
 
     def test_empty_output_paths_raises(self, tmp_path):
         adapter = EmbyBifAdapter()
-        bundle = _make_bundle("/m/Foo.mkv", tmp_path)
+        bundle = make_bif_bundle("/m/Foo.mkv", tmp_path)
         with pytest.raises(ValueError):
             adapter.publish(bundle, [])
 
@@ -108,7 +97,7 @@ class TestSupersededSidecarsRemoved:
         media = tmp_path / "media" / video
         media.parent.mkdir(exist_ok=True)
         media.write_bytes(b"x")
-        bundle = _make_bundle(str(media), frame_dir)
+        bundle = make_bif_bundle(str(media), frame_dir)
         adapter.publish(bundle, adapter.compute_output_paths(bundle, None, None))
         return media.parent
 
@@ -216,7 +205,7 @@ class TestPublishWriteDenied:
         media_file.write_bytes(b"")
 
         adapter = EmbyBifAdapter()
-        bundle = _make_bundle(str(media_file), frame_dir)
+        bundle = make_bif_bundle(str(media_file), frame_dir)
         out_path = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
 
         real_open = builtins.open
@@ -269,7 +258,7 @@ class TestPublishWriteDenied:
         media_file.parent.mkdir()
         media_file.write_bytes(b"")
         adapter = EmbyBifAdapter()
-        bundle = _make_bundle(str(media_file), frame_dir)
+        bundle = make_bif_bundle(str(media_file), frame_dir)
         out_path = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
 
         def denied_listdir(path):
