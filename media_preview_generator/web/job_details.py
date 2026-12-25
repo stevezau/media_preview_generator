@@ -44,13 +44,9 @@ def job_has_chapter_warning(job: Job) -> bool:
         if not isinstance(publisher, dict):
             continue
         chapters = publisher.get("chapter_counts")
-        if isinstance(chapters, dict) and chapters:
-            counts = (chapters.get(key) for key in ("failed", "waiting", "incomplete"))
-        else:
-            legacy = publisher.get("counts")
-            if not isinstance(legacy, dict):
-                continue
-            counts = (legacy.get(key) for key in ("published_chapters_failed", "published_pending_chapters"))
+        if not isinstance(chapters, dict):
+            continue
+        counts = (chapters.get(key) for key in ("failed", "waiting", "incomplete"))
         if any(type(count) is int and count > 0 for count in counts):
             return True
     return False
@@ -241,22 +237,11 @@ def chain_attempts(job_manager: JobManager, chain: Job) -> dict:
     """
     chain_id = chain.id
 
-    # A retry child has ``is_retry`` + ``parent_job_id``; rows saved by older versions have
-    # ``is_retry_attempt`` + ``parent_chain_id``. Walk both, deduped by id for a row carrying both pairs.
-    def _is_child(j):
-        cfg = j.config or {}
-        if cfg.get("is_retry") and cfg.get("parent_job_id") == chain_id:
-            return True
-        if cfg.get("is_retry_attempt") and cfg.get("parent_chain_id") == chain_id:
-            return True
-        return False
-
-    seen_child_ids: set[str] = set()
-    children = []
-    for j in job_manager.get_all_jobs():
-        if _is_child(j) and j.id not in seen_child_ids:
-            seen_child_ids.add(j.id)
-            children.append((_saved_number(j.config, "retry_attempt"), j))
+    children = [
+        (_saved_number(j.config, "retry_attempt"), j)
+        for j in job_manager.get_all_jobs()
+        if (j.config or {}).get("is_retry") and (j.config or {}).get("parent_job_id") == chain_id
+    ]
     children.sort(key=lambda child: (child[0], child[1].created_at or ""))
 
     def _duration_sec(j, end_iso: str | None = None) -> float | None:
@@ -276,7 +261,7 @@ def chain_attempts(job_manager: JobManager, chain: Job) -> dict:
 
     # Retry eligibility is shared with the scheduler; a failed chapter attempt may be retryable.
     from ..loudness.job import NOT_IN_LIBRARY, WAITING
-    from ..processing.retry_queue import publisher_needs_retry, publisher_retry_count
+    from ..processing.retry_queue import publisher_retry_count
     from ..voice import job as voice_job
 
     def _pending_servers(job_obj) -> list[dict]:
@@ -352,77 +337,9 @@ def chain_attempts(job_manager: JobManager, chain: Job) -> dict:
         }
     )
 
-    def _reconstruct_retry_reason(child_job, attempt_num: int) -> dict | None:
-        """Best-effort backfill of ``retry_reason`` for legacy chains
-        that ran before this field was persisted on config (the chain completed but the modal banner
-        was blank because no child carried a structured reason).
-
-        The chain head's per-file JSONL preserves the historical pending
-        statuses for paths that reached the per-file orchestrator — the
-        in-memory ``publishers`` (``merge_chain_publishers_best_per_path``) merge only affects
-        display, not the JSONL — so we can rebuild ``pending_by_server``
-        and ``stale_paths`` for those rows.
-
-        Known limitation: ``unresolved`` is hard-coded to 0 because an
-        unresolved path leaves NO JSONL row (the Plex resolver
-        short-circuits before per-file dispatch). Legacy chains whose
-        ONLY retry trigger was unresolved paths will still render a
-        blank banner — there's no signal left to reconstruct from.
-        Publisher-pending and stale-path triggers (the common cases)
-        reconstruct correctly.
-
-        Limited to ``retry_attempt == 1``: subsequent attempts would
-        need temporal slicing of JSONL rows by ``ts`` against each
-        child's ``started_at`` — brittle for the marginal value. The
-        first child's reason captures the dominant signal for the vast
-        majority of real chains (1-2 retries before terminal).
-        """
-        if attempt_num != 1:
-            return None
-        child_paths_raw = child_job.config.get("webhook_paths") or []
-        child_paths = {p for p in child_paths_raw if isinstance(p, str)}
-        pending_by_server: dict[str, int] = {}
-        stale_paths = 0
-        seen_files: set[str] = set()
-        for fr in job_manager.get_file_results(chain.id, dedup_by_path=False):
-            file_path = fr.get("file")
-            if not file_path or file_path in seen_files:
-                continue
-            # The first row per file captures the ORIGINAL dispatch's
-            # state — exactly the data that drove the retry decision.
-            # Filter out files that aren't part of this child's scope so
-            # a chain with 8 paths but only 2 retried doesn't surface
-            # blockers from the 6 successful paths.
-            if child_paths and file_path not in child_paths:
-                continue
-            seen_files.add(file_path)
-            if fr.get("outcome") == "skipped_file_not_found":
-                stale_paths += 1
-                continue
-            for s in fr.get("servers") or []:
-                if publisher_needs_retry(s):
-                    name = s.get("name") or "?"
-                    pending_by_server[name] = pending_by_server.get(name, 0) + 1
-        if not pending_by_server and stale_paths == 0:
-            return None
-        return {
-            "unresolved": 0,
-            "stale_paths": stale_paths,
-            "pending_by_server": pending_by_server,
-        }
-
     for attempt_num, j in children:
-        # ``retry_reason`` is the structured trigger captured at spawn
-        # time by ``job_runner._spawn_retry_job``. The modal's
-        # "Retried Nx because…" banner derives its summary from these
-        # entries — required because the live ``publishers`` snapshot
-        # gets refreshed away from pending statuses once the chain
-        # succeeds. For legacy children
-        # without the field, fall back to a JSONL reconstruction so
-        # historical chains in the DB don't render blank banners.
-        retry_reason_value = j.config.get("retry_reason")
-        if retry_reason_value is None:
-            retry_reason_value = _reconstruct_retry_reason(j, attempt_num)
+        # ``retry_reason`` is what ``job_runner._spawn_retry_job`` saved: the modal's "Retried Nx because…" banner
+        # derives its summary from it, as ``publishers`` is refreshed away from pending once the chain succeeds.
         attempts.append(
             {
                 "id": j.id,
@@ -435,7 +352,7 @@ def chain_attempts(job_manager: JobManager, chain: Job) -> dict:
                 "duration_sec": _duration_sec(j),
                 "is_originating": False,
                 "pending_servers": _pending_servers(j),
-                "retry_reason": retry_reason_value,
+                "retry_reason": j.config.get("retry_reason"),
             }
         )
 

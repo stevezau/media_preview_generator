@@ -20,8 +20,7 @@ Matrix coverage per .claude/rules/testing.md:
   * CANCELLED is sticky (TOCTOU race guard)
   * restart: a chain interrupted while PENDING or RUNNING loads as PENDING.
     Start-up fails it only when no retry child survived or it is over 24
-    hours old. Interrupted per-attempt rows (``is_retry_attempt``) load as
-    FAILED.
+    hours old.
 """
 
 from __future__ import annotations
@@ -980,9 +979,8 @@ class TestCancelJobCascadesToRetryChildren:
         - ``parent_job_id == <chain_id>``
         - ``status in (PENDING, RUNNING)``
 
-    A regression that swaps ``parent_job_id`` for the deleted
-    ``parent_chain_id`` would silently leave every child untouched and
-    the chain would keep running.
+    A regression that reads another key than ``parent_job_id`` would
+    silently leave every child untouched and the chain would keep running.
     """
 
     def test_cancel_chain_cascades_to_pending_retry_child(self, jm):
@@ -1070,10 +1068,8 @@ class TestCancelJobCascadesToRetryChildren:
     def test_cancel_chain_does_not_touch_unrelated_jobs(self, jm):
         """A cancel cascade must only affect children whose
         ``parent_job_id`` actually matches the chain. A retry child
-        pointing at a DIFFERENT chain must be untouched — the cascade
-        used to walk by the (now-deleted) ``parent_chain_id`` field;
-        a regression that swapped the selector key would silently
-        cancel sibling chains.
+        pointing at a DIFFERENT chain must be untouched: a regression in
+        the selector would silently cancel sibling chains.
         """
         chain_a = _seed_originating_job(jm, library_name="A")
         chain_b = _seed_originating_job(jm, library_name="B")
@@ -1107,8 +1103,7 @@ class TestCancelJobCascadesToRetryChildren:
 
 
 def _seed_failed_chain_with_children(jm, library_name="Foo"):
-    """Build an exhausted retry chain: head + 1 modern child + 1 legacy child,
-    all FAILED. Returns (head_id, modern_child_id, legacy_child_id).
+    """Build an exhausted retry chain: head + 2 retry children, all FAILED. Returns (head_id, first_id, second_id).
 
     The queue UI hides retry children (``api_jobs.py:_is_user_visible``) but
     they remain in ``self._jobs``, so the user sees one "failed" row in the
@@ -1125,33 +1120,23 @@ def _seed_failed_chain_with_children(jm, library_name="Foo"):
         outcome="exhausted",
         originating_job_id=head.id,
     )
-    modern_child = jm.create_job(
-        library_name=f"Retry: {library_name}",
-        config={
-            "is_retry": True,
-            "parent_job_id": head.id,
-            "retry_attempt": 1,
-            "max_retries": 2,
-        },
-    )
-    legacy_child = jm.create_job(
-        library_name=f"Retry: {library_name}",
-        config={
-            "is_retry_attempt": True,
-            "parent_chain_id": head.id,
-            "retry_attempt": 2,
-        },
-    )
-    jm.complete_job(modern_child.id, error="Boom")
-    jm.complete_job(legacy_child.id, error="Boom")
+    first_child, second_child = [
+        jm.create_job(
+            library_name=f"Retry: {library_name}",
+            config={"is_retry": True, "parent_job_id": head.id, "retry_attempt": attempt, "max_retries": 2},
+        )
+        for attempt in (1, 2)
+    ]
+    jm.complete_job(first_child.id, error="Boom")
+    jm.complete_job(second_child.id, error="Boom")
     with jm._lock:
         head_obj = jm._jobs[head.id]
         head_obj.status = JobStatus.FAILED
         jm._persist_job(head_obj)
     assert jm.get_job(head.id).status == JobStatus.FAILED
-    assert jm.get_job(modern_child.id).status == JobStatus.FAILED
-    assert jm.get_job(legacy_child.id).status == JobStatus.FAILED
-    return head.id, modern_child.id, legacy_child.id
+    assert jm.get_job(first_child.id).status == JobStatus.FAILED
+    assert jm.get_job(second_child.id).status == JobStatus.FAILED
+    return head.id, first_child.id, second_child.id
 
 
 class TestDeleteJobCascadesToRetryChildren:
@@ -1160,18 +1145,17 @@ class TestDeleteJobCascadesToRetryChildren:
     keeps counting failures the user can no longer see.
     """
 
-    def test_delete_chain_head_removes_modern_and_legacy_children(self, jm):
-        head_id, modern_id, legacy_id = _seed_failed_chain_with_children(jm)
+    def test_delete_chain_head_removes_its_retry_children(self, jm):
+        head_id, first_id, second_id = _seed_failed_chain_with_children(jm)
 
         ok = jm.delete_job(head_id)
 
         assert ok is True
         assert jm.get_job(head_id) is None, "chain head must be gone"
-        assert jm.get_job(modern_id) is None, "modern retry child (is_retry + parent_job_id) must cascade"
-        assert jm.get_job(legacy_id) is None, "legacy retry child (is_retry_attempt + parent_chain_id) must cascade"
+        assert jm.get_job(first_id) is None and jm.get_job(second_id) is None, "retry children must cascade"
 
     def test_delete_chain_head_persists_each_child_deletion(self, jm):
-        head_id, modern_id, legacy_id = _seed_failed_chain_with_children(jm)
+        head_id, first_id, second_id = _seed_failed_chain_with_children(jm)
 
         jm.delete_job(head_id)
 
@@ -1180,25 +1164,24 @@ class TestDeleteJobCascadesToRetryChildren:
         # re-hydrate the orphans into ``self._jobs`` and the failed KPI
         # would resurrect.
         assert jm._storage.row_count() == 0, (
-            "all chain rows (head + modern child + legacy child) must be "
-            "deleted from the SQLite store, not just the in-memory dict"
+            "all chain rows (head + both children) must be deleted from the SQLite store, not just the in-memory dict"
         )
         stored_ids = {j.id for j in jm._storage.all_jobs()}
-        for jid in (head_id, modern_id, legacy_id):
+        for jid in (head_id, first_id, second_id):
             assert jid not in stored_ids, f"{jid[:8]} still in storage"
 
     def test_delete_chain_head_does_not_touch_unrelated_chain(self, jm):
-        a_head, a_modern, a_legacy = _seed_failed_chain_with_children(jm, library_name="A")
-        b_head, b_modern, b_legacy = _seed_failed_chain_with_children(jm, library_name="B")
+        a_head, a_first, a_second = _seed_failed_chain_with_children(jm, library_name="A")
+        b_head, b_first, b_second = _seed_failed_chain_with_children(jm, library_name="B")
 
         jm.delete_job(a_head)
 
         assert jm.get_job(b_head) is not None
-        assert jm.get_job(b_modern) is not None
-        assert jm.get_job(b_legacy) is not None
+        assert jm.get_job(b_first) is not None
+        assert jm.get_job(b_second) is not None
 
     def test_delete_chain_head_stops_a_retry_still_counting_down(self, jm):
-        head_id, modern_id, legacy_id = _seed_failed_chain_with_children(jm)
+        head_id, first_id, second_id = _seed_failed_chain_with_children(jm)
         waiting = jm.create_job(
             library_name="Retry: Foo",
             config={"is_retry": True, "parent_job_id": head_id, "retry_attempt": 2, "max_retries": 3},
@@ -1207,21 +1190,21 @@ class TestDeleteJobCascadesToRetryChildren:
         # Its thread's backoff wait polls the flag and stops instead of running for a chain that's gone.
         assert jm.is_cancellation_requested(waiting.id) is True
         # A deleted job is cancelled for any thread still holding its id, finished or not.
-        assert jm.is_cancellation_requested(modern_id) is True
+        assert jm.is_cancellation_requested(first_id) is True
 
     def test_delete_chain_head_refuses_when_child_is_running(self, jm):
-        head_id, modern_id, legacy_id = _seed_failed_chain_with_children(jm)
-        # Force the modern child into the running set so it can't be safely
+        head_id, first_id, second_id = _seed_failed_chain_with_children(jm)
+        # Force the first child into the running set so it can't be safely
         # cascade-deleted (its worker thread still owns the row).
         with jm._lock:
-            jm._running_job_ids.add(modern_id)
+            jm._running_job_ids.add(first_id)
 
         ok = jm.delete_job(head_id)
 
         assert ok is False, "must refuse when a descendant is running"
         assert jm.get_job(head_id) is not None, "head must remain"
-        assert jm.get_job(modern_id) is not None, "running child must remain"
-        assert jm.get_job(legacy_id) is not None, "siblings must not be partially deleted on refusal"
+        assert jm.get_job(first_id) is not None, "running child must remain"
+        assert jm.get_job(second_id) is not None, "siblings must not be partially deleted on refusal"
 
 
 class TestChainHeadPause:

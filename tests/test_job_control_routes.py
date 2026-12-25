@@ -7,11 +7,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.jobs.dispatcher import JobDispatcher, reset_dispatcher
-from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.web.auth import load_auth_config
 from media_preview_generator.web.jobs import RETRY_STATE_CONFIG_KEYS, JobStatus, get_job_manager
 from media_preview_generator.web.routes import api_jobs
 from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.helpers.pools import counted_pool
 from tests.helpers.sign_in import sign_in
 
 SHARED_FLASK_APP = "signed_in"
@@ -112,8 +112,6 @@ class TestRerun:
         kept = {"webhook_paths": ["/media/a.mkv"], "verify": True, "results_versions_redo": "previews"}
         per_run = (
             *RETRY_STATE_CONFIG_KEYS,
-            "is_retry_attempt",
-            "parent_chain_id",
             "chain_attempt",
             "force_fire_now",
             "regenerated_paths",
@@ -319,7 +317,7 @@ def test_idle_rows_are_named_and_numbered_like_the_live_pool(client):
         ]
     )
     reset_dispatcher()
-    pool = WorkerPool(cpu_workers=3, gpu_workers=0, selected_gpus=[])
+    pool = counted_pool(cpu_workers=3, gpu_workers=0, selected_gpus=[])
     dispatcher = JobDispatcher(pool)
     try:
         live = [row["worker_name"] for row in dispatcher._build_worker_statuses()]

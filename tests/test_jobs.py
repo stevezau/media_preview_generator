@@ -293,37 +293,37 @@ class TestClearCompletedJobsRetryChains:
     def _chain(jm, head_status):
         head = jm.create_job(library_name="Head", config={"is_retry_chain": True})
         child = jm.create_job(library_name="Child", config={"is_retry": True, "parent_job_id": head.id})
-        legacy = jm.create_job(library_name="Legacy", config={"is_retry_attempt": True, "parent_chain_id": head.id})
-        for job in (child, legacy):
+        second = jm.create_job(library_name="Child 2", config={"is_retry": True, "parent_job_id": head.id})
+        for job in (child, second):
             jm.start_job(job.id)
             jm.complete_job(job.id)
         if head_status == "completed":
             jm.start_job(head.id)
             jm.complete_job(head.id)
-        return head, child, legacy
+        return head, child, second
 
     def test_keeps_finished_children_when_head_pending(self, config_dir):
         jm = JobManager(config_dir=config_dir)
-        head, child, legacy = self._chain(jm, "pending")
+        head, child, second = self._chain(jm, "pending")
 
         assert jm.clear_completed_jobs() == 0
 
         assert jm.get_job(head.id) is not None
         assert jm.get_job(child.id) is not None
-        assert jm.get_job(legacy.id) is not None
+        assert jm.get_job(second.id) is not None
 
     def test_clears_children_with_finished_head(self, config_dir):
         jm = JobManager(config_dir=config_dir)
-        head, child, legacy = self._chain(jm, "completed")
+        head, child, second = self._chain(jm, "completed")
 
         assert jm.clear_completed_jobs() == 3
 
-        for job in (head, child, legacy):
+        for job in (head, child, second):
             assert jm.get_job(job.id) is None
 
     def test_clears_head_and_children_when_only_head_status_targeted(self, config_dir):
         jm = JobManager(config_dir=config_dir)
-        head, child, legacy = self._chain(jm, "completed")
+        head, child, second = self._chain(jm, "completed")
 
         assert jm.clear_completed_jobs(["completed"]) == 3
 
@@ -364,11 +364,11 @@ class TestClearCompletedJobsRetryChains:
 
     def test_finished_head_outside_requested_statuses_keeps_chain(self, config_dir):
         jm = JobManager(config_dir=config_dir)
-        head, child, legacy = self._chain(jm, "completed")
+        head, child, second = self._chain(jm, "completed")
 
         assert jm.clear_completed_jobs(["failed"]) == 0
 
-        assert {j.id for j in jm.get_all_jobs()} == {head.id, child.id, legacy.id}
+        assert {j.id for j in jm.get_all_jobs()} == {head.id, child.id, second.id}
 
     def test_finished_head_leaves_running_child(self, config_dir):
         jm = JobManager(config_dir=config_dir)
