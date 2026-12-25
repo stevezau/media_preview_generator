@@ -9,10 +9,10 @@ name: Triage
 #   wrote or commented on. The owner's issues get labels only. Past 2 issues from one account or 15 from
 #   non-owners in a day, no model runs at all. The CLI installs from a lockfile whose integrity hashes are the
 #   defence against a changed package.
-# - A comment, or the author editing the issue: no model. The script recomputes `needs reply` (the last person to
-#   write isn't the owner) and `waiting response` (the bot asked the author for details, and the author hasn't
-#   answered since) from the issue's comments and label history, never from the event, so a cancelled run can't
-#   leave a label behind. `.github/workflows/stale.yml` closes issues left in `waiting response`.
+# - A comment, or an author other than the owner editing their issue: no model. The script recomputes `needs reply`
+#   (the last person to write isn't the owner) and `waiting response` (the bot asked the author for details, and the
+#   author hasn't answered since) from the issue's comments and label history, never from the event, so a cancelled
+#   run can't leave a label behind. `.github/workflows/stale.yml` closes issues left in `waiting response`.
 # - A closed issue: no model. `needs reply` comes off, since the comment job skips closed issues, except those
 #   the stale job closed: a late reply there gets `needs reply` (the issue stays closed).
 #
@@ -196,7 +196,8 @@ jobs:
         (github.event.issue.state == 'open' || contains(github.event.issue.labels.*.name, 'stale')) &&
         github.event.comment.user.type != 'Bot') ||
       (github.event_name == 'issues' && github.event.action == 'edited' && github.event.changes.body &&
-        github.event.issue.state == 'open' && github.event.sender.login == github.event.issue.user.login)
+        github.event.issue.state == 'open' && github.event.sender.login == github.event.issue.user.login &&
+        github.event.issue.author_association != 'OWNER')
     runs-on: ubuntu-latest
     # One run per issue at a time. Each run recomputes the labels from the issue's current state, so a pending run
     # that GitHub cancels in favour of a newer one loses nothing. At job level, so a skipped run (a bot's comment)
