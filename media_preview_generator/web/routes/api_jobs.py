@@ -5,13 +5,14 @@ import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from flask import Response, jsonify, request, session
 from loguru import logger
 
 from ...config import split_library_selectors
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KINDS
+from ...markers.job_sources import source_words
 from ...results_versions.registry import redo_scope
 from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config
 from ..auth import (
@@ -247,26 +248,28 @@ def _job_rows(
     return rows
 
 
-# What a job's saved ``source`` is called in the Jobs search; the badge on the row (app.js) uses the same names.
+# The name on a job row's source badge (TRIGGER_SOURCES in app.js), for the Jobs search to match.
 _SOURCE_LABELS = {
+    "radarr": "Radarr",
+    "sonarr": "Sonarr",
+    "sportarr": "Sportarr",
+    "tdarr": "Tdarr",
     "plex": "Plex Direct",
-    "emby": "Emby Webhook",
-    "jellyfin": "Jellyfin Webhook",
-    "custom": "Custom Webhook",
+    "emby": "Emby webhook",
+    "jellyfin": "Jellyfin webhook",
+    "custom": "Custom webhook",
     "scheduled": "Scheduled",
     "schedule": "Scheduled",
-    "recently_added": "Recently Added",
+    "recently_added": "Recently added",
     "scheduled_recently_added": "Scheduled scan",
+    "manual": "Manual",
+    "inspector": "Inspector",
+    "inspector_season": "Inspector season",
+    "reconcile": "Check servers",
+    "results_versions": "Redo older results",
     "theintrodb_recheck": "TheIntroDB recheck",
     "version_rerun": "App update",
     "library_health": "Library Health",
-    "manual": "Manual",
-    "inspector": "Inspector",
-    "inspector_season": "Inspector",
-    "reconcile": "Check servers",
-    "results_versions": "Redo older results",
-    "retry": "Retry",
-    "verify": "Check",
 }
 
 
@@ -298,7 +301,9 @@ def _filter_jobs_by_query(
     for job in jobs:
         cfg = job.config or {}
         labels = [job.id, job.library_name, job.server_name, job.server_type, job.kind]
-        labels.extend((kind_labels.get(job.kind, ""), _SOURCE_LABELS.get(cast(str, cfg.get("source")), "")))
+        # Its badge name and the words its job log uses for it.
+        source = str(cfg.get("source") or "")
+        labels.extend((kind_labels.get(job.kind, ""), _SOURCE_LABELS.get(source, ""), source_words(source)))
         labels.extend(job_library_names(job, configs, path_cache=path_cache))
         if job.id not in scopes:
             scopes[job.id] = job_library_scope(job, configs, path_cache)
