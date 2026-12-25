@@ -31,7 +31,7 @@ from media_preview_generator.markers.settings import load_server
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers import EmbyServer
 from media_preview_generator.servers.base import ServerType
-from tests.markers.fakes import FakeRegistry, ready_publisher, server_config
+from tests.markers.fakes import FakeRegistry, ready_publisher, server_config, warnings_in
 
 T = MarkerType
 INTRO = Marker(T.INTRO, 10_000, 40_000, ("chapters",))
@@ -344,14 +344,19 @@ class TestFindDrift:
             assert store.get_item_publish_state("jf-1", "x").status == "gone"
             assert store.published_items("jf-1") == []
 
-    def test_a_server_without_a_client_or_publisher_is_named_in_a_warning(self, store, media):
+    @pytest.mark.parametrize("missing", ["publisher", "client"])
+    def test_a_server_without_a_client_or_publisher_is_named_in_a_warning(self, store, media, missing):
         cfg = server_config("plex-1", ServerType.PLEX, root=media.root)
         _published(store, "plex-1", "1", media("a.mkv"))
-        with patch.object(reconcile, "publisher_for", return_value=None):
-            assert reconcile.find_drift(registry=_registry(cfg), store=store) == (
+        registry = _registry(cfg)
+        if missing == "client":
+            registry.servers_by_id["plex-1"] = None
+        with patch.object(reconcile, "publisher_for", return_value=None) as build:
+            assert reconcile.find_drift(registry=registry, store=store) == (
                 [],
                 ["Couldn't check PLEX-1: no connection to it"],
             )
+        assert build.call_count == (1 if missing == "publisher" else 0)  # no publisher is built without a client
 
     def test_a_drifted_item_with_no_file_here_is_left_out(self, store, media):
         cfg = server_config("plex-1", ServerType.PLEX, root=media.root)
@@ -1249,30 +1254,25 @@ class TestChecksAreUsedOnlyOnceTheirFileRan:
         assert world.counters() == (None, None)
 
     @pytest.mark.parametrize("failing", ["mark_server_rechecks_taken", "record_failed_item_retries"])
-    def test_a_store_error_while_counting_is_logged_not_raised_and_the_other_count_still_happens(self, world, failing):
-        from loguru import logger
-
+    def test_a_store_error_while_counting_is_logged_not_raised_and_the_other_count_still_happens(
+        self, world, loguru_caplog, failing
+    ):
         path = world.recheck  # Jellyfin's empty answer for it is stored, so its mark shows in the counters
         # A file listed both to ask Jellyfin again and for item 7's retry.
         listing = reconcile.CheckServersListing(
             [], [], rechecks={path: frozenset({"jf-1"})}, retries={path: frozenset({("plex-1", "7")})},
             listed_at=NOW.isoformat(),
         )  # fmt: skip
-        lines: list[str] = []
-        handler = logger.add(lambda m: lines.append(m), level="WARNING", format="{level} {message}")
-        try:
-            with patch.object(world.store, failing, side_effect=sqlite3.OperationalError("locked")) as broken:
-                listing.count_checked(world.store, path)  # the job goes on to record the file's row
-        finally:
-            logger.remove(handler)
+        with patch.object(world.store, failing, side_effect=sqlite3.OperationalError("locked")) as broken:
+            listing.count_checked(world.store, path)  # the job goes on to record the file's row
         if failing == "mark_server_rechecks_taken":
             broken.assert_called_once_with([(path, "jf-1")])
             assert world.counters() == (None, (1, NOW.isoformat()))
         else:
             broken.assert_called_once_with([("plex-1", "7")], listed_at=NOW.isoformat())
             assert world.counters() == ((0, NOW.isoformat()), None)
-        assert [line.strip() for line in lines] == [
-            "WARNING Check servers couldn't count the checks of recheck.mkv: OperationalError"
+        assert warnings_in(loguru_caplog) == [
+            "Check servers couldn't count the checks of recheck.mkv: OperationalError"
         ]
 
 
