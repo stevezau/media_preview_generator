@@ -2585,8 +2585,6 @@ def generate_images(
         pause_check=pause_check,
         path_kind=path_kind,
         libplacebo_vf=libplacebo_vf,
-        use_libplacebo=use_libplacebo,
-        dv5_software_fallback=dv5_software_fallback,
         base_scale=base_scale,
         fps_filter=fps_filter,
         hdr10_zscale_chain=hdr10_zscale_chain,

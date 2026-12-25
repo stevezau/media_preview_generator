@@ -3187,38 +3187,6 @@
   ],
   "vk_driver_files": "/icd.json"
  },
- "INTEL|/dev/dri/renderD128|sdr|override=NVIDIA,cuda:1": {
-  "args": [
-   "/usr/bin/ffmpeg",
-   "-loglevel",
-   "info",
-   "-threads",
-   "2",
-   "-filter_threads",
-   "2",
-   "-hwaccel",
-   "cuda",
-   "-hwaccel_device",
-   "1",
-   "-hwaccel_output_format",
-   "cuda",
-   "-threads:v",
-   "1",
-   "-skip_frame:v",
-   "nokey",
-   "-i",
-   "/media/Movie (2020)/Movie.mkv",
-   "-an",
-   "-sn",
-   "-dn",
-   "-q:v",
-   "4",
-   "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
-   "/tmp/golden-out/img-%06d.jpg"
-  ],
-  "vk_driver_files": null
- },
  "INTEL|/dev/dri/renderD128|sdr|threads=0|INFO": {
   "args": [
    "/usr/bin/ffmpeg",
@@ -7019,38 +6987,6 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
-   "/tmp/golden-out/img-%06d.jpg"
-  ],
-  "vk_driver_files": null
- },
- "NVIDIA|cuda:0|sdr|override=AMD,/dev/dri/renderD129": {
-  "args": [
-   "/usr/bin/ffmpeg",
-   "-loglevel",
-   "info",
-   "-threads",
-   "2",
-   "-filter_threads",
-   "2",
-   "-hwaccel",
-   "vaapi",
-   "-hwaccel_device",
-   "/dev/dri/renderD129",
-   "-hwaccel_output_format",
-   "vaapi",
-   "-threads:v",
-   "1",
-   "-skip_frame:v",
-   "nokey",
-   "-i",
-   "/media/Movie (2020)/Movie.mkv",
-   "-an",
-   "-sn",
-   "-dn",
-   "-q:v",
-   "4",
-   "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null

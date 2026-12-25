@@ -138,15 +138,11 @@ class TestDvRoutingOnRealMediaInfoFields:
 
         if row.route == DV5:
             assert runner_kwargs["path_kind"] == DV5_PATH_LIBPLACEBO
-            assert runner_kwargs["use_libplacebo"] is True
-            assert runner_kwargs["dv5_software_fallback"] is False
             assert runner_kwargs["libplacebo_vf"] == DV5_VF
             assert vf == DV5_VF
             assert "-skip_frame:v" not in args
         else:
             assert runner_kwargs["path_kind"] == ("hdr10_zscale" if row.route == HDR else "sdr")
-            assert runner_kwargs["use_libplacebo"] is False
-            assert runner_kwargs["dv5_software_fallback"] is False
             assert runner_kwargs["libplacebo_vf"] is None
             assert vf == (HDR_VF if row.route == HDR else SDR_VF)
             assert args[args.index("-skip_frame:v") + 1] == "nokey"
@@ -158,15 +154,12 @@ class TestDvRoutingOnRealMediaInfoFields:
         args, runner_kwargs = _run(row, temp_dir, mock_config, SW_VULKAN)
         vf = args[args.index("-vf") + 1]
 
-        assert runner_kwargs["use_libplacebo"] is False
         assert runner_kwargs["libplacebo_vf"] is None
         if row.route == DV5:
             assert runner_kwargs["path_kind"] == "sdr"
-            assert runner_kwargs["dv5_software_fallback"] is True
             assert vf == SDR_VF
             assert "-skip_frame:v" not in args
         else:
             assert runner_kwargs["path_kind"] == ("hdr10_zscale" if row.route == HDR else "sdr")
-            assert runner_kwargs["dv5_software_fallback"] is False
             assert vf == (HDR_VF if row.route == HDR else SDR_VF)
             assert args[args.index("-skip_frame:v") + 1] == "nokey"
