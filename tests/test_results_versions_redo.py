@@ -90,11 +90,11 @@ def test_a_feature_without_a_job_of_its_own_starts_none(monkeypatch):
 
 
 @pytest.fixture
-def brisbane(monkeypatch):
-    monkeypatch.setenv("TZ", "Australia/Brisbane")
-    time.tzset()
-    yield
-    monkeypatch.undo()
+def brisbane():
+    with pytest.MonkeyPatch.context() as zone:
+        zone.setenv("TZ", "Australia/Brisbane")
+        time.tzset()
+        yield
     time.tzset()
 
 

@@ -407,9 +407,9 @@ def test_bytes_read_are_progress_between_two_thumbnails(short_stall, monkeypatch
 
 
 def test_bytes_read_comes_from_proc_and_is_unknown_without_it(monkeypatch):
-    monkeypatch.setattr(ffmpeg_runner.Path, "read_bytes", lambda self: b"rchar: 4096\nwchar: 7\n")
-    assert ffmpeg_runner._bytes_read(1) == 4096
-    monkeypatch.undo()
+    with monkeypatch.context() as proc:
+        proc.setattr(ffmpeg_runner.Path, "read_bytes", lambda self: b"rchar: 4096\nwchar: 7\n")
+        assert ffmpeg_runner._bytes_read(1) == 4096
     assert ffmpeg_runner._bytes_read(-1) is None
 
 

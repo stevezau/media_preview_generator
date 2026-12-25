@@ -444,18 +444,17 @@ class TestFolderRenameRefused:
     def test_the_only_copy_of_the_prior_set_is_kept_when_it_cannot_be_put_back(
         self, tmp_path, monkeypatch, media_file, prior
     ):
-        self._refuse_renames(monkeypatch, calls=(2, 3))
-        self._fail_second(monkeypatch, shutil, "copyfile")
-
-        with pytest.raises(OSError, match="No space left"):
-            self._publish(tmp_path, media_file)
+        with monkeypatch.context() as broken:
+            self._refuse_renames(broken, calls=(2, 3))
+            self._fail_second(broken, shutil, "copyfile")
+            with pytest.raises(OSError, match="No space left"):
+                self._publish(tmp_path, media_file)
 
         set_aside = media_file.parent / ".Foo.trickplay.old"
         assert self._contents(set_aside) == self.PRIOR
         assert not (media_file.parent / ".Foo.trickplay.staging").exists()
 
         # The next publish that gets as far as a finished set clears it.
-        monkeypatch.undo()
         self._publish(tmp_path, media_file)
         assert sorted(self._contents(prior)) == ["0.jpg", "1.jpg"]
         assert sorted(p.name for p in media_file.parent.iterdir()) == ["Foo.mkv", "Foo.trickplay"]

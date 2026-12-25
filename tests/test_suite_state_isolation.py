@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -169,3 +171,16 @@ def test_mock_config_has_the_defaults_of_a_real_run_and_no_other_names(mock_conf
     assert mock_config.tmp_folder.startswith(f"{tmp_path}/")
     assert mock_config.working_tmp_folder.startswith(f"{tmp_path}/")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_no_test_undoes_the_shared_monkeypatch():
+    """``monkeypatch.undo()`` also takes back every autouse safety patch of conftest; ``monkeypatch.context()`` takes
+    back only what was patched inside it."""
+    tests = Path(__file__).parent
+    offenders = [
+        f"{path.relative_to(tests)}:{node.lineno}"
+        for path in sorted(tests.rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Attribute) and node.attr == "undo" and getattr(node.value, "id", "") == "monkeypatch"
+    ]
+    assert offenders == []

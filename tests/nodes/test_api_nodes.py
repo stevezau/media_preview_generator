@@ -1137,11 +1137,11 @@ class TestHealthAndLog:
         assert card()["to_fix"] == {"must_fix": 1, "recommended": 0}
 
     @pytest.fixture
-    def app_in_sydney(self, monkeypatch):
-        monkeypatch.setenv("TZ", "Australia/Sydney")
-        time.tzset()
-        yield
-        monkeypatch.undo()
+    def app_in_sydney(self):
+        with pytest.MonkeyPatch.context() as zone:
+            zone.setenv("TZ", "Australia/Sydney")
+            time.tzset()
+            yield
         time.tzset()
 
     def test_log_lines(self, client, nodes, app_in_sydney):
