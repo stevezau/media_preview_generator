@@ -82,24 +82,31 @@ class TestRetryPolicy:
 
 
 class TestRetryWindow:
-    """How long a chain keeps retrying. The default count walks the whole schedule; the old default of 3 stopped
-    after 8 minutes, well short of the "~83 minutes" the schedule was written for."""
+    """How long a chain keeps retrying: the delay setting scales every step of the schedule by delay / 30."""
 
     def test_default_count_walks_the_whole_schedule(self):
         assert DEFAULT_RETRY_COUNT == 5 == len(BACKOFF_SCHEDULE)
 
     @pytest.mark.parametrize(
-        ("count", "delay_setting", "waits", "total_minutes"),
+        ("delay_setting", "waits", "total_minutes"),
         [
-            (3, 30, [60, 120, 300], 8),
-            (5, 30, [60, 120, 300, 900, 3600], 83),
-            (3, 60, [120, 240, 600], 16),
-            (5, 60, [120, 240, 600, 1800, 7200], 166),
+            (30, [60, 120, 300, 900, 3600], 83),
+            (60, [120, 240, 600, 1800, 7200], 166),
+            (90, [180, 360, 900, 2700, 10800], 249),
+            (300, [600, 1200, 3000, 9000, 36000], 830),
         ],
-        ids=["3-retries-default-delay", "5-retries-default-delay", "3-retries-delay-60", "5-retries-delay-60"],
+        ids=["default-delay", "delay-60", "delay-90", "delay-300"],
     )
-    def test_waits_and_total_window(self, count, delay_setting, waits, total_minutes):
-        delays = [scaled_backoff_delay(attempt, delay_setting) for attempt in range(1, count + 1)]
+    def test_waits_and_total_window(self, delay_setting, waits, total_minutes):
+        delays = [scaled_backoff_delay(attempt, delay_setting) for attempt in range(1, len(BACKOFF_SCHEDULE) + 1)]
 
         assert delays == waits
         assert sum(delays) // 60 == total_minutes
+
+    @pytest.mark.parametrize("delay_setting", [15, 10, 5, 0])
+    def test_the_scale_is_never_below_half(self, delay_setting):
+        assert scaled_backoff_delay(1, delay_setting) == BACKOFF_SCHEDULE[0] // 2
+
+    @pytest.mark.parametrize("attempt", [len(BACKOFF_SCHEDULE) + 1, 10])
+    def test_the_last_step_repeats_past_the_schedule(self, attempt):
+        assert scaled_backoff_delay(attempt, 30) == BACKOFF_SCHEDULE[-1]

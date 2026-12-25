@@ -15,7 +15,7 @@ keeping every byte of duplicated code out of the per-vendor modules.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 from loguru import logger
@@ -23,22 +23,37 @@ from loguru import logger
 from ..scan_filters import ScanFilters
 from ..servers.base import Library, MediaServer, ServerConfig
 from ..servers.ownership import apply_path_mappings
+from ..utils import redact_secrets
 from .types import ProcessableItem
 
 
+class LibrariesNotListedError(RuntimeError):
+    """Some libraries couldn't be listed, or only in part. The scan yielded everything else before raising this.
+
+    Args:
+        failures: Each library's name and the reason it couldn't be listed, secrets already masked.
+    """
+
+    def __init__(self, failures: list[tuple[str, str]]) -> None:
+        super().__init__("; ".join(f"{library} ({reason})" for library, reason in failures))
+
+
 def previews_library_ids(server_config: ServerConfig, library_ids: list[str] | None) -> list[str] | None:
-    """The libraries a recently-added preview scan walks: ``library_ids`` (or every library) with Previews on.
+    """The libraries a preview scan walks: ``library_ids`` (or every library) with Previews on.
+
+    A library the server has but the saved list doesn't is left out: no server owns its files, so each of them would
+    end as a skip.
 
     Args:
         server_config: The server being scanned.
         library_ids: The libraries the job asked for, or None for all.
 
     Returns:
-        Library ids to walk (possibly empty), or None for every library — a server with no saved library list
-        walks them all, as a full scan does.
+        Library ids to walk (possibly empty), or None for every library: a server with no saved library list
+        walks them all.
     """
     if not server_config.libraries:
-        return library_ids
+        return library_ids or None
     previews_on = [str(lib.id) for lib in server_config.libraries if lib.enabled]
     if library_ids:
         return [lib_id for lib_id in library_ids if lib_id in previews_on]
@@ -97,31 +112,17 @@ class _MediaServerProcessor:
         cancel_check: Callable[[], bool] | None = None,
         progress_callback: Callable[[int, int, str], None] | None = None,
     ) -> Iterator[ProcessableItem]:
+        """Walk every video in the server's wanted libraries (see ``VendorProcessor.list_canonical_paths``).
+
+        Raises:
+            LibrariesNotListedError: After the last library, when any of them couldn't be listed in full.
+            Exception: The server couldn't list its libraries.
+        """
         client = self._make_client(server_config)
-
-        try:
-            available = client.list_libraries()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Could not list libraries on {} server {!r}: {}. Full-library scan aborted for this server.",
-                self.vendor_name,
-                server_config.name or server_config.id,
-                exc,
-            )
-            return
-
-        wanted_ids: set[str] | None = set(library_ids) if library_ids else None
-
-        def _is_target(lib: Library) -> bool:
-            if not lib.enabled:
-                return False
-            if wanted_ids is not None and lib.id not in wanted_ids:
-                return False
-            return True
-
-        targets = [lib for lib in available if _is_target(lib)]
-        total_libraries = len(targets)
-        if total_libraries == 0:
+        available = client.list_libraries()
+        wanted = previews_library_ids(server_config, library_ids)
+        targets = [lib for lib in available if lib.enabled and (wanted is None or lib.id in wanted)]
+        if not targets:
             logger.info(
                 "No libraries to scan on {} server {!r} (library_ids={}).",
                 self.vendor_name,
@@ -130,48 +131,29 @@ class _MediaServerProcessor:
             )
             return
 
-        for lib_index, library in enumerate(targets, start=1):
-            if cancel_check is not None and cancel_check():
-                logger.info("Cancelled. Stopping the {} scan.", self.vendor_name)
-                return
+        def library_items(position: int, library: Library) -> Iterator[ProcessableItem]:
             # Announce the per-library query at INFO so both the app
             # log and the per-job log panel show user-meaningful
             # progress. Large TV libraries (10k+ items) can take a while
             # to enumerate; without this the UI appears frozen.
             logger.info(
                 "Querying library {}/{}: {!r} (this can take a while for large libraries)",
-                lib_index,
-                total_libraries,
+                position,
+                len(targets),
                 library.name,
             )
             if progress_callback is not None:
-                progress_callback(
-                    lib_index,
-                    total_libraries,
-                    f"Querying {library.name} ({lib_index}/{total_libraries})…",
-                )
+                progress_callback(position, len(targets), f"Querying {library.name} ({position}/{len(targets)})…")
 
-            try:
-                items_iter = client.list_items(library.id, sort_by=sort_by)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "Could not list items in {} library {} ({!r}): {}. Continuing with the next library.",
-                    self.vendor_name,
-                    library.name,
-                    library.id,
-                    exc,
-                )
-                continue
-
+            media_items = client.list_items(library.id, sort_by=sort_by)
             excluded: Counter[str] = Counter()
             if filters is not None and filters.active:
-                items_iter = filters.select(
-                    items_iter, excluded=excluded, cancel_check=cancel_check, library_kind=library.kind
+                media_items = filters.select(
+                    media_items, excluded=excluded, cancel_check=cancel_check, library_kind=library.kind
                 )
             items_yielded = 0
-            for media_item in items_iter:
+            for media_item in media_items:
                 if cancel_check is not None and cancel_check():
-                    logger.info("Cancelled. Stopping the {} scan.", self.vendor_name)
                     return
                 for processable in self._yield_processable_for(media_item, library, server_config):
                     items_yielded += 1
@@ -190,9 +172,54 @@ class _MediaServerProcessor:
                 "Found {} item(s) in {!r} (library {}/{})",
                 items_yielded,
                 library.name,
-                lib_index,
-                total_libraries,
+                position,
+                len(targets),
             )
+
+        yield from self._walk_libraries(
+            server_config,
+            ((library.name, library_items(position, library)) for position, library in enumerate(targets, start=1)),
+            cancel_check=cancel_check,
+        )
+
+    def _walk_libraries(
+        self,
+        server_config: ServerConfig,
+        listings: Iterable[tuple[str, Iterator[ProcessableItem]]],
+        *,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> Iterator[ProcessableItem]:
+        """Yield each library's items, going on after one that can't be listed.
+
+        Args:
+            server_config: The server being scanned.
+            listings: Each library's name and its items, listed as they are read.
+            cancel_check: Stops the walk before the next library when it returns True.
+
+        Raises:
+            LibrariesNotListedError: After the last library, when any of them couldn't be listed in full. The job
+                turns it into a warning, so a scan that missed files never ends as a plain success.
+        """
+        failures: list[tuple[str, str]] = []
+        for library, items in listings:
+            if cancel_check is not None and cancel_check():
+                logger.info("Cancelled. Stopping the {} scan.", self.vendor_name)
+                return
+            try:
+                yield from items
+            except Exception as exc:
+                reason = redact_secrets(f"{type(exc).__name__}: {exc}")
+                logger.warning(
+                    "Couldn't list all of library {!r} on {} server {!r}: {}. "
+                    "Going on with the next library. Run the job again to pick up the missed files.",
+                    library,
+                    self.vendor_name,
+                    server_config.name or server_config.id,
+                    reason,
+                )
+                failures.append((library, reason))
+        if failures:
+            raise LibrariesNotListedError(failures)
 
     def scan_recently_added(  # pragma: no cover - overridden
         self,

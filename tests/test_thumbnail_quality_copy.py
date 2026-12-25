@@ -14,8 +14,8 @@ def test_setting_reaches_ffmpeg_as_qscale(tmp_path) -> None:
     Asserted at the ``subprocess.Popen`` boundary rather than by grepping
     ``ffmpeg_runner.py``: a source-text match would break on a ``ruff
     format`` reflow and would still pass if a later ``args +=`` overrode
-    ``-q:v``. If this fails the mapping changed and every string above
-    the user-facing wording of the scale needs re-deriving.
+    ``-q:v``. If this fails the mapping changed and the user-facing wording
+    of the scale needs re-deriving.
     """
     config = SimpleNamespace(
         ffmpeg_path="/usr/bin/ffmpeg",

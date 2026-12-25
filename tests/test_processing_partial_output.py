@@ -73,9 +73,6 @@ SHELL_SIGKILL = 137  # 128 + 9, as a wrapper shell reports it
 IO_ERROR = 251  # AVERROR(EIO)
 SELF_EXIT = 1
 RAW_SIGINT = -signal.SIGINT
-RAW_SIGHUP = -signal.SIGHUP
-SHELL_SIGINT = 128 + signal.SIGINT
-SHELL_SIGTERM = 128 + signal.SIGTERM
 RAW_SIGSEGV = -signal.SIGSEGV  # a crash, as Popen reports it
 RAW_SIGABRT = -signal.SIGABRT
 SHELL_SIGSEGV = 128 + signal.SIGSEGV
@@ -97,7 +94,6 @@ OPENCL_DEBUG_CHATTER = [
     "[tonemap_opencl @ 0x7f3a10] Filter input: opencl, 3840x2160 (0).",
     "[in#0/matroska @ 0x5617a0] Error during demuxing: Input/output error",
 ]
-SHELL_SIGHUP = 128 + signal.SIGHUP
 # The folder the thumbnails go to refused a write. Real FFmpeg 8.1 lines (jellyfin-ffmpeg, a full tmpfs and a read-only
 # mount); FFmpeg exits with AVERROR(errno) & 0xff.
 FOLDER_FULL = 256 - errno.ENOSPC  # 228
@@ -340,7 +336,6 @@ def assert_failed(outcome: Outcome, rc: int) -> None:
 
 def test_publish_ratio_is_ninety_five_percent():
     assert PUBLISH_MIN_FRAME_RATIO == 0.95
-    assert (AT_RATIO, BELOW_RATIO) == (95, 94)
 
 
 class TestInterruptedOrEndedOnTheFile:
@@ -397,17 +392,11 @@ class TestInterruptedOrEndedOnTheFile:
 # (id, rc, frames written, verdict on GPU, verdict on CPU[, stderr]). "publish-warn" = published with a WARNING line.
 OUTCOMES = [
     ("exit-0", 0, EXPECTED, "publish", "publish"),
-    # Interrupted: stopped from outside wherever it was.
+    # Interrupted: stopped from outside wherever it was. TestInterruptedOrEndedOnTheFile lists every signal code.
     ("stall-kill", STALL_KILLED, NEARLY_ALL, "cpu", "fail"),
     ("sigterm", FFMPEG_SIGNALLED, NEARLY_ALL, "cpu", "fail"),
     ("sigterm-complete", FFMPEG_SIGNALLED, EXPECTED, "cpu", "fail"),
-    ("raw-sigterm", RAW_SIGTERM, NEARLY_ALL, "cpu", "fail"),
-    ("raw-sigint", RAW_SIGINT, NEARLY_ALL, "cpu", "fail"),
-    ("raw-sighup", RAW_SIGHUP, NEARLY_ALL, "cpu", "fail"),
     ("shell-sigkill-137", SHELL_SIGKILL, NEARLY_ALL, "cpu", "fail"),
-    ("shell-sigint-130", SHELL_SIGINT, NEARLY_ALL, "cpu", "fail"),
-    ("shell-sigterm-143", SHELL_SIGTERM, NEARLY_ALL, "cpu", "fail"),
-    ("shell-sighup-129", SHELL_SIGHUP, NEARLY_ALL, "cpu", "fail"),
     ("io-error-251", IO_ERROR, NEARLY_ALL, "cpu", "fail"),
     ("io-error-251-complete", IO_ERROR, EXPECTED, "cpu", "fail"),
     ("io-error-251-opencl-debug-chatter", IO_ERROR, NEARLY_ALL, "cpu", "fail", *OPENCL_DEBUG_CHATTER),
@@ -761,10 +750,7 @@ class TestTheRunnersFailureLines:
     def _run_real(run, tmp_path, rc: int, stderr: str = "", gpu: str | None = "NVIDIA") -> Outcome:
         from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
 
-        out = str(tmp_path / "frames")
-
         def popen(args, **kwargs):
-            _write_frames(out, 0)
             if stderr:
                 kwargs["stderr"].write(stderr + "\n")
                 kwargs["stderr"].flush()
@@ -864,6 +850,8 @@ class TestTheRunnersFailureLines:
         said = [line.split("|", 1)[0] for line in outcome.warnings if "couldn't write thumbnails" in line]
         stderr_dumps = [line for line in outcome.job_log if "stderr lines" in line]
         if node and handed_back:
+            # No line of FFmpeg's stderr at all: the one warning names the reason itself.
+            assert not any("@ 0x" in line for line in outcome.job_log), outcome.job_log
             assert (said, stderr_dumps) == (["WARNING"], []), outcome.warnings
             assert not any(line.startswith("ERROR|") for line in outcome.warnings), outcome.warnings
         else:
@@ -1102,26 +1090,23 @@ class TestFallbackNamesItsCause:
 
 
 class TestUnchangedPaths:
-    def test_cancel_mid_run_publishes_nothing(self, tmp_path):
-        """Cancel terminates FFmpeg and raises; nothing reaches the publisher."""
-        out = str(tmp_path / "frames")
-        os.makedirs(out, exist_ok=True)
+    def test_a_cancel_mid_run_passes_through_after_one_run(self, run):
+        """The dispatcher's half, that nothing is published, is in test_processing_frame_cache.py."""
+        runs: list[str] = []
 
         def factory(**_kwargs):
             def _run(use_skip=False, init_vulkan=False, **kwargs):
-                _write_frames(out, 10)
+                runs.append("run")
                 raise CancellationError("Processing cancelled")
 
             return _run
 
-        with (
-            patch("media_preview_generator.processing.generator.MediaInfo") as mock_mediainfo,
-            patch("media_preview_generator.processing.generator._probe_max_keyframe_gap", return_value=None),
-            patch("media_preview_generator.processing.ffmpeg_runner.create_ffmpeg_runner", factory),
-            pytest.raises(CancellationError),
-        ):
-            mock_mediainfo.parse.return_value = MagicMock(video_tracks=[])
-            generate_images(str(tmp_path / "movie.mkv"), out, None, None, MagicMock(plex_bif_frame_interval=10))
+        with patch("media_preview_generator.processing.generator.record_failure") as record_failure:
+            with pytest.raises(CancellationError):
+                run([], runner_factory=factory, keyframe_gap=1.0)
+
+        assert runs == ["run"]
+        record_failure.assert_not_called()
 
     @pytest.mark.parametrize("gpu", ["NVIDIA", None], ids=["gpu", "cpu"])
     def test_skip_frame_retry_still_runs_and_its_complete_result_is_published(self, run, gpu):
@@ -1130,6 +1115,25 @@ class TestUnchangedPaths:
 
         assert_published(outcome, EXPECTED)
         assert [c["use_skip"] for c in outcome.calls] == [True, False]
+        assert _warned(outcome, "Retrying with a full decode"), outcome.warnings
+
+    @pytest.mark.parametrize("gpu", ["NVIDIA", None], ids=["gpu", "cpu"])
+    def test_a_stalled_fast_pass_is_not_rerun_with_a_full_decode(self, run, gpu):
+        """The mount is stuck: a rerun would wait out another full stall timeout."""
+        outcome = run([(STALL_KILLED, 0, STALL_WATCHDOG_LINE), (0, EXPECTED)], gpu=gpu, keyframe_gap=1.0)
+
+        assert [c["use_skip"] for c in outcome.calls] == [True]
+        if gpu:
+            assert_handed_to_cpu(outcome)
+        else:
+            assert_failed(outcome, STALL_KILLED)
+
+    def test_a_gpu_error_only_the_first_run_printed_still_hands_off(self, run):
+        outcome = run([(SELF_EXIT, 0, HWACCEL_LINE), (SELF_EXIT, 0)], gpu="NVIDIA", dv5=True)
+
+        assert outcome.tiers == ["primary", "dv-safe"]
+        assert_handed_to_cpu(outcome)
+        assert outcome.result.kind == "hwaccel"
 
     def test_gpu_partial_failure_with_unrecognised_error_hands_off_to_cpu(self, run):
         """Below the ratio the CPU gets its turn even when the error isn't a known GPU one."""

@@ -145,9 +145,12 @@ def _cases() -> dict[str, dict]:
 CASES = _cases()
 
 
-def _argv(case: dict) -> dict:
+def _argv(case: dict, *, quality: int = 4) -> dict:
     config = SimpleNamespace(
-        ffmpeg_path="/usr/bin/ffmpeg", thumbnail_quality=4, log_level=case["log_level"], ffmpeg_threads=case["threads"]
+        ffmpeg_path="/usr/bin/ffmpeg",
+        thumbnail_quality=quality,
+        log_level=case["log_level"],
+        ffmpeg_threads=case["threads"],
     )
     runner = ffmpeg_runner.create_ffmpeg_runner(
         video_file="/media/Movie (2020)/Movie.mkv",
@@ -208,6 +211,14 @@ def test_preview_argv_is_unchanged(case_id: str) -> None:
     assert _argv(CASES[case_id]) == _golden()[case_id]
 
 
+def test_the_thumbnail_quality_setting_is_the_jpeg_quality_ffmpeg_gets() -> None:
+    case_id = next(iter(sorted(CASES)))
+    expected = list(_golden()[case_id]["args"])
+    expected[expected.index("-q:v") + 1] = "7"
+
+    assert _argv(CASES[case_id], quality=7)["args"] == expected
+
+
 @pytest.mark.parametrize("device", ["cuda:0", "cuda:1"])
 def test_libplacebo_retry_after_tonemap_cuda_is_the_libplacebo_first_run(device: str) -> None:
     """The retry runs what NVIDIA ran before tonemap_cuda existed: same argv, only the chain is passed in."""
@@ -223,8 +234,8 @@ def test_libplacebo_retry_after_tonemap_cuda_is_the_libplacebo_first_run(device:
 
 
 def test_apple_videotoolbox_dv5_keeps_frames_on_the_gpu_and_opens_no_vulkan() -> None:
-    golden = _golden()[f"APPLE|None|{DV5_PATH_APPLE_VIDEOTOOLBOX}|vulkan=True|skip=False"]
-    args = golden["args"]
+    run = _argv(CASES[f"APPLE|None|{DV5_PATH_APPLE_VIDEOTOOLBOX}|vulkan=True|skip=False"])
+    args = run["args"]
     assert args[args.index("-hwaccel") + 1 : args.index("-hwaccel") + 4] == [
         "videotoolbox",
         "-hwaccel_output_format",
@@ -235,7 +246,7 @@ def test_apple_videotoolbox_dv5_keeps_frames_on_the_gpu_and_opens_no_vulkan() ->
     assert "-filter_hw_device" not in args
     assert "-skip_frame:v" not in args
     assert args[args.index("-threads:v") + 1] == "1"
-    assert golden["vk_driver_files"] is None
+    assert run["vk_driver_files"] is None
 
 
 @pytest.mark.parametrize(("gpu", "device"), DEVICES)

@@ -1,5 +1,7 @@
 """Chapter extraction at rounded video endpoints and with container HDR metadata."""
 
+import errno
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -29,10 +31,11 @@ def extraction(tmp_path, monkeypatch):
 
     factory.return_value = successful_run
 
-    def extract(start=10000, **kwargs):
-        chapters.extract_chapter_frame(
-            "movie.mkv", start, output, config, media_info=SimpleNamespace(video_tracks=[track]), **kwargs
-        )
+    def extract(start=10000, *, container_duration=None, **kwargs):
+        media = SimpleNamespace(video_tracks=[track])
+        if container_duration is not None:
+            media.general_tracks = [SimpleNamespace(duration=container_duration)]
+        chapters.extract_chapter_frame("movie.mkv", start, output, config, media_info=media, **kwargs)
 
     return track, factory, extract, successful_run, output
 
@@ -118,7 +121,8 @@ def test_endpoint_retry_does_not_repeat_zero_timestamp(extraction):
     track, factory, extract, _, _ = extraction
     track.duration = 1000
     factory.return_value = lambda **kwargs: (234, 0, "", ["No filtered frames"])
-    with pytest.raises(RuntimeError):
+    # Not "after the last video frame": the video has no frame at all.
+    with pytest.raises(RuntimeError, match="FFmpeg exit 234"):
         extract(0)
     assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == [0]
 
@@ -195,24 +199,33 @@ def test_invalid_image_does_not_trigger_endpoint_fallback(extraction):
     ],
 )
 def test_final_chapter_after_last_video_frame_is_past_end(extraction, video_duration, container_duration, start, seeks):
-    track, factory, _, _, output = extraction
+    track, factory, extract, _, _ = extraction
     track.duration = video_duration
     factory.return_value = lambda **kwargs: (234, 0, "", ["No filtered frames"])
-    media = SimpleNamespace(video_tracks=[track], general_tracks=[SimpleNamespace(duration=container_duration)])
-    config = SimpleNamespace(tonemap_algorithm="hable", ffmpeg_threads=2, thumbnail_quality=2)
     with pytest.raises(chapters.ChapterPastEndError, match="after the last video frame"):
-        chapters.extract_chapter_frame("movie.mkv", start, output, config, media_info=media)
+        extract(start, container_duration=container_duration)
     assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == seeks
 
 
-def test_no_frame_before_the_final_second_stays_a_failure(extraction):
-    track, factory, _, _, output = extraction
+@pytest.mark.parametrize(
+    ("start", "past_end"),
+    [
+        (6705400, True),  # 1.1 s before the reported end
+        (6704520, True),  # exactly the slack
+        (6704519, False),
+    ],
+)
+def test_no_frame_near_a_container_only_end_is_past_the_last_frame(extraction, start, past_end):
+    track, factory, extract, _, _ = extraction
     track.duration = None
     factory.return_value = lambda **kwargs: (234, 0, "", ["No filtered frames"])
-    media = SimpleNamespace(video_tracks=[track], general_tracks=[SimpleNamespace(duration="6706520")])
-    config = SimpleNamespace(tonemap_algorithm="hable", ffmpeg_threads=2, thumbnail_quality=2)
-    with pytest.raises(RuntimeError, match="FFmpeg exit 234"):
-        chapters.extract_chapter_frame("movie.mkv", 6705400, output, config, media_info=media)
+    expected, message = (
+        (chapters.ChapterPastEndError, "after the last video frame") if past_end else (RuntimeError, "FFmpeg exit 234")
+    )
+    with pytest.raises(expected, match=message):
+        extract(start, container_duration="6706520")
+    # Only the container has a duration, so there is no second seek.
+    assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == [start]
 
 
 # What FFmpeg prints when a seek lands past the last frame and the JPEG encoder never gets one to open with.
@@ -240,13 +253,21 @@ def test_final_chapter_1_3s_before_mediainfo_end_falls_back_to_a_real_frame(extr
     assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == [2541620, 2540620]
 
 
-def test_nothing_written_after_the_retry_too_stays_a_failure_before_the_final_second(extraction):
+def test_nothing_written_after_the_retry_either_is_past_the_last_frame(extraction):
     track, factory, extract, _, _ = extraction
     track.duration = "10000"
     factory.return_value = lambda **kwargs: (234, 0, "", _NOTHING_WRITTEN)
-    with pytest.raises(RuntimeError, match="FFmpeg exit 234"):
+    with pytest.raises(chapters.ChapterPastEndError, match="after the last video frame"):
         extract(8500)
     assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == [8500, 7500]
+
+
+def test_nothing_written_more_than_two_seconds_before_the_end_stays_a_failure(extraction):
+    _, factory, extract, _, _ = extraction
+    factory.return_value = lambda **kwargs: (234, 0, "", _NOTHING_WRITTEN)
+    with pytest.raises(RuntimeError, match="FFmpeg exit 234"):
+        extract(7999)
+    assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == [7999]
 
 
 def test_nothing_written_mid_file_is_still_a_failure(extraction):
@@ -264,3 +285,36 @@ def test_nothing_written_without_the_encoder_eof_line_is_not_taken_for_the_end(e
     with pytest.raises(RuntimeError, match="FFmpeg exit 234"):
         extract(9500)
     assert factory.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "line", "reason"),
+    [
+        (228, "Task finished with error code: -28 (No space left on device)", "No space left on device"),
+        (226, "Task finished with error code: -30 (Read-only file system)", "Read-only file system"),
+    ],
+    ids=["full", "read-only"],
+)
+def test_a_plex_folder_that_refuses_the_image_is_said_as_that(extraction, exit_code, line, reason):
+    _, factory, extract, _, _ = extraction
+    factory.return_value = lambda **kwargs: (exit_code, 0, "", [f"[out#0/image2 @ 0x1] {line}"])
+    with pytest.raises(chapters.ChapterFolderError, match=f"Plex config folder: {reason}"):
+        extract(0)
+    assert factory.call_args.kwargs["output_folder_info"].name == "the Plex config folder"
+
+
+@pytest.mark.parametrize(
+    ("error", "path", "refused"),
+    [
+        (errno.ENOSPC, None, True),
+        (errno.EROFS, "/plex/bundle/Contents/Chapters/.mpg-chapter-x", True),
+        (errno.EACCES, "/plex/bundle/Contents/Chapters/chapter1.jpg", True),
+        (errno.EACCES, "/plex/bundle", True),  # a folder on the way to the chapter folder
+        (errno.EACCES, "/media/movie.mkv", False),  # reading the video
+        (errno.EPERM, None, False),
+        (errno.ENOENT, "/plex/bundle/Contents/Chapters/chapter1.jpg", False),
+    ],
+)
+def test_only_a_write_the_chapter_folder_refused_counts_as_the_folders(error, path, refused):
+    said = chapters._refused_bundle_write(OSError(error, "nope", path), Path("/plex/bundle/Contents/Chapters"))
+    assert (said is not None) is refused
