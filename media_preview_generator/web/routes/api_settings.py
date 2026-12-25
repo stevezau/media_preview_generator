@@ -671,17 +671,18 @@ def _validate_and_coerce_settings_updates(
     # locking the user out and turning the masked sentinel into a valid
     # auth token. Treat the masked sentinel (and an empty string) as
     # "no change requested" so the existing secret survives the round
-    # trip.
+    # trip. ``null`` removes the secret: senders then use the access token.
     if "webhook_secret" in updates:
         secret = updates["webhook_secret"]
         if secret is not None and not isinstance(secret, str):
             return None, (jsonify({"error": "webhook_secret must be text"}), 400)
         # Stored without surrounding space: senders' header and ?token= values are stripped before comparing.
-        secret = (secret or "").strip()
-        if not secret or secret == "****":
+        if secret is None:
+            updates["webhook_secret"] = ""
+        elif secret.strip() in ("", "****"):
             del updates["webhook_secret"]
         else:
-            updates["webhook_secret"] = secret
+            updates["webhook_secret"] = secret.strip()
 
     # Sanitize gpu_config: must be a list of dicts with a device key.
     # Normalize: workers <= 0 forces enabled=false (contradictory state).

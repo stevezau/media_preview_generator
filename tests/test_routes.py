@@ -1885,6 +1885,23 @@ class TestSettingsAPI:
         assert resp.status_code == 200
         assert sm.get("webhook_secret") == "rotated-secret"
 
+    def test_save_settings_removes_webhook_secret_when_null(self, client):
+        """``null`` is the only way to remove a secret: senders then use the access token."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        sm = get_settings_manager()
+        sm.set("webhook_secret", "real-secret-xyz")
+
+        with patch(
+            "media_preview_generator.web.routes.api_settings._reregister_plex_webhooks_after_secret_rotation",
+            return_value=[],
+        ) as reregister:
+            resp = client.post("/api/settings", headers=_api_headers(), json={"webhook_secret": None})
+
+        assert resp.status_code == 200
+        assert not sm.get("webhook_secret")
+        reregister.assert_called_once()
+
     def test_get_settings_projects_from_media_servers(self, client):
         """GET /api/settings returns plex_url derived from media_servers[0]."""
         from media_preview_generator.web.settings_manager import get_settings_manager
