@@ -2159,7 +2159,7 @@ class TestProtocol:
         proc = subprocess.Popen(
             [sys.executable, "-c", app, helper], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0
         )
-        assert proc.stdout.readline() == b"hung\n"
+        assert b"hung\n" in proc.stdout  # reads up to that line: ONNX Runtime may print a warning of its own first
         proc.kill()
         proc.communicate(timeout=20)  # its output ends only when the helper, which shares it, is gone too
 
