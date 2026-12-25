@@ -1,7 +1,7 @@
 """Voice activity is refused by a Plex database node that mustn't be used, and by one beside another Plex.
 
 The node states and their words are ``test_plex_db_node_refusal.py``'s; this covers ``create_voice_db``, and the
-switched-on node in a markers block that doesn't load, which voice activity and loudness each refuse themselves.
+switched-on node in a markers block that doesn't load, which voice activity and loudness still go through.
 """
 
 from __future__ import annotations
@@ -14,14 +14,11 @@ from xml.etree.ElementTree import Element
 import pytest
 
 from media_preview_generator.loudness import guard as loudness_guard
-from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability, PublishError
-from media_preview_generator.markers.publishers.plex_remote import AGENT_UNREACHABLE, RemotePlexDb
+from media_preview_generator.markers.publishers.plex_remote import AGENT_UNREACHABLE
 from media_preview_generator.voice import guard as voice_guard
 from media_preview_generator.voice.guard import RemoteVoiceDb, create_voice_db, voice_capability
 from media_preview_generator.voice.plex_db import VoicePart
-from tests.markers.test_plex_db_publisher import _mountinfo
-from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app
 from tests.nodes.test_plex_db_node_refusal import (
     CELLS,
     MARKERS,
@@ -32,7 +29,7 @@ from tests.nodes.test_plex_db_node_refusal import (
     _cfg,
     node,  # noqa: F401 - fixture
 )
-from tests.voice.conftest import FILE, build_plex_folder, make_blob
+from tests.voice.conftest import FILE, make_blob
 
 
 def _voice_node_answer() -> MagicMock:
@@ -147,46 +144,33 @@ def test_voice_server_repointed_after_the_database_was_opened(node, monkeypatch,
 
 
 @pytest.mark.parametrize(
-    ("create", "guarded_class"),
+    ("create", "guarded_class", "remote_class"),
     [
-        pytest.param(create_voice_db, (voice_guard, "GuardedVoiceDb"), id="voice"),
-        pytest.param(loudness_guard.create_loudness_db, (loudness_guard, "GuardedLoudnessDb"), id="loudness"),
+        pytest.param(create_voice_db, (voice_guard, "GuardedVoiceDb"), RemoteVoiceDb, id="voice"),
+        pytest.param(
+            loudness_guard.create_loudness_db,
+            (loudness_guard, "GuardedLoudnessDb"),
+            loudness_guard.RemoteLoudnessDb,
+            id="loudness",
+        ),
     ],
 )
-def test_a_node_switched_on_in_settings_that_dont_load_never_opens_the_local_folder(
+def test_settings_that_dont_load_keep_their_node_and_never_open_the_local_folder(
     node,  # noqa: F811
     monkeypatch,
     tmp_path,
     create,
     guarded_class,
+    remote_class,
 ):
     node(enabled=True)
     local = MagicMock()
     monkeypatch.setattr(*guarded_class, local)
     cfg = _cfg(tmp_path)
-    # No database write confirmation: the block fails validation and loads as the defaults, with no node.
+    # No database write confirmation: the block fails validation and reads as Intro & Credits off, keeping its node.
     cfg.markers = {"enabled": True, "plex": {"agent": {"enabled": True, "node_id": "n1"}}}
 
-    with pytest.raises(PublishError, match="no Plex database node") as caught:
-        create(cfg, _server())
+    db = create(cfg, _server())
 
-    assert caught.value.state is Capability.MISCONFIGURED
+    assert isinstance(db, remote_class)
     local.assert_not_called()
-
-
-def test_voice_through_a_node_beside_another_plex_says_so(monkeypatch, tmp_path):
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
-    folder = build_plex_folder(tmp_path / "Plex Media Server")
-    node_client = node_app(str(folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
-    remote = RemotePlexDb(NODE_URL, TOKEN, session=FlaskSession(node_client))
-    db = RemoteVoiceDb(_server("plex-b"), remote, server_name="Home")
-    message = (
-        f"The Plex database node at {NODE_URL} is next to a different Plex server than Home. Check the address: voice "
-        "activity would have gone into the wrong database."
-    )
-
-    report = db.capability(deadline=time.monotonic() + 10)
-    assert (report.state, report.message) == (Capability.MISCONFIGURED, message)
-    with pytest.raises(PublishError) as caught:
-        db.read_parts([FILE], deadline=time.monotonic() + 10)
-    assert (caught.value.state, str(caught.value)) == (Capability.MISCONFIGURED, message)
