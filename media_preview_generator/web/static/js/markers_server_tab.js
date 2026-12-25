@@ -287,7 +287,8 @@
             rows.push(kvRow('Can show', 'Intro · credits'));
         } else {
             rows.push(kvRow('Can show', 'Intro · credits start'
-                + infoIcon('Emby before 4.11.0.14 has no credits end: Skip Credits skips to the end of the file, past any scene after the credits. On 4.11.0.14 or newer, the newest plugin sends the credits end too.')));
+                + infoIcon('Emby before 4.11.0.14 has no credits end: Skip Credits skips to the end of the file, past any scene after the credits.',
+                    '<p>On Emby 4.11.0.14 or newer, the newest plugin sends the credits end too.</p>')));
         }
         // Only a confirmed "no key": null (Emby couldn't be asked, or has no such route) shows nothing.
         if (details.intro_skip_registered === false) {

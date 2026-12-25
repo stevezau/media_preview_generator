@@ -986,7 +986,7 @@
         const issues = memberIssues(group, member);
         const label = (member.node ? nodeName(member) + ' · ' : '') + shortDeviceName(member);
         const deviceTip = nodesList().length
-            ? infoIcon('device', 'This app’s devices come first, then each node’s, labelled with the node name and its state. A device on a node that is not ready can still be picked; it gets workers once the node is ready.')
+            ? infoIcon('device', 'This app’s devices come first, then each node’s, with its name and state. You can pick a device on a node that isn’t ready. It gets workers once the node is ready.')
             : '';
         return `<div class="mrow${issues.some(i => i[0] === 'err') ? ' has-err' : issues.some(i => i[0] === 'warn') ? ' has-warn' : ''}" data-member="${escapeHtml(member.id)}" style="--c:${deviceColor(member)}">
             <div class="mrow-top">
