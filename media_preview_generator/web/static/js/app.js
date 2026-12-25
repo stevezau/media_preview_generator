@@ -3622,7 +3622,12 @@ async function reprocessJob(jobId) {
         }
         loadJobs();
         loadJobStats();
-        showToast('Job re-run started', `Job ${job.id.substring(0, 8)} is pending.`, 'success');
+        const pending = `Job ${job.id.substring(0, 8)} is pending.`;
+        if (job.processing_paused) {
+            showToast('Job re-run started', `${pending} The Pause schedule still holds it.`, 'warning');
+        } else {
+            showToast('Job re-run started', pending, 'success');
+        }
     } catch (error) {
         if (error.status === 409) {
             showToast('Can\'t re-run yet', 'The job is still running or pending.', 'warning');

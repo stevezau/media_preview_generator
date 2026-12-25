@@ -82,3 +82,22 @@ def test_every_server_offline_does_not_advise_adding_a_library() -> None:
 
 def test_an_empty_list_without_errors_says_where_to_add_a_library() -> None:
     assert NO_LIBRARIES in _library_list([], [])
+
+
+@pytest.mark.parametrize(
+    ("extra", "message", "tone"),
+    [
+        ({}, "Job abcdef12 is pending.", "success"),
+        ({"processing_paused": True}, "Job abcdef12 is pending. The Pause schedule still holds it.", "warning"),
+    ],
+)
+def test_a_rerun_says_when_the_pause_schedule_still_holds_the_job(extra: dict, message: str, tone: str) -> None:
+    snippet = f"""
+const apiPost = async () => ({json.dumps({"id": "abcdef12-0000", **extra})});
+const loadJobs = () => {{}};
+const loadJobStats = () => {{}};
+const showToast = (title, text, type) => console.log(JSON.stringify([text, type]));
+{_function("reprocessJob")}
+reprocessJob('old');
+"""
+    assert _run(snippet) == [message, tone]
