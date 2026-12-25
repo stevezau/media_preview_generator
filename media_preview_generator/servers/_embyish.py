@@ -1516,7 +1516,8 @@ class EmbyApiClient(MediaServer):
         if not cleaned:
             return None
         # Only its leading letters: how a server sorts "-", "'", "." and numbers is its own setting.
-        first = self._PASS0_LEADING_LETTERS_RE.match(cleaned.split(maxsplit=1)[0]).group()
+        letters = self._PASS0_LEADING_LETTERS_RE.match(cleaned.split(maxsplit=1)[0])
+        first = letters.group() if letters else ""
         if len(first) < 2:
             return None
         return first, is_episode
