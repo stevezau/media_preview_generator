@@ -836,7 +836,7 @@ class TestEmbyTab:
 
     @pytest.mark.parametrize("vendor", ["emby", "jellyfin"])
     @pytest.mark.parametrize("reopened", [False, True], ids=["dialog-left-open", "dialog-reopened"])
-    def test_the_status_is_checked_again_once_after_a_plugin_install(
+    def test_the_status_is_rechecked_until_the_plugin_is_in_after_an_install(
         self, authed_page: Page, app_url: str, vendor: str, reopened: bool
     ) -> None:
         server = _vendor_server(vendor, f"{vendor}-1")
@@ -846,23 +846,55 @@ class TestEmbyTab:
         _open_tab(authed_page, app_url, server)
         block = authed_page.locator("#markersStatusBlock")
         authed_page.locator("#markersInstallPluginBtn").click()
-        expect(block).to_contain_text("is restarting. Checking again in 20 s", timeout=5000)
-        captured["state"]["status"] = _status(server, "ready", "", {"plugin_version": "9.9.0.0"})
+        expect(block).to_contain_text("is restarting. Checking until it answers", timeout=5000)
+        calls_before = captured["status_calls"]
         if reopened:
-            # The new dialog reads the status itself; the old one's timer must not read it too.
+            # The new dialog reads the status itself; the old one's wait must not read it too.
             authed_page.locator("#editServerModal .btn-close").first.click()
             expect(authed_page.locator("#editServerModal")).to_be_hidden()
             authed_page.locator(f".edit-server-btn[data-id='{server['id']}']").click()
             expect(authed_page.locator("#editServerModal")).to_be_visible()
-            wait_until(authed_page, lambda: captured["status_calls"] == 2)
-        calls_before = captured["status_calls"]
+            wait_until(authed_page, lambda: captured["status_calls"] == calls_before + 1)
+            authed_page.clock.run_for(20_000)
+            settle(authed_page)
+            assert captured["status_calls"] == calls_before + 1
+            return
 
-        authed_page.clock.run_for(20_500)
+        # Still restarting at the first check, so it has to ask again.
+        authed_page.clock.run_for(3_100)
+        wait_until(authed_page, lambda: captured["status_calls"] == calls_before + 1)
         settle(authed_page)
+        captured["state"]["status"] = _status(server, "ready", "", {"plugin_version": "9.9.0.0"})
+        authed_page.clock.run_for(3_100)
 
         expect(block).to_contain_text("9.9.0.0")
         expect(authed_page.locator("#markersInstallPluginBtn")).to_have_count(0)
-        assert captured["status_calls"] == calls_before + (0 if reopened else 1)
+
+    def test_setup_health_links_the_manual_install_guide_when_the_catalog_has_no_plugin(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        server = _vendor_server("emby", "emby-1")
+        captured = _mock_server_page(
+            authed_page, server, _status(server, "needs_plugin", "Install the plugin", {"catalog_listed": True})
+        )
+        action = {"action": "install_plugin", "args": {}, "confirm": None}
+        check = {"id": "plugin_installed", "label": "Plugin", "ok": False, "severity": "critical",
+                 "current": "not installed", "recommended": "installed", "fix_action": "enable",
+                 "actions": {"enable": action}}  # fmt: skip
+        readiness = {
+            "vendor": "emby",
+            "overall_ok": False,
+            "sections": [{"id": "plugin", "title": "Plugin", "ok": False, "severity": "critical", "checks": [check]}],
+        }
+        authed_page.route("**/api/servers/*/previews-readiness", lambda route: _fulfill_json(route, readiness))
+        captured["install_answer"] = {"ok": False, "manual": True, "error": "Not in the Emby catalog"}
+        _open_tab(authed_page, app_url, server, tab="health")
+
+        authed_page.locator('#editReadinessBody button[data-direction="enable"]').click()
+
+        link = authed_page.locator("#editReadinessBody a.rd-manual-install")
+        expect(link).to_have_text("Install by hand", timeout=5000)
+        expect(link).to_have_attribute("href", re.compile(r"#emby-the-media-preview-bridge-for-emby-plugin$"))
 
     def test_needs_plugin_not_in_the_catalog_links_the_manual_install_guide(
         self, authed_page: Page, app_url: str

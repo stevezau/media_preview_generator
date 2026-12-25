@@ -643,6 +643,9 @@ function apiPost(url, data = {}, options) { return _apiCall('POST', url, data, o
 function apiPut(url, data = {}, options) { return _apiCall('PUT', url, data, options); }
 function apiDelete(url, options) { return _apiCall('DELETE', url, undefined, options); }
 
+// Offered wherever Emby's plugin catalog doesn't list the plugin, so it can't be installed from this app.
+const EMBY_MANUAL_GUIDE_URL = 'https://github.com/stevezau/media_preview_generator/blob/main/docs/guides.md#emby-the-media-preview-bridge-for-emby-plugin';
+
 // Jellyfin and Emby restart to load a plugin, usually within 30 s and slower on a busy machine.
 const PLUGIN_RESTART_DEADLINE_MS = 90000;
 const PLUGIN_RESTART_POLL_MS = 3000;
