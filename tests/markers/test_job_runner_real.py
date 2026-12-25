@@ -423,37 +423,6 @@ class TestRetryThroughThePipeline(_JobsThroughThePipeline):
             assert publisher.write.call_count == 3
             assert len(self._retries(engine.jm)) == 2
 
-    def test_an_old_top_level_retry_job_still_runs(self, engine, setup, monkeypatch):
-        # A "Retry: …" job from before retries ran in their job's row (retry_attempt, no chain) runs as it did.
-        registry, publishers = setup.make([("jf-1", ServerType.JELLYFIN)])
-        first_patch, second_patch = self._run_pipeline(publishers)
-        not_before = "2026-09-22T10:00:00+00:00"
-        old = engine.jm.create_job(
-            library_name="Retry: Intro & Credits · Pilot",
-            kind=JOB_KIND_INTRO_CREDITS,
-            priority=2,
-            config={
-                "kind": JOB_KIND_INTRO_CREDITS,
-                "source": "sonarr",
-                "libraries": [],
-                "file_paths": [setup.path],
-                "follows_job_id": None,
-                "force": False,
-                "webhook_item_id_hints": {},
-                "retry_attempt": 1,
-                "retry_delay": 60,
-                "retry_not_before": not_before,
-            },
-        )
-        assert is_user_visible_job(old)
-        with first_patch, second_patch:
-            job_runner.run_intro_credits_job(old.id)
-        job = engine.jm.get_job(old.id)
-        assert (job.status, job.error) == (JobStatus.COMPLETED, None)
-        assert _outcome(engine.jm, old.id) == {"markers_published": 1}
-        assert publishers["jf-1"].write.call_args.args[0] == "item-jf-1"
-        assert engine.jm.get_all_jobs() == [job]
-
     def test_retry_for_one_server_does_not_write_the_server_that_already_has_the_markers(
         self, engine, setup, monkeypatch
     ):

@@ -431,7 +431,7 @@ def _queue_retry(
         listed = set(paths)
         busy = any(sender_paths.get(path, path) in listed for path in waiting.get(FILE_BUSY, ()))
         delay = scaled_backoff_delay(attempt, delay_setting)
-        # A retry's own retry joins the same chain; any other job (an old top-level "Retry:" job included) heads one.
+        # A retry's own retry joins the same chain; any other job heads one.
         head_id = cfg.get("parent_job_id") or job.id
         # One live retry per parent and attempt: a second one would run the same files twice.
         with jm.retry_slot(head_id, attempt) as existing:
