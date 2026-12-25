@@ -780,7 +780,8 @@ class TestAddFlow:
             "url": "http://plex.lan:32400",
             "verify_ssl": True,
             "auth": {"method": "token", "token": "plex-token"},
-            "output": {"adapter": "plex_bundle", "plex_config_folder": "/config/plex", "frame_interval": 10},
+            # No frame_interval: the app fills in the thumbnail interval set in Settings.
+            "output": {"adapter": "plex_bundle", "plex_config_folder": "/config/plex"},
         }
         assert captured["tests"] == [expected]
         with authed_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/servers")):
@@ -839,7 +840,7 @@ class TestAddFlow:
                 route, {"ok": True, "access_token": "jf-token", "user_id": "jf-user", "server_name": "Jellyfin"}
             ),
         )
-        authed_page.add_init_script("window.open = () => null;")
+        authed_page.add_init_script("window.open = () => ({ closed: false, close() {}, location: {} });")
         open_add_server(authed_page, app_url)
         authed_page.locator('.server-type-btn[data-type="jellyfin"]').click()
         expect(authed_page.locator("#auth-quick")).to_be_checked()
@@ -981,7 +982,7 @@ class TestAddFlow:
                 },
             ),
         )
-        authed_page.add_init_script("window.open = () => null;")
+        authed_page.add_init_script("window.open = () => ({ closed: false, close() {}, location: {} });")
         open_add_server(authed_page, app_url)
         authed_page.locator('.server-type-btn[data-type="jellyfin"]').click()
         authed_page.locator("#serverUrl").fill("http://jf.lan:8096")
