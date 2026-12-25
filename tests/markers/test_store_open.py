@@ -7,7 +7,7 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.markers import store as store_mod
-from media_preview_generator.markers.store import MarkerStore, get_marker_store, reset_marker_store
+from media_preview_generator.markers.store import MarkerStore, get_marker_store
 
 
 def _database(path: str, *, schema: int | None = None) -> None:
@@ -33,13 +33,6 @@ def next_schema(monkeypatch):
     """A build one schema ahead of this one."""
     monkeypatch.setattr(store_mod, "SCHEMA_VERSION", store_mod.SCHEMA_VERSION + 1)
     return store_mod.SCHEMA_VERSION
-
-
-@pytest.fixture
-def singleton():
-    reset_marker_store()
-    yield
-    reset_marker_store()
 
 
 def test_the_next_schema_copies_the_database_beside_the_older_copy(tmp_path, monkeypatch):
@@ -109,7 +102,7 @@ def test_a_newer_database_without_a_copy_names_none(tmp_path):
     assert ".bak" not in str(refused.value)
 
 
-def test_a_damaged_database_says_to_put_a_backup_back(tmp_path, singleton, monkeypatch):
+def test_a_damaged_database_says_to_put_a_backup_back(tmp_path, monkeypatch):
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     (tmp_path / "markers.db").write_bytes(b"this is not a database, whatever its name says" * 100)
     _database(str(tmp_path / f"markers.db.pre-v{store_mod.SCHEMA_VERSION}.bak"), schema=store_mod.SCHEMA_VERSION - 1)
@@ -120,7 +113,7 @@ def test_a_damaged_database_says_to_put_a_backup_back(tmp_path, singleton, monke
     assert f"markers.db.pre-v{store_mod.SCHEMA_VERSION}.bak" in str(refused.value)
 
 
-def test_a_locked_database_is_not_reported_as_damaged(tmp_path, monkeypatch, singleton):
+def test_a_locked_database_is_not_reported_as_damaged(tmp_path, monkeypatch):
     def locked(*_args):
         raise sqlite3.OperationalError("database is locked")
 

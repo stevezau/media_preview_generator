@@ -26,12 +26,10 @@ NODE = {
 
 @pytest.fixture(autouse=True)
 def _nodes(tmp_path):
-    from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+    from media_preview_generator.web.settings_manager import get_settings_manager
 
-    reset_settings_manager()
     get_settings_manager(str(tmp_path)).set("nodes", [dict(NODE)])
     yield
-    reset_settings_manager()
 
 
 def _markers(agent: dict) -> dict:

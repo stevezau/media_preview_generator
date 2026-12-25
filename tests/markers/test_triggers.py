@@ -14,7 +14,7 @@ from media_preview_generator.loudness import job as loudness_job
 from media_preview_generator.markers import triggers
 from media_preview_generator.voice import job as voice_job
 from media_preview_generator.web.jobs import JobManager, JobStatus
-from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.markers.fakes import server_entry
 
 PLEX_CONFIRMED = {"enabled": True, "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00"}}
@@ -538,9 +538,7 @@ class TestWebhookJobPriority:
 
     @pytest.fixture
     def stored_settings(self, tmp_path):
-        reset_settings_manager()
         yield get_settings_manager(str(tmp_path / "config"))
-        reset_settings_manager()
 
     @pytest.mark.parametrize(("incoming", "expected"), [(1, 2), (2, 2), (3, 3)], ids=["high", "normal", "low"])
     def test_follow_ups_take_the_stored_incoming_priority(

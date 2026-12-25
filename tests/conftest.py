@@ -946,8 +946,7 @@ def _neutralize_real_world_calls(request, monkeypatch):
         # Replace ``detect_all_gpus`` at its source so every lazy import
         # site (``ensure_gpu_cache``, ``gpu_detection_extended`` tests)
         # picks up the stub. Patching the cache isn't enough: module-
-        # scoped reset fixtures (e.g. ``test_routes.py::_reset_singletons``
-        # → ``clear_gpu_cache``) wipe the cache before our value can be
+        # scoped reset fixtures (``_reset_app_state`` → ``clear_gpu_cache``) wipe the cache before our value can be
         # read, which sends ``ensure_gpu_cache`` back to the real ffmpeg
         # subprocess probes.
         monkeypatch.setattr(detect, "detect_all_gpus", lambda *a, **kw: [])
@@ -1249,3 +1248,35 @@ def tls_error(handshake_message: str, *, verify_message: str | None = None):
         handshake = ssl.SSLCertVerificationError(1, handshake_message)
         handshake.verify_message = verify_message
     return requests.exceptions.SSLError(MaxRetryError(None, "/", reason=Urllib3SSLError(handshake)))
+
+
+@pytest.fixture
+def start_scheduler_manager(tmp_path, monkeypatch):
+    """Factory: build and start a ScheduleManager as the global singleton; stops it after the test.
+
+    A factory rather than an instance so a test can patch the clock or timezone first.
+    """
+    from media_preview_generator.web.scheduler import ScheduleManager
+
+    config_dir = str(tmp_path / "config")
+    os.makedirs(config_dir, exist_ok=True)
+    started: list = []
+
+    def _start():
+        manager = ScheduleManager(config_dir=config_dir, run_job_callback=None)
+        # Make this the global singleton so execute_scheduled_job uses it
+        monkeypatch.setattr("media_preview_generator.web.scheduler._schedule_manager", manager)
+        manager.start()
+        started.append(manager)
+        return manager
+
+    yield _start
+
+    for manager in started:
+        manager.stop()
+
+
+@pytest.fixture
+def scheduler_manager(start_scheduler_manager):
+    """Create and start a ScheduleManager, set as global singleton, clean up after."""
+    return start_scheduler_manager()

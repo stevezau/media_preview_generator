@@ -15,7 +15,7 @@ import pytest
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
 from media_preview_generator.markers import reconcile
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.markers.models import FileIdentity, Marker, Source
 from media_preview_generator.markers.pipeline import RECHECK_AFTER
 from media_preview_generator.markers.publishers.base import (
     UNREADABLE_IN_A_ROW,
@@ -32,16 +32,9 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers import EmbyServer
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import FakeRegistry, ready_publisher, server_config, warnings_in
+from tests.markers.store_seeds import INTRO, T, _published
 
-T = MarkerType
-INTRO = Marker(T.INTRO, 10_000, 40_000, ("chapters",))
 NOW = datetime(2026, 9, 15, 12, tzinfo=UTC)
-
-
-def _published(store, server_id, item_id, path, *, markers=(INTRO,), kept=None, files=None):
-    rec = store.upsert_file(FileIdentity(path, 1, 1), duration_ms=120_000, season_key=None, is_movie=False)
-    store.set_publish_state(rec.id, server_id, item_id=item_id, markers=list(markers), status="written")
-    store.set_item_publish_state(server_id, item_id, list(markers), "written", kept_types=kept, item_files=files)
 
 
 def _registry(*configs):

@@ -22,7 +22,7 @@ from media_preview_generator.markers.store import MarkerStore, get_marker_store,
 from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.jobs import JobManager
 from media_preview_generator.web.routes import job_runner as preview_runner
-from media_preview_generator.web.settings_manager import reset_settings_manager
+from tests.markers.audio.season_helpers import episode_files
 from tests.markers.fakes import (
     CREDIT_TEXT_START_S,
     EDITOR_DURATION_MS,
@@ -30,6 +30,7 @@ from tests.markers.fakes import (
     editor_server,
     report_rows,
 )
+from tests.markers.publisher_contract_helpers import PlexItem
 from tests.plex_puts import record_pref_writes
 from tests.retry_slot_fakes import retry_slot_of
 from tests.sign_in import sign_in
@@ -176,11 +177,9 @@ def settings(monkeypatch):
 @pytest.fixture
 def engine(tmp_path, monkeypatch):
     """Real JobManager + JobGate + shared dispatcher (1 CPU worker); settings, config and GPUs stubbed."""
-    # The pool reads its worker groups from the live settings singleton first: one an earlier test left behind
-    # would rebuild this test's workers from that test's groups. JobManager rebuilds the singleton from CONFIG_DIR,
-    # so it gets an empty folder too, not the shared one earlier tests may have saved groups into.
+    # JobManager builds the settings singleton from CONFIG_DIR: an empty folder, so the pool finds no worker groups
+    # that earlier tests saved into the shared one.
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "settings"))
-    reset_settings_manager()
     reset_dispatcher()
     jm = JobManager(config_dir=str(tmp_path / "config"))
     gate = JobGate()
@@ -197,24 +196,16 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(job_runner, "_build_selected_gpus", lambda s, **kw: [])
     yield SimpleNamespace(jm=jm, gate=gate, settings=settings)
     reset_dispatcher()
-    reset_settings_manager()
 
 
 @pytest.fixture
 def show(tmp_path):
-    """``show(season, episodes)``: that many episode files of one show on disk, their paths."""
-    root = tmp_path / "media" / "tv" / "Show (2020) {tvdb-1}"
+    """``show(season, episodes)``: that many episode files of one show on disk, their paths. Adding an episode later
+    leaves the ones already there untouched."""
 
     def make(season_no: int, episodes: int) -> list[str]:
-        folder = root / f"Season {season_no:02d}"
-        folder.mkdir(parents=True, exist_ok=True)
-        paths = []
-        for e in range(1, episodes + 1):
-            p = folder / f"Show (2020) - S{season_no:02d}E{e:02d}.mkv"
-            if not p.exists():  # adding an episode later must not touch the ones already there
-                p.write_bytes(b"x" * (100 + e))
-            paths.append(str(p))
-        return paths
+        names = (f"S{season_no:02d}E{e:02d}" for e in range(1, episodes + 1))
+        return episode_files(tmp_path, "Show (2020)", *names)
 
     return make
 
@@ -271,12 +262,10 @@ def app(request):
         return
     import json
 
-    from media_preview_generator.web import settings_manager as sm_mod
     from media_preview_generator.web.app import create_app
 
     tmp_path = request.getfixturevalue("tmp_path")
     monkeypatch = request.getfixturevalue("monkeypatch")
-    sm_mod.reset_settings_manager()
     (tmp_path / "settings.json").write_text(json.dumps({"setup_complete": True}))
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
@@ -284,7 +273,6 @@ def app(request):
     flask_app.config["TESTING"] = True
     flask_app.config["WTF_CSRF_ENABLED"] = False
     yield flask_app
-    sm_mod.reset_settings_manager()
 
 
 @pytest.fixture
@@ -497,3 +485,17 @@ def _no_text_detection_check(monkeypatch, request):
     from media_preview_generator.markers.credits.textdet_helper import TextDetState
 
     monkeypatch.setattr(pipeline, "text_detection_state", lambda: TextDetState.ABSENT)
+
+
+@pytest.fixture
+def plex_item(tmp_path, monkeypatch):
+    items = []
+
+    def make(**kwargs) -> PlexItem:
+        item = PlexItem(tmp_path, monkeypatch, **kwargs)
+        items.append(item)
+        return item
+
+    yield make
+    for item in items:
+        item.store.close()

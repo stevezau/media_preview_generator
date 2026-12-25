@@ -14,15 +14,8 @@ from media_preview_generator.loudness.undo import main as undo
 from media_preview_generator.loudness.undo import restored
 from media_preview_generator.markers.publishers.base import PublishError
 from media_preview_generator.markers.publishers.plex_db import decode_extra_data, encode_extra_data
+from tests.loudness.job_helpers import _extra
 from tests.loudness.plex_fixture import BEFORE, FIELDS, PLEX_ANALYSED
-
-
-def _extra(path, stream_id):
-    conn = sqlite3.connect(path)
-    try:
-        return conn.execute("SELECT extra_data FROM media_streams WHERE id = ?", (stream_id,)).fetchone()[0]
-    finally:
-        conn.close()
 
 
 def test_restores_what_it_wrote_and_leaves_what_changed_since(db, tmp_path):

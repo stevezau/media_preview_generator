@@ -22,36 +22,7 @@ from media_preview_generator.web.scheduler import (
     execute_scheduled_job,
     get_schedule_manager,
 )
-
-
-@pytest.fixture
-def start_scheduler_manager(tmp_path, monkeypatch):
-    """Factory: build and start a ScheduleManager as the global singleton; stops it after the test.
-
-    A factory rather than an instance so a test can patch the clock or timezone first.
-    """
-    config_dir = str(tmp_path / "config")
-    os.makedirs(config_dir, exist_ok=True)
-    started: list[ScheduleManager] = []
-
-    def _start() -> ScheduleManager:
-        manager = ScheduleManager(config_dir=config_dir, run_job_callback=None)
-        # Make this the global singleton so execute_scheduled_job uses it
-        monkeypatch.setattr("media_preview_generator.web.scheduler._schedule_manager", manager)
-        manager.start()
-        started.append(manager)
-        return manager
-
-    yield _start
-
-    for manager in started:
-        manager.stop()
-
-
-@pytest.fixture
-def scheduler_manager(start_scheduler_manager):
-    """Create and start a ScheduleManager, set as global singleton, clean up after."""
-    return start_scheduler_manager()
+from tests.helpers.waiting import wait_for
 
 
 @contextmanager
@@ -965,7 +936,6 @@ class TestNextRunAfterAFire:
     def test_stored_next_run_matches_the_scheduler_when_a_cron_schedule_fires(
         self, start_scheduler_manager, monkeypatch, frozen_now: str, dst_case: str
     ):
-        import time
         from datetime import datetime, timedelta
         from zoneinfo import ZoneInfo
 
@@ -1003,12 +973,11 @@ class TestNextRunAfterAFire:
         def stored_next_run_utc() -> datetime:
             return instant(stored()["next_run"])
 
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
+        def fired_and_saved() -> bool:
             live = scheduler_manager.scheduler.get_job(sid).next_run_time
-            if callback.called and stored()["last_run"] and stored_next_run_utc() == live.astimezone(UTC):
-                break
-            time.sleep(0.05)
+            return bool(callback.called and stored()["last_run"] and stored_next_run_utc() == live.astimezone(UTC))
+
+        wait_for(fired_and_saved, what="the run to fire and its next time to be saved")
 
         callback.assert_called_once()
         assert callback.call_args.kwargs["parent_schedule_id"] == sid

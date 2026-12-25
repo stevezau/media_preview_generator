@@ -9,7 +9,9 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from ._backend import api, wait_for
+from tests.helpers.waiting import wait_for
+
+from ._backend import api
 from .conftest import accept_app_confirm
 
 _SEEDED_SERVER = {
@@ -91,7 +93,7 @@ def test_disable_enable_run_now_and_delete_from_the_schedule_row(
         jobs = api("GET", app_url, "/api/jobs?page=0").json()["jobs"]
         return [job for job in jobs if job.get("parent_schedule_id") == schedule_id]
 
-    assert wait_for(started_jobs, timeout=15), "Run now started no job"
+    wait_for(started_jobs, timeout=15, what="Run now started no job")
 
     row.get_by_role("button", name="Delete schedule").click()
     accept_app_confirm(shared_backend_page)

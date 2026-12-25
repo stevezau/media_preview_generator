@@ -18,9 +18,9 @@ from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.loudness import job
 from media_preview_generator.markers.publishers.base import CapabilityReport
 from media_preview_generator.output.plex_hash import calculate_plex_hash
-from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.results_versions import registry
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from tests.loudness.job_helpers import _add_audio_stream, _cfg, _item, _loudness_failures, _streams
 from tests.loudness.plex_fixture import FIELDS
 
 from .fake_ffmpeg import fake_ffmpeg
@@ -32,51 +32,6 @@ BATCH_TRACKS = [(1, "aac", 424000), (2, "aac", 424000)]
 _REAL_RUN_MANY = job.analyze.run_many
 
 
-@pytest.fixture
-def media(tmp_path, monkeypatch):
-    """The fixture DB's file exists on disk (under its own path via a mapping)."""
-    local = tmp_path / "media" / "Puffin Rock S01E34.mp4"
-    local.parent.mkdir()
-    local.write_bytes(b"x")
-    return str(local)
-
-
-def _cfg(local_path: str) -> ServerConfig:
-    return ServerConfig(
-        id="plex1",
-        type=ServerType.PLEX,
-        name="Plex",
-        enabled=True,
-        url="http://plex",
-        auth={},
-        libraries=[Library(id="4", name="Barn TV", remote_paths=("/data/kids",), enabled=True, kind="show")],
-        path_mappings=[{"remote_prefix": "/data/kids", "local_prefix": str(Path(local_path).parent)}],
-        loudness={"enabled": True, "library_ids": None},
-        markers={"plex": {"db_write_confirmed_at": "2026-09-29T00:00:00Z"}},
-    )
-
-
-@pytest.fixture
-def ctx(db, media):
-    conn = sqlite3.connect(db._path())
-    conn.execute(
-        "UPDATE media_parts SET hash = ?, size = ? WHERE id = 1",
-        (calculate_plex_hash(media), Path(media).stat().st_size),
-    )
-    conn.commit()
-    conn.close()
-    cfg = _cfg(media)
-    c = job.LoudnessContext(registry=MagicMock(), ffmpeg="ffmpeg")
-    c._dbs[cfg.id], c._ready[cfg.id] = db, ("", time.monotonic())
-    # No test may start FFmpeg: one that doesn't say what a measurement returns fails on either path.
-    with (
-        patch.object(job, "owners", return_value=[cfg]),
-        patch.object(job.analyze, "run_many", side_effect=AssertionError("unexpected batch measurement")),
-        patch.object(job.analyze, "run", side_effect=AssertionError("unexpected single measurement")),
-    ):
-        yield c
-
-
 def _batch_fails():
     """The batch fails, so each stream is measured on its own."""
     return patch.object(job.analyze, "run_many", side_effect=job.analyze.LoudnessError("batch failed"))
@@ -84,18 +39,6 @@ def _batch_fails():
 
 def _batch_gives(**kwargs):
     return patch.object(job.analyze, "run_many", **(kwargs or {"return_value": BATCH_FIELDS}))
-
-
-def _item(path):
-    return ProcessableItem(canonical_path=path, server_id="", title="ep")
-
-
-def _streams(db):
-    conn = sqlite3.connect(db._path())
-    try:
-        return dict(conn.execute("SELECT id, extra_data FROM media_streams WHERE stream_type_id = 2").fetchall())
-    finally:
-        conn.close()
 
 
 def test_check_sends_a_file_with_unanalysed_streams_to_a_worker(ctx, media):
@@ -410,7 +353,7 @@ def test_an_unready_database_keeps_the_file_for_the_retry_without_analysing(ctx,
 @pytest.mark.parametrize("capability_known", [False, True], ids=["first-request", "mid-job"])
 def test_a_plex_database_node_that_does_not_answer_keeps_the_file_waiting(media, capability_known):
     """A node that is restarting or unplugged is a Plex this app can't reach now: retried, never a failed file."""
-    from .test_guard import _remote_loudness_db
+    from tests.loudness.guard_fixtures import _remote_loudness_db
 
     cfg = _cfg(media)
     c = job.LoudnessContext(registry=MagicMock(), ffmpeg="ffmpeg")
@@ -719,15 +662,6 @@ def test_dispatcher_preserves_pending_publisher_details_in_callback(ctx, media, 
     finally:
         dispatcher.shutdown()
         set_file_result_callback(None, job_id="mixed")
-
-
-def _add_audio_stream(database, stream_id: int, index: int, codec: str = "aac") -> None:
-    with sqlite3.connect(database._path()) as conn:
-        conn.execute(
-            'INSERT INTO media_streams (id, stream_type_id, "index", codec, extra_data, media_part_id, media_item_id) '
-            "VALUES (?, 2, ?, ?, NULL, 1, 1)",
-            (stream_id, index, codec),
-        )
 
 
 def test_batch_progress_spans_the_batch_once_and_estimates_later_streams():
@@ -1175,22 +1109,6 @@ def test_a_node_drop_leaves_the_file_unwritten_for_the_worker_to_give_back(ctx, 
     with placed_on(Placement("n1", "NAS")), pytest.raises(NodeUnavailableError):
         job.process_item(_item(media), ctx=ctx)
     assert _streams(db) == before
-
-
-@pytest.fixture
-def health_store(tmp_path, monkeypatch):
-    from media_preview_generator.library_health import failures
-    from media_preview_generator.library_health.store import HealthStore
-
-    opened = HealthStore(str(tmp_path / "health.db"))
-    monkeypatch.setattr(failures, "default_store", lambda: opened)
-    return opened
-
-
-def _loudness_failures(store):
-    from media_preview_generator.library_health.models import Feature
-
-    return {path for feature, path in store.failures() if feature == Feature.LOUDNESS}
 
 
 def test_a_track_ffmpeg_cant_read_records_the_file_for_library_health(ctx, db, media, health_store):

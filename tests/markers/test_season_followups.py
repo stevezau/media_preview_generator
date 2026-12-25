@@ -321,7 +321,7 @@ class TestJobsStartWhileTheirCallerHoldsTheFollowUpLock:
         thread.join(timeout=5)
         assert not thread.is_alive(), "starting the job waited for FOLLOW_UP_LOCK, which its caller holds"
         (created,) = real_start.jm.get_all_jobs()
-        assert wait_for(lambda: real_start.ran == [created.id])
+        wait_for(lambda: real_start.ran == [created.id])
 
 
 class TestResumeKeepsJoinedFiles:

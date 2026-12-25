@@ -54,9 +54,8 @@ GLOBAL_SWITCHES = [
 @pytest.fixture
 def node(tmp_path):
     """The Plex database node ``n1``, as the Nodes page stores it."""
-    from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+    from media_preview_generator.web.settings_manager import get_settings_manager
 
-    reset_settings_manager()
     record = {
         "id": "n1",
         "node_uid": None,
@@ -69,7 +68,6 @@ def node(tmp_path):
     }
     get_settings_manager(str(tmp_path)).apply_changes(updates={"nodes": [record]})
     yield record
-    reset_settings_manager()
 
 
 def _plex_block(**changes) -> dict:

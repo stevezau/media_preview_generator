@@ -16,7 +16,6 @@ from media_preview_generator.web.notifications import (
     _build_library_health_not_showing_notification,
     build_active_notifications,
     is_session_only_dismissal,
-    reset_session,
 )
 
 
@@ -62,13 +61,6 @@ def runner():
     current = {"runner": _Runner()}
     with patch("media_preview_generator.library_health.runner.get_runner", side_effect=lambda: current["runner"]):
         yield current
-
-
-@pytest.fixture(autouse=True)
-def _clear_session_dismissals():
-    reset_session()
-    yield
-    reset_session()
 
 
 class TestNotShowingNotification:

@@ -27,6 +27,7 @@ from media_preview_generator.web.jobs import (
     JobProgress,
     JobStatus,
 )
+from tests.helpers.waiting import wait_for
 from tests.job_history import keep_history_days
 
 
@@ -1698,10 +1699,9 @@ class TestLiveEventsArriveInOrder:
         socketio.before_emit = kill_the_sender
 
         jm._emit_event("job_progress", {"n": 1})
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and any(t.name == "job-events" for t in threading.enumerate()):
-            time.sleep(0.01)
-        assert not any(t.name == "job-events" for t in threading.enumerate())
+        wait_for(
+            lambda: not any(t.name == "job-events" for t in threading.enumerate()), what="the job-events thread to end"
+        )
 
         jm._emit_event("job_progress", {"n": 2})
 
@@ -1715,10 +1715,9 @@ class TestLiveEventsArriveInOrder:
             jm._emit_event("job_progress", {"n": n})
         assert socketio.wait_for(20)
 
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and any(t.name == "job-events" for t in threading.enumerate()):
-            time.sleep(0.01)
-        assert not any(t.name == "job-events" for t in threading.enumerate())
+        wait_for(
+            lambda: not any(t.name == "job-events" for t in threading.enumerate()), what="the job-events thread to end"
+        )
 
         jm._emit_event("job_progress", {"n": 20})  # a later event starts a sender again
         assert socketio.wait_for(21)
@@ -1906,10 +1905,7 @@ class TestJobLogSink:
         assert sink_is_writing.wait(timeout=5)
         stopper = threading.Thread(target=sink.stop, daemon=True)
         stopper.start()
-        deadline = time.monotonic() + 5
-        while not sink._lines.qsize():  # stop()'s end marker
-            assert time.monotonic() < deadline
-            time.sleep(0.005)
+        wait_for(sink._lines.qsize, what="the end marker of stop()")
         direct = threading.Thread(target=jm.add_log, args=(job.id, "INFO - direct"), daemon=True)
         direct.start()
         direct.join(timeout=0.3)  # time to get in ahead of the held line, if nothing makes it wait

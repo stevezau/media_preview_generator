@@ -9,7 +9,9 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from ._backend import api, wait_for
+from tests.helpers.waiting import wait_for
+
+from ._backend import api
 from .conftest import accept_app_confirm
 
 
@@ -49,4 +51,5 @@ def test_cancel_button_on_the_row_cancels_a_held_job(
     assert resumed.ok, resumed.text
 
     # Resume must not revive it: the job's thread was waiting on the pause, so give it time to act on the resume.
-    assert not wait_for(lambda: status() != "cancelled", timeout=3), status()
+    with pytest.raises(AssertionError, match="Timed out"):
+        wait_for(lambda: status() != "cancelled", timeout=3)

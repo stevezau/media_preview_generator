@@ -113,7 +113,7 @@ def test_forced_marker_job_parks_then_keeps_counts_and_verify_obligations(tmp_pa
     try:
         # park_job commits the checkpoint first and only then releases the tracker and gate slot.
         assert slot_released.wait(8)
-        assert wait_for(lambda: parent.id not in dispatcher._trackers, timeout=2)
+        wait_for(lambda: parent.id not in dispatcher._trackers, timeout=2)
         assert parent.status is JobStatus.PENDING and parent.config.get("parked_checkpoint"), parent.error
         assert gate.snapshot()[0] == 0 and parent.id not in dispatcher._trackers
         assert parent.progress.processed_items == 1

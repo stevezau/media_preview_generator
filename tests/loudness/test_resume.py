@@ -20,6 +20,7 @@ from media_preview_generator.loudness.resume import CompletionLedger
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.web.jobs import Job, JobStatus
 from tests.conftest import CTIME_ONLY_CHANGES, RECORDED_SOURCE_CHANGES, change_ctime_only, change_source
+from tests.helpers.waiting import wait_for
 
 from .conftest import Lifecycle
 
@@ -462,10 +463,7 @@ def test_global_pause_between_native_resume_checks_waits_for_resume_or_cancel(
     runner.start()
     try:
         assert paused.wait(2)
-        deadline = time.monotonic() + 2
-        while gate.snapshot()[0] and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert gate.snapshot()[0] == 0, "a validation wait must not hold a start-up slot"
+        wait_for(lambda: gate.snapshot()[0] == 0, what="a validation wait to hold no start-up slot")
         assert checked == paths[:1], "no file is checked while processing is paused"
         if finish == "cancel":
             lifecycle.manager.request_cancellation(parent.id)
@@ -583,9 +581,7 @@ def test_eight_threads_stop_at_a_cancel_and_wait_out_a_pause(
             lifecycle.manager.request_cancellation(parent.id)
             hold.set()
         else:
-            deadline = time.monotonic() + 3
-            while not checked and time.monotonic() < deadline:
-                time.sleep(0.01)
+            wait_for(lambda: checked, what="the first check")
             time.sleep(0.3)
             assert 1 <= len(checked) < len(paths), "no new check starts while processing is paused"
             assert runner.is_alive()

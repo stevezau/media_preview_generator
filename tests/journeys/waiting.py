@@ -6,10 +6,6 @@ import sys
 import time
 from collections.abc import Callable
 
-from tests.helpers.waiting import wait_for
-
-__all__ = ["patch_job_runner_sleep", "wait_for"]
-
 _JOB_RUNNER = "media_preview_generator.web.routes.job_runner"
 
 

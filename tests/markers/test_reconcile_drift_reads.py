@@ -10,10 +10,10 @@ from media_preview_generator.markers.outcomes import NOT_IN_LIBRARY, ServerStatu
 from media_preview_generator.markers.publishers.base import Shown
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
+from tests.markers.publisher_contract_helpers import CREDITS_AT, INTRO_X, chapters
+from tests.markers.store_seeds import _published
 
 from .fakes import FakeRegistry, ready_publisher, server_config
-from .test_publisher_contract import CREDITS_AT, INTRO_X, chapters, plex_item  # noqa: F401 - fixture
-from .test_reconcile import _published
 
 
 def _file(tmp_path, name: str) -> str:
@@ -56,7 +56,7 @@ def test_the_publisher_can_look_up_this_servers_item_records(store, tmp_path):
     assert item_record("2") is None
 
 
-def test_an_episode_of_a_shared_file_with_no_record_and_no_markers_is_drift(plex_item):  # noqa: F811
+def test_an_episode_of_a_shared_file_with_no_record_and_no_markers_is_drift(plex_item):
     """What a write from before episodes sharing a file were all written left: the first episode only."""
     item = plex_item(versions=("1080p",))
     path = item.paths["1080p"]

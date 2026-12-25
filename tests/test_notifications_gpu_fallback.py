@@ -11,19 +11,10 @@ from media_preview_generator.web.notifications import (
     build_active_notifications,
     dismiss_session,
     is_session_only_dismissal,
-    reset_session,
 )
 from tests.bell import silence_bell_sources
 
 KEY = "/dev/dri/renderD128"
-
-
-@pytest.fixture(autouse=True)
-def _fresh():
-    """conftest resets the tracker; this also forgets the notifications dismissed for the session."""
-    reset_session()
-    yield
-    reset_session()
 
 
 def _flag(key: str = KEY, name: str = "Intel UHD Graphics 770", reason: str = "hevc not supported", n: int = 5):

@@ -3,25 +3,33 @@
 import io
 import json
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from xml.etree import ElementTree as ET
 
 import pytest
 
 from media_preview_generator import utils
-from media_preview_generator.loudness import job, measured
+from media_preview_generator.loudness import job, measured, undecodable
 from media_preview_generator.markers.publishers import plex_db as shared_db
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.results_versions import registry
 from media_preview_generator.web.jobs import Job
 from tests.audio_jobs import lifecycle as audio_lifecycle
 from tests.audio_jobs.lifecycle import AudioLifecycle, lifecycle_env, wire_audio_job
+from tests.loudness.job_helpers import FF, _cfg
 from tests.loudness.plex_fixture import FIELDS, FIX, PLEX_ITEM_TRIGGERS, db  # noqa: F401 - db is a fixture
 from tests.markers.conftest import app, client, configured_servers, seed_servers  # noqa: F401 - fixtures
+
+
+@pytest.fixture
+def fixed_identity(monkeypatch):
+    """The ffmpeg a file was remembered as undecodable with is ``job_helpers.FF``."""
+    monkeypatch.setattr(undecodable, "ffmpeg_identity", lambda _binary: FF)
 
 
 @pytest.fixture(autouse=True)
@@ -160,3 +168,43 @@ def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 crash_keeps_ledger = audio_lifecycle.crash_keeps_ledger
+
+
+@pytest.fixture
+def media(tmp_path, monkeypatch):
+    """The fixture DB's file exists on disk (under its own path via a mapping)."""
+    local = tmp_path / "media" / "Puffin Rock S01E34.mp4"
+    local.parent.mkdir()
+    local.write_bytes(b"x")
+    return str(local)
+
+
+@pytest.fixture
+def ctx(db, media):  # noqa: F811
+    conn = sqlite3.connect(db._path())
+    conn.execute(
+        "UPDATE media_parts SET hash = ?, size = ? WHERE id = 1",
+        (calculate_plex_hash(media), Path(media).stat().st_size),
+    )
+    conn.commit()
+    conn.close()
+    cfg = _cfg(media)
+    c = job.LoudnessContext(registry=MagicMock(), ffmpeg="ffmpeg")
+    c._dbs[cfg.id], c._ready[cfg.id] = db, ("", time.monotonic())
+    # No test may start FFmpeg: one that doesn't say what a measurement returns fails on either path.
+    with (
+        patch.object(job, "owners", return_value=[cfg]),
+        patch.object(job.analyze, "run_many", side_effect=AssertionError("unexpected batch measurement")),
+        patch.object(job.analyze, "run", side_effect=AssertionError("unexpected single measurement")),
+    ):
+        yield c
+
+
+@pytest.fixture
+def health_store(tmp_path, monkeypatch):
+    from media_preview_generator.library_health import failures
+    from media_preview_generator.library_health.store import HealthStore
+
+    opened = HealthStore(str(tmp_path / "health.db"))
+    monkeypatch.setattr(failures, "default_store", lambda: opened)
+    return opened

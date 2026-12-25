@@ -351,18 +351,18 @@ class TestTheWindowsEntryPoint:
             )
         entry = entry_point()
         assert entry.CONSOLE_ONLY == nodelog.SECRET_EXTRA
-        monkeypatch.setattr(entry.logging, "basicConfig", lambda **_kw: None)
-        # _log_to drops every sink first: keep the process's own, and take away only the ones it adds.
         add, sinks = logger.add, []
-        monkeypatch.setattr(entry.logger, "remove", lambda *_a: None)
-        monkeypatch.setattr(entry.logger, "add", lambda sink, **kwargs: sinks.append(add(sink, **kwargs)))
         try:
-            log_file = entry._log_to(str(node_dir))
-            me = identity.load_identity(str(node_dir))
-            logger.info("an ordinary line")
-            logger.complete()
+            with monkeypatch.context() as patched:
+                patched.setattr(entry.logging, "basicConfig", lambda **_kw: None)
+                # _log_to drops every sink first: keep the process's own, and take away only the ones it adds.
+                patched.setattr(entry.logger, "remove", lambda *_a: None)
+                patched.setattr(entry.logger, "add", lambda sink, **kwargs: sinks.append(add(sink, **kwargs)))
+                log_file = entry._log_to(str(node_dir))
+                me = identity.load_identity(str(node_dir))
+                logger.info("an ordinary line")
+                logger.complete()
         finally:
-            monkeypatch.undo()
             for sink in sinks:
                 logger.remove(sink)
         text = Path(log_file).read_text(encoding="utf-8")

@@ -31,7 +31,7 @@ class TestWorkersPanelRemoval:
 
     def test_vanished_worker_card_is_removed_by_key(self, authed_page: Page, app_url: str) -> None:
         """Worker that disappears from the snapshot (job ended, pool resize)
-        is removed from the panel. App.js:2144-2148 walks row.children and
+        is removed from the panel. `updateWorkerStatuses` walks row.children and
         removes any whose data-worker-key isn't in the current snapshot.
 
         Pin this so a regression that always-keeps-cards leaves stale rows
@@ -192,7 +192,7 @@ class TestWorkerCardPhaseRendering:
 
     def test_fallback_active_renders_cpu_fallback_badge(self, authed_page: Page, app_url: str) -> None:
         """Worker mid-CPU-fallback must show the warning badge so an op
-        scanning the panel can spot it. App.js:2199-2208 toggles the
+        scanning the panel can spot it. `_patchWorkerCard` toggles the
         d-none class on data-fallback-badge based on worker.fallback_active.
         """
         mock_dashboard_defaults(authed_page)

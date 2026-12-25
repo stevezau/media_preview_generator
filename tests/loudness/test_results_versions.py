@@ -10,15 +10,23 @@ import pytest
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job, measured, plex_db
 from media_preview_generator.loudness.plex_db import PublishError, decode_extra_data
+from media_preview_generator.loudness.undo import main as undo
 from media_preview_generator.results_versions import registry
 from tests.loudness.conftest import record_at
-from tests.loudness.plex_fixture import FIELDS
+from tests.loudness.job_helpers import (
+    MEASURED,
+    _extra,
+    _fingerprint_of_row,
+    _needed,
+    _part_hash,
+    _plex_analysed_item,
+    _run_with,
+    _streams,
+)
+from tests.loudness.plex_fixture import BEFORE, FIELDS
 from tests.retry_slot_fakes import NoLiveRetryJobManager
 
-from .test_job import _streams, ctx, media  # noqa: F401 - fixtures
-from .test_silent import MEASURED, _needed
-from .test_undecodable import _fixed_identity, _part_hash, _run_with  # noqa: F401 - fixtures
-from .test_undo import BEFORE, _extra, undo
+pytestmark = pytest.mark.usefixtures("fixed_identity")
 
 SHARED_FLASK_APP = "signed_in"
 
@@ -27,15 +35,6 @@ def read_versions(path=None):
     """Each record's results version by stream, or None when the store can't be read."""
     records = measured.read_records(path)
     return None if records is None else {key: version for key, (version, _) in records.items()}
-
-
-def _plex_analysed_item(db):
-    plex_db.write_stream(db, 11, FIELDS, deadline=1e12)
-    plex_db.write_stream(db, 12, FIELDS, deadline=1e12)
-
-
-def _fingerprint_of_row(db, stream_id):
-    return measured.fingerprint(decode_extra_data(_streams(db)[stream_id])[0])
 
 
 def test_record_and_count_older(tmp_path):
@@ -58,7 +57,7 @@ def test_record_and_count_older(tmp_path):
     assert record_at(1, "plex1", "", 1, "aac", path=store) is False
 
 
-def test_normal_job_does_not_remeasure_recorded_older_stream(ctx, db, media, monkeypatch):  # noqa: F811
+def test_normal_job_does_not_remeasure_recorded_older_stream(ctx, db, media, monkeypatch):
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
     record_at(1, "plex1", part_hash, 1, "aac", fingerprint=_fingerprint_of_row(db, 11))
@@ -66,7 +65,7 @@ def test_normal_job_does_not_remeasure_recorded_older_stream(ctx, db, media, mon
     assert _needed(ctx, media) == []
 
 
-def test_redo_older_remeasures_only_recorded_older(ctx, db, media, monkeypatch):  # noqa: F811
+def test_redo_older_remeasures_only_recorded_older(ctx, db, media, monkeypatch):
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
     record_at(1, "plex1", part_hash, 1, "aac", fingerprint=_fingerprint_of_row(db, 11))  # older
@@ -81,7 +80,7 @@ def test_redo_older_remeasures_only_recorded_older(ctx, db, media, monkeypatch):
     assert _needed(ctx, media) == []
 
 
-def test_redo_older_writes_replace_stored_and_records_current_version(ctx, db, media, monkeypatch):  # noqa: F811
+def test_redo_older_writes_replace_stored_and_records_current_version(ctx, db, media, monkeypatch):
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
     record_at(1, "plex1", part_hash, 1, "aac", fingerprint=_fingerprint_of_row(db, 11))
@@ -98,7 +97,7 @@ def test_redo_older_writes_replace_stored_and_records_current_version(ctx, db, m
     assert _needed(ctx, media) == []
 
 
-def test_what_the_app_writes_is_recorded_with_its_version_and_fingerprint(ctx, db, media):  # noqa: F811
+def test_what_the_app_writes_is_recorded_with_its_version_and_fingerprint(ctx, db, media):
     plex_db.write_stream(db, 12, FIELDS, deadline=1e12)
     db.verify_streams = MagicMock()
 
@@ -110,7 +109,7 @@ def test_what_the_app_writes_is_recorded_with_its_version_and_fingerprint(ctx, d
     }
 
 
-def test_a_row_plex_measures_again_during_a_redo_is_left_alone(ctx, db, media, monkeypatch):  # noqa: F811
+def test_a_row_plex_measures_again_during_a_redo_is_left_alone(ctx, db, media, monkeypatch):
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
     record_at(1, "plex1", part_hash, 1, "aac", fingerprint=_fingerprint_of_row(db, 11))
@@ -213,7 +212,7 @@ def test_a_retry_carries_redo_older_and_the_redo_marker(monkeypatch):
 
 
 def test_api_accepts_redo_older(client, configured_servers, monkeypatch):
-    from tests.loudness.test_api import api_headers
+    from tests.markers.conftest import api_headers
 
     calls = []
 
@@ -227,7 +226,7 @@ def test_api_accepts_redo_older(client, configured_servers, monkeypatch):
     assert calls[0]["redo_older"] is True
 
 
-def test_a_stream_plex_measured_again_is_plexs_and_its_record_is_dropped(ctx, db, media, monkeypatch):  # noqa: F811
+def test_a_stream_plex_measured_again_is_plexs_and_its_record_is_dropped(ctx, db, media, monkeypatch):
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
     record_at(1, "plex1", part_hash, 1, "aac", fingerprint=_fingerprint_of_row(db, 11))
@@ -241,7 +240,7 @@ def test_a_stream_plex_measured_again_is_plexs_and_its_record_is_dropped(ctx, db
     assert ("plex1", part_hash, 1, "aac") not in read_versions()
 
 
-def test_an_older_record_of_a_stream_no_decoder_reads_is_dropped(ctx, db, media, monkeypatch):  # noqa: F811
+def test_an_older_record_of_a_stream_no_decoder_reads_is_dropped(ctx, db, media, monkeypatch):
     from media_preview_generator.loudness import analyze
 
     _plex_analysed_item(db)

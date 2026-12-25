@@ -17,8 +17,7 @@ class TestRecordingAnIdAnotherNodeHas:
 
         manager = SettingsManager(config_dir=str(tmp_path))
         sm_mod._settings_manager = manager
-        yield manager
-        sm_mod.reset_settings_manager()
+        return manager
 
     @pytest.mark.parametrize("own", [None, "uid-own"], ids=["no-id-yet", "with-an-id"])
     def test_the_second_of_two_checks_to_finish_leaves_its_record_as_it_was(self, sm, own):

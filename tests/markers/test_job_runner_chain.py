@@ -20,7 +20,6 @@ from media_preview_generator.markers.outcomes import FILE_BUSY, NOT_IN_LIBRARY, 
 from media_preview_generator.markers.source_counts import DecidedByTally
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.web.jobs import JobManager, JobStatus
-from media_preview_generator.web.settings_manager import reset_settings_manager
 
 # The fixture replaces the module's starter, which its retries are started with.
 START_JOB = job_runner.start_intro_credits_job_async
@@ -148,7 +147,6 @@ class World:
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "settings"))
-    reset_settings_manager()
     jm = JobManager(config_dir=str(tmp_path / "config"))
     values = {"log_level": "INFO", "webhook_retry_count": 3, "webhook_retry_delay": 30}
     settings = MagicMock(processing_paused=False)
@@ -187,7 +185,6 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(job_runner, "_utcnow", lambda: datetime.now(UTC) + timedelta(days=1))
     yield world
     jm.close()
-    reset_settings_manager()
 
 
 class TestHowAChainEnds:

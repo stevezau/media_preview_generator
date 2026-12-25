@@ -25,27 +25,6 @@ import pytest
 from media_preview_generator.web.scheduler import ScheduleManager
 
 
-@pytest.fixture(autouse=True)
-def _reset_schedule_singleton():
-    import media_preview_generator.web.scheduler as sched_mod
-
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-        sched_mod._schedule_manager = None
-    yield
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-        sched_mod._schedule_manager = None
-
-
 def _make_manager(tmp_path):
     """Create a ScheduleManager scoped to tmp_path."""
     return ScheduleManager(config_dir=str(tmp_path), run_job_callback=lambda *a, **kw: None)

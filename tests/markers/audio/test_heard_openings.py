@@ -43,26 +43,17 @@ from tests.markers.audio.season_helpers import (
     SIX,
     TITLES,
     _answers,
+    _at_the_start,
     _context,
     _decide,
     _fingerprint,
     _intro,
     _know,
     _points,
-    episode_files,
 )
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _clients, _run, detector_answer
 from tests.markers.store_seeds import set_detector_run
-
-
-@pytest.fixture
-def episodes(tmp_path):
-    return functools.partial(episode_files, tmp_path, "Show (2011)")
-
-
-def _at_the_start(*numbers: int) -> dict[int, tuple[float, float] | None]:
-    return {e: (0.0, 0.0) if e in numbers else None for e in range(1, 10)}
 
 
 class TestListedOpeningHeardInTheSeason:

@@ -12,10 +12,11 @@ import subprocess
 import sys
 import time
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 
 import pytest
 
+from tests.helpers.waiting import wait_for
 from tests.nodes.conftest import NODE_ENV_VARS
 
 KEY = "wsgi-test-key-0123456789"
@@ -442,16 +443,8 @@ def _channels(server, source: str) -> list:
     return [channel for channel in list(server._map.values()) if getattr(channel, "caller", None) == source]
 
 
-def _wait_for(state: Callable[[], bool]) -> None:
-    """Wait until the server has got to ``state``: it reads on a thread of its own."""
-    deadline = time.monotonic() + 10
-    while not state():
-        assert time.monotonic() < deadline, "the server never got there"
-        time.sleep(0.01)
-
-
 def _wait_for_body(server, source: str, size: int) -> None:
-    _wait_for(lambda: any(channel.held_bytes >= size for channel in _channels(server, source)))
+    wait_for(lambda: any(channel.held_bytes >= size for channel in _channels(server, source)))
 
 
 def _half_sent(port: int, source: str) -> socket.socket:
@@ -472,7 +465,7 @@ def test_one_address_cant_hold_every_connection_the_node_takes(served):
     # 127.0.0.2 is another address on the loopback: the flood comes from it, the app's check from 127.0.0.1.
     held = [_half_sent(port, "127.0.0.2") for _ in range(25)]
     try:
-        _wait_for(lambda: len(_channels(server, "127.0.0.2")) == 5)
+        wait_for(lambda: len(_channels(server, "127.0.0.2")) == 5)
         start = time.monotonic()
         assert b" 200 " in _health_from(port, "127.0.0.1")
         assert time.monotonic() - start < 2
@@ -493,10 +486,10 @@ def test_each_address_in_an_ipv6_64_has_its_own_limit_and_the_64_a_looser_one(se
     port = server.effective_port
     held = [_half_sent(port, "127.0.0.2") for _ in range(5)]
     try:
-        _wait_for(lambda: len(_channels(server, "127.0.0.2")) == 5)
+        wait_for(lambda: len(_channels(server, "127.0.0.2")) == 5)
         assert b" 200 " in _answer_from(port, "127.0.0.3")
         held += [_half_sent(port, "127.0.0.4") for _ in range(3)]
-        _wait_for(lambda: len(_channels(server, "127.0.0.4")) == 3)
+        wait_for(lambda: len(_channels(server, "127.0.0.4")) == 3)
         assert _answer_from(port, "127.0.0.5") == b""
         assert b" 200 " in _answer_from(port, "127.0.0.1")
     finally:
@@ -526,7 +519,7 @@ def test_request_bodies_the_node_holds_before_any_key_check_have_a_budget(served
         assert b" 200 " in _answer_from(port, "127.0.0.1"), "a request within its free bytes is still read"
     finally:
         first.close()
-    _wait_for(lambda: not _channels(server, "127.0.0.2"))
+    wait_for(lambda: not _channels(server, "127.0.0.2"))
     third = _half_sent_body(port, "127.0.0.3", 120_000)
     try:
         assert not _closed_by_the_node(third), "the budget comes back once the first connection is gone"
@@ -550,7 +543,7 @@ def test_one_address_cant_hold_the_whole_request_budget(served):
         held.append(other)
         assert not _closed_by_the_node(other), "another address still has the rest of the budget"
         first.close()
-        _wait_for(lambda: not _channels(server, "127.0.0.2"))
+        wait_for(lambda: not _channels(server, "127.0.0.2"))
         again = _half_sent_body(port, "127.0.0.2", 70_000)
         held.append(again)
         assert not _closed_by_the_node(again), "its share comes back once its first connection is gone"
@@ -623,7 +616,7 @@ def test_an_address_whose_every_connection_is_busy_is_still_refused(served):
     port = server.effective_port
     held = [_half_sent(port, "127.0.0.2") for _ in range(5)]
     try:
-        _wait_for(lambda: sum(c.request is not None for c in _channels(server, "127.0.0.2")) == 5)
+        wait_for(lambda: sum(c.request is not None for c in _channels(server, "127.0.0.2")) == 5)
         assert _answer_from(port, "127.0.0.2") == b""
         assert not any(_closed_by_the_node(conn) for conn in held)
     finally:

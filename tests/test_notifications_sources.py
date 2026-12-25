@@ -29,9 +29,6 @@ BUILDERS = sorted(name for name in vars(notif) if name.startswith("_build_"))
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
     monkeypatch.setattr(notif, "_FAILING_SOURCES", set())
-    notif.reset_session()
-    yield
-    notif.reset_session()
 
 
 class TestCardIds:

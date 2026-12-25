@@ -64,19 +64,15 @@ def _group_off(*node_ids):
 
 @pytest.fixture(autouse=True)
 def _clean(tmp_path, monkeypatch):
-    from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+    from media_preview_generator.web.settings_manager import get_settings_manager
 
     # The bell also builds cards from this machine's own state (its GPUs, Vulkan, mounts, time zone): on CI, with no
     # GPU, some of those fire and add cards these tests don't count. Only the node cards are under test here.
     silence_bell_sources(monkeypatch, "_build_node_notifications")
 
-    notif.reset_session()
-    reset_settings_manager()
     # The node the cards are about is in use: a worker group has a member on it.
     get_settings_manager(str(tmp_path)).apply_changes(updates={"worker_groups": _group_on("abc123")})
     yield
-    notif.reset_session()
-    reset_settings_manager()
 
 
 def _cards(*views):
@@ -147,7 +143,7 @@ def _gpu_lost():
     h, node_id = _checked(_info(gpus=[GPU_OK]))
     h.client().rescans = [{"worker": {"gpus": [GPU_BAD], "gpu_error": None}}]
     h.registry.report_gpu_error(node_id, "cuda:0")
-    assert wait_for(lambda: h.registry.view(node_id).state == reg.STATE_GPU_LOST)
+    wait_for(lambda: h.registry.view(node_id).state == reg.STATE_GPU_LOST)
     return h, node_id
 
 

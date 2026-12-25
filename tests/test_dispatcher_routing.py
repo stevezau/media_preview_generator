@@ -40,6 +40,7 @@ from tests.dispatcher_helpers import (
     queued_items,
 )
 from tests.helpers import worker_groups as shapes
+from tests.helpers.waiting import wait_for
 
 MEDIAINFO = "media_preview_generator.processing.generator.MediaInfo"
 PROCESS = "media_preview_generator.processing.multi_server.process_canonical_path"
@@ -523,10 +524,10 @@ class TestPreviewsJob:
             assert gpu_busy.wait(timeout=10)
             if path == "/m/news.mkv":
                 tracker = dispatcher._trackers["j1"]
-                deadline = time.monotonic() + 10
-                while not ("/m/arrival.mkv" in tracker.requirements or cpu_ran.is_set()):
-                    assert time.monotonic() < deadline, "arrival.mkv was never queued"
-                    time.sleep(0.01)
+                wait_for(
+                    lambda: "/m/arrival.mkv" in tracker.requirements or cpu_ran.is_set(),
+                    what="arrival.mkv to be queued",
+                )
 
         def run(path, device):
             if path == "/m/dune.mkv":
@@ -573,10 +574,9 @@ class TestPreviewsJob:
                 return
             gpu_busy.set()
             assert news_ran.wait(timeout=10)
-            deadline = time.monotonic() + 10
-            while "/m/arrival.mkv" not in dispatchers[0]._trackers["j1"].requirements:
-                assert time.monotonic() < deadline, "arrival.mkv was never queued"
-                time.sleep(0.01)
+            wait_for(
+                lambda: "/m/arrival.mkv" in dispatchers[0]._trackers["j1"].requirements, what="arrival.mkv to be queued"
+            )
             ran_while_the_gpu_stayed.extend(ran_on_the_cpu)
             pool.workers[0]._pending_removal = True  # removed from Settings while arrival.mkv waits for it
 

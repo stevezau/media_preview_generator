@@ -6,7 +6,6 @@ import signal
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -23,8 +22,8 @@ from media_preview_generator.processing.generator import (
 )
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.jobs import JobManager, JobStatus
-from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.conftest import _ms, _pi
+from tests.helpers.waiting import wait_for
 
 JOB_ID = "job-1"
 
@@ -139,17 +138,7 @@ def app(tmp_path, monkeypatch):
     )
     monkeypatch.setenv("CONFIG_DIR", str(config_dir))
     monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    reset_settings_manager()
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    yield create_app(config_dir=str(config_dir))
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        if jobs_mod._job_manager is not None:
-            jobs_mod._job_manager.close()
-        jobs_mod._job_manager = None
+    return create_app(config_dir=str(config_dir))
 
 
 class TestPreviewJobRunnerWhileShuttingDown:
@@ -175,10 +164,7 @@ class TestPreviewJobRunnerWhileShuttingDown:
             job = jm.create_job(library_name="Movies", config={"webhook_retry_count": 2})
             _start_job_async(job.id, None)
             # Taking the id out of the in-flight set is the runner's last step, after it has handled the result.
-            deadline = time.monotonic() + 10
-            while job.id in admission._inflight_jobs and time.monotonic() < deadline:
-                time.sleep(0.02)
-            assert job.id not in admission._inflight_jobs, "the runner did not finish"
+            wait_for(lambda: job.id not in admission._inflight_jobs, what="the runner to finish")
 
             assert ran
             assert jm.get_file_results(job.id) == []
@@ -308,10 +294,7 @@ class TestShutdownHooks:
         try:
             assert child.stdout.readline() == "ready\n"
             child.send_signal(signal.SIGTERM)
-            deadline = time.monotonic() + 5
-            while not marker.exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            assert marker.exists()
+            wait_for(marker.exists, what="the marker file")
             assert child.poll() is None  # still waiting to exit, as gunicorn's worker does
         finally:
             child.kill()

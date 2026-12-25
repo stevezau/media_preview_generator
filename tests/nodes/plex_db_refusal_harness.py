@@ -48,9 +48,8 @@ MARKERS = {
 @pytest.fixture
 def node(tmp_path):
     """Store the node record; ``node(enabled=...)`` sets the one cell under test."""
-    from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+    from media_preview_generator.web.settings_manager import get_settings_manager
 
-    reset_settings_manager()
     sm = get_settings_manager(str(tmp_path))
 
     def configure(*, enabled: bool, held: str | None = None) -> None:
@@ -62,7 +61,6 @@ def node(tmp_path):
     registry = MagicMock()
     set_registry(registry)
     yield configure
-    reset_settings_manager()
 
 
 # (enabled, the registry's hold) -> the refusal's badge state, or None when the node is used.
@@ -105,14 +103,13 @@ REPOINTED = "This server's Plex database node was changed in Edit → Connection
 
 @pytest.fixture
 def held(tmp_path, monkeypatch):
-    from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+    from media_preview_generator.web.settings_manager import get_settings_manager
 
     monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
     folder = tmp_path / "Plex Media Server"
     _make_db(folder, journal_mode="wal")
     node_client = node_app(str(folder), node_uid="uid-1", mountinfo_path=_mountinfo(tmp_path)).test_client()
     record = _record(node_uid="uid-1", url=NODE_URL, key=TOKEN, name="Plex box", path_mappings=[])
-    reset_settings_manager()
     sm = get_settings_manager(str(tmp_path / "app"))
     sm.set("nodes", [record])
     sm.set("media_servers", [{"id": "plex-1", "type": "plex", "server_identity": "plex-a", "markers": MARKERS}])
@@ -136,4 +133,3 @@ def held(tmp_path, monkeypatch):
     publisher = PlexMarkerPublisher(server, config, settings, db=db, ui_details=False)
     yield harness, config, publisher, session
     harness.registry.stop()
-    reset_settings_manager()

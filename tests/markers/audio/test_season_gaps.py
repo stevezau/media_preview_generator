@@ -10,17 +10,16 @@ import pytest
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import season
 from tests.markers.audio.helpers import Audio
-from tests.markers.audio.test_heard_openings import (
+from tests.markers.audio.season_helpers import (
     SIX,
     _at_the_start,
     _context,
     _fingerprint,
     _points,
-    episodes,  # noqa: F401 - fixture
 )
 
 
-def test_a_sibling_whose_row_moved_during_the_run_is_judged_as_having_no_intro(store, episodes):  # noqa: F811
+def test_a_sibling_whose_row_moved_during_the_run_is_judged_as_having_no_intro(store, episodes):
     paths = episodes(*SIX)
     points = _points(_at_the_start(1, 2, 3))
     _fingerprint(store, paths, points)

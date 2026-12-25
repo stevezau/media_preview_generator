@@ -10,7 +10,6 @@ from media_preview_generator.web.notifications import (
     NVIDIA_DRIVER_MISSING_ID,
     _build_nvidia_driver_missing_notification,
     build_active_notifications,
-    reset_session,
 )
 from tests.bell import silence_bell_sources
 
@@ -19,11 +18,8 @@ VULKAN_CARD = {"id": "vulkan_software_fallback", "severity": "warning", "title":
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
-    reset_session()
     silence_bell_sources(monkeypatch, "_build_nvidia_driver_missing_notification")
     monkeypatch.setattr(notif_mod, "_build_vulkan_software_fallback_notification", lambda: dict(VULKAN_CARD))
-    yield
-    reset_session()
 
 
 def _container(monkeypatch, tmp_path, *, control_node: bool, smi: str | None) -> None:

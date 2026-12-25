@@ -468,7 +468,7 @@ class TestANodeRecreatedWithANewKeyMidJob:
         for worker in workers:
             worker.start()
         tasks_table = apps["old"].extensions[node_app.EXTENSION].tasks
-        assert wait_for(lambda: tasks_table.busy() >= 2, timeout=5.0)
+        wait_for(lambda: tasks_table.busy() >= 2, timeout=5.0)
         answering["app"] = apps["new"]  # recreated: the same address, a new key, none of the old tasks
         for worker in workers:
             worker.join(10)
@@ -556,9 +556,9 @@ class TestAPlexDatabaseNodeSwappedAtItsAddress:
 
         assert _served(machines["b"][1]) == []
         assert get_registry().plex_db_hold("n1") is not None  # its work waits while it is checked again, at once
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and "reports a new id" not in _refusal(get_registry(), "n1"):
-            time.sleep(0.02)
+        wait_for(
+            lambda: "reports a new id" in _refusal(get_registry(), "n1"), what="the node to be held for its new id"
+        )
         # It has another id, and nothing ties it to the server's Plex: held until its key is typed again.
         assert "reports a new id" in _refusal(get_registry(), "n1")
 

@@ -124,7 +124,7 @@ class TestReadersShare:
         writing, writer_errors = _in_thread(writer)
         lock = plex_db._db_lock(db)
         try:
-            assert wait_for(lambda: lock._writers_waiting > 0, timeout=5)
+            wait_for(lambda: lock._writers_waiting > 0, timeout=5)
             late, late_errors = _in_thread(late_reader)
             time.sleep(0.2)
             assert order == []

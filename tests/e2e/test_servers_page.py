@@ -7,9 +7,10 @@ import pytest
 import requests
 from playwright.sync_api import Page, expect
 
+from tests.e2e._server_modal import _mock_api, _open_edit, _server, _tab
+
 from ._helpers import expect_modal_shown, open_add_server, watch_modal_shown
 from ._mocks import _fulfill_json, mock_servers_list, mock_servers_refresh_libraries
-from .test_server_modal_redesign import _mock_api, _open_edit, _server, _tab
 
 pytestmark = pytest.mark.e2e
 

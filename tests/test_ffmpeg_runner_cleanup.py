@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
-from tests.test_ffmpeg_runner_progress_decode import _runner_kwargs
+from tests.helpers.ffmpeg_runs import _runner_kwargs
 
 
 class TestFfmpegRunnerCleanup:

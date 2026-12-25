@@ -52,9 +52,7 @@ def detection(monkeypatch):
     monkeypatch.setattr(_helpers, "_gpu_no_answer", "")
     monkeypatch.setattr(_helpers, "_gpu_retry_running", False)
     monkeypatch.setattr(_helpers, "_gpu_last_found", [])
-    _helpers.clear_gpu_cache()
-    yield Detection(monkeypatch)
-    _helpers.clear_gpu_cache()
+    return Detection(monkeypatch)
 
 
 @pytest.mark.parametrize("system", ["Linux", "Darwin"])

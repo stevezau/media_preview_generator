@@ -175,10 +175,10 @@ def _checked(client, node_id):
     A check still running when it is asked (the one adding the node starts) would answer it instead, so that one
     finishes first.
     """
-    assert wait_for(lambda: not _row(client, node_id)["checking"])
+    wait_for(lambda: not _row(client, node_id)["checking"])
     resp = client.post(f"/api/nodes/{node_id}/check")
     assert resp.status_code == 202, resp.get_json()
-    assert wait_for(lambda: not _row(client, node_id)["checking"])
+    wait_for(lambda: not _row(client, node_id)["checking"])
     return _row(client, node_id)
 
 
@@ -640,7 +640,7 @@ class TestCheckNow:
 
     def test_check_now_of_a_node_that_does_not_answer_answers_at_once(self, client, real_gaps):
         node_id = _add(client).get_json()["id"]
-        assert wait_for(lambda: not _row(client, node_id)["checking"])
+        wait_for(lambda: not _row(client, node_id)["checking"])
         real_gaps("http://nuc:9494").info_answer = NodeUnreachableError("http://nuc:9494 didn't answer: ConnectTimeout")
 
         started = time.monotonic()
@@ -652,7 +652,7 @@ class TestCheckNow:
         assert resp.status_code == 202 and resp.get_json()["checking"] is True
         assert _row(client, node_id)["checking"] is True
         reg.get_registry().stop()
-        assert wait_for(lambda: not _row(client, node_id)["checking"])
+        wait_for(lambda: not _row(client, node_id)["checking"])
         assert _row(client, node_id)["state"] == "offline"
 
     def test_check_all_checks_every_turned_on_node_once_in_the_background(self, client, nodes):
@@ -661,7 +661,7 @@ class TestCheckNow:
             nodes(f"http://{name}:9494").info_answer = _info(uid=uid)
             ids[name] = _add(client, name=name, url=f"http://{name}:9494").get_json()["id"]
         assert client.put(f"/api/nodes/{ids['old']}", json={"enabled": False}).status_code == 200
-        assert wait_for(lambda: not any(row["checking"] for row in _rows(client)))
+        wait_for(lambda: not any(row["checking"] for row in _rows(client)))
         release, asked = threading.Event(), []
         for name in ids:
             fake = nodes(f"http://{name}:9494")
@@ -680,7 +680,7 @@ class TestCheckNow:
         assert (resp.status_code, again.status_code, body["app_version"]) == (202, 202, APP_VERSION)
         assert {row["name"]: row["checking"] for row in body["nodes"]} == {"nuc": True, "pc": True, "old": False}
         release.set()
-        assert wait_for(lambda: not any(row["checking"] for row in _rows(client)))
+        wait_for(lambda: not any(row["checking"] for row in _rows(client)))
         assert sorted(asked) == ["nuc", "pc"]
         assert {row["name"]: row["state"] for row in _rows(client)} == {
             "nuc": "ready",
@@ -1138,11 +1138,11 @@ class TestHealthAndLog:
         assert card()["to_fix"] == {"must_fix": 1, "recommended": 0}
 
     @pytest.fixture
-    def app_in_sydney(self, monkeypatch):
-        monkeypatch.setenv("TZ", "Australia/Sydney")
-        time.tzset()
-        yield
-        monkeypatch.undo()
+    def app_in_sydney(self):
+        with pytest.MonkeyPatch.context() as zone:
+            zone.setenv("TZ", "Australia/Sydney")
+            time.tzset()
+            yield
         time.tzset()
 
     def test_log_lines(self, client, nodes, app_in_sydney):
@@ -1492,7 +1492,7 @@ class TestTheSameMachineAddedTwice:
         second = _add(client, name="nuc by ip", url="http://10.0.0.5:9494").get_json()["id"]
         registry = reg.get_registry()
         # Adding a node checks it in the background: let those checks end before the machine starts answering.
-        assert wait_for(lambda: not any(row["checking"] for row in _rows(client)))
+        wait_for(lambda: not any(row["checking"] for row in _rows(client)))
         for url in ("http://nuc:9494", "http://10.0.0.5:9494"):
             nodes(url).info_answer = _info(uid="the-one-machine")
         # One at a time, so the first record is the one that claims the machine's id.

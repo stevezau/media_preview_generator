@@ -3,18 +3,11 @@
 import pytest
 
 from media_preview_generator.results_versions import actions, registry, report, state
-from media_preview_generator.web.notifications import RESULTS_VERSIONS_ID, build_active_notifications, reset_session
+from media_preview_generator.web.notifications import RESULTS_VERSIONS_ID, build_active_notifications
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 SINCE = "2026-12-07T10:00:00+00:00"
 KEYS = ("previews", "chapter_thumbnails", "intro_credits", "loudness")
-
-
-@pytest.fixture(autouse=True)
-def _clean_session():
-    reset_session()
-    yield
-    reset_session()
 
 
 def _seed(offers):

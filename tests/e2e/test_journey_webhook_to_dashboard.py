@@ -10,7 +10,9 @@ from urllib.parse import quote
 
 import pytest
 
-from ._backend import api, wait_for
+from tests.helpers.waiting import wait_for
+
+from ._backend import api
 from ._helpers import _WEBHOOK_SERVERS
 
 
@@ -26,7 +28,7 @@ def _post_sonarr_webhook(app_url: str, file_path: str, series_title: str = "Test
     assert response.ok, response.text
 
 
-def _job_id_for(app_url: str, webhook_path: str, timeout: float) -> str | None:
+def _job_id_for(app_url: str, webhook_path: str, timeout: float) -> str:
     """The id of the job made for ``webhook_path``, once there is one."""
 
     def find() -> str | None:
@@ -36,7 +38,7 @@ def _job_id_for(app_url: str, webhook_path: str, timeout: float) -> str | None:
                 return job["id"]
         return None
 
-    return wait_for(find, timeout=timeout)
+    return wait_for(find, timeout=timeout, what=f"a job for {webhook_path}")
 
 
 @pytest.mark.e2e
@@ -55,8 +57,11 @@ class TestWebhookCreatesJob:
         webhook_path = "/data/TV/Test Series/S01E02.mkv"
         _post_sonarr_webhook(app_url, webhook_path)
 
-        pending = wait_for(lambda: api("GET", app_url, "/api/webhooks/pending").json().get("pending"), timeout=5)
-        assert pending, "the webhook queued no pending batch"
+        pending = wait_for(
+            lambda: api("GET", app_url, "/api/webhooks/pending").json().get("pending"),
+            timeout=5,
+            what="a pending batch",
+        )
         assert pending[0]["file_count"] == 1, pending
         assert pending[0]["source"] == "sonarr", pending
 
@@ -64,7 +69,6 @@ class TestWebhookCreatesJob:
         assert fired.status_code in (200, 202), fired.text
 
         job_id = _job_id_for(app_url, webhook_path, timeout=15)
-        assert job_id, "fire-now made no job for the webhook's path"
 
         # The file isn't on disk, so the job ends or arms a retry on the same row, which goes back to pending: waiting
         # for an end status alone can miss it.
@@ -75,7 +79,7 @@ class TestWebhookCreatesJob:
             )
             return bool(retry_armed) or job.get("status") in ("completed", "failed", "cancelled")
 
-        assert wait_for(settled), f"job {job_id} neither ended nor armed a retry"
+        wait_for(settled, what=lambda: f"job {job_id} neither ended nor armed a retry")
 
     @pytest.mark.parametrize("shared_backend_app", [{"media_servers": _WEBHOOK_SERVERS}], indirect=True)
     def test_natural_debounce_fires_without_explicit_fire_now(
@@ -87,4 +91,4 @@ class TestWebhookCreatesJob:
         _post_sonarr_webhook(app_url, webhook_path, series_title="Show Two")
 
         # The seeded webhook_delay is 1 s.
-        assert _job_id_for(app_url, webhook_path, timeout=8), "the debounce timer never made a job"
+        _job_id_for(app_url, webhook_path, timeout=8)

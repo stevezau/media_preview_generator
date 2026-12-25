@@ -12,7 +12,6 @@ from media_preview_generator.loudness.job import LOUDNESS_KIND
 from media_preview_generator.markers.job_runner import start_intro_credits_job_async
 from media_preview_generator.web.jobs import JobStatus, get_job_manager
 from media_preview_generator.web.routes.job_runner import _start_job_async
-from media_preview_generator.web.settings_manager import reset_settings_manager
 
 STARTS = {
     "previews": ("previews", _start_job_async),
@@ -24,14 +23,8 @@ THREAD = "media_preview_generator.jobs.admission.threading.Thread"
 
 @pytest.fixture(autouse=True)
 def _jobs(tmp_path, monkeypatch):
-    import media_preview_generator.web.jobs as jobs_module
-
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
-    reset_settings_manager()
-    monkeypatch.setattr(jobs_module, "_job_manager", None)
     monkeypatch.setattr(admission, "_inflight_jobs", set())
-    yield
-    reset_settings_manager()
 
 
 def _job(kind: str):

@@ -1262,12 +1262,7 @@ class TestResolveFrameInterval:
 
     @pytest.fixture(autouse=True)
     def _isolate(self, tmp_path, monkeypatch):
-        from media_preview_generator.web.settings_manager import reset_settings_manager
-
         monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
-        reset_settings_manager()
-        yield
-        reset_settings_manager()
 
     def test_returns_the_global_interval(self):
         from media_preview_generator.web.settings_manager import get_settings_manager

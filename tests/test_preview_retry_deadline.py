@@ -10,8 +10,6 @@ import pytest
 from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.routes import job_runner
 
-from .journeys.test_journey_startup_gate import app  # noqa: F401
-
 NOW = datetime(2026, 10, 6, 1, 0, tzinfo=UTC)
 
 
@@ -180,7 +178,7 @@ def _waiting_chain(manager, scheduled_at: datetime):
     return head, child
 
 
-def test_a_pause_that_moves_the_retry_moves_the_visible_jobs_countdown(app, monkeypatch):  # noqa: F811
+def test_a_pause_that_moves_the_retry_moves_the_visible_jobs_countdown(job_runner_app, monkeypatch):
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     manager = get_job_manager()
@@ -208,7 +206,7 @@ def test_a_pause_that_moves_the_retry_moves_the_visible_jobs_countdown(app, monk
 
     monkeypatch.setattr(job_runner, "datetime", Ticking)
     with (
-        app.app_context(),
+        job_runner_app.app_context(),
         patch("time.sleep", side_effect=sleep),
         patch("media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}),
     ):
@@ -218,7 +216,7 @@ def test_a_pause_that_moves_the_retry_moves_the_visible_jobs_countdown(app, monk
     assert head_etas[-1] == entry.config["scheduled_at"]
 
 
-def test_a_due_retry_waiting_to_start_says_so_on_the_visible_job(app, monkeypatch):  # noqa: F811
+def test_a_due_retry_waiting_to_start_says_so_on_the_visible_job(job_runner_app, monkeypatch):
     from media_preview_generator.web.job_gate import format_wait_message, get_job_gate
     from media_preview_generator.web.jobs import JobStatus
 
@@ -245,7 +243,7 @@ def test_a_due_retry_waiting_to_start_says_so_on_the_visible_job(app, monkeypatc
     monkeypatch.setattr(manager, "upsert_retry_chain_job", spy)
     monkeypatch.setattr(gate, "acquire", busy_then_free)
     with (
-        app.app_context(),
+        job_runner_app.app_context(),
         patch("media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}),
     ):
         job_runner._start_job_async(entry.id, entry.config)

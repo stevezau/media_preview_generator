@@ -32,3 +32,19 @@ def assert_webhook_queued(response, kind: str, canonical: str) -> None:
     job = get_job_manager().get_job(body["job_id"])
     assert job is not None, body
     assert job.config["webhook_paths"] == [canonical], job.config
+
+
+def source_payload(source: str, path: str = "/data/show/one.mkv", *, test: bool = False) -> dict:
+    """The body ``source`` posts for a new file at ``path``, or for its test button."""
+    if test:
+        return {"event": "test.ping"} if source == "plex" else {"eventType": "Test"}
+    if source == "radarr":
+        return {"eventType": "Download", "movie": {"title": "Movie"}, "movieFile": {"path": path}}
+    if source in ("sonarr", "sportarr"):
+        return {"eventType": "Download", "series": {"title": "Show"}, "episodeFile": {"path": path}}
+    if source == "plex":
+        return {
+            "event": "library.new",
+            "Metadata": {"ratingKey": "42", "type": "movie", "title": "Movie", "Media": [{"Part": [{"file": path}]}]},
+        }
+    return {"file_path": path}

@@ -19,7 +19,7 @@ from media_preview_generator.web.job_gate import reset_job_gate
 from media_preview_generator.web.jobs import JobStatus, get_job_manager
 from media_preview_generator.web.routes import job_runner
 from media_preview_generator.web.routes.job_runner import _start_job_async
-from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+from media_preview_generator.web.settings_manager import get_settings_manager
 
 RUN = "media_preview_generator.jobs.orchestrator.run_processing"
 _SERVERS = [
@@ -58,19 +58,10 @@ _SERVERS = [
 ]
 
 
-def _reset_jobs() -> None:
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    reset_job_gate()
-
-
 @pytest.fixture()
 def app(tmp_path, monkeypatch):
     monkeypatch.setattr("media_preview_generator.jobs.group_runtime.admission_capacity", lambda kind: None)
-    reset_settings_manager()
-    _reset_jobs()
+    reset_job_gate()
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     plex_folder = tmp_path / "plex_cfg"
@@ -92,12 +83,10 @@ def app(tmp_path, monkeypatch):
     (config_dir / "auth.json").write_text(json.dumps({"token": "test-token-12345678"}))
     monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
     monkeypatch.setenv("CONFIG_DIR", str(config_dir))
-    reset_settings_manager()
     flask_app = create_app(config_dir=str(config_dir))
     with flask_app.app_context():
         yield flask_app
-    _reset_jobs()
-    reset_settings_manager()
+    reset_job_gate()
 
 
 @contextmanager

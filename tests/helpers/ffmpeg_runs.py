@@ -7,6 +7,7 @@ import subprocess
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from loguru import logger
@@ -401,3 +402,30 @@ UNKNOWN_AUDIO_CODEC = (
     "(Audio: none (av3a / 0x61337661), 48000 Hz, 6 channels, 384 kb/s): unknown codec"
 )
 NO_DECODER_EXIT = 234
+
+
+def _runner_kwargs(tmp_path):
+    """Minimal kwargs to instantiate the runner — only the bits the SUT touches."""
+    config = SimpleNamespace(
+        ffmpeg_path="/usr/bin/ffmpeg",
+        plex_bif_frame_interval=10,
+        thumbnail_quality=4,
+        log_level="INFO",
+        ffmpeg_threads=1,
+    )
+    return dict(
+        video_file="/fake/source.mkv",
+        output_folder=str(tmp_path),
+        gpu=None,
+        gpu_device_path=None,
+        config=config,
+        progress_callback=None,
+        ffmpeg_threads_override=None,
+        cancel_check=None,
+        pause_check=None,
+        path_kind="sdr",
+        libplacebo_vf=None,
+        base_scale="scale=w=320:h=240:force_original_aspect_ratio=decrease",
+        fps_filter="fps=fps=0.1:round=up:start_time=0",
+        hdr10_zscale_chain="",
+    )

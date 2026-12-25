@@ -5,8 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.servers.loudness_readiness import loudness_readiness_section
-
-from .test_settings import _cfg
+from tests.loudness.server_configs import _cfg
 
 
 @pytest.mark.parametrize("block", [{}, {"enabled": False}])

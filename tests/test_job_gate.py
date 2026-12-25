@@ -6,19 +6,13 @@ import time
 import pytest
 
 from media_preview_generator.web.jobs import PRIORITY_HIGH, PRIORITY_LOW, PRIORITY_NORMAL
+from tests.helpers.waiting import wait_for
 
 
 def _gate(make_gate, poll_s):
     gate = make_gate(1)
     gate._POLL_SECONDS = poll_s
     return gate
-
-
-def _wait_until(condition, timeout_s: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout_s
-    while not condition():
-        assert time.monotonic() < deadline, "timed out waiting for the gate"
-        time.sleep(0.005)
 
 
 @pytest.fixture
@@ -113,14 +107,14 @@ class TestJobGateOnWait:
         threads = []
         for name, priority in [("low", PRIORITY_LOW), ("normal-1", PRIORITY_NORMAL), ("high", PRIORITY_HIGH)]:
             threads.append(start(wait_for_slot, name, priority))
-            _wait_until(lambda n=len(threads): gate.snapshot()[1] == n)
+            wait_for(lambda n=len(threads): gate.snapshot()[1] == n)
         threads.append(start(wait_for_slot, "normal-2", PRIORITY_NORMAL))
-        _wait_until(lambda: gate.snapshot()[1] == 4)
+        wait_for(lambda: gate.snapshot()[1] == 4)
 
         # Each release settles the slot of the job admitted before it: the first holder, then each waiter in turn.
         for count in range(1, 5):
             gate.release()
-            _wait_until(lambda n=count: len(admitted) == n)
+            wait_for(lambda n=count: len(admitted) == n)
         for thread in threads:
             thread.join(timeout=5)
 
@@ -136,9 +130,9 @@ class TestJobGateOnWait:
             results[name] = gate.acquire(PRIORITY_NORMAL, cancel_check=cancel_check, on_wait=lambda *_: None)
 
         first = start(wait_for_slot, "first", lambda: cancel_first.is_set() or stop.is_set())
-        _wait_until(lambda: gate.snapshot()[1] == 1)
+        wait_for(lambda: gate.snapshot()[1] == 1)
         second = start(wait_for_slot, "second", stop.is_set)
-        _wait_until(lambda: gate.snapshot()[1] == 2)
+        wait_for(lambda: gate.snapshot()[1] == 2)
 
         cancel_first.set()
         first.join(timeout=5)

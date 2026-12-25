@@ -9,11 +9,11 @@ from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import Audio, season_spec
-from tests.markers.audio.test_season_returning_titles import (
+from tests.markers.audio.season_helpers import (  # noqa: F401 - fixtures
     _episode_points,
-    _fingerprint,
+    _fingerprint_seasons,
     _publish,
-    show,  # noqa: F401 - fixture
+    show,
 )
 from tests.markers.pipeline_helpers import _ctx, _registry
 
@@ -26,7 +26,7 @@ def test_an_opening_the_other_seasons_completed_takes_a_worker_only_to_read_fram
 ):
     s1, s2, s3 = show(1), show(2), show(3)
     with Audio(points=_episode_points) as audio:
-        _fingerprint(store, s1, s2)
+        _fingerprint_seasons(store, s1, s2)
         assert _publish(store, s3[0])[0] == (0, 31)
         rec = store.get_file(s3[0])
         if listed_elsewhere:
