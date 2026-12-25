@@ -97,6 +97,9 @@ REQUEST_BYTES_PER_CALLER = REQUEST_BYTES_BUDGET // 4
 # in the image s6 kills the node sooner, 3 s after the SIGTERM (see tasks.STOP_TELL_WAIT_S).
 SHUTDOWN_WAIT_S = 5.0
 STOP_POLL_S = 0.2
+# Windows only (None elsewhere). Without it another program there can bind the port this node listens on, with the
+# SO_REUSEADDR that waitress itself sets, and answer the app in the node's place.
+_SO_EXCLUSIVEADDRUSE = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
 
 
 def _setup_logging() -> None:
@@ -302,6 +305,32 @@ class QueueDepthWarnings(logging.Filter):
             return True
 
 
+def _exclusive_sockets(host: str, port: int) -> list[socket.socket]:
+    """Sockets no other program can bind beside, one per address ``host`` names (as waitress would bind them itself).
+
+    The option can't be added to a server waitress has made: it binds in its constructor.
+
+    Raises:
+        OSError: An address can't be bound (most often: the port is taken).
+    """
+    sockets: list[socket.socket] = []
+    try:
+        for family, socktype, proto, _, address in socket.getaddrinfo(
+            host.strip("[]"), port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP, flags=socket.AI_PASSIVE
+        ):
+            listener = socket.socket(family, socktype, proto)
+            sockets.append(listener)
+            if family == socket.AF_INET6:
+                listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            listener.setsockopt(socket.SOL_SOCKET, _SO_EXCLUSIVEADDRUSE, 1)
+            listener.bind(address)
+    except OSError:
+        for listener in sockets:
+            listener.close()
+        raise
+    return sockets
+
+
 def create_node_server(app: Any, *, host: str, port: int, threads: int, ident: str = "mpg-node") -> Any:
     """The waitress server for a node app, with the limits that keep slow or oversized requests from tying it up.
 
@@ -330,11 +359,13 @@ def create_node_server(app: Any, *, host: str, port: int, threads: int, ident: s
         # The Plex database role leaves some of them free for the requests that never wait on Plex (plex_db.py).
         config[SERVER_THREADS] = threads
     listen_map: dict = {}
+    listen: dict[str, Any] = {"host": host, "port": port}
+    if _SO_EXCLUSIVEADDRUSE is not None:
+        listen = {"sockets": _exclusive_sockets(host, port)}
     server = create_server(
         app,
         map=listen_map,
-        host=host,
-        port=port,
+        **listen,
         threads=threads,
         channel_timeout=CHANNEL_TIMEOUT_S,
         connection_limit=CONNECTION_LIMIT if USE_POLL else SELECT_CONNECTION_LIMIT,

@@ -307,6 +307,46 @@ def test_a_node_listens_on_agent_port_when_node_port_isnt_set(monkeypatch):
     assert wsgi._port(wsgi._parse([]).port) == 9602
 
 
+@pytest.fixture
+def windows_sockets(monkeypatch):
+    """The node binds its own sockets, as on Windows. SO_EXCLUSIVEADDRUSE exists only there, so another on/off socket
+    option stands in for it."""
+    from media_preview_generator.nodes.server import wsgi
+
+    monkeypatch.setattr(wsgi, "_SO_EXCLUSIVEADDRUSE", socket.SO_KEEPALIVE)
+
+
+def test_on_windows_the_node_listens_on_a_socket_no_other_program_can_share(windows_sockets):
+    import threading
+
+    from media_preview_generator.nodes.server import wsgi
+
+    def app(environ, start_response):
+        start_response("200 OK", [("Content-Type", "text/plain")])
+        return [b"here"]
+
+    server = wsgi.create_node_server(app, host="127.0.0.1", port=0, threads=1)
+    serving = threading.Thread(target=server.run, daemon=True)
+    serving.start()
+    try:
+        assert server.socket.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+        url = f"http://127.0.0.1:{server.effective_port}/"
+        with urllib.request.urlopen(url, timeout=10) as response:  # nosec B310
+            assert response.read() == b"here"
+    finally:
+        server.close()
+
+
+def test_on_windows_a_taken_port_is_refused_like_anywhere_else(windows_sockets):
+    from media_preview_generator.nodes.server import wsgi
+
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        with pytest.raises(OSError):
+            wsgi.create_node_server(lambda *a: [], host="127.0.0.1", port=other.getsockname()[1], threads=1)
+
+
 def test_the_node_server_refuses_an_oversized_chunked_body_before_buffering_it():
     import threading
 
