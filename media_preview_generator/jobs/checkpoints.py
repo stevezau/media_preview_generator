@@ -15,13 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from ..processing.types import ProcessableItem
+from ..utils import _fsync_dir
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
-
-
-def _old_drop_count(value: object) -> bool:
-    """A ``node_drops`` entry as builds before the node names wrote it: how many times the file was dropped."""
-    return type(value) is int and value >= 0
 
 
 def _drop_names(value: object) -> bool:
@@ -54,7 +50,7 @@ def _validate_accounting(snapshot: dict) -> None:
         raise ValueError("Invalid checkpoint node failures")
     drops = state.get("node_drops", {})
     if not isinstance(drops, dict) or any(
-        not isinstance(path, str) or not (_old_drop_count(names) or _drop_names(names)) for path, names in drops.items()
+        not isinstance(path, str) or not _drop_names(names) for path, names in drops.items()
     ):
         raise ValueError("Invalid checkpoint node tries")
     starts = state.get("node_start_failures", {})
@@ -152,11 +148,7 @@ def write_checkpoint(config_dir: str | Path, job_id: str, snapshot: dict, *, boo
             os.fsync(output.fileno())
         os.replace(temporary, directory / reference)
         temporary = None
-        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        _fsync_dir(str(directory))
     finally:
         if temporary is not None:
             Path(temporary).unlink(missing_ok=True)
@@ -173,14 +165,8 @@ def read_checkpoint(config_dir: str | Path, job_id: str, reference: str) -> dict
         raise ValueError("Checkpoint belongs to another job or format")
     checkpoint_items(payload)
     _validate_accounting(payload)
-    if not isinstance(payload.get("state"), dict) or not isinstance(payload.get("bookkeeping", {}), dict):
-        raise ValueError("Invalid checkpoint accounting")
-    drops = payload["state"].get("node_drops")
-    if isinstance(drops, dict):
-        # An earlier build counted drops without naming the node: each counted drop keeps its place, unnamed.
-        payload["state"]["node_drops"] = {
-            path: [""] * names if _old_drop_count(names) else names for path, names in drops.items()
-        }
+    if not isinstance(payload.get("bookkeeping", {}), dict):
+        raise ValueError("Invalid checkpoint bookkeeping")
     return payload
 
 

@@ -4,38 +4,57 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from loguru import logger
 
 if TYPE_CHECKING:
+    from ..config import Config
+    from ..web.jobs import JobManager
     from .node_members import NodeHardware
+    from .worker import WorkerPool
 
 _capacity_changed = threading.Event()
 
 
-def current_group_policy(config=None) -> tuple[list[dict] | None, int | None]:
+def current_group_policy(config: Config | None = None) -> tuple[list[dict] | None, int | None]:
     """Read saved groups and their revision together; legacy callers return None."""
-    from contextlib import nullcontext
-
     from ..web.settings_manager import peek_settings_manager
 
     settings = peek_settings_manager()
     if settings is not None:
-        locked = getattr(settings, "locked", None)
-        with locked() if callable(locked) else nullcontext():
+        with settings.locked():
             groups = settings.get("worker_groups")
             if isinstance(groups, list):
-                revision = getattr(settings, "worker_groups_revision", 0)
-                return groups, revision if type(revision) is int else 0
+                return groups, settings.worker_groups_revision
     groups = getattr(config, "worker_groups", None)
     return (groups, None) if isinstance(groups, list) else (None, None)
 
 
-def current_groups(config=None) -> list[dict] | None:
+def current_groups(config: Config | None = None) -> list[dict] | None:
     """Prefer persisted live application policy to a job's stale config snapshot."""
     return current_group_policy(config)[0]
+
+
+def initial_pool_sizes(config: Config, selected_gpus: list) -> dict[str, int]:
+    """``WorkerPool``'s worker counts for a new pool: none when there are worker groups to size it.
+
+    Sizing it by count and then applying the groups would replace every worker at once, shifting the numbers the job
+    log names them by. The caller applies the groups (:func:`refresh_worker_groups`).
+
+    Args:
+        config: The job's config (``gpu_threads``, ``cpu_threads``, ``worker_groups``).
+        selected_gpus: ``(gpu_type, device, info)`` tuples for the enabled GPUs.
+    """
+    if current_groups(config) is not None:
+        return {"gpu_workers": 0, "cpu_workers": 0}
+    return {
+        # A configured GPU that is absent right now leaves gpu_threads above 0 with nothing to run it on.
+        "gpu_workers": int(getattr(config, "gpu_threads", 0) or 0) if selected_gpus else 0,
+        "cpu_workers": int(getattr(config, "cpu_threads", 0) or 0),
+    }
 
 
 def capacity_for_groups(
@@ -85,7 +104,7 @@ def capacity_for_groups(
 
         try:
             note_work_waiting({g["node"] for g in compatible})
-        except Exception as exc:  # noqa: BLE001 - only brings a check forward; the capacity answer stands
+        except Exception as exc:  # only brings a check forward; the capacity answer stands
             logger.debug("Couldn't bring the next check of nodes forward: {}", exc)
     return {
         "configured": sum(g["count"] for g in compatible),
@@ -123,7 +142,7 @@ def admission_capacity(kind: str) -> int | None:
     return runtime_capacity(kind)["open"]
 
 
-def mark_admission_wait(manager, job_id: str, kind: str) -> None:
+def mark_admission_wait(manager: JobManager, job_id: str, kind: str) -> None:
     """Explain worker-capacity admission separately from the start-up slot limit."""
     label = {
         "loudness": "loudness",
@@ -140,7 +159,7 @@ def mark_admission_wait(manager, job_id: str, kind: str) -> None:
         manager.update_progress(parent_id, current_item=message)
 
 
-def admission_options(manager, job_id: str, kind: str | None) -> dict:
+def admission_options(manager: JobManager, job_id: str, kind: str | None) -> dict:
     """Carry a runner's kind and visible resource wait into the start-up gate."""
     if kind is None:
         return {}
@@ -154,31 +173,28 @@ def admission_options(manager, job_id: str, kind: str | None) -> dict:
     return options
 
 
-def refresh_worker_groups(pool, config=None, selected_gpus: list | None = None, *, force: bool = False) -> bool:
+def refresh_worker_groups(
+    pool: WorkerPool, config: Config | None = None, selected_gpus: list | None = None, *, force: bool = False
+) -> bool:
     """Reconcile current policy and time; periodic calls do no hardware discovery.
 
     Settings saves and initializers supply a fresh detected selection. The
     dispatch loop only reevaluates cached hardware and current policy, at most
     once per second, unless the node registry changed since the last refresh
     (a node going offline or coming back) while a member uses a node. Returns
-    False for a legacy, ungrouped harness.
+    False for a pool without worker groups.
     """
     from .node_members import registry_revision
 
     now = time.monotonic()
     if not force and config is None and selected_gpus is None and pool._policies is None:
         return False
-    uses_nodes = any(policy.get("node") for policy in (getattr(pool, "_policies", None) or {}).values())
+    uses_nodes = any(policy.get("node") for policy in (pool._policies or {}).values())
     # Only read the registry when a member uses a node: its revision syncs from settings, and this runs on every
     # dispatch pass.
     node_revision = registry_revision() if uses_nodes else None
-    nodes_changed = uses_nodes and node_revision != getattr(pool, "_node_revision", None)
-    if (
-        not force
-        and selected_gpus is None
-        and not nodes_changed
-        and now - getattr(pool, "_group_refresh_at", -10.0) < 1
-    ):
+    nodes_changed = uses_nodes and node_revision != pool._node_revision
+    if not force and selected_gpus is None and not nodes_changed and now - pool._group_refresh_at < 1:
         return pool._policies is not None
     groups, revision = current_group_policy(config)
     if groups is None:
@@ -187,7 +203,7 @@ def refresh_worker_groups(pool, config=None, selected_gpus: list | None = None, 
     pool._group_refresh_at = now
     if node_revision is None:
         # Policies that just gained a node member: the revision the reconcile read the registry at.
-        node_revision = getattr(getattr(pool, "_node_hardware", None), "revision", None)
+        node_revision = pool._node_hardware.revision
     pool._node_revision = node_revision
     return True
 
@@ -199,9 +215,7 @@ def wake_group_runtime() -> None:
     _capacity_changed.set()
     dispatcher = get_dispatcher()
     if dispatcher is not None:
-        dispatcher.worker_pool._group_refresh_at = -10.0
-        dispatcher._has_work.set()
-        dispatcher._worker_done.set()
+        dispatcher.wake()
 
 
 def _opening_text(opening: object) -> str:
@@ -238,10 +252,18 @@ def capacity_wait_message(capacity: dict) -> str:
         if not opening:
             return "Waiting for worker availability"
         return f"Waiting for worker availability until {_opening_text(opening)}"
-    return "Waiting for worker configuration: add or enable a compatible worker group"
+    if reason == "configuration":
+        return "Waiting for worker configuration: add or enable a compatible worker group"
+    return "Waiting for worker availability"
 
 
-def wait_for_capacity(manager, job_id: str, kind: str, cancel_check, pause_check=None) -> bool:
+def wait_for_capacity(
+    manager: JobManager,
+    job_id: str,
+    kind: str,
+    cancel_check: Callable[[], bool],
+    pause_check: Callable[[], bool] | None = None,
+) -> bool:
     """Wait before admission without creating workers, retry attempts or large queues."""
     last = None
     while not cancel_check():

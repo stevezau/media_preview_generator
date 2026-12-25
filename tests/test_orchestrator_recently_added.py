@@ -51,7 +51,12 @@ def scan(monkeypatch):
     order: list[str] = []
     dispatch = MagicMock(side_effect=lambda items, **kw: order.append("dispatch") or {"generated": len(items)})
     monkeypatch.setattr(orchestrator, "_dispatch_processable_items", dispatch)
-    return SimpleNamespace(listed=listed, dispatch=dispatch, order=order, lookback=seen_lookback)
+    loudness, voice = MagicMock(return_value=[]), MagicMock(return_value=[])
+    monkeypatch.setattr(orchestrator, "_queue_loudness_follow_up", loudness)
+    monkeypatch.setattr(orchestrator, "_queue_voice_follow_up", voice)
+    return SimpleNamespace(
+        listed=listed, dispatch=dispatch, order=order, lookback=seen_lookback, loudness=loudness, voice=voice
+    )
 
 
 def _run(**kwargs):
@@ -71,77 +76,108 @@ def test_the_listed_files_get_their_follow_ups_before_the_dispatch(scan, pin):
     assert counts == {"generated": len(listed)}
 
 
-LOUDNESS_FOLLOW_UP = "media_preview_generator.jobs.orchestrator._queue_loudness_follow_up"
-
-
 def _all_listed(scan):
     return scan.listed["plex-1"] + scan.listed["emby-1"]
 
 
-def test_by_default_both_follow_up_kinds_are_queued(scan):
-    with (
-        patch(FOLLOW_UPS, return_value=["ic-1"]) as intro,
-        patch(LOUDNESS_FOLLOW_UP, return_value=["ld-1"]) as loudness,
-    ):
+def test_by_default_all_follow_up_kinds_are_queued(scan):
+    with patch(FOLLOW_UPS, return_value=["ic-1"]) as intro:
         _run()
     intro.assert_called_once_with(preview_job_id="ra-1", items=_all_listed(scan), source="recently_added", pin=None)
-    loudness.assert_called_once_with("ra-1", _all_listed(scan), None, source="recently_added")
+    for audio in (scan.loudness, scan.voice):
+        audio.assert_called_once_with("ra-1", _all_listed(scan), None, source="recently_added")
 
 
 @pytest.mark.parametrize(
-    ("kinds", "intro_queued", "loudness_queued"),
-    [(["intro_credits"], True, False), (["loudness"], False, True), (["intro_credits", "loudness"], True, True), ([], False, False)],
-)  # fmt: skip
-def test_only_the_requested_follow_up_kinds_are_queued(scan, kinds, intro_queued, loudness_queued):
-    with (
-        patch(FOLLOW_UPS, return_value=["ic-1"]) as intro,
-        patch(LOUDNESS_FOLLOW_UP, return_value=["ld-1"]) as loudness,
-    ):
+    "kinds",
+    [["intro_credits"], ["loudness"], ["voice"], ["intro_credits", "loudness", "voice"], []],
+    ids=["intro-only", "loudness-only", "voice-only", "all", "none"],
+)
+def test_only_the_requested_follow_up_kinds_are_queued(scan, kinds):
+    with patch(FOLLOW_UPS, return_value=["ic-1"]) as intro:
         _run(follow_up_kinds=kinds)
     expected_intro = [call(preview_job_id="ra-1", items=_all_listed(scan), source="recently_added", pin=None)]
-    expected_loudness = [call("ra-1", _all_listed(scan), None, source="recently_added")]
-    assert intro.call_args_list == (expected_intro if intro_queued else [])
-    assert loudness.call_args_list == (expected_loudness if loudness_queued else [])
+    expected_audio = [call("ra-1", _all_listed(scan), None, source="recently_added")]
+    assert intro.call_args_list == (expected_intro if "intro_credits" in kinds else [])
+    assert scan.loudness.call_args_list == (expected_audio if "loudness" in kinds else [])
+    assert scan.voice.call_args_list == (expected_audio if "voice" in kinds else [])
     assert scan.dispatch.call_count == 1
     assert [item for _cfg, item in scan.dispatch.call_args.args[0]] == _all_listed(scan)
     assert scan.dispatch.call_args.kwargs["job_id"] == "ra-1"
 
 
+@pytest.mark.parametrize(
+    ("ticked", "queued"),
+    [(None, {"loudness", "voice"}), (["loudness"], {"loudness"}), (["voice"], {"voice"}), ([], set())],
+    ids=["no-ticks-saved", "loudness-only", "voice-only", "nothing-ticked"],
+)
+def test_the_dispatch_queues_only_the_follow_up_kinds_the_schedule_ticked(ticked, queued):
+    """The dispatch queues audio follow-ups too: it must honour the ticks the scan saved on its job."""
+    config = {"source": "scheduled_recently_added"}
+    if ticked is not None:
+        config["follow_up_kinds"] = ticked
+    preview = SimpleNamespace(kind="previews", config=config)
+    dispatcher = MagicMock()
+    dispatcher.submit_items.return_value.completed = 1
+    with (
+        patch("media_preview_generator.web.jobs.get_job_manager") as manager,
+        patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=dispatcher),
+        patch.object(orchestrator, "refresh_worker_groups"),
+        patch("media_preview_generator.markers.triggers._submit_loudness_follow_up", return_value=["l"]) as loudness,
+        patch("media_preview_generator.markers.triggers._submit_voice_follow_up", return_value=["v"]) as voice,
+    ):
+        manager.return_value.get_job.return_value = preview
+        orchestrator._dispatch_processable_items(
+            [(None, ProcessableItem("/media/a.mkv", "plex-1"))],
+            config=SimpleNamespace(),
+            registry=MagicMock(),
+            selected_gpus=[],
+            job_id="ra-1",
+        )
+
+    called = {name for name, submit in (("loudness", loudness), ("voice", voice)) if submit.called}
+    assert called == queued
+
+
 def test_without_previews_the_scan_only_lists_and_queues_its_follow_ups(scan):
+    scan.loudness.return_value = ["ld-1"]
+    scan.voice.return_value = ["va-1"]
     messages: list[str] = []
     sink = orchestrator.logger.add(messages.append, format="{message}", level="INFO")
     try:
-        with (
-            patch(FOLLOW_UPS, return_value=["ic-1", "ic-2"]) as intro,
-            patch(LOUDNESS_FOLLOW_UP, return_value=["ld-1"]) as loudness,
-        ):
-            counts = _run(follow_up_kinds=["intro_credits", "loudness"], make_previews=False)
+        with patch(FOLLOW_UPS, return_value=["ic-1", "ic-2"]) as intro:
+            counts = _run(follow_up_kinds=["intro_credits", "loudness", "voice"], make_previews=False)
     finally:
         orchestrator.logger.remove(sink)
 
     intro.assert_called_once_with(preview_job_id="ra-1", items=_all_listed(scan), source="recently_added", pin=None)
-    loudness.assert_called_once_with("ra-1", _all_listed(scan), None, source="recently_added")
+    for audio in (scan.loudness, scan.voice):
+        audio.assert_called_once_with("ra-1", _all_listed(scan), None, source="recently_added")
     scan.dispatch.assert_not_called()
     assert all(count == 0 for count in counts.values())
     assert [m.strip() for m in messages if "previews are off" in m] == [
-        "Recently added scan found 2 new file(s); previews are off, so it only added Intro & Credits (2), Plex loudness (1)."
+        "Recently added scan found 2 new file(s); previews are off, so it only added Intro & Credits (2), "
+        "Plex loudness (1), Plex voice activity (1)."
     ]
 
 
 @pytest.mark.parametrize(
-    ("intro_ids", "loudness_ids", "said"),
+    ("intro_ids", "loudness_ids", "voice_ids", "said"),
     [
-        ([], ["ld-1"], "Plex loudness (1)"),
-        (["ic-1"], [], "Intro & Credits (1)"),
-        ([], [], "nothing"),
+        ([], ["ld-1"], [], "Plex loudness (1)"),
+        ([], [], ["va-1"], "Plex voice activity (1)"),
+        (["ic-1"], [], [], "Intro & Credits (1)"),
+        ([], [], [], "nothing"),
     ],
 )
-def test_the_list_only_log_names_only_what_was_actually_queued(scan, intro_ids, loudness_ids, said):
+def test_the_list_only_log_names_only_what_was_actually_queued(scan, intro_ids, loudness_ids, voice_ids, said):
+    scan.loudness.return_value = loudness_ids
+    scan.voice.return_value = voice_ids
     messages: list[str] = []
     sink = orchestrator.logger.add(messages.append, format="{message}", level="INFO")
     try:
-        with patch(FOLLOW_UPS, return_value=intro_ids), patch(LOUDNESS_FOLLOW_UP, return_value=loudness_ids):
-            _run(follow_up_kinds=["intro_credits", "loudness"], make_previews=False)
+        with patch(FOLLOW_UPS, return_value=intro_ids):
+            _run(follow_up_kinds=["intro_credits", "loudness", "voice"], make_previews=False)
     finally:
         orchestrator.logger.remove(sink)
 
@@ -153,10 +189,11 @@ def test_the_list_only_log_names_only_what_was_actually_queued(scan, intro_ids, 
 def test_without_previews_an_empty_window_queues_nothing(scan):
     scan.listed["plex-1"].clear()
     scan.listed["emby-1"].clear()
-    with patch(FOLLOW_UPS) as intro, patch(LOUDNESS_FOLLOW_UP) as loudness:
-        counts = _run(follow_up_kinds=["intro_credits", "loudness"], make_previews=False)
+    with patch(FOLLOW_UPS) as intro:
+        counts = _run(follow_up_kinds=["intro_credits", "loudness", "voice"], make_previews=False)
     intro.assert_not_called()
-    loudness.assert_not_called()
+    scan.loudness.assert_not_called()
+    scan.voice.assert_not_called()
     scan.dispatch.assert_not_called()
     assert all(count == 0 for count in counts.values())
 
@@ -261,3 +298,24 @@ def test_markers_follow_ups_publish_where_each_files_previews_do(tmp_path, monke
     assert jobs[("/media/tv/S/a.mkv",)].get("server_id") is None
     assert jobs[("/media/tv/S2/b.mkv",)]["server_id"] == "emby-1"
     assert all(cfg["follows_job_id"] == preview.id and cfg["source"] == "recently_added" for cfg in jobs.values())
+
+
+@pytest.mark.parametrize("broken", ["intro_credits", "loudness"])
+def test_one_follow_up_that_cannot_be_queued_does_not_skip_the_others(monkeypatch, broken):
+    from media_preview_generator.markers import triggers
+
+    def queue(kind):
+        def call(*args, **kwargs):
+            if kind == broken:
+                raise ValueError("boom")
+            return [f"{kind}-job"]
+
+        return call
+
+    monkeypatch.setattr(triggers, "submit_follow_ups", queue("intro_credits"))
+    monkeypatch.setattr(orchestrator, "_queue_loudness_follow_up", queue("loudness"))
+    monkeypatch.setattr(orchestrator, "_queue_voice_follow_up", queue("voice"))
+
+    queued = orchestrator._queue_intro_credits_follow_ups("job", [ProcessableItem("/media/a.mkv", "plex")], None)
+
+    assert queued == {kind: [f"{kind}-job"] for kind in ("intro_credits", "loudness", "voice") if kind != broken}

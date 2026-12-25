@@ -1,10 +1,8 @@
-"""Cross-path consistency for worker row labels.
+"""The formats of the label helpers in ``jobs.worker_naming``.
 
-Three independent paths produce rows for the dashboard's Workers panel
-and they used to drift into different label formats — visible to the
-user as the panel shape flipping between mid-job and idle states.
-This module locks the contract: every path delegates to
-``jobs/worker_naming.py``.
+The names each path puts on a row are checked where the rows are built:
+``tests/test_worker_group_nodes.py::TestWorkerStatuses`` (while a job runs) and
+``tests/test_worker_groups_nodes_api.py::TestIdleWorkers`` (while nothing does).
 """
 
 from __future__ import annotations
@@ -30,7 +28,7 @@ class TestFriendlyDeviceLabel:
         assert friendly_device_label(info, "/dev/dri/renderD128", "INTEL") == "Intel UHD Graphics 770"
 
     def test_amd_radeon_label(self):
-        info = {"name": "Advanced Micro Devices [Radeon RX 7900 XT]"}
+        info = {"name": "Advanced Micro Devices, Inc. [AMD/ATI] Navi 31 [Radeon RX 7900 XT] (rev c8)"}
         assert friendly_device_label(info, "/dev/dri/renderD129", "AMD") == "AMD Radeon RX 7900 XT"
 
     def test_missing_name_falls_back_to_device_path(self):
@@ -38,12 +36,6 @@ class TestFriendlyDeviceLabel:
 
     def test_missing_everything_falls_back_to_GPU(self):
         assert friendly_device_label({}, None, None) == "GPU"
-
-    def test_simple_namespace_input_works(self):
-        from types import SimpleNamespace
-
-        info = SimpleNamespace(name="NVIDIA GeForce RTX 4090")
-        assert friendly_device_label(info, "cuda:0", "NVIDIA") == "NVIDIA GeForce RTX 4090"
 
 
 class TestWorkerLabels:

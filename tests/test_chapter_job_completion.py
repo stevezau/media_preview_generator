@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from media_preview_generator.jobs.orchestrator import count_successes, merge_chain_publishers_best_per_path
+from media_preview_generator.jobs.orchestrator import merge_chain_publishers_best_per_path
 from media_preview_generator.web.jobs import JobManager, JobStatus
-from media_preview_generator.web.routes.job_runner import _chapter_completion_warning, _classify_job_completion
+from media_preview_generator.web.routes.job_runner import _chapter_completion_warning
 
 
 @pytest.mark.parametrize(
@@ -20,36 +20,15 @@ from media_preview_generator.web.routes.job_runner import _chapter_completion_wa
         ("skipped_output_exists", True, None),
     ],
 )
-def test_direct_completion_preserves_success_and_warns_for_incomplete_chapters(
-    tmp_path, status, include_pending, phrase
-):
-    publishers = [{"server_id": "plex", "counts": {status: 1}}]
-    warning = _chapter_completion_warning(publishers, include_pending=include_pending)
+def test_completion_warns_only_for_incomplete_chapters(status, include_pending, phrase):
+    warning = _chapter_completion_warning(
+        [{"server_id": "plex", "counts": {status: 1}}], include_pending=include_pending
+    )
+
     if phrase is None:
         assert warning is None
-        return
-    assert phrase in warning
-    tally = {"generated": 1}
-    assert count_successes(tally) == 1
-    assert (
-        _classify_job_completion(
-            failures=[],
-            outcome=tally,
-            is_retry=False,
-            retry_paths=[],
-            spawned_retry_id=None,
-            total_paths=1,
-            resolved_count=1,
-        )
-        == "warning"
-    )
-    manager = JobManager(config_dir=str(tmp_path))
-    job = manager.create_job(library_name="Movies")
-    manager.set_job_outcome(job.id, tally)
-    completed = manager.complete_job(job.id, warning=warning)
-    assert completed.status is JobStatus.COMPLETED
-    assert completed.error == warning
-    assert completed.progress.outcome == tally
+    else:
+        assert phrase in warning
 
 
 @pytest.mark.parametrize("final_status", ["published_chapters_failed", "published", "skipped_output_exists"])

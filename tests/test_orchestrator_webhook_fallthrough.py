@@ -65,7 +65,7 @@ class TestRunProcessingRefusesMalformedWebhook:
     fast path the bug actually hit) or
     ``_run_plex_full_scan_phase`` (the legacy single-Plex path)."""
 
-    def _malformed_config(self, tmp_path=None):
+    def _malformed_config(self, tmp_path):
         """Webhook-origin job with no paths — the exact shape a
         revived job had.
 
@@ -82,10 +82,10 @@ class TestRunProcessingRefusesMalformedWebhook:
             plex_library_ids=None,
             gpu_threads=0,
             cpu_threads=1,
-            working_tmp_folder="/tmp/test-orchestrator-fallthrough-nonexistent",
+            working_tmp_folder=str(tmp_path / "work"),
         )
 
-    def test_refuses_before_multi_server_full_scan(self, loguru_caplog):
+    def test_refuses_before_multi_server_full_scan(self, tmp_path, loguru_caplog):
         """The exact regression path: multi-server install + revived
         webhook job → must NOT call ``_run_full_scan_multi_server``.
 
@@ -94,7 +94,7 @@ class TestRunProcessingRefusesMalformedWebhook:
         webhook job didn't process). A silent return would technically
         prevent the runaway scan but leave the operator confused.
         """
-        config = self._malformed_config()
+        config = self._malformed_config(tmp_path)
         with (
             patch("media_preview_generator.jobs.orchestrator._run_full_scan_multi_server") as mock_multi,
             patch("media_preview_generator.jobs.orchestrator._run_plex_full_scan_phase") as mock_legacy,
@@ -120,10 +120,10 @@ class TestRunProcessingRefusesMalformedWebhook:
         # leave the test passing while operators lose the source attribution.
         assert "'sonarr'" in logged, logged
 
-    def test_refuses_before_legacy_plex_full_scan(self, loguru_caplog):
+    def test_refuses_before_legacy_plex_full_scan(self, tmp_path, loguru_caplog):
         """Same refusal must happen on a pure-Plex install (different
         code path, same refusal)."""
-        config = self._malformed_config()
+        config = self._malformed_config(tmp_path)
         config.plex_url = "http://plex:32400"
         config.plex_token = "tok"
         with (
@@ -142,7 +142,7 @@ class TestRunProcessingRefusesMalformedWebhook:
         logged = " ".join(r.msg for r in loguru_caplog.records)
         assert "Refusing to run job as full library scan" in logged, logged
 
-    def test_legitimate_full_scan_still_runs(self):
+    def test_legitimate_full_scan_still_runs(self, tmp_path):
         """Control: a non-webhook job (no webhook_source) with no paths
         is a legitimate full scan and must still proceed."""
         config = SimpleNamespace(
@@ -154,7 +154,7 @@ class TestRunProcessingRefusesMalformedWebhook:
             plex_library_ids=None,
             gpu_threads=0,
             cpu_threads=1,
-            working_tmp_folder="/tmp/test-orchestrator-fallthrough-nonexistent",
+            working_tmp_folder=str(tmp_path / "work"),
         )
         with (
             patch(

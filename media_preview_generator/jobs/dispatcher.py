@@ -1,9 +1,8 @@
 """Multi-job dispatcher for concurrent job processing.
 
 Provides a persistent dispatch loop and shared worker pool so multiple jobs
-can run simultaneously.  Items are dispatched using priority-aware drain-first
-scheduling: workers focus on the highest-priority active job and only spill
-over to the next job when the current job's queue is empty.
+can run simultaneously.  A free worker takes a file of the highest-priority
+job it can serve; jobs of the same priority take turns.
 """
 
 import itertools
@@ -15,7 +14,7 @@ from collections import deque
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, NamedTuple, cast, overload
+from typing import TYPE_CHECKING, Any, NamedTuple, cast, overload
 
 from loguru import logger
 
@@ -25,14 +24,18 @@ from ..nodes.executor import REQUEUE_NODE_NOT_STARTED, REQUEUE_NODE_UNAVAILABLE,
 from ..processing.generator import CodecNotSupportedError, ProcessingResult
 from ..web.jobs import PRIORITY_NORMAL
 from .node_members import (
-    EMPTY_NODE_HARDWARE,
-    NodeHardware,
     checked_ready_since_drop,
     note_waiting_for_nodes,
     worker_node_id,
 )
 from .routing import Requirement, file_requirement
 from .worker import JOB_LOG_SKIP, Worker, WorkerPool, logging_for_job
+from .worker_naming import cpu_worker_label, friendly_device_label, gpu_worker_label, node_worker_label
+
+if TYPE_CHECKING:
+    from ..processing.multi_server import MultiServerResult
+    from ..processing.types import ProcessableItem
+    from ..servers import ServerRegistry
 
 _submission_counter_lock = threading.Lock()
 _submission_counter = 0
@@ -61,6 +64,10 @@ NODE_START_RETRY_MAX_S = 30.0
 # How far down a job's queue the dispatcher looks for a file a free worker may run, when files at the front can't run
 # on that worker's node.
 EXCLUDED_SCAN_LIMIT = 64
+# After a checking thread couldn't start (the process is out of threads), how long before the next try.
+CHECK_THREAD_RETRY_S = 1.0
+# Shortest gap between two log lines about checking threads that can't start.
+CHECK_THREAD_WARNING_S = 60.0
 # How often the dispatch loop works out why a job's queued files all wait for workers that are away.
 NODE_WAIT_CHECK_S = 1.0
 # Shortest gap between two progress updates the dispatch loop sends for one job.
@@ -68,7 +75,7 @@ PROGRESS_EMIT_INTERVAL_S = 3.0
 # How long a job whose queued files all wait for a busy GPU skips its sweep while its queue and which workers are busy
 # stay the same: what else frees one of those files (that GPU removed, out of hours or frozen) is noticed within this.
 GPU_WAIT_RECHECK_S = 0.25
-# How long the dispatch loop sleeps between passes while a worker is busy. Every event that needs a pass sets
+# How long the dispatch loop sleeps between passes while it has a job. Every event that needs a pass sets
 # ``_worker_done`` and wakes it at once, so this only bounds what is polled: pause, a cancel flag set outside the
 # dispatcher, a priority change. Shorter only spends CPU on passes that find nothing to do.
 BUSY_WAIT_S = 0.1
@@ -123,10 +130,12 @@ class JobTracker:
         library_name: Library name for log prefixes.
         callbacks: Dict of per-job callback functions.
         priority: Dispatch priority (1=high, 2=normal, 3=low).
-        kind: Job kind (previews or intro_credits).
+        kind: Job kind (``job_kinds.JOB_KINDS``).
         handlers: Per-kind check/process functions; None keeps the previews flow.
         carried_outcome: Outcome counts of files the job finished before a restart revived it. They count as done
             from the start, so the live "x/y", the breakdown and the result include them.
+        carried_state: A parked job's saved totals and per-file state, restored so it carries on where it stopped.
+        continuation_context: What the job's runner needs to build the job again after parking (saved with it).
     """
 
     def __init__(
@@ -134,7 +143,7 @@ class JobTracker:
         job_id: str,
         items: list,
         config: Config,
-        registry,
+        registry: "ServerRegistry",
         title_max_width: int = 20,
         library_name: str = "",
         callbacks: dict[str, Any] | None = None,
@@ -152,29 +161,33 @@ class JobTracker:
         self.priority = priority
         self.submission_order = _next_submission_order()
         self.config = config
-        self.registry = registry
+        # None once the job is detached (parked).
+        self.registry: Any = registry
         self.title_max_width = title_max_width
         self.library_name = library_name
         self.library_prefix = f"[{library_name}] " if library_name else ""
 
-        # Two-stage queues (issue #243 unification). Every submitted item
+        # Two-stage queues. Every submitted item
         # first lands in ``check_queue``, where the dispatcher's checking
         # workers run the cheap ``process_canonical_path(check_only=True)``
         # pass. Items already fresh (or otherwise terminal) are recorded
         # straight away via ``record_check_result`` and never touch a
         # GPU/CPU processing worker. Items that genuinely need FFmpeg are
-        # appended to ``item_queue``, which the processing workers drain
-        # exactly as before. ``total_items`` counts every submitted item;
+        # appended to ``item_queue``, which the processing workers drain.
+        # ``total_items`` counts every submitted item;
         # each one is recorded exactly once (check-skip OR processing).
         self.continuation_context = dict(continuation_context or {})
         self.park_requested = False
+        # After a park that couldn't be saved: when to try again (``time.monotonic()``), and the error already logged.
+        self.park_retry_at = 0.0
+        self.park_failure = ""
         self.detached = False
         self.active_checks = 0
         self.active_processing = 0
         self.check_queue: deque = deque(items)
-        # Checking threads append to its right end without a lock, so the dispatch loop never iterates it directly.
-        # The dispatch loop takes files out of it under ``_counts_lock``, because ``cancel`` clears it from a web
-        # thread under that lock (see ``JobDispatcher._claim_worker``), and puts files back at its left end.
+        # Checking threads append to its right end while the dispatch loop reads it, so the loop never iterates it
+        # directly. Files are added (``queue_item``) and taken (``_take_queued``) under ``_counts_lock``, because
+        # ``cancel`` clears it from a web thread under that lock.
         self.item_queue: deque = deque()
         # Files given back by a remote worker (dispatch loop only, under the dispatcher's ``_trackers_lock``):
         # the name of the node behind each drop, how many of its never-taken starts counted toward
@@ -262,8 +275,7 @@ class JobTracker:
         # scan that's still sweeping doesn't read as if it's generating.
         self.generation_started = False
         # Guards every mutation of successful / failed / outcome_counts /
-        # publishers_aggregate. Pre-#243 these were only ever touched by the
-        # single dispatch-loop thread; the checking stage now folds outcomes
+        # publishers_aggregate. The checking stage folds outcomes
         # from up to ``scan_workers`` concurrent daemon check threads AND the
         # dispatch loop concurrently folds finished FFmpeg items — non-atomic
         # ``+=`` would lose increments, so ``completed`` could never reach
@@ -422,8 +434,7 @@ class JobTracker:
             percent = ((completed + fraction) / self.total_items * 100) if self.total_items > 0 else 0
             # Push the live per-file outcome BEFORE the progress callback
             # fires, so the file-level footnote (not found, no media
-            # parts, …) rides the same throttled job_progress emit
-            # (progress.outcome used to be set only at completion).
+            # parts, …) rides the same throttled job_progress emit.
             self._push_outcome_snapshot(outcome_snapshot)
             self._push_cpu_fallback_files(cpu_fallback_files)
             self._push_slow_path_files(*slow_path)
@@ -441,8 +452,7 @@ class JobTracker:
         Until the first file is picked, no worker is free for the job yet. Until the first item claims a generation
         worker, the job is still sweeping the library (for existing previews, or a kind's own check) — surface that
         rather than "completed", which reads as generation. Flips to the normal label the moment generation begins
-        (set in JobDispatcher._assign_tasks). Mirrors the label the multi-server scan path showed before the engines
-        merged.
+        (set in JobDispatcher._assign_tasks).
 
         Args:
             completed: The count to show, so the text matches the count sent beside it; the live count when omitted.
@@ -525,7 +535,76 @@ class JobTracker:
                 self.failed += remaining
         self.done_event.set()
 
-    def record_check_result(self, item, result) -> None:
+    def queue_item(self, item: "ProcessableItem", *, front: bool = False) -> bool:
+        """Queue a file for the processing workers, unless the job was cancelled or has finished.
+
+        Under ``_counts_lock``, which ``cancel`` clears the queue under. A caller that also needs
+        ``JobDispatcher._trackers_lock`` takes it first.
+
+        Args:
+            item: The :class:`ProcessableItem`.
+            front: Put it first in line: a file given back by a worker.
+
+        Returns:
+            Whether it was queued.
+        """
+        with self._counts_lock:
+            if self.cancelled or self.done_event.is_set():
+                return False
+            if front:
+                self.item_queue.appendleft(item)
+            else:
+                self.item_queue.append(item)
+            return True
+
+    def take_check(self) -> Any:
+        """Take the next file to check, or None: ``cancel`` can empty the queue after the caller looked at it."""
+        with self._counts_lock:
+            return self.check_queue.popleft() if self.check_queue else None
+
+    def fold_publishers(self, rows: list[dict]) -> None:
+        """Fold one file's per-server rows into the job's totals and save them on the Job.
+
+        Never raises: the caller still has to count the file, exactly once.
+
+        Args:
+            rows: The file's publisher rows.
+        """
+        if not rows:
+            return
+        from .orchestrator import fold_publisher_rows_into_aggregate
+
+        try:
+            with self._counts_lock:
+                fold_publisher_rows_into_aggregate(self.publishers_aggregate, rows)
+                snapshot = list(self.publishers_aggregate.values())
+            from ..web.jobs import get_job_manager
+
+            get_job_manager().set_publishers(self.job_id, snapshot)
+        except Exception as exc:
+            logger.warning("Could not save the per-server results of job {}: {}", self.job_id, exc)
+
+    def _publish_file_result(
+        self, path: str, outcome: ProcessingResult, reason: str, worker_name: str, rows: list[dict]
+    ) -> None:
+        """Save a checked file's per-server totals and its Files-panel row. Never raises.
+
+        Args:
+            path: The file.
+            outcome: Its outcome.
+            reason: The row's reason.
+            worker_name: Who the row credits.
+            rows: The file's publisher rows.
+        """
+        from ..processing.generator import _notify_file_result
+
+        self.fold_publishers(rows)
+        try:
+            _notify_file_result(path, outcome, reason, worker_name, servers=rows)
+        except Exception as exc:
+            logger.warning("Could not record the file result of {}: {}", path, exc)
+
+    def record_check_result(self, item: "ProcessableItem", result: "MultiServerResult") -> None:
         """Record an item decided by the checking stage (no processing worker).
 
         ``result`` is the :class:`MultiServerResult` from a
@@ -545,12 +624,7 @@ class JobTracker:
 
         # Lazy imports avoid a circular import at module load
         # (orchestrator imports the dispatcher singleton lazily too).
-        from ..processing.generator import _notify_file_result
-        from .orchestrator import (
-            _outcome_for_multi_server_status,
-            _publisher_rows_from_result,
-            fold_publisher_rows_into_aggregate,
-        )
+        from .orchestrator import _outcome_for_multi_server_status, _publisher_rows_from_result
 
         outcome = _outcome_for_multi_server_status(result.status)
         # Same coarse success rule the processing path uses
@@ -561,48 +635,27 @@ class JobTracker:
         # Publisher rows are best-effort UI attribution — never let a malformed
         # result block the count/completion below.
         try:
-            rows = _publisher_rows_from_result(result, getattr(result, "canonical_path", "") or item.canonical_path)
-        except Exception as exc:
-            logger.debug("Could not build publisher rows for {}: {}", item.canonical_path, exc)
-            rows = []
-        # Counter + aggregate mutations under the lock (concurrent check threads).
-        # The aggregate fold is guarded *inside* the lock so a raise there can't
-        # propagate to _run_check's router AFTER the outcome counter has already
-        # been bumped — that double-counts the item (re-queue → worker counts it
-        # again), the exact "X processed / Y in outcome" divergence shape.
-        with self._counts_lock:
-            if outcome.value in self.outcome_counts:
-                self.outcome_counts[outcome.value] += 1
-            publishers_snapshot = None
-            if rows:
-                try:
-                    fold_publisher_rows_into_aggregate(self.publishers_aggregate, rows)
-                    publishers_snapshot = list(self.publishers_aggregate.values())
-                except Exception as exc:
-                    logger.debug("Could not fold publisher rows for {}: {}", item.canonical_path, exc)
-        if publishers_snapshot is not None:
-            try:
-                from ..web.jobs import get_job_manager
-
-                get_job_manager().set_publishers(self.job_id, publishers_snapshot)
-            except Exception as exc:
-                logger.debug("Could not set publisher aggregate for job {}: {}", self.job_id, exc)
-
-        try:
-            _notify_file_result(
-                getattr(result, "canonical_path", "") or item.canonical_path,
-                outcome,
-                (getattr(result, "message", "") or "").strip(),
-                CHECK_STAGE_WORKER_NAME,
-                servers=rows,
+            rows = _publisher_rows_from_result(
+                result, getattr(result, "canonical_path", "") or item.canonical_path, self.registry
             )
         except Exception as exc:
-            logger.debug("Could not notify checked file result for {}: {}", item.canonical_path, exc)
+            logger.warning("Could not build publisher rows for {}: {}", item.canonical_path, exc)
+            rows = []
+        with self._counts_lock:  # concurrent check threads
+            if outcome.value in self.outcome_counts:
+                self.outcome_counts[outcome.value] += 1
+        self._publish_file_result(
+            getattr(result, "canonical_path", "") or item.canonical_path,
+            outcome,
+            (getattr(result, "message", "") or "").strip(),
+            CHECK_STAGE_WORKER_NAME,
+            rows,
+        )
 
         title = getattr(item, "title", "") or item.canonical_path
         self.record_completion(success, CHECK_STAGE_WORKER_NAME, title, canonical_path=item.canonical_path)
 
-    def record_custom_check_result(self, item, outcome: ItemOutcome) -> None:
+    def record_custom_check_result(self, item: "ProcessableItem", outcome: ItemOutcome) -> None:
         """Record an item a kind's ``check_fn`` finished without a worker.
 
         Mirrors :meth:`record_check_result` for non-preview kinds: count, fold per-server rows, write the
@@ -614,8 +667,6 @@ class JobTracker:
         """
         if self.done_event.is_set():
             return
-        from ..processing.generator import _notify_file_result
-        from .orchestrator import fold_publisher_rows_into_aggregate
 
         label = self.handlers.check_worker_label if self.handlers else CHECK_STAGE_WORKER_NAME
         title = getattr(item, "title", "") or item.canonical_path
@@ -640,31 +691,13 @@ class JobTracker:
                     len(raw_rows) - len(rows),
                     item.canonical_path,
                 )
-            publishers_snapshot = None
-            with self._counts_lock:
-                if rows:
-                    try:
-                        fold_publisher_rows_into_aggregate(self.publishers_aggregate, rows)
-                        publishers_snapshot = list(self.publishers_aggregate.values())
-                    except Exception as exc:
-                        logger.debug("Could not fold publisher rows for {}: {}", item.canonical_path, exc)
-            if publishers_snapshot is not None:
-                try:
-                    from ..web.jobs import get_job_manager
-
-                    get_job_manager().set_publishers(self.job_id, publishers_snapshot)
-                except Exception as exc:
-                    logger.debug("Could not set publisher aggregate for job {}: {}", self.job_id, exc)
-            try:
-                _notify_file_result(
-                    item.canonical_path,
-                    cast(ProcessingResult, outcome_value(valid.outcome_key)),
-                    valid.message,
-                    label,
-                    servers=rows,
-                )
-            except Exception as exc:
-                logger.debug("Could not notify file result for {}: {}", item.canonical_path, exc)
+            self._publish_file_result(
+                item.canonical_path,
+                cast(ProcessingResult, outcome_value(valid.outcome_key)),
+                valid.message,
+                label,
+                rows,
+            )
         except Exception as exc:
             logger.warning(
                 "Dispatcher: recording the {} result for {!r} failed: {}", self.kind, item.canonical_path, exc
@@ -716,17 +749,12 @@ def _drops_failure(names: list[str]) -> str:
     """Why a file the nodes kept dropping fails, naming each node behind a drop.
 
     Args:
-        names: The node behind each drop, in order (``MAX_NODE_DROPS`` of them); "" for a drop a checkpoint from an
-            earlier build counted without its node.
+        names: The node behind each drop, in order (``MAX_NODE_DROPS`` of them).
     """
-    nodes = list(dict.fromkeys(name for name in names if name))
-    if not nodes:
-        return "nodes unavailable (they dropped the file twice)"
-    if "" in names:
-        nodes.append("an earlier one")
+    nodes = list(dict.fromkeys(names))
     if len(nodes) == 1:
-        return f"node {nodes[0]} unavailable (it dropped the file twice)"
-    return f"nodes {', '.join(nodes[:-1])} and {nodes[-1]} unavailable (each dropped the file once)"
+        return f"node {nodes[0]} unavailable (it dropped the file {len(names)} times)"
+    return f"nodes {', '.join(nodes[:-1])} and {nodes[-1]} unavailable (they dropped the file {len(names)} times)"
 
 
 def _nodes_off(tracker: JobTracker, path: str) -> set[str]:
@@ -741,11 +769,23 @@ def _nodes_off(tracker: JobTracker, path: str) -> set[str]:
     return off
 
 
-def _forget_gpu_waits(tracker: JobTracker, path: str) -> None:
-    """Drop a finished file's refused GPUs and routing requirements, so queue scans needn't reach past it any more.
+def _forget_file_limits(tracker: JobTracker, path: str) -> None:
+    """Drop a finished file's refused GPUs, routing requirements and node history.
 
-    Caller holds ``_trackers_lock``.
+    Left behind, they keep the job on the file-by-file claim path, make queue scans reach past the file and go into
+    every checkpoint. A requeued file keeps them: call this only once the file is recorded. Caller holds
+    ``_trackers_lock``.
     """
+    for per_file in (
+        tracker.node_drops,
+        tracker.node_start_failures,
+        tracker.start_waits,
+        tracker.dropped_on,
+        tracker.excluded_nodes,
+        tracker.sent_back,
+        tracker.stays_off,
+    ):
+        per_file.pop(path, None)
     tracker.gpus_refused.pop(path, None)
     tracker.gpu_errors.pop(path, None)
     tracker.refused_keys.pop(path, None)
@@ -761,8 +801,9 @@ def _queue_head(queue: deque, extra: int = 0) -> list:
     (``JobTracker.requirements``), which can sit anywhere in it: without it enough of them would hide every file a
     free worker could take.
 
-    Checking threads append to the queue's right end without a lock, and even a copy made in C can be interrupted
-    (a garbage collection running finalizers lets another thread in), raising "deque mutated during iteration". An
+    Checking threads append to the queue's right end while it is copied (the copy is made without their lock), and
+    even a copy made in C can be interrupted (a garbage collection running finalizers lets another thread in), raising
+    "deque mutated during iteration". An
     append never moves the head, so copying again is always right. A cancel can clear the queue after the copy, so
     a delete by the copy's index checks the file is still there first (``_take_queued``).
     """
@@ -829,7 +870,7 @@ class JobDispatcher:
         # don't flicker invisibly).
         self._last_worker_busy_snapshot: dict[int, bool] = {}
 
-        # Checking stage (issue #243): a bounded pool of lightweight
+        # Checking stage: a bounded pool of lightweight
         # "checking workers" that run process_canonical_path(check_only=True)
         # on submitted items BEFORE they can claim a (capped) GPU/CPU
         # processing worker. Decouples the fast "does a fresh preview exist?"
@@ -854,13 +895,17 @@ class JobDispatcher:
         self._checks_by_kind: dict[str, int] = {}
         self._checks_in_flight_lock = threading.Lock()
         self._check_pool_started = False
+        # Dispatch loop only (monotonic seconds): when a check thread may be tried again after one couldn't start,
+        # and when that was last logged.
+        self._checks_retry_at = 0.0
+        self._checks_warned_at: float | None = None
 
     def submit_items(
         self,
         job_id: str,
         items: list,
         config: Config,
-        registry,
+        registry: "ServerRegistry",
         title_max_width: int = 20,
         library_name: str = "",
         callbacks: dict[str, Any] | None = None,
@@ -881,11 +926,13 @@ class JobDispatcher:
             title_max_width: Max title display width.
             library_name: Library name for log prefixes.
             callbacks: Dict with keys: progress_callback, worker_callback,
-                on_item_complete, cancel_check, pause_check.
+                on_item_complete, cancel_check, pause_check, freeze_check.
             priority: Dispatch priority (1=high, 2=normal, 3=low).
-            kind: Job kind (previews or intro_credits).
+            kind: Job kind (``job_kinds.JOB_KINDS``).
             handlers: Per-kind check/process functions; None keeps the previews flow.
             carried_outcome: Outcome counts of files finished before a restart (see :class:`JobTracker`).
+            carried_state: A parked job's saved state (see :class:`JobTracker`).
+            continuation_context: Saved with the job when it parks (see :class:`JobTracker`).
 
         Returns:
             JobTracker that callers can wait() on for completion.
@@ -987,6 +1034,18 @@ class JobDispatcher:
         self._worker_done.set()
         return True
 
+    def lift_park(self, job_id: str) -> None:
+        """Pick a job's work again: it has capacity before any checkpoint of it was committed."""
+        with self._trackers_lock:
+            tracker = self._trackers.get(job_id)
+            if tracker is None or not tracker.park_requested:
+                return
+            tracker.park_requested = False
+            tracker.park_retry_at = 0.0
+            tracker.park_failure = ""
+        self._has_work.set()
+        self._worker_done.set()
+
     def park_snapshot(self, job_id: str) -> dict | None:
         """Snapshot unfinished work after every checker and worker callback drains.
 
@@ -1056,7 +1115,7 @@ class JobDispatcher:
             return True
 
     def shutdown(self) -> None:
-        """Stop the dispatch loop + checking executor and shut down the pool."""
+        """Stop the dispatch loop and shut down the pool."""
         self._shutdown = True
         self._has_work.set()  # Wake the dispatch loop so it can exit
         self._worker_done.set()
@@ -1078,14 +1137,13 @@ class JobDispatcher:
             self._dispatch_thread.start()
 
     def _dispatch_loop(self) -> None:
-        """Persistent loop: check completions, assign tasks, sleep adaptively.
+        """Persistent loop: check completions, assign tasks, wait for the next event.
 
-        While a worker is busy it sleeps up to ``BUSY_WAIT_S`` between passes. ``_worker_done`` wakes it at once
-        when a worker or check finishes, a job is submitted, cancelled or parked, the pool or groups change, or
+        It waits up to ``BUSY_WAIT_S`` between passes. ``_worker_done`` wakes it at once when a worker or check finishes, a job is submitted, cancelled or parked, the pool or groups change, or
         the dispatcher shuts down, so files that finish quickly never wait out the sleep.
         """
         logger.info("Dispatcher: dispatch loop started")
-        last_progress_log = time.time()
+        last_progress_log = time.monotonic()
 
         while not self._shutdown:
             # Wait until there's work to do (with periodic wake for housekeeping)
@@ -1119,7 +1177,9 @@ class JobDispatcher:
                 # 3. Assign items to available workers BEFORE emitting
                 #    updates so the first status emission reflects the newly
                 #    busy worker instead of stale "idle" data.
-                self._assign_tasks()
+                #    Not while threads can't start: each file handed over would fail for good.
+                if time.monotonic() >= self._checks_retry_at:
+                    self._assign_tasks()
 
                 # 4. Emit periodic worker status updates for all active jobs
                 self._emit_worker_updates()
@@ -1128,7 +1188,7 @@ class JobDispatcher:
                 self._emit_progress_updates()
 
                 # 6. Periodic progress logging
-                now = time.time()
+                now = time.monotonic()
                 if now - last_progress_log >= 5.0:
                     self._log_progress()
                     last_progress_log = now
@@ -1141,11 +1201,9 @@ class JobDispatcher:
                 logger.exception("Dispatcher: dispatch loop iteration failed; continuing")
                 time.sleep(0.05)
 
-            if self.worker_pool.has_busy_workers():
-                self._worker_done.wait(timeout=BUSY_WAIT_S)
-                self._worker_done.clear()
-            else:
-                time.sleep(0.01)
+            # Also while every worker is idle: a paused job, or files waiting for a node, can last hours.
+            self._worker_done.wait(timeout=BUSY_WAIT_S)
+            self._worker_done.clear()
 
         logger.info("Dispatcher: dispatch loop exited")
 
@@ -1174,10 +1232,12 @@ class JobDispatcher:
             # Read before check_completion frees the worker: once it's idle another assignment can replace it.
             canonical_path = worker.media_file
             # The file as it was queued: progress on a file found on a sibling mount names that path in media_file, but
-            # its GPU waits and requirements are kept under the queued one.
+            # the job knows it by the queued one (its failed files, its retries, its per-file limits).
             queued_item = worker.current_item
             if not worker.check_completion():
                 continue
+            if queued_item:
+                canonical_path = queued_item.canonical_path
 
             reaped += 1
             title = worker.media_title or "(unknown)"
@@ -1186,15 +1246,11 @@ class JobDispatcher:
             with self._trackers_lock:
                 tracker = self._trackers.get(job_id) if job_id else None
 
-            requeue = getattr(worker, "last_task_requeue", None)
-            if (
-                tracker
-                and not tracker.done_event.is_set()
-                and isinstance(getattr(worker, "last_task_handed_off", None), CodecNotSupportedError)
-            ):
-                self._requeue_for_another_gpu(worker, tracker, worker.current_item)
+            requeue = worker.last_task_requeue
+            if tracker and not tracker.done_event.is_set() and worker.last_task_handed_off is not None:
+                self._requeue_for_another_gpu(worker, tracker, cast("ProcessableItem", worker.current_item))
             elif tracker and not tracker.done_event.is_set() and isinstance(requeue, NodeRequeue):
-                self._requeue_or_fail(worker, tracker, worker.current_item, requeue)
+                self._requeue_or_fail(worker, tracker, cast("ProcessableItem", worker.current_item), requeue)
             elif tracker and not tracker.done_event.is_set():
                 success = worker.last_task_succeeded()
                 # The worker is already idle, so a merge error that skipped record_completion would leave
@@ -1211,7 +1267,7 @@ class JobDispatcher:
                     tracker.record_completion(success, worker.display_name, title, canonical_path=canonical_path)
                     with self._trackers_lock:
                         tracker.active_processing = max(0, tracker.active_processing - 1)
-                        _forget_gpu_waits(tracker, queued_item.canonical_path if queued_item else canonical_path)
+                        _forget_file_limits(tracker, canonical_path)
             else:
                 # No tracker for this item — just log
                 success = worker.last_task_succeeded()
@@ -1228,7 +1284,7 @@ class JobDispatcher:
             self.worker_pool._retire_idle_worker_if_scheduled(worker)
         return reaped
 
-    def _requeue_for_another_gpu(self, worker: Worker, tracker: JobTracker, item) -> None:
+    def _requeue_for_another_gpu(self, worker: Worker, tracker: JobTracker, item: "ProcessableItem") -> None:
         """Put a file a GPU couldn't run at the front of its job's queue, for a worker on another GPU.
 
         The worker gave it back only because a worker on a GPU that hasn't failed the file runs its kind; the file waits
@@ -1247,7 +1303,7 @@ class JobDispatcher:
                     worker.last_task_handed_off
                 )
             tracker.refused_keys[item.canonical_path] = frozenset(tracker.gpus_refused[item.canonical_path])
-            tracker.item_queue.appendleft(item)
+            tracker.queue_item(item, front=True)
             tracker.active_processing = max(0, tracker.active_processing - 1)
         try:
             with logging_for_job(tracker.job_id):
@@ -1259,7 +1315,9 @@ class JobDispatcher:
         except Exception as exc:  # a log line must never strand the file
             logger.debug("Dispatcher: couldn't log the requeue of {}: {}", item.canonical_path, exc)
 
-    def _requeue_or_fail(self, worker: Worker, tracker: JobTracker, item, requeue: NodeRequeue) -> None:
+    def _requeue_or_fail(
+        self, worker: Worker, tracker: JobTracker, item: "ProcessableItem", requeue: NodeRequeue
+    ) -> None:
         """Put a file a remote worker gave back at the front of its job's queue, or fail it.
 
         A node that dropped the file sends it back once; a second drop fails it, except a drop on the node the file
@@ -1320,7 +1378,7 @@ class JobDispatcher:
                 if not self.worker_pool.can_run_outside(tracker.kind, excluded):
                     failure = self._not_visible_failure(tracker.kind, excluded)
             if failure is None:
-                tracker.item_queue.appendleft(item)
+                tracker.queue_item(item, front=True)
                 tracker.active_processing = max(0, tracker.active_processing - 1)
         title = worker.media_title or path
         try:
@@ -1369,35 +1427,9 @@ class JobDispatcher:
             if worker.last_task_slow_path_interval is not None:
                 tracker.slow_path_files += 1
                 tracker.slow_path_interval = worker.last_task_slow_path_interval
-        # Fold this task's per-server publisher rows into the tracker's per-server aggregate
-        # (server_id → status counts) and mirror that fixed-size summary onto the Job. One row
-        # per (file × server) would grow job.publishers O(files × servers); the per-file ×
-        # per-server detail lives in the Files-panel JSONL (record_file_result `servers` field).
-        if worker.last_publishers:
-            from .orchestrator import fold_publisher_rows_into_aggregate
-
-            with tracker._counts_lock:
-                try:
-                    fold_publisher_rows_into_aggregate(tracker.publishers_aggregate, worker.last_publishers)
-                    publishers_snapshot = list(tracker.publishers_aggregate.values())
-                except Exception as exc:
-                    logger.warning(
-                        "Could not fold {}'s publisher rows into job {}: {}", worker.display_name, tracker.job_id, exc
-                    )
-                    return
-            try:
-                from ..web.jobs import get_job_manager
-
-                get_job_manager().set_publishers(
-                    tracker.job_id,
-                    publishers_snapshot,
-                )
-            except Exception as exc:
-                logger.debug(
-                    "Could not set publisher aggregate for job {}: {}",
-                    tracker.job_id,
-                    exc,
-                )
+        # One fixed-size summary per server on the Job: one row per (file x server) would grow job.publishers
+        # without bound. The per-file detail lives in the Files panel's rows.
+        tracker.fold_publishers(worker.last_publishers)
 
     def _assign_tasks(self) -> None:
         """Reserve a compatible job and slot together under a fixed lock order."""
@@ -1406,10 +1438,21 @@ class JobDispatcher:
         back_nodes = self._nodes_back_since_drop()
         with self._trackers_lock:
             gpu_waits = any(t.gpus_refused or t.requirements for t in self._trackers.values())
+        unstarted = None
         try:
-            self._assign_tasks_locked(stranded, back_nodes, self._frozen_jobs() if gpu_waits else frozenset())
+            unstarted = self._assign_tasks_locked(
+                stranded, back_nodes, self._frozen_jobs() if gpu_waits else frozenset()
+            )
         finally:
-            # Failed outside the locks: completion runs the job's callbacks.
+            # Failed outside the locks: completion runs the job's callbacks, and a checking thread emitting progress
+            # holds the job's emit lock while it asks the pool for the in-progress share.
+            if unstarted is not None:
+                tracker, worker, item, exc = unstarted
+                try:
+                    self._fail_unstarted_item(worker, tracker, item, exc)
+                finally:
+                    with self._trackers_lock:
+                        tracker.active_processing = max(0, tracker.active_processing - 1)
             for tracker, item, reason in stranded:
                 try:
                     self._record_failed_item(tracker, item, "", reason, node_failure=True)
@@ -1631,8 +1674,13 @@ class JobDispatcher:
 
     def _assign_tasks_locked(
         self, stranded: list, back_nodes: Collection[str] = (), frozen_jobs: Collection[str] = ()
-    ) -> None:
-        """:meth:`_assign_tasks`'s loop; files no worker can run any more go to ``stranded``."""
+    ) -> tuple[JobTracker, Worker, Any, Exception] | None:
+        """:meth:`_assign_tasks`'s loop; files no worker can run any more go to ``stranded``.
+
+        Returns:
+            The file a worker couldn't start, with its job, worker and the error, or None. It is still counted in
+            ``active_processing`` and ends the pass, so a process out of threads fails one file per pass.
+        """
         self.worker_pool._apply_deferred_removals()
         while True:
             # Pause/cancel callbacks may read settings or job-manager state.
@@ -1674,7 +1722,7 @@ class JobDispatcher:
                                     chosen = (tracker, *claimed)
                                     break
                     if chosen is None:
-                        return
+                        return None
                     tracker, worker, item = chosen
                     tracker.active_processing += 1
                     tracker.generation_started = True
@@ -1708,9 +1756,7 @@ class JobDispatcher:
                             ),
                         )
                     except Exception as exc:
-                        tracker.active_processing -= 1
-                        self._fail_unstarted_item(worker, tracker, item, exc)
-                        return
+                        return tracker, worker, item, exc
                     logger.debug(
                         "Dispatch: assigned canonical item {!r} (job {}) to {}",
                         item.canonical_path,
@@ -1720,7 +1766,9 @@ class JobDispatcher:
             if requirement is not None:
                 self._log_routing(tracker, worker, item, requirement)
 
-    def _log_routing(self, tracker: JobTracker, worker: Worker, item, requirement: Requirement) -> None:
+    def _log_routing(
+        self, tracker: JobTracker, worker: Worker, item: "ProcessableItem", requirement: Requirement
+    ) -> None:
         """Log where a file a routing rule matched went, in its job's log. Called without the dispatcher's locks.
 
         DEBUG when its worker offers what the file wants. Otherwise INFO for a file a rule prefers on a GPU, and WARNING
@@ -1757,8 +1805,12 @@ class JobDispatcher:
         except Exception as exc:  # a log line must never stop files being assigned
             logger.debug("Dispatcher: couldn't log where {} went: {}", item.canonical_path, exc)
 
-    def _fail_unstarted_item(self, worker: Worker, tracker: JobTracker, item, exc: Exception) -> None:
+    def _fail_unstarted_item(
+        self, worker: Worker, tracker: JobTracker, item: "ProcessableItem", exc: Exception
+    ) -> None:
         """Count an item its worker couldn't start as failed, with its Files-panel row, and give the worker back.
+
+        Called with no dispatcher or pool lock held: recording it runs the job's callbacks.
 
         Left to the worker, its never-started thread reads as finished: the item counted as failed with no outcome and
         no row saying why.
@@ -1785,7 +1837,13 @@ class JobDispatcher:
         self._record_failed_item(tracker, item, worker.display_name, reason)
 
     def _record_failed_item(
-        self, tracker: JobTracker, item, worker_display_name: str, reason: str, *, node_failure: bool = False
+        self,
+        tracker: JobTracker,
+        item: "ProcessableItem",
+        worker_display_name: str,
+        reason: str,
+        *,
+        node_failure: bool = False,
     ) -> None:
         """Count an item the dispatcher itself failed: its outcome, its Files-panel row, its completion.
 
@@ -1800,14 +1858,12 @@ class JobDispatcher:
 
         failed = ProcessingResult.FAILED.value
         with self._trackers_lock:
-            _forget_gpu_waits(tracker, item.canonical_path)
+            _forget_file_limits(tracker, item.canonical_path)
         with tracker._counts_lock:
             tracker.outcome_counts[failed] = tracker.outcome_counts.get(failed, 0) + 1
         try:
             with failure_scope(tracker.job_id):
-                _notify_file_result(
-                    item.canonical_path, cast(ProcessingResult, outcome_value(failed)), reason, worker_display_name
-                )
+                _notify_file_result(item.canonical_path, ProcessingResult.FAILED, reason, worker_display_name)
         except Exception as notify_exc:
             logger.warning("Could not record the failure of {}: {}", item.canonical_path, notify_exc)
         finally:
@@ -1819,7 +1875,7 @@ class JobDispatcher:
                 node_failure=reason if node_failure else "",
             )
 
-    def _get_next_check_item(self):
+    def _get_next_check_item(self) -> "tuple[JobTracker, ProcessableItem] | None":
         """Pick the next item to CHECK, priority-aware, skipping paused jobs.
 
         Uses the same order as :meth:`_assign_tasks` but drains ``check_queue`` (the
@@ -1854,7 +1910,9 @@ class JobDispatcher:
                     by_kind.get(tracker.kind, 0) >= cap or capped_in_flight >= self._capped_kinds_limit()
                 ):
                     continue
-                item = tracker.check_queue.popleft()
+                item = tracker.take_check()
+                if item is None:
+                    continue
                 tracker.active_checks += 1
                 self._stamp_pick(tracker)
                 return (tracker, item)
@@ -1889,8 +1947,10 @@ class JobDispatcher:
         flight. Priority-aware (single picker), bounded (in-flight cap),
         on-demand (one thread per concurrent check; none persist). Daemon so a
         check stuck on a hung mount can never block process shutdown.
+
+        A thread that can't start sets ``_checks_retry_at``: nothing is tried again before then.
         """
-        if not self._check_pool_started:
+        if not self._check_pool_started or time.monotonic() < self._checks_retry_at:
             return
         while True:
             with self._checks_in_flight_lock:
@@ -1911,17 +1971,26 @@ class JobDispatcher:
             )
             try:
                 thread.start()
-            except Exception:
-                # Nothing will run _run_check_and_release, so release the slots here and keep the item for the
-                # next tick — a leaked slot shrinks the checking pool (and a kind's share) for the process lifetime.
+            except Exception as exc:
+                # Nothing will run _run_check_and_release, so release the slots here and keep the item for a later
+                # try — a leaked slot shrinks the checking pool (and a kind's share) for the process lifetime.
                 self._on_check_done(tracker.kind)
                 with self._trackers_lock:
                     tracker.active_checks -= 1
                     tracker.check_queue.appendleft(item)
-                logger.warning("Dispatcher: could not start a check thread for {!r}; will retry", item.canonical_path)
-                raise
+                now = time.monotonic()
+                self._checks_retry_at = now + CHECK_THREAD_RETRY_S
+                if self._checks_warned_at is None or now - self._checks_warned_at >= CHECK_THREAD_WARNING_S:
+                    self._checks_warned_at = now
+                    logger.warning(
+                        "Dispatcher: couldn't start a thread to check {!r} ({}: {}); no files are started until one can.",
+                        item.canonical_path,
+                        type(exc).__name__,
+                        exc,
+                    )
+                return
 
-    def _run_check_and_release(self, tracker: JobTracker, item) -> None:
+    def _run_check_and_release(self, tracker: JobTracker, item: "ProcessableItem") -> None:
         """Run one check then release its in-flight slot + wake the loop."""
         from .worker import unregister_job_thread
 
@@ -1950,7 +2019,7 @@ class JobDispatcher:
         self._has_work.set()
         self._worker_done.set()
 
-    def _run_check(self, tracker: JobTracker, item) -> None:
+    def _run_check(self, tracker: JobTracker, item: "ProcessableItem") -> None:
         """Run one ``check_only`` pass and route the outcome.
 
         Terminal results (already fresh, no-owners, source-missing,
@@ -2012,9 +2081,8 @@ class JobDispatcher:
                 # routes the item to a processing worker so the full path's
                 # error handling / CPU fallback / retries apply (the same
                 # conservative fallthrough the orchestrator uses). Crucially
-                # this also means the item always *completes*: stranding it
-                # here (the routing used to sit outside this guard) left
-                # tracker.wait() blocking forever. Guarded so a job cancelled
+                # this also means the item always *completes*: a stranded item
+                # leaves tracker.wait() blocking forever. Guarded so a job cancelled
                 # mid-check doesn't re-populate a queue cancel() already drained.
                 logger.debug(
                     "Dispatcher: check raised for {!r} ({}: {}); routing to a processing worker.",
@@ -2025,7 +2093,9 @@ class JobDispatcher:
                 self._queue_for_generation(tracker, item, item.canonical_path, probe=False)
                 return
 
-    def _queue_for_generation(self, tracker: JobTracker, item, probe_path: str, *, probe: bool = True) -> None:
+    def _queue_for_generation(
+        self, tracker: JobTracker, item: "ProcessableItem", probe_path: str, *, probe: bool = True
+    ) -> None:
         """Queue a checked preview file for the processing workers, unless its job was cancelled or finished meanwhile.
 
         The job's routing rules check the file first (``jobs.routing.file_requirement``). That reads the file, so it
@@ -2048,9 +2118,7 @@ class JobDispatcher:
         if tracker.is_cancelled() or tracker.done_event.is_set():
             return
         if requirement is None:
-            with tracker._counts_lock:
-                if not (tracker.cancelled or tracker.done_event.is_set()):
-                    tracker.item_queue.append(item)
+            tracker.queue_item(item)
             return
         # The counts lock is taken after _trackers_lock, as in _take_queued.
         with self._trackers_lock, tracker._counts_lock:
@@ -2084,7 +2152,7 @@ class JobDispatcher:
         }
         return on_gpu == {True, False}
 
-    def _run_custom_check(self, tracker: JobTracker, item) -> None:
+    def _run_custom_check(self, tracker: JobTracker, item: "ProcessableItem") -> None:
         """Check stage for a non-preview kind: terminal outcome → record; None or an exception → worker queue.
 
         Args:
@@ -2108,8 +2176,8 @@ class JobDispatcher:
                 )
                 outcome = None
             if outcome is None:
-                if not tracker.is_cancelled() and not tracker.done_event.is_set():
-                    tracker.item_queue.append(item)
+                # No routing rules (``probe``): they are written for previews, and read the file.
+                self._queue_for_generation(tracker, item, item.canonical_path, probe=False)
                 return
             tracker.record_custom_check_result(item, outcome)
 
@@ -2139,10 +2207,9 @@ class JobDispatcher:
         we override the throttle and emit immediately. Without the
         override, sub-second tasks (skip-cached BIF exists, frame-cache
         hits) flickered "processing → idle" inside a single 1Hz window
-        and the user saw NO worker activity at all — the user-flagged
-        symptom: "I see progress sometimes but not for this job."
+        and the user saw NO worker activity at all.
         """
-        now = time.time()
+        now = time.monotonic()
         with self._trackers_lock:
             active = [t for t in self._trackers.values() if not t.done_event.is_set()]
         # Build a snapshot of (worker_id → is_busy) so we can detect
@@ -2150,10 +2217,12 @@ class JobDispatcher:
         # which tracker. Cheap — same lock as the worker_pool snapshot.
         current_busy = {w.worker_id: bool(w.is_busy) for w in self.worker_pool._snapshot_workers()}
         state_changed = current_busy != self._last_worker_busy_snapshot
+        worker_statuses: list[dict] | None = None  # the same for every job: built once, for the first one due
         for tracker in active:
             throttle_ok = now - tracker._last_worker_update >= 1.0
             if tracker.worker_callback and (throttle_ok or state_changed):
-                worker_statuses = self._build_worker_statuses()
+                if worker_statuses is None:
+                    worker_statuses = self._build_worker_statuses()
                 tracker.worker_callback(worker_statuses)
                 tracker._last_worker_update = now
         # Save the new state for the next loop iteration's diff.
@@ -2304,8 +2373,7 @@ class JobDispatcher:
         for excluded_ids, dropped_on in dict.fromkeys(waits):
             if dropped_on is not None and not checked_ready_since_drop(dropped_on):
                 note_waiting_for_nodes({dropped_on})
-                nodes = getattr(self.worker_pool, "_node_hardware", None)
-                name = nodes.node_name(dropped_on) if isinstance(nodes, NodeHardware) else dropped_on
+                name = self.worker_pool._node_hardware.node_name(dropped_on)
                 messages.append(f"Waiting for a node: {name}: checking it again")
                 continue
             if not excluded_ids:
@@ -2346,9 +2414,7 @@ class JobDispatcher:
         for this app) and ``node_state`` (the node's registry state).
         """
         all_workers = self.worker_pool._snapshot_workers()
-        nodes = getattr(self.worker_pool, "_node_hardware", None)
-        if not isinstance(nodes, NodeHardware):
-            nodes = EMPTY_NODE_HARDWARE
+        nodes = self.worker_pool._node_hardware
 
         type_counters: dict[tuple[str | None, str], int] = {}
         worker_type_index: dict[int, int] = {}
@@ -2376,29 +2442,24 @@ class JobDispatcher:
                 current_file = worker.current_task if has_task else ""
                 current_title = worker.media_title if has_task else ""
                 library_name = worker.library_name if has_task else ""
-                ffmpeg_started = bool(getattr(worker, "ffmpeg_started", False)) if has_task else False
-                current_phase = (getattr(worker, "current_phase", "") or "") if has_task else ""
+                ffmpeg_started = worker.ffmpeg_started if has_task else False
+                current_phase = worker.current_phase if has_task else ""
                 group_id, group_name, group_resource = worker.group_id, worker.group_name, worker.group_resource
-                fallback_active = bool(getattr(worker, "fallback_active", False))
-                task_ended_at = getattr(worker, "task_ended_at", 0.0)
+                fallback_active = worker.fallback_active
+                task_ended_at = worker.task_ended_at
                 fallback_title = worker.media_title or ""
-                fallback_reason = getattr(worker, "fallback_reason", None)
+                fallback_reason = worker.fallback_reason
                 member_id = worker.member_id
                 retiring = worker._pending_removal
                 node_id = worker_node_id(worker)
 
             idx = worker_type_index[worker.worker_id]
-            # Shared label helper — keeps this dispatcher's rows visually
-            # identical to the multi-server dispatcher's rows and to the
-            # synthesised idle entries returned by /api/jobs/workers when
-            # no job is active.
-            from .worker_naming import cpu_worker_label, friendly_device_label, gpu_worker_label, node_worker_label
-
+            # Shared label helpers, as the idle rows of /api/jobs/workers use.
             if worker.worker_type == "GPU":
                 device_label = friendly_device_label(
                     {"name": worker.gpu_name or ""},
                     worker.gpu_device,
-                    worker.worker_type,
+                    worker.gpu,
                 )
                 display_name = gpu_worker_label(idx, device_label)
             else:
@@ -2406,7 +2467,7 @@ class JobDispatcher:
             node = None
             if node_id:
                 # The pool's latest registry read, not the name the worker was created with, so a rename shows.
-                node_name = nodes.node_name(node_id) if node_id in nodes.views else getattr(worker, "node_name", None)
+                node_name = nodes.node_name(node_id) if node_id in nodes.views else worker.node_name
                 node = {"id": node_id, "name": node_name or node_id}
                 display_name = node_worker_label(node["name"], display_name)
 
@@ -2537,9 +2598,8 @@ def get_dispatcher(worker_pool: WorkerPool | None = None) -> JobDispatcher | Non
 def get_or_create_dispatcher(config: Config, selected_gpus: list) -> JobDispatcher:
     """Return the shared dispatcher, creating its worker pool from the user's worker settings if needed.
 
-    Same sizing rule the preview scan path uses: GPU workers only when a GPU is selected (``gpu_threads`` with no
-    device would make ``WorkerPool`` raise), CPU workers from ``cpu_threads``. An existing pool is reconciled to the
-    current GPU selection.
+    A new pool is sized by ``initial_pool_sizes`` and then by the worker groups, as the preview scan path does; an
+    existing one is reconciled to the current GPU selection.
 
     Args:
         config: The job's config (``gpu_threads``, ``cpu_threads``).
@@ -2549,17 +2609,13 @@ def get_or_create_dispatcher(config: Config, selected_gpus: list) -> JobDispatch
         The process-wide :class:`JobDispatcher`.
     """
     global _dispatcher
-    from .group_runtime import refresh_worker_groups
+    from .group_runtime import initial_pool_sizes, refresh_worker_groups
 
     selected = list(selected_gpus or [])
     created = False
     with _dispatcher_lock:
         if _dispatcher is None:
-            pool = WorkerPool(
-                gpu_workers=int(getattr(config, "gpu_threads", 0) or 0) if selected else 0,
-                cpu_workers=int(getattr(config, "cpu_threads", 0) or 0),
-                selected_gpus=selected,
-            )
+            pool = WorkerPool(selected_gpus=selected, **initial_pool_sizes(config, selected))
             _dispatcher = JobDispatcher(pool)
             created = True
         existing = _dispatcher
@@ -2567,7 +2623,10 @@ def get_or_create_dispatcher(config: Config, selected_gpus: list) -> JobDispatch
         try:
             existing.worker_pool.reconcile_gpu_workers(selected)
         except Exception as exc:
-            logger.debug("Could not reconcile GPU workers: {}", exc)
+            logger.opt(exception=True).warning(
+                "Could not match the workers to the GPU settings, so the job runs with the workers already there: {}",
+                exc,
+            )
     if created:
         existing.worker_pool.log_created()
     return existing

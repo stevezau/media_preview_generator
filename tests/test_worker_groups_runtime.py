@@ -1,14 +1,25 @@
 """Behavioral coverage for shared group routing, draining and continuations."""
 
+import errno
+import os
+import stat
 import threading
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
-from media_preview_generator.jobs.checkpoints import checkpoint_items, read_checkpoint, write_checkpoint
+from media_preview_generator.jobs.checkpoints import (
+    checkpoint_items,
+    item_descriptor,
+    read_checkpoint,
+    write_checkpoint,
+)
 from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
+from media_preview_generator.jobs.group_runtime import capacity_wait_message, initial_pool_sizes, refresh_worker_groups
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing.types import ProcessableItem
 
@@ -183,9 +194,52 @@ def test_restored_tracker_keeps_success_failure_counts_without_repeating_finishe
     assert tracker.cpu_fallback_files == 3
 
 
-def test_checkpoint_rejects_foreign_reference(tmp_path):
-    from media_preview_generator.jobs.checkpoints import item_descriptor
+def test_a_new_pool_is_numbered_from_the_groups_alone(monkeypatch):
+    monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: None)
+    config = SimpleNamespace(gpu_threads=0, cpu_threads=2, worker_groups=[group("audio", count=2, kinds=["loudness"])])
 
+    pool = WorkerPool(selected_gpus=[], **initial_pool_sizes(config, []))
+    refresh_worker_groups(pool, config, [], force=True)
+
+    assert [worker.display_name.split(" · ")[1] for worker in pool.workers] == ["1", "2"]
+
+
+@pytest.mark.parametrize(
+    ("selected", "gpu_workers"), [([], 0), ([("nvidia", "cuda:0", {"name": "RTX"})], 1)], ids=["no-gpu", "gpu"]
+)
+def test_a_new_pool_without_groups_is_sized_by_the_worker_counts(monkeypatch, selected, gpu_workers):
+    monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: None)
+    config = SimpleNamespace(gpu_threads=1, cpu_threads=1, worker_groups=None)
+
+    assert initial_pool_sizes(config, selected) == {"gpu_workers": gpu_workers, "cpu_workers": 1}
+
+
+def test_a_lifted_park_is_picked_again():
+    pool = WorkerPool(0, 0, [])
+    pool.reconcile_groups([group("audio", kinds=["loudness"])], [])
+    dispatcher = JobDispatcher(pool)
+    tracker = JobTracker("job", [item("a")], MagicMock(), MagicMock(), kind="loudness")
+    dispatcher._trackers["job"] = tracker
+    dispatcher.request_park("job")
+
+    dispatcher.lift_park("job")
+
+    assert not tracker.park_requested and dispatcher.park_snapshot("job") is None
+    dispatcher.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("reason", "message"),
+    [
+        ("configuration", "Waiting for worker configuration: add or enable a compatible worker group"),
+        ("ready", "Waiting for worker availability"),
+    ],
+)
+def test_only_a_missing_group_is_worded_as_configuration(reason, message):
+    assert capacity_wait_message({"reason": reason}) == message
+
+
+def test_checkpoint_rejects_foreign_reference(tmp_path):
     work = ProcessableItem("/media/movie", "plex", {"plex": "42"})
     snapshot = {"kind": "previews", "items": [item_descriptor(work)], "state": {}}
     ref = write_checkpoint(tmp_path, "one", snapshot)
@@ -239,6 +293,8 @@ def test_current_settings_override_stale_group_config(monkeypatch):
 
     settings = SimpleNamespace(worker_groups=[group("saved", kinds=["loudness"])])
     settings.get = lambda key: settings.worker_groups if key == "worker_groups" else None
+    settings.locked = nullcontext
+    settings.worker_groups_revision = 0
     monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: settings)
     pool = WorkerPool(0, 0, [])
     stale = SimpleNamespace(worker_groups=[group("old", 4)])
@@ -303,6 +359,23 @@ def test_checkpoint_write_failure_keeps_live_queues(tmp_path, monkeypatch):
     assert list(tracker.check_queue) == [item("a")]
     assert not tracker.detached and not tracker.cancelled and tracker.failed == 0
     assert list((tmp_path / "job_checkpoints").iterdir()) == []
+
+
+def test_a_folder_that_refuses_to_sync_still_takes_a_checkpoint(tmp_path, monkeypatch):
+    real_fsync = os.fsync
+
+    def refuse_folders(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "Invalid argument")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", refuse_folders)
+    snapshot = {"kind": "loudness", "items": [item_descriptor(item("a"))], "state": {}}
+
+    reference = write_checkpoint(tmp_path, "job", snapshot)
+
+    assert [entry.name for entry in (tmp_path / "job_checkpoints").iterdir()] == [reference]
+    assert checkpoint_items(read_checkpoint(tmp_path, "job", reference)) == [item("a")]
 
 
 def test_park_drains_active_failure_then_restores_remaining_work(tmp_path):
@@ -505,7 +578,6 @@ def test_grouped_pool_rejects_unpersisted_direct_scaling():
 @pytest.mark.parametrize("existing_follow_up", [False, True])
 def test_preview_continuation_preserves_follow_up_scope_with_two_owners(tmp_path, monkeypatch, pin, existing_follow_up):
     from media_preview_generator.jobs import orchestrator
-    from media_preview_generator.jobs.checkpoints import item_descriptor
     from media_preview_generator.jobs.dispatcher import reset_dispatcher
     from media_preview_generator.loudness import job as loudness_job
     from media_preview_generator.markers import triggers
@@ -694,8 +766,6 @@ def test_gpu_groups_keep_their_order_and_cpu_only_kinds_still_get_the_cpu():
 
 
 def test_checkpoint_round_trips_an_original_title(tmp_path):
-    from media_preview_generator.jobs.checkpoints import checkpoint_items, item_descriptor
-
     work = ProcessableItem(str(tmp_path / "Film.mkv"), "plex-1", {}, "Film", None, "PREZIDENTKA")
 
     (restored,) = checkpoint_items({"items": [item_descriptor(work)]})
@@ -704,8 +774,6 @@ def test_checkpoint_round_trips_an_original_title(tmp_path):
 
 
 def test_checkpoint_from_before_original_titles_restores_none(tmp_path):
-    from media_preview_generator.jobs.checkpoints import checkpoint_items
-
     old = {
         "canonical_path": str(tmp_path / "Film.mkv"),
         "server_id": "plex-1",
@@ -719,8 +787,6 @@ def test_checkpoint_from_before_original_titles_restores_none(tmp_path):
 
 
 def test_checkpoint_rejects_a_non_string_original_title(tmp_path):
-    from media_preview_generator.jobs.checkpoints import checkpoint_items
-
     bad = {"canonical_path": str(tmp_path / "Film.mkv"), "server_id": "plex-1", "original_title": 7}
 
     with pytest.raises(ValueError, match="Invalid checkpoint work metadata"):
