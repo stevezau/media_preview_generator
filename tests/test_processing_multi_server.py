@@ -28,7 +28,6 @@ from PIL import Image
 from media_preview_generator.bif_reader import read_bif_metadata
 from media_preview_generator.logging_config import _app_sink_filter
 from media_preview_generator.output import EmbyBifAdapter, JellyfinTrickplayAdapter
-from media_preview_generator.plex_client import VIDEO_EXTENSIONS
 from media_preview_generator.processing.frame_cache import get_frame_cache, reset_frame_cache
 from media_preview_generator.processing.generator import (
     NO_DECODER_SUMMARY,
@@ -48,6 +47,7 @@ from media_preview_generator.servers import (
     ServerRegistry,
     ServerType,
 )
+from media_preview_generator.utils import VIDEO_EXTENSIONS
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
 from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import populate_frames as _populate_frames

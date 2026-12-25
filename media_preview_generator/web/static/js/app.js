@@ -1718,12 +1718,15 @@ function _markersFilesBody(job) {
     return _markersFilesHtml(cached.data, job);
 }
 
+// The video files the Inspector opens: the same list as utils.VIDEO_EXTENSIONS.
+const _INSPECTABLE_FILE = /\.(avi|flv|m2ts|m4v|mkv|mov|mp4|mpeg|mpg|ts|webm|wmv)$/i;
+
 function _queueFileRows(files) {
     return files.slice(0, 5).map(function (file, index) {
         const path = String(file.path || '');
         const basename = String(file.name || path.split(/[\\/]/).pop() || file.title || 'File');
         const title = String(file.title || '');
-        const inspector = /\.(mkv|mp4|avi|m4v|ts|wmv|mov|flv|webm)$/i.test(path) && (/^\//.test(path) || /^[a-z]:[\\/]/i.test(path) || /^\\\\/.test(path))
+        const inspector = _INSPECTABLE_FILE.test(path) && (/^\//.test(path) || /^[a-z]:[\\/]/i.test(path) || /^\\\\/.test(path))
             ? `<a class="ibtn queue-inspector" href="/inspector?path=${escapeHtml(encodeURIComponent(path))}" target="_blank" rel="noopener" title="Open in the Inspector" aria-label="Open in the Inspector: ${escapeHtml(basename)}"><i class="bi bi-eye" aria-hidden="true"></i></a>` : '';
         return `<div class="queue-file-row"><div class="queue-file-text">${path
             ? `<details data-file-index="${index}"><summary>${escapeHtml(basename)}</summary><div class="queue-full-path">${escapeHtml(path)}</div></details>`

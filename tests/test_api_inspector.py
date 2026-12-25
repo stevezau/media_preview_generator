@@ -658,6 +658,17 @@ def test_frames_for_a_file_no_one_knows_is_404(authed_client, servers, film, exa
     assert exact[0] == []
 
 
+def test_frames_are_read_from_every_video_type_the_app_processes(authed_client, servers, media, exact, emby_lookups):
+    disc = media / "movies" / "Film (2020) {tmdb-1}" / "Disc.M2TS"
+    disc.write_bytes(b"film")
+    _known(str(disc))
+
+    resp = authed_client.get("/api/inspector/frames", query_string={"path": str(disc)})
+
+    assert resp.status_code == 200
+    assert [call["path"] for call in exact[0]] == [str(disc)]
+
+
 def test_frames_for_a_file_markers_db_has(authed_client, servers, film, exact, emby_lookups):
     _known(film)
 

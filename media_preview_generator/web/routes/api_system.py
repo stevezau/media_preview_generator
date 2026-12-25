@@ -1082,7 +1082,7 @@ def browse_directories():
 
     parent = None if canonical == "/" else os.path.dirname(canonical) or "/"
 
-    from ...plex_client import VIDEO_EXTENSIONS
+    from ...utils import VIDEO_EXTENSIONS
 
     try:
         with os.scandir(canonical) as it:
