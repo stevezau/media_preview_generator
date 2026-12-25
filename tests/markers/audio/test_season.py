@@ -48,6 +48,7 @@ from tests.markers.audio.helpers import (
     fake_points,
     noise,
     planted_ms,
+    season_intros,
     season_spec,
 )
 from tests.markers.audio.store_helpers import on_disk_identity, record, set_fingerprint, store_fingerprint
@@ -2110,7 +2111,7 @@ class TestSilenceGuard:
     def test_a_silence_shared_by_the_season_is_not_an_intro(self):
         points = self._season_with_shared_silence()
         files = sorted(points)
-        raw = matcher.season_intros(points)
+        raw = season_intros(points)
         assert all(raw[f] is not None for f in files)  # what the v3 matcher alone answers
 
         def runs_between(a, b):
@@ -2133,7 +2134,7 @@ class TestSilenceGuard:
             return season.season_pair_runs(points[a], points[b])
 
         found = [season.season_intro(f, files, points, runs_between, end_picture_passes=alike) for f in files]
-        assert found == [matcher.season_intros(points)[f] for f in files] and all(found)
+        assert found == [season_intros(points)[f] for f in files] and all(found)
 
     def test_points_the_matcher_takes_for_silence_count_as_silence(self):
         points = np.array(

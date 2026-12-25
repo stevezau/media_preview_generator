@@ -9,7 +9,7 @@ run.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from typing import NamedTuple, cast
 
 import numpy as np
@@ -276,40 +276,3 @@ def intro_candidates(hits: Sequence[Hit]) -> list[IntroCandidate]:
         ranked.append((((e - s) >= PREFERRED_MIN_S, support, e - s), IntroCandidate(segment, cluster)))
     ranked.sort(key=lambda pair: pair[0], reverse=True)  # stable: equal keys keep hit order
     return [candidate for _, candidate in ranked]
-
-
-def intro_for(hits: Sequence[Hit], others: int) -> IntroSegment | None:
-    """The best cluster of one episode's hits when it meets the quorum (not used by the app, like
-    :func:`season_intros`: the season step walks every candidate).
-
-    Args:
-        hits: From :func:`file_hits`.
-        others: How many other episodes were compared.
-
-    Returns:
-        The cluster's median start/end and its support, or None below the quorum.
-    """
-    ranked = intro_candidates(hits)
-    if ranked and meets_quorum(ranked[0].segment.support, others):
-        return ranked[0].segment
-    return None
-
-
-def season_intros(points: Mapping[str, np.ndarray]) -> dict[str, IntroSegment | None]:
-    """Intros for a whole group at once (used by the tests; the pipeline decides one episode at a time).
-
-    Args:
-        points: Fingerprint per episode key.
-
-    Returns:
-        Intro (or None) per key.
-    """
-    files = sorted(points)
-    cache: dict[tuple[str, str], list[Run]] = {}
-
-    def runs_between(x: str, y: str) -> list[Run]:
-        if (x, y) not in cache:
-            cache[(x, y)] = pair_runs(points[x], points[y])
-        return cache[(x, y)]
-
-    return {f: intro_for(file_hits(f, files, runs_between), len(files) - 1) for f in files}
