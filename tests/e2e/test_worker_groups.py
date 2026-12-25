@@ -410,6 +410,22 @@ def test_a_duplicated_group_has_its_own_member_ids_so_notes_stay_with_the_origin
     expect(page.locator("#workerGroupEditor")).not_to_contain_text("Loudness removed")
 
 
+def test_discard_drops_the_note_about_a_removed_job_type(authed_page: Page, app_url: str, group_api: dict) -> None:
+    open_worker_groups_settings(authed_page, app_url)
+    page = authed_page
+    page.locator('[data-edit="cpu-night"]').click()
+    row = page.locator('[data-member="m-cpu"]')
+    row.locator("[data-pick]").select_option("nvidia0")
+    expect(row).to_contain_text("Loudness removed: it runs on CPU only.")
+
+    page.locator("#workerGroupCancel").click()
+    expect(page.locator("#workerGroupMessage")).to_contain_text("discarded")
+    page.locator('[data-edit="cpu-night"]').click()
+
+    expect(row).to_be_visible()
+    expect(row).not_to_contain_text("removed")
+
+
 def test_api_failure_keeps_configuration_uneditable(authed_page: Page, app_url: str) -> None:
     authed_page.route("**/api/worker-groups", lambda route: route.fulfill(status=503, json={"error": "Unavailable"}))
     mock_settings_get(authed_page)
