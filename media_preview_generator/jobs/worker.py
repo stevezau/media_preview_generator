@@ -554,7 +554,7 @@ class Worker:
                 return
             attempt = self._failed_attempt(exc, self.media_file or item.canonical_path, logger)
             self._count_outcome(ProcessingResult.FAILED.value, failed=True)
-            _notify_file_result(item.canonical_path, ProcessingResult.FAILED, attempt.error, self.display_name)
+            _notify_file_result(item.canonical_path, ProcessingResult.FAILED, attempt.error or "", self.display_name)
 
     def _process_preview_item(
         self,
