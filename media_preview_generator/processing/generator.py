@@ -9,6 +9,7 @@ import glob
 import os
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
@@ -102,6 +103,826 @@ def _refuse_profile_5_on_a_mac(
     return False, 0, False, 0.0, "", reason
 
 
+@dataclass(frozen=True)
+class _ToneMapping:
+    """How one file is filtered on its way to SDR thumbnails.
+
+    Attributes:
+        path_kind: The filter chain family ``ffmpeg_runner`` assembles: ``"sdr"`` (fps and scale),
+            ``"hdr10_zscale"`` (HDR10, HLG and Dolby Vision over such a base layer) or a Dolby Vision Profile 5 one
+            (the ``DV5_PATH_*`` constants of ``filter_chain``).
+        dv5_vf: The ready made Profile 5 chain; None for the other families.
+        dv5_on_gpu: A Profile 5 GPU tone mapper runs: the runs pass it as ``init_vulkan``, which also turns off
+            keyframe skip.
+        dv5_on_cuda: NVIDIA's ``tonemap_cuda``.
+        dv5_on_vaapi_vulkan: AMD's VAAPI→Vulkan DMA-BUF libplacebo.
+        dv5_on_intel_opencl: Intel's VAAPI→OpenCL ``tonemap_opencl``, which opens no Vulkan device.
+        vulkan_is_hardware: A hardware Vulkan device exists, which the libplacebo retries need.
+        dv5_without_vulkan: Profile 5 with no working Vulkan where the path needs it: the plain SDR chain, without
+            keyframe skip. zscale on a Profile 5 stream gives a green overlay (no HDR10 base layer to read), so its
+            thumbnails keep normal brightness with a green and purple tint.
+        hdr_format: MediaInfo's HDR format of the video track.
+    """
+
+    path_kind: str = "sdr"
+    dv5_vf: str | None = None
+    dv5_on_gpu: bool = False
+    dv5_on_cuda: bool = False
+    dv5_on_vaapi_vulkan: bool = False
+    dv5_on_intel_opencl: bool = False
+    vulkan_is_hardware: bool = False
+    dv5_without_vulkan: bool = False
+    hdr_format: str | None = None
+
+
+def _mac_profile_5_refusal(gpu: str | None, ffmpeg_path: str) -> tuple[str, str] | None:
+    """Why a Mac worker can't tone-map Dolby Vision Profile 5, as ``(reason, worker type)``; None if it can."""
+    from ..gpu.ffmpeg_capabilities import ffmpeg_has_tonemap_videotoolbox_dovi
+
+    if gpu is None and utils.is_macos():
+        return (
+            "Dolby Vision Profile 5 on a Mac is tone-mapped on the GPU with VideoToolbox, which the CPU can't "
+            "do. Add this node's GPU to a worker group in Settings → Workers",
+            "CPU",
+        )
+    if gpu == "APPLE" and not ffmpeg_has_tonemap_videotoolbox_dovi():
+        return (
+            f"Dolby Vision Profile 5 on a Mac needs FFmpeg's tonemap_videotoolbox filter, which this FFmpeg "
+            f"({ffmpeg_path}) doesn't have or couldn't be checked for. Download install-worker.sh and "
+            "its files again, then run install-worker.sh --version X.Y.Z to replace FFmpeg",
+            "GPU",
+        )
+    return None
+
+
+def _warn_no_vulkan_for_profile_5(video_file: str, track: Any, device: str | None, probe_failure: str | None) -> None:
+    from ..gpu.vulkan_probe import dv5_no_vulkan_fix
+
+    # A node has no dashboard: the fix is for its own container, so it is said here.
+    how_to_fix = (
+        (dv5_no_vulkan_fix() or "The dashboard's Nodes page says why this node's GPU can't use Vulkan.")
+        if is_node_mode()
+        else "See Notifications (the bell) for steps to enable Vulkan."
+    )
+    if probe_failure:
+        how_to_fix = (
+            f"The Vulkan check didn't finish: FFmpeg {probe_failure}. This app tries again by "
+            "itself. Regenerate this file's preview once the check finds the GPU."
+        )
+    logger.warning(
+        "{} is Dolby Vision profile 5 (HDR format: {}, transfer: {}), which needs a GPU with working Vulkan. "
+        "No working Vulkan device was found (detected device: {!r}), so its thumbnails will "
+        "come out green and purple. It is still processed. {}",
+        video_file,
+        track.hdr_format,
+        track.transfer_characteristics,
+        device,
+        how_to_fix,
+    )
+
+
+def _plan_profile_5(
+    video_file: str,
+    track: Any,
+    *,
+    gpu: str | None,
+    gpu_device_path: str | None,
+    config: Config,
+    fps_value: float,
+    base_scale: str,
+    shown_turn: str | None,
+) -> _ToneMapping:
+    """Pick the tone mapper of a Dolby Vision Profile 5 file (no HDR10 base layer) and build its filter chain.
+
+    Only an RPU-aware tone mapper can read these: there is no backward compatible HDR10 stream for zscale.
+    libplacebo applies the RPU reshaping itself (``apply_dolbyvision``), as do jellyfin-ffmpeg's ``tonemap_opencl``
+    (Intel) and ``tonemap_cuda apply_dovi`` (NVIDIA). libplacebo's Vulkan must be hardware: on a software rasterizer
+    (llvmpipe, lavapipe) the output has a green overlay. NVIDIA's ``tonemap_cuda`` (Docker Desktop's WSL2 has only
+    Mesa Dozen, whose hwupload can't take p010 frames), Intel's OpenCL and Apple's VideoToolbox open no Vulkan
+    device. Apple uses ``tonemap_videotoolbox`` only: the jellyfin-ffmpeg install-worker.sh brings has no libplacebo.
+    """
+    from ..gpu.ffmpeg_capabilities import dv5_uses_cuda
+    from ..gpu.vulkan_probe import dv5_uses_intel_opencl, get_vulkan_device_info
+
+    on_videotoolbox = gpu == "APPLE"
+    vulkan_info = None
+    vulkan_is_hardware = False
+    if not on_videotoolbox:
+        vulkan_info = get_vulkan_device_info()
+        vulkan_is_hardware = not vulkan_info.is_software and vulkan_info.device is not None
+    on_cuda = dv5_uses_cuda(gpu)
+    on_intel_opencl = dv5_uses_intel_opencl(gpu, gpu_device_path)
+    if vulkan_info is not None and not (on_cuda or on_intel_opencl) and not vulkan_is_hardware:
+        _warn_no_vulkan_for_profile_5(video_file, track, vulkan_info.device, vulkan_info.failure)
+        return _ToneMapping(
+            dv5_on_cuda=on_cuda,
+            dv5_on_intel_opencl=on_intel_opencl,
+            dv5_without_vulkan=True,
+            hdr_format=track.hdr_format,
+        )
+
+    on_vaapi_vulkan = False
+    if on_cuda:
+        path_kind = DV5_PATH_NVIDIA_CUDA
+    elif on_videotoolbox:
+        path_kind = DV5_PATH_APPLE_VIDEOTOOLBOX
+    elif on_intel_opencl:
+        path_kind = DV5_PATH_INTEL_OPENCL
+    else:
+        # AMD's VAAPI→Vulkan DMA-BUF libplacebo where there is a render node; otherwise software decode and
+        # libplacebo, which is also NVIDIA's chain without tonemap_cuda.
+        on_vaapi_vulkan = bool(
+            gpu is not None
+            and gpu != "NVIDIA"
+            and gpu_device_path is not None
+            and gpu_device_path.startswith("/dev/dri/")
+        )
+        path_kind = DV5_PATH_VAAPI_VULKAN if on_vaapi_vulkan else DV5_PATH_LIBPLACEBO
+    logger.info(
+        "Dolby Vision profile 5 detected for {} (HDR format: {}, transfer: {}). Using {} tone mapping.",
+        video_file,
+        track.hdr_format,
+        track.transfer_characteristics,
+        {
+            DV5_PATH_NVIDIA_CUDA: "CUDA",
+            DV5_PATH_INTEL_OPENCL: "OpenCL",
+            DV5_PATH_APPLE_VIDEOTOOLBOX: "VideoToolbox",
+        }.get(path_kind, "libplacebo"),
+    )
+    # The VAAPI, CUDA and VideoToolbox paths' frames stay on the GPU until their download, which FFmpeg doesn't turn
+    # upright; the libplacebo path uploads frames FFmpeg has already turned. Apple's other paths decode to memory, so
+    # only this one probes the turn.
+    if on_videotoolbox:
+        turn = display_turn(video_file, ffmpeg_path=config.ffmpeg_path)
+    else:
+        turn = shown_turn if path_kind != DV5_PATH_LIBPLACEBO else None
+    return _ToneMapping(
+        path_kind=path_kind,
+        dv5_vf=build_dv5_vf(
+            path_kind=path_kind,
+            tonemap_algorithm=config.tonemap_algorithm,
+            fps_value=fps_value,
+            base_scale=f"{turn},{base_scale}" if turn else base_scale,
+        ),
+        dv5_on_gpu=True,
+        dv5_on_cuda=on_cuda,
+        dv5_on_vaapi_vulkan=on_vaapi_vulkan,
+        dv5_on_intel_opencl=on_intel_opencl,
+        vulkan_is_hardware=vulkan_is_hardware,
+        hdr_format=track.hdr_format,
+    )
+
+
+def _plan_base_layer(video_file: str, track: Any, range_kind: str) -> _ToneMapping:
+    """The chain of a file that isn't Dolby Vision Profile 5: zscale tone mapping for HDR, plain SDR otherwise."""
+    hdr_format = track.hdr_format
+    transfer = track.transfer_characteristics
+    if range_kind == "hdr":
+        if is_dolby_vision(hdr_format):
+            # Dolby Vision 7, 8 or 10 over an HDR10 or HLG base layer, which FFmpeg reads by default, so the zscale
+            # chain is right and the RPU is never needed.
+            logger.info(
+                "Dolby Vision with an HDR10/HLG base layer detected for {} (HDR format: {}, transfer: {}). "
+                "Tone mapping the base layer.",
+                video_file,
+                hdr_format,
+                transfer,
+            )
+        elif hdr_format in (None, "None"):
+            # PQ or HLG with no HDR metadata. Without tone mapping the thumbnails come out washed out; the tonemap
+            # filter falls back to a default peak when there is no mastering display or MaxCLL data.
+            logger.info(
+                "HDR transfer detected for {} without HDR metadata; using zscale tone mapping (transfer={!r})",
+                video_file,
+                transfer,
+            )
+        return _ToneMapping(path_kind="hdr10_zscale", hdr_format=hdr_format)
+    if is_dolby_vision(hdr_format):
+        # A Dolby Vision record on a video that declares an SDR curve: the picture is ordinary SDR, so tone mapping
+        # would ruin it.
+        logger.info(
+            "{} has a Dolby Vision tag, but its video declares {}, which is SDR. "
+            "It is processed as SDR without tone mapping.",
+            video_file,
+            transfer,
+        )
+    return _ToneMapping(hdr_format=hdr_format)
+
+
+def _keyframe_skip_is_safe(
+    video_file: str,
+    media_info: Any,
+    config: Config,
+    *,
+    keyframes_without_pts: bool,
+    report_slow_path: Callable[[], None],
+) -> bool:
+    """Whether a keyframe-only decode (``-skip_frame:v nokey``) gives every thumbnail its own picture.
+
+    With keyframes further apart than the thumbnail interval, the fps filter has no new frame for some thumbnails and
+    repeats the previous keyframe (#238). The probe samples keyframe spacing at windows across the runtime (#283: a
+    scan of the whole file costs a full extra read and timed out on large ones). A sparse stretch between two windows
+    can slip through; the duplicate check after extraction catches it, at the cost of one wasted fast pass.
+
+    A gap slightly over the interval is allowed, up to ``interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)``: there the
+    share of duplicates reaches the tolerance, and 10.4 s keyframes at a 10 s interval aren't worth a full decode
+    (#256).
+    """
+    # No cancel check before the probe: ffprobe has its own timeout, and an early one would bypass the path that
+    # terminates FFmpeg.
+    interval = config.thumbnail_interval
+    gap_limit = interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
+    max_gap = probe_max_keyframe_gap(
+        video_file,
+        duration_s=video_duration_seconds(media_info),
+        gap_limit=gap_limit,
+        container=container_format(media_info),
+        dts_keyframes=keyframes_without_pts,
+        ffmpeg_path=config.ffmpeg_path,
+    )
+    if max_gap is None:
+        logger.info(
+            "Slow path for '{}': couldn't read this file's snapshot frame layout. "
+            "Decoding every frame instead of reusing snapshot frames (slower).",
+            os.path.basename(video_file),
+        )
+        return False
+    if max_gap > gap_limit:
+        logger.info(
+            "Slow path for '{}': this video stores a fresh snapshot frame every ~{:.1f}s, "
+            "while thumbnails are set to every {}s. Decoding every frame so each thumbnail is "
+            "unique (slower).",
+            os.path.basename(video_file),
+            max_gap,
+            interval,
+        )
+        report_slow_path()
+        return False
+    logger.debug(
+        "keyframe-probe: file='{}' max_gap={:.2f}s interval={}s gap_limit={:.2f}s → keep -skip_frame nokey",
+        video_file,
+        max_gap,
+        interval,
+        gap_limit,
+    )
+    return True
+
+
+@dataclass(frozen=True)
+class _Run:
+    """What one FFmpeg run returned."""
+
+    rc: int
+    seconds: float
+    speed: str
+    stderr_lines: list[str]
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    """The latest run and how many of its frames may be published."""
+
+    run: _Run
+    image_count: int
+
+    @property
+    def failed(self) -> bool:
+        return self.run.rc != 0 and self.image_count == 0
+
+
+@dataclass(frozen=True)
+class _FileVerdict:
+    """What the keyframe and full decode runs showed about the file itself; no later tier changes it."""
+
+    # No other filter chain or device decodes a video FFmpeg has no decoder for.
+    no_decoder: bool
+    # FFmpeg couldn't open or parse the file: another device reads the same bytes.
+    input_unreadable: bool
+
+
+@dataclass(frozen=True)
+class _CpuDeadEnd:
+    """What the CPU's last tier failed on, for the one line that reports a failed file."""
+
+    reason: str
+    # ``(kind, reason)`` when the disk stopped that run, not the file.
+    disk: tuple[str, str] | None
+
+
+class _FileRuns:
+    """The FFmpeg runs made for one file: where their frames go and what they leave behind.
+
+    Attributes:
+        stderr_lines_all: The stderr of every run so far.
+        partial_discarded: A run's frames were discarded, or a run was interrupted (stopped from outside: a SIGTERM,
+            SIGINT, SIGHUP or SIGKILL, FFmpeg's 255, the stall watchdog, or an I/O error with no GPU error; see
+            ``was_interrupted``). The libplacebo and DV-safe tiers are for runs that ended on the file having written
+            nothing (a filter chain the GPU or file can't take, or a crash), so they're then skipped: a DV-safe rerun
+            would turn a stalled disk into a full-length wrong-colour preview. A GPU run goes to the CPU fallback
+            instead; a CPU run fails and is retried later.
+        retried: The last retry tier that ran: ``full_decode``, ``libplacebo``, ``sw_libplacebo``, ``dv_safe`` or None.
+    """
+
+    def __init__(
+        self,
+        video_file: str,
+        output_folder: str,
+        gpu: str | None,
+        *,
+        run_ffmpeg: Callable[..., tuple[int, float, str, list[str]]],
+        last_command: list[str],
+        cancel_check: Callable[[], bool] | None,
+        expected_frames: float | None,
+    ) -> None:
+        self.video_file = video_file
+        self.output_folder = output_folder
+        self.gpu = gpu
+        self.expected_frames = expected_frames
+        self._run_ffmpeg = run_ffmpeg
+        self._last_command = last_command
+        self._cancel_check = cancel_check
+        self.stderr_lines_all: list[str] = []
+        self.partial_discarded = False
+        self.retried: str | None = None
+
+    def run(self, *args: Any, **kwargs: Any) -> _Run:
+        """One FFmpeg run, on any tier. A run the folder refused to write ends the file at once, frames deleted.
+
+        Whatever it wrote stops wherever the folder filled up, its last frame cut short. Another tier or the CPU
+        writes to the same folder, and a short preview would be marked fresh, so later scans would skip it.
+
+        Raises:
+            WorkingFolderError: The folder is full, over its quota, read-only, or not writable by this user.
+        """
+        rc, seconds, speed, stderr_lines = self._run_ffmpeg(*args, **kwargs)
+        refused = folder_write_errno(rc, stderr_lines, self.output_folder)
+        if refused is not None:
+            clean_output_images(self.output_folder)
+            raise WorkingFolderError(refused, FOLDER_WRITE_TEXT[refused][0], self.output_folder)
+        if stderr_lines:
+            self.stderr_lines_all.extend(stderr_lines)
+        return _Run(rc, seconds, speed, stderr_lines)
+
+    def raise_if_cancelled(self) -> None:
+        if self._cancel_check and self._cancel_check():
+            raise CancellationError(f"Processing cancelled for {self.video_file}")
+
+    def hwaccel(self) -> str | None:
+        """The decoder the latest run asked for."""
+        return hwaccel_in(self._last_command)
+
+    def frames_written(self) -> int:
+        return len(glob.glob(os.path.join(glob.escape(self.output_folder), "img*.jpg")))
+
+    def usable_frames(self, run: _Run) -> int:
+        """Frames the last FFmpeg run wrote that may be published; a discarded set is deleted and counts as none.
+
+        An interrupted run (``was_interrupted``) stopped wherever that landed, so its frames are discarded on every
+        tier: published, they'd be a preview that ends early which ``.meta`` then marks fresh. A run that ended on the
+        file (a non-zero exit of its own, a crash, or exit 251 from a GPU error) is kept once it wrote
+        ``PUBLISH_MIN_FRAME_RATIO`` of the expected frames. Short of that a GPU run's frames are discarded, since the
+        CPU still gets a turn, and a CPU run's are kept: a truncated or damaged file fails (or crashes) the same way on
+        every scan, and a short preview beats decoding it again each time. With no known runtime a run can't show it
+        came close, so it counts as short.
+        """
+        rc, expected, video_file = run.rc, self.expected_frames, self.video_file
+        count = self.frames_written()
+        interrupted = was_interrupted(rc, run.stderr_lines)
+        if interrupted:
+            self.partial_discarded = True  # stopped wherever it was: no filter-chain tier helps, frames or not
+        if rc == 0 or count == 0:
+            return count
+        share = f", {count / expected:.0%} of the {expected:.0f} expected," if expected else ""
+        if interrupted:
+            logger.warning(
+                "FFmpeg {} (exit code {}) after writing {} thumbnails for {}, discarding them rather than "
+                "publishing a preview that ends where it stopped.",
+                "hit an I/O error" if rc == FFMPEG_IO_ERROR_EXIT else "was stopped",
+                rc,
+                count,
+                video_file,
+            )
+        elif expected and count / expected >= PUBLISH_MIN_FRAME_RATIO:
+            logger.warning(
+                "FFmpeg exited with code {} after writing {} thumbnails{} for {}, publishing them. Some decoders "
+                "report an error right at the end of a file. If this preview stops early, try playing the file.",
+                rc,
+                count,
+                share,
+                video_file,
+            )
+            return count
+        elif self.gpu is None:
+            logger.warning(
+                "FFmpeg exited with code {} on CPU after writing {} thumbnails{} for {}, publishing them. The "
+                "preview may be short. The file is likely truncated or damaged. Try playing it to check.",
+                rc,
+                count,
+                share,
+                video_file,
+            )
+            return count
+        else:
+            logger.warning(
+                "FFmpeg exited with code {} on the GPU after writing {} thumbnails{} for {}, discarding them so "
+                "the CPU can try the whole file.",
+                rc,
+                count,
+                share,
+                video_file,
+            )
+        clean_output_images(self.output_folder)
+        self.partial_discarded = True
+        return 0
+
+    def another_chain_can_help(self, outcome: _Outcome, verdict: _FileVerdict) -> bool:
+        """Whether a run failed in a way another filter chain may get past.
+
+        Not after a stalled or stopped run (``partial_discarded``): that points at the disk or a signal, which another
+        filter chain doesn't fix and would wait out again.
+        """
+        return outcome.failed and not self.partial_discarded and not verdict.no_decoder and not verdict.input_unreadable
+
+
+def _log_stderr_excerpt(lines: list[str]) -> None:
+    logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", "\n".join(lines[-5:]) if lines else "No stderr output")
+
+
+def _decode_frames(runs: _FileRuns, *, use_skip: bool, init_vulkan: bool, report_slow_path: Callable[[], None]) -> _Run:
+    """The first run, followed by one full decode when the keyframe-only run wasn't good enough."""
+    first = runs.run(use_skip, init_vulkan=init_vulkan)
+    if not use_skip:
+        return first
+    if first.rc != 0:
+        return _full_decode_after_failure(runs, first, init_vulkan=init_vulkan)
+    return _full_decode_after_thin_fast_pass(runs, first, init_vulkan=init_vulkan, report_slow_path=report_slow_path)
+
+
+def _full_decode_after_failure(runs: _FileRuns, first: _Run, *, init_vulkan: bool) -> _Run:
+    """Run again without ``-skip_frame`` after a failed keyframe-only run, unless that would end the same way."""
+    stderr_lines = first.stderr_lines
+    # Not after the decoder said it can't decode the file (on this GPU, or at all), nor after the GPU turned out to
+    # have no decoder for it: full-frame decode asks the same one.
+    cant_decode = (
+        GPU_CANT_DECODE_LINE in stderr_lines
+        or video_has_no_decoder(stderr_lines)
+        or video_input_unreadable(first.rc, stderr_lines, frames_written=False)
+        or gpu_lacks_the_decoder(first.rc, stderr_lines, runs.hwaccel(), stderr_lines)
+    )
+    # Nor after the stall watchdog: the mount is stuck and a rerun would wait out another full timeout.
+    stalled = STALL_WATCHDOG_LINE in stderr_lines
+    if cant_decode or stalled or is_shutting_down():
+        return first
+    runs.raise_if_cancelled()
+    runs.retried = "full_decode"
+    logger.warning(
+        "The fast keyframe-only decode of {} stopped with exit code {} after {} thumbnail(s). Retrying with a "
+        "full decode (slower). This is automatic. No action needed.",
+        runs.video_file,
+        first.rc,
+        runs.frames_written(),
+    )
+    clean_output_images(runs.output_folder)
+    return runs.run(use_skip=False, init_vulkan=init_vulkan)
+
+
+def _full_decode_after_thin_fast_pass(
+    runs: _FileRuns, first: _Run, *, init_vulkan: bool, report_slow_path: Callable[[], None]
+) -> _Run:
+    """Run again without ``-skip_frame`` when a successful keyframe-only run wrote repeats or far too few frames.
+
+    Repeats happen on the rare file whose keyframe spacing the probe cleared but which is too sparse in the middle
+    (#238). Too few frames happen with intra refresh, or any stream whose flagged keyframes are P-frames with a
+    recovery point: a keyframe-only decode can't rebuild them and exits 0 with one thumbnail for a whole film (#445).
+    """
+    written = runs.frames_written()
+    came_up_short = fast_pass_came_up_short(written, runs.expected_frames)
+    if not (came_up_short or has_duplicate_thumbnails(runs.output_folder)):
+        return first
+    runs.raise_if_cancelled()
+    runs.retried = "full_decode"
+    if came_up_short:
+        logger.warning(
+            "Re-running '{}' with a full decode: the quick pass made only {} thumbnail(s){}.",
+            os.path.basename(runs.video_file),
+            written,
+            f" of the ~{runs.expected_frames:.0f} this video needs" if runs.expected_frames else "",
+        )
+    else:
+        logger.warning(
+            "Re-running '{}' without snapshot reuse: the first pass produced duplicate "
+            "thumbnails even though the upfront check looked safe. This file has unusual "
+            "snapshot spacing, so it is decoded in full.",
+            os.path.basename(runs.video_file),
+        )
+        # Only here: the job's slow-path note says a longer interval helps, which no interval does for a file whose
+        # snapshot frames can't be decoded alone.
+        report_slow_path()
+    clean_output_images(runs.output_folder)
+    return runs.run(use_skip=False, init_vulkan=init_vulkan)
+
+
+def _retry_libplacebo_after_cuda(
+    runs: _FileRuns,
+    outcome: _Outcome,
+    verdict: _FileVerdict,
+    plan: _ToneMapping,
+    *,
+    tonemap_algorithm: str,
+    fps_value: float,
+    base_scale: str,
+) -> _Outcome:
+    """After a failed ``tonemap_cuda`` run, try NVIDIA's libplacebo chain (CUDA decode, hwupload to Vulkan).
+
+    That is the path NVIDIA takes when FFmpeg lacks ``tonemap_cuda``. It needs a hardware Vulkan device; without one
+    the DV-safe retry takes the file.
+    """
+    if not (
+        runs.another_chain_can_help(outcome, verdict)
+        and plan.dv5_on_cuda
+        and plan.vulkan_is_hardware
+        and not is_shutting_down()
+    ):
+        return outcome
+    runs.raise_if_cancelled()
+    runs.retried = "libplacebo"
+    logger.warning(
+        "CUDA tone mapping failed for Dolby Vision file {} (exit code {}). Retrying with libplacebo tone mapping "
+        "on Vulkan, which is slower. If this happens for every Dolby Vision file, check the NVIDIA driver.",
+        runs.video_file,
+        outcome.run.rc,
+    )
+    _log_stderr_excerpt(runs.stderr_lines_all)
+    clean_output_images(runs.output_folder)
+    # FFmpeg turns these frames itself before hwupload, so no turn filters.
+    vf = build_dv5_vf(
+        path_kind=DV5_PATH_LIBPLACEBO, tonemap_algorithm=tonemap_algorithm, fps_value=fps_value, base_scale=base_scale
+    )
+    run = runs.run(use_skip=False, init_vulkan=True, vf_override=vf, path_kind_override=DV5_PATH_LIBPLACEBO)
+    return _Outcome(run, runs.usable_frames(run))
+
+
+def _retry_software_libplacebo(
+    runs: _FileRuns,
+    outcome: _Outcome,
+    verdict: _FileVerdict,
+    plan: _ToneMapping,
+    *,
+    tonemap_algorithm: str,
+    fps_value: float,
+    base_scale: str,
+) -> _Outcome:
+    """After a failed Intel OpenCL or AMD VAAPI→Vulkan run, try software decode and libplacebo.
+
+    That tone-maps Dolby Vision correctly at CPU decode speed, where the DV-safe chain gives a green and purple tint.
+    Under the NVIDIA Container Runtime an Intel GPU can be invisible to OpenCL ("No matching devices found"): NEO
+    enumerates GPUs through /dev/dri/by-path/, which that runtime fills for NVIDIA cards only.
+    """
+    if not (
+        runs.another_chain_can_help(outcome, verdict)
+        and (plan.dv5_on_vaapi_vulkan or plan.dv5_on_intel_opencl)
+        and plan.vulkan_is_hardware
+        and not is_shutting_down()
+    ):
+        return outcome
+    runs.raise_if_cancelled()
+    runs.retried = "sw_libplacebo"
+    stderr_lines = outcome.run.stderr_lines
+    cause = extract_ffmpeg_error_summary(stderr_lines) or f"exit code {outcome.run.rc}"
+    if any("No matching devices found" in line for line in stderr_lines):
+        cause += " (OpenCL found no GPU, usually a conflict between the container runtime and the GPU driver)"
+    logger.warning(
+        "Dolby Vision tone mapping on the GPU ({}) failed for {}: {}. Using the CPU with software tone mapping, "
+        "which is slower. If this happens for every Dolby Vision file, check the GPU drivers.",
+        "OpenCL" if plan.dv5_on_intel_opencl else "VAAPI and Vulkan",
+        runs.video_file,
+        cause,
+    )
+    _log_stderr_excerpt(runs.stderr_lines_all)
+    clean_output_images(runs.output_folder)
+    # The same chain as NVIDIA's libplacebo one, run without hardware decode so it works on any host with a hardware
+    # Vulkan device.
+    vf = build_dv5_vf(
+        path_kind=DV5_PATH_LIBPLACEBO, tonemap_algorithm=tonemap_algorithm, fps_value=fps_value, base_scale=base_scale
+    )
+    run = runs.run(use_skip=False, init_vulkan=True, dv5_software_decode=True, vf_override=vf)
+    return _Outcome(run, runs.usable_frames(run))
+
+
+def _last_tone_mapper(plan: _ToneMapping, retried: str | None) -> str:
+    """The name of the Profile 5 tone mapper the latest run used."""
+    if plan.dv5_on_cuda and retried != "libplacebo":
+        return "CUDA"
+    if plan.path_kind == DV5_PATH_APPLE_VIDEOTOOLBOX:
+        return "VideoToolbox"
+    if plan.dv5_on_intel_opencl and retried != "sw_libplacebo":
+        return "OpenCL"
+    return "libplacebo"
+
+
+def _retry_without_tone_mapping(
+    runs: _FileRuns, outcome: _Outcome, verdict: _FileVerdict, plan: _ToneMapping
+) -> tuple[_Outcome, _CpuDeadEnd | None]:
+    """After a Dolby Vision or tone mapping error, try once with plain fps and scale (issue #130).
+
+    ``path_kind_override="sdr"`` still gives the vendor's GPU scale and hwdownload while the GPU decodes, so the
+    frames left on the GPU never reach a CPU-only scale filter.
+
+    Returns:
+        The latest outcome, and what failed when the CPU has nothing left to try.
+
+    Raises:
+        CodecNotSupportedError: A GPU run failed even so.
+    """
+    if not runs.another_chain_can_help(outcome, verdict) or is_shutting_down():
+        return outcome, None
+    runs.raise_if_cancelled()
+    error = classify_dv_safe_retry_reason(
+        runs.stderr_lines_all,
+        use_libplacebo=plan.dv5_on_gpu,
+        tone_mapper=_last_tone_mapper(plan, runs.retried),
+    )
+    if error is None:
+        return outcome, None
+    runs.retried = "dv_safe"
+    logger.warning(
+        "{} for {}. Retrying with simpler filters that skip tone mapping. "
+        "This is automatic. No action needed. Thumbnails may come out with the wrong colors.",
+        error,
+        runs.video_file,
+    )
+    _log_stderr_excerpt(runs.stderr_lines_all)
+    clean_output_images(runs.output_folder)
+    run = runs.run(use_skip=False, path_kind_override="sdr")
+    outcome = _Outcome(run, runs.usable_frames(run))
+    if not outcome.failed:
+        return outcome, None
+    cut_off = gpu_hand_off(
+        run.rc, run.stderr_lines, runs.stderr_lines_all, stopped_part_way=False, hwaccel=runs.hwaccel()
+    )
+    disk = cut_off if cut_off and cut_off[0] in (FALLBACK_STALL, FALLBACK_IO_ERROR) else None
+    if runs.gpu is None:
+        return outcome, _CpuDeadEnd(error, disk)
+    clean_output_images(runs.output_folder)
+    if disk is not None:
+        raise CodecNotSupportedError(
+            f"GPU processing failed ({disk[1]}) for {runs.video_file} (exit code {run.rc})", kind=disk[0]
+        )
+    lacks_format = gpu_lacks_the_format(run.stderr_lines, runs.stderr_lines_all)
+    if cut_off and cut_off[0] == FALLBACK_CODEC and lacks_format:
+        raise CodecNotSupportedError(
+            f"GPU processing failed ({GPU_LACKS_FORMAT} this video's format) for {runs.video_file} "
+            f"(exit code {run.rc})",
+            kind=FALLBACK_CODEC,
+        )
+    # With no other cause named, the simpler chain failed on the GPU too: its decoder or filters.
+    raise CodecNotSupportedError(
+        f"{error} in GPU context for {runs.video_file}", kind=cut_off[0] if cut_off else FALLBACK_HWACCEL
+    )
+
+
+def _hand_off_failed_gpu_run(runs: _FileRuns, outcome: _Outcome) -> None:
+    """Give a file the GPU couldn't preview to another GPU or the CPU, unless that would fail the same way.
+
+    Raises:
+        CodecNotSupportedError: The worker reruns the file (``jobs/worker.py``).
+        CancellationError: The job was cancelled.
+    """
+    if not outcome.failed or runs.gpu is None:
+        return
+    runs.raise_if_cancelled()
+    rc, stderr_lines = outcome.run.rc, outcome.run.stderr_lines
+    hand_off = gpu_hand_off(
+        rc, stderr_lines, runs.stderr_lines_all, stopped_part_way=runs.partial_discarded, hwaccel=runs.hwaccel()
+    )
+    if (
+        hand_off is None
+        and not is_shutting_down()
+        and not fails_on_every_device(rc, stderr_lines, stopped_part_way=runs.partial_discarded)
+    ):
+        hand_off = FALLBACK_HWACCEL, "FFmpeg failed without writing a thumbnail"
+    if hand_off is None:
+        return
+    kind, reason = hand_off
+    if kind == FALLBACK_CODEC and gpu_lacks_the_format(stderr_lines, runs.stderr_lines_all):
+        reason = f"{GPU_LACKS_FORMAT} this video's format"
+    logger.warning(
+        "GPU processing failed for {} (reason: {}, exit code {}). Another GPU or the CPU takes it. {}",
+        runs.video_file,
+        reason,
+        rc,
+        gpu_fallback_advice(kind),
+    )
+    _log_stderr_excerpt(stderr_lines)
+    clean_output_images(runs.output_folder)
+    raise CodecNotSupportedError(f"GPU processing failed ({reason}) for {runs.video_file} (exit code {rc})", kind=kind)
+
+
+def _refuse_colorless_gpu_frames(video_file: str, output_folder: str) -> None:
+    """Discard thumbnails the GPU decoded without colors.
+
+    Raises:
+        CodecNotSupportedError: Every thumbnail came out green.
+    """
+    if not thumbnails_lost_their_colour(output_folder):
+        return
+    logger.info(
+        "The GPU decoded {} without its colors (every thumbnail came out green), so its decoder can't handle this "
+        "video; another GPU or the CPU makes its thumbnails instead.",
+        video_file,
+    )
+    clean_output_images(output_folder)
+    raise CodecNotSupportedError(f"GPU processing failed ({GPU_LOST_COLORS}) for {video_file}", kind=FALLBACK_CODEC)
+
+
+def _name_thumbnails_by_time(output_folder: str, interval: int) -> int:
+    """Rename FFmpeg's ``img-000001.jpg`` sequence to each frame's second, and count the JPEGs."""
+    for image in glob.glob(os.path.join(glob.escape(output_folder), "img*.jpg")):
+        match = re.search(r"(\d+)", os.path.basename(image))
+        if match is None:
+            # A file someone else put in the folder: leave it rather than fail the renaming.
+            logger.debug("Skipping rename for non-numeric image filename: {}", image)
+            continue
+        frame_second = (int(match.group(1)) - 1) * interval
+        os.rename(image, os.path.join(output_folder, f"{frame_second:010d}.jpg"))
+    return len(glob.glob(os.path.join(glob.escape(output_folder), "*.jpg")))
+
+
+# How the log line of a finished file names its last retry tier: after success, and after failure.
+_RETRY_SUFFIXES = {
+    None: ("", ""),
+    "full_decode": (" (retry no-skip)", " after retry"),
+    "libplacebo": (" (libplacebo retry)", " after libplacebo retry"),
+    "sw_libplacebo": (" (sw libplacebo retry)", " after sw libplacebo retry"),
+    "dv_safe": (" (DV-safe retry)", " after DV-safe retry"),
+}
+
+
+def _report_failed_file(
+    runs: _FileRuns, outcome: _Outcome, verdict: _FileVerdict, plan: _ToneMapping, dead_end: _CpuDeadEnd | None
+) -> str:
+    """Log and record a file that got no thumbnails, and return its error summary."""
+    video_file = runs.video_file
+    rc, stderr_lines = outcome.run.rc, outcome.run.stderr_lines
+    # The FFmpeg run already logged the one line for a video no device can decode; any other file gets its one here.
+    error_summary = NO_DECODER_SUMMARY if verdict.no_decoder else extract_ffmpeg_error_summary(runs.stderr_lines_all)
+    # A file that went away under FFmpeg isn't a failed file: the caller ends it as replaced or not found. A node
+    # can't tell (its disk may differ from the app's), so it reports the failure and the app decides.
+    source_gone = (
+        verdict.input_unreadable
+        and not is_node_mode()
+        and not os.path.isfile(video_file)
+        and any("No such file or directory" in line for line in stderr_lines)
+    )
+    if source_gone:
+        return error_summary
+    suffix = _RETRY_SUFFIXES[runs.retried][1]
+    reason = (
+        f"FFmpeg exit {rc} ({diagnose_ffmpeg_exit_code(rc, stderr_lines, runs.output_folder)}){suffix}"
+        if rc != 0
+        else f"0 images{suffix}"
+    )
+    if error_summary:
+        reason = f"{reason}: {error_summary}"
+    if not verdict.no_decoder:
+        logger.error(
+            "FFmpeg produced no preview frames for {}: {}{}. {} " + JOB_CONTINUES,
+            video_file,
+            reason,
+            f" ({dead_end.reason})" if dead_end else "",
+            _failed_file_advice(runs, plan, dead_end),
+        )
+    record_failure(video_file, rc, reason, worker_type="GPU" if runs.gpu is not None else "CPU")
+    return error_summary
+
+
+def _failed_file_advice(runs: _FileRuns, plan: _ToneMapping, dead_end: _CpuDeadEnd | None) -> str:
+    """What the reader of a failed file's error line can do about it."""
+    if dead_end is not None and dead_end.disk is not None:
+        places = io_error_places() if dead_end.disk[0] == FALLBACK_IO_ERROR else "the disk or network share it is on"
+        return (
+            f"The last run was stopped by the disk ({dead_end.disk[1]}). If this keeps happening, check "
+            f"{places}. The file is tried again in a later job."
+        )
+    advice = (
+        "The file may be damaged or use a codec this FFmpeg can't read. Try playing it in a media "
+        f"player (if it plays, FFmpeg may need an upgrade), then {debug_logging_hint()} to see "
+        "FFmpeg's own output. The file is skipped."
+    )
+    # A file with an HDR10 or HLG base layer keeps its colors without the Dolby Vision data (HEVC NAL types 62 and
+    # 63). A Profile 5 file has no other color information, so it gets no such advice.
+    if (
+        plan.path_kind == "hdr10_zscale"
+        and is_dolby_vision(plan.hdr_format)
+        and detect_dolby_vision_rpu_error(runs.stderr_lines_all)
+    ):
+        advice += (
+            " Removing the Dolby Vision data may help an HEVC file: `ffmpeg -i input -map 0 -c copy "
+            "-bsf:v filter_units=remove_types=62-63 output`."
+        )
+    return advice
+
+
 def generate_images(
     video_file: str,
     output_folder: str,
@@ -163,277 +984,33 @@ def generate_images(
         )
     # Only frames kept as CUDA or VAAPI surfaces need turning by the app: FFmpeg turns frames in memory itself (the
     # CPU's and VideoToolbox's), so no other worker pays for the probe. Apple's Dolby Vision Profile 5 run
-    # keeps VideoToolbox frames on the GPU and probes the turn itself, below.
+    # keeps VideoToolbox frames on the GPU and probes the turn itself, in ``_plan_profile_5``.
     shown_turn = display_turn(video_file, ffmpeg_path=config.ffmpeg_path) if gpu in ("NVIDIA", "INTEL", "AMD") else None
     fps_value = round(1 / config.thumbnail_interval, 6)
-
-    # Filter primitives.  The final vf chain is assembled inside
-    # _run_ffmpeg so it can adapt to the effective GPU on each attempt
-    # (GPU→CPU retry, NVIDIA↔VAAPI overrides, etc.).
-    fps_filter = build_fps_filter(fps_value)
     base_scale = "scale=w=320:h=240:force_original_aspect_ratio=decrease"
 
-    # vf assembly classification.  Set by HDR detection below; consumed
-    # by _run_ffmpeg.  Possible values:
-    #   "sdr"               — fps + scale (or GPU-scale segment)
-    #   "hdr10_zscale"      — HDR10 / PQ / HLG / DV P7+8: zscale tonemap chain
-    #   "libplacebo_dv5"    — DV Profile 5 with libplacebo (CPU input, or
-    #                         NVIDIA when FFmpeg lacks tonemap_cuda)
-    #   "cuda_dv5_nvidia"   — DV Profile 5 on NVIDIA: NVDEC + tonemap_cuda
-    #                         apply_dovi, frames stay on the GPU, no Vulkan
-    #   "videotoolbox_dv5_apple" — DV Profile 5 on Apple: VideoToolbox +
-    #                         tonemap_videotoolbox, the same way
-    #   "libplacebo_vaapi"  — DV Profile 5 on AMD: VAAPI→Vulkan DMA-BUF
-    #   "opencl_dv5_intel"  — DV Profile 5 on Intel: VAAPI→OpenCL tonemap
-    #                         (Intel VAAPI + Vulkan libplacebo has an upstream
-    #                         interop bug that returns VK_ERROR_OUT_OF_DEVICE_MEMORY
-    #                         in containers on both iGPU and DG2 Arc; jellyfin-
-    #                         ffmpeg's patched tonemap_opencl handles DV5 RPU
-    #                         correctly and runs on the Intel media engine
-    #                         entirely.  See issue #212.)
-    path_kind = "sdr"
-    # Pre-assembled filter chain for the libplacebo / OpenCL paths (they
-    # already contain hwupload/hwmap/hwdownload and do not need GPU-scale
-    # rewriting).
-    libplacebo_vf: str | None = None
-
-    # True for every DV5 GPU tone-map chain (libplacebo, OpenCL, CUDA or VideoToolbox):
-    # the runs pass it as ``init_vulkan``, which also turns off keyframe skip.
-    use_libplacebo = False
-    # True when DV5 on NVIDIA uses tonemap_cuda (FFmpeg has it with apply_dovi).
-    use_cuda_dv5_path = False
-    # Whether a hardware Vulkan device exists: the libplacebo retry after a
-    # failed tonemap_cuda run needs one.
-    dv5_vulkan_is_hardware = False
-    # True when DV5 uses AMD's VAAPI→Vulkan DMA-BUF libplacebo path.
-    use_vaapi_dv5_path = False
-    # True when DV5 uses Intel's VAAPI→OpenCL tonemap_opencl path (Jellyfin
-    # pattern), which opens no Vulkan device.  Intel's VAAPI→Vulkan libplacebo path is broken upstream on
-    # Mesa ANV — see path_kind doc above.
-    use_intel_opencl_dv5_path = False
-    # DV5 content + software/missing Vulkan: skip both libplacebo AND
-    # the zscale fallback, because zscale on a DV5 stream produces a
-    # green overlay (no HDR10 base layer to read).  The SDR path_kind
-    # (fps + scale, no tonemap) is the same DV-safe chain used by the
-    # downstream DV-safe retry; its thumbnails keep normal brightness but
-    # get a green and purple tint.
-    dv5_software_fallback = False
-
-    # HDR10 / DV P7+8 zscale chain (sans fps and base_scale).  See
-    # ffmpeg_runner._assemble_vf for how it's composed with the GPU-scale
-    # segment when hardware decode is active.
-    hdr10_zscale_chain = build_hdr10_zscale_chain(config.tonemap_algorithm)
-
-    # Check if we have HDR Format. Note: Sometimes it can be returned as "None" (string) hence the check for None type
-    # or "None" (String)
+    plan = _ToneMapping()
     if media_info.video_tracks:
-        hdr_fmt = media_info.video_tracks[0].hdr_format
-        transfer = media_info.video_tracks[0].transfer_characteristics
-        range_kind = track_dynamic_range(media_info.video_tracks[0])
+        track = media_info.video_tracks[0]
+        range_kind = track_dynamic_range(track)
         if range_kind == "dv_profile5":
-            # Dolby Vision Profile 5 (no HDR10 base layer).
-            # Only an RPU-aware tone mapper can handle these — there
-            # is no backward-compat HDR10 stream for zscale/tonemap
-            # to read.  libplacebo's apply_dolbyvision (enabled by
-            # default) applies DV RPU reshaping, outputs BT.2020+PQ,
-            # then tonemapping converts to SDR; jellyfin-ffmpeg's
-            # tonemap_opencl (Intel) and tonemap_cuda apply_dovi
-            # (NVIDIA) read the RPU themselves.
-            #
-            # Constraints for correct output:
-            #  - No expensive pixel-touching filters before hwupload.
-            #    The fps dropper IS OK (timestamp-only, preserves RPU
-            #    side-data) and is required on NVIDIA Turing — placing
-            #    fps inside libplacebo makes FFmpeg hwupload every
-            #    decoded frame (24 fps × 4K p010) before libplacebo
-            #    drops them, which exhausts the Vulkan allocator with
-            #    VK_ERROR_OUT_OF_DEVICE_MEMORY.  Every DV5 path
-            #    (Intel OpenCL, AMD VAAPI→Vulkan, NVIDIA CUDA,
-            #    NVIDIA/software libplacebo) puts the fps filter first.
-            #  - No forced colorspace (apply_dolbyvision sets it)
-            #  - No -skip_frame (RPU has inter-frame dependencies)
-            #  - HW decode: NVDEC, VAAPI (Intel, AMD) and VideoToolbox are
-            #    used; QSV stays on software decode.  See
-            #    the vendor gate below and _run_ffmpeg in ffmpeg_runner.
-            #  - libplacebo's Vulkan MUST be hardware: on a software
-            #    rasterizer (llvmpipe/lavapipe) it produces a green
-            #    overlay on DV5 output.  Probe the Vulkan state
-            #    first and drop to the DV-safe filter when software,
-            #    unless the path opens no Vulkan device: NVIDIA's
-            #    tonemap_cuda (Docker Desktop's WSL2 has only Mesa Dozen,
-            #    whose hwupload can't take p010 frames), Intel's OpenCL
-            #    and Apple's VideoToolbox.
-            #  - Apple uses tonemap_videotoolbox only: the jellyfin-ffmpeg
-            #    install-worker.sh brings has no libplacebo, so an FFmpeg
-            #    without the filter fails the file and says how to fix it.
-            from ..gpu.ffmpeg_capabilities import dv5_uses_cuda, ffmpeg_has_tonemap_videotoolbox_dovi
-            from ..gpu.vulkan_probe import dv5_no_vulkan_fix, dv5_uses_intel_opencl, get_vulkan_device_info
-
-            if gpu is None and utils.is_macos():
-                return _refuse_profile_5_on_a_mac(
-                    video_file,
-                    "Dolby Vision Profile 5 on a Mac is tone-mapped on the GPU with VideoToolbox, which the CPU can't "
-                    "do. Add this node's GPU to a worker group in Settings → Workers",
-                    "CPU",
-                )
-            if gpu == "APPLE" and not ffmpeg_has_tonemap_videotoolbox_dovi():
-                return _refuse_profile_5_on_a_mac(
-                    video_file,
-                    f"Dolby Vision Profile 5 on a Mac needs FFmpeg's tonemap_videotoolbox filter, which this FFmpeg "
-                    f"({config.ffmpeg_path}) doesn't have or couldn't be checked for. Download install-worker.sh and "
-                    "its files again, then run install-worker.sh --version X.Y.Z to replace FFmpeg",
-                    "GPU",
-                )
-            use_videotoolbox_dv5_path = gpu == "APPLE"
-            vk_device = None
-            if not use_videotoolbox_dv5_path:
-                vulkan_info = get_vulkan_device_info()
-                vk_device = vulkan_info.device
-                dv5_vulkan_is_hardware = not vulkan_info.is_software and vk_device is not None
-            use_cuda_dv5_path = dv5_uses_cuda(gpu)
-            use_intel_opencl_dv5_path = dv5_uses_intel_opencl(gpu, gpu_device_path)
-            needs_vulkan = not (use_cuda_dv5_path or use_videotoolbox_dv5_path or use_intel_opencl_dv5_path)
-            if needs_vulkan and not dv5_vulkan_is_hardware:
-                # A node has no dashboard: the fix is for its own container, so it is said here.
-                how_to_fix = (
-                    (dv5_no_vulkan_fix() or "The dashboard's Nodes page says why this node's GPU can't use Vulkan.")
-                    if is_node_mode()
-                    else "See Notifications (the bell) for steps to enable Vulkan."
-                )
-                if vulkan_info.failure:
-                    how_to_fix = (
-                        f"The Vulkan check didn't finish: FFmpeg {vulkan_info.failure}. This app tries again by "
-                        "itself. Regenerate this file's preview once the check finds the GPU."
-                    )
-                logger.warning(
-                    "{} is Dolby Vision profile 5 (HDR format: {}, transfer: {}), which needs a GPU with working Vulkan. "
-                    "No working Vulkan device was found (detected device: {!r}), so its thumbnails will "
-                    "come out green and purple. It is still processed. {}",
-                    video_file,
-                    hdr_fmt,
-                    transfer,
-                    vk_device,
-                    how_to_fix,
-                )
-                dv5_software_fallback = True
-            else:
-                use_libplacebo = True
-                # Pick the DV5 filter chain based on GPU vendor.
-                #
-                # Intel (iGPU + Arc DG2): use VAAPI decode + OpenCL tonemap.
-                #   Intel's VAAPI→Vulkan DMA-BUF interop path is broken
-                #   upstream (libplacebo's vkCreateImage returns
-                #   VK_ERROR_OUT_OF_DEVICE_MEMORY on Mesa ANV for the
-                #   format+modifier combinations used for DV5 hwmap —
-                #   reproduces on an Intel iGPU in-container and on
-                #   the reporter's Arc A380).  Jellyfin-ffmpeg's
-                #   patched tonemap_opencl reads DV RPU side-data and
-                #   produces correct colours — benchmarked 17x/0 CPU
-                #   on that iGPU.  See issue #212.
-                #
-                # AMD Radeon: use VAAPI→Vulkan DMA-BUF libplacebo.
-                #   Jellyfin ships this pattern in production for
-                #   discrete AMD cards; untested locally but FFmpeg
-                #   flags are vendor-agnostic.
-                #
-                # NVIDIA with tonemap_cuda apply_dovi in FFmpeg: CUDA
-                #   decode with frames kept on the GPU (set in
-                #   _run_ffmpeg) + tonemap_cuda, no Vulkan.  A failed
-                #   run retries on libplacebo below when Vulkan is
-                #   hardware.
-                #
-                # NVIDIA without it: CUDA decode (set in _run_ffmpeg)
-                #   + Vulkan libplacebo via hwupload of CPU frames.
-                #
-                # Apple: VideoToolbox decode + tonemap_videotoolbox, frames
-                #   stay on the GPU until hwdownload, no Vulkan.
-                #
-                # Other / no device path: software decode + libplacebo
-                #   via plain vulkan=vk + hwupload.
-                # Filter-chain assembly for each vendor's DV5 path lives
-                # in :func:`filter_chain.build_dv5_vf`.  The reasoning
-                # about fps-first placement, contrast/saturation, and
-                # per-vendor hwmap/hwupload choices is documented there.
-                if use_cuda_dv5_path:
-                    path_kind = DV5_PATH_NVIDIA_CUDA
-                elif use_videotoolbox_dv5_path:
-                    path_kind = DV5_PATH_APPLE_VIDEOTOOLBOX
-                elif use_intel_opencl_dv5_path:
-                    path_kind = DV5_PATH_INTEL_OPENCL
-                else:
-                    use_vaapi_dv5_path = bool(
-                        gpu is not None
-                        and gpu != "NVIDIA"
-                        and gpu_device_path is not None
-                        and gpu_device_path.startswith("/dev/dri/")
-                    )
-                    path_kind = DV5_PATH_VAAPI_VULKAN if use_vaapi_dv5_path else DV5_PATH_LIBPLACEBO
-                logger.info(
-                    "Dolby Vision profile 5 detected for {} (HDR format: {}, transfer: {}). Using {} tone mapping.",
-                    video_file,
-                    hdr_fmt,
-                    transfer,
-                    {
-                        DV5_PATH_NVIDIA_CUDA: "CUDA",
-                        DV5_PATH_INTEL_OPENCL: "OpenCL",
-                        DV5_PATH_APPLE_VIDEOTOOLBOX: "VideoToolbox",
-                    }.get(path_kind, "libplacebo"),
-                )
-                # The VAAPI, CUDA and VideoToolbox paths' frames stay on the GPU until their download, which FFmpeg
-                # doesn't turn upright; the libplacebo path uploads frames FFmpeg has already turned. Apple's other
-                # paths decode to memory, so only this one probes the turn.
-                if use_videotoolbox_dv5_path:
-                    turn = display_turn(video_file, ffmpeg_path=config.ffmpeg_path)
-                else:
-                    turn = shown_turn if path_kind != DV5_PATH_LIBPLACEBO else None
-                libplacebo_vf = build_dv5_vf(
-                    path_kind=path_kind,
-                    tonemap_algorithm=config.tonemap_algorithm,
-                    fps_value=fps_value,
-                    base_scale=f"{turn},{base_scale}" if turn else base_scale,
-                )
-        elif range_kind == "hdr":
-            if is_dolby_vision(hdr_fmt):
-                # Dolby Vision Profile 7/8/10 with an HDR10 or HLG
-                # backward-compat base layer.  FFmpeg reads the base layer
-                # by default, so the standard zscale/tonemap chain works
-                # correctly.  This avoids all libplacebo/RPU complexity.
-                logger.info(
-                    "Dolby Vision with an HDR10/HLG base layer detected for {} (HDR format: {}, transfer: {}). "
-                    "Tone mapping the base layer.",
-                    video_file,
-                    hdr_fmt,
-                    transfer,
-                )
-            elif hdr_fmt in (None, "None"):
-                # PQ or HLG with no HDR metadata, so MediaInfo leaves
-                # HDR_Format empty.  Without tone mapping the thumbnails come
-                # out washed out.  The tonemap filter falls back to a default
-                # peak when there is no mastering-display / MaxCLL data.
-                logger.info(
-                    "HDR transfer detected for {} without HDR metadata; using zscale tone mapping (transfer={!r})",
-                    video_file,
-                    transfer,
-                )
-            # HDR10, HLG or DV with an HDR10/HLG base layer.  zscale
-            # tonemap chain.  npl=100 (SDR reference white) is the
-            # standard value for PQ-to-linear conversion.  Using
-            # MaxCLL here would normalise all luminance to the
-            # content peak, making typical scene content
-            # (50-200 nits) map to tiny linear values that barely
-            # get tone mapped → dark output.
-            path_kind = "hdr10_zscale"
-        elif is_dolby_vision(hdr_fmt):
-            # A Dolby Vision record on a video that declares an SDR curve: the picture is ordinary SDR, so
-            # the normal SDR chain (path_kind "sdr") gives correct colours and tone mapping would ruin them.
-            logger.info(
-                "{} has a Dolby Vision tag, but its video declares {}, which is SDR. "
-                "It is processed as SDR without tone mapping.",
+            refusal = _mac_profile_5_refusal(gpu, config.ffmpeg_path)
+            if refusal is not None:
+                return _refuse_profile_5_on_a_mac(video_file, *refusal)
+            plan = _plan_profile_5(
                 video_file,
-                transfer,
+                track,
+                gpu=gpu,
+                gpu_device_path=gpu_device_path,
+                config=config,
+                fps_value=fps_value,
+                base_scale=base_scale,
+                shown_turn=shown_turn,
             )
+        else:
+            plan = _plan_base_layer(video_file, track, range_kind)
 
-    # The factory captures the per-file state and returns the callable the retry cascade below runs.
+    # The factory captures the per-file state and returns the callable the retry tiers below run.
     from .ffmpeg_runner import create_ffmpeg_runner
 
     # AVI keyframes of MPEG-4 Part 2 have no PTS. The probe then reads their DTS, which is their display time, and
@@ -441,7 +1018,7 @@ def generate_images(
     # neither is needed there. The container is known before FFmpeg runs, unlike whether the probe fell back.
     keyframes_without_pts = is_mpeg4_part2(media_info) and is_avi_container(media_info)
     last_command: list[str] = []
-    run_ffmpeg_once = create_ffmpeg_runner(
+    run_ffmpeg = create_ffmpeg_runner(
         video_file=video_file,
         output_folder=output_folder,
         gpu=gpu,
@@ -451,631 +1028,87 @@ def generate_images(
         ffmpeg_threads_override=ffmpeg_threads_override,
         cancel_check=cancel_check,
         pause_check=pause_check,
-        path_kind=path_kind,
-        libplacebo_vf=libplacebo_vf,
+        path_kind=plan.path_kind,
+        libplacebo_vf=plan.dv5_vf,
         base_scale=base_scale,
-        fps_filter=fps_filter,
-        hdr10_zscale_chain=hdr10_zscale_chain,
+        fps_filter=build_fps_filter(fps_value),
+        hdr10_zscale_chain=build_hdr10_zscale_chain(config.tonemap_algorithm),
         last_command=last_command,
         turn=shown_turn,
         keyframes_low_delay=keyframes_without_pts,
     )
+    report_slow_path = slow_path_callback or (lambda: None)
 
-    def _run_ffmpeg(*args: Any, **kwargs: Any) -> tuple[int, float, str, list[str]]:
-        """One FFmpeg run, on any tier. A run the folder refused to write ends the file at once, frames deleted.
+    # Profile 5 can't skip frames: its RPU data depends on the frames between keyframes.
+    use_skip = not (plan.dv5_on_gpu or plan.dv5_without_vulkan) and _keyframe_skip_is_safe(
+        video_file,
+        media_info,
+        config,
+        keyframes_without_pts=keyframes_without_pts,
+        report_slow_path=report_slow_path,
+    )
 
-        Whatever it wrote stops wherever the folder filled up, its last frame cut short. Another tier or the CPU
-        writes to the same folder, and a short preview would be marked fresh, so later scans would skip it.
-
-        Raises:
-            WorkingFolderError: The folder is full, over its quota, read-only, or not writable by this user.
-        """
-        rc, seconds, speed, run_stderr = run_ffmpeg_once(*args, **kwargs)
-        refused = folder_write_errno(rc, run_stderr, output_folder)
-        if refused is not None:
-            clean_output_images(output_folder)
-            raise WorkingFolderError(refused, FOLDER_WRITE_TEXT[refused][0], output_folder)
-        return rc, seconds, speed, run_stderr
-
-    def _report_slow_path() -> None:
-        if slow_path_callback is not None:
-            slow_path_callback()
-
-    # DV Profile 5 paths cannot use -skip_frame (RPU side-data has
-    # inter-frame dependencies). Everything else attempts skip_frame
-    # first and falls back via the retry below if the decoder rejects it.
-    use_skip_initial = not (use_libplacebo or dv5_software_fallback)
-
-    # Issue #238 — pre-flight keyframe probe.
-    #
-    # ``-skip_frame:v nokey`` tells the decoder to drop every non-keyframe
-    # packet, so the fps filter only sees frames at keyframe positions.
-    # When the gap between consecutive keyframes is larger than the user's
-    # thumbnail interval, the fps filter has no fresh input frame for some
-    # output slots and emits the previous keyframe again — producing runs
-    # of byte-identical thumbnails (the BIF then claims interval=2 s but
-    # the content only changes every 4–10 s).
-    #
-    # The probe samples keyframe spacing at windows spread across the runtime
-    # (discussion #283: a scan of the whole file costs a full
-    # extra read of every file and timed out on large ones).  When the max
-    # gap exceeds the interval (plus a small tolerance, see below) we disable
-    # the fast path up front, and log a user-friendly INFO line explaining
-    # what happened in plain language (no jargon, no FFmpeg flags).
-    #
-    # Sampling trades a little coverage for a lot of I/O: a sparse stretch
-    # between two windows can slip through.  That residual lands in the
-    # post-extract duplicate check below, which re-runs the file without
-    # ``-skip_frame`` — so a miss costs one wasted fast pass, never a wrong BIF.
-    #
-    # Issue #256 — the comparison is not a strict ``> interval``. Keyframe
-    # spacing is rarely an exact multiple of the interval, so a file with
-    # 10.4 s keyframes at a 10 s interval would otherwise slow-decode in full
-    # to avoid ~4% duplicate frames. We allow the gap to run up to
-    # ``interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)`` — the point at which
-    # the duplicate fraction ``(1 - interval / gap)`` reaches the tolerance —
-    # matching the post-extract duplicate check's threshold.
-    if use_skip_initial:
-        # No upfront cancel-check before the probe: ffprobe has its own
-        # 120-second timeout and the existing cancel-checks inside the
-        # FFmpeg invocations downstream already cover "user cancelled
-        # mid-job".  Adding one here would bypass the FFmpeg-terminate
-        # path that callers (and tests) rely on.
-        interval = config.thumbnail_interval
-        gap_limit = interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
-        max_gap = probe_max_keyframe_gap(
-            video_file,
-            duration_s=video_duration_seconds(media_info),
-            gap_limit=gap_limit,
-            container=container_format(media_info),
-            dts_keyframes=keyframes_without_pts,
-            ffmpeg_path=config.ffmpeg_path,
-        )
-        if max_gap is None:
-            logger.info(
-                "Slow path for '{}': couldn't read this file's snapshot frame layout. "
-                "Decoding every frame instead of reusing snapshot frames (slower).",
-                os.path.basename(video_file),
-            )
-            use_skip_initial = False
-        elif max_gap > gap_limit:
-            logger.info(
-                "Slow path for '{}': this video stores a fresh snapshot frame every ~{:.1f}s, "
-                "while thumbnails are set to every {}s. Decoding every frame so each thumbnail is "
-                "unique (slower).",
-                os.path.basename(video_file),
-                max_gap,
-                interval,
-            )
-            use_skip_initial = False
-            _report_slow_path()
-        else:
-            logger.debug(
-                "keyframe-probe: file='{}' max_gap={:.2f}s interval={}s gap_limit={:.2f}s → keep -skip_frame nokey",
-                video_file,
-                max_gap,
-                interval,
-                gap_limit,
-            )
-
-    # Ensure output folder exists and holds no frames from an earlier run.
-    #
-    # The frame-cache slot for a file is deterministic (``frames-<hash>``), so
-    # a re-extraction lands in the same directory.  The rename below maps
-    # FFmpeg's ``img-%06d.jpg`` onto ``{frame_no * interval}.jpg``, so a run at
-    # a *different* thumbnail interval writes a different set of filenames
-    # (2 s → 0, 2, 4 …; 5 s → 0, 5, 10 …).  Only the colliding names would be
-    # overwritten — the rest would survive and be counted as if this run had
-    # produced them, yielding a BIF longer than the movie and a Plex scrubber
-    # that drifts (a 1 h 55 m film re-generated 2 s → 5 s left 4141 frames
-    # instead of 1381, a 5 h 45 m BIF).
+    # The frame-cache folder of a file is always the same one, and the renaming maps frame numbers onto seconds, so a
+    # run at another interval writes other names. Frames left from an earlier run would be counted as this run's and
+    # make a BIF longer than the movie.
     os.makedirs(output_folder, exist_ok=True)
     clean_output_images(output_folder)
 
-    # Set once a run's frames were discarded, or a run was interrupted (stopped from outside: a SIGTERM, SIGINT, SIGHUP
-    # or SIGKILL, FFmpeg's 255, the stall watchdog, or an I/O error with no GPU error; see ``was_interrupted``)
-    # whatever it wrote. The libplacebo tiers (NVIDIA's after tonemap_cuda, and software decode) and the DV-safe tier
-    # are for runs that ended on the file having written nothing (a filter chain the GPU or file can't take, or a
-    # crash), so they're skipped: a DV-safe rerun would turn a stalled disk into a full-length wrong-colour preview. A
-    # GPU run goes to the CPU fallback instead; a CPU run fails and is retried later.
-    partial_discarded = False
-    expected_frames = expected_frame_count(media_info, config.thumbnail_interval)
-
-    def _count_usable_frames(rc: int, run_stderr: list[str]) -> int:
-        """Frames the last FFmpeg run wrote that may be published; a discarded set is deleted and counts as none.
-
-        An interrupted run (``was_interrupted``) stopped wherever that landed, so its frames are discarded on every
-        tier: published, they'd be a preview that ends early which ``.meta`` then marks fresh. A run that ended on the
-        file (a non-zero exit of its own, a crash, or exit 251 from a GPU error) is kept once it wrote
-        ``PUBLISH_MIN_FRAME_RATIO`` of the expected frames. Short of that a GPU run's frames are discarded, since the
-        CPU still gets a turn, and a CPU run's are kept: a truncated or damaged file fails (or crashes) the same way on
-        every scan, and a short preview beats decoding it again each time. With no known runtime a run can't show it
-        came close, so it counts as short.
-
-        Args:
-            rc: Exit code of the run that wrote the frames.
-            run_stderr: That run's stderr.
-
-        Returns:
-            How many frames to publish.
-        """
-        nonlocal partial_discarded
-        count = len(glob.glob(os.path.join(glob.escape(output_folder), "img*.jpg")))
-        interrupted = was_interrupted(rc, run_stderr)
-        if interrupted:
-            partial_discarded = True  # stopped wherever it was: no filter-chain tier helps, frames or not
-        if rc == 0 or count == 0:
-            return count
-        share = f", {count / expected_frames:.0%} of the {expected_frames:.0f} expected," if expected_frames else ""
-        if interrupted:
-            logger.warning(
-                "FFmpeg {} (exit code {}) after writing {} thumbnails for {}, discarding them rather than "
-                "publishing a preview that ends where it stopped.",
-                "hit an I/O error" if rc == FFMPEG_IO_ERROR_EXIT else "was stopped",
-                rc,
-                count,
-                video_file,
-            )
-        elif expected_frames and count / expected_frames >= PUBLISH_MIN_FRAME_RATIO:
-            logger.warning(
-                "FFmpeg exited with code {} after writing {} thumbnails{} for {}, publishing them. Some decoders "
-                "report an error right at the end of a file. If this preview stops early, try playing the file.",
-                rc,
-                count,
-                share,
-                video_file,
-            )
-            return count
-        elif gpu is None:
-            logger.warning(
-                "FFmpeg exited with code {} on CPU after writing {} thumbnails{} for {}, publishing them. The "
-                "preview may be short. The file is likely truncated or damaged. Try playing it to check.",
-                rc,
-                count,
-                share,
-                video_file,
-            )
-            return count
-        else:
-            logger.warning(
-                "FFmpeg exited with code {} on the GPU after writing {} thumbnails{} for {}, discarding them so "
-                "the CPU can try the whole file.",
-                rc,
-                count,
-                share,
-                video_file,
-            )
-        clean_output_images(output_folder)
-        partial_discarded = True
-        return 0
-
-    # First attempt
-    rc, seconds, speed, stderr_lines = _run_ffmpeg(use_skip_initial, init_vulkan=use_libplacebo)
-    stderr_lines_all: list[str] = list(stderr_lines) if stderr_lines else []
-
-    # Retry once without skip_frame only if FFmpeg returned non-zero and we tried with skip
-    # (If we didn't use skip initially, retrying without skip would just repeat the same command)
-    did_retry = False
-    retry_rc = rc
-    retry_stderr_lines = stderr_lines
-
-    # Not after the decoder said it can't decode the file (on this GPU, or at all), nor after the GPU turned out to have
-    # no decoder for it: full-frame decode asks the same one.
-    cant_decode = (
-        GPU_CANT_DECODE_LINE in stderr_lines
-        or video_has_no_decoder(stderr_lines)
-        or video_input_unreadable(rc, stderr_lines, frames_written=False)
-        or gpu_lacks_the_decoder(rc, stderr_lines, hwaccel_in(last_command), stderr_lines)
+    runs = _FileRuns(
+        video_file,
+        output_folder,
+        gpu,
+        run_ffmpeg=run_ffmpeg,
+        last_command=last_command,
+        cancel_check=cancel_check,
+        expected_frames=expected_frame_count(media_info, config.thumbnail_interval),
     )
-    # Nor after the stall watchdog: the mount is stuck and a rerun would wait out another full timeout.
-    stalled = STALL_WATCHDOG_LINE in stderr_lines
-    if rc != 0 and use_skip_initial and not cant_decode and not stalled and not is_shutting_down():
-        if cancel_check and cancel_check():
-            raise CancellationError(f"Processing cancelled for {video_file}")
-        did_retry = True
-        logger.warning(
-            "The fast keyframe-only decode of {} stopped with exit code {} after {} thumbnail(s). Retrying with a "
-            "full decode (slower). This is automatic. No action needed.",
-            video_file,
-            rc,
-            len(glob.glob(os.path.join(glob.escape(output_folder), "img*.jpg"))),
-        )
-        # Clean up any partial files from first attempt (no need to rename if we're retrying)
-        clean_output_images(output_folder)
-        retry_rc, seconds, speed, retry_stderr_lines = _run_ffmpeg(use_skip=False, init_vulkan=use_libplacebo)
-        # Update rc and stderr_lines to retry results for codec error detection
-        rc = retry_rc
-        stderr_lines = retry_stderr_lines
-        if retry_stderr_lines:
-            stderr_lines_all.extend(retry_stderr_lines)
-
-    # Issue #238 — post-extract validation (belt-and-braces with the
-    # pre-flight probe above).  When the fast path produced output that
-    # looks healthy at the rc level but is full of duplicate thumbnails
-    # — which happens on the rare file whose keyframe spacing the probe
-    # cleared but whose mid-file GOP is actually too sparse — re-run
-    # without ``-skip_frame nokey``.  The check itself is cheap
-    # (~150 ms hashing 7K JPGs on warm cache) so it runs unconditionally
-    # whenever we just took the fast path.
-    #
-    # Issue #445 — and when it wrote far fewer thumbnails than the runtime asks for. An H.264 encode with intra refresh
-    # (or any stream whose flagged keyframes are P-frames carrying a recovery point) passes the probe, yet a
-    # keyframe-only decode can't rebuild those frames, so the fast pass exits 0 with one thumbnail for a whole film.
-    if rc == 0 and use_skip_initial and not did_retry:
-        written = len(glob.glob(os.path.join(glob.escape(output_folder), "img*.jpg")))
-        came_up_short = fast_pass_came_up_short(written, expected_frames)
-        if came_up_short or has_duplicate_thumbnails(output_folder):
-            if cancel_check and cancel_check():
-                raise CancellationError(f"Processing cancelled for {video_file}")
-            did_retry = True
-            if came_up_short:
-                logger.warning(
-                    "Re-running '{}' with a full decode: the quick pass made only {} thumbnail(s){}.",
-                    os.path.basename(video_file),
-                    written,
-                    f" of the ~{expected_frames:.0f} this video needs" if expected_frames else "",
-                )
-            else:
-                logger.warning(
-                    "Re-running '{}' without snapshot reuse: the first pass produced duplicate "
-                    "thumbnails even though the upfront check looked safe. This file has unusual "
-                    "snapshot spacing, so it is decoded in full.",
-                    os.path.basename(video_file),
-                )
-                # Only here: the job's slow-path note says a longer interval helps, which no interval does for a
-                # file whose snapshot frames can't be decoded alone.
-                _report_slow_path()
-            clean_output_images(output_folder)
-            retry_rc, seconds, speed, retry_stderr_lines = _run_ffmpeg(use_skip=False, init_vulkan=use_libplacebo)
-            rc = retry_rc
-            stderr_lines = retry_stderr_lines
-            if retry_stderr_lines:
-                stderr_lines_all.extend(retry_stderr_lines)
-
-    # A discarded partial run counts as no frames (see _count_usable_frames).
-    image_count = _count_usable_frames(rc, stderr_lines)
-    # No other filter chain or device decodes a video FFmpeg has no decoder for: the first run that says so is the last.
-    no_decoder = rc != 0 and video_has_no_decoder(stderr_lines)
-    # Likewise a file FFmpeg couldn't open or parse: another device reads the same bytes.
-    input_unreadable = video_input_unreadable(rc, stderr_lines, frames_written=image_count > 0 or partial_discarded)
-
-    # NVIDIA's tonemap_cuda DV5 run failed: retry with the NVIDIA libplacebo
-    # chain (CUDA decode to system memory + hwupload to Vulkan), the path
-    # NVIDIA takes when FFmpeg lacks tonemap_cuda.  Needs a hardware Vulkan
-    # device; without one the DV-safe retry below takes the file.
-    did_cuda_libplacebo_retry = False
-    # Like the tiers below, only for a run that wrote nothing: a stalled or stopped run (partial_discarded) points at
-    # the disk or a signal, which another filter chain doesn't fix and would wait out again.
-    if (
-        rc != 0
-        and image_count == 0
-        and not partial_discarded
-        and not no_decoder
-        and not input_unreadable
-        and use_cuda_dv5_path
-        and dv5_vulkan_is_hardware
-        and not is_shutting_down()
-    ):
-        if cancel_check and cancel_check():
-            raise CancellationError(f"Processing cancelled for {video_file}")
-        did_cuda_libplacebo_retry = True
-        logger.warning(
-            "CUDA tone mapping failed for Dolby Vision file {} (exit code {}). Retrying with libplacebo tone mapping "
-            "on Vulkan, which is slower. If this happens for every Dolby Vision file, check the NVIDIA driver.",
-            video_file,
-            rc,
-        )
-        stderr_excerpt = "\n".join(stderr_lines_all[-5:]) if stderr_lines_all else "No stderr output"
-        logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", stderr_excerpt)
-        clean_output_images(output_folder)
-        # FFmpeg turns these frames itself before hwupload, so no turn filters.
-        nvidia_libplacebo_vf = build_dv5_vf(
-            path_kind=DV5_PATH_LIBPLACEBO,
+    # The retry tiers, in order. The last one is the worker's: a GPU failure raises CodecNotSupportedError.
+    run = _decode_frames(runs, use_skip=use_skip, init_vulkan=plan.dv5_on_gpu, report_slow_path=report_slow_path)
+    outcome = _Outcome(run, runs.usable_frames(run))
+    verdict = _FileVerdict(
+        no_decoder=run.rc != 0 and video_has_no_decoder(run.stderr_lines),
+        input_unreadable=video_input_unreadable(
+            run.rc, run.stderr_lines, frames_written=outcome.image_count > 0 or runs.partial_discarded
+        ),
+    )
+    for retry_libplacebo in (_retry_libplacebo_after_cuda, _retry_software_libplacebo):
+        outcome = retry_libplacebo(
+            runs,
+            outcome,
+            verdict,
+            plan,
             tonemap_algorithm=config.tonemap_algorithm,
             fps_value=fps_value,
             base_scale=base_scale,
         )
-        rc, seconds, speed, stderr_lines = _run_ffmpeg(
-            use_skip=False,
-            init_vulkan=True,
-            vf_override=nvidia_libplacebo_vf,
-            path_kind_override=DV5_PATH_LIBPLACEBO,
-        )
-        if stderr_lines:
-            stderr_lines_all.extend(stderr_lines)
-        image_count = _count_usable_frames(rc, stderr_lines)
+    outcome, dead_end = _retry_without_tone_mapping(runs, outcome, verdict, plan)
+    _hand_off_failed_gpu_run(runs, outcome)
 
-    # The Intel OpenCL or AMD VAAPI→Vulkan run failed: retry with software decode + libplacebo, which tone-maps
-    # Dolby Vision correctly at CPU decode speed, where the DV-safe chain below gives a green and purple tint. Under the
-    # NVIDIA Container Runtime an Intel GPU can be invisible to OpenCL ("No matching devices found"): NEO enumerates
-    # GPUs through /dev/dri/by-path/, which that runtime fills for NVIDIA cards only.
-    did_sw_libplacebo_retry = False
-    if (
-        rc != 0
-        and image_count == 0
-        and not partial_discarded
-        and not no_decoder
-        and not input_unreadable
-        and (use_vaapi_dv5_path or use_intel_opencl_dv5_path)
-        and dv5_vulkan_is_hardware
-        and not is_shutting_down()
-    ):
-        if cancel_check and cancel_check():
-            raise CancellationError(f"Processing cancelled for {video_file}")
-        did_sw_libplacebo_retry = True
-        cause = extract_ffmpeg_error_summary(stderr_lines) or f"exit code {rc}"
-        if any("No matching devices found" in line for line in stderr_lines):
-            cause += " (OpenCL found no GPU, usually a conflict between the container runtime and the GPU driver)"
-        logger.warning(
-            "Dolby Vision tone mapping on the GPU ({}) failed for {}: {}. Using the CPU with software tone mapping, "
-            "which is slower. If this happens for every Dolby Vision file, check the GPU drivers.",
-            "OpenCL" if use_intel_opencl_dv5_path else "VAAPI and Vulkan",
-            video_file,
-            cause,
-        )
-        stderr_excerpt = "\n".join(stderr_lines_all[-5:]) if stderr_lines_all else "No stderr output"
-        logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", stderr_excerpt)
-        clean_output_images(output_folder)
-        # Same filter shape as the NVIDIA libplacebo / software DV5 path; run
-        # here without hardware decode so it works on any host with a
-        # hardware Vulkan device.
-        sw_libplacebo_vf = build_dv5_vf(
-            path_kind=DV5_PATH_LIBPLACEBO,
-            tonemap_algorithm=config.tonemap_algorithm,
-            fps_value=fps_value,
-            base_scale=base_scale,
-        )
-        rc, seconds, speed, stderr_lines = _run_ffmpeg(
-            use_skip=False,
-            init_vulkan=True,
-            dv5_software_decode=True,
-            vf_override=sw_libplacebo_vf,
-        )
-        if stderr_lines:
-            stderr_lines_all.extend(stderr_lines)
-        image_count = _count_usable_frames(rc, stderr_lines)
-
-    did_dv_safe_retry = False
-    # What the CPU's last tier failed on, for the one line that reports a failed file.
-    failed_tier_reason = None
-    failed_on_disk = None
-
-    # Dolby Vision / HDR colorspace errors can abort FFmpeg when the
-    # zscale/tonemap or libplacebo filter chain encounters unsupported
-    # transfer characteristics or RPU parsing failures.
-    # On both CPU and GPU, retry once with a DV-safe filter chain that
-    # avoids zscale/tonemap/libplacebo entirely.
-    retryable = rc != 0 and image_count == 0 and not partial_discarded and not no_decoder and not input_unreadable
-    if retryable and not is_shutting_down():
-        if cancel_check and cancel_check():
-            raise CancellationError(f"Processing cancelled for {video_file}")
-        diag_label = classify_dv_safe_retry_reason(
-            stderr_lines_all,
-            use_libplacebo=use_libplacebo,
-            tone_mapper=(
-                "CUDA"
-                if use_cuda_dv5_path and not did_cuda_libplacebo_retry
-                else "VideoToolbox"
-                if path_kind == DV5_PATH_APPLE_VIDEOTOOLBOX
-                else "OpenCL"
-                if use_intel_opencl_dv5_path and not did_sw_libplacebo_retry
-                else "libplacebo"
-            ),
-        )
-        if diag_label is not None:
-            did_dv_safe_retry = True
-            stderr_excerpt_source = stderr_lines_all if stderr_lines_all else stderr_lines
-            stderr_excerpt = (
-                "\n".join(stderr_excerpt_source[-5:]) if len(stderr_excerpt_source) > 0 else "No stderr output"
-            )
-            logger.warning(
-                "{} for {}. Retrying with simpler filters that skip tone mapping. "
-                "This is automatic. No action needed. Thumbnails may come out with the wrong colors.",
-                diag_label,
-                video_file,
-            )
-            logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", stderr_excerpt)
-
-            # Clean up any partial files before retrying
-            clean_output_images(output_folder)
-
-            # DV-safe filter: avoid zscale/tonemap; mirror the known-working
-            # workaround in issue #130.  path_kind_override="sdr" lets
-            # _assemble_vf build the vendor-correct SDR chain — including
-            # scale_cuda / scale_vaapi + hwdownload when GPU decode is
-            # still active — so the retry doesn't choke on -hwaccel_output_format
-            # surfaces feeding a CPU-only scale filter.
-            rc, seconds, speed, stderr_lines = _run_ffmpeg(use_skip=False, path_kind_override="sdr")
-            if stderr_lines:
-                stderr_lines_all.extend(stderr_lines)
-            image_count = _count_usable_frames(rc, stderr_lines)
-
-            if rc != 0 and image_count == 0:
-                cut_off = gpu_hand_off(
-                    rc, stderr_lines, stderr_lines_all, stopped_part_way=False, hwaccel=hwaccel_in(last_command)
-                )
-                disk = cut_off if cut_off and cut_off[0] in (FALLBACK_STALL, FALLBACK_IO_ERROR) else None
-                if gpu is not None:
-                    # Still failing on GPU even with DV-safe filter -> another GPU or the CPU takes it.
-                    clean_output_images(output_folder)
-                    if disk is not None:
-                        raise CodecNotSupportedError(
-                            f"GPU processing failed ({disk[1]}) for {video_file} (exit code {rc})", kind=disk[0]
-                        )
-                    lacks_format = gpu_lacks_the_format(stderr_lines, stderr_lines_all)
-                    if cut_off and cut_off[0] == FALLBACK_CODEC and lacks_format:
-                        raise CodecNotSupportedError(
-                            f"GPU processing failed ({GPU_LACKS_FORMAT} this video's format) for {video_file} "
-                            f"(exit code {rc})",
-                            kind=FALLBACK_CODEC,
-                        )
-                    # With no other cause named, the simpler chain failed on the GPU too: its decoder or filters.
-                    raise CodecNotSupportedError(
-                        f"{diag_label} in GPU context for {video_file}",
-                        kind=cut_off[0] if cut_off else FALLBACK_HWACCEL,
-                    )
-                else:
-                    # Already on CPU: nothing further to try. The closing line below says so.
-                    failed_on_disk = disk
-                    failed_tier_reason = diag_label
-
-    # Check for codec errors or crash signals after every prior retry tier
-    # has had a chance: skip-frame retry, libplacebo retry (NVIDIA's after
-    # tonemap_cuda, or software decode), and DV-safe fps+scale retry. If this is still a GPU context, raise
-    # CodecNotSupportedError so the worker hands the file to another GPU or retries it on the CPU itself
-    # (jobs/worker.py), unless that would fail the same way.
-
-    if rc != 0 and image_count == 0 and gpu is not None:
-        if cancel_check and cancel_check():
-            raise CancellationError(f"Processing cancelled for {video_file}")
-        hand_off = gpu_hand_off(
-            rc, stderr_lines, stderr_lines_all, stopped_part_way=partial_discarded, hwaccel=hwaccel_in(last_command)
-        )
-        if (
-            hand_off is None
-            and not is_shutting_down()
-            and not fails_on_every_device(rc, stderr_lines, stopped_part_way=partial_discarded)
-        ):
-            hand_off = FALLBACK_HWACCEL, "FFmpeg failed without writing a thumbnail"
-        if hand_off is not None:
-            fallback_kind, fallback_reason = hand_off
-            if fallback_kind == FALLBACK_CODEC and gpu_lacks_the_format(stderr_lines, stderr_lines_all):
-                fallback_reason = f"{GPU_LACKS_FORMAT} this video's format"
-            # Log relevant stderr excerpt for debugging
-            stderr_excerpt = "\n".join(stderr_lines[-5:]) if len(stderr_lines) > 0 else "No stderr output"
-            logger.warning(
-                "GPU processing failed for {} (reason: {}, exit code {}). Another GPU or the CPU takes it. {}",
-                video_file,
-                fallback_reason,
-                rc,
-                gpu_fallback_advice(fallback_kind),
-            )
-            logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", stderr_excerpt)
-            # Clean up any partial files from GPU attempts
-            clean_output_images(output_folder)
-            # The worker catches this and reruns the file with gpu=None.
-            raise CodecNotSupportedError(
-                f"GPU processing failed ({fallback_reason}) for {video_file} (exit code {rc})", kind=fallback_kind
-            )
-
-    if image_count > 0 and gpu is not None and thumbnails_lost_their_colour(output_folder):
-        logger.info(
-            "The GPU decoded {} without its colors (every thumbnail came out green), so its decoder can't handle this "
-            "video; another GPU or the CPU makes its thumbnails instead.",
-            video_file,
-        )
-        clean_output_images(output_folder)
-        raise CodecNotSupportedError(
-            f"GPU processing failed ({GPU_LOST_COLORS}) for {video_file}",
-            kind=FALLBACK_CODEC,
-        )
-
-    # Rename images only after all retries and error checks are complete
+    image_count = outcome.image_count
+    if image_count > 0 and gpu is not None:
+        _refuse_colorless_gpu_frames(video_file, output_folder)
     if image_count > 0:
-        for image in glob.glob(os.path.join(glob.escape(output_folder), "img*.jpg")):
-            match = re.search(r"(\d+)", os.path.basename(image))
-            if match is None:
-                # Foreign / out-of-band file in the output dir — skip rather
-                # than crash the whole frame-renaming loop.
-                logger.debug("Skipping rename for non-numeric image filename: {}", image)
-                continue
-            frame_no = int(match.group(1)) - 1
-            frame_second = frame_no * config.thumbnail_interval
-            os.rename(image, os.path.join(output_folder, f"{frame_second:010d}.jpg"))
-        image_count = len(glob.glob(os.path.join(glob.escape(output_folder), "*.jpg")))
+        image_count = _name_thumbnails_by_time(output_folder, config.thumbnail_interval)
         # A short set kept from a non-zero exit was already warned about; the drift backstop would call it a bug.
-        if rc == 0:
+        if outcome.run.rc == 0:
             warn_if_frame_count_disagrees_with_duration(
                 video_file, output_folder, image_count, media_info, config, cut_short_callback
             )
 
-    hw = gpu is not None
     success = image_count > 0
     error_summary = ""
-
     if success:
-        if did_dv_safe_retry:
-            fallback_suffix = " (DV-safe retry)"
-        elif did_sw_libplacebo_retry:
-            fallback_suffix = " (sw libplacebo retry)"
-        elif did_cuda_libplacebo_retry:
-            fallback_suffix = " (libplacebo retry)"
-        else:
-            fallback_suffix = " (retry no-skip)" if did_retry else ""
         logger.info(
             "{}{}: made {} thumbnails in {}s on the {}, speed {}{}",
             server_log_prefix(getattr(config, "server_display_name", None)),
             video_file,
             image_count,
-            seconds,
-            "GPU" if hw else "CPU",
-            speed,
-            fallback_suffix,
+            outcome.run.seconds,
+            "GPU" if gpu is not None else "CPU",
+            outcome.run.speed,
+            _RETRY_SUFFIXES[runs.retried][0],
         )
     else:
-        if did_dv_safe_retry:
-            fallback_suffix = " after DV-safe retry"
-        elif did_sw_libplacebo_retry:
-            fallback_suffix = " after sw libplacebo retry"
-        elif did_cuda_libplacebo_retry:
-            fallback_suffix = " after libplacebo retry"
-        else:
-            fallback_suffix = " after retry" if did_retry else ""
-        # The FFmpeg run already logged the one line for a video no device can decode; any other file gets its one here.
-        error_summary = NO_DECODER_SUMMARY if no_decoder else extract_ffmpeg_error_summary(stderr_lines_all)
-        # A file that went away under FFmpeg isn't a failed file: the caller ends it as replaced or not found. A node
-        # can't tell (its disk may differ from the app's), so it reports the failure and the app decides.
-        source_gone = (
-            input_unreadable
-            and not is_node_mode()
-            and not os.path.isfile(video_file)
-            and any("No such file or directory" in line for line in stderr_lines)
-        )
-        if not source_gone:
-            worker_ctx = "GPU" if gpu is not None else "CPU"
-            reason = (
-                f"FFmpeg exit {rc} ({diagnose_ffmpeg_exit_code(rc, stderr_lines, output_folder)}){fallback_suffix}"
-                if rc != 0
-                else f"0 images{fallback_suffix}"
-            )
-            if error_summary:
-                reason = f"{reason}: {error_summary}"
-            if not no_decoder:
-                if failed_on_disk is not None:
-                    # The simpler chain's run was stopped by the disk, not the file.
-                    places = (
-                        io_error_places()
-                        if failed_on_disk[0] == FALLBACK_IO_ERROR
-                        else "the disk or network share it is on"
-                    )
-                    advice = (
-                        f"The last run was stopped by the disk ({failed_on_disk[1]}). If this keeps happening, check "
-                        f"{places}. The file is tried again in a later job."
-                    )
-                else:
-                    advice = (
-                        "The file may be damaged or use a codec this FFmpeg can't read. Try playing it in a media "
-                        f"player (if it plays, FFmpeg may need an upgrade), then {debug_logging_hint()} to see "
-                        "FFmpeg's own output. The file is skipped."
-                    )
-                    # A file with an HDR10 or HLG base layer keeps its colors without the Dolby Vision data (HEVC
-                    # NAL types 62 and 63). A Profile 5 file has no other color information, so it gets no such advice.
-                    if (
-                        path_kind == "hdr10_zscale"
-                        and is_dolby_vision(hdr_fmt)
-                        and detect_dolby_vision_rpu_error(stderr_lines_all)
-                    ):
-                        advice += (
-                            " Removing the Dolby Vision data may help an HEVC file: `ffmpeg -i input -map 0 -c copy "
-                            "-bsf:v filter_units=remove_types=62-63 output`."
-                        )
-                logger.error(
-                    "FFmpeg produced no preview frames for {}: {}{}. {} " + JOB_CONTINUES,
-                    video_file,
-                    reason,
-                    f" ({failed_tier_reason})" if failed_tier_reason else "",
-                    advice,
-                )
-            record_failure(video_file, rc, reason, worker_type=worker_ctx)
-
-    return success, image_count, hw, seconds, speed, error_summary
+        error_summary = _report_failed_file(runs, outcome, verdict, plan, dead_end)
+    return success, image_count, gpu is not None, outcome.run.seconds, outcome.run.speed, error_summary
