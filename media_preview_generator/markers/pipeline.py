@@ -101,6 +101,7 @@ from .external_ids import ServerIdentity, ids_from_path, is_extra, merge_ids, se
 from .job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
+    SOURCE_LABELS,
     TIME_RANGE_DASH,
     RunNotes,
     ServerResult,
@@ -251,7 +252,7 @@ OLD_RULE_SHIPPED_AT = datetime(2026, 12, 12, 23, 24, 38, tzinfo=UTC)
 # How long a job reuses what it read of a season (its folders' listing, its files' stored facts) for the season's next
 # episodes: a file added or replaced on disk meanwhile is seen at most this late.
 SEASON_CACHE_TTL_S = 60.0
-_ONLINE_LABELS = {Source.THEINTRODB: "TheIntroDB", Source.INTRODB: "IntroDB", Source.SKIPDB: "SkipDB"}
+_ONLINE_LABELS = {source: SOURCE_LABELS[source] for source in ONLINE_SOURCES}
 PARSER_VERSIONS = {
     Source.THEINTRODB: theintrodb.PARSER_VERSION,
     Source.INTRODB: introdb.PARSER_VERSION,
@@ -420,6 +421,18 @@ class LocalDetectorSpec:
     def answer_version(self, rec: FileRecord, ctx: PipelineContext) -> int:
         """The version a stored answer for ``rec`` must have to count."""
         return self.version if self.version_of is None else self.version_of(rec, ctx)
+
+    def has_failed(self, rec: FileRecord, ctx: PipelineContext) -> bool:
+        """``failed_here``, False for a detector without it."""
+        return self.failed_here is not None and self.failed_here(rec, ctx)
+
+    def is_due(self, rec: FileRecord, ctx: PipelineContext) -> bool:
+        """``due``, False for a detector without it."""
+        return self.due is not None and self.due(rec, ctx)
+
+    def has_compared(self, rec: FileRecord, ctx: PipelineContext) -> bool:
+        """``compared``, True for a detector without it."""
+        return self.compared is None or self.compared(rec, ctx)
 
     @property
     def stored_sources(self) -> frozenset[Source]:
@@ -937,9 +950,8 @@ class _ItemServers:
         """
         return self._title if self._asked_ids else None
 
-    def title_asks(self, owners: Iterable[_Owning] | None = None) -> list[Callable[..., object]]:
-        """Per publishing owner (``owners``; every owning server when not given) whose item id for the file this run
-        already knows (a hint, or looked up for another step), a call for its external ids answer; a server whose
+    def title_asks(self, owners: Iterable[_Owning]) -> list[Callable[..., object]]:
+        """Per publishing owner whose item id for the file this run already knows (a hint, or looked up for another step), a call for its external ids answer; a server whose
         id isn't known yet isn't asked for it.
 
         The id is never searched for here: ``resolve_remote_path_to_item_id`` writes ``self._item_ids`` with no
@@ -949,7 +961,7 @@ class _ItemServers:
         is not worth that: without an id already at hand, it's simply named by its file name.
         """
         asks: list[Callable[..., object]] = []
-        for owner in owners if owners is not None else self.owning:
+        for owner in owners:
             item_id = self._item_ids.get(owner.config.id) or self._hints.get(owner.config.id)
             if item_id:
                 asks.append(lambda server=owner.server, item_id=str(item_id): server.get_external_ids(item_id))
@@ -1783,10 +1795,7 @@ def _may_still_answer(ctx: PipelineContext, rec: FileRecord, source: Source) -> 
     """
     if _answered_at_this_version(ctx, rec, source):
         return False
-    return not any(
-        source in spec.stored_sources and spec.failed_here is not None and spec.failed_here(rec, ctx)
-        for spec in ctx.local_detectors
-    )
+    return not any(source in spec.stored_sources and spec.has_failed(rec, ctx) for spec in ctx.local_detectors)
 
 
 def _answered_at_this_version(ctx: PipelineContext, rec: FileRecord, source: Source) -> bool:
@@ -1898,8 +1907,8 @@ def _read_now(ctx: PipelineContext, rec: FileRecord, mtype: MarkerType) -> list[
         for spec in ctx.local_detectors
         if mtype in spec.types
         and _answered_at_this_version(ctx, rec, spec.source)
-        and (spec.compared is None or spec.compared(rec, ctx))
-        and (spec.due is None or not spec.due(rec, ctx))
+        and spec.has_compared(rec, ctx)
+        and not spec.is_due(rec, ctx)
     ]
 
 
@@ -2110,7 +2119,7 @@ def _detector_due(ctx: PipelineContext, rec: FileRecord, spec: LocalDetectorSpec
     """Whether a detector's stored answer is missing, from another version, or out of date by its own ``due``."""
     if not all(_answer_counts_as_current(ctx, rec, spec, source) for source in spec.stored_sources):
         return True
-    return bool(spec.due and spec.due(rec, ctx))
+    return spec.is_due(rec, ctx)
 
 
 def _rests_on_detector(
@@ -2167,12 +2176,12 @@ def _detector_pending(
                 or (spec.checks_chapters and any(_decided_by_chapters_alone(decisions[t]) for t in wanted))
             )
             # The decision stands without the answer: a file the detector failed on isn't read again for it.
-            and not (spec.failed_here is not None and spec.failed_here(rec, ctx))
+            and not spec.has_failed(rec, ctx)
         )
         or (
             spec.listing_unheard is not None
             and any(rests_on_an_intro_chapter(decisions[t]) for t in wanted)
-            and not (spec.failed_here is not None and spec.failed_here(rec, ctx))
+            and not spec.has_failed(rec, ctx)
             and spec.listing_unheard(rec, ctx)
         )
     )
@@ -2220,7 +2229,7 @@ def _reads_every_answer(
     return (
         spec.reads_every_answer
         and any(not any(marker.locked for marker in decisions[t].markers) for t in spec.types & types)
-        and not (spec.failed_here is not None and spec.failed_here(rec, ctx))
+        and not spec.has_failed(rec, ctx)
     )
 
 
@@ -2397,7 +2406,7 @@ def _lookup(
     ids: MediaIds,
     rec: FileRecord,
     ctx: PipelineContext,
-    cancel_check,
+    cancel_check: Callable[[], bool] | None,
     *,
     max_wait_s: float | None = None,
     identity: ServerIdentity | None = None,
@@ -3165,7 +3174,7 @@ def _publish_to(
         *,
         name: str,
         item_id: str | None = None,
-        published=None,
+        published: list[Marker] | None = None,
         reason_code: str | None = None,
         kept_types: frozenset[MarkerType] = frozenset(),
     ) -> dict:
@@ -3610,7 +3619,7 @@ def _not_on_disk(path: str, ctx: PipelineContext) -> ItemOutcome:
     return ItemOutcome(FileOutcome.SOURCE_GONE.value, replaced)
 
 
-def _built_line(build: Callable[[], str]) -> str | None:
+def _built_line(build: Callable[[], str | None]) -> str | None:
     """``build()``, or None (logged at debug) when building it raised."""
     try:
         return build()
@@ -4115,7 +4124,9 @@ def _attempt(
                 fallback = fell_back[0] if fell_back else ""
                 gpu_read_nothing = CPU_RECHECK_PHASE in phases
 
-                def _read_result_line(s=source, sec=seconds, fb=fallback, gn=gpu_read_nothing):
+                def _read_result_line(
+                    s: Source = source, sec: float = seconds, fb: str = fallback, gn: bool = gpu_read_nothing
+                ) -> str:
                     evidence_now = ctx.store.evidence_rows(rec.id)
                     own_rows = [r for r in evidence_now if r.source is s and r.origin == ""]
                     return titled(
@@ -4164,7 +4175,9 @@ def _attempt(
             )  # fmt: skip
         elif source is Source.SEASON_AUDIO and pending and not hidden:
 
-            def _season_extra(d=decisions, t=types):
+            def _season_extra(
+                d: dict[MarkerType, TypeDecision] = decisions, t: frozenset[MarkerType] = types
+            ) -> str | None:
                 view = make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, d, t)
                 return last_seasons_audio_line(view) or None
 
