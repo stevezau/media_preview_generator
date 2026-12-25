@@ -29,6 +29,30 @@ def _retry_chain():
     return jm, head, child
 
 
+@pytest.mark.parametrize(
+    "counts,expected",
+    [
+        ({"loudness_waiting": 2, "loudness_not_in_library": 1, "loudness_written": 4}, 3),
+        ({"loudness_up_to_date": 2, "loudness_written": 1}, 0),
+        ({"failed": 2}, 0),
+    ],
+)
+def test_attempts_endpoint_reports_loudness_pending_servers(client, counts, expected):
+    jm, head, child = _retry_chain()
+    jm.set_publishers(
+        child.id,
+        [{"server_id": "plex-1", "server_name": "Home Plex", "server_type": "plex", "counts": counts}],
+    )
+    response = client.get(f"/api/jobs/{head.id}/attempts", headers=api_headers())
+    assert response.status_code == 200
+    attempt = next(row for row in response.get_json()["attempts"] if row["id"] == child.id)
+    assert attempt["pending_servers"] == (
+        [{"server_id": "plex-1", "server_name": "Home Plex", "server_type": "plex", "count": expected}]
+        if expected
+        else []
+    )
+
+
 def test_retry_now_keeps_the_loudness_childs_config(client):
     _jm, head, child = _retry_chain()
 

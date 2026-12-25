@@ -15,6 +15,8 @@ from .group_runtime import capacity_wait_message, refresh_worker_groups
 
 # Runners ask twice a second. A checkpoint that just failed (disk full, config folder read-only) fails again that soon.
 PARK_RETRY_S = 30.0
+# A name of its own so a test can move this clock without freezing everyone's.
+_monotonic = time.monotonic
 
 if TYPE_CHECKING:
     from ..web.jobs import JobManager
@@ -55,7 +57,7 @@ def park_if_unavailable(
         if tracker.park_requested:
             dispatcher.lift_park(job_id)
         return
-    if time.monotonic() < tracker.park_retry_at:
+    if _monotonic() < tracker.park_retry_at:
         return
     dispatcher.request_park(job_id)
     snapshot = dispatcher.park_snapshot(job_id)
@@ -87,7 +89,7 @@ def park_if_unavailable(
             _cleanup_checkpoint(manager, job_id, reference)
             return
     except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
-        tracker.park_retry_at = time.monotonic() + PARK_RETRY_S
+        tracker.park_retry_at = _monotonic() + PARK_RETRY_S
         failure = type(exc).__name__
         if failure != tracker.park_failure:
             tracker.park_failure = failure

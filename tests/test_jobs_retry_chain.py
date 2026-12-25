@@ -501,9 +501,8 @@ class TestStateMachine:
     def test_scheduled_outcome_does_not_clobber_publishers(self, jm):
         """When a chain re-arms (outcome='scheduled', waiting for next attempt),
         ``publishers`` must NOT be touched — the originating snapshot still
-        applies until a firing replaces it. Pre-fix concern: if upsert
-        blindly took ``publishers`` from every outcome, a scheduled call
-        without publishers data would wipe the originating snapshot."""
+        applies until a firing replaces it. A scheduled call without
+        publishers data must not wipe the originating snapshot."""
         original = _seed_originating_job(jm)
         seed = [
             {"server_id": "plex", "server_name": "Plex", "server_type": "plex", "counts": {"published": 1}},

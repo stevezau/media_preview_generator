@@ -3628,14 +3628,6 @@ class TestUpgradedAutoPauseBecomesCapacityWaiting:
     TOKEN = "test-token-12345678"
     DRAIN = "media_preview_generator.web.routes.job_runner.start_pending_jobs"
 
-    @pytest.fixture(autouse=True)
-    def _reset_singletons(self):
-        from media_preview_generator.jobs.dispatcher import reset_dispatcher
-
-        reset_dispatcher()
-        yield
-        reset_dispatcher()
-
     def test_saving_workers_after_the_upgrade_adds_a_cpu_group_without_restarting_jobs(self, tmp_path, monkeypatch):
         from media_preview_generator.web.app import create_app
         from media_preview_generator.web.settings_manager import get_settings_manager

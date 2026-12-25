@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.tooling
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("model_fetch_under_test", ROOT / "scripts/model_fetch.py")
 model_fetch = importlib.util.module_from_spec(spec)

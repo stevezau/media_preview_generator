@@ -886,6 +886,20 @@ def _scale_worker_group(groups: list[dict], target: str, body: dict) -> tuple[in
     return None
 
 
+def _refused_member_count(groups: list[dict]) -> str | None:
+    """The app's refusal of the first device in a saved ``groups`` whose worker count is out of range, or None."""
+    for group in groups:
+        for member in group["members"]:
+            limit = MAX_CPU_WORKERS if member["resource"] == "cpu" else MAX_GPU_WORKERS
+            if not 1 <= member["count"] <= limit:
+                label = "CPU" if member["resource"] == "cpu" else member["device"]
+                return (
+                    f"{group['name']} ({label}): worker count must be between 1 and {limit}; "
+                    "remove the device to use zero"
+                )
+    return None
+
+
 def _default_worker_group_state(cpu_count: int) -> dict:
     return {
         "groups": [
@@ -956,6 +970,10 @@ def mock_worker_groups(page: Page, *, cpu_count: int = 1, state: dict | None = N
             if body["revision"] != state["revision"]:
                 conflict = "Worker groups changed elsewhere. Reload them before applying your edits."
                 route.fulfill(status=409, json={"error": conflict, "revision": state["revision"]})
+                return
+            refusal = _refused_member_count(body["groups"])
+            if refusal:
+                route.fulfill(status=400, json={"error": refusal})
                 return
             state["groups"] = body["groups"]
         else:

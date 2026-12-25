@@ -187,9 +187,6 @@ def test_shared_frame_slot_is_always_under_the_generation_lock(mock_config, tmp_
 
     media = seed_canonical_file(tmp_path / "data" / "movies" / "Test (2024)")
 
-    mock_config.working_tmp_folder = str(tmp_path / "tmp")
-    mock_config.tmp_folder = str(tmp_path / "tmp")
-
     lock = MagicMock()
     real_cache = ms.get_frame_cache(base_dir=tmp_path / "frame_cache")
     spy = MagicMock(wraps=real_cache)

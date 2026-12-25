@@ -15,13 +15,7 @@ import pytest
 from media_preview_generator.nodes.server import app as node_app
 from media_preview_generator.nodes.server import identity
 
-
-@pytest.fixture(autouse=True)
-def _node_env(tmp_path, monkeypatch):
-    for name in ("NODE_KEY", "AGENT_TOKEN", "NODE_NAME", "NODE_ROLES", "NODE_IMAGE_ROLES", "PLEX_CONFIG_DIR"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
-    monkeypatch.setenv("NODE_TEMP_DIR", str(tmp_path / "node-tmp"))
+pytestmark = pytest.mark.usefixtures("clean_node_env")
 
 
 @pytest.mark.parametrize("roles", [["plex_db"], ["worker", "plex_db"]], ids=["plex-db", "both-roles"])

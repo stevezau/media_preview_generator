@@ -424,7 +424,7 @@ class TestMultiServerGuards:
             ]
             run_processing(config, selected_gpus=[])
 
-        # One item is dispatched; process_canonical_path finds both owners for it and publishes to both.
+        # One item is dispatched for the two servers that own the file, not one each.
         MockPool.return_value.dispatch_items.assert_called_once()
         items = MockPool.return_value.dispatch_items.call_args.args[0]
         assert len(items) == 1

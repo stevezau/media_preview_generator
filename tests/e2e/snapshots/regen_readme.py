@@ -248,7 +248,7 @@ BUSY_WORKER_SPECS: list[dict] = [
 ]
 
 
-# Two CPU workers are mid-loudness-analysis so the CPU group looks as busy as the GPU one.
+# Three CPU workers are mid-loudness-analysis so the CPU group looks as busy as the GPU one.
 BUSY_CPU_LOUDNESS_SPECS: list[dict] = [
     {
         "current_title": "Elephants Dream (2006)",
@@ -311,7 +311,8 @@ def _fake_node_worker(worker_id: int, idle_entry: dict) -> dict:
 
 
 def _fake_worker_statuses() -> list[dict]:
-    """Worker rows for the dashboard's "WORKERS" panel — the first three busy, the rest idle.
+    """Worker rows for the dashboard's "WORKERS" panel: three GPU workers, three CPU workers and the node
+    worker are busy, and the rest idle.
 
     ``GET /api/jobs/workers`` is a real API call, but unstubbed it's built
     server-side from ``ensure_gpu_cache()`` — the SAME real hardware

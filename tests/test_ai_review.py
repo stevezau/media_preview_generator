@@ -1701,10 +1701,7 @@ class TestSlices:
         ]
         for number, name, other in ((1, "a", "b"), (2, "b", "a")):
             out = tmp_path / f"out{number}"
-            args = ai_review.parser().parse_args(
-                ["prompt", "--agent", "code-review", "--slice", str(number), "--slices", "2", "--base", base]
-                + ["--head", head, "--pr", "7", "--out", str(out)]
-            )
+            args = prompt_args(out, base, head, "code-review", "7", "--slice", str(number), "--slices", "2")
             assert ai_review.prompt(args) == 0
             patch = (out / "diff.patch").read_text()
             assert f"config/{name}.py" in patch and f"config/{other}.py" not in patch
@@ -1737,10 +1734,7 @@ class TestSlices:
     @pytest.mark.parametrize("number", [0, 2])
     def test_a_slice_the_diff_does_not_have_is_refused(self, repo, tmp_path, number):
         base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
-        args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "code-review", "--slice", str(number), "--slices", "1", "--base", base]
-            + ["--head", head, "--pr", "7", "--out", str(tmp_path / "out")]
-        )
+        args = prompt_args(tmp_path / "out", base, head, "code-review", "7", "--slice", str(number))
 
         with pytest.raises(SystemExit):
             ai_review.prompt(args)
@@ -1831,10 +1825,7 @@ class TestSlices:
 
     def test_a_slice_count_other_than_selects_is_refused(self, repo, tmp_path):
         base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
-        args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "code-review", "--slice", "1", "--slices", "2", "--base", base, "--head", head]
-            + ["--pr", "7", "--out", str(tmp_path / "out")]
-        )
+        args = prompt_args(tmp_path / "out", base, head, "code-review", "7", "--slice", "1", "--slices", "2")
 
         with pytest.raises(SystemExit, match="select counted 2 slices"):
             ai_review.prompt(args)

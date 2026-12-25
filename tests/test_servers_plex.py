@@ -71,7 +71,7 @@ class TestConstruction:
 
     def test_connect_is_thread_safe_under_concurrent_cold_hits(self, mock_config):
         """N parallel workers cold-hitting ``connect`` MUST establish
-        exactly ONE underlying ``plexapi.PlexServer`` — task #50.
+        exactly ONE underlying ``plexapi.PlexServer``.
 
         Without a lock around the lazy ``if self._plex is None`` guard, workers seeing ``None`` together would each
         open a connection, TLS handshake included, and all but one would be dropped.
@@ -171,7 +171,6 @@ class TestTestConnection:
 
             result = plex_wrapper.test_connection()
 
-        # Production format: "Connection to <url> timed out after <N>s".
         assert result.ok is False
         assert get.call_count == 1, "timeout path must have hit the network"
         assert re.search(r"\btimed out\b", result.message, re.IGNORECASE), (

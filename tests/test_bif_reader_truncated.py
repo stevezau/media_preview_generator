@@ -15,6 +15,7 @@ from media_preview_generator.processing.frame_cache import reset_frame_cache
 from media_preview_generator.processing.multi_server import PublisherStatus, process_canonical_path
 from media_preview_generator.servers import Library, ServerRegistry, ServerType
 from tests.conftest import write_bif
+from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import populate_frames, seed_canonical_file, server_config
 
 FRAMES = 4
@@ -90,7 +91,6 @@ def test_read_bif_frame_raises_when_the_index_gives_the_frame_no_bytes(bif, size
 
 def test_reuse_falls_back_to_ffmpeg_when_the_other_servers_bif_is_cut_short(mock_config, tmp_path):
     reset_frame_cache()
-    mock_config.working_tmp_folder = mock_config.tmp_folder = str(tmp_path / "tmp")
     mock_config.thumbnail_interval = 10
     media_root = tmp_path / "movies"
     media_file = seed_canonical_file(media_root / "Cut (2024)", name="Cut (2024).mkv")
@@ -118,7 +118,7 @@ def test_reuse_falls_back_to_ffmpeg_when_the_other_servers_bif_is_cut_short(mock
 
     def fake_generate_images(video_file, output_folder, *args, **kwargs):
         populate_frames(output_folder, count=5)
-        return (True, 5, "h264", 1.0, 30.0, None)
+        return generate_images_result(5)
 
     try:
         with patch(

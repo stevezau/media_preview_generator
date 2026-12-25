@@ -21,7 +21,6 @@ from tests.helpers.inspector_fixtures import (  # noqa: F401 - fixtures and the 
     TOKEN,
     _forget_known_paths,
     app_fixture,
-    authed_client_fixture,
     client_fixture,
     emby_entry,
     film_fixture,

@@ -28,13 +28,6 @@ from tests.helpers.multi_server import populate_frames, seed_canonical_file, ser
 
 
 @pytest.fixture
-def config(mock_config, tmp_path):
-    mock_config.working_tmp_folder = str(tmp_path / "tmp")
-    mock_config.tmp_folder = str(tmp_path / "tmp")
-    return mock_config
-
-
-@pytest.fixture
 def media(tmp_path):
     return seed_canonical_file(tmp_path / "movies", name="Movie.mkv")
 
@@ -81,33 +74,33 @@ WRITTEN = PublisherStatus.PUBLISHED
         ((EXISTS, EXISTS), MultiServerStatus.SKIPPED, "Already up to date on 2 servers"),
     ],
 )
-def test_mixed_server_outcomes(media, config, statuses, status, message):
+def test_mixed_server_outcomes(media, mock_config, statuses, status, message):
     registry = _registry(media, ServerType.EMBY, ServerType.JELLYFIN)
     rows = [_row("emby", statuses[0]), _row("jellyfin", statuses[1])]
 
     with patch.object(ms, "_publish_one", side_effect=rows):
-        result = _process(media, registry, config)
+        result = _process(media, registry, mock_config)
 
     assert result.status is status
     assert result.message == message
 
 
-def test_a_write_that_fails_beside_a_current_preview_fails_the_file(media, config):
+def test_a_write_that_fails_beside_a_current_preview_fails_the_file(media, mock_config):
     registry = _registry(media, ServerType.EMBY, ServerType.JELLYFIN)
     # Without the plugin there is nothing to register, so Jellyfin's current preview needs no lookup.
     registry.get("jellyfin")._media_preview_bridge_installed = False
     first = _registry(media, ServerType.JELLYFIN)
     first.get("jellyfin")._media_preview_bridge_installed = False
-    _process(media, first, config)
+    _process(media, first, mock_config)
 
     with patch.object(EmbyBifAdapter, "publish", side_effect=OSError(errno.EROFS, "Read-only file system")):
-        result = _process(media, registry, config)
+        result = _process(media, registry, mock_config)
 
     assert {p.server_id: p.status for p in result.publishers} == {"emby": FAILED, "jellyfin": EXISTS}
     assert result.status is MultiServerStatus.FAILED
 
 
-def test_source_replaced_between_two_servers_keeps_both_rows(media, config):
+def test_source_replaced_between_two_servers_keeps_both_rows(media, mock_config):
     registry = _registry(media, ServerType.EMBY, ServerType.JELLYFIN)
     publish_one = ms._publish_one
 
@@ -117,7 +110,7 @@ def test_source_replaced_between_two_servers_keeps_both_rows(media, config):
         return row
 
     with patch.object(ms, "_publish_one", side_effect=publish_then_replace):
-        result = _process(media, registry, config)
+        result = _process(media, registry, mock_config)
 
     assert result.status is MultiServerStatus.FAILED
     assert [(p.server_id, p.status) for p in result.publishers] == [("emby", WRITTEN), ("jellyfin", FAILED)]
@@ -127,7 +120,7 @@ def test_source_replaced_between_two_servers_keeps_both_rows(media, config):
 @pytest.mark.parametrize(
     ("error", "level"), [(ValueError("no item id yet"), "INFO"), (KeyError("bug"), "WARNING")], ids=["expected", "bug"]
 )
-def test_an_output_path_that_cannot_be_worked_out_is_logged(media, config, error, level):
+def test_an_output_path_that_cannot_be_worked_out_is_logged(media, mock_config, error, level):
     registry = _registry(media, ServerType.EMBY)
     records: list[tuple[str, str]] = []
     sink = logger.add(lambda m: records.append((m.record["level"].name, m.record["message"])), level="DEBUG")
@@ -136,7 +129,7 @@ def test_an_output_path_that_cannot_be_worked_out_is_logged(media, config, error
             patch.object(EmbyBifAdapter, "compute_output_paths", side_effect=error),
             patch.object(ms, "_publish_one", return_value=_row("emby", FAILED)),
         ):
-            _process(media, registry, config)
+            _process(media, registry, mock_config)
     finally:
         logger.remove(sink)
 
@@ -144,7 +137,7 @@ def test_an_output_path_that_cannot_be_worked_out_is_logged(media, config, error
 
 
 @pytest.mark.parametrize(("source_changed", "chapters_made"), [(False, True), (True, False)])
-def test_plex_chapter_thumbnails_after_a_failed_file(media, config, source_changed, chapters_made):
+def test_plex_chapter_thumbnails_after_a_failed_file(media, mock_config, source_changed, chapters_made):
     registry = _registry(
         media,
         ServerType.PLEX,
@@ -171,7 +164,7 @@ def test_plex_chapter_thumbnails_after_a_failed_file(media, config, source_chang
         object.__setattr__(plan, "source_fingerprint", None)
         object.__setattr__(plan, "server", registry.get("plex"))
         object.__setattr__(plan, "target", None)
-        result = process_canonical_path(str(media), registry, config)
+        result = process_canonical_path(str(media), registry, mock_config)
 
     assert publish.called is chapters_made
     assert result.status is MultiServerStatus.FAILED

@@ -2,8 +2,8 @@
 
 Mirrors the Emby + Plex live tests for completeness:
 
-* :class:`JellyfinServer` connects, lists libraries, lists items,
-  resolves item ids → paths.
+* :class:`JellyfinServer` resolves a path to an item id and back (connecting and listing are
+  ``test_e2e_vendor_connection.py``'s).
 * :class:`JellyfinTrickplayAdapter` writes valid 10×10 tile sheets
   against a real path (and no manifest: Jellyfin reads the folder layout).
 * The Jellyfin webhook plugin's ``ItemAdded`` shape routes through

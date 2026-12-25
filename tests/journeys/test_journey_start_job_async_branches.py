@@ -56,15 +56,6 @@ def _instant_retry_countdown(monkeypatch):
     patch_job_runner_sleep(monkeypatch, lambda seconds, real_sleep: real_sleep(min(seconds, 0.001)))
 
 
-@pytest.fixture(autouse=True)
-def _reset_job_gate():
-    from media_preview_generator.web import job_gate
-
-    job_gate.reset_job_gate()
-    yield
-    job_gate.reset_job_gate()
-
-
 @pytest.fixture()
 def app(plex_emby_app):
     return plex_emby_app

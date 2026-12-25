@@ -138,12 +138,6 @@ def node(folder, tmp_path):
     return node_app(str(folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
 
 
-def _plex(machine: str = MACHINE, version: str = VERSION) -> MagicMock:
-    server = MagicMock()
-    server.query.return_value = Element("MediaContainer", machineIdentifier=machine, version=version)
-    return server
-
-
 def _remote(node, server=None) -> tuple[RemoteLoudnessDb, FlaskSession]:
     session = FlaskSession(node)
     return RemoteLoudnessDb(server or plex_server(), RemotePlexDb(NODE_URL, TOKEN, session=session)), session

@@ -1267,7 +1267,7 @@ class TestEnumerationFailurePropagatesAsWarning:
     """
 
     @pytest.mark.parametrize("scan", ["full", "recently_added"])
-    @pytest.mark.parametrize("outcome", ["one_fails", "all_fail", "empty_library"])
+    @pytest.mark.parametrize("outcome", ["one_fails", "all_fail", "empty_library", "no_processor"])
     def test_the_warning_names_only_the_servers_that_failed(self, scan, outcome):
         servers = [scan_server("srv-a"), scan_server("srv-b", ServerType.EMBY)]
         healthy = ProcessableItem(canonical_path="/data/ok.mkv", server_id="srv-b")
@@ -1279,7 +1279,14 @@ class TestEnumerationFailurePropagatesAsWarning:
             "one_fails": {"srv-a": _timeout, "srv-b": [healthy]},
             "all_fail": {"srv-a": _timeout, "srv-b": _timeout},
             "empty_library": {},
+            "no_processor": {"srv-b": [healthy]},
         }[outcome]
+
+        def _processor_for(server_type):
+            if outcome == "no_processor" and server_type is ServerType.JELLYFIN:
+                raise KeyError(server_type)
+            return fake_processor(listings)
+
         run = {
             "full": _run_full_scan_multi_server,
             "recently_added": orchestrator._run_recently_added_multi_server,
@@ -1288,19 +1295,19 @@ class TestEnumerationFailurePropagatesAsWarning:
 
         with (
             patch.object(orchestrator, "build_multi_server_registry", return_value=fake_registry(servers)),
-            patch("media_preview_generator.processing.get_processor_for", return_value=fake_processor(listings)),
+            patch("media_preview_generator.processing.get_processor_for", side_effect=_processor_for),
             patch.object(orchestrator, "_dispatch_processable_items", return_value={}) as dispatch,
         ):
             run(scan_config(), selected_gpus=[], warnings_out=warnings)
 
         dispatched = [item for _cfg, item in dispatch.call_args.args[0]] if dispatch.called else []
-        assert dispatched == ([healthy] if outcome == "one_fails" else [])
+        assert dispatched == ([healthy] if outcome in ("one_fails", "no_processor") else [])
         if outcome == "empty_library":
             assert warnings == []
             return
         assert len(warnings) == 1
         assert "Test jellyfin" in warnings[0]
-        assert "ReadTimeout" in warnings[0]
+        assert ("KeyError" if outcome == "no_processor" else "ReadTimeout") in warnings[0]
         assert ("Test emby" in warnings[0]) is (outcome == "all_fail")
 
 

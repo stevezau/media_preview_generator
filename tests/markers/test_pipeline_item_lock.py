@@ -6,7 +6,6 @@ type (only Plex's busy row is retried by the job).
 
 from __future__ import annotations
 
-import os
 import threading
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -14,7 +13,7 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.markers.models import Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import PLEX_DB_BUSY, ServerStatus
 from media_preview_generator.markers.publishers.base import (
     NEXT_RUN,
@@ -25,7 +24,7 @@ from media_preview_generator.markers.publishers.base import (
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import ready_publisher
-from tests.markers.pipeline_helpers import CHAPTERS_BOTH, _ctx, _probe, _registry, _rows, _run
+from tests.markers.pipeline_helpers import CHAPTERS_BOTH, _ctx, _probe, _registry, _rows, _run, store_file
 
 INTRO = Marker(MarkerType.INTRO, 5_000, 35_000, (Source.USER.value,))
 BUSY = "Another Intro & Credits task is still publishing this item; "
@@ -54,10 +53,7 @@ def _held_item(sid):
 
 
 def _known(store, media):
-    st = os.stat(media)
-    rec = store.upsert_file(
-        FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=1_320_000, season_key=None, is_movie=False
-    )
+    rec = store_file(store, media, duration_ms=1_320_000)
     store.save_user_markers(rec.id, [INTRO], settings_fingerprint="fp")
     return rec
 

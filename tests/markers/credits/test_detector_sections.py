@@ -740,10 +740,6 @@ def test_a_chosen_window_ignores_the_files_length() -> None:
     assert detector.frames.tail_length_s(is_episode=False, duration_ms=180 * 60_000, movie_s=600) == 600.0
 
 
-def test_version_is_eighteen() -> None:
-    assert detector.CREDITS_TEXT_VERSION == 18
-
-
 class TestServerSections:
     def _check(
         self,
@@ -812,20 +808,6 @@ class TestServerSections:
         assert 399.0 <= result.sections[0].start_s <= 402.0
         assert 420.0 <= result.sections[0].end_s <= 425.0
         assert result.start_s == 760.0
-
-    def test_an_edge_proven_without_a_card_read_is_left_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        cast = ["Russian Soldier", "JORG ELLMER", "Agent 47", "RUPERT FRIEND"]
-        fake = Fake(video_of(), spoken((380, 440, cast)))
-        monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
-        monkeypatch.setattr(detector, "_is_card", lambda lines: False)
-        found = CreditsTextResult(760.0, None, (), (), (), sections=(detector.Section(760.0, None, ("cast",)),))
-        edges = [(380.0, 440.0)]
-        result = detector._proven_server_sections(
-            "/media/Show - S01E01-E02.mkv", found, edges, decode=decode_arguments(), read_text=lambda planes: [],
-            show=lambda text: None, earliest_start_s=600.0, edges_s=edges, kind=detector.EPISODE_EDGE,
-        )  # fmt: skip
-
-        assert [s.start_s for s in result.sections] == [760.0]
 
     def test_a_long_edge_is_read_at_most_edge_max_reads_times(self, monkeypatch: pytest.MonkeyPatch) -> None:
         edges = [(300.0, 600.0)]

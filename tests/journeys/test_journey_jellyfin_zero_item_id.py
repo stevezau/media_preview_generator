@@ -192,13 +192,11 @@ class TestDispatcherLookupPolicy:
         return result
 
     def test_emby_skips_lookup_when_no_hint(self, tmp_path, mock_config):
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
         with patch.object(EmbyApiClient, "find_item_id", return_value=None) as lookup_mock:
             self._run(tmp_path, mock_config, ServerType.EMBY, lookup_mock=lookup_mock)
         lookup_mock.assert_not_called()
 
     def test_jellyfin_skips_lookup_when_no_plugin(self, tmp_path, mock_config):
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
         with patch.object(EmbyApiClient, "find_item_id", return_value=None) as lookup_mock:
             self._run(
                 tmp_path,

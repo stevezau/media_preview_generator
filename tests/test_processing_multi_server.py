@@ -228,9 +228,7 @@ class TestSiblingMountProbe:
         assert result.status is MultiServerStatus.PUBLISHED, result.message
         assert [(p.server_id, p.status) for p in result.publishers] == [("plex-1", PublisherStatus.PUBLISHED)]
 
-    def test_sibling_rebind_re_resolves_publishers_for_new_disk(
-        self, mock_config_for_processing, mock_config, tmp_path
-    ):
+    def test_sibling_rebind_re_resolves_publishers_for_new_disk(self, mock_config, tmp_path):
         """When ``_probe_sibling_mounts`` rebinds the
         canonical path to a different disk, the publisher list must be
         re-resolved. Otherwise publishers whose libraries cover the
@@ -286,7 +284,7 @@ class TestSiblingMountProbe:
             result = process_canonical_path(
                 canonical_path=stale_path,
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
             )
 
         # The rebound canonical_path is the live one.
@@ -1058,9 +1056,7 @@ class TestSourceReplacedOnAnotherDisk:
         self._assert_replaced(result, missing)
 
     @pytest.mark.parametrize("state", ["missing", "empty", "empty-library-folder"])
-    def test_files_own_disk_unmounted_still_retries_whatever_another_disk_holds(
-        self, mock_config_for_processing, tmp_path, state
-    ):
+    def test_files_own_disk_unmounted_still_retries_whatever_another_disk_holds(self, mock_config, tmp_path, state):
         """The missing file may be sitting on its own disk, out of sight: a same-episode file elsewhere proves
         nothing."""
         disk1, disk2 = tmp_path / "disk1", self._mounted(tmp_path / "disk2")
@@ -1071,9 +1067,7 @@ class TestSourceReplacedOnAnotherDisk:
         missing = disk1 / "TV Shows" / self.SHOW / "Season 01" / self.OLD
         _video(disk2 / "TV Shows" / self.SHOW / "Season 01" / self.NEW)
 
-        self._assert_retries(
-            self._run(missing, _spanning_registry([disk1, disk2]), mock_config_for_processing), missing
-        )
+        self._assert_retries(self._run(missing, _spanning_registry([disk1, disk2]), mock_config), missing)
 
     def test_same_episode_in_another_library_on_another_disk_still_retries(self, mock_config, tmp_path):
         """Another library's copy (a 4K library on its own disk) is a different file, not this one's replacement."""
@@ -1781,7 +1775,7 @@ class TestJellyfinWithoutItemLookup:
     lookup remains necessary for Jellyfin's separate off-media output layout.
     """
 
-    def test_jellyfin_publishes_without_item_id_lookup(self, mock_config_for_processing, mock_config, tmp_path):
+    def test_jellyfin_publishes_without_item_id_lookup(self, mock_config, tmp_path):
         """Media-adjacent Jellyfin publishes with ``item_id=None`` (the common case: Sonarr and Radarr never send
         Jellyfin item ids). ``resolve_remote_path_to_item_id`` must not be called: without the Media Preview Bridge
         plugin that lookup costs about 30 s and activation doesn't need the id. Only the off-media layout needs one.
@@ -1827,7 +1821,7 @@ class TestJellyfinWithoutItemLookup:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
             )
 
         # Jellyfin published without needing an item_id lookup.
@@ -1844,7 +1838,7 @@ class TestJellyfinWithoutItemLookup:
         assert refresh_calls[0][0] is None  # no item_id → path-based nudge
         assert refresh_calls[0][1] == str(media_file)
 
-    def test_jellyfin_missing_item_id_still_publishes(self, mock_config_for_processing, mock_config, tmp_path):
+    def test_jellyfin_missing_item_id_still_publishes(self, mock_config, tmp_path):
         media_dir = tmp_path / "data" / "movies" / "Test"
         media_file = _seed_canonical_file(media_dir)
         media_root = str(tmp_path / "data" / "movies")
@@ -1873,7 +1867,7 @@ class TestJellyfinWithoutItemLookup:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
             )
 
         assert result.status is MultiServerStatus.PUBLISHED
@@ -2071,7 +2065,7 @@ class TestPartialSuccessRetryIdempotency:
     """When one publisher succeeds and another fails, a second dispatch of the same path must not re-run FFmpeg or
     re-publish for the one that succeeded."""
 
-    def test_retry_publishes_only_the_failed_server(self, mock_config_for_processing, mock_config, tmp_path):
+    def test_retry_publishes_only_the_failed_server(self, mock_config, tmp_path):
         media_dir = tmp_path / "data" / "movies" / "PartialRetry (2024)"
         media_file = _seed_canonical_file(media_dir)
         media_root = str(tmp_path / "data" / "movies")
@@ -2111,9 +2105,7 @@ class TestPartialSuccessRetryIdempotency:
             first = process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
             sidecar = media_dir / "Test (2024)-320-10.bif"
             emby_bytes = sidecar.read_bytes()
-            second = process_canonical_path(
-                canonical_path=str(media_file), registry=registry, config=mock_config_for_processing
-            )
+            second = process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
 
         assert {p.server_id: p.status for p in first.publishers} == {
             "emby-1": PublisherStatus.PUBLISHED,
@@ -3593,8 +3585,6 @@ class TestAServersUnusableFolderFailsOnlyThatServer:
             (ServerType.PLEX, {"adapter": "plex_bundle", "plex_config_folder": str(empty_mount)}),
             (ServerType.EMBY, {"adapter": "emby_sidecar"}),
         )
-        mock_config.tmp_folder = str(tmp_path / "tmp")
-
         with (
             patch("media_preview_generator.processing.multi_server.generate_images", side_effect=_fake_extract()),
             patch.object(EmbyServer, "trigger_refresh"),
@@ -3616,8 +3606,6 @@ class TestAServersUnusableFolderFailsOnlyThatServer:
             (ServerType.PLEX, {"adapter": "plex_bundle", "plex_config_folder": ""}),
             (ServerType.EMBY, {"adapter": "emby_sidecar"}),
         )
-        mock_config.tmp_folder = str(tmp_path / "tmp")
-
         with patch.object(EmbyServer, "trigger_refresh"):
             result = process_canonical_path(str(media_file), registry, mock_config)
 
@@ -3642,8 +3630,6 @@ class TestAServersUnusableFolderFailsOnlyThatServer:
         empty_mount = tmp_path / "config"
         empty_mount.mkdir()
         output = {key: str(empty_mount) if value == "{empty}" else value for key, value in output.items()}
-        mock_config.tmp_folder = str(tmp_path / "tmp")
-
         with patch("media_preview_generator.processing.multi_server.generate_images") as extract:
             result = process_canonical_path(
                 str(media_file), self._registry(tmp_path, (server_type, output)), mock_config

@@ -147,23 +147,22 @@ def test_the_dispatch_queues_only_the_follow_up_kinds_the_schedule_ticked(ticked
     assert called == queued
 
 
-def test_without_previews_the_scan_only_lists_and_queues_its_follow_ups(scan):
+def _info_lines(caplog, containing: str) -> list[str]:
+    return [r.getMessage().strip() for r in caplog.records if r.levelname == "INFO" and containing in r.getMessage()]
+
+
+def test_without_previews_the_scan_only_lists_and_queues_its_follow_ups(scan, loguru_caplog):
     scan.loudness.return_value = ["ld-1"]
     scan.voice.return_value = ["va-1"]
-    messages: list[str] = []
-    sink = orchestrator.logger.add(messages.append, format="{message}", level="INFO")
-    try:
-        with patch(FOLLOW_UPS, return_value=["ic-1", "ic-2"]) as intro:
-            counts = _run(follow_up_kinds=["intro_credits", "loudness", "voice"], make_previews=False)
-    finally:
-        orchestrator.logger.remove(sink)
+    with patch(FOLLOW_UPS, return_value=["ic-1", "ic-2"]) as intro:
+        counts = _run(follow_up_kinds=["intro_credits", "loudness", "voice"], make_previews=False)
 
     intro.assert_called_once_with(preview_job_id="ra-1", items=_all_listed(scan), source="recently_added", pin=None)
     for audio in (scan.loudness, scan.voice):
         audio.assert_called_once_with("ra-1", _all_listed(scan), None, source="recently_added")
     scan.dispatch.assert_not_called()
     assert all(count == 0 for count in counts.values())
-    assert [m.strip() for m in messages if "previews are off" in m] == [
+    assert _info_lines(loguru_caplog, "previews are off") == [
         "Recently added scan found 2 new file(s); previews are off, so it only added Intro & Credits (2), "
         "Plex loudness (1), Plex voice activity (1)."
     ]
@@ -178,18 +177,15 @@ def test_without_previews_the_scan_only_lists_and_queues_its_follow_ups(scan):
         ([], [], [], "nothing"),
     ],
 )
-def test_the_list_only_log_names_only_what_was_actually_queued(scan, intro_ids, loudness_ids, voice_ids, said):
+def test_the_list_only_log_names_only_what_was_actually_queued(
+    scan, loguru_caplog, intro_ids, loudness_ids, voice_ids, said
+):
     scan.loudness.return_value = loudness_ids
     scan.voice.return_value = voice_ids
-    messages: list[str] = []
-    sink = orchestrator.logger.add(messages.append, format="{message}", level="INFO")
-    try:
-        with patch(FOLLOW_UPS, return_value=intro_ids):
-            _run(follow_up_kinds=["intro_credits", "loudness", "voice"], make_previews=False)
-    finally:
-        orchestrator.logger.remove(sink)
+    with patch(FOLLOW_UPS, return_value=intro_ids):
+        _run(follow_up_kinds=["intro_credits", "loudness", "voice"], make_previews=False)
 
-    assert [m.strip() for m in messages if "previews are off" in m] == [
+    assert _info_lines(loguru_caplog, "previews are off") == [
         f"Recently added scan found 2 new file(s); previews are off, so it only added {said}."
     ]
 
@@ -222,19 +218,13 @@ def test_an_empty_window_queues_no_follow_up(scan):
     scan.dispatch.assert_not_called()
 
 
-def test_a_follow_up_that_cant_be_queued_never_costs_the_previews(scan):
-    from loguru import logger
-
-    messages: list[str] = []
-    sink = logger.add(lambda m: messages.append(m.record["message"]), level="ERROR")
-    try:
-        with patch(FOLLOW_UPS, side_effect=RuntimeError("boom")):
-            counts = _run()
-    finally:
-        logger.remove(sink)
+def test_a_follow_up_that_cant_be_queued_never_costs_the_previews(scan, loguru_caplog):
+    with patch(FOLLOW_UPS, side_effect=RuntimeError("boom")):
+        counts = _run()
     scan.dispatch.assert_called_once()
     assert counts == {"generated": 2}
-    assert any("Could not queue the Intro & Credits jobs" in m for m in messages)
+    errors = [r.getMessage() for r in loguru_caplog.records if r.levelname == "ERROR"]
+    assert any("Could not queue the Intro & Credits jobs" in m for m in errors)
 
 
 @pytest.mark.parametrize(("hours", "listed"), [(0.25, 1.0), (1.0, 1.0), (1.5, 1.5), (4.02, 4.02)])

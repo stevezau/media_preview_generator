@@ -14,8 +14,6 @@ from urllib.parse import urlencode
 
 import pytest
 
-from tests.helpers.sign_in import sign_in
-
 pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = pytest.mark.usefixtures("clean_webhook_state", "no_early_scan", "previews_on_for_every_path")
 
@@ -43,12 +41,6 @@ def app(shared_flask_app):
 @pytest.fixture()
 def client(app):
     return app.test_client()
-
-
-@pytest.fixture()
-def authed_client(client):
-    sign_in(client)
-    return client
 
 
 def _auth_headers(token: str = "test-token-12345678") -> dict:

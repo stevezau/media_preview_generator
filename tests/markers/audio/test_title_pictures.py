@@ -3,7 +3,6 @@ S03E09, Mayday S03E08 and E11: a presenter talks over them, or their music is an
 
 from __future__ import annotations
 
-import functools
 import os
 import zlib
 
@@ -28,7 +27,6 @@ from tests.markers.audio.season_helpers import (
     _intro,
     _know,
     _points,
-    episode_files,
 )
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _ctx, _registry, _run
@@ -36,11 +34,6 @@ from tests.markers.store_seeds import set_detector_run
 
 FPS = title_pictures.FPS
 TITLES_S = 12.0
-
-
-@pytest.fixture
-def episodes(tmp_path):
-    return functools.partial(episode_files, tmp_path, "Show (2011)")
 
 
 def picture(*seed: object) -> np.ndarray:

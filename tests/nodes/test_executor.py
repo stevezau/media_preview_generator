@@ -574,6 +574,7 @@ class TestNodeDrops:
 
         assert raised.value.started is False
         assert registry.reports == [("unavailable", NODE_ID)]
+        _join_delete_threads()
         assert client.named("delete") == []
 
     def test_a_task_forgotten_after_a_long_gap_with_no_held_back_poll_is_read_as_a_restart(self, media, monkeypatch):

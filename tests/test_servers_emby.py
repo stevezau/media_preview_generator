@@ -194,7 +194,7 @@ class TestRequestUrlConstruction:
     def test_modern_authorization_header_carries_token(self, emby):
         """Every authed call MUST also send the modern ``Authorization: MediaBrowser
         Token="..."`` header. Jellyfin 12.0 disables the legacy X-Emby-Token, so an
-        X-Emby-Token-only request 401s there — the #282 regression. The token value
+        X-Emby-Token-only request 401s there. The token value
         must appear inside the header, not just the scheme."""
         captured, ctx = self._capture_request(emby)
         with ctx:
@@ -526,8 +526,7 @@ class TestListItems:
         item row (the merge into a single poster is a per-user *display* concern
         only). So both versions are already enumerated; each row carries no
         ``MediaSourceCount`` and ``media_item_versions`` yields exactly one
-        MediaItem per row with no extra round-trip. The #268 fan-out is a
-        no-op on Emby, and Emby was never affected by the bug.
+        MediaItem per row with no extra round-trip.
         """
         resp = MagicMock()
         resp.json.return_value = {
@@ -822,11 +821,6 @@ class TestExtractTitlePrefix:
     ("The 'Burbs" → "'Burbs"). The extractor must therefore drop
     "The "/"A "/"An " before sending the prefix, otherwise the fast
     path misses every "The …" / "A …" title.
-
-    Empirically verified on a live Emby 4.9 instance: the legacy stem
-    extractor that did NOT strip the article missed item 13504
-    ("The 'Burbs") — the only miss across 22 paths until this regex
-    was added.
     """
 
     def test_tv_returns_first_word_and_episode_kind(self, emby):

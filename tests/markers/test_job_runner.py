@@ -1873,17 +1873,12 @@ class TestLibraryRetry:
         assert retry_env.create.call_args.kwargs["redo_older"] is True
         assert retry_env.create.call_args.kwargs["results_versions_redo"] == "intro_credits"
 
-    def test_retry_carries_the_jobs_priority_at_the_end(self, env, retry_env):
-        retry_env.results.append(("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
-
-        def during_wait(timeout=None):
-            job_runner.set_file_result_callback.call_args_list[0].args[0](
-                "/m/a.mkv", "markers_waiting", "", "Lookup", servers=[NOT_IN_LIBRARY_ROW]
-            )
+    def test_retry_carries_the_jobs_priority_at_the_end(self, env, retry_env, monkeypatch):
+        def report(record):
+            record("/m/a.mkv", "markers_waiting", "", "Lookup", servers=[NOT_IN_LIBRARY_ROW])
             env.job.priority = 1
-            return True
 
-        env.tracker.wait.side_effect = during_wait
+        while_files_run(env, monkeypatch, report)
         self._run(["/m/a.mkv"])
         assert retry_env.create.call_args.kwargs["priority"] == 1
 

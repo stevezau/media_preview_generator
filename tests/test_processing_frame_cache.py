@@ -37,13 +37,6 @@ _SETTING_LABEL = {"thumbnail_interval": "interval", "thumbnail_quality": "qualit
 _EXTRACTION_KEY = (10, 4, "hable")
 
 
-@pytest.fixture(autouse=True)
-def _private_tmp_folders(mock_config, tmp_path):
-    """The dispatcher roots its frame cache at ``tmp_folder``; the shared default is one fixed folder under /tmp."""
-    mock_config.tmp_folder = str(tmp_path / "tmp")
-    mock_config.working_tmp_folder = str(tmp_path / "tmp")
-
-
 class TestFrameCacheBasics:
     def test_get_returns_none_when_empty(self, tmp_path):
         cache = FrameCache(tmp_path / "cache")
