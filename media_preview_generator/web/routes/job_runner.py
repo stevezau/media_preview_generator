@@ -480,27 +480,30 @@ def _file_problem_clauses(failure_count: int, outcome: dict | None, *, retry_sch
         retry_scheduled: This job queued a retry for stale paths.
 
     Returns:
-        The clauses, in the order they're read: failed, not found, how many were fine.
+        The clauses, in the order they're read: failed, partly failed, not found, how many were fine.
     """
     outcome = outcome or {}
     not_found = outcome.get("skipped_file_not_found", 0)
     failed = outcome.get("failed", 0)
+    partly = outcome.get("partly_failed", 0)
     total = sum(outcome.values())
     nothing_succeeded = count_successes(outcome) == 0
     # A file still waiting on its server isn't a failure of this run.
-    fine = count_successes(outcome) + outcome.get("skipped_not_indexed", 0)
+    fine = count_successes(outcome) - partly + outcome.get("skipped_not_indexed", 0)
     # With files not found and nothing made, the not-found clause already says the run made nothing.
     tally_failed = failed > 0 and not (not_found > 0 and nothing_succeeded)
 
     clauses = []
-    if tally_failed and fine == 0:
+    if tally_failed and fine == 0 and not partly:
         clauses.append(
             f"{failed} of {total} item(s) failed; no previews were generated. Check the per-item logs above."
         )
     elif tally_failed:
         clauses.append(f"{failed:,} file(s) failed")
-    elif failure_count:
+    elif failure_count and not partly:
         clauses.append(f"{failure_count:,} file(s) failed")
+    if partly:
+        clauses.append(f"{partly:,} file(s) partly failed")
     if not_found > 0:
         clauses.append(
             _not_found_message(not_found, total, nothing_succeeded=nothing_succeeded, retry_scheduled=retry_scheduled)
@@ -597,7 +600,7 @@ def _classify_job_completion(
     """
     outcome = outcome or {}
     success_total = count_successes(outcome)
-    has_any_failure = bool(failures) or outcome.get("failed", 0) > 0
+    has_any_failure = bool(failures) or outcome.get("failed", 0) + outcome.get("partly_failed", 0) > 0
     all_not_found = success_total == 0 and outcome.get("skipped_file_not_found", 0) > 0 and not spawned_retry_id
     all_items_failed = has_any_failure and success_total == 0
     nothing_resolved = total_paths > 0 and resolved_count == 0 and not spawned_retry_id
@@ -665,7 +668,7 @@ def _gave_up_text(file_count: int, retries: int) -> str:
     )
 
 
-def _chain_leftover_warning(not_found: int, failed: int) -> str | None:
+def _chain_leftover_warning(not_found: int, failed: int, partly: int = 0) -> str | None:
     """What a retry chain that finished still warns about on its head's row.
 
     A chain re-runs the files waiting on a server and a webhook's missing files. A scan's files that failed or
@@ -674,6 +677,7 @@ def _chain_leftover_warning(not_found: int, failed: int) -> str | None:
     Args:
         not_found: Files whose latest result is still ``skipped_file_not_found``.
         failed: Files whose latest result is still ``failed``.
+        partly: Files whose latest result is still ``partly_failed``.
 
     Returns:
         The warning, or None when every file finished.
@@ -681,6 +685,8 @@ def _chain_leftover_warning(not_found: int, failed: int) -> str | None:
     parts = []
     if failed:
         parts.append(f"{failed:,} file(s) failed")
+    if partly:
+        parts.append(f"{partly:,} file(s) partly failed")
     if not_found:
         parts.append(_not_found_message(not_found, not_found, nothing_succeeded=False, retry_scheduled=False))
     return _join_error_clauses(parts) or None
@@ -1705,10 +1711,13 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     # Each file's latest result across the chain, for how the chain head's row ends.
                     chain_successes = 0
                     chain_failed = 0
+                    chain_partly = 0
                     for fr in job_manager.get_file_results(_retry_scan_target, dedup_by_path=True):
                         file_path = fr.get("file")
                         if not file_path:
                             continue
+                        if fr.get("outcome") == "partly_failed":
+                            chain_partly += 1
                         if fr.get("outcome") in SUCCESS_OUTCOME_KEYS:
                             chain_successes += 1
                         elif fr.get("outcome") == "failed":
@@ -2040,6 +2049,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                                         len(not_found_on_disk)
                                         + max(0, _head_tally.get("skipped_file_not_found", 0) - _row_cap),
                                         chain_failed + max(0, _head_tally.get("failed", 0) - _row_cap),
+                                        chain_partly + max(0, _head_tally.get("partly_failed", 0) - _row_cap),
                                     )
 
                                 # Refresh the chain head's publishers snapshot

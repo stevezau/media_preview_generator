@@ -3192,6 +3192,7 @@ to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan pr
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
 | Job **Failed** (red): "N of M item(s) weren't found on disk. See each file's reason in the Files panel." | No file of the job got a preview and some weren't on disk where the app looks: files deleted or renamed since the server scanned, a path mapping mismatch between a media server and this container, or a disk that isn't mounted. | Open the Files panel for each file's reason. If the files should exist, check the disk is mounted and the server's [Path mappings](https://mediapreviewgenerator.dev/reference/#path-mappings). Each Plex, Emby and Jellyfin entry has its own list. |
+| Job **Completed with warnings** (amber): "N file(s) partly failed" | At least one server got the result for these files and another server failed. This goes for previews, Intro & Credits, loudness and voice activity. | The Files panel lists them as **Partly failed**. Open a file to see which server failed and why. |
 | Job **Completed with warnings** (amber): "N file(s) weren't found on disk" | Some files weren't on disk and the rest were fine, so the path mappings work. Usually files were deleted or renamed since the server last scanned. | The Files panel lists them as **Not found**. If the files should exist, check the disk is mounted. |
 | `GPU permission denied` | The container user can't access the GPU device files. | Set `PUID` and `PGID` to a user with GPU access. On Unraid use `PUID=99` and `PGID=100`. |
 | Files fail with "The Plex config folder has no Media/localhost folder", or a write to it is refused | The mount is wrong or read-only, or the Plex config folder path on the **Servers** page doesn't match it. Only that server's previews fail. | Confirm the mounted `/plex` path contains `Cache`, `Media` and `Metadata` (`ls -la "/path/to/Library/Application Support/Plex Media Server"`). Setup Health shows this per Plex server. |
@@ -4366,9 +4367,10 @@ Per-file outcomes, shown in the job's Files panel and progress breakdown:
 | `skipped_file_not_found` | Not found | The file isn't on disk. |
 | `markers_skipped` | Skipped | Every server that owns this file can't take markers right now (see the [capability states](https://mediapreviewgenerator.dev/guides/#troubleshooting-intro--credits)), or the file is a trailer or other extra (reason "Extras aren't checked for markers"). |
 | `failed` | Failed | Processing failed. |
+| `partly_failed` | Partly failed | At least one server shows the markers and another server failed. |
 
 Each server row uses the statuses `markers_written`, `markers_up_to_date`, `markers_skipped`, `markers_waiting`,
-`failed` and `markers_none`. The file's overall outcome is the first that applies: any server failed, any server waiting
+`failed` and `markers_none`. The file's overall outcome is the first that applies: any server failed (`partly_failed` when another server was written or is up to date, else `failed`), any server waiting
 with a retry queued, any written, any waiting, any up to date, any with nothing to publish, otherwise skipped.
 
 Extras are never checked: a file with a Plex extra suffix (`-trailer`, `-featurette`, `-behindthescenes`, `-deleted`,
@@ -4720,6 +4722,7 @@ File outcomes:
 | `skipped_file_not_found` | The file isn't on disk. A webhook's file is checked again by the retry job. |
 | `skipped_source_gone` | The file isn't on disk because a newer file replaced it, or an import webhook said it was deleted. No retry. |
 | `failed` | A track couldn't be analysed or written (the reason names the track). |
+| `partly_failed` | One Plex server has the loudness and another failed. |
 
 ### Plex loudness endpoints
 
@@ -4760,6 +4763,7 @@ File outcomes:
 | `skipped_file_not_found` | The file isn't on disk. A webhook's file is checked again by the retry job. |
 | `skipped_source_gone` | The file isn't on disk because a newer file replaced it, or an import webhook said it was deleted. No retry. |
 | `failed` | The audio couldn't be analysed or stored (the reason says why). |
+| `partly_failed` | One Plex server has the voice activity and another failed. |
 
 ### Plex voice activity endpoints
 

@@ -35,7 +35,7 @@ from ..audio_jobs.runner import (
     run_kind_job,
     start_kind_job_async,
 )
-from ..job_kinds import JOB_KIND_LABELS, JOB_KIND_LOUDNESS, ItemOutcome, KindHandlers
+from ..job_kinds import JOB_KIND_LABELS, JOB_KIND_LOUDNESS, PARTLY_FAILED, ItemOutcome, KindHandlers
 from ..jobs.worker import JOB_LOG_SKIP
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
@@ -93,6 +93,7 @@ OUTCOME_KEYS = (
     SKIPPED,
     FILE_NOT_FOUND,
     SOURCE_GONE,
+    PARTLY_FAILED,
     FAILED,
 )
 # A batch uses one decoder and loudnorm filter per track concurrently; keep its peak CPU and memory bounded.
@@ -821,7 +822,7 @@ def process_item(
     if not rows:
         return ItemOutcome(NO_OWNERS, "No Plex server has loudness on for its library")
     outcome = settle(rows, LOUDNESS_KIND)
-    if outcome.outcome_key == FAILED and unmeasurable:
+    if outcome.failed and unmeasurable:
         record_failure((Feature.LOUDNESS,), path, outcome.message)
     elif outcome.outcome_key in (WRITTEN, UP_TO_DATE):
         clear_failure((Feature.LOUDNESS,), path)

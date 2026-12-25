@@ -1423,6 +1423,7 @@ ALL_OUTCOMES = [
     ("skipped_file_not_found", False),  # a stale mount often comes back with a restart
     ("skipped_source_gone", False),  # only previews settle a replaced file
     ("failed", False),
+    ("partly_failed", False),  # the server that failed is tried again
 ]
 
 

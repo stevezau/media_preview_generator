@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from enum import Enum
 
+from ..job_kinds import PARTLY_FAILED
 from .decide import DecisionStatus
 from .models import Marker, MarkerType
 
@@ -23,6 +24,7 @@ class FileOutcome(str, Enum):
     # (``processing.multi_server.source_replaced_reason``): no retry can find it, so none is queued.
     SOURCE_GONE = "skipped_source_gone"
     FAILED = "failed"
+    PARTLY_FAILED = PARTLY_FAILED
 
 
 OUTCOME_KEYS: tuple[str, ...] = tuple(o.value for o in FileOutcome)
@@ -45,7 +47,7 @@ def file_outcome(statuses: set[str]) -> FileOutcome:
     The file shows what still needs something, most urgent first, so a finished server never hides an unfinished one.
     First match wins:
 
-    1. Any server failed → failed: a broken write or check, even when another server took the markers.
+    1. Any server failed → partly failed when another server has the markers (written or up to date), else failed.
     2. Any server waiting → waiting, even when a server was written or is up to date.
     3. Any server written → published: the job changed what a server shows.
     4. Any server up to date → up to date.
@@ -61,6 +63,8 @@ def file_outcome(statuses: set[str]) -> FileOutcome:
         The file outcome counted on the job.
     """
     if ServerStatus.FAILED.value in statuses:
+        if statuses & {ServerStatus.WRITTEN.value, ServerStatus.UP_TO_DATE.value}:
+            return FileOutcome.PARTLY_FAILED
         return FileOutcome.FAILED
     for status, outcome in (
         (ServerStatus.WAITING, FileOutcome.WAITING),

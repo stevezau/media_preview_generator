@@ -3243,7 +3243,7 @@ class TestPublishFanOut:
         expected_outcome = {
             ServerStatus.SKIPPED: FileOutcome.PUBLISHED,
             ServerStatus.WAITING: FileOutcome.WAITING,
-            ServerStatus.FAILED: FileOutcome.FAILED,
+            ServerStatus.FAILED: FileOutcome.PARTLY_FAILED,
         }
         assert out.outcome_key == expected_outcome[status].value
         state = _state(store, media, "plex-1")
@@ -6084,11 +6084,11 @@ W, U, S, A, F, N = (
         ({W, U}, FileOutcome.PUBLISHED),
         ({W, S}, FileOutcome.PUBLISHED),
         ({W, A}, FileOutcome.WAITING),  # Jellyfin written, Jellyfin 12.0 hasn't indexed the file
-        ({W, F}, FileOutcome.FAILED),  # a broken write isn't hidden behind the server that took it
+        ({W, F}, FileOutcome.PARTLY_FAILED),  # a broken write isn't hidden behind the server that took it
         ({W, N}, FileOutcome.PUBLISHED),
         ({U, S}, FileOutcome.UP_TO_DATE),
         ({U, A}, FileOutcome.WAITING),  # Jellyfins up to date, Plex waiting for the versions
-        ({U, F}, FileOutcome.FAILED),
+        ({U, F}, FileOutcome.PARTLY_FAILED),
         ({U, N}, FileOutcome.UP_TO_DATE),
         ({S, A}, FileOutcome.WAITING),
         ({S, F}, FileOutcome.FAILED),
@@ -6098,7 +6098,7 @@ W, U, S, A, F, N = (
         ({F, N}, FileOutcome.FAILED),
         # Three owners: one waiting or failed server still decides the file.
         ({W, U, A}, FileOutcome.WAITING),
-        ({W, A, F}, FileOutcome.FAILED),
+        ({W, A, F}, FileOutcome.PARTLY_FAILED),
         ({U, S, N}, FileOutcome.UP_TO_DATE),
     ],
 )
@@ -6131,6 +6131,7 @@ def test_outcome_keys_are_every_file_outcome_in_order():
         "skipped_file_not_found",
         "skipped_source_gone",
         "failed",
+        "partly_failed",
     )
 
 

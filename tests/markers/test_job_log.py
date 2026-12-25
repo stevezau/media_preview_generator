@@ -2156,9 +2156,9 @@ class TestTotalsLine:
         outcome = {member.value: count for count, member in enumerate(FileOutcome, 1)}
         line = totals_line(outcome, {"Plex": 2, "Jellyfin": 1}, {"TheIntroDB": 3, "SkipDB": 0})
         assert line == (
-            "Done: 45 files · 1 sent to Jellyfin · 2 sent to Plex · 5 nothing found · 2 already up to date · "
+            "Done: 55 files · 1 sent to Jellyfin · 2 sent to Plex · 5 nothing found · 2 already up to date · "
             "3 waiting for a server · 4 skipped · 6 on no server with Intro & Credits on · 7 not on disk · "
-            "8 gone from disk · 9 failed · TheIntroDB skipped for 3 files"
+            "8 gone from disk · 10 partly failed · 9 failed · TheIntroDB skipped for 3 files"
         )
 
     def test_a_job_with_no_files_says_so(self):

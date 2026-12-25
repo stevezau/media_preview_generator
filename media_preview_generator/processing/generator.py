@@ -51,6 +51,7 @@ from .. import bounded_process, utils
 from ..config import Config
 from ..display_rotation import display_matrix, rotation_filter
 from ..ffmpeg_text import extract_ffmpeg_error_summary
+from ..job_kinds import PARTLY_FAILED
 from ..markers.probe import (
     FFPROBE_REAPER,
     NO_DECODER_HINTS,
@@ -195,6 +196,7 @@ class ProcessingResult(Enum):
     # The webhook's file was replaced by a newer file in its folder: a finished skip, never retried.
     SKIPPED_SOURCE_GONE = "skipped_source_gone"
     FAILED = "failed"
+    PARTLY_FAILED = PARTLY_FAILED
     NO_MEDIA_PARTS = "no_media_parts"
 
 
@@ -570,7 +572,7 @@ def _notify_file_result(
     server_name, server_type, status, message, adapter_name, frame_source.
     """
     key_of_outcome = outcome.value if isinstance(outcome, ProcessingResult) else outcome
-    if key_of_outcome == ProcessingResult.FAILED.value and is_shutting_down():
+    if key_of_outcome in (ProcessingResult.FAILED.value, PARTLY_FAILED) and is_shutting_down():
         # FFmpeg dies with the app on a stop; the file is redone when the job is revived on the next start.
         logger.info("Not recording {} as failed: the app is shutting down", file_path)
         return

@@ -30,6 +30,8 @@ JOB_KIND_SENTENCE_NAMES: dict[str, str] = {
     JOB_KIND_LOUDNESS: "loudness analysis",
     JOB_KIND_VOICE: "voice activity",
 }
+# A file's outcome, in every kind of job, when one server got its result and another server failed.
+PARTLY_FAILED = "partly_failed"
 # A job's priority: lower runs first.
 PRIORITY_HIGH = 1
 PRIORITY_NORMAL = 2
@@ -71,8 +73,8 @@ class ItemOutcome:
 
     @property
     def failed(self) -> bool:
-        """Whether the item counts as a failure."""
-        return self.outcome_key == "failed"
+        """Whether the item counts as a failure, to be tried again like any other."""
+        return self.outcome_key in ("failed", PARTLY_FAILED)
 
 
 def normalize_outcome(value: object, outcome_keys: tuple[str, ...]) -> ItemOutcome:

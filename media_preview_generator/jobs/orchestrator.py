@@ -7,7 +7,7 @@ by the web layer (job_runner.py).
 
 import os
 import random
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -27,7 +27,7 @@ from .worker import WorkerPool
 
 if TYPE_CHECKING:
     from ..config import Config
-    from ..processing.multi_server import MultiServerResult, MultiServerStatus
+    from ..processing.multi_server import MultiServerResult, MultiServerStatus, PublisherResult
     from ..processing.types import ProcessableItem
     from ..servers import ServerConfig, ServerRegistry
     from ..servers.ownership import OwnershipMatch
@@ -174,7 +174,9 @@ def _owner_label(matches: list, server_configs: list) -> str:
     return ", ".join(names) if names else "no server"
 
 
-def _outcome_for_multi_server_status(status: "MultiServerStatus") -> ProcessingResult:
+def _outcome_for_multi_server_status(
+    status: "MultiServerStatus", publishers: "Sequence[PublisherResult]" = ()
+) -> ProcessingResult:
     """Map a :class:`MultiServerStatus` to the ProcessingResult a file's row and counters use.
 
     The one mapping for both stages: the dispatcher's checking stage (which calls ``process_canonical_path`` without a
@@ -182,8 +184,12 @@ def _outcome_for_multi_server_status(status: "MultiServerStatus") -> ProcessingR
     whichever stage finished it. ``SKIPPED_FILE_NOT_FOUND`` keeps its own outcome in both, since job_runner's retry
     scan looks for it.
     """
-    from ..processing.multi_server import MultiServerStatus
+    from ..processing.multi_server import _PUBLISHED_LIKE_STATUSES, MultiServerStatus, PublisherStatus
 
+    statuses = [publisher.status for publisher in publishers]
+    has_preview = _PUBLISHED_LIKE_STATUSES | {PublisherStatus.SKIPPED_OUTPUT_EXISTS}
+    if PublisherStatus.FAILED in statuses and any(status in has_preview for status in statuses):
+        return ProcessingResult.PARTLY_FAILED
     if status is MultiServerStatus.PUBLISHED:
         return ProcessingResult.GENERATED
     if status is MultiServerStatus.SKIPPED:
@@ -1288,7 +1294,8 @@ def _queue_audio_follow_up(
 
 # The outcome counters that mean a file's preview is in place (made now, or already there). ``published`` and
 # ``skipped_output_exists`` are counted for tallies that carry publisher statuses.
-SUCCESS_OUTCOME_KEYS = ("generated", "published", "skipped_output_exists", "skipped_bif_exists")
+# A partly failed file has its preview on at least one server.
+SUCCESS_OUTCOME_KEYS = ("generated", "published", "skipped_output_exists", "skipped_bif_exists", "partly_failed")
 
 
 def count_successes(outcome: dict | None) -> int:
@@ -1341,6 +1348,7 @@ def _format_outcome_summary(aggregate_outcome: dict) -> str:
         ("skipped_not_indexed", "{n} not indexed yet"),
         ("skipped_file_not_found", "{n} not found"),
         ("skipped_source_gone", "{n} gone from disk"),
+        ("partly_failed", "{n} partly failed"),
         ("failed", "{n} failed"),
         ("no_media_parts", "{n} no media parts"),
     )

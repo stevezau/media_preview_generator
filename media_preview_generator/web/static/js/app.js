@@ -1551,6 +1551,7 @@ const STATUS_META = {
 
     // Hard failures.
     failed:                 { footnote: true, label: 'Failed',        cls: 'bg-danger', tip: 'This file couldn\'t be processed.' },
+    partly_failed:          { footnote: true, label: 'Partly failed', cls: 'bg-warning text-dark', tip: 'At least one server has the result and another failed. Open the file for the reason.' },
     no_frames:              { label: 'No frames',     cls: 'bg-danger', tip: 'No frames could be read from this file. It may be damaged.' },
 
     // No server owns this file path.

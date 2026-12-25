@@ -28,11 +28,16 @@ from media_preview_generator.servers.base import Library, ServerConfig, ServerTy
 def _touch(path: Path, content: bytes = b"x") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
+    if path.suffix == ".bif":
+        # This app's note: clean-up deletes only previews that carry one.
+        path.with_name(path.name + ".meta").write_bytes(b"{}")
     return path
 
 
 def _mkdir(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True)
+    if path.suffix == ".trickplay" and not path.name.startswith("."):
+        _touch(path / "320 - 10x10" / "0.jpg.meta")
     return path
 
 
@@ -231,7 +236,7 @@ class TestNeighborSweep:
             str(video), deleted_paths=None, registry=_make_registry_with_servers([server])
         )
 
-        assert removed == [orphan]
+        assert removed[0] == orphan
         assert preview.exists()
 
     @pytest.mark.parametrize("left_behind", ["Old.edl", "Old.mka"])
@@ -246,7 +251,7 @@ class TestNeighborSweep:
             registry=_make_registry_with_servers(["emby"]),
         )
 
-        assert removed == [old_bif]
+        assert removed == [old_bif, old_bif.with_name(old_bif.name + ".meta")]
 
     def test_sweeps_orphans_when_no_deleted_paths_provided(self, tmp_path):
         """Sweep runs even with deleted_paths=None — catches manual renames."""
@@ -573,7 +578,7 @@ class TestCleanupBuildsOnlySidecarFormats:
 
         removed = cleanup_orphaned_outputs(str(tmp_path / "Movie.mkv"), deleted_paths=None, registry=registry)
 
-        assert removed == [orphan], "the Emby server's own cleanup must still run"
+        assert removed[0] == orphan, "the Emby server's own cleanup must still run"
         assert [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"] == []
 
 

@@ -4908,7 +4908,7 @@ def _stage_seconds(ctx: PipelineContext, notes: RunNotes) -> float | None:
 
 
 def _outcome_status(outcome: FileOutcome) -> str:
-    if outcome is FileOutcome.FAILED:
+    if outcome in (FileOutcome.FAILED, FileOutcome.PARTLY_FAILED):
         return "failed"
     if outcome is FileOutcome.SKIPPED:
         return "skipped"
@@ -4949,7 +4949,7 @@ def _log_file(
     preview. A failed file is always logged, at WARNING.
     """
     ctx._note_finished(rows, counted=notes.sent_early)
-    failed = outcome is FileOutcome.FAILED
+    failed = outcome in (FileOutcome.FAILED, FileOutcome.PARTLY_FAILED)
     seconds = _stage_seconds(ctx, notes)
     if _is_unchanged(notes, rows, failed=failed):
         logger.debug("{}", titled(title, done_line(seconds, nothing_sent=True)))
