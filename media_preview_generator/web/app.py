@@ -823,9 +823,9 @@ def create_app(config_dir: str | None = None) -> Flask:
 
     run_migrations(sm)
 
-    # An install set up by environment variables or by hand has no flag. Saved here, so deleting its last server or
-    # running setup again can't open the app to anyone. The old flat URL and token count even with "Run setup again"
-    # left open: the setup wizard never saves a flat plex_url, so they are a finished install's.
+    # An install set up by environment variables or by hand has no flag. Saved here, so deleting its last server
+    # can't open the app to anyone. The old flat URL and token count even with a wizard left in progress: the setup
+    # wizard never saves a flat plex_url, so they are a finished install's.
     flat_plex = bool(sm.get("plex_url") and sm.get("plex_token"))
     if not sm.load_failed and not sm.get("setup_complete") and (flat_plex or sm.is_setup_complete()):
         sm.set("setup_complete", True)

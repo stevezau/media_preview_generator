@@ -145,7 +145,7 @@ To choose your own token instead, set `WEB_AUTH_TOKEN` on the container. See [Ac
    - **Options:** **GPU device tuning** lists detected GPUs (**Rescan GPUs** detects them again). Below it, set up your worker groups, then the preview interval and quality under **Thumbnails**. These apply to every server.
    - **Security:** choose a new access token (at least 8 characters, different from the current one) and click **Finish setup**. If you already chose one, you can leave both fields blank to keep it. If `WEB_AUTH_TOKEN` is set, the token is fixed and this step says so.
 
-Add more servers at any time with **Servers → Add server**. To go through the wizard again, use **Tools → Run setup again**.
+Add more servers at any time with **Servers → Add server**. Change a server's connection, libraries and paths under **Servers**, and everything else under **Settings**.
 
 ---
 
