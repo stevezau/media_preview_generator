@@ -223,8 +223,8 @@ def test_libplacebo_retry_after_tonemap_cuda_is_the_libplacebo_first_run(device:
 
 
 def test_apple_videotoolbox_dv5_keeps_frames_on_the_gpu_and_opens_no_vulkan() -> None:
-    golden = _golden()[f"APPLE|None|{DV5_PATH_APPLE_VIDEOTOOLBOX}|vulkan=True|skip=False"]
-    args = golden["args"]
+    run = _argv(CASES[f"APPLE|None|{DV5_PATH_APPLE_VIDEOTOOLBOX}|vulkan=True|skip=False"])
+    args = run["args"]
     assert args[args.index("-hwaccel") + 1 : args.index("-hwaccel") + 4] == [
         "videotoolbox",
         "-hwaccel_output_format",
@@ -235,7 +235,7 @@ def test_apple_videotoolbox_dv5_keeps_frames_on_the_gpu_and_opens_no_vulkan() ->
     assert "-filter_hw_device" not in args
     assert "-skip_frame:v" not in args
     assert args[args.index("-threads:v") + 1] == "1"
-    assert golden["vk_driver_files"] is None
+    assert run["vk_driver_files"] is None
 
 
 @pytest.mark.parametrize(("gpu", "device"), DEVICES)
