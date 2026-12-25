@@ -83,11 +83,12 @@
 </template>
 
 <template id="infoRetryChainPlexTpl">
-    <p>A file in this job wasn't ready: it wasn't on disk yet, Plex hadn't added it to its library, or it failed in a way that may clear. This app tries again.</p>
+    <p>A file in this job wasn't ready: it wasn't on disk yet, it has chapter thumbnails to make and Plex hadn't listed it, or it failed in a way that may clear. This app tries again.</p>
 {{ retrySchedule }}
-    <p>Plex has to finish its library scan of the folder before it has a new file. That usually takes 30 seconds to 5 minutes after the file lands, longer during a full scheduled scan or in a large library. This app also sends Plex a scan of the folder.</p>
+    <p>Plex previews don't wait for a Plex scan. They're written from the file, and Plex shows them once it has scanned it. Chapter thumbnails are made after Plex lists the file, and this app sends Plex a scan of the folder.</p>
+    <p>A job sent by a Plex webhook can also wait for a Jellyfin server that keeps trickplay in its config folder, until Jellyfin adds the file.</p>
 
-    <p>If every job runs out of retries, check that <em>Settings → Library → Scan my library automatically</em> is on in Plex and that the folder path maps to the file's location. A long full scheduled scan can also delay updates. Look at Plex's Activity panel for library tasks in progress.</p>
+    <p>If every job runs out of retries, check that the folder path maps to the file's location. For chapter thumbnails, check that <em>Settings → Library → Scan my library automatically</em> is on in Plex, and look at Plex's Activity panel for library tasks in progress.</p>
 </template>
 
 <template id="infoThumbnailQualityTpl">
