@@ -158,7 +158,7 @@
 
                 <div class="info mt-3">
                     <i class="bi bi-shield-lock"></i>
-                    <span>Authentication uses the webhook secret (or access token) configured in the
+                    <span>Authentication uses the webhook secret (or access token; Plex always uses the webhook secret). See the
                     <a href="#section-webhooks-settings">Settings section</a> below.</span>
                 </div>
             </div>
@@ -331,8 +331,8 @@
                         <template id="infoWebhookSecretTpl">
     <p>Used by Sonarr/Radarr/Emby/Jellyfin/Custom webhooks and embedded in the Plex Direct webhook URL
         (Servers &rarr; your Plex card &rarr; Webhook &amp; Scanner).</p>
-    <p>Without a secret, senders use the access token. <strong>Remove secret</strong> goes back to that.</p>
-    <p>Saving a new secret updates registered Plex webhooks by itself. Click <strong>Re-register with Plex</strong> on the Plex server's card if that failed, or after changing the access token while no webhook secret is set. Update the other senders yourself.</p>
+    <p>Without a secret, senders use the access token. <strong>Remove secret</strong> goes back to that. A registered Plex webhook gets a new secret, because its URL never holds the access token.</p>
+    <p>Saving a new secret updates registered Plex webhooks by itself. Click <strong>Re-register with Plex</strong> on the Plex server's card if that failed. Update the other senders yourself.</p>
 </template>
                     </div>
                     <div class="r" data-no-autosave>
@@ -566,7 +566,9 @@ async function removeWebhookSecret() {
     input.value = '';
     input.placeholder = 'Optional';
     _syncWebhookSecretButtons();
-    _reportReregistered(result, 'Webhook secret removed.', 'the access token');
+    // A registered Plex webhook was given a new secret, which the field has to show as set.
+    if ((result.plex_webhooks_reregistered || []).length) await loadWebhookSettings();
+    _reportReregistered(result, 'Webhook secret removed.', 'a new secret');
 }
 
 async function saveWebhookSecret() {
