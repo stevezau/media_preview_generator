@@ -166,7 +166,7 @@ def test_failed_fresh_read_keeps_the_older_cached_value():
 
 
 def _chapter_config(chapter_thumbnails):
-    from media_preview_generator.servers.base import ServerConfig, ServerType
+    from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
     return ServerConfig(
         id="s1",
@@ -175,7 +175,7 @@ def _chapter_config(chapter_thumbnails):
         enabled=True,
         url="http://x",
         auth={},
-        libraries=[],
+        libraries=[Library("1", "Movies", ("/movies",))],
         output={"chapter_thumbnails": chapter_thumbnails},
     )
 
@@ -193,6 +193,7 @@ def test_chapter_thumbnails_never_hold():
 
 def test_wanted_prefs_is_empty_with_chapter_thumbnails_on():
     server = _plex_server({"LoudnessAnalysisBehavior": "scheduled"}, [_section("1")])
+    assert jobs.wanted_prefs(server, _chapter_config(False)) == {"LoudnessAnalysisBehavior": "asap"}
     assert jobs.wanted_prefs(server, _chapter_config(True)) == {}
 
 
