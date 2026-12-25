@@ -266,3 +266,22 @@ class TestPhone:
             row = _box(dev_page, selector)
             assert drawer["x"] <= row["x"] and row["x"] + row["width"] <= drawer["x"] + drawer["width"]
         _no_sideways_scroll(dev_page, PHONE)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("width", [320, 390, 820, 1366])
+def test_the_bar_stays_one_row_high_on_touch(browser, app_url: str, session_cookie: dict, width: int) -> None:
+    context = browser.new_context(viewport={"width": width, "height": 844}, has_touch=True)
+    context.add_cookies([session_cookie])
+    page = context.new_page()
+    try:
+        page.goto(f"{app_url}/logs")
+        nav, brand, version = (_box(page, s) for s in ("nav.navbar", ".navbar-brand", "#navVersion"))
+        assert nav["height"] == 61
+        assert brand["y"] + brand["height"] <= version["y"] + 0.5
+        assert version["y"] + version["height"] <= nav["height"]
+        # The bar's own padding belongs to the links: above the wordmark goes home, under the version opens the notes.
+        assert page.evaluate("document.elementFromPoint(60, 4).closest('a').className") == "navbar-brand"
+        assert page.evaluate("document.elementFromPoint(60, 54).closest('a').id") == "navVersion"
+    finally:
+        context.close()
