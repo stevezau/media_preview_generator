@@ -209,7 +209,9 @@ def test_no_other_script_repeats_a_path_from_the_review_path_lists(name):
     module = review_paths_module()
     text = (REPO / name).read_text()
 
-    repeated = [path for path in (*module.SAFETY_PATHS, *module.OPUS_SAFETY_PATHS, *module.DOCS_PATHS) if path in text]
+    # The whole string: naming one file under a listed folder is no routing rule.
+    paths = (*module.SAFETY_PATHS, *module.OPUS_SAFETY_PATHS, *module.DOCS_PATHS)
+    repeated = [path for path in paths if f'"{path}"' in text]
     assert repeated == []
 
 
