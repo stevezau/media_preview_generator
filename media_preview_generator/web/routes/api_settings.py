@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import tempfile
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import urlparse
@@ -318,16 +319,18 @@ def _plex_server_name(media_servers: object) -> str:
 def get_settings():
     """Get all settings.
 
-    Per-server Plex fields (URL, token, libraries, path mappings,
-    exclude paths, config folder) are projected from ``media_servers[0]``
-    when present so the legacy Settings UI keeps working. Legacy global
-    keys remain as a fallback for very-old installs.
+    Per-server Plex fields (URL, token, libraries, path mappings, exclude paths, config folder) are read from the
+    first Plex server. Until setup is finished, the folder, SSL, mapping and exclusion values seeded from the
+    environment fill what that server doesn't hold, for the Setup Wizard to offer.
     """
     from ...config import derive_legacy_plex_view
     from ..settings_manager import get_settings_manager
 
     settings = get_settings_manager()
     plex_view = derive_legacy_plex_view(settings.get("media_servers") or [])
+    offered: Callable[[str, Any], Any] = (
+        (lambda _key, default: default) if settings.is_setup_complete() else settings.get
+    )
 
     def _from_view(view_key, fallback):
         val = plex_view.get(view_key)
@@ -338,13 +341,11 @@ def get_settings():
             "plex_url": plex_view.get("plex_url", ""),
             "plex_token": "****" if plex_view.get("plex_token") else "",
             "plex_name": _plex_server_name(settings.get("media_servers")),
-            "plex_verify_ssl": plex_view.get("plex_verify_ssl", settings.get("plex_verify_ssl", True)),
-            "plex_config_folder": _from_view("plex_config_folder", settings.get("plex_config_folder") or "/plex"),
+            "plex_verify_ssl": plex_view.get("plex_verify_ssl", offered("plex_verify_ssl", True)),
+            "plex_config_folder": _from_view("plex_config_folder", offered("plex_config_folder", "/plex") or "/plex"),
             "selected_libraries": settings.selected_libraries,
-            "plex_videos_path_mapping": settings.get("plex_videos_path_mapping", ""),
-            "plex_local_videos_path_mapping": settings.get("plex_local_videos_path_mapping", ""),
-            "path_mappings": _from_view("path_mappings", settings.get("path_mappings", [])),
-            "exclude_paths": _from_view("exclude_paths", settings.get("exclude_paths", [])),
+            "path_mappings": _from_view("path_mappings", offered("path_mappings", [])),
+            "exclude_paths": _from_view("exclude_paths", offered("exclude_paths", [])),
             "gpu_config": settings.gpu_config,
             "gpu_threads": settings.gpu_threads,
             "cpu_threads": settings.cpu_threads,
@@ -399,8 +400,6 @@ _SAVE_SETTINGS_ALLOWED_FIELDS = (
     "plex_verify_ssl",
     "plex_config_folder",
     "selected_libraries",
-    "plex_videos_path_mapping",
-    "plex_local_videos_path_mapping",
     "path_mappings",
     "exclude_paths",
     "gpu_config",

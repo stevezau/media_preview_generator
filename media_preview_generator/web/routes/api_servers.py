@@ -32,6 +32,7 @@ from ...servers import (
     server_config_to_dict,
 )
 from ...servers.base import scan_unsupported_note
+from ...setting_values import UNREAD_OUTPUT_KEYS
 from ...utils import parse_bool, redact_secrets
 from ..auth import setup_or_auth_required
 from ..settings_manager import get_settings_manager, saved_server
@@ -509,9 +510,8 @@ def _output_block(data: dict, base: dict, type_value: str) -> dict:
         output = {**stored, **posted}
     else:
         output = posted
-    # Frames are taken at the global thumbnail interval, so a server has none of its own to save.
     if isinstance(output, dict):
-        output = {key: value for key, value in output.items() if key != "frame_interval"}
+        output = {key: value for key, value in output.items() if key not in UNREAD_OUTPUT_KEYS}
     error = _validate_output(output, stored, type_value)
     if error:
         raise InvalidPayload(error)

@@ -1195,7 +1195,7 @@ class TestMigrateToV7:
         assert plex["output"]["webhook_public_url"] == "https://previews.example.com"
         assert sm.get("plex_webhook_enabled") is None and sm.get("plex_webhook_public_url") is None
 
-    @pytest.mark.parametrize(("saved", "timeout"), [({}, 30), ({"plex_timeout": 90}, 90)], ids=["none", "saved"])
+    @pytest.mark.parametrize(("saved", "timeout"), [({}, 60), ({"plex_timeout": 90}, 90)], ids=["none", "saved"])
     def test_the_plex_server_keeps_a_saved_timeout_and_otherwise_gets_the_default(
         self, settings_manager, saved, timeout
     ):
@@ -1477,6 +1477,26 @@ class TestMigrateToV8:
         assert "plex_videos_path_mapping" not in settings_manager.get_all()
         assert "plex_local_videos_path_mapping" not in settings_manager.get_all()
         assert any("pre-v6" in n for n in notes)
+
+    @pytest.mark.parametrize("own", [[], [{"plex_prefix": "/own", "local_prefix": "/media"}]], ids=["none", "its-own"])
+    def test_the_old_mapping_pair_becomes_the_servers_mapping(self, settings_manager, own):
+        """A 3.x file holds only the pair; a server that already has mappings keeps just those."""
+        from media_preview_generator.upgrade import _migrate_to_v8
+
+        settings_manager.apply_changes(
+            updates={
+                "media_servers": [{"id": "p", "type": "plex", "path_mappings": own}],
+                "plex_videos_path_mapping": "/plex",
+                "plex_local_videos_path_mapping": "/media",
+            }
+        )
+
+        _migrate_to_v8(settings_manager)
+
+        converted = [{"plex_prefix": "/plex", "local_prefix": "/media", "webhook_prefixes": []}]
+        assert settings_manager.get("media_servers")[0]["path_mappings"] == (own or converted)
+        assert settings_manager.get("path_mappings") is None
+        assert settings_manager.get("plex_videos_path_mapping") is None
 
 
 class TestMigrateToV9:
@@ -4352,7 +4372,7 @@ class TestMigrateToV28:
         return {"id": server_id, "type": "emby", "output": output}
 
     def test_every_servers_width_is_dropped_and_the_rest_of_output_kept(self, settings_manager):
-        from media_preview_generator.upgrade import _migrate_to_v28
+        from media_preview_generator.upgrade import _CardNote, _migrate_to_v28
 
         settings_manager.apply_changes(
             updates={
@@ -4371,8 +4391,20 @@ class TestMigrateToV28:
             {"save_with_media": False},
             {},
         ]
-        assert len(notes) == 1 and notes[0].startswith("v28:") and "480" in notes[0] and "320" in notes[0]
+        assert len(notes) == 1 and "480" in notes[0] and "320" in notes[0]
+        assert isinstance(notes[0], _CardNote) and "delete them by hand" in notes[0]
+        assert "made again" in notes[0] and "Setup Health" not in notes[0]
         assert _migrate_to_v28(settings_manager) == []
+
+    def test_a_jellyfin_server_is_told_its_trickplay_widths_need_320(self, settings_manager):
+        from media_preview_generator.upgrade import _migrate_to_v28
+
+        servers = [self._server("a", {"width": 480}), {"id": "j", "type": "jellyfin", "output": {}}]
+        settings_manager.apply_changes(updates={"media_servers": servers})
+
+        (note,) = _migrate_to_v28(settings_manager)
+
+        assert "Jellyfin" in note and "Setup Health" in note
 
     @pytest.mark.parametrize("width", [320, "320", None, 0, ""], ids=["int", "text", "null", "zero", "blank"])
     def test_dropping_a_width_that_named_320_wide_files_says_nothing(self, settings_manager, width):
@@ -4471,6 +4503,8 @@ class TestMigrateToV28FlatPlexKeys:
         "plex_timeout": 90,
         "plex_config_folder": "/plex/config",
         "selected_libraries": ["1"],
+        "plex_libraries": ["Movies"],
+        "plex_library_ids": ["1"],
         "path_mappings": [{"plex_prefix": "/media", "local_prefix": "/mnt"}],
         "exclude_paths": [{"value": "/mnt/skip", "type": "path"}],
     }
@@ -4497,7 +4531,7 @@ class TestMigrateToV28FlatPlexKeys:
         return notes
 
     def test_every_flat_key_is_deleted_and_the_entry_keeps_its_own_values(self, settings_manager):
-        entry = self._plex()
+        entry = self._plex(output={"adapter": "plex_bundle", "plex_config_folder": "/own"})
 
         self._run(settings_manager, media_servers=[entry], **self._FLAT)
 
@@ -4546,12 +4580,67 @@ class TestMigrateToV28FlatPlexKeys:
 
         assert [note for note in notes if isinstance(note, _CardNote)]
 
+    @pytest.mark.parametrize(
+        ("url", "auth", "said"),
+        [
+            ("http://other:32400", {}, True),
+            ("http://plex:32400", {}, False),
+            ("http://other:32400", {"token": "own"}, False),
+        ],
+        ids=["another-address", "same-address", "has-its-own"],
+    )
+    def test_a_sign_in_that_cannot_be_copied_is_named_on_the_card(self, settings_manager, url, auth, said):
+        from media_preview_generator.upgrade import _CardNote
+
+        notes = self._run(settings_manager, media_servers=[self._plex(url=url, auth=auth)], **self._FLAT)
+
+        assert [isinstance(n, _CardNote) for n in notes if "Sign in to Plex again" in n] == ([True] if said else [])
+
+    @pytest.mark.parametrize(
+        ("output", "kept"),
+        [
+            ({}, "/plex/config"),
+            ({"plex_config_folder": ""}, "/plex/config"),
+            ({"plex_config_folder": "/own"}, "/own"),
+        ],
+        ids=["none", "blank", "its-own"],
+    )
+    def test_the_plex_folder_goes_onto_a_server_that_has_none(self, settings_manager, output, kept):
+        self._run(settings_manager, media_servers=[self._plex(output=output)], **self._FLAT)
+
+        assert settings_manager.get("media_servers")[0]["output"]["plex_config_folder"] == kept
+
     def test_rules_a_server_already_holds_say_nothing(self, settings_manager):
         entry = self._plex(path_mappings=self._FLAT["path_mappings"], exclude_paths=self._FLAT["exclude_paths"])
 
         notes = self._run(settings_manager, media_servers=[entry], **self._FLAT)
 
         assert not [note for note in notes if "Folder mappings" in note]
+
+    def test_the_old_mapping_pair_is_deleted_and_named_on_the_card(self, settings_manager):
+        notes = self._run(
+            settings_manager,
+            media_servers=[self._plex()],
+            plex_videos_path_mapping="/plex",
+            plex_local_videos_path_mapping="/media",
+        )
+
+        assert settings_manager.get("plex_videos_path_mapping") is None
+        assert settings_manager.get("plex_local_videos_path_mapping") is None
+        assert any("Folder mappings and excluded paths" in note for note in notes)
+
+    def test_the_old_mapping_pair_becomes_a_mapping_the_wizard_offers(self, settings_manager):
+        self._run(
+            settings_manager,
+            media_servers=[],
+            plex_videos_path_mapping="/plex",
+            plex_local_videos_path_mapping="/media",
+        )
+
+        assert settings_manager.get("path_mappings") == [
+            {"plex_prefix": "/plex", "local_prefix": "/media", "webhook_prefixes": []}
+        ]
+        assert settings_manager.get("plex_videos_path_mapping") is None
 
 
 class TestMigrateToV28PlexWebhookKeys:

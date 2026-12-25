@@ -17,6 +17,7 @@ from typing import Any, TypedDict
 from loguru import logger
 
 from ..config.worker_split import split_workers
+from ..setting_values import WIZARD_SEED_KEYS
 from ..utils import atomic_write_bytes, get_config_dir
 from .state_files import check_shape, newest_readable_backup, read_state_file
 
@@ -866,9 +867,9 @@ class SettingsManager:
                     )
 
     def complete_setup(self) -> None:
-        """Mark setup as complete and clear setup state."""
+        """Mark setup as complete, drop what only the wizard offers and clear setup state."""
         with self._lock:
-            self.set("setup_complete", True)
+            self.apply_changes(updates={"setup_complete": True}, deletes=list(WIZARD_SEED_KEYS))
             self.clear_setup_state()
             logger.info("Setup wizard completed")
 

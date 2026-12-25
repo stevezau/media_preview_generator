@@ -34,10 +34,10 @@ from .config.paths import legacy_settings_to_path_mappings, path_mapping_counts_
 from .config.validation import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
 from .config.worker_split import split_workers
 from .servers.legacy import legacy_plex_to_media_server
+from .setting_values import UNREAD_OUTPUT_KEYS, WIZARD_SEED_KEYS, whole_number_setting
 from .setting_values import int_setting as _int_setting
 from .setting_values import list_setting as _list
 from .setting_values import text_setting as _text
-from .setting_values import whole_number_setting
 
 # -------------------------------------------------------------------------
 # Schema version — bump when adding new migrations
@@ -581,9 +581,9 @@ def _migrate_schema(
         v26 -- Switches off Plex photo libraries: their Previews switch was saved on but did nothing, and an update
                must not start on thousands of videos.
         v27 -- Gives the Plex server the flat ``plex_token`` when Setup's sign-in saved the server without one.
-        v28 -- Deletes settings nothing reads (``output.width``, ``output.webhook_enabled``, ``media_path``,
-               top-level ``plex_name`` and ``ffmpeg_threads``), keeps ``thumbnail_interval`` as the only interval,
-               and deletes the flat single-server ``plex_*``, library and path settings.
+        v28 -- Deletes settings nothing reads (``UNREAD_OUTPUT_KEYS`` on each server, ``media_path``, top-level
+               ``plex_name`` and ``ffmpeg_threads``), keeps ``thumbnail_interval`` as the only interval, and deletes
+               the flat single-server ``plex_*``, library and path settings.
 
     A step that raises :class:`_StepUnfinished` is run again on a later start.
     """
@@ -1106,10 +1106,15 @@ def _migrate_to_v8(sm) -> list:
     global_path_mappings = _list(sm.get("path_mappings"))
     global_exclude_paths = _list(sm.get("exclude_paths"))
 
-    # Pre-v6 fields that may still be hanging around — clean them up
-    # regardless of whether there's a media_servers entry to migrate
-    # them into. They're unused after v6.
-    legacy_pre_v6_present = bool(sm.get("plex_videos_path_mapping")) or bool(sm.get("plex_local_videos_path_mapping"))
+    # A file written before ``path_mappings`` holds its mapping only as this pair. It moves like a global mapping
+    # unless some list already says how the paths map.
+    pair = [_text(sm.get(key)) for key in ("plex_videos_path_mapping", "plex_local_videos_path_mapping")]
+    legacy_pre_v6_present = any(pair)
+    servers = _list(sm.get("media_servers"))
+    if not global_path_mappings and not any(isinstance(s, dict) and s.get("path_mappings") for s in servers):
+        global_path_mappings = legacy_settings_to_path_mappings(*pair)
+        if global_path_mappings:
+            sm.apply_changes(updates={"path_mappings": global_path_mappings})
 
     if not global_path_mappings and not global_exclude_paths and not legacy_pre_v6_present:
         return notes
@@ -2202,12 +2207,12 @@ def _migrate_to_v28(sm) -> list[str]:
 
     From every server: ``output.width`` (previews are always ``PREVIEW_WIDTH`` pixels wide),
     ``output.webhook_enabled`` and ``output.frame_interval`` (every server uses ``thumbnail_interval``). From the top
-    level: the old ``plex_bif_frame_interval``, ``media_path``, ``plex_name`` (the server's own ``name`` holds it) and
-    ``ffmpeg_threads`` (each GPU has its own in ``gpu_config``).
+    level: the flat single-server settings (``_delete_flat_plex_keys``), the old ``plex_bif_frame_interval``,
+    ``media_path``, ``plex_name`` (the server's own ``name`` holds it) and ``ffmpeg_threads`` (each GPU has its own
+    in ``gpu_config``).
 
     Returns:
-        A note for each change worth logging; only a dropped width that had named files and folders for another width
-        is one the user can see.
+        A note for each change worth logging; a ``_CardNote`` is one the upgrade card shows.
     """
     notes: list[str] = []
     _delete_flat_plex_keys(sm, notes)
@@ -2221,10 +2226,9 @@ def _migrate_to_v28(sm) -> list[str]:
 
 
 # The single-server settings the ``media_servers`` entries replace.
-_FLAT_PLEX_KEYS = ("plex_url", "plex_token", "plex_timeout", "selected_libraries")
+_FLAT_PLEX_KEYS = ("plex_url", "plex_token", "plex_timeout", "selected_libraries", "plex_libraries", "plex_library_ids")
 # The ones the setup wizard fills its fields from until a server is saved (seeded by environment variables, or left
 # at the top level by v8 when there was no server to move them to).
-_WIZARD_SEED_KEYS = ("plex_config_folder", "plex_verify_ssl", "path_mappings", "exclude_paths")
 
 _RULES_NOT_ON_A_SERVER = _CardNote(
     "Folder mappings and excluded paths that were saved outside any server are gone; nothing used them. Add them to "
@@ -2233,13 +2237,19 @@ _RULES_NOT_ON_A_SERVER = _CardNote(
 )
 
 
+_SIGN_IN_AGAIN = _CardNote(
+    "The saved Plex sign-in was for another address than your Plex server, so it wasn't copied to that server. "
+    "Sign in to Plex again for it on the Servers page."
+)
+
+
 def _delete_flat_plex_keys(sm, notes: list[str]) -> None:
     """Delete the top-level ``plex_*``, library and path settings.
 
     First, what only they say is saved where it is read now: a finished setup gets ``setup_complete`` (an install that
     stored a Plex address and token was finished, and without the flag losing them would leave the app open with no
-    sign-in), the sign-in token goes onto a Plex server saved without one, and the old webhook address goes onto the
-    Plex server. No server is created: with no Plex entry, the owner deleted it.
+    sign-in), the sign-in token goes onto a Plex server saved without one, and the Plex config folder and old webhook
+    address go onto a Plex server that has none. No server is created: with no Plex entry, the owner deleted it.
 
     Until setup is finished, an install with no Plex server keeps what its wizard still offers.
     """
@@ -2252,6 +2262,23 @@ def _delete_flat_plex_keys(sm, notes: list[str]) -> None:
         (s for s in servers if isinstance(s, dict) and str(s.get("type") or "").strip().lower() == "plex"), None
     )
     changed = _copy_signed_in_plex_token(sm, servers)
+    auth = (plex.get("auth") or {}) if plex is not None else {}
+    saved_url = _text(sm.get("plex_url")).strip().rstrip("/")
+    if (
+        sm.get("plex_token")
+        and saved_url
+        and plex is not None
+        and not (isinstance(auth, dict) and auth.get("token"))
+        and _text(plex.get("url")).strip().rstrip("/") != saved_url
+    ):
+        notes.append(_SIGN_IN_AGAIN)
+    folder = _text(sm.get("plex_config_folder"))
+    if folder and plex is not None:
+        output = plex.get("output")
+        output = output if isinstance(output, dict) else {}
+        if not output.get("plex_config_folder"):
+            plex["output"] = {**output, "plex_config_folder": folder}
+            changed = True
     webhook_url = _text(sm.get("plex_webhook_public_url"))
     if webhook_url and plex is not None:
         output = plex.get("output")
@@ -2262,9 +2289,14 @@ def _delete_flat_plex_keys(sm, notes: list[str]) -> None:
     if changed:
         sm.apply_changes(updates={"media_servers": servers})
 
-    doomed = [*_FLAT_PLEX_KEYS, "plex_webhook_public_url", "plex_webhook_enabled"]
+    pair_keys = ("plex_videos_path_mapping", "plex_local_videos_path_mapping")
+    paired = legacy_settings_to_path_mappings(*(_text(sm.get(key)) for key in pair_keys))
+    if paired and not sm.get("path_mappings"):
+        sm.apply_changes(updates={"path_mappings": paired})
+
+    doomed = [*_FLAT_PLEX_KEYS, *pair_keys, "plex_webhook_public_url", "plex_webhook_enabled"]
     if plex is not None or sm.is_setup_complete():
-        doomed += _WIZARD_SEED_KEYS
+        doomed += WIZARD_SEED_KEYS
         if any(
             row not in [kept for s in servers if isinstance(s, dict) for kept in _list(s.get(key))]
             for key in ("path_mappings", "exclude_paths")
@@ -2294,7 +2326,7 @@ def _keep_one_interval(sm, notes: list[str]) -> None:
 
 
 def _drop_unread_server_settings(sm, notes: list[str]) -> None:
-    """Drop the ``output`` keys nothing reads (``width``, ``webhook_enabled``, ``frame_interval``) from every server."""
+    """Drop the ``output`` keys nothing reads (``UNREAD_OUTPUT_KEYS``) from every server."""
     servers = copy.deepcopy(sm.get("media_servers"))
     if not isinstance(servers, list):
         return
@@ -2304,20 +2336,27 @@ def _drop_unread_server_settings(sm, notes: list[str]) -> None:
         output = server.get("output") if isinstance(server, dict) else None
         if not isinstance(output, dict):
             continue
-        for key in ("webhook_enabled", "frame_interval"):
+        width = output.get("width")
+        if width and str(width).strip() != str(PREVIEW_WIDTH):
+            other_widths.add(str(width))
+        for key in UNREAD_OUTPUT_KEYS:
             if key in output:
                 del output[key]
                 found = True
-        if "width" in output:
-            found = True
-            width = output.pop("width")
-            if width and str(width).strip() != str(PREVIEW_WIDTH):
-                other_widths.add(str(width))
     if not found:
         return
     sm.apply_changes(updates={"media_servers": servers})
     if other_widths:
+        jellyfin = ""
+        if any(isinstance(s, dict) and str(s.get("type") or "").strip().lower() == "jellyfin" for s in servers):
+            jellyfin = (
+                f" Jellyfin only shows them if its trickplay widths include {PREVIEW_WIDTH}: Setup Health on the "
+                "Servers page checks that."
+            )
         notes.append(
-            f"v28: removed the preview width setting (was {', '.join(sorted(other_widths))}); previews are "
-            f"{PREVIEW_WIDTH} pixels wide"
+            _CardNote(
+                f"The preview width setting (was {', '.join(sorted(other_widths))}) is gone; new previews are "
+                f"{PREVIEW_WIDTH} pixels wide, so previews made at another width are made again. The old files stay "
+                "beside your videos; you can delete them by hand." + jellyfin
+            )
         )

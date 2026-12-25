@@ -2530,7 +2530,6 @@ class TestJobConfigPathMappings:
         ``configs`` collects the Config of each run. A test may set ``on_run`` to act inside the run.
         """
         config = MagicMock()
-        config.path_mappings = []
         config.tmp_folder = str(tmp_path)
         config.working_tmp_folder = str(tmp_path / "work")
         config.plex_url = "http://test"
@@ -3051,6 +3050,34 @@ class TestSystemAPI:
             "Use Rescan GPUs to try again."
         )
 
+    @pytest.mark.parametrize("finish", ["/api/setup/complete", "/api/setup/skip"])
+    def test_what_the_wizard_offers_is_gone_once_setup_is_finished(self, client, finish):
+        """A folder mapping or excluded path the user removed from a server must not come back from the seeds."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        seeds = {
+            "plex_config_folder": "/seeded/plex",
+            "plex_verify_ssl": False,
+            "path_mappings": [{"plex_prefix": "/media", "local_prefix": "/mnt"}],
+            "exclude_paths": [{"value": "/mnt/skip", "type": "path"}],
+        }
+        settings = get_settings_manager()
+        settings.apply_changes(updates={**seeds, "setup_complete": False, "setup_step": 1})
+        unfinished = client.get("/api/settings", headers=_api_headers()).get_json()
+        assert {key: unfinished[key] for key in seeds} == seeds
+
+        assert client.post(finish, headers=_api_headers()).status_code == 200
+
+        assert [key for key in seeds if settings.get(key) is not None] == []
+        settings.apply_changes(updates=seeds)
+        finished = client.get("/api/settings", headers=_api_headers()).get_json()
+        assert {key: finished[key] for key in seeds} == {
+            "plex_config_folder": "/plex",
+            "plex_verify_ssl": True,
+            "path_mappings": [],
+            "exclude_paths": [],
+        }
+
     def test_get_config(self, client):
         save_plex_server("http://plex.example:32400", "secret-tok", verify_ssl=False, config_folder="/config/plex")
 
@@ -3086,7 +3113,7 @@ class TestSystemAPI:
         # What load_config() returns for that setup: this app's own totals are 0.
         loaded = SimpleNamespace(
             plex_url="http://plex:32400", plex_token="t", plex_config_folder="/plex", plex_verify_ssl=True,
-            plex_local_videos_path_mapping="", plex_videos_path_mapping="", plex_bif_frame_interval=5,
+            thumbnail_interval=5,
             thumbnail_quality=4, regenerate_thumbnails=False, gpu_config=[], gpu_threads=0, cpu_threads=0,
             ffmpeg_threads=2, log_level="INFO",
         )  # fmt: skip
@@ -4211,6 +4238,14 @@ class TestLibrariesAPI:
 
         assert (resp.status_code, resp.get_json()) == (200, {"libraries": []})
         mock_get.assert_not_called()
+
+    @pytest.mark.parametrize("query", ["url=http://plex:32400", "token=t", "url=&token=", "server_id=a&token=t"])
+    def test_an_address_or_token_in_the_query_is_refused(self, client, query):
+        """They were once read; ignoring them would answer with other servers' libraries."""
+        resp = client.get(f"/api/libraries?{query}", headers=_api_headers())
+
+        assert resp.status_code == 400
+        assert "server_id" in resp.get_json()["error"]
 
     def test_get_libraries_filters_out_disabled_libraries(self, client):
         """/api/libraries hides libraries turned off in Edit server: the job picker must not offer one that the
