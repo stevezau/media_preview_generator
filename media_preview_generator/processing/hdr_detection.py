@@ -46,7 +46,7 @@ def is_dolby_vision(hdr_format: str | None) -> bool:
     Used to identify DV content so the caller can choose the correct
     tone-mapping strategy:
 
-    * DV Profile 5 (no backward-compat HDR10 layer) — requires libplacebo.
+    * DV Profile 5 (no backward-compat HDR10 layer) — needs a tone mapper that reads the RPU (libplacebo, or\n      the OpenCL, CUDA or VideoToolbox filter).
     * DV Profile 7/8 (with HDR10 fallback) — the standard zscale/tonemap
       chain reads the HDR10 base layer and works correctly.
 
@@ -90,7 +90,8 @@ def dynamic_range(
       tag is present and isn't Profile 5 or AV1 10.  Some re-encodes of Dolby Vision sources keep the record but
       carry no RPU; their picture is SDR and a non-Dolby-Vision player ignores the record.
     * ``"dv_profile5"``: every other Dolby Vision file.  A Profile 5 base layer is IPTPQc2, so its stream declares
-      no curve, and only libplacebo's Dolby Vision reshaping (or tonemap_cuda) gives correct colours.
+      no curve, and only a filter that applies the Dolby Vision reshaping (libplacebo, tonemap_opencl,
+      tonemap_cuda or tonemap_videotoolbox) gives correct colours.
 
     Dolby Vision needs both signals to count as SDR: the record's profile says whether a viewable base layer
     exists, and the declared curve says what that layer is.  When they disagree the file keeps the Profile 5

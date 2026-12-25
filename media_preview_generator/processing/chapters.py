@@ -229,7 +229,10 @@ class ChapterOutcome:
 
 @dataclass
 class ChapterPlan:
-    """An immutable server snapshot plus the local source it must describe."""
+    """One server's chapters for one file and the local source they describe.
+
+    ``prepare_chapters`` fills in the target, folder and outcome.
+    """
 
     server: MediaServer
     canonical_path: str

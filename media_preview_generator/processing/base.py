@@ -77,8 +77,8 @@ class VendorProcessor(Protocol):
         """Yield items added within the lookback window.
 
         Used by the recently-added scheduler. Implementations query the
-        vendor's "sort by date added" endpoint (Plex: ``/library/recentlyAdded``,
-        Emby/Jellyfin: ``/Users/{userId}/Items?SortBy=DateCreated``) and filter
+        vendor for the newest items (Plex: a section search by ``addedAt``,
+        Emby/Jellyfin: ``/Items?SortBy=DateCreated``) and filter
         client-side to the lookback window.
 
         Raises:

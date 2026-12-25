@@ -1,25 +1,14 @@
-"""FFmpeg subprocess runner factory for the per-file thumbnail pipeline.
+"""FFmpeg subprocess runner for the per-file thumbnail pipeline and the chapter grabs.
 
-This module owns the work that ``_run_ffmpeg`` used to do inside a
-nested closure in :func:`generator.generate_images` — building
-the FFmpeg argv, selecting the vendor-specific filter chain, invoking
-the subprocess, streaming progress to the caller's callback, detecting
-stalls, and diagnosing non-zero exit codes.
-
-The public entry point is :func:`create_ffmpeg_runner`, a factory that
-captures all the configuration state for ONE media file and returns a
-callable with the same signature as the original nested
-``_run_ffmpeg``:
+:func:`create_ffmpeg_runner` captures the settings for one media file and returns a callable that runs FFmpeg
+once: it builds the command and filter chain, follows the progress lines, stops a stalled or cancelled run and
+reports why a run failed::
 
     run = create_ffmpeg_runner(video_file=..., output_folder=..., ...)
-    rc, seconds, speed, stderr_lines = run(
-        use_skip=True, init_vulkan=use_libplacebo
-    )
+    rc, seconds, speed, stderr_lines = run(use_skip=True, init_vulkan=use_libplacebo)
 
-Keeping the factory-function shape (rather than a class) means the
-call sites in ``generate_images``' retry cascade don't need to change
-— every ``_run_ffmpeg(...)`` call becomes ``run(...)``.  The
-``-hwaccel`` decode arguments come from ``processing/hwaccel.py``.
+``generator.generate_images`` calls it once per tier of its retry cascade. The ``-hwaccel`` decode arguments come
+from ``processing/hwaccel.py``.
 """
 
 from __future__ import annotations
@@ -318,13 +307,13 @@ class _ManagedFfmpeg:
                 raise CancellationError(f"Processing cancelled for {self._video_file}")
 
             # Hard-pause via SIGSTOP/SIGCONT: freezes the FFmpeg process in place without losing work, so Pause all
-            # halts in-flight FFmpeg at once. The stall clock is frozen too.
+            # halts in-flight FFmpeg at once. No stall is looked for while paused, and the stall clock restarts on resume.
             if self._pause_check and self._pause_check():
                 if not self._paused:
                     try:
                         proc.send_signal(signal.SIGSTOP)
                         self._paused = True
-                        self._last_progress = time.monotonic()  # freeze stall clock
+                        self._last_progress = time.monotonic()
                         logger.info(
                             "FFmpeg paused for {} (PID {}) because Pause all is active",
                             self._video_file,
@@ -511,14 +500,10 @@ def create_ffmpeg_runner(
     turn: str | None = None,
     keyframes_low_delay: bool = False,
 ) -> Callable[..., tuple[int, float, str, list[str]]]:
-    """Factory: return a configured ffmpeg-runner closure for one media item.
+    """Return a callable that runs FFmpeg for one media item.
 
-    The returned callable has the same signature as the original nested
-    ``_run_ffmpeg`` function and captures every piece of per-file state
-    (video_file, filter-chain choice, retry flags, etc.) exactly as the
-    original closure did.  Callers in :func:`generator.generate_images`
-    replace ``def _run_ffmpeg(...)`` with a single assignment and then
-    invoke the returned callable through the full retry cascade.
+    It holds the per-file state (video file, filter-chain choice, retry flags), so each retry tier passes only what
+    it changes.
 
     ``last_command``, when given, holds each run's FFmpeg command from the moment it starts: a tier can decode with
     another ``-hwaccel`` than the worker's GPU (the software Dolby Vision tier has none), and the CPU hand-off judges
@@ -540,9 +525,7 @@ def create_ffmpeg_runner(
     limit or by the stall watchdog too. All are off for previews, whose stderr the retry cascade reads whole.
     ``output_folder_info`` names the folder in the message for a refused write; the working folder when None.
     """
-    # Import at factory-call time to avoid a circular dependency at module
-    # load (orchestrator imports create_ffmpeg_runner from here). Runs
-    # once per media file, not once per FFmpeg invocation.
+    # Imported here: generator imports this module, so an import at the top would be circular.
     from .generator import (
         _FOLDER_WRITE_TEXT,
         FFMPEG_STALL_TIMEOUT_SEC,
@@ -784,10 +767,9 @@ def create_ffmpeg_runner(
 
         # Paths that can keep frames on the GPU end-to-end: scale_cuda /
         # scale_vaapi, or NVIDIA's tonemap_cuda DV5 chain.  DV5 libplacebo
-        # uses hwupload from CPU frames (NVIDIA, Apple) or hwmap from VAAPI
-        # frames (Intel/AMD), so -hwaccel_output_format is either harmful
-        # (NVIDIA — breaks hwupload) or already set (VAAPI DV5 branch
-        # below).
+        # uses hwupload from CPU frames (NVIDIA) or hwmap from VAAPI frames
+        # (AMD), so -hwaccel_output_format is either harmful (NVIDIA: it
+        # breaks hwupload) or already set (the VAAPI DV5 branch below).
         keep_on_gpu = effective_kind in {"sdr", "hdr10_zscale"} or use_nvidia_cuda_dv5
 
         hw_decode_active = False
@@ -901,7 +883,7 @@ def create_ffmpeg_runner(
         # default log surface.
         logger.debug("FFmpeg command: {}", " ".join(args))
 
-        # When the Layer-3 probe retry in gpu_detection succeeded only with
+        # When the Layer-3 retry of the Vulkan probe (gpu/vulkan_probe.py) succeeded only with
         # VK_DRIVER_FILES set, propagate those env overrides to the real
         # FFmpeg invocation on the libplacebo DV Profile 5 path. On every
         # other path the override dict is empty and we pass env=None so
