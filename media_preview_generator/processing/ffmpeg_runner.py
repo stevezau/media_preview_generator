@@ -225,12 +225,11 @@ class _ManagedFfmpeg:
         self._paused = False
 
     @property
-    def returncode(self) -> int | None:
-        """The exit code; SIGKILL's for a killed process that hasn't exited yet."""
+    def returncode(self) -> int:
+        """The exit code of a finished ``run``; SIGKILL's for a killed process that hasn't exited yet."""
         assert self._proc is not None
-        if self._proc.returncode is None and PROCESS_EXIT_PENDING_LINE in self.kept_lines():
-            return -signal.SIGKILL
-        return self._proc.returncode
+        # ``run`` returns with no exit code only for a process it killed and left to the reaper.
+        return -signal.SIGKILL if self._proc.returncode is None else self._proc.returncode
 
     @property
     def exit_code_seen(self) -> int | None:
