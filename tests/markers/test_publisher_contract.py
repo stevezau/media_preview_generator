@@ -906,6 +906,22 @@ def test_a_transient_failure_keeps_the_item_row_so_the_next_run_removes_the_cred
     assert item.served() == item.recorded() == [SHOWN_INTRO] and item.commits == 2
 
 
+def test_check_servers_lists_a_file_whose_other_episode_was_never_written(plex_item):
+    # One file holds two episodes and the second has neither markers in Plex nor a record here: nothing of its own
+    # would be read back, so the first episode's read-back looks it up.
+    item = plex_item(in_item=("1080p",))
+    path = item.paths["1080p"]
+    item.chapters[path] = chapters(intro=INTRO_X, credits=CREDITS_AT)
+    assert _outcomes(item.run("1080p")) == ["published"]
+    assert _check_servers(item) == []
+
+    item._sql(("INSERT INTO metadata_items (id, metadata_type, title) VALUES (8, 4, 'Ep')",))
+    item.add_part("1080p", item=8)
+
+    assert item.store.get_item_publish_state("plex-1", "8") is None and item.served(8) == []
+    assert _check_servers(item) == [("7", (path,))]
+
+
 def test_agreeing_versions_with_different_runtimes_commit_once(plex_item):
     # Credits that run to the end differ by the runtimes (800 ms here); each version must not rewrite the other's.
     item = plex_item()

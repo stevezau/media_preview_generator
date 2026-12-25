@@ -162,6 +162,9 @@ class TestFindDrift:
         with patch.object(reconcile, "publisher_for", return_value=pub) as factory:
             reconcile.find_drift(registry=registry, store=store)
         assert factory.call_args.args == (registry.get("plex-1"), cfg)
+        # Plex's read-back looks the items sharing a file up in the store (an episode never written is drift).
+        record = factory.call_args.kwargs["item_record"]("1")
+        assert (record.markers, record.kept_types) == ([INTRO], frozenset())
 
     def test_unreadable_items_are_counted_in_a_warning_not_rewritten(self, store, media):
         cfg = server_config("jf-1", ServerType.JELLYFIN, root=media.root)
@@ -327,8 +330,6 @@ class TestFindDrift:
         cached.assert_called_once_with(cfg, pub)
         pub.capability.assert_not_called()
         assert factory.call_args.kwargs["ui_details"] is False
-        sibling = factory.call_args.kwargs["sibling_markers"]
-        assert sibling(media("a.mkv")) is None  # decided markers of another version, from the store
 
     def test_items_a_cancel_left_unread_arent_counted_as_unreadable(self, store, media):
         cfg = server_config("jf-1", ServerType.JELLYFIN, root=media.root)

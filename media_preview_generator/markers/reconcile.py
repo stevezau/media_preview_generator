@@ -34,7 +34,7 @@ from .models import MarkerType
 from .models import utcnow as _utcnow
 from .outcomes import NOT_IN_LIBRARY, ServerStatus
 from .ownership import marker_matches
-from .pipeline import RECHECK_AFTER, item_record_for, markers_for_path
+from .pipeline import RECHECK_AFTER, item_record_for
 from .publishers.base import UNREADABLE_IN_A_ROW, CapabilityReport, MarkerPublisher, Shown, stopped_unreadable
 from .publishers.factory import publisher_for
 from .settings import load_server
@@ -143,7 +143,6 @@ def find_drift(
         publisher = publisher_for(
             server,
             cfg,
-            sibling_markers=lambda path: markers_for_path(store, path),
             item_record=functools.partial(item_record_for, store, cfg.id),
             ui_details=False,
         )
