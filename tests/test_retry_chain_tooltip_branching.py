@@ -1,18 +1,4 @@
-"""Tests for server-type branched retry-chain info tooltip.
-
-The retry-chain ⓘ tooltip used to be a single template (``infoRetryChainTpl``)
-that explained Jellyfin's 45s LibraryMonitor delay + the "Generate Trickplay
-Images" scheduled task — neither of which applies to Plex. Since the same
-``PUBLISHED_PENDING_REGISTRATION`` status can also fire for Plex (via the
-skip-if-exists branch in ``multi_server.py:1030-1046``), Plex users could
-land on the tooltip and read a Jellyfin-only explanation.
-
-These tests pin the contract:
-
-* Two templates exist: ``infoRetryChainPlexTpl`` and ``infoRetryChainJellyfinTpl``.
-* Each template's wording matches its server type.
-* The JS picker chooses the right one based on ``job.server_type``.
-"""
+"""The retry chip's ⓘ opens the template written for the job's server type."""
 
 from __future__ import annotations
 
@@ -26,7 +12,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TPL_FILE = REPO_ROOT / "media_preview_generator" / "web" / "templates" / "_shared_info_templates.html"
 APP_JS = REPO_ROOT / "media_preview_generator" / "web" / "static" / "js" / "app.js"
-MODAL_JS = REPO_ROOT / "media_preview_generator" / "web" / "static" / "js" / "job_modal.js"
 
 
 @pytest.fixture(scope="module")
@@ -57,3 +42,4 @@ def test_picker_chooses_the_template_for_the_job_server_type(app_js: str, job, e
     )
 
     assert result.stdout.strip() == expected
+    assert f'<template id="{expected}">' in TPL_FILE.read_text(), "the ⓘ would open nothing"
