@@ -1984,7 +1984,7 @@ When the app can tell which of your Plex servers sent the event, the job covers 
 that has the file, use [`/api/webhooks/incoming`](#post-apiwebhooksincoming).
 
 Authentication is the same as the other webhook endpoints. Plex can only send a `?token=` query parameter, so the
-registered URL carries the webhook secret (or the access token when no secret is set).
+registered URL carries the webhook secret, which registering creates if there is none. It never carries the access token.
 
 > [!IMPORTANT]
 > If push notifications are disabled on your Plex server, Plex drops library events. Enable **Enable mobile push

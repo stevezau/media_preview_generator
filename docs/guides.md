@@ -995,9 +995,9 @@ To set it up:
 
 Plex sends an event whenever a new item is added, and the app creates a job for that Plex server only. For your other
 servers, use their own webhooks or the `/api/webhooks/incoming` URL.
-**Register with Plex** adds your webhook secret, or your access token when no secret is set, to the stored URL as `?token=…`.
-Saving a new webhook secret updates the registered URL by itself. Click **Re-register with Plex** if the log says that
-failed, or after you change the access token while no webhook secret is set.
+**Register with Plex** adds your webhook secret to the stored URL as `?token=…`, and makes a secret first if you have
+none. The URL never holds your access token. Saving a new webhook secret updates the registered URL by itself, and so does
+the next start for a webhook registered with another token. Click **Re-register with Plex** if the log says that failed.
 
 ### Recently added scan<a id="option-b--recently-added-scanner-universal"></a>
 

@@ -872,3 +872,77 @@ class TestNoAutomaticMarkerJobsOnStart:
             callback = timer_call.args[1] if len(timer_call.args) > 1 else timer_call.kwargs["function"]
             assert not callback.__module__.startswith("media_preview_generator.markers")
         create.assert_not_called()
+
+
+class TestPlexWebhooksMoveToTheSecret:
+    """A Plex webhook registered by an earlier version carries the access token at plex.tv."""
+
+    URL = "https://previews.example.test/api/webhooks/server/plex-1"
+
+    @pytest.fixture
+    def settings(self, tmp_path):
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        manager = SettingsManager(str(tmp_path))
+        manager.set(
+            "media_servers",
+            [
+                {
+                    "id": "plex-1",
+                    "type": "plex",
+                    "name": "Plex",
+                    "auth": {"token": "plex-token"},
+                    "output": {"webhook_public_url": self.URL},
+                }
+            ],
+        )
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=manager):
+            yield manager
+
+    @staticmethod
+    def _check(settings, *, listed=None, error=None):
+        with (
+            patch(
+                "media_preview_generator.web.plex_webhook_registration.list_webhooks",
+                return_value=listed,
+                side_effect=error,
+            ),
+            patch("media_preview_generator.web.plex_webhook_registration.register") as register,
+        ):
+            done = _app_module._plex_webhooks_use_the_secret(settings)
+        return done, register
+
+    def test_a_webhook_with_the_access_token_is_registered_again_with_a_new_secret(self, settings):
+        done, register = self._check(settings, listed=[f"{self.URL}?token=the-access-token"])
+
+        secret = settings.get("webhook_secret")
+        assert secret
+        register.assert_called_once_with("plex-token", self.URL, auth_token=secret)
+        assert done is False, "the next round has to see it on plex.tv"
+
+    def test_a_webhook_with_the_secret_is_left_alone(self, settings):
+        settings.set("webhook_secret", "the-secret")
+
+        done, register = self._check(settings, listed=[f"{self.URL}?token=the-secret"])
+
+        assert done is True
+        register.assert_not_called()
+
+    def test_a_webhook_plex_no_longer_lists_is_not_brought_back(self, settings):
+        done, register = self._check(settings, listed=["https://elsewhere.example.test/hook?token=x"])
+
+        assert done is True
+        register.assert_not_called()
+        assert not settings.get("webhook_secret")
+
+    @pytest.mark.parametrize(
+        ("reason", "done"),
+        [("network_error", False), ("unknown", False), ("unauthorized", True), ("plex_pass_required", True)],
+    )
+    def test_only_an_answer_that_may_change_is_asked_for_again(self, settings, reason, done):
+        from media_preview_generator.web.plex_webhook_registration import PlexWebhookError
+
+        answered, register = self._check(settings, error=PlexWebhookError("no", reason=reason))
+
+        assert answered is done
+        register.assert_not_called()

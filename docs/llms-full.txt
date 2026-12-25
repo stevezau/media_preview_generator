@@ -2385,9 +2385,9 @@ To set it up:
 
 Plex sends an event whenever a new item is added, and the app creates a job for that Plex server only. For your other
 servers, use their own webhooks or the `/api/webhooks/incoming` URL.
-**Register with Plex** adds your webhook secret, or your access token when no secret is set, to the stored URL as `?token=…`.
-Saving a new webhook secret updates the registered URL by itself. Click **Re-register with Plex** if the log says that
-failed, or after you change the access token while no webhook secret is set.
+**Register with Plex** adds your webhook secret to the stored URL as `?token=…`, and makes a secret first if you have
+none. The URL never holds your access token. Saving a new webhook secret updates the registered URL by itself, and so does
+the next start for a webhook registered with another token. Click **Re-register with Plex** if the log says that failed.
 
 ### Recently added scan
 
@@ -5707,7 +5707,7 @@ When the app can tell which of your Plex servers sent the event, the job covers 
 that has the file, use [`/api/webhooks/incoming`](https://mediapreviewgenerator.dev/reference/#post-apiwebhooksincoming).
 
 Authentication is the same as the other webhook endpoints. Plex can only send a `?token=` query parameter, so the
-registered URL carries the webhook secret (or the access token when no secret is set).
+registered URL carries the webhook secret, which registering creates if there is none. It never carries the access token.
 
 > [!IMPORTANT]
 > If push notifications are disabled on your Plex server, Plex drops library events. Enable **Enable mobile push

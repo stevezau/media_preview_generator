@@ -623,6 +623,7 @@ def _neutralize_create_app(monkeypatch):
       app per test piled up ~800 add/removes whose flushes raced pytest's stdout capture.
     - ``_start_node_registry`` starts the nodes' health loop, a daemon thread that would read whichever settings
       manager the next test builds. Tests of the registry build their own ``NodeRegistry`` and start it themselves.
+    - ``_start_plex_webhook_secret_move`` would ask plex.tv about any Plex webhook a test's settings hold.
     """
     import media_preview_generator.logging_config as lc_mod
     import media_preview_generator.web.app as app_mod
@@ -631,6 +632,7 @@ def _neutralize_create_app(monkeypatch):
     noop = lambda *a, **kw: None  # noqa: E731
     monkeypatch.setattr(app_mod, "_prewarm_caches", noop)
     monkeypatch.setattr(app_mod, "_start_node_registry", noop)
+    monkeypatch.setattr(app_mod, "_start_plex_webhook_secret_move", noop)
     monkeypatch.setattr(lc_mod, "setup_logging", noop)
     monkeypatch.setattr(app_mod, "setup_logging", noop, raising=False)
     registry_mod.set_registry(None)
