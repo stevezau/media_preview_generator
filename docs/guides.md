@@ -119,10 +119,12 @@ creates when new media arrives: webhooks from Sonarr, Radarr, Plex, Emby and Jel
 default is **High**, so a freshly imported episode is processed within one file of arriving even while a full scan runs.
 Set it to **Normal** for strict first-come, first-served order.
 
-Manual and scheduled full scans keep the priority you gave them. A new **Previews** job starts at **Normal**.
-**Intro & Credits**, **Plex loudness** and **Plex voice activity** jobs start at **Low**. A schedule follows the incoming
-setting while its **Job priority** is **Default (from Settings)**, the value new schedules start on. Pick High, Normal or
-Low to pin that schedule instead.
+Manual jobs keep the priority you give them. A new **Previews** job starts at **Normal**. **Intro & Credits**,
+**Plex loudness** and **Plex voice activity** jobs start at **Low**.
+
+A schedule's **Priority** starts on **Default**. In a **Recently added** schedule, previews then use
+**Incoming job priority**. In a **Whole library** schedule, previews run at **Normal**. In both, the other job types
+run at **Low**. Pick **High**, **Normal** or **Low** to fix that schedule's priority.
 
 ### Process a file or folder
 
@@ -193,8 +195,8 @@ the **Automation** page, under **Schedules**. **Add schedule** asks for:
   Recently added makes previews only if Previews is ticked, then adds the other ticked job types for the files it finds.
 - **When**: **Specific time**, **Interval** or **Cron expression**.
 - **Stop time** (optional): pauses the schedule's running jobs at that time of day.
-- **Job priority**, and for a whole library **Processing order** (Previews, loudness and voice activity) and the same media filters as
-  **Start new job**.
+- **Priority** (see [Letting new imports jump the queue](#letting-new-imports-jump-the-queue)), and for a whole library
+  **Processing order** (Previews, loudness and voice activity) and the same media filters as **Start new job**.
 
 #### Built-in jobs
 
