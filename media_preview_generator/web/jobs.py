@@ -2728,10 +2728,10 @@ class JobManager:
     def cancel_job_if_active(self, job_id: str) -> tuple[Job | None, str | None]:
         """Cancel a job only if it is still PENDING or RUNNING, deciding under the manager lock.
 
-        Used by the bulk-cancel route so a job that finished after the caller
-        looked at it gets no cancellation flag or "Cancellation requested by
-        user" log line. Otherwise it behaves like the row Cancel button,
-        including cancelling a retry-chain head's pending or running retries.
+        What the Cancel button does, for one job or several. A job that finished after
+        the caller looked at it gets no cancellation flag or "Cancellation requested
+        by user" log line. Cancelling a retry-chain head also cancels its pending or
+        running retries.
 
         Args:
             job_id: Id of the job to cancel.
