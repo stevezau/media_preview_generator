@@ -136,6 +136,10 @@ class TestEmbyishSearchBoyRegressionMatrix:
 
             results = server.search_items("the boys s01e01", limit=20)
 
+        req.assert_called_once()
+        assert req.call_args.args == ("GET", "/Shows/series-the-boys/Episodes")
+        assert req.call_args.kwargs["params"]["Season"] == "1"
+
         ids = [r.id for r in results]
         # The ONLY result must be S01E01 — the noise is filtered out and
         # S01E02 didn't match the episode index.
@@ -261,6 +265,9 @@ class TestEmbyishSearchPreviewInspectorBugFix:
             req.return_value = ep_resp
 
             results = server.search_items("The Neighbourhood S01E08", limit=20)
+
+        # The app filters rows by episode only, so the season has to be asked for.
+        assert req.call_args.kwargs["params"]["Season"] == "1"
 
         ids = [r.id for r in results]
         assert "ep-s01e08" in ids, f"S01E08 must be returned, got {ids}"
@@ -607,24 +614,25 @@ class TestPlexSearchBoyRegression:
         )
         return srv
 
-    def test_the_boys_s01e01_returns_episode_via_searchHubs(self):
+    def test_episode_query_on_a_show_hit_asks_that_show_for_the_episode(self):
         server = self._plex_server()
 
-        # plexapi stubs — searchHubs returns mixed Show/Movie items.
+        # plexapi stubs: plex.search returns mixed Show/Movie items.
         the_boys_show = MagicMock()
         the_boys_show.title = "The Boys"
         the_boys_show.METADATA_TYPE = "show"
         the_boys_show.type = "show"
         # The episode the show.episode() lookup returns.
-        s01e01 = MagicMock()
-        s01e01.METADATA_TYPE = "episode"
-        s01e01.type = "episode"
-        s01e01.title = "The Name of the Game"
-        s01e01.parentIndex = 1
-        s01e01.index = 1
-        s01e01.grandparentTitle = "The Boys"
-        s01e01.ratingKey = 999
-        the_boys_show.episode = MagicMock(return_value=s01e01)
+        s02e03 = MagicMock()
+        s02e03.METADATA_TYPE = "episode"
+        s02e03.type = "episode"
+        s02e03.title = "The Name of the Game"
+        s02e03.parentIndex = 2
+        s02e03.index = 3
+        s02e03.seasonEpisode = "s02e03"
+        s02e03.grandparentTitle = "The Boys"
+        s02e03.ratingKey = 999
+        the_boys_show.episode = MagicMock(return_value=s02e03)
 
         wonder_boys = MagicMock()
         wonder_boys.title = "Wonder Boys"
@@ -639,24 +647,16 @@ class TestPlexSearchBoyRegression:
             patch.object(type(server), "_connect", return_value=plex_mock),
             patch(
                 "media_preview_generator.plex_client._extract_item_locations",
-                return_value=["/data/TV/The Boys/Season 01/The Boys S01E01.mkv"],
+                return_value=["/data/TV/The Boys/Season 02/The Boys S02E03.mkv"],
             ),
         ):
-            results = server.search_items("the boys s01e01", limit=20)
+            results = server.search_items("the boys s02e03", limit=20)
 
-        # The Boys S01E01 must be the top result.
-        assert results, "Expected at least one result"
-        assert results[0].title.startswith("The Boys") or "Name of the Game" in results[0].title
-        assert results[0].remote_path.endswith("S01E01.mkv")
-        # Wonder Boys must NOT be in the result list — it's a Movie
-        # candidate when the query carries S##E##, so the ranker
-        # multiplies its score by 0.5 (0.2 token-only score → 0.1, well
-        # below the 0.3 floor).
-        ids = [(r.id, r.title) for r in results]
-        for _id, title in ids:
-            assert title != "Wonder Boys", (
-                f"Wonder Boys should be filtered out by the rank pass for an S01E01 query — got {ids!r}"
-            )
+        # Two different numbers, so swapping season and episode shows.
+        the_boys_show.episode.assert_called_once_with(season=2, episode=3)
+        # Wonder Boys is a movie, so the ranker drops it for an S##E## query.
+        assert [(r.id, r.title) for r in results] == [("999", "The Boys S02E03")]
+        assert results[0].remote_path == "/data/TV/The Boys/Season 02/The Boys S02E03.mkv"
 
     def test_empty_query_returns_empty_without_connecting(self):
         server = self._plex_server()
