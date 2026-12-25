@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shutil
+import time
 import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import replace
@@ -115,6 +116,26 @@ def test_partial_failure_keeps_success_and_retries_only_failed_chapter(plan, con
     assert run.call_count == 1
     assert run.call_args.args[1] == 1000
     assert set(register.call_args.args[2]) == {1, 2}
+
+
+def test_what_a_killed_run_left_in_the_chapters_folder_is_removed(plan, config, extraction, monkeypatch):
+    plan.folder.mkdir()
+    frame_temp = plan.folder / ".mpg-chapter-ab12_xyz"
+    frame_temp.mkdir()
+    (frame_temp / "frame.jpg").write_bytes(b"partial")
+    manifest_temp = plan.folder / ".mpg-chapters-cd34_uvw.json"
+    manifest_temp.write_bytes(b"{")
+    look_alikes = [".mpg-chapter-notes", ".mpg-chapters-cd34_uvw.json.bak", "chapter9.jpg"]
+    for name in look_alikes:
+        (plan.folder / name).write_bytes(b"keep")
+    # An hour on: a folder's change time can't be set back from a test.
+    later = SimpleNamespace(time=lambda: time.time() + 3700)
+    monkeypatch.setattr("media_preview_generator.output.temp_files.time", later)
+
+    chapters.publish_chapters(plan, config)
+
+    assert not frame_temp.exists() and not manifest_temp.exists()
+    assert all((plan.folder / name).exists() for name in look_alikes)
 
 
 def test_registration_retry_reuses_images(plan, config, extraction):

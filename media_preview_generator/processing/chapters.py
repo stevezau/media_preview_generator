@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import tempfile
 import threading
 from collections.abc import Callable
@@ -30,6 +31,7 @@ from ..output.plex_hash import (
     get_source_fingerprint,
     same_source,
 )
+from ..output.temp_files import remove_stale_temps
 from ..results_versions.registry import CHAPTER_THUMBNAILS_VERSION
 from .chapter_recovery import CHAPTER_IMAGE_WIDTH, inspect_seek_index, recover_bif_frame
 from .ffmpeg_runner import (
@@ -59,6 +61,12 @@ if TYPE_CHECKING:
     from ..servers.plex_chapters import Chapter, ChapterTarget
 
 _QUALITY = 4
+# The temp folder each frame is extracted into and the temp file the manifest is written through, both in the bundle's
+# Chapters folder, with the eight characters ``tempfile`` adds.
+_FRAME_TEMP_PREFIX = ".mpg-chapter-"
+_MANIFEST_TEMP_PREFIX = ".mpg-chapters-"
+_FRAME_TEMP_NAME = re.compile(re.escape(_FRAME_TEMP_PREFIX) + r"[a-z0-9_]{8}")
+_MANIFEST_TEMP_NAME = re.compile(re.escape(_MANIFEST_TEMP_PREFIX) + r"[a-z0-9_]{8}\.json")
 # How close to the reported end a chapter with no frame counts as past the last one: MediaInfo's video duration ran
 # 1.4 s past the last frame on a Blu-ray rip.
 _END_SLACK_MS = 2000
@@ -680,7 +688,7 @@ def _write_manifest(
 
 
 def _replace_manifest(plan: ChapterPlan, payload: dict) -> None:
-    fd, name = tempfile.mkstemp(prefix=".mpg-chapters-", suffix=".json", dir=plan.folder)
+    fd, name = tempfile.mkstemp(prefix=_MANIFEST_TEMP_PREFIX, suffix=".json", dir=plan.folder)
     try:
         with os.fdopen(fd, "w") as output:
             json.dump(payload, output, separators=(",", ":"))
@@ -689,6 +697,12 @@ def _replace_manifest(plan: ChapterPlan, payload: dict) -> None:
         os.replace(name, plan.manifest_path)
     finally:
         Path(name).unlink(missing_ok=True)
+
+
+def _remove_interrupted_write_temps(folder: Path) -> None:
+    """Remove what a killed run left in the Chapters folder; nothing else ever does. Called under the folder's lock."""
+    for leftover in remove_stale_temps(folder, files=_MANIFEST_TEMP_NAME.fullmatch, folders=_FRAME_TEMP_NAME.fullmatch):
+        logger.info("Removed {}, left by an interrupted chapter thumbnail write", leftover)
 
 
 def _source_duration_ms(media_info: Any) -> float:
@@ -968,6 +982,7 @@ def publish_chapters(
         report("preparing")
         _check_source(plan)
         plan.folder.mkdir(parents=True, exist_ok=True)
+        _remove_interrupted_write_temps(plan.folder)
         images = {} if regenerate else _fresh_images(plan)
         processed = len(images)
         if regenerate:
@@ -1013,7 +1028,7 @@ def publish_chapters(
                     duration_ms = _source_duration_ms(media_info)
                     if 0 < duration_ms and chapter.start_ms > duration_ms + _ROUNDING_MARGIN_MS:
                         raise _past_end_error(chapter.start_ms, duration_ms)
-                with tempfile.TemporaryDirectory(prefix=".mpg-chapter-", dir=plan.folder) as temp:
+                with tempfile.TemporaryDirectory(prefix=_FRAME_TEMP_PREFIX, dir=plan.folder) as temp:
                     staged = Path(temp) / "frame.jpg"
                     recovery, seek_failure = _extract_or_recover(
                         plan,
