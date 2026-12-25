@@ -260,9 +260,7 @@ def read_blob_part_ids(db: GuardedVoiceDb | RemoteVoiceDb, *, deadline: float) -
     return db.blob_part_ids(deadline=deadline)
 
 
-def read_voice_parts(
-    db: GuardedVoiceDb | RemoteVoiceDb, plex_paths: list[str], *, deadline: float
-) -> tuple[list[VoicePart], bool]:
+def read_voice_parts(db: GuardedVoiceDb | RemoteVoiceDb, plex_paths: list[str], *, deadline: float) -> list[VoicePart]:
     """``plex_db.read_parts`` on a local database or through the node."""
     return db.read_parts(plex_paths, deadline=deadline)
 

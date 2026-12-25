@@ -36,12 +36,10 @@ from ..markers.publishers.plex_db import (
     NEWER_PLEX_HINT,
     WORKER_BUSY_TIMEOUT_S,
     LocalPlexDb,
-    _db_lock,
-    _same_extra_data,
-    _thread_state,
     decode_extra_data,
     encode_extra_data,
     publish_error_from_sqlite,
+    same_extra_data,
 )
 from . import blob as voice_blob
 from .tracks import AudioTrack
@@ -478,7 +476,7 @@ def _swap_blob(blobs: sqlite3.Connection, db: LocalVoiceDb, part_id: int, blob: 
     Raises:
         DatabaseBusyError: Plex kept ``blobs.db``'s write lock past ``deadline``; nothing was changed.
     """
-    db._begin_write(blobs, deadline)
+    db.blobs.locked_begin_write(blobs, deadline)
     try:
         previous = _blob_row(blobs, part_id)
         blobs.execute(
@@ -504,7 +502,7 @@ def _restore_blob(
     """Put the replaced blob row back, or delete ours when there was none. Runs on the open ``blobs.db`` connection
     with no new checks. A failure is logged, not raised: the error that made the write fail is the one to report."""
     try:
-        db._begin_write(blobs, time.monotonic() + WORKER_BUSY_TIMEOUT_S)
+        db.blobs.locked_begin_write(blobs, time.monotonic() + WORKER_BUSY_TIMEOUT_S)
         try:
             now = _blob_row(blobs, part_id)
             if now is not None and now[1] == ours:
@@ -543,18 +541,7 @@ def _merged_extra_data(conn: sqlite3.Connection, part_id: int) -> str | None:
     if ERROR_FIELD in fields:
         fields[ERROR_FIELD] = "0"
     after = encode_extra_data(fields, url_form=url_form)
-    return None if _same_extra_data(before, after) else after
-
-
-def _begin_library_write(db: LocalVoiceDb, library: sqlite3.Connection, deadline: float) -> None:
-    """``BEGIN IMMEDIATE`` on the library, with the library's process lock (not ``blobs.db``'s, opened after it) as the
-    one marked waiting for Plex, so another task's busy message names Plex."""
-    held_before = getattr(_thread_state, "holding", None)
-    _thread_state.holding = _db_lock(db._path() or "")  # the library is open, so its path is known
-    try:
-        db._begin_write(library, deadline)
-    finally:
-        _thread_state.holding = held_before
+    return None if same_extra_data(before, after) else after
 
 
 def _write_both(
@@ -574,7 +561,7 @@ def _write_both(
     out to be done already."""
     check_schema(library)
     check_blobs_schema(blobs)
-    _begin_library_write(db, library, deadline)
+    db.locked_begin_write(library, deadline)
     try:
         if source is not None:
             source.verify()

@@ -23,10 +23,10 @@ from ..markers.publishers.base import Capability, PublishError
 from ..markers.publishers.plex_db import (
     NEWER_PLEX_HINT,
     LocalPlexDb,
-    _same_extra_data,
     decode_extra_data,
     encode_extra_data,
     publish_error_from_sqlite,
+    same_extra_data,
 )
 from .analyze import ANALYSIS_VERSION, LoudnessError, ln_fields
 
@@ -467,7 +467,7 @@ def write_stream(
     try:
         with db._database(read_only=False, deadline=deadline) as conn:
             check_schema(conn)
-            db._begin_write(conn, deadline)
+            db.locked_begin_write(conn, deadline)
             try:
                 if source is not None:
                     source.verify()
@@ -509,7 +509,7 @@ def write_stream(
             stored = conn.execute("SELECT extra_data FROM media_streams WHERE id = ?", (stream_id,)).fetchone()
     except sqlite3.Error as exc:
         raise _database_error(exc, committed) from exc
-    if stored is None or not _same_extra_data(stored[0], after):
+    if stored is None or not same_extra_data(stored[0], after):
         raise WrittenUnconfirmed(f"Plex's audio stream {stream_id} doesn't show the loudness just written")
     return True
 
@@ -556,7 +556,7 @@ def mark_item(
     try:
         with db._database(read_only=False, deadline=deadline) as conn:
             check_schema(conn)
-            db._begin_write(conn, deadline)
+            db.locked_begin_write(conn, deadline)
             try:
                 if source is not None:
                     source.verify()
@@ -599,7 +599,7 @@ def mark_item(
             stored = conn.execute("SELECT extra_data FROM metadata_items WHERE id = ?", (metadata_item_id,)).fetchone()
     except sqlite3.Error as exc:
         raise _database_error(exc, committed) from exc
-    if stored is None or not _same_extra_data(stored[0], after):
+    if stored is None or not same_extra_data(stored[0], after):
         raise WrittenUnconfirmed(f"Plex's item {metadata_item_id} doesn't show the loudness mark just written")
     return True
 

@@ -30,6 +30,10 @@ from .config.limits import SETTING_INT_RANGES, VALID_LOG_LEVELS
 from .config.paths import legacy_settings_to_path_mappings, path_mapping_counts_differ
 from .config.validation import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
 from .config.worker_split import split_workers
+from .servers.legacy import legacy_plex_to_media_server
+from .setting_values import int_setting as _int_setting
+from .setting_values import list_setting as _list
+from .setting_values import text_setting as _text
 
 # -------------------------------------------------------------------------
 # Schema version — bump when adding new migrations
@@ -74,35 +78,9 @@ class _StepUnfinished(Exception):
 # A step runs before the app is up, so a value edited by hand into the wrong
 # type must never raise: the app would not start at all.
 # -------------------------------------------------------------------------
-def _int_setting(value: Any, default: int, low: int | None = None, high: int | None = None) -> int:
-    """``value`` as a whole number inside ``low``-``high``, or ``default`` when it isn't a number."""
-    if isinstance(value, bool):
-        number = default
-    else:
-        try:
-            number = int(value)
-        except (ValueError, TypeError, OverflowError):
-            number = default
-    if low is not None:
-        number = max(number, low)
-    if high is not None:
-        number = min(number, high)
-    return number
-
-
-def _text(value: Any) -> str:
-    """``value`` without surrounding spaces, or "" when it isn't text."""
-    return value.strip() if isinstance(value, str) else ""
-
-
 def _dict(value: Any) -> dict:
     """``value`` when it is an object, else an empty one."""
     return value if isinstance(value, dict) else {}
-
-
-def _list(value: Any) -> list:
-    """A copy of ``value`` when it is a list, else an empty one."""
-    return list(value) if isinstance(value, list) else []
 
 
 def stored_schema_version(sm) -> int:
@@ -1024,71 +1002,6 @@ def _migrate_to_v6(sm) -> list:
     return notes
 
 
-def _legacy_plex_to_media_server(sm, *, id_override: str | None = None) -> dict[str, Any] | None:
-    """Build a single ``media_servers`` entry from legacy ``plex_*`` keys.
-
-    Returns ``None`` when there is nothing to migrate (e.g. fresh install
-    with no Plex configured). The returned dict matches the JSON shape
-    persisted in ``settings.json`` (not a :class:`ServerConfig` instance);
-    the runtime hydrates it into the dataclass at load time.
-
-    Used by the v7 migration (a fresh UUID, unless a restore passes the live server's id) and by
-    runtime callers like :meth:`ServerRegistry.from_legacy_config` (which
-    passes the stable slug ``"plex-default"`` because the synthesised
-    stub is built repeatedly per request and the id must stay identical
-    between calls so dispatch lookups don't drift).
-    """
-    plex_url = _text(sm.get("plex_url"))
-    plex_token = _text(sm.get("plex_token"))
-    if not plex_url and not plex_token:
-        # Nothing to migrate; fresh install will add servers via the UI.
-        return None
-
-    selected_libraries = sm.get("plex_libraries") or sm.get("selected_libraries") or []
-    selected_library_ids = sm.get("plex_library_ids") or []
-    libraries: list[dict[str, Any]] = []
-    if isinstance(selected_library_ids, list) and selected_library_ids:
-        for lib_id in selected_library_ids:
-            libraries.append(
-                {
-                    "id": str(lib_id),
-                    "name": str(lib_id),
-                    "remote_paths": [],
-                    "enabled": True,
-                }
-            )
-    elif isinstance(selected_libraries, list):
-        for name in selected_libraries:
-            libraries.append(
-                {
-                    "id": str(name),
-                    "name": str(name),
-                    "remote_paths": [],
-                    "enabled": True,
-                }
-            )
-
-    auth: dict[str, Any] = {"method": "token", "token": plex_token} if plex_token else {}
-
-    return {
-        "id": id_override or uuid.uuid4().hex,
-        "type": "plex",
-        "name": "Plex",
-        "enabled": True,
-        "url": plex_url,
-        "auth": auth,
-        "verify_ssl": bool(sm.get("plex_verify_ssl", True)),
-        "timeout": _int_setting(sm.get("plex_timeout") or 60, 60),
-        "libraries": libraries,
-        "path_mappings": _list(sm.get("path_mappings")),
-        "output": {
-            "adapter": "plex_bundle",
-            "plex_config_folder": sm.get("plex_config_folder") or "",
-            "frame_interval": _int_setting(sm.get("plex_bif_frame_interval") or sm.get("thumbnail_interval") or 10, 10),
-        },
-    }
-
-
 def _migrate_to_v7(sm, *, id_override: str | None = None) -> list:
     """Add a ``media_servers`` array synthesised from legacy ``plex_*`` keys.
 
@@ -1108,7 +1021,7 @@ def _migrate_to_v7(sm, *, id_override: str | None = None) -> list:
         return notes
 
     webhook_keys = [key for key in ("plex_webhook_public_url", "plex_webhook_enabled") if sm.get(key) is not None]
-    entry = _legacy_plex_to_media_server(sm, id_override=id_override)
+    entry = legacy_plex_to_media_server(sm, id_override=id_override)
     if entry is None:
         # Fresh install: write an empty list so callers can rely on the key
         # always being present.
