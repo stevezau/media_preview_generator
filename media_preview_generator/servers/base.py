@@ -585,7 +585,7 @@ class MediaServer(ABC):
                 for candidate in expand_path_mapping_candidates(remote_path, self.path_mappings):
                     try:
                         requested = self._trigger_path_refresh(candidate) or requested
-                    except NO_ANSWER_ERRORS:
+                    except (*NO_ANSWER_ERRORS, ServerNoAnswerError):
                         raise
                     except Exception as exc:
                         logger.warning("Scan-nudge failed on {} for {}: {}", self.name, candidate, exc)
@@ -593,11 +593,11 @@ class MediaServer(ABC):
             if item_id:
                 try:
                     self._trigger_item_refresh(item_id)
-                except NO_ANSWER_ERRORS:
+                except (*NO_ANSWER_ERRORS, ServerNoAnswerError):
                     raise
                 except Exception as exc:
                     logger.warning("Item refresh failed on {} for item {}: {}", self.name, item_id, exc)
-        except NO_ANSWER_ERRORS as exc:
+        except (*NO_ANSWER_ERRORS, ServerNoAnswerError) as exc:
             logger.warning(
                 "{} didn't answer, so it was sent nothing more about {}: {}",
                 self.name,
@@ -650,7 +650,7 @@ class MediaServer(ABC):
                     continue
                 try:
                     self._trigger_path_deleted(candidate)
-                except NO_ANSWER_ERRORS:
+                except (*NO_ANSWER_ERRORS, ServerNoAnswerError):
                     raise
                 except Exception as exc:
                     logger.warning("Deleted-path nudge failed on {} for {}: {}", self.name, candidate, exc)

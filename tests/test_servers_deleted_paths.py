@@ -16,7 +16,9 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
+from media_preview_generator.servers.base import ServerNoAnswerError
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from tests.helpers.media_servers import emby_server, jellyfin_server, plex_server
@@ -226,3 +228,20 @@ class TestPlexDeletedPaths:
 
         scan.assert_called_once()
         assert scan.call_args.kwargs["unresolved_paths"] == ["/movies/X/NEW.mkv"]
+
+
+def test_a_jellyfin_silent_a_moment_ago_is_sent_no_deletion_and_keeps_it_for_later():
+    """Nothing is sent, and the path isn't marked as announced, so a later file of the job can still report it."""
+    jelly = _jelly()
+    with patch.object(JellyfinServer, "_request", side_effect=requests.Timeout("slow")):
+        with pytest.raises(ServerNoAnswerError):
+            jelly._trigger_path_refresh("/movies/X/OTHER.mkv")
+
+    with patch.object(JellyfinServer, "_request", return_value=_ok()) as req:
+        jelly.trigger_refresh(item_id=None, remote_path="/movies/X/NEW.mkv", deleted_paths=["/movies/X/OLD.mkv"])
+        req.assert_not_called()
+
+        jelly.forget_silence()
+        jelly.trigger_refresh(item_id=None, remote_path=None, deleted_paths=["/movies/X/OLD.mkv"])
+
+    assert req.call_args.kwargs["json_body"] == {"Updates": [{"Path": "/movies/X/OLD.mkv", "UpdateType": "Deleted"}]}
