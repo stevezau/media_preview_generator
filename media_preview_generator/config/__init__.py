@@ -154,14 +154,10 @@ class Config:
     # upgrade victim used. None = no upgrade signal; cleanup falls back
     # to its post-publish neighbor sweep only.
     webhook_deleted_paths: list[str] | None = None
-    # A Regenerate job's retry: the files its chain already regenerated, which only wait on a server indexing them or
-    # on Plex chapters. They aren't regenerated again (see ``jobs.worker.resolve_per_item_regenerate``).
-    regenerated_paths: frozenset[str] | None = None
-    # The same retry, for a file that failed on some servers only: per path, the servers it failed on. Only their
-    # previews are made again; the others keep theirs.
-    regenerate_only_on: dict[str, frozenset[str]] | None = None
-    # Files a retry lists whose preview a server hasn't registered yet: they keep waiting until it has.
-    awaiting_registration: frozenset[str] = frozenset()
+    # A retry: per file, the servers that aren't finished with it, each with its status from the last attempt. Those
+    # waiting to register a preview keep waiting, and a Regenerate job regenerates only on the servers that got none
+    # (see ``jobs.worker.resolve_per_item_regenerate``). A file that isn't listed has no server's result to go by.
+    retry_owed: dict[str, dict[str, str]] = field(default_factory=dict)
     # The features (results_versions.registry.REDO_SCOPE_KEYS) whose results an earlier version made that this job
     # redoes, and when previews' version was last bumped (epoch seconds; a Plex bundle older than it, bar clock skew, is
     # older).

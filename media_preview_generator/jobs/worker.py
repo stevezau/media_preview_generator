@@ -32,6 +32,7 @@ from ..processing.generator import (
     failure_scope,
     gpu_fallback_advice,
 )
+from ..processing.retry_queue import SAVED_PREVIEW_STATUSES
 from ..processing.types import ProcessableItem
 from ..shutdown import is_shutting_down
 from ..utils import JOB_CONTINUES, JOB_LOG_SKIP, log_failure, redact_secrets, redacted_traceback
@@ -171,12 +172,10 @@ def resolve_per_item_regenerate(config: Config, item: ProcessableItem) -> bool |
     """Decide whether a dispatch regenerates this item's previews.
 
     Shared by the processing path and the dispatcher's checking stage, like
-    :func:`resolve_per_item_pin`. A Regenerate job regenerates every file,
-    except the ones its retry chain already regenerated
-    (``config.regenerated_paths``): those only wait on a server indexing them
-    or on Plex chapters, so each retry checks them like a normal run instead of
-    re-running FFmpeg on them. A file that failed on some servers only is
-    regenerated on those (``config.regenerate_only_on``).
+    :func:`resolve_per_item_pin`. A Regenerate job regenerates every file. Its
+    retry goes by ``config.retry_owed``: a file listed there is regenerated
+    only on the servers that got no preview, and one no server is missing is
+    checked like a normal run instead of re-running FFmpeg on it.
 
     Args:
         config: The job's Config.
@@ -187,9 +186,10 @@ def resolve_per_item_regenerate(config: Config, item: ProcessableItem) -> bool |
     """
     if not config.regenerate_thumbnails:
         return False
-    if item.canonical_path in (config.regenerated_paths or ()):
-        return False
-    return (config.regenerate_only_on or {}).get(item.canonical_path) or True
+    owed = config.retry_owed.get(item.canonical_path)
+    if owed is None:
+        return True
+    return frozenset(server_id for server_id, status in owed.items() if status not in SAVED_PREVIEW_STATUSES) or False
 
 
 def _extracted_frames(ms_result: "MultiServerResult") -> bool:

@@ -57,6 +57,13 @@ _REFRESH_IF_CHANGED_TIMEOUT_S = 120
 # No answer is remembered only as long as a ping can take: a hung server then holds a job up at most half the time,
 # and one that comes back is seen within seconds.
 _UNANSWERED_TTL_S = 10.0
+# A server that accepts connections and never answers costs a full timeout per request, on threads all jobs share. After
+# this many timed out in a row it isn't asked about files for this long, which is no longer than the shortest wait
+# before a retry. Process-wide, as above. Keyed by server URL: (timed out in a row, when the last one did, why).
+_HUNG_AFTER_TIMEOUTS = 2
+_HUNG_PAUSE_S = 30.0
+_timeouts_lock = threading.Lock()
+_timeouts: dict[str, tuple[int, float, str]] = {}
 _SCAN_EXTRACTION_FLAG = "ExtractTrickplayImagesDuringLibraryScan"
 # How Jellyfin finds previews without the Bridge plugin; every Setup Health text about it follows this. Seen on
 # Jellyfin 10.11: a scan adopts them only for a new video and only with scan-time extraction on (TrickplayProvider),
@@ -175,8 +182,30 @@ class JellyfinServer(EmbyishHealthClient):
         """
         return not bool((self._config.output or {}).get("save_with_media", True))
 
+    def _request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
+        key = (self._config.url or "").rstrip("/")
+        try:
+            response = super()._request(method, path, **kwargs)
+        except requests.Timeout as exc:
+            with _timeouts_lock:
+                count = _timeouts[key][0] if key in _timeouts else 0
+                _timeouts[key] = (count + 1, _monotonic(), redact_secrets(f"{type(exc).__name__}: {exc}")[:200])
+            raise
+        with _timeouts_lock:
+            _timeouts.pop(key, None)
+        return response
+
+    def _hung(self) -> str | None:
+        """Why the server isn't being asked about files just now: its last requests all timed out; else None."""
+        last = _timeouts.get((self._config.url or "").rstrip("/"))
+        if last is not None and last[0] >= _HUNG_AFTER_TIMEOUTS and _monotonic() - last[1] < _HUNG_PAUSE_S:
+            return last[2]
+        return None
+
     def _silent_lately(self) -> str | None:
-        """Why the last request got no answer, while that is recent enough to still hold; else None."""
+        """Why no request is worth sending: the server is hung, or the last request got no answer a moment ago."""
+        if hung := self._hung():
+            return hung
         # Read once: every worker shares this object, and another one may forget the silence at any moment.
         last = self._no_answer
         if last is not None and _monotonic() - last[0] < _UNANSWERED_TTL_S:
@@ -254,8 +283,10 @@ class JellyfinServer(EmbyishHealthClient):
         plugin isn't installed; any other refusal is logged as a warning.
 
         Sent even to a server that was silent a moment ago: the answer to this request is what says whether the
-        preview is registered.
+        preview is registered. Not to one whose requests keep timing out.
         """
+        if self._hung():
+            return False
         # The plugin looks for the tiles where these say before it registers them, so they must be what
         # JellyfinTrickplayAdapter wrote with: width, interval and whether they sit beside the media.
         geometry = self._adapter_geometry()
@@ -342,6 +373,8 @@ class JellyfinServer(EmbyishHealthClient):
             item_id: Jellyfin item id.
             canonical_path: The file's path, for the job log.
         """
+        if self._hung():
+            return
         quoted_id = urllib.parse.quote(str(item_id), safe="")
         try:
             resp = self._request(

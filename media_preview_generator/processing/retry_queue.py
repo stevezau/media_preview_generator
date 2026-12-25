@@ -89,6 +89,9 @@ PENDING_PUBLISHER_STATUSES: frozenset[str] = frozenset(
 
 CHAPTER_PUBLISHER_STATUSES = frozenset({"published_pending_chapters", "published_chapters_failed"})
 
+#: A server with one of these has the file's preview saved, so a retry never makes it again.
+SAVED_PREVIEW_STATUSES = CHAPTER_PUBLISHER_STATUSES | {"published_pending_registration"}
+
 
 def publisher_needs_retry(row: dict) -> bool:
     """Read retry eligibility separately from a chapter's displayed result.

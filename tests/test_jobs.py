@@ -168,6 +168,17 @@ class TestLogRetentionEnforcement:
         assert jm.get_job(jobs["recent"].id) is not None
         assert os.path.isfile(os.path.join(logs, f"{jobs['recent'].id}.log"))
 
+    def test_a_hand_edited_boolean_doesnt_cut_the_history_to_one_day(self, config_dir):
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="Two days old")
+        jm.complete_job(job.id)
+        jm._jobs[job.id].completed_at = (datetime.now(UTC) - timedelta(days=2)).isoformat()
+
+        with keep_history_days(True):
+            jm._enforce_log_retention()
+
+        assert jm.get_job(job.id) is not None
+
     def test_enforce_retention_keeps_30_days_when_the_settings_cannot_be_read(self, config_dir):
         jm = JobManager(config_dir=config_dir)
         jobs = {}

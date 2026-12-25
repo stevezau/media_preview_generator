@@ -117,9 +117,9 @@ RETRY_STATE_CONFIG_KEYS: tuple[str, ...] = (
     "scheduled_at",
     *RUNNER_STATE_CONFIG_KEYS,
     "file_counts_from_retry",
+    "retry_owed",
+    # Stored by retries that earlier versions queued.
     "regenerated_paths",
-    "regenerate_only_on",
-    "awaiting_registration",
     "files_sealed",
     "force_fire_now",
     "slot_wait_since",

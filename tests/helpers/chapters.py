@@ -29,7 +29,13 @@ def existing_bif(plan, registry) -> Path:
 def make_chapter_config():
     """The ``chapter_config`` fixture."""
     return SimpleNamespace(
-        tonemap_algorithm="hable", ffmpeg_threads=2, thumbnail_quality=2, ffmpeg_path="ffmpeg", log_level="INFO"
+        tonemap_algorithm="hable",
+        ffmpeg_threads=2,
+        thumbnail_quality=2,
+        ffmpeg_path="ffmpeg",
+        log_level="INFO",
+        regenerate_thumbnails=False,
+        retry_owed={},
     )
 
 

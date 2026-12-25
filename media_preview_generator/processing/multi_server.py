@@ -92,6 +92,7 @@ from .generator import (
     working_folder_failure,
 )
 from .plex_refresh import enqueue_plex_refresh, plex_refresh_asked, wait_for_plex_refresh
+from .retry_queue import CHAPTER_PUBLISHER_STATUSES
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1420,7 +1421,7 @@ def _already_current_result(
         elif item_id is None:
             why = "hasn't indexed the file yet"
         else:
-            why = "didn't answer when asked to add it"
+            why = "couldn't add it yet"
         message = f"{server.name} already has this preview but {why}. It will be retried."
     else:
         status = PublisherStatus.SKIPPED_OUTPUT_EXISTS
@@ -1601,7 +1602,7 @@ def _publish_one(
         if lookup_error and item_id is None:
             message = f"Preview saved. Couldn't ask {server.name} for the file ({lookup_error}), so it will be added on a retry"
         elif item_id is not None:
-            message = f"Preview saved. {server.name} didn't answer, so it will be added on a retry"
+            message = f"Preview saved. {server.name} couldn't add it yet, so it will be added on a retry"
         else:
             message = f"Preview saved, waiting for {server.name} to index the file so it can be added (will retry)"
         return PublisherResult(
@@ -1750,6 +1751,13 @@ def _process_canonical_path_previews(
         canonical_path,
         ", ".join(f"{srv.name}" for srv, _adapter, _hint in publishers),
     )
+
+    # Read before the file can be found on another disk: a retry lists the path the job was given.
+    waiting_servers = {
+        server_id
+        for server_id, status in config.retry_owed.get(canonical_path, {}).items()
+        if status == PublisherStatus.PUBLISHED_PENDING_REGISTRATION.value
+    }
 
     if source_fingerprint is None and not os.path.isfile(canonical_path):
         # Issue #266 — a folder (TV series root, season dir) reached the
@@ -1951,10 +1959,13 @@ def _process_canonical_path_previews(
             phase_callback(text)
 
     # A retry of a preview that waits to be registered: another file's unanswered request mustn't cost it this attempt.
-    awaiting_registration = canonical_path in config.awaiting_registration
-    if awaiting_registration:
-        for server, _adapter, _hint in publishers:
+    for server, _adapter, hint in publishers:
+        if server.id in waiting_servers:
             server.forget_silence()
+            # On its first refresh of a file replaced under the same name, Jellyfin drops the item's trickplay. Have
+            # that happen before the tiles are looked for, or it takes away what is registered below.
+            if item_id := resolve_item_id(server, hint):
+                server.refresh_if_file_changed(item_id, canonical_path)
 
     # Servers whose preview an earlier version made, when this job redoes older previews. Only these are rewritten:
     # another server's current preview (and its ``.meta``) stays as it is.
@@ -2041,7 +2052,7 @@ def _process_canonical_path_previews(
                         canonical_path,
                         deleted_paths,
                         lookup_errors.get(server.id),
-                        awaiting_registration,
+                        server.id in waiting_servers,
                     )
                 )
             # An upgrade webhook with deletedFiles[] can arrive for a file whose new outputs are
@@ -2396,7 +2407,7 @@ def _process_canonical_path_previews(
                 frame_source=upstream_frame_source,
                 deleted_paths=deleted_paths,
                 lookup_error=lookup_errors.get(server.id),
-                awaiting_registration=awaiting_registration,
+                awaiting_registration=server.id in waiting_servers,
             )
             # One line per server, naming the file, so "which server got it?" can be read off the log.
             log_fn = logger.info
@@ -2522,6 +2533,13 @@ def process_canonical_path(
         publish_chapters,
     )
 
+    # A Regenerate retry also remakes the chapter thumbnails a server still owes, whose old ones would look finished.
+    owed = config.retry_owed.get(canonical_path, {}) if config.regenerate_thumbnails else {}
+    owed_chapters = {server_id for server_id, status in owed.items() if status in CHAPTER_PUBLISHER_STATUSES}
+
+    def remakes_chapters(server_id: str) -> bool:
+        return server_id in owed_chapters or _regenerates(regenerate, server_id)
+
     # Per server: the job's (Plex item id, plan), or one per item when the job names none and the file is several.
     plans: dict[str, list[tuple[int | None, ChapterPlan]]] = {}
     planning_failures = {}
@@ -2555,7 +2573,7 @@ def process_canonical_path(
                 item_id_hint=item_id,
                 cancel_check=cancel_check,
                 trust_server_hash=_is_bulk_scan(source, config),
-                regenerate=_regenerates(regenerate, server.id),
+                regenerate=remakes_chapters(server.id),
                 source_fingerprint=fingerprint,
                 reuse_recent_checks=True,
             )
@@ -2614,7 +2632,7 @@ def process_canonical_path(
         preparing_chapters()
     redo_chapters_older = "chapter_thumbnails" in getattr(config, "redo_older", ())
     needs_chapters = any(
-        chapter_work_needed(plan, regenerate=_regenerates(regenerate, server_id), redo_older=redo_chapters_older)
+        chapter_work_needed(plan, regenerate=remakes_chapters(server_id), redo_older=redo_chapters_older)
         for server_id, item_plans in plans.items()
         for _item_id, plan in item_plans
     )
@@ -2656,7 +2674,7 @@ def process_canonical_path(
                 item_id_hint=item_id,
                 cancel_check=cancel_check,
                 trust_server_hash=_is_bulk_scan(source, config),
-                regenerate=_regenerates(regenerate, server_id),
+                regenerate=remakes_chapters(server_id),
             )
 
         published = []
@@ -2673,7 +2691,7 @@ def process_canonical_path(
                 published.append((chapter_failure(exc), False))
                 continue
             for _each, fresh_plan in fresh:
-                forced = _regenerates(regenerate, server_id) and not regenerated
+                forced = remakes_chapters(server_id) and not regenerated
                 # Items sharing a folder see its manifest at the new version once the first one has redone it.
                 redo = forced or (redo_chapters_older and chapters_older(fresh_plan))
                 try:
