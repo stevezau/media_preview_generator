@@ -24,6 +24,7 @@ from media_preview_generator.config import (
     normalize_path_mappings,
     path_to_canonical_local,
     plex_path_to_local,
+    resolve_frame_interval,
     split_library_selectors,
     thread_totals_from_ui_settings,
     validate_processing_thread_totals,
@@ -34,6 +35,7 @@ from media_preview_generator.config.validation import (
     get_setting,
     plex_folder_layout,
 )
+from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
 
 
@@ -1282,6 +1284,56 @@ class TestThumbnailIntervalAlias:
         cfg.thumbnail_interval = "12"  # type: ignore[assignment]
         assert cfg.plex_bif_frame_interval == 12
         assert isinstance(cfg.plex_bif_frame_interval, int)
+
+
+class TestResolveFrameInterval:
+    """Tests for ``config.resolve_frame_interval``, the read-side fallback.
+
+    Lookup order under test:
+      1. ``server_output["frame_interval"]`` -- per-server override wins when set.
+      2. The global ``thumbnail_interval`` from the SettingsManager singleton.
+      3. The documented 10s default.
+
+    The fallback keeps the frame spacing written into a preview file equal to the spacing FFmpeg extracted at when a
+    server entry has no ``output.frame_interval``.
+    """
+
+    def test_returns_per_server_value_when_set(self):
+        get_settings_manager().update({"thumbnail_interval": 5})  # global is 5
+
+        # Per-server explicitly set to 3 -- wins over global.
+        assert resolve_frame_interval({"frame_interval": 3}) == 3
+
+    def test_falls_back_to_global_when_per_server_missing(self):
+        get_settings_manager().update({"thumbnail_interval": 7})
+
+        # Output dict has no frame_interval key -- must use global, not 10.
+        assert resolve_frame_interval({"adapter": "jellyfin_trickplay"}) == 7
+
+    def test_falls_back_to_global_when_output_is_none(self):
+        get_settings_manager().update({"thumbnail_interval": 4})
+
+        assert resolve_frame_interval(None) == 4
+
+    def test_rejects_non_int_per_server_value(self):
+        """A garbage frame_interval (e.g. string from a hand-edit) must not poison
+        the chain; we fall through to the global instead of crashing or returning
+        a non-int."""
+        get_settings_manager().update({"thumbnail_interval": 6})
+
+        assert resolve_frame_interval({"frame_interval": "not-a-number"}) == 6
+
+    def test_rejects_zero_per_server_value(self):
+        get_settings_manager().update({"thumbnail_interval": 8})
+
+        # 0 would cause divide-by-zero in fps = 1/interval; fall through.
+        assert resolve_frame_interval({"frame_interval": 0}) == 8
+
+    def test_final_fallback_to_ten_when_nothing_set(self):
+        """No per-server override, no global setting -- documented 10s default."""
+        # A fresh SettingsManager (``_isolate_config``); .get returns None.
+        assert resolve_frame_interval({}) == 10
+        assert resolve_frame_interval(None) == 10
 
 
 class TestWorkerGroupPeakWithinLoadConfigLimits:
