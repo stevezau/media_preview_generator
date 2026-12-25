@@ -1818,7 +1818,7 @@ def _process_canonical_path_previews(
     reuse_sources, publishers = _owners_for(
         canonical_path, registry, item_id_by_server=item_id_by_server, server_id_filter=server_id_filter
     )
-    if reuse_sources and not publishers:
+    if server_id_filter and reuse_sources and not publishers:
         logger.info(
             "{} skipped: this job is limited to {}, which have no Previews library holding it. "
             "Other servers have it, but this job doesn't cover them.",
@@ -1910,7 +1910,7 @@ def _process_canonical_path_previews(
             reuse_sources, publishers = _owners_for(
                 canonical_path, registry, item_id_by_server=item_id_by_server, server_id_filter=server_id_filter
             )
-            if reuse_sources and not publishers:
+            if server_id_filter and reuse_sources and not publishers:
                 logger.info(
                     "After finding the file on another mount, the pinned server(s) {} no longer own {}. Skipping it.",
                     _pin_label(server_id_filter),
