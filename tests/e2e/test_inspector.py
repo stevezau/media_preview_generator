@@ -12,7 +12,7 @@ import re
 from urllib.parse import parse_qs, quote, urlparse
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
 
 from . import _inspector_fixtures as fx
 
@@ -93,6 +93,73 @@ class TestSearch:
         expect(authed_page.locator("#inspTitle")).to_have_text("Blood Legacy")
         expect(authed_page.locator("#inspTitleSub")).to_have_text("2024 · S01E01")
         _expect_path_param(authed_page, app_url, fx.EPISODE)
+
+    @staticmethod
+    def _serve_two_shows(page: Page, *, hold_first: bool = False) -> list[Route]:
+        """Searching "alpha" or "bravo" finds that show in the first row, with one episode of its own. With
+        ``hold_first`` the first show's episodes aren't answered; the routes to answer are returned."""
+        held: list[Route] = []
+
+        def search(route: Route) -> None:
+            name = parse_qs(urlparse(route.request.url).query)["q"][0]
+            show = {"kind": "show", "title": name, "paths": [f"/data/tv/{name}"], "servers": []}
+            route.fulfill(json={"query": name, "results": [show], "error": None})
+
+        def show(route: Route) -> None:
+            folder = route.request.post_data_json["paths"][0]
+            if hold_first and folder.endswith("alpha") and not held:
+                held.append(route)
+                return
+            route.fulfill(json=TestSearch._seasons(folder))
+
+        page.route("**/api/media/search**", search)
+        page.route("**/api/inspector/show", show)
+        return held
+
+    @staticmethod
+    def _seasons(folder: str) -> dict:
+        episode = {"path": f"{folder}/S01E01.mkv", "code": "E01", "episode": 1, "markers": {"label": ""}}
+        return {"seasons": [{"season": 1, "label": "Season 1", "episodes": [episode]}]}
+
+    @staticmethod
+    def _open_show(page: Page, name: str) -> None:
+        page.locator("#inspQuery").fill(name)
+        row = page.locator("#inspResults button.insp-row[data-kind='show']")
+        expect(row.locator(".insp-row-title")).to_have_text(name)
+        row.click()
+
+    def test_a_new_search_reads_its_own_show_in_the_same_row(self, authed_page: Page, app_url: str) -> None:
+        fx.install(authed_page)
+        self._serve_two_shows(authed_page)
+        authed_page.goto(f"{app_url}/inspector")
+        episodes = authed_page.locator(".insp-episode")
+        self._open_show(authed_page, "alpha")
+        expect(episodes).to_have_attribute("data-path", "/data/tv/alpha/S01E01.mkv")
+
+        self._open_show(authed_page, "bravo")
+
+        expect(episodes).to_have_attribute("data-path", "/data/tv/bravo/S01E01.mkv")
+
+    def test_a_show_answering_after_a_new_search_leaves_the_new_results_alone(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        fx.install(authed_page)
+        held = self._serve_two_shows(authed_page, hold_first=True)
+        authed_page.goto(f"{app_url}/inspector")
+        with authed_page.expect_request("**/api/inspector/show"):
+            self._open_show(authed_page, "alpha")
+        self._open_show(authed_page, "bravo")
+        episodes = authed_page.locator(".insp-episode")
+        expect(episodes).to_have_attribute("data-path", "/data/tv/bravo/S01E01.mkv")
+
+        with authed_page.expect_response("**/api/inspector/show"):
+            held[0].fulfill(json=self._seasons("/data/tv/alpha"))
+        # Closing and opening the row again draws what is kept for it.
+        row = authed_page.locator("#inspResults button.insp-row[data-kind='show']")
+        row.click()
+        row.click()
+
+        expect(episodes).to_have_attribute("data-path", "/data/tv/bravo/S01E01.mkv")
 
     def test_a_path_starting_with_a_slash_opens_that_file(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
