@@ -6,6 +6,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable
+from typing import IO
 
 from loguru import logger
 
@@ -94,7 +95,7 @@ def _parse_progress_speed(value: str) -> float | None:
     return speed if math.isfinite(speed) and speed > 0 else None
 
 
-def read_progress(stream, on_progress: Callable[[float, float | None], None] | None) -> None:
+def read_progress(stream: IO[bytes], on_progress: Callable[[float, float | None], None] | None) -> None:
     """Drain ffmpeg's ``-progress`` output to its end, reporting each block (``progress=`` line) once.
 
     Reading to the end matters even with no callback: an undrained pipe would block ffmpeg.
