@@ -5,10 +5,12 @@ Covers: authentication, event routing, debouncing, history endpoints,
 and the webhooks page route.
 """
 
+import base64
 import json
 import os
 from datetime import UTC
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlencode
 
 import pytest
 
@@ -1335,6 +1337,28 @@ class TestWebhookContentTypeForceParse:
         )
         assert resp.status_code == 202
         assert mock_schedule.call_count == 1
+
+
+@pytest.mark.parametrize("stored", ["hook-secret", "  hook-secret \n"], ids=["clean", "saved-with-spaces"])
+@pytest.mark.parametrize("sent", ["hook-secret", " hook-secret "], ids=["sent-clean", "sent-with-spaces"])
+@pytest.mark.parametrize("way", ["x-auth-token", "bearer", "basic", "query"])
+def test_a_secret_with_stray_space_matches_however_it_is_sent(client, stored, sent, way):
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    get_settings_manager().set("webhook_secret", stored)
+    url, headers = "/api/webhooks/radarr", {}
+    if way == "x-auth-token":
+        headers = {"X-Auth-Token": sent}
+    elif way == "bearer":
+        headers = {"Authorization": f"Bearer {sent}"}
+    elif way == "basic":
+        headers = {"Authorization": "Basic " + base64.b64encode(f"arr:{sent}".encode()).decode()}
+    else:
+        url += "?" + urlencode({"token": sent})
+
+    response = client.post(url, json={"eventType": "Test"}, headers=headers)
+
+    assert response.status_code == 200
 
 
 class TestWebhookAuthHeaderPrecedence:

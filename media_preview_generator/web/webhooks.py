@@ -150,6 +150,14 @@ def _save_history_to_disk() -> None:
         )
 
 
+def stored_webhook_secret() -> str:
+    """The saved webhook secret without surrounding space; "" when none is set.
+
+    Every sender's token is compared stripped, so a secret saved with a stray space must be too.
+    """
+    return str(get_settings_manager().get("webhook_secret") or "").strip()
+
+
 def _authenticate_webhook(f):
     """Check X-Auth-Token, Authorization Bearer, Basic auth, or ``?token=`` query param.
 
@@ -184,8 +192,8 @@ def _authenticate_webhook(f):
                 decoded = base64.b64decode(auth_header[6:].encode()).decode("utf-8", errors="replace")
                 if ":" in decoded:
                     _, basic_pw = decoded.split(":", 1)
-                    if basic_pw:
-                        candidates.append(("Basic", basic_pw))
+                    if basic_pw.strip():
+                        candidates.append(("Basic", basic_pw.strip()))
             except (ValueError, UnicodeDecodeError):
                 logger.debug("Failed to decode Basic auth header")
 
@@ -206,8 +214,7 @@ def _authenticate_webhook(f):
             record_server_contact(kwargs.get("server_id"), "rejected", "no webhook secret was sent")
             return jsonify({"error": "Authentication required"}), 401
 
-        settings = get_settings_manager()
-        webhook_secret = settings.get("webhook_secret", "")
+        webhook_secret = stored_webhook_secret()
 
         # The inbound URL may carry ?server_id=<id> for routing (Plex Direct
         # registrations embed it so the dispatcher knows which configured
