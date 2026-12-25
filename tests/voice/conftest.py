@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NoReturn
 
 import pytest
 
@@ -33,6 +35,14 @@ class ReadyVoiceDb(LocalVoiceDb):
 
     def file_checks(self, *, deadline: float) -> CapabilityReport:
         return CapabilityReport(Capability.READY, "")
+
+
+def skip_without_prerequisite(reason: str) -> NoReturn:
+    """Skip a test that needs the real model or FFmpeg; fail it where CI provides both
+    (``MPG_REQUIRE_VOICE_MODEL=1``)."""
+    if os.environ.get("MPG_REQUIRE_VOICE_MODEL") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
 
 
 def make_blob(*, seconds: int = SECONDS, speech: tuple[int, ...] = (2, 3, 4)) -> bytes:

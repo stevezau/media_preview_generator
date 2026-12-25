@@ -7,11 +7,14 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("fetch_voice_model", ROOT / "scripts/fetch_voice_model.py")
 fetch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fetch)
+
+pytestmark = pytest.mark.tooling
 
 
 def _stages() -> dict[str, str]:
@@ -119,3 +122,11 @@ def test_the_model_is_written_atomically(tmp_path, monkeypatch):
     monkeypatch.setattr(fetch, "write_atomic", lambda path, content: written.append((path, content)))
     assert fetch.main(["--out", str(tmp_path)]) == 0
     assert written == [(tmp_path / fetch.MODEL_FILE, data)]
+
+
+def test_ci_compares_the_speech_map_with_plex_on_every_pull_request():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    [step] = [step for step in jobs["typecheck"]["steps"] if "tests/voice" in step.get("run", "")]
+    assert "-m integration" in step["run"]
+    assert step["env"]["MPG_REQUIRE_VOICE_MODEL"] == "1"
+    assert "typecheck" in jobs["test"]["needs"]

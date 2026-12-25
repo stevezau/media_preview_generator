@@ -93,7 +93,8 @@ jobs:
     # request, and `test` waits for this job. It is not on the critical path (e2e waits only for `lint`), and a
     # separate job would be one more queue wait per push.
     name: typecheck + tooling
-    runs-on: ubuntu-latest
+    # 24.04 (noble): the only Ubuntu the noble jellyfin-ffmpeg8 below installs on.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,6 +136,27 @@ jobs:
         env:
           MPG_REQUIRE_DOCS_BUILD: "1"
         run: pytest -m tooling --no-cov
+
+      # The proof that the speech map equals Plex's own, on every pull request. After the tooling tests, so those keep
+      # running on Ubuntu's FFmpeg.
+      - name: Install jellyfin-ffmpeg8 (the FFmpeg the image ships)
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/install-jellyfin-ffmpeg
+
+      - name: Fetch the voice activity model
+        # The same pinned, sha256-checked way the image does; the script names the variable that points at it.
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          python3 scripts/fetch_voice_model.py --out "$RUNNER_TEMP/models"
+          python3 scripts/fetch_voice_model.py --out "$RUNNER_TEMP/models" --print-env >> "$GITHUB_ENV"
+
+      - name: Voice activity tests with the real model
+        if: ${{ !cancelled() }}
+        env:
+          # A missing model or FFmpeg fails here instead of skipping the tests.
+          MPG_REQUIRE_VOICE_MODEL: "1"
+        run: pytest -m integration -n 0 --no-cov tests/voice
 
   unit:
     # Shards the unit suite 3 ways so the required `test` check (below) only has to wait on
@@ -410,20 +432,7 @@ jobs:
           mediainfo --Version | head -1
 
       - name: Install jellyfin-ffmpeg8 (the FFmpeg the image ships)
-        # Ubuntu's FFmpeg 6.1 lacks options the app relies on (per-stream -bsf:v:0 for keyframe reads),
-        # so the frame tests failed here while passing on the image's.
-        # The version is the Dockerfile's pin.
-        run: |
-          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --retry-connrefused \
-            https://repo.jellyfin.org/jellyfin_team.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/jellyfin.gpg
-          printf 'Types: deb\nURIs: https://repo.jellyfin.org/ubuntu\nSuites: noble\nComponents: main\nArchitectures: amd64\nSigned-By: /usr/share/keyrings/jellyfin.gpg\n' \
-            | sudo tee /etc/apt/sources.list.d/jellyfin.sources >/dev/null
-          sudo apt-get update
-          version=$(sed -n 's/^ARG JELLYFIN_FFMPEG_VERSION=//p' Dockerfile)
-          [[ -n "$version" ]] || { echo "::error::no JELLYFIN_FFMPEG_VERSION in the Dockerfile"; exit 1; }
-          sudo apt-get install -y --no-install-recommends "jellyfin-ffmpeg8=${version}-noble"
-          echo /usr/lib/jellyfin-ffmpeg >> "$GITHUB_PATH"
-          /usr/lib/jellyfin-ffmpeg/ffmpeg -version | head -1
+        uses: ./.github/actions/install-jellyfin-ffmpeg
 
       - name: Install dependencies
         run: pip install -e ".[test]"

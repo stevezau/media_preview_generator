@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from media_preview_generator.voice import detector
+from tests.voice.conftest import skip_without_prerequisite
 
 pytestmark = pytest.mark.integration
 
@@ -16,7 +17,7 @@ pytestmark = pytest.mark.integration
 def session():
     path = detector.model_path()
     if not os.path.isfile(path):
-        pytest.skip(f"no voice activity model at {path}")
+        skip_without_prerequisite(f"no voice activity model at {path}")
     return detector.load_session(path)
 
 

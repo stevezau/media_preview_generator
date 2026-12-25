@@ -343,7 +343,7 @@ def test_the_image_pins_the_ffmpeg_the_macos_worker_and_ci_use():
     # CVE-2026-8461: nothing older than 8.1.2.
     assert Version(pinned.split("-")[0]) >= Version("8.1.2")
     assert '"jellyfin-ffmpeg8=${JELLYFIN_FFMPEG_VERSION}-noble"' in MAIN.read_text()
-    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    ci = (ROOT / ".github" / "actions" / "install-jellyfin-ffmpeg" / "action.yml").read_text()
     assert "s/^ARG JELLYFIN_FFMPEG_VERSION=//p" in ci
     assert '"jellyfin-ffmpeg8=${version}-noble"' in ci
 
