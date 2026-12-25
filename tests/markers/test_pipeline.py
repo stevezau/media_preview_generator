@@ -6581,6 +6581,30 @@ class TestLongStoredDuration:
         _, probe_mock = run(probe_effect=ProbeError("ffprobe timed out"))
         assert probe_mock.call_count == 0
 
+    def test_a_length_whose_end_read_never_answered_is_measured_again(self, store, media):
+        run = self._runs(store, media)
+        unchecked = dataclasses.replace(_probe(duration=4_297_767_936), end_read_unanswered=True)
+
+        run(probe=unchecked)
+        assert not store.duration_remeasured(store.get_file(media).id)
+        _, again = run(probe=_probe(duration=DUR))
+
+        assert again.call_count == 1
+        assert store.get_file(media).duration_ms == DUR
+
+    def test_an_unchecked_length_does_not_replace_the_stored_one(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=3_070_859))
+        rec = store.get_file(media)
+        credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        stamp_v1(store, rec.id)
+
+        run(probe=dataclasses.replace(_probe(duration=4_297_767_936), end_read_unanswered=True))
+
+        assert store.get_file(media).duration_ms == 3_070_859
+        assert [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+
     def test_a_new_file_that_cannot_be_probed_still_fails(self, store, media):
         run = self._runs(store, media)
 

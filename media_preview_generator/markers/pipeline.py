@@ -4149,6 +4149,8 @@ class _FileRun:
             notes.start_logged = True
             _log_live(lambda: file_start_line(title, types, is_episode=ids.is_episode), notes=notes)
         new_length = probe.duration_ms if probe is not None else None
+        if probe is not None and probe.end_read_unanswered and unchanged and unchanged_rec.duration_ms:
+            new_length = None  # a length nothing checked doesn't replace the stored one
         if needs_remeasure and new_length and new_length != unchanged_rec.duration_ms:
             # Before the new length is stored: a stop between the two leaves the stamp, so the next run forgets again.
             ctx.store.forget_length_answers(unchanged_rec.id)  # read against the old length: asked again
@@ -4159,7 +4161,7 @@ class _FileRun:
             is_movie=ids.kind == "movie",
             original_title=self.item.original_title or servers.answered_original_title(),
         )
-        if probe is not None:
+        if probe is not None and not probe.end_read_unanswered:
             ctx.store.mark_duration_remeasured(rec.id)  # last: once the length and its answers are settled
         if confirmed_kind is not None:
             ctx.store.set_server_kind(rec.id, confirmed_kind)
