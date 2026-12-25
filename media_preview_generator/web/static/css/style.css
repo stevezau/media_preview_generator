@@ -545,20 +545,24 @@ html[data-bs-theme="light"] .card-header {
 
 /* Primary button uses the brand orange in BOTH themes so the CTA
  * matches the orange logo + active nav tab. Without this, light mode
- * shows Bootstrap's stock blue which clashes with the orange brand. */
+ * shows Bootstrap's stock blue which clashes with the orange brand.
+ * Buttons are recoloured through Bootstrap's own variables: its :active and
+ * :disabled rules read them, and a plain property would leave those blue. */
 .btn-primary {
-    background-color: var(--accent-fill);
-    border-color: var(--accent-fill);
-    color: #161616;
+    --bs-btn-color: #161616;
+    --bs-btn-bg: var(--accent-fill);
+    --bs-btn-border-color: var(--accent-fill);
+    --bs-btn-hover-color: #161616;
+    --bs-btn-hover-bg: #c08909;
+    --bs-btn-hover-border-color: #c08909;
+    --bs-btn-active-color: #161616;
+    --bs-btn-active-bg: #c08909;
+    --bs-btn-active-border-color: #c08909;
+    --bs-btn-disabled-color: #161616;
+    --bs-btn-disabled-bg: var(--accent-fill);
+    --bs-btn-disabled-border-color: var(--accent-fill);
+    --bs-btn-focus-shadow-rgb: 229, 160, 13;
     font-weight: 600;
-}
-.btn-primary:hover,
-.btn-primary:focus,
-.btn-primary:active,
-.btn-primary:focus-visible {
-    background-color: #c08909;
-    border-color: #c08909;
-    color: #161616;
 }
 
 /* Outline-primary mirrors btn-primary — brand orange in both themes.
@@ -566,16 +570,18 @@ html[data-bs-theme="light"] .card-header {
  * primary actions everywhere else (e.g., Manual Trigger button on
  * the dashboard, Edit on server cards, Refresh libraries, etc). */
 .btn-outline-primary {
-    color: var(--plex-orange-text);
-    border-color: var(--plex-orange);
-}
-.btn-outline-primary:hover,
-.btn-outline-primary:focus,
-.btn-outline-primary:active,
-.btn-check:checked + .btn-outline-primary {
-    background-color: var(--plex-orange);
-    border-color: var(--plex-orange);
-    color: #161616;
+    --bs-btn-color: var(--plex-orange-text);
+    --bs-btn-border-color: var(--plex-orange);
+    --bs-btn-hover-color: #161616;
+    --bs-btn-hover-bg: var(--plex-orange);
+    --bs-btn-hover-border-color: var(--plex-orange);
+    --bs-btn-active-color: #161616;
+    --bs-btn-active-bg: var(--plex-orange);
+    --bs-btn-active-border-color: var(--plex-orange);
+    --bs-btn-disabled-color: var(--plex-orange-text);
+    --bs-btn-disabled-bg: transparent;
+    --bs-btn-disabled-border-color: var(--plex-orange);
+    --bs-btn-focus-shadow-rgb: 229, 160, 13;
 }
 
 /* `bg-primary` badges (worker count "2", "NVIDIA"/"INTEL" GPU type pill,
@@ -1085,15 +1091,19 @@ html[data-bs-theme="dark"] .table-hover tbody tr:hover {
 
 /* Buttons */
 .btn-warning {
-    background-color: var(--plex-orange);
-    border-color: var(--plex-orange);
-    color: #000;
-}
-
-.btn-warning:hover {
-    background-color: #c98b0b;
-    border-color: #c98b0b;
-    color: #000;
+    --bs-btn-color: #000;
+    --bs-btn-bg: var(--plex-orange);
+    --bs-btn-border-color: var(--plex-orange);
+    --bs-btn-hover-color: #000;
+    --bs-btn-hover-bg: #c98b0b;
+    --bs-btn-hover-border-color: #c98b0b;
+    --bs-btn-active-color: #000;
+    --bs-btn-active-bg: #c98b0b;
+    --bs-btn-active-border-color: #c98b0b;
+    --bs-btn-disabled-color: #000;
+    --bs-btn-disabled-bg: var(--plex-orange);
+    --bs-btn-disabled-border-color: var(--plex-orange);
+    --bs-btn-focus-shadow-rgb: 229, 160, 13;
 }
 
 /* Tooltip content: preserve newlines for multi-line outcome breakdowns */

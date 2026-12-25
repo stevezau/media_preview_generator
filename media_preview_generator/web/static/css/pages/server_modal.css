@@ -176,7 +176,6 @@
 #editServerResult.ok { color: var(--ok); }
 #editServerResult.warn { color: var(--warn); }
 .sm-discard { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--sm-text); font-weight: 600; }
-#editServerSave:disabled { opacity: .45; background-color: var(--accent-fill); border-color: var(--accent-fill); color: var(--accent-ink); }
 #editServerModal #editTestConnectionBtn { min-height: 32px; }
 
 /* ---------- Connection ------------------------------------------------------------------------------------- */

@@ -162,13 +162,6 @@ body:has(.setup-container) > .navbar { display: none; }
 .setup-step[data-step="1"] .setup-card-footer { justify-content: flex-end; }
 
 .setup-card label.form-label { font-size: 0.8125rem; font-weight: 600; }
-/* A disabled Next must look unavailable rather than a dimmer blue. */
-.setup-card .btn-primary:disabled {
-    background: var(--inset);
-    border-color: var(--line);
-    color: var(--faint);
-    opacity: 1;
-}
 
 /* Groups */
 .setup-group {

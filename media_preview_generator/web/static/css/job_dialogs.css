@@ -1,8 +1,5 @@
 /* Start job and Process a file or folder share one geometry; the look (cards, sections, chips) is in overlays.css. */
 #newJobModal .modal-dialog, #manualTriggerModal .modal-dialog { max-width: 560px; }
-#newJobModal .btn-primary, #manualTriggerModal .btn-primary {
-    --bs-btn-disabled-bg: #e5a00d; --bs-btn-disabled-border-color: #e5a00d; --bs-btn-disabled-color: #161616;
-}
 @media (max-width: 575.98px) {
     #newJobModal .form-control, #newJobModal .form-select, #manualTriggerModal .form-control, #manualTriggerModal .form-select,
     #newJobModal .modal-footer .btn, #manualTriggerModal .modal-footer .btn { min-height: 44px; }

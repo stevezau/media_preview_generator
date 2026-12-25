@@ -167,3 +167,41 @@ class TestPageGutter:
             " document.getElementById('main-content').getBoundingClientRect().left]"
         )
         assert edges[0] == edges[1]
+
+
+_ADD_BUTTON = """([variant, disabled]) => {
+    const button = document.createElement('button');
+    button.id = 'probeButton';
+    button.className = `btn ${variant}`;
+    button.textContent = 'Probe button';
+    button.disabled = disabled;
+    button.style.transition = 'none';
+    document.getElementById('main-content').prepend(button);
+}"""
+
+
+@pytest.mark.e2e
+class TestAmberButtons:
+    """Bootstrap's :disabled and :active rules read --bs-btn-*; anything recoloured another way turns blue there."""
+
+    @pytest.mark.parametrize("variant", ["btn-primary", "btn-outline-primary", "btn-warning"])
+    def test_button_keeps_its_own_colours_when_disabled(self, authed_page: Page, app_url: str, variant: str) -> None:
+        authed_page.goto(f"{app_url}/logs", wait_until="domcontentloaded")
+        probe = authed_page.locator("#probeButton")
+        read = "el => [getComputedStyle(el).backgroundColor, getComputedStyle(el).borderTopColor]"
+        authed_page.evaluate(_ADD_BUTTON, [variant, False])
+        enabled = probe.evaluate(read)
+        probe.evaluate("el => { el.disabled = true; }")
+        assert probe.evaluate(read) == enabled
+
+    @pytest.mark.parametrize("variant", ["btn-primary", "btn-warning"])
+    def test_button_stays_amber_while_it_is_pressed(self, authed_page: Page, app_url: str, variant: str) -> None:
+        authed_page.goto(f"{app_url}/logs", wait_until="domcontentloaded")
+        authed_page.evaluate(_ADD_BUTTON, [variant, False])
+        authed_page.locator("#probeButton").hover()
+        authed_page.mouse.down()
+        red, green, blue = authed_page.locator("#probeButton").evaluate(
+            "el => getComputedStyle(el).backgroundColor.match(/\\d+/g).slice(0, 3).map(Number)"
+        )
+        authed_page.mouse.up()
+        assert red > 150 and blue < 60 and red > green, (red, green, blue)
