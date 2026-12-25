@@ -189,6 +189,7 @@ def test_outcome_keys_are_the_shared_names():
         "voice_skipped",
         FileOutcome.FILE_NOT_FOUND.value,
         FileOutcome.SOURCE_GONE.value,
+        FileOutcome.PARTLY_FAILED.value,
         FileOutcome.FAILED.value,
     )
 

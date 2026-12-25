@@ -14,7 +14,7 @@ paths:
 
 ## Fixtures (from tests/conftest.py)
 
-- `mock_config` -- pre-configured Config mock with sensible defaults
+- `mock_config` -- a real `Config` with test values and temp folders under `tmp_path`; assign to a field to override it
 - `flask_app`, `client`, `auth_headers` -- the web app, its test client and a valid access token header. A module
   that sets `SHARED_FLASK_APP` (see `tests/module_app.py`) builds the app once for all its tests
 - `loguru_caplog` -- `caplog` that also sees loguru messages

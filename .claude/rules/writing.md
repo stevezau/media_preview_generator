@@ -96,5 +96,6 @@ when they must do something. No migration numbers, internal names, `@` mentions 
 
 ## Checking
 
-`python scripts/check_prose.py` flags dashes and padding words; CI runs it. It finds the mechanical tells only.
+`python scripts/check_prose.py` flags dashes, padding words, American spellings of "analysed" and doubled words; CI
+runs it. It finds the mechanical tells only.
 Reread what you wrote as someone who has never seen this app.
