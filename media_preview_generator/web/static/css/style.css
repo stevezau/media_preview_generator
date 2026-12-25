@@ -215,8 +215,6 @@ html[data-bs-theme="light"] .card-header > .bi {
     color: var(--bs-secondary-color);
     font-size: 0.75rem;
     font-weight: 400;
-    text-transform: none;
-    letter-spacing: normal;
 }
 .server-edit-mobile-nav { display: none; }
 @media (max-width: 991.98px) {
@@ -1419,7 +1417,7 @@ nav.navbar { min-height: var(--navbar-h); }
 
 /* The status pill and the 32px icon button. Page sheets keep only what differs. .ov-pill is the dialogs' name for
  * the pill. */
-.pill, .ov-pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--inset); color: var(--muted); white-space: nowrap; letter-spacing: normal; text-transform: none; }
+.pill, .ov-pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--inset); color: var(--muted); white-space: nowrap; }
 .pill.ok, .ov-pill.ok { background: var(--ok-soft); color: var(--ok); }
 .pill.bad, .ov-pill.bad { background: var(--bad-soft); color: var(--bad); }
 .pill.run, .ov-pill.run { background: var(--run-soft); color: var(--run); }

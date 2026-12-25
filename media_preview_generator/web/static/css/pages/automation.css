@@ -71,8 +71,6 @@ html {
 .automation-page .section-card > .card-header {
     font-size: 15px;
     font-weight: 600;
-    letter-spacing: 0;
-    text-transform: none;
 }
 .automation-page .page-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 

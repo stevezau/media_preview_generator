@@ -32,9 +32,8 @@ html[data-bs-theme="light"] { --ov-panel: #fbfcfd; }
 /* ---- sections, fields ---- */
 .ov-sec { display: grid; gap: 12px; }
 .ov-sec-h { display: flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 600; color: var(--muted); }
-.ov-n { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: var(--inset); border: 1px solid var(--line-strong); font-size: 11px; color: var(--muted); letter-spacing: 0; }
+.ov-n { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: var(--inset); border: 1px solid var(--line-strong); font-size: 11px; color: var(--muted); }
 .ov-sec:not([hidden]) > .ov-sec-h > .ov-n::before { counter-increment: ovs; content: counter(ovs); }
-.ov-sec-h .info-modal-link { text-transform: none; letter-spacing: 0; }
 .info-modal-link { background: none; border: 0; padding: 0; color: var(--accent-text); font-size: 12px; font-weight: 600; cursor: pointer; }
 .info-modal-link:hover { text-decoration: underline; }
 .ov-fld { position: relative; display: grid; gap: 6px; min-width: 0; }
@@ -359,7 +358,7 @@ html[data-bs-theme="dark"] .dropdown-menu .form-check-label { color: var(--bs-bo
 .notification-bell-wrapper .dropdown-menu.notification-dropdown:has(#notificationEmpty:not(.d-none)) { width: 320px; }
 .notification-head { padding: 12px 14px !important; }
 .notification-bell-wrapper .notification-head { background: var(--inset); }
-.notification-bell-wrapper .notification-head strong { text-transform: uppercase; letter-spacing: 0.08em; font-size: 11px; font-weight: 700; color: var(--bs-secondary-color); }
+.notification-bell-wrapper .notification-head strong { font-size: 11px; font-weight: 700; color: var(--bs-secondary-color); }
 .notification-count { padding: 0 8px; border-radius: 999px; background: var(--inset); color: var(--muted); font-size: 12px; font-weight: 600; }
 .notification-head #notificationResetBtn { color: var(--accent-text) !important; font-size: 12px; font-weight: 500; }
 .notification-head #notificationResetBtn:hover { text-decoration: underline !important; }

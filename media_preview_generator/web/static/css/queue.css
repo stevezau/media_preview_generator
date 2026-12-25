@@ -1,6 +1,6 @@
 /* Dashboard job queue: header, status tabs + filters, table, row expander, footer. */
 .dashboard-layout .dash-queue-head { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; min-height: 52px; }
-.dashboard-layout .dash-queue-head small { text-transform: none; letter-spacing: normal; font-weight: 400; font-size: 12px; color: var(--faint); margin-left: .5rem; }
+.dashboard-layout .dash-queue-head small { font-weight: 400; font-size: 12px; color: var(--faint); margin-left: .5rem; }
 .dashboard-layout .dash-queue-head small:empty { display: none; }
 .dashboard-layout .dash-queue-head .dropdown-toggle::after { margin-left: .125rem; }
 
@@ -171,7 +171,6 @@
 .dashboard-layout .job-current-activity .job-detail-heading { flex: none; }
 .dashboard-layout .queue-results:empty { display: none; }
 .dashboard-layout .job-detail-heading { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
-.dashboard-layout .job-detail-heading .text-body-secondary { letter-spacing: normal; }
 .dashboard-layout .job-detail-heading img { width: 16px; height: 16px; }
 .dashboard-layout .job-detail-error { padding: 10px 12px; border-radius: var(--radius-ctl); background: var(--bad-soft); border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent); }
 .dashboard-layout .job-detail-error .job-detail-heading { color: var(--bad); }
@@ -182,7 +181,7 @@
 .dashboard-layout .job-results { margin: 0; padding: 0; border: 0; }
 .dashboard-layout .job-results > .job-detail-heading + p { margin: 0 0 8px; color: var(--faint); font-size: 12px; }
 .dashboard-layout .job-server-grid { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
-.dashboard-layout .job-server-results .job-detail-heading { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; letter-spacing: normal; text-transform: none; color: var(--bs-body-color); }
+.dashboard-layout .job-server-results .job-detail-heading { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--bs-body-color); }
 .dashboard-layout .job-result-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .dashboard-layout .job-result-item { display: inline-flex; align-items: baseline; gap: 6px; padding: 2px 9px; border-radius: 6px; background: var(--inset); color: var(--muted); font-size: 12px; font-weight: 600; line-height: 1.6; }
 .dashboard-layout .job-result-item strong { font-weight: 600; }
