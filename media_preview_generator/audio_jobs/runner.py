@@ -40,7 +40,7 @@ from ..scan_filters import pick_filter_config
 from ..shutdown import is_shutting_down
 from ..utils import redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
-from ..web.jobs import JobLogSink, JobStatus, get_job_manager
+from ..web.jobs import TERMINAL_STATUSES, JobLogSink, JobStatus, get_job_manager
 from ..web.routes.job_runner import _build_selected_gpus, _inflight_jobs, _inflight_lock, fit_pool_to_settings
 from ..web.settings_manager import get_settings_manager
 from . import chain
@@ -538,7 +538,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
         if completion_ledger is not None:
             completion_ledger.close()
             # Only a job that can still resume needs its ledger; a stop leaves the job RUNNING for revival.
-            if job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
+            if job.status in TERMINAL_STATUSES:
                 try:
                     delete_ledger(jm.config_dir, job_id)
                 except OSError as exc:
@@ -598,7 +598,7 @@ def start_kind_job_async(job_id: str, spec: AudioJobKind, config_overrides: dict
             return
         # Read under the lock: a run that just ended has left the set, and its job must not run again.
         current = get_job_manager().get_job(job_id)
-        if current is None or current.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
+        if current is None or current.status in TERMINAL_STATUSES:
             return
         _inflight_jobs.add(job_id)
 

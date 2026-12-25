@@ -28,6 +28,7 @@ from ...scan_filters import FILTER_CONFIG_KEYS
 from ...shutdown import is_shutting_down
 from ..job_gate import format_wait_message, release_slot
 from ..jobs import (
+    TERMINAL_STATUSES,
     JobLogSink,
     JobStatus,
     WorkerStatus,
@@ -1061,13 +1062,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
     """
     if config_overrides:
         config_overrides = {key: value for key, value in config_overrides.items() if key not in _RUNNER_STATE_KEYS}
-    try:
-        queued = get_job_manager().get_job(job_id)
-    except Exception as exc:
-        # Without its saved state we cannot safely select a runner or honor a
-        # webhook deadline. Leave it pending for a later resume/recovery call.
-        logger.error("Could not read job {} before starting; leaving it unchanged: {}", job_id, exc)
-        return
+    queued = get_job_manager().get_job(job_id)
     if queued is None:
         return
     # A retry head summarizes its children; its original scope must never run again.
@@ -1105,24 +1100,10 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
         duplicate = job_id in _inflight_jobs
         terminal = False
         if not duplicate:
-            try:
-                current = get_job_manager().get_job(job_id)
-                if current is not None:
-                    admission_job = current
-                terminal = current is None or current.status in (
-                    JobStatus.CANCELLED,
-                    JobStatus.COMPLETED,
-                    JobStatus.FAILED,
-                )
-            except Exception as exc:
-                logger.debug("Could not re-read job {} before starting its thread: {}", job_id, exc)
-                # A failed lookup is unknown, unlike a successful missing-row read. Let the preview thread
-                # report the error unless the last successful read already proved the job terminal.
-                terminal = queued is not None and queued.status in (
-                    JobStatus.CANCELLED,
-                    JobStatus.COMPLETED,
-                    JobStatus.FAILED,
-                )
+            current = get_job_manager().get_job(job_id)
+            if current is not None:
+                admission_job = current
+            terminal = current is None or current.status in TERMINAL_STATUSES
             if not terminal:
                 _inflight_jobs.add(job_id)
     if duplicate or terminal:
@@ -2326,7 +2307,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                 clear_failures()
                 _job_scope.close()
                 settled_job = job_manager.get_job(job_id)
-                if settled_job and settled_job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
+                if settled_job and settled_job.status in TERMINAL_STATUSES:
                     job_manager.clear_pause_flag(job_id)
                     job_manager.clear_cancellation_flag(job_id)
                 job_manager.clear_active_worker_pool(job_id)

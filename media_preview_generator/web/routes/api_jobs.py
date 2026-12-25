@@ -29,6 +29,7 @@ from ..job_start import failed_unless_started
 from ..jobs import (
     PRIORITY_NORMAL,
     RETRY_STATE_CONFIG_KEYS,
+    TERMINAL_STATUSES,
     JobStatus,
     chapter_artifact_statuses,
     get_job_manager,
@@ -434,7 +435,7 @@ def get_jobs() -> Any:
             key=lambda j: (j.priority, j.created_at or ""),
         )
         terminal = sorted(
-            (j for j in all_jobs if j.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)),
+            (j for j in all_jobs if j.status in TERMINAL_STATUSES),
             key=lambda j: j.completed_at or j.created_at or "",
             reverse=True,
         )
@@ -2084,7 +2085,7 @@ def clear_jobs():
             job = job_manager.get_job(job_id)
             if job is None:
                 skipped.append({"id": job_id, "reason": "not_found"})
-            elif job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
+            elif job.status in TERMINAL_STATUSES:
                 skipped.append({"id": job_id, "reason": "retry_in_progress"})
             else:
                 skipped.append({"id": job_id, "reason": f"not_finished ({job.status.value})"})

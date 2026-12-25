@@ -155,22 +155,10 @@ def has_plex_pass(token: str) -> bool:
     except PlexWebhookError:
         return False
 
-    try:
-        sub_active = bool(getattr(account, "subscriptionActive", False))
-    except Exception:
-        sub_active = False
-
-    if sub_active:
+    # Some plexapi versions expose the flag as ``hasPlexPass``; the last resort is a probe of the webhooks
+    # endpoint, which plex.tv only allows for Plex Pass accounts.
+    if getattr(account, "subscriptionActive", False) or getattr(account, "hasPlexPass", False):
         return True
-
-    # Some plexapi versions expose the flag as ``hasPlexPass``; fall back
-    # to that, then to a final probe of the webhooks endpoint, which
-    # plex.tv only allows for Plex Pass accounts.
-    try:
-        if bool(getattr(account, "hasPlexPass", False)):
-            return True
-    except Exception:
-        pass
 
     try:
         account.webhooks()

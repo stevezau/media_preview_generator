@@ -1303,12 +1303,7 @@ def _schedule_webhook_job(
         batch = _pending_batches.get(debounce_key)
         if batch is not None:
             pending_job = job_manager.get_job(batch["job_id"])
-            if pending_job is None or pending_job.status in (
-                JobStatus.CANCELLED,
-                JobStatus.COMPLETED,
-                JobStatus.FAILED,
-                JobStatus.RUNNING,
-            ):
+            if pending_job is None or pending_job.status is not JobStatus.PENDING:
                 _pending_batches.pop(debounce_key)
                 timer = _pending_timers.pop(debounce_key, None)
                 if timer is not None:
@@ -1572,7 +1567,7 @@ def _execute_webhook_job(debounce_key: str, token: object | None = None) -> bool
         timer = _pending_timers.pop(debounce_key, None)
         if timer is not None:
             timer.cancel()
-        if job is None or job.status in (JobStatus.CANCELLED, JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.RUNNING):
+        if job is None or job.status is not JobStatus.PENDING:
             return None
         # Keep release and async-start registration under the same lock as resume's
         # pending-state check. The starter re-enters this lock on the same thread.

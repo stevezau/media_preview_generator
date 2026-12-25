@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.web import webhooks as wh
+from media_preview_generator.web.jobs import JobStatus
 from media_preview_generator.web.settings_manager import reset_settings_manager
 
 
@@ -52,6 +53,7 @@ def webhook_mocks():
     values: dict = {}
     job = MagicMock()
     job.id = "batch-job"
+    job.status = JobStatus.PENDING
     with (
         patch.object(wh.threading, "Timer", return_value=MagicMock(daemon=True)) as timer,
         patch.object(wh, "_kick_early_scan") as kick,
