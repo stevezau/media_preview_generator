@@ -143,42 +143,6 @@ def _build_authenticated_url(url: str, auth_token: str | None) -> str:
     return f"{base}?{urlencode({'token': auth_token})}"
 
 
-def has_plex_pass(token: str) -> bool:
-    """Return ``True`` when the account has an active Plex Pass subscription.
-
-    Returns ``False`` for any failure mode (missing token, network error,
-    no subscription) so callers can use this as a quick UI gate without
-    needing to handle exceptions.
-    """
-    try:
-        account = _account(token)
-    except PlexWebhookError:
-        return False
-
-    try:
-        sub_active = bool(getattr(account, "subscriptionActive", False))
-    except Exception:
-        sub_active = False
-
-    if sub_active:
-        return True
-
-    # Some plexapi versions expose the flag as ``hasPlexPass``; fall back
-    # to that, then to a final probe of the webhooks endpoint, which
-    # plex.tv only allows for Plex Pass accounts.
-    try:
-        if bool(getattr(account, "hasPlexPass", False)):
-            return True
-    except Exception:
-        pass
-
-    try:
-        account.webhooks()
-        return True
-    except Exception:
-        return False
-
-
 def list_webhooks(token: str) -> list[str]:
     """Return all webhook URLs currently registered on the account.
 
@@ -192,26 +156,6 @@ def list_webhooks(token: str) -> list[str]:
     except Exception as exc:
         raise _webhook_error(account, exc, "list Plex webhooks") from exc
     return [_normalize_url(u) for u in urls]
-
-
-def is_registered(token: str, url: str) -> bool:
-    """Return ``True`` when a webhook with this base URL is registered.
-
-    Match is performed on the base URL only — query strings (the
-    ``?token=...`` we attach for auth) are stripped before comparison so
-    the UI status probe works regardless of whether the registered URL
-    has the token embedded.
-
-    Returns ``False`` for any failure mode so this can be used as a
-    cheap UI status probe.
-    """
-    target_base = _base_url(url)
-    if not target_base:
-        return False
-    try:
-        return any(_base_url(u) == target_base for u in list_webhooks(token))
-    except PlexWebhookError:
-        return False
 
 
 def register(token: str, url: str, auth_token: str | None = None) -> list[str]:
