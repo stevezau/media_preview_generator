@@ -36,12 +36,15 @@
                 <i class="bi bi-cpu sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Workers</span><span class="sec-desc">Groups decide which hardware runs which task types, and when.</span></div>
             </div>
-            <div class="card-body"><div id="workerGroupSettings">
+            <div class="card-body"><div id="workerGroupSettings" data-no-autosave>
                 <div class="wg-skeleton" aria-hidden="true"><span></span><span></span></div>
                 <p class="visually-hidden">Loading worker groups…</p>
             </div></div>
         </div>
+        {# The pause schedule saves itself. #}
+        <div data-no-autosave>
         {% include '_worker_quiet_hours.html' %}
+        </div>
 
         <!-- Processing options -->
         <div class="card section-card" id="section-processing" data-settings-form>
@@ -765,7 +768,7 @@
         </div>
 
         <!-- Authentication Token -->
-        <div class="card section-card" id="section-auth">
+        <div class="card section-card" id="section-auth" data-no-autosave>
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-key sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Authentication</span><span class="sec-desc">The access token that signs browsers in to this app.</span></div>
@@ -836,7 +839,7 @@
         </div>
 
         <!-- Backups -->
-        <div class="card section-card" id="section-backups">
+        <div class="card section-card" id="section-backups" data-no-autosave>
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-clock-history sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Backups</span><span class="sec-desc">Every save leaves a timestamped copy of your config files.
@@ -1043,13 +1046,6 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 });
 
-// Controls in .settings-content that saveAllSettings doesn't post: autosave must not save on them.
-const SETTINGS_NOT_AUTOSAVED = [
-    '#workerGroupSettings input', '#workerGroupSettings select', '#section-worker-quiet-hours input',
-    '#customAuthToken', '#customAuthTokenConfirm', '#newTokenValue',
-    '#configBackupKeep', '#configBackupMaxAgeDays', '#backupRestorePanel select',
-];
-
 // What the server holds, as this page would post it. Null until the settings have loaded.
 let _savedSettings = null;
 
@@ -1064,6 +1060,7 @@ async function loadSettingsForm(gpuPromise) {
         document.getElementById('gpuDetecting').classList.add('d-none');
         return;
     }
+    window.MPGShared.attachSteppersTo(document);
     _savedSettings = _collectSettings();
     _rememberNumberFields();
     if (typeof window.bindAutoSave === 'function') {
@@ -1071,7 +1068,6 @@ async function loadSettingsForm(gpuPromise) {
             containerSelector: '.settings-content',
             saveFn: saveAllSettings,
             indicatorId: 'saveStatusIndicator',
-            skipSelectors: SETTINGS_NOT_AUTOSAVED,
         });
     }
     await renderGpuFromFetch(gpuPromise);
@@ -1094,7 +1090,7 @@ function _showSettingsLoadFailure(reason) {
 
 function _settingsNumberFields() {
     return Array.from(document.querySelectorAll('.settings-content input[type="number"]'))
-        .filter((input) => !SETTINGS_NOT_AUTOSAVED.some((selector) => input.matches(selector)));
+        .filter((input) => !input.closest('[data-no-autosave]'));
 }
 
 function _rememberNumberFields() {
@@ -1108,6 +1104,7 @@ function _restoreBlankNumberFields() {
     _settingsNumberFields().forEach((input) => {
         if (input.value === '' && input.dataset.savedValue !== undefined) input.value = input.dataset.savedValue;
     });
+    window.MPGShared.attachSteppersTo(document);
 }
 
 // Issue #238 — show or hide the slow-path notice based on the current value

@@ -1378,6 +1378,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (value !== undefined && value !== null) document.getElementById(id).value = value;
             }
             document.getElementById('qualityValue').textContent = document.getElementById('thumbnailQuality').value;
+            window.MPGShared.attachSteppersTo(document);
             next.disabled = false;
         } catch (error) {
             showSetupResumeMessage(`Couldn't load the saved options: ${error.message} Go back and try again.`, true);

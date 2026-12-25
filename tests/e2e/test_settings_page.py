@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from playwright.sync_api import Page, expect
 
@@ -20,6 +22,9 @@ from ._mocks import (
     mock_worker_groups,
 )
 from .conftest import accept_app_confirm
+
+# A button's accessible name starts with its icon font's glyph, so "Set" is matched at the end of the name.
+SET_BUTTON = re.compile(r"\bSet$")
 
 
 @pytest.mark.e2e
@@ -89,7 +94,7 @@ class TestSettingsAuth:
         captured = mock_token_set(settings_page, ok=True)
         settings_page.locator("#customAuthToken").fill("brand-new-tok-1")
         settings_page.locator("#customAuthTokenConfirm").fill("brand-new-tok-1")
-        settings_page.locator("#section-auth").get_by_role("button", name="Set", exact=True).click()
+        settings_page.locator("#section-auth").get_by_role("button", name=SET_BUTTON).click()
 
         with settings_page.expect_response(
             lambda r: r.request.method == "POST" and r.url.endswith("/api/token/set"), timeout=5000
@@ -114,7 +119,7 @@ class TestSettingsAuth:
         settings_page.locator("#customAuthToken").fill(token)
         settings_page.locator("#customAuthTokenConfirm").fill(confirmation)
 
-        settings_page.locator("#section-auth").get_by_role("button", name="Set", exact=True).click()
+        settings_page.locator("#section-auth").get_by_role("button", name=SET_BUTTON).click()
 
         expect(settings_page.locator("#customTokenResult")).to_have_text(message)
         expect(settings_page.locator("#appConfirmModal")).to_be_hidden()
@@ -122,7 +127,7 @@ class TestSettingsAuth:
 
     def test_the_regenerate_button_calls_the_endpoint(self, settings_page: Page) -> None:
         called = mock_token_regenerate(settings_page)
-        settings_page.get_by_role("button", name="Regenerate token", exact=True).click()
+        settings_page.get_by_role("button", name="Regenerate token").click()
 
         with settings_page.expect_response(
             lambda r: r.request.method == "POST" and r.url.endswith("/api/token/regenerate"), timeout=5000
@@ -130,6 +135,7 @@ class TestSettingsAuth:
             accept_app_confirm(settings_page)
 
         assert called == [True]
+        expect(settings_page.locator("#newTokenValue")).to_have_value("****wxyz")
 
 
 @pytest.mark.e2e
@@ -163,6 +169,22 @@ class TestSettingsBackupsPanel:
         assert captured[0]["file"] == "settings.json"
         # Newest entry is the timestamped one.
         assert "20260201-100000" in (captured[0].get("backup") or "")
+
+    def test_picking_a_backup_saves_nothing_and_restore_names_it(self, settings_page: Page) -> None:
+        saves = capture_settings_save(settings_page)
+        captured = capture_settings_backups_restore(settings_page)
+        picked = "settings.json.20260101-100000.bak"
+        select = settings_page.locator("#backupSelect-0")
+
+        select.select_option(picked)
+        # Autosave rings a control as soon as it saves for it, and the ring fades: read it once, at once.
+        assert "is-sav" not in select.get_attribute("class")
+        settings_page.locator('[data-restore-file="settings.json"]').click()
+        with settings_page.expect_response("**/api/settings/backups/restore", timeout=5000):
+            accept_app_confirm(settings_page)
+
+        assert captured == [{"file": "settings.json", "backup": picked}]
+        assert saves == []
 
     def test_a_backup_that_cant_be_read_cant_be_picked(self, authed_page: Page, app_url: str) -> None:
         """The server refuses it (cut short, say), so it is marked and skipped, and a file with no other is left
