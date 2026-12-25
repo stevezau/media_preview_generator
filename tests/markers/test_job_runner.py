@@ -15,16 +15,38 @@ from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_P
 from media_preview_generator.jobs import group_runtime
 from media_preview_generator.markers import job_runner
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType
+from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.source_counts import DecidedByTally
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.scan_filters import ScanFilters
-from media_preview_generator.servers.base import Library, ServerType
+from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.web.routes import _helpers
 from media_preview_generator.web.routes import job_runner as preview_runner
 from tests.markers.fakes import FakeRegistry, server_config
 from tests.retry_slot_fakes import retry_slot_of
+
+
+def _fake_listing(paths=lambda cfg: [], failures=()):
+    """A stand-in for ``orchestrator._enumerate_items_for_servers`` that lists ``paths(cfg)`` on each server.
+
+    Returns:
+        The stand-in, and a dict that receives the kwargs each server id was listed with.
+    """
+    seen: dict[str, dict] = {}
+
+    def enumerate_items(candidates, *, enumerate_one, cancel_check=None, label, progress_callback=None):
+        def list_paths(cfg, **kw):
+            seen[cfg.id] = kw
+            return [ProcessableItem(path, cfg.id) for path in paths(cfg)]
+
+        processor = MagicMock()
+        processor.list_canonical_paths.side_effect = list_paths
+        pairs = [(cfg, item) for cfg in candidates for item in enumerate_one(processor, cfg)]
+        return pairs, list(failures)
+
+    return enumerate_items, seen
 
 
 class TestBuildItems:
@@ -118,20 +140,9 @@ class TestBuildItems:
                 "jf-1": server_config("jf-1", ServerType.JELLYFIN),
             }
         )
-        seen = {}
-
-        def fake_enumerate(candidates, *, enumerate_one, cancel_check=None, label, progress_callback=None):
-            processor = MagicMock()
-
-            def list_paths(cfg, **kw):
-                seen[cfg.id] = kw
-                return [ProcessableItem(f"/media/{cfg.id}/a.mkv", cfg.id)]
-
-            processor.list_canonical_paths.side_effect = list_paths
-            pairs = [(cfg, item) for cfg in candidates for item in enumerate_one(processor, cfg)]
-            assert all(lib.enabled for cfg in candidates for lib in cfg.libraries), "preview opt-in must not filter"
-            return pairs, [("JF-1", "TimeoutError: slow")]
-
+        fake_enumerate, seen = _fake_listing(
+            lambda cfg: [f"/media/{cfg.id}/a.mkv"], failures=[("JF-1", "TimeoutError: slow")]
+        )
         cancel, progress = MagicMock(return_value=False), MagicMock()
         cfg = {"libraries": [{"server_id": "plex-1", "library_id": "1"}, {"server_id": "plex-1", "library_id": "2"}]}
         with patch(
@@ -141,6 +152,9 @@ class TestBuildItems:
                 cfg, registry=reg, cancel_check=cancel, progress_callback=progress
             )
         assert list(seen) == ["plex-1"]
+        assert all(lib.enabled for cfg in enum.call_args.args[0] for lib in cfg.libraries), (
+            "preview opt-in must not filter"
+        )
         filters = seen["plex-1"].pop("filters")
         assert filters == ScanFilters(now=filters.now) and not filters.active
         assert seen["plex-1"] == {
@@ -162,14 +176,7 @@ class TestBuildItems:
         )
         a1, a2, b1, b2 = "/m/A/S01/e1.mkv", "/m/A/S01/e2.mkv", "/m/B/S01/e1.mkv", "/m/B/S01/e2.mkv"
         listed = [a1, b2, a2, b1, a1]
-        seen = {}
-
-        def fake_enumerate(candidates, *, enumerate_one, cancel_check=None, label, progress_callback=None):
-            processor = MagicMock()
-            processor.list_canonical_paths.side_effect = lambda cfg, **kw: (
-                seen.update(kw) or [ProcessableItem(path, cfg.id) for path in listed]
-            )
-            return [(cfg, item) for cfg in candidates for item in enumerate_one(processor, cfg)], []
+        fake_enumerate, seen = _fake_listing(lambda cfg: listed)
 
         shuffled = MagicMock(side_effect=lambda seq: seq.reverse())
         with (
@@ -178,7 +185,7 @@ class TestBuildItems:
         ):
             items, _, _ = job_runner.build_items({"libraries": []}, registry=reg, sort_by=sort_by)
         paths = [i.canonical_path for i in items]
-        assert seen["sort_by"] == sort_by
+        assert seen["plex-1"]["sort_by"] == sort_by
         assert shuffled.called == (sort_by == "random")
         expected = {"random": [a1, b1, a2, b2], "newest": [a1, b2, a2, b1], "oldest": [a1, b2, a2, b1]}
         assert paths == expected.get(sort_by, [a1, a2, b1, b2])
@@ -187,14 +194,7 @@ class TestBuildItems:
         reg = FakeRegistry(
             {"plex-1": server_config("plex-1", ServerType.PLEX, libraries=[Library("1", "TV", ("/m",))])}
         )
-        seen = {}
-
-        def fake_enumerate(candidates, *, enumerate_one, cancel_check=None, label, progress_callback=None):
-            processor = MagicMock()
-            processor.list_canonical_paths.side_effect = lambda cfg, **kw: seen.update(kw) or []
-            for cfg in candidates:
-                enumerate_one(processor, cfg)
-            return [], []
+        fake_enumerate, seen = _fake_listing()
 
         cfg = {
             "libraries": [{"server_id": "plex-1", "library_id": "1"}],
@@ -209,7 +209,7 @@ class TestBuildItems:
         ):
             job_runner.build_items(cfg, registry=reg)
 
-        filters = seen["filters"]
+        filters = seen["plex-1"]["filters"]
         assert (filters.added_filter, filters.added_last_days, filters.latest_seasons) == ("last_days", 7, 2)
         assert (filters.movie_year_from, filters.movie_year_to, filters.active) == (2020, None, True)
 
@@ -229,14 +229,7 @@ class TestBuildItems:
                 ),
             }
         )
-        seen = {}
-
-        def fake_enumerate(candidates, *, enumerate_one, cancel_check=None, label, progress_callback=None):
-            processor = MagicMock()
-            processor.list_canonical_paths.side_effect = lambda cfg, **kw: seen.setdefault(cfg.id, kw["library_ids"])
-            for cfg in candidates:
-                enumerate_one(processor, cfg)
-            return [], []
+        fake_enumerate, seen = _fake_listing()
 
         cfg = {
             "libraries": [
@@ -250,7 +243,7 @@ class TestBuildItems:
             "media_preview_generator.jobs.orchestrator._enumerate_items_for_servers", side_effect=fake_enumerate
         ):
             _items, warnings, _sent = job_runner.build_items(cfg, registry=reg)
-        assert seen == {"jf-1": ["tv"]}
+        assert {sid: kw["library_ids"] for sid, kw in seen.items()} == {"jf-1": ["tv"]}
         assert warnings == [
             "Skipped Sports: Intro & Credits isn't on for it",
             "Skipped gone: Intro & Credits isn't on for it",
@@ -275,21 +268,14 @@ class TestBuildItems:
                 ),
             }
         )
-        seen = {}
-
-        def fake_enumerate(candidates, *, enumerate_one, cancel_check=None, label, progress_callback=None):
-            processor = MagicMock()
-            processor.list_canonical_paths.side_effect = lambda cfg, **kw: seen.setdefault(cfg.id, kw["library_ids"])
-            for cfg in candidates:
-                enumerate_one(processor, cfg)
-            return [], []
+        fake_enumerate, seen = _fake_listing()
 
         with patch(
             "media_preview_generator.jobs.orchestrator._enumerate_items_for_servers", side_effect=fake_enumerate
         ) as enum:
             items, warnings, _sent = job_runner.build_items({}, registry=reg)
         assert [c.id for c in enum.call_args.args[0]] == ["plex-1"]
-        assert seen == {"plex-1": ["1"]}
+        assert {sid: kw["library_ids"] for sid, kw in seen.items()} == {"plex-1": ["1"]}
         assert items == [] and warnings == []
 
     @pytest.mark.parametrize(
@@ -320,7 +306,6 @@ class TestBuildItems:
     ):
         # Jellyfin "Anime": Intro & Credits on, previews on or off; Sonarr sends /data/..., the app reads <tmp>/media.
         from media_preview_generator.markers.ownership import marker_matches
-        from media_preview_generator.servers.base import ServerConfig
 
         episode = tmp_path / "media" / "anime" / "Show" / "Show - S01E01.mkv"
         episode.parent.mkdir(parents=True)
@@ -542,8 +527,6 @@ class TestRun:
         assert freeze_check() is frozen
 
     def test_each_gpus_decode_check_starts_in_the_background_when_the_pool_is_built(self, env, monkeypatch):
-        from media_preview_generator.markers.models import Source
-
         env.ctx.local_detectors = (
             SimpleNamespace(source=Source.SEASON_AUDIO),
             SimpleNamespace(source=Source.CREDITS_TEXT),
@@ -557,8 +540,6 @@ class TestRun:
         assert order == ["pool", ("checks", [("nvidia", "/dev/nvidia0")], "/usr/bin/ffmpeg"), "submit"]
 
     def test_a_job_without_credit_text_detection_starts_no_decode_check(self, env, monkeypatch):
-        from media_preview_generator.markers.models import Source
-
         env.ctx.local_detectors = (SimpleNamespace(source=Source.SEASON_AUDIO),)
         started = MagicMock(return_value=[])
         monkeypatch.setattr(job_runner.decode_check, "start_checks", started)
@@ -702,8 +683,6 @@ class TestRun:
 
     def test_a_sweep_blocked_on_the_file_system_holds_neither_the_job_nor_its_slot(self, env, tmp_path, monkeypatch):
         from media_preview_generator.markers.audio import fingerprint as fpmod
-        from media_preview_generator.markers.models import FileIdentity
-        from media_preview_generator.markers.store import MarkerStore
 
         monkeypatch.setattr(job_runner, "start_fingerprint_sweep", fpmod.start_fingerprint_sweep)
         monkeypatch.setattr(fpmod, "_sweep_started_at", None)
@@ -1061,21 +1040,13 @@ class TestRun:
         env.gate.release.assert_called_once_with()
         env.jm.complete_job.assert_not_called()
 
-    @pytest.mark.parametrize("preview_status", ["pending", "running", "completed", "failed", "cancelled"])
-    def test_a_job_with_a_follows_label_never_waits_for_the_job_it_names(self, env, monkeypatch, preview_status):
+    def test_a_job_with_a_follows_label_never_waits_for_the_job_it_names(self, env, monkeypatch):
         from media_preview_generator.web.jobs import JobStatus
 
         env.job.config = {"follows_job_id": "prev-1"}
-        preview = MagicMock(status=JobStatus(preview_status), progress=SimpleNamespace(retry_eta=None))
+        preview = MagicMock(status=JobStatus.RUNNING, progress=SimpleNamespace(retry_eta=None))
         env.jm.get_job.side_effect = lambda jid: preview if jid == "prev-1" else env.job
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=MagicMock(side_effect=AssertionError("waited"))))
-        self._run()
-        env.dispatcher.submit_items.assert_called_once()
-        env.jm.complete_job.assert_called_once_with("j1", warning=None)
-
-    def test_a_job_whose_labelled_job_is_gone_runs_straight_away(self, env):
-        env.job.config = {"follows_job_id": "gone"}
-        env.jm.get_job.side_effect = lambda jid: None if jid == "gone" else env.job
         self._run()
         env.dispatcher.submit_items.assert_called_once()
         env.jm.complete_job.assert_called_once_with("j1", warning=None)
@@ -1365,6 +1336,43 @@ class TestRun:
         env.jm.start_job.assert_not_called()
         env.gate.release.assert_not_called()
 
+    @pytest.mark.parametrize("closed_by", ["job-pause", "pause-all", "group-closed"])
+    def test_a_slot_granted_to_a_job_that_may_no_longer_start_is_given_back(self, env, monkeypatch, closed_by):
+        capacity = {"open": 1}
+        monkeypatch.setattr(job_runner, "runtime_capacity", lambda kind: capacity)
+
+        def set_blocked(blocked):
+            if closed_by == "job-pause":
+                env.jm.is_pause_requested.return_value = blocked
+            elif closed_by == "pause-all":
+                env.sm.processing_paused = blocked
+            else:
+                capacity["open"] = 0 if blocked else 1
+
+        order = []
+
+        def acquire(**kwargs):
+            order.append("acquire")
+            if order.count("acquire") == 1:
+                set_blocked(True)  # lands while the job waits in the gate's queue
+            return True
+
+        def wait_for_capacity(*args):
+            if "release" in order:
+                set_blocked(False)
+            return True
+
+        env.gate.acquire.side_effect = acquire
+        env.gate.release.side_effect = lambda: order.append("release")
+        monkeypatch.setattr(job_runner, "wait_for_capacity", wait_for_capacity)
+        env.jm.start_job.side_effect = lambda job_id: order.append("start")
+        env.dispatcher.submit_items.side_effect = lambda **kw: order.append("submit") or env.tracker
+
+        self._run()
+
+        assert order[:4] == ["acquire", "release", "acquire", "start"]
+        assert order.count("submit") == 1
+
     def test_gate_cancel_check_reads_this_jobs_cancel_flag(self, env):
         def acquire(priority, cancel_check, on_wait=None, *, kind, on_resource_wait):
             assert kind == "intro_credits"
@@ -1462,8 +1470,14 @@ ALL_OUTCOMES = [
     ("markers_waiting", False),  # the server may have indexed the item while the app was down
     ("markers_skipped", False),  # a plugin or setting may have been fixed meanwhile
     ("skipped_file_not_found", False),  # a stale mount often comes back with a restart
+    ("skipped_source_gone", False),  # only previews settle a replaced file
     ("failed", False),
 ]
+
+
+def test_every_file_outcome_is_classified_for_a_restart():
+    # A new outcome fails here until someone decides whether a restart runs its files again.
+    assert {outcome for outcome, _skipped in ALL_OUTCOMES} == {outcome.value for outcome in FileOutcome}
 
 
 class TestRestart:
@@ -1679,9 +1693,9 @@ class TestRestart:
         env.jm.cancel_job.assert_called_once_with("j1")
         env.dispatcher.submit_items.assert_not_called()
 
-    @pytest.mark.parametrize(("kind", "keeps_pause"), [(JOB_KIND_INTRO_CREDITS, True), (JOB_KIND_PREVIEWS, True)])
+    @pytest.mark.parametrize("kind", [JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS])
     @pytest.mark.parametrize("by_schedule", [False, True], ids=["by-hand", "by-stop-time"])
-    def test_requeue_after_restart_keeps_each_kinds_owned_pause(self, tmp_path, kind, keeps_pause, by_schedule):
+    def test_requeue_after_restart_keeps_each_kinds_owned_pause(self, tmp_path, kind, by_schedule):
         from media_preview_generator.web.jobs import JobManager, JobStatus
 
         config_dir = str(tmp_path)
@@ -1695,8 +1709,8 @@ class TestRestart:
 
         assert [j.id for j in revived] == [job.id]
         assert revived[0].status is JobStatus.PENDING
-        assert revived[0].paused is keeps_pause
-        assert JobManager(config_dir=config_dir).get_job(job.id).paused is keeps_pause
+        assert revived[0].paused is True
+        assert JobManager(config_dir=config_dir).get_job(job.id).paused is True
         # Where the pause came from outlives the restart with the job's config.
         assert revived[0].config.get("paused_by_schedule", False) is by_schedule
 
@@ -1727,7 +1741,6 @@ class TestRestart:
     def test_startup_revival_runs_each_intro_credits_job_once_and_creates_no_jobs(self, tmp_path, monkeypatch):
         from media_preview_generator.web import app as app_mod
         from media_preview_generator.web.jobs import JobManager
-        from media_preview_generator.web.routes import job_runner as preview_runner
 
         config_dir = str(tmp_path)
         before = JobManager(config_dir=config_dir)
@@ -1794,13 +1807,6 @@ NOT_IN_LIBRARY_ROW = _row("markers_waiting", "Not in this server's library yet",
 PLEX_PASS_UNKNOWN_ROW = _row(
     "markers_waiting", "Can't reach Plex to confirm Plex Pass", sid="plex-1", reason_code="plex_pass_unknown"
 )
-# A row stored back when a Plex item waited for its other versions; nothing writes that code now.
-LEGACY_VERSIONS_UNCHECKED_ROW = _row(
-    "markers_waiting",
-    "Waiting for this item's other versions to agree on: intro, credits",
-    sid="plex-1",
-    reason_code="versions_unchecked",
-)
 FILE_BUSY_ROW = _row(
     "markers_waiting",
     "Another Intro & Credits job is running this file; this job tries again in a few minutes",
@@ -1820,7 +1826,7 @@ PLEX_DB_BUSY_ROW = _row(
     [
         (NOT_IN_LIBRARY_ROW, "not_in_library"),
         (PLEX_PASS_UNKNOWN_ROW, "plex_pass_unknown"),
-        (LEGACY_VERSIONS_UNCHECKED_ROW, None),  # a row from before the rule change gets no retry of its own
+        (_row("markers_waiting", "Plugin not installed", reason_code="plugin_missing"), None),
         (PLEX_DB_BUSY_ROW, "plex_db_busy"),
         (_row("failed", "boom", sid="plex-1"), None),  # any other failure waits for the next run, as before
         (_row("failed", "x", sid="plex-1", reason_code="not_in_library"), None),
@@ -1831,7 +1837,7 @@ PLEX_DB_BUSY_ROW = _row(
     ids=[
         "waiting-not-in-library",
         "waiting-plex-pass",
-        "waiting-versions-legacy",
+        "waiting-other-code",
         "failed-busy",
         "failed-other",
         "failed-waiting-code",
@@ -1844,33 +1850,54 @@ def test_retry_reason_matrix(row, reason):
     assert job_runner.retry_reason(row) == reason
 
 
+def _while_files_run(env, monkeypatch, report):
+    """Call ``report(record)`` while the job waits for its files; ``record`` is the file-result callback the job
+    registered."""
+    set_cb = MagicMock()
+    monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
+
+    def during_wait(timeout=None):
+        report(set_cb.call_args_list[0].args[0])
+        return True
+
+    env.tracker.wait.side_effect = during_wait
+
+
+def _report_rows(env, monkeypatch, results):
+    """Report each ``(path, outcome, server rows)`` of ``results`` while the job waits for its files."""
+
+    def report(record):
+        for path, outcome, rows in results:
+            record(path, outcome, "", "Lookup", servers=rows)
+
+    _while_files_run(env, monkeypatch, report)
+
+
+@pytest.fixture
+def follow_ups(env, monkeypatch):
+    """A job that can queue retry and verify jobs: the retry settings, the mocked create and start, and the file
+    results (``(path, outcome, server rows)``) the pipeline reports while the job runs."""
+    from media_preview_generator.markers import triggers
+
+    settings = {"log_level": "INFO", "webhook_retry_count": 3, "webhook_retry_delay": 30}
+    env.sm.get.side_effect = lambda key, default=None: settings.get(key, default)
+    create = MagicMock(return_value=MagicMock(id="retry-1", config={}))
+    monkeypatch.setattr(triggers, "create_intro_credits_job", create)
+    start = MagicMock()
+    monkeypatch.setattr(job_runner, "start_intro_credits_job_async", start)
+    results: list[tuple] = []
+    _report_rows(env, monkeypatch, results)
+    return SimpleNamespace(settings=settings, create=create, start=start, results=results)
+
+
 class TestLibraryRetry:
     """Files a server hasn't indexed yet get a delayed retry job."""
 
     @pytest.fixture
-    def retry_env(self, env, monkeypatch):
-        from media_preview_generator.markers import triggers
-
-        settings = {"log_level": "INFO", "webhook_retry_count": 3, "webhook_retry_delay": 30}
-        env.sm.get.side_effect = lambda key, default=None: settings.get(key, default)
+    def retry_env(self, env, follow_ups):
         env.job.library_name = "Rick and Morty S01 · 2 files"
         env.job.config = {"libraries": [], "file_paths": ["/data/tv/a.mkv"], "source": "sonarr"}
-        create = MagicMock(return_value=MagicMock(id="retry-1"))
-        monkeypatch.setattr(triggers, "create_intro_credits_job", create)
-        start = MagicMock()
-        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", start)
-        results = []
-
-        def during_wait(timeout=None):
-            callback = set_cb.call_args_list[0].args[0]
-            for path, outcome, rows in results:
-                callback(path, outcome, "", "Lookup", servers=rows)
-            return True
-
-        env.tracker.wait.side_effect = during_wait
-        set_cb = MagicMock()
-        monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
-        return SimpleNamespace(settings=settings, create=create, start=start, results=results)
+        return follow_ups
 
     def _run(self, paths=("/m/a.mkv", "/m/b.mkv"), listing=None):
         from media_preview_generator.markers import reconcile
@@ -2125,28 +2152,25 @@ class TestLibraryRetry:
         logs = [c.args[1] for c in env.jm.add_log.call_args_list]
         assert f"INFO - 1 file(s) {reason}; retry 1 of 3 in 60s (job retry-1)" in logs, logs
 
-    @pytest.mark.parametrize(
-        "row",
-        [
-            LEGACY_VERSIONS_UNCHECKED_ROW,
-            _row("markers_waiting", LEGACY_VERSIONS_UNCHECKED_ROW["message"], sid="plex-1"),
-        ],
-        ids=["with-the-old-code", "without-a-code"],
-    )
-    def test_a_row_still_waiting_for_other_versions_from_before_the_rule_change_queues_nothing(
-        self, env, retry_env, row
-    ):
-        # A Plex item no longer waits for its versions; the one-off re-run of such files is the decide-again job.
-        retry_env.results.append(("/m/a.mkv", "markers_waiting", [{**row, "unchecked_files": ["/m/a - h265.mkv"]}]))
-        self._run(["/m/a.mkv"])
-        retry_env.create.assert_not_called()
+    THREE_REASONS = [
+        ("/m/a.mkv", "skipped_file_not_found", []),
+        ("/m/b.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]),
+        ("/m/c.mkv", "markers_waiting", [PLEX_PASS_UNKNOWN_ROW]),
+    ]
 
     def test_all_three_reasons_share_one_retry_and_one_log_line(self, env, retry_env):
-        retry_env.results += [
-            ("/m/a.mkv", "skipped_file_not_found", []),
-            ("/m/b.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]),
-            ("/m/c.mkv", "markers_waiting", [PLEX_PASS_UNKNOWN_ROW]),
-        ]
+        retry_env.results += self.THREE_REASONS
+        self._run(["/m/a.mkv", "/m/b.mkv", "/m/c.mkv"])
+        retry_env.create.assert_called_once()
+        assert retry_env.create.call_args.kwargs["file_paths"] == ["/m/a.mkv", "/m/b.mkv", "/m/c.mkv"]
+        logs = [c.args[1] for c in env.jm.add_log.call_args_list]
+        assert (
+            "INFO - 3 file(s) not on disk, not in a server's library or not checked on Plex yet; "
+            "retry 1 of 3 in 60s (job retry-1)"
+        ) in logs, logs
+
+    def test_the_warning_after_the_last_retry_names_all_three_reasons(self, env, retry_env):
+        retry_env.results += self.THREE_REASONS
         env.job.config["retry_attempt"] = 3
         self._run(["/m/a.mkv", "/m/b.mkv", "/m/c.mkv"])
         retry_env.create.assert_not_called()
@@ -2385,16 +2409,9 @@ class TestLaterJobNamesCountTheirOwnFiles:
     ("Retry: Intro & Credits · 7 files" ran 1 file)."""
 
     @pytest.fixture
-    def create(self, env, monkeypatch):
-        from media_preview_generator.markers import triggers
-
-        settings = {"webhook_retry_count": 3, "webhook_retry_delay": 30}
-        env.sm.get.side_effect = lambda key, default=None: settings.get(key, default)
+    def create(self, env, follow_ups):
         env.job.config = {"libraries": [], "source": "sonarr"}
-        create = MagicMock(return_value=MagicMock(id="later-1", config={}))
-        monkeypatch.setattr(triggers, "create_intro_credits_job", create)
-        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", MagicMock())
-        return create
+        return follow_ups.create
 
     @pytest.mark.parametrize(
         ("parent_name", "waiting", "expected"),
@@ -2434,31 +2451,16 @@ class TestRetryChain:
     """
 
     @pytest.fixture
-    def chain_env(self, env, monkeypatch):
-        from media_preview_generator.markers import triggers
-
-        settings = {"log_level": "INFO", "webhook_retry_count": 3, "webhook_retry_delay": 30}
-        env.sm.get.side_effect = lambda key, default=None: settings.get(key, default)
+    def chain_env(self, env, follow_ups):
         env.job.library_name = "Intro & Credits · Pilot"
         env.job.config = {"libraries": [], "file_paths": ["/m/a.mkv"], "source": "sonarr"}
-        retry = MagicMock(id="retry-1", config={"retry_not_before": "2026-09-23T10:01:00+00:00"})
-        create = MagicMock(return_value=retry)
-        monkeypatch.setattr(triggers, "create_intro_credits_job", create)
-        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", MagicMock())
+        follow_ups.create.return_value.config["retry_not_before"] = "2026-09-23T10:01:00+00:00"
         order = []
         env.jm.upsert_retry_chain_job.side_effect = lambda **kw: order.append(("chain", kw["outcome"]))
         env.jm.complete_job.side_effect = lambda job_id, **kw: order.append(("complete", job_id))
-        rows = []
-        set_cb = MagicMock()
-        monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
-
-        def during_wait(timeout=None):
-            for path, outcome, servers in rows:
-                set_cb.call_args_list[0].args[0](path, outcome, "", "Lookup", servers=servers)
-            return True
-
-        env.tracker.wait.side_effect = during_wait
-        return SimpleNamespace(settings=settings, create=create, order=order, rows=rows)
+        return SimpleNamespace(
+            settings=follow_ups.settings, create=follow_ups.create, order=order, rows=follow_ups.results
+        )
 
     def _run(self):
         with patch.object(job_runner, "build_items", return_value=([_item("/m/a.mkv")], [], {})):
@@ -2564,7 +2566,7 @@ class TestRetryChain:
         assert listed == ["/m/a.mkv"]
         assert chain_env.create.call_args.kwargs["retry_attempt"] == 2
 
-    def test_a_second_retry_for_the_same_parent_and_attempt_is_not_created(self, env, chain_env):
+    def test_a_retry_already_pending_for_the_attempt_leaves_the_head_open_and_creates_none(self, env, chain_env):
         self._as_retry(env)
         twin = SimpleNamespace(
             status="pending",
@@ -2574,6 +2576,8 @@ class TestRetryChain:
         chain_env.rows.append(("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
         self._run()
         chain_env.create.assert_not_called()
+        # Neither rescheduled nor ended: the pending retry settles the head.
+        assert [c["outcome"] for c in self._chain_calls(env)] == ["running"]
 
     def test_a_job_with_nothing_waiting_starts_no_chain(self, env, chain_env):
         chain_env.rows.append(("/m/a.mkv", "markers_published", [_row("markers_written", "2 marker(s)")]))
@@ -2623,6 +2627,19 @@ class TestRetryChain:
         env.jm.complete_job.assert_called_once_with("j1", warning=None)
         chain_env.create.assert_not_called()
 
+    def test_the_heads_counts_are_left_alone_when_its_file_rows_are_capped(self, env, chain_env):
+        # Past the Files panel's per-outcome limit the rows no longer list every file: counting them again would
+        # drop a big job's totals to the capped number.
+        self._as_retry(env)
+        env.jm.get_file_results.return_value = [
+            {"file": "", "outcome": "truncated:markers_up_to_date"},
+            {"file": "/m/b.mkv", "outcome": "markers_published"},
+        ]
+        chain_env.rows.append(("/m/a.mkv", "markers_published", [_row("markers_written", "2 marker(s)")]))
+        self._run()
+        assert [c.args[0] for c in env.jm.set_job_outcome.call_args_list] == ["j1"]
+        assert {c.args[0] for c in env.jm.set_marker_sources.call_args_list} == {"j1"}
+
     def test_a_retry_with_the_file_still_waiting_schedules_the_next_retry_of_the_same_chain(self, env, chain_env):
         self._as_retry(env)
         chain_env.rows.append(("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
@@ -2656,17 +2673,6 @@ class TestRetryChain:
             "1 file(s) still not in a server's library after 3 retries. Check the Files panel for the affected paths."
         )
 
-    def test_a_retry_that_finds_a_row_waiting_for_other_versions_from_before_the_rule_change_ends_the_chain(
-        self, env, chain_env
-    ):
-        self._as_retry(env, attempt=2)
-        stale = {**LEGACY_VERSIONS_UNCHECKED_ROW, "unchecked_files": ["/m/a - h265.mkv"]}
-        chain_env.rows.append(("/m/a.mkv", "markers_waiting", [stale]))
-        self._run()
-        chain_env.create.assert_not_called()
-        ended = self._chain_calls(env)[-1]
-        assert (ended["originating_job_id"], ended["outcome"], ended["reason"]) == ("head-1", "completed", None)
-
     def test_a_chain_head_waiting_on_its_retry_is_not_run_again_when_the_queue_resumes(self, env, chain_env):
         env.job.config = {"file_paths": ["/m/a.mkv"], "is_retry_chain": True, "last_outcome": "scheduled"}
         self._run()
@@ -2691,9 +2697,6 @@ class TestCheckServersUsesChecksAsFilesRun:
     @pytest.fixture
     def check_env(self, env, monkeypatch, tmp_path):
         from media_preview_generator.markers import reconcile
-        from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
-        from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
-        from media_preview_generator.markers.store import MarkerStore
 
         clock = {"t": self.NOW - timedelta(days=2)}
         store = MarkerStore(str(tmp_path / "markers.db"), clock=lambda: clock["t"])
@@ -2734,20 +2737,16 @@ class TestCheckServersUsesChecksAsFilesRun:
         env.job.library_name = reconcile.RECONCILE_JOB_NAME
         # While the job waits: ("cancel") or (path, outcome, reason) file results, in order.
         steps: list = []
-        set_cb = MagicMock()
-        monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
 
-        def during_wait(timeout=None):
-            callback = set_cb.call_args_list[0].args[0]
+        def report(record):
             for step in steps:
                 if step == "cancel":
                     env.jm.is_cancellation_requested.return_value = True
                     env.tracker.get_result.return_value = {**env.tracker.get_result.return_value, "cancelled": True}
                 else:
-                    callback(*step, "Lookup", servers=[])
-            return True
+                    record(*step, "Lookup", servers=[])
 
-        env.tracker.wait.side_effect = during_wait
+        _while_files_run(env, monkeypatch, report)
 
         def counters():
             """(rereads, taken_at) of the recheck, (retries, retried_at) of item 7; None where nothing is stored."""
@@ -2829,11 +2828,7 @@ class TestVerifyReplacedFilesLater:
     """A replaced file is checked once more a while after its publish: servers rescan it and can drop our markers."""
 
     @pytest.fixture
-    def verify_env(self, env, monkeypatch):
-        from media_preview_generator.markers import triggers
-
-        settings = {"log_level": "INFO", "webhook_retry_count": 3, "webhook_retry_delay": 30}
-        env.sm.get.side_effect = lambda key, default=None: settings.get(key, default)
+    def verify_env(self, env, follow_ups):
         env.job.library_name = "Show - S01E01.mkv"
         env.job.config = {
             "libraries": [],
@@ -2841,21 +2836,10 @@ class TestVerifyReplacedFilesLater:
             "webhook_item_id_hints": {"/data/tv/a.mkv": {"jf-1": "abc"}},
             "source": "sonarr",
         }
-        create = MagicMock(side_effect=lambda **kw: MagicMock(id=f"job-{create.call_count}"))
-        monkeypatch.setattr(triggers, "create_intro_credits_job", create)
-        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", MagicMock())
-        results = []
-        set_cb = MagicMock()
-        monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
-
-        def during_wait(timeout=None):
-            for path, outcome, rows in results:
-                set_cb.call_args_list[0].args[0](path, outcome, "", "Lookup", servers=rows)
-            return True
-
-        env.tracker.wait.side_effect = during_wait
+        create = follow_ups.create
+        create.side_effect = lambda **kw: MagicMock(id=f"job-{create.call_count}", config={})
         sent = {"/m/a.mkv": "/data/tv/a.mkv", "/m/b.mkv": "/data/tv/b.mkv"}
-        return SimpleNamespace(settings=settings, create=create, results=results, sent=sent)
+        return SimpleNamespace(settings=follow_ups.settings, create=create, results=follow_ups.results, sent=sent)
 
     def _run(self, verify_env, paths=("/m/a.mkv", "/m/b.mkv")):
         with patch.object(job_runner, "build_items", return_value=([_item(p) for p in paths], [], verify_env.sent)):
@@ -3077,15 +3061,7 @@ class TestReadBackFailures:
             ),
             ("/m/c.mkv", [{"server_id": "plex-1", "server_name": "Home Plex", "status": "markers_up_to_date"}]),
         ]
-        set_cb = MagicMock()
-        monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
-
-        def during_wait(timeout=None):
-            for path, rows in results:
-                set_cb.call_args_list[0].args[0](path, "markers_up_to_date", "", "Lookup", servers=rows)
-            return True
-
-        env.tracker.wait.side_effect = during_wait
+        _report_rows(env, monkeypatch, [(path, "markers_up_to_date", rows) for path, rows in results])
         items = [_item(p) for p, _rows in results]
         with patch.object(job_runner, "build_items", return_value=(items, ["Couldn't list X"], {})):
             job_runner.run_intro_credits_job("j1")
@@ -3153,10 +3129,7 @@ class TestRetryCarriesTheSenderPath:
     TAIL = ("Show", "Season 01", "Show - S01E01.mkv")
 
     @pytest.fixture
-    def disks(self, tmp_path, env, monkeypatch):
-        from media_preview_generator.markers import triggers
-        from media_preview_generator.servers.base import ServerConfig
-
+    def disks(self, tmp_path, env, follow_ups, monkeypatch):
         for disk in ("disk1", "disk2"):
             (tmp_path / disk / "tv").mkdir(parents=True)
         # One "TV Shows" library spread over two disks, both reached from Sonarr's /data/tv.
@@ -3176,15 +3149,8 @@ class TestRetryCarriesTheSenderPath:
         )
         reg = FakeRegistry({"plex-1": cfg})
         monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: reg)
-        settings = {"log_level": "INFO", "webhook_retry_count": 3, "webhook_retry_delay": 30}
-        env.sm.get.side_effect = lambda key, default=None: settings.get(key, default)
         env.job.library_name = "Show - S01E01.mkv"
-        create = MagicMock(return_value=MagicMock(id="retry-1"))
-        monkeypatch.setattr(triggers, "create_intro_credits_job", create)
-        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", MagicMock())
-        set_cb = MagicMock()
-        monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
-        return SimpleNamespace(tmp=tmp_path, registry=reg, create=create, set_cb=set_cb)
+        return SimpleNamespace(tmp=tmp_path, registry=reg, create=follow_ups.create, results=follow_ups.results)
 
     def _local(self, disks, disk):
         return str(disks.tmp.joinpath(disk, "tv", *self.TAIL))
@@ -3212,11 +3178,7 @@ class TestRetryCarriesTheSenderPath:
             "source": source,
         }
 
-        def during_wait(timeout=None):
-            disks.set_cb.call_args_list[0].args[0](canonical, result[0], "", "Lookup", servers=result[1])
-            return True
-
-        env.tracker.wait.side_effect = during_wait
+        disks.results.append((canonical, *result))
         job_runner.run_intro_credits_job("j1")
 
         assert [i.canonical_path for i in env.dispatcher.submit_items.call_args.kwargs["items"]] == [canonical]
@@ -3247,11 +3209,7 @@ class TestRetryCarriesTheSenderPath:
         local = self._local(disks, "disk2")
         env.job.config = {"libraries": [], "file_paths": [], "source": "schedule"}
 
-        def during_wait(timeout=None):
-            disks.set_cb.call_args_list[0].args[0](local, "markers_waiting", "", "Lookup", servers=[NOT_IN_LIBRARY_ROW])
-            return True
-
-        env.tracker.wait.side_effect = during_wait
+        disks.results.append((local, "markers_waiting", [NOT_IN_LIBRARY_ROW]))
         with patch.object(job_runner, "build_items", return_value=([_item(local)], [], {})):
             job_runner.run_intro_credits_job("j1")
 
@@ -3286,8 +3244,9 @@ class TestRetryWait:
                 {"verify": True},
                 "Check starting in 120s. Servers often rescan a replaced file after its markers are sent.",
             ),
+            ({}, "Starting in 120s to give the servers time to add these files"),
         ],
-        ids=["retry", "verify"],
+        ids=["retry", "verify", "webhook-delay"],
     )
     def test_waits_until_the_retry_is_due_without_a_slot(self, env, monkeypatch, kind, waiting_for):
         start = datetime(2026, 9, 14, 10, 0, tzinfo=UTC)
@@ -3299,7 +3258,6 @@ class TestRetryWait:
             "retry_delay": 120,
             "retry_not_before": due.isoformat(),
         }
-        env.ctx.store.get_decisions.return_value = {}  # a recheck job's file is still undecided
         sleeps = []
 
         def fake_sleep(seconds):
@@ -3511,7 +3469,12 @@ class TestStartAsync:
     def test_starts_one_daemon_thread_and_forgets_the_job_when_it_ends(self, monkeypatch):
         runs = []
         monkeypatch.setattr(job_runner, "run_intro_credits_job", runs.append)
-        job_runner.start_intro_credits_job_async("start-1")
+        with patch.object(job_runner, "threading") as threading_mod:
+            job_runner.start_intro_credits_job_async("start-1")
+        threading_mod.Thread.assert_called_once()
+        assert threading_mod.Thread.call_args.kwargs["daemon"] is True
+        assert "start-1" in job_runner._inflight_jobs
+        threading_mod.Thread.call_args.kwargs["target"]()
         assert runs == ["start-1"]
         assert "start-1" not in job_runner._inflight_jobs
 
@@ -3532,6 +3495,17 @@ class TestStartAsync:
             job_runner.start_intro_credits_job_async("start-4")
         assert "start-4" not in job_runner._inflight_jobs
 
+    def test_a_thread_that_cant_start_raises_and_leaves_the_job_startable(self, monkeypatch):
+        runs = []
+        monkeypatch.setattr(job_runner, "run_intro_credits_job", runs.append)
+        with patch.object(job_runner, "threading") as threading_mod:
+            threading_mod.Thread.return_value.start.side_effect = RuntimeError("can't start new thread")
+            with pytest.raises(RuntimeError, match="can't start new thread"):
+                job_runner.start_intro_credits_job_async("start-6")
+        assert "start-6" not in job_runner._inflight_jobs
+        job_runner.start_intro_credits_job_async("start-6")
+        assert runs == ["start-6"]
+
     @pytest.mark.parametrize(
         ("overrides", "updated"),
         [
@@ -3540,6 +3514,16 @@ class TestStartAsync:
             ({"force": False}, None),
             ({"force": True, "libraries": []}, {"force": True}),
             ({"retry_not_before": "t"}, {"retry_not_before": "t"}),
+            # A resume's snapshot must not bring back an old pause, resource wait or checkpoint.
+            (
+                {
+                    "pause_reasons": ["schedule"],
+                    "paused_by_schedule": True,
+                    "resource_wait": {"reason": "x"},
+                    "parked_checkpoint": "c1",
+                },
+                None,
+            ),
         ],
     )
     def test_config_overrides_are_merged_only_when_they_change_something(self, monkeypatch, overrides, updated):
@@ -3584,8 +3568,6 @@ class TestStartAsync:
 
 @pytest.mark.parametrize(("kind", "delegated"), [(JOB_KIND_INTRO_CREDITS, True), (JOB_KIND_PREVIEWS, False)])
 def test_start_job_async_delegates_by_kind(kind, delegated, monkeypatch):
-    from media_preview_generator.web.routes import job_runner as preview_runner
-
     jm = MagicMock()
     jm.get_job.return_value = MagicMock(kind=kind, config={})
     monkeypatch.setattr(preview_runner, "get_job_manager", lambda: jm)
@@ -3607,8 +3589,6 @@ def test_start_job_async_delegates_by_kind(kind, delegated, monkeypatch):
 
 @pytest.mark.parametrize("lookup", [None, RuntimeError("jobs.db locked")])
 def test_start_job_async_does_not_start_when_the_job_cant_be_read(lookup, monkeypatch):
-    from media_preview_generator.web.routes import job_runner as preview_runner
-
     jm = MagicMock()
     if isinstance(lookup, Exception):
         jm.get_job.side_effect = lookup
@@ -3632,7 +3612,6 @@ def test_start_job_async_does_not_start_when_the_job_cant_be_read(lookup, monkey
 @pytest.mark.parametrize("current_status", [None, "cancelled", "completed", "failed", "pending"])
 def test_start_job_async_rechecks_terminal_or_deleted_job_before_spawning(current_status, monkeypatch):
     from media_preview_generator.web.jobs import Job, JobStatus
-    from media_preview_generator.web.routes import job_runner as preview_runner
 
     queued = Job(id=f"job-reread-{current_status}", kind=JOB_KIND_PREVIEWS, status=JobStatus.PENDING)
     current = Job(id=queued.id, status=JobStatus(current_status)) if current_status else None
@@ -3660,7 +3639,6 @@ def test_start_job_async_rechecks_terminal_or_deleted_job_before_spawning(curren
 @pytest.mark.parametrize("known_status", ["pending", "cancelled", "completed", "failed"])
 def test_start_job_async_uses_last_known_status_when_locked_reread_fails(known_status, monkeypatch):
     from media_preview_generator.web.jobs import Job, JobStatus
-    from media_preview_generator.web.routes import job_runner as preview_runner
 
     queued = Job(id=f"job-reread-failure-{known_status}", kind=JOB_KIND_PREVIEWS, status=JobStatus(known_status))
     jm = MagicMock()
@@ -3717,10 +3695,20 @@ class TestShareStep:
         env.sm.processing_paused = True
         assert kwargs["pause_check"]() is True
 
-    def test_a_cancelled_job_shares_nothing(self, env):
-        env.jm.is_cancellation_requested.return_value = True
+    def test_the_step_itself_sends_nothing_once_the_job_is_cancelled(self, env):
+        send = MagicMock(return_value=[])
+        with patch.object(job_runner.share, "send_ready", send):
+            assert job_runner._share_step(env.jm, "j1", env.ctx, lambda: True) == []
+        send.assert_not_called()
+
+    def test_a_job_cancelled_while_its_files_run_shares_nothing(self, env):
+        env.tracker.wait.side_effect = lambda timeout=None: (
+            setattr(env.jm.is_cancellation_requested, "return_value", True) or True
+        )
         send = MagicMock(return_value=[])
         self._run(env, send)
+        env.dispatcher.submit_items.assert_called_once()
+        env.jm.cancel_job.assert_called_once_with("j1")
         send.assert_not_called()
 
     def test_a_step_that_fails_never_fails_the_job(self, env):

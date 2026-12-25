@@ -86,8 +86,6 @@ NOT_IN_LIBRARY = "not_in_library"
 PLEX_PASS_UNKNOWN = "plex_pass_unknown"
 # Another job kept running the file past a worker's wait for it (``pipeline.WORKER_FILE_WAIT_S``): nothing was done.
 FILE_BUSY = "file_busy"
-# A row may still carry ``versions_unchecked`` (a Plex item waited for its other versions, no longer produced); it
-# isn't listed here, so such a row reads as any other waiting row and gets no retry of its own.
 RETRY_REASON_CODES = frozenset({NOT_IN_LIBRARY, PLEX_PASS_UNKNOWN, FILE_BUSY})
 # ``reason_code`` of a failed row the job retries: the write gave up waiting for Plex's database (another program, or
 # another task of this app, held it past the wait). The row stays failed, and so does the file once the retries run out.

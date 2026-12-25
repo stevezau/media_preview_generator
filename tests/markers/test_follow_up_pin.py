@@ -27,6 +27,7 @@ from tests.markers.test_triggers import _server
 
 # Fixtures shared with the job runner, pipeline and trigger tests.
 env = test_job_runner.env
+follow_ups = test_job_runner.follow_ups
 media = pipeline_helpers.media
 settings = test_triggers.settings
 
@@ -296,38 +297,20 @@ class TestJobRunnerKeepsThePin:
             job_runner.run_intro_credits_job("j1")
         assert env.config.server_id_filter is None
 
-    @pytest.fixture
-    def later(self, env, monkeypatch):
-        saved = {"log_level": "INFO", "webhook_retry_count": 3, "webhook_retry_delay": 30}
-        env.sm.get.side_effect = lambda key, default=None: saved.get(key, default)
-        env.job.library_name = "S01E01"
-        create = MagicMock(side_effect=lambda **kw: MagicMock(id="later-1", config={}))
-        monkeypatch.setattr(triggers, "create_intro_credits_job", create)
-        set_cb = MagicMock()
-        monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
-        rows = []
-
-        def during_wait(timeout=None):
-            for row in rows:
-                set_cb.call_args_list[0].args[0]("/m/a.mkv", row["status"], "", "Lookup", servers=[row])
-            return True
-
-        env.tracker.wait.side_effect = during_wait
-        return SimpleNamespace(create=create, rows=rows)
-
     @pytest.mark.parametrize("pin", ["emby-1", None])
     @pytest.mark.parametrize(
         ("row", "name"),
         [(NOT_IN_LIBRARY_ROW, "Retry: "), (_row("markers_written", "2 marker(s)", verify_later=True), "Verify: ")],
         ids=["retry", "verify"],
     )
-    def test_its_retry_and_verify_jobs_publish_where_it_does(self, env, later, pin, row, name):
+    def test_its_retry_and_verify_jobs_publish_where_it_does(self, env, follow_ups, pin, row, name):
+        env.job.library_name = "S01E01"
         env.job.config = {"libraries": [], "file_paths": ["/data/tv/a.mkv"], "source": "emby"}
         if pin:
             env.job.config["server_id"] = pin
-        later.rows.append(row)
+        follow_ups.results.append(("/m/a.mkv", row["status"], [row]))
         with patch.object(job_runner, "build_items", return_value=([_job_item("/m/a.mkv")], [], {})):
             job_runner.run_intro_credits_job("j1")
-        (call,) = later.create.call_args_list
+        (call,) = follow_ups.create.call_args_list
         assert call.kwargs["library_name"].startswith(name)
         assert call.kwargs.get("server_id") == pin
