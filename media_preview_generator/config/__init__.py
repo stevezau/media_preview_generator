@@ -238,15 +238,12 @@ def global_frame_interval(read: Callable[[str], Any]) -> int:
     Returns:
         The saved value as it is, valid or not, or :data:`DEFAULT_FRAME_INTERVAL` when none is saved.
     """
-    # The second key is the setting's name in old settings files.
-    for key in ("thumbnail_interval", "plex_bif_frame_interval"):
-        value = read(key)
-        if value in (None, ""):
-            continue
+    value = read("thumbnail_interval")
+    if value not in (None, ""):
         try:
             return int(value)
         except (TypeError, ValueError):
-            logger.debug("Ignoring the saved {}: {!r} isn't a number", key, value)
+            logger.debug("Ignoring the saved thumbnail_interval: {!r} isn't a number", value)
     return DEFAULT_FRAME_INTERVAL
 
 

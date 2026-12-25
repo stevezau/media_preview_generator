@@ -47,7 +47,7 @@ def _config(sid: str, stype: ServerType, *, name: str | None = None, output=None
         url="http://127.0.0.1:9",
         auth={},
         libraries=[Library("1", "Movies", ("/data/movies",))],
-        output=output if output is not None else {"frame_interval": 10},
+        output=output if output is not None else {},
         path_mappings=path_mappings or [],
     )
 
@@ -67,7 +67,7 @@ def video(tmp_path):
 
 class TestEmby:
     def test_sidecar_next_to_the_video_with_facts_from_the_bif(self, video):
-        cfg = _config("emby-1", ServerType.EMBY, output={"frame_interval": 10})
+        cfg = _config("emby-1", ServerType.EMBY, output={})
         sidecar = os.path.join(os.path.dirname(video), "Film (2020)-320-10.bif")
         _write_bif(sidecar, frames=12, multiplier_ms=10_000)
 
@@ -125,7 +125,7 @@ def _write_sheet(path, *, tiles_filled: int, tile_px: int = 16, grid: int = 10) 
 
 class TestJellyfin:
     def test_save_with_media_is_the_trickplay_folder_next_to_the_video(self, video):
-        cfg = _config("jf-1", ServerType.JELLYFIN, output={"frame_interval": 10})
+        cfg = _config("jf-1", ServerType.JELLYFIN, output={})
         server = MagicMock()
 
         row = server_preview(cfg, server, video, _matches("jf-1", "1"))
@@ -136,7 +136,7 @@ class TestJellyfin:
         server.find_item_id.assert_not_called()
 
     def test_trickplay_sheets_give_the_frame_count_and_the_servers_interval(self, video):
-        cfg = _config("jf-1", ServerType.JELLYFIN, output={"frame_interval": 10})
+        cfg = _config("jf-1", ServerType.JELLYFIN, output={})
         sheets = os.path.join(os.path.dirname(video), "Film (2020).trickplay", "320 - 10x10")
         os.makedirs(sheets)
         _write_sheet(os.path.join(sheets, "0.jpg"), tiles_filled=100)
@@ -203,7 +203,7 @@ class TestJellyfin:
     def test_a_sheet_folder_that_cannot_be_listed_says_so_and_not_that_jellyfin_is_down(self, video, monkeypatch):
         from media_preview_generator.inspector import previews
 
-        cfg = _config("jf-1", ServerType.JELLYFIN, name="Jelly", output={"frame_interval": 10})
+        cfg = _config("jf-1", ServerType.JELLYFIN, name="Jelly", output={})
 
         def denied(path):
             raise PermissionError(13, "Permission denied", path)
@@ -216,7 +216,7 @@ class TestJellyfin:
         assert row["exists"] is False
 
     def test_off_media_without_a_config_folder_is_a_note(self, video):
-        cfg = _config("jf-1", ServerType.JELLYFIN, output={"save_with_media": False, "frame_interval": 10})
+        cfg = _config("jf-1", ServerType.JELLYFIN, output={"save_with_media": False})
         server = MagicMock()
 
         row = server_preview(cfg, server, video, _matches("jf-1", "1"))
@@ -230,7 +230,7 @@ class TestJellyfin:
         cfg = _config(
             "jf-1",
             ServerType.JELLYFIN,
-            output={"save_with_media": False, "jellyfin_config_folder": str(tmp_path / "jfcfg"), "frame_interval": 10},
+            output={"save_with_media": False, "jellyfin_config_folder": str(tmp_path / "jfcfg")},
         )
         server = MagicMock()
         server.find_item_id.return_value = guid
@@ -255,7 +255,7 @@ class TestJellyfin:
         cfg = _config(
             "jf-1",
             ServerType.JELLYFIN,
-            output={"save_with_media": False, "jellyfin_config_folder": str(tmp_path / "jfcfg"), "frame_interval": 10},
+            output={"save_with_media": False, "jellyfin_config_folder": str(tmp_path / "jfcfg")},
         )
         server = MagicMock(offmedia_trickplay_root=reported)
         server.find_item_id.return_value = "01234567-89ab-cdef-0123-456789abcdef"
@@ -274,7 +274,7 @@ class TestJellyfin:
             "jf-1",
             ServerType.JELLYFIN,
             name="Jelly",
-            output={"save_with_media": False, "jellyfin_config_folder": str(tmp_path / "jfcfg"), "frame_interval": 10},
+            output={"save_with_media": False, "jellyfin_config_folder": str(tmp_path / "jfcfg")},
         )
         server = MagicMock()
         server.find_item_id.return_value = None
@@ -290,7 +290,7 @@ def test_off_media_is_under_the_trickplay_folder_the_server_reports(video, tmp_p
     cfg = _config(
         "jf-1",
         ServerType.JELLYFIN,
-        output={"save_with_media": False, "jellyfin_config_folder": str(tmp_path / "jfcfg"), "frame_interval": 10},
+        output={"save_with_media": False, "jellyfin_config_folder": str(tmp_path / "jfcfg")},
     )
     server = MagicMock(offmedia_trickplay_root="moved/trickplay")
     server.find_item_id.return_value = guid
@@ -468,7 +468,7 @@ class TestAStoppedServer:
         ("server_type", "output"),
         [
             (ServerType.PLEX, {"plex_config_folder": "/plexcfg"}),
-            (ServerType.JELLYFIN, {"save_with_media": False, "jellyfin_config_folder": "/jfcfg", "frame_interval": 10}),
+            (ServerType.JELLYFIN, {"save_with_media": False, "jellyfin_config_folder": "/jfcfg"}),
         ],
         ids=["plex", "jellyfin"],
     )
@@ -508,7 +508,7 @@ class TestFilePreviews:
             "jf-1",
             ServerType.JELLYFIN,
             name="Jelly",
-            output={"save_with_media": False, "jellyfin_config_folder": "/jfcfg", "frame_interval": 10},
+            output={"save_with_media": False, "jellyfin_config_folder": "/jfcfg"},
         )
         release = threading.Event()
         hanging = MagicMock()
@@ -532,7 +532,7 @@ class TestFilePreviews:
             cfg = _config(
                 f"jf-{n}",
                 ServerType.JELLYFIN,
-                output={"save_with_media": False, "jellyfin_config_folder": "/jfcfg", "frame_interval": 10},
+                output={"save_with_media": False, "jellyfin_config_folder": "/jfcfg"},
             )
             server = MagicMock()
             server.find_item_id.return_value = ""

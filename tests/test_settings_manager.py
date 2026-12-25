@@ -222,12 +222,11 @@ class TestSettingsManagerProperties:
         ("saved", "seconds"),
         [
             ({"thumbnail_interval": 5}, 5),
-            ({"plex_bif_frame_interval": 7}, 7),
             ({"thumbnail_interval": "10s"}, 10),
             ({"thumbnail_interval": 0}, 10),
             ({}, 10),
         ],
-        ids=["saved", "old-key", "not-a-number", "zero", "unset"],
+        ids=["saved", "not-a-number", "zero", "unset"],
     )
     def test_thumbnail_interval_follows_the_rule_extraction_uses(self, settings_manager, monkeypatch, saved, seconds):
         monkeypatch.delenv("PLEX_BIF_FRAME_INTERVAL", raising=False)

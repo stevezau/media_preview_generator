@@ -207,7 +207,6 @@ class TestSiblingMountProbe:
             output={
                 "adapter": "plex_bundle",
                 "plex_config_folder": str(plex_config_folder(tmp_path / "plex")),
-                "frame_interval": 10,
             },
         )
         cfg_dict["path_mappings"] = [
@@ -1125,7 +1124,7 @@ class TestSinglePublisher:
                             enabled=True,
                         )
                     ],
-                    output={"adapter": "emby_sidecar", "frame_interval": 10},
+                    output={"adapter": "emby_sidecar"},
                 )
             ],
         )
@@ -1165,7 +1164,7 @@ class TestSinglePublisher:
                     libraries=[
                         Library(id="1", name="Movies", remote_paths=(str(tmp_path / "data" / "movies"),), enabled=True)
                     ],
-                    output={"adapter": "emby_sidecar", "frame_interval": 10},
+                    output={"adapter": "emby_sidecar"},
                 )
             ],
         )
@@ -1212,13 +1211,13 @@ class TestMultiPublisherFanOut:
                     server_id="emby-1",
                     server_type=ServerType.EMBY,
                     libraries=[Library(id="1", name="Movies", remote_paths=(media_root,), enabled=True)],
-                    output={"adapter": "emby_sidecar", "frame_interval": 10},
+                    output={"adapter": "emby_sidecar"},
                 ),
                 _server_config(
                     server_id="jelly-1",
                     server_type=ServerType.JELLYFIN,
                     libraries=[Library(id="9", name="Movies", remote_paths=(media_root,), enabled=True)],
-                    output={"adapter": "jellyfin_trickplay", "frame_interval": 10},
+                    output={"adapter": "jellyfin_trickplay"},
                 ),
             ],
         )
@@ -1451,13 +1450,13 @@ class TestCrossServerBifReuse:
                     server_id="emby-1",
                     server_type=ServerType.EMBY,
                     libraries=[Library(id="1", name="Movies", remote_paths=(media_root,), enabled=True)],
-                    output={"adapter": "emby_sidecar", "frame_interval": 10},
+                    output={"adapter": "emby_sidecar"},
                 ),
                 _server_config(
                     server_id="jelly-1",
                     server_type=ServerType.JELLYFIN,
                     libraries=[Library(id="9", name="Movies", remote_paths=(media_root,), enabled=True)],
-                    output={"adapter": "jellyfin_trickplay", "frame_interval": 10},
+                    output={"adapter": "jellyfin_trickplay"},
                 ),
             ],
         )
@@ -1498,7 +1497,7 @@ class TestCrossServerBifReuse:
                     server_id="emby-1",
                     server_type=ServerType.EMBY,
                     libraries=[Library(id="1", name="Movies", remote_paths=(str(media_dir),), enabled=True)],
-                    output={"adapter": "emby_sidecar", "frame_interval": 10},
+                    output={"adapter": "emby_sidecar"},
                 ),
             ],
         )
@@ -1806,7 +1805,7 @@ class TestJellyfinWithoutItemLookup:
                             enabled=True,
                         )
                     ],
-                    output={"adapter": "jellyfin_trickplay", "frame_interval": 10},
+                    output={"adapter": "jellyfin_trickplay"},
                 )
             ],
         )
@@ -1861,7 +1860,7 @@ class TestJellyfinWithoutItemLookup:
                     server_id="jelly-1",
                     server_type=ServerType.JELLYFIN,
                     libraries=[Library(id="9", name="Movies", remote_paths=(media_root,), enabled=True)],
-                    output={"adapter": "jellyfin_trickplay", "frame_interval": 10},
+                    output={"adapter": "jellyfin_trickplay"},
                 ),
             ],
         )
@@ -2039,7 +2038,7 @@ class TestCopiesSharingOnePlexBundle:
                     server_id="plex-1",
                     server_type=ServerType.PLEX,
                     libraries=[Library(id="12", name="Sports", remote_paths=(str(tmp_path / "data"),), enabled=True)],
-                    output={"adapter": "plex_bundle", "plex_config_folder": str(plex_config), "frame_interval": 10},
+                    output={"adapter": "plex_bundle", "plex_config_folder": str(plex_config)},
                 )
             ],
         )
@@ -2082,13 +2081,13 @@ class TestPartialSuccessRetryIdempotency:
                     server_id="emby-1",
                     server_type=ServerType.EMBY,
                     libraries=[Library(id="1", name="Movies", remote_paths=(media_root,), enabled=True)],
-                    output={"adapter": "emby_sidecar", "frame_interval": 10},
+                    output={"adapter": "emby_sidecar"},
                 ),
                 _server_config(
                     server_id="jelly-1",
                     server_type=ServerType.JELLYFIN,
                     libraries=[Library(id="2", name="Movies", remote_paths=(media_root,), enabled=True)],
-                    output={"adapter": "jellyfin_trickplay", "frame_interval": 10},
+                    output={"adapter": "jellyfin_trickplay"},
                 ),
             ],
         )
@@ -3292,7 +3291,7 @@ class TestOnARemoteNode:
                     server_id="emby-1",
                     server_type=ServerType.EMBY,
                     libraries=[Library(id="1", name="Movies", remote_paths=(movies,), enabled=True)],
-                    output={"adapter": "emby_sidecar", "frame_interval": 10},
+                    output={"adapter": "emby_sidecar"},
                 )
             ],
         )

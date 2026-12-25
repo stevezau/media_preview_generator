@@ -37,6 +37,7 @@ from .servers.legacy import legacy_plex_to_media_server
 from .setting_values import int_setting as _int_setting
 from .setting_values import list_setting as _list
 from .setting_values import text_setting as _text
+from .setting_values import whole_number_setting
 
 # -------------------------------------------------------------------------
 # Schema version — bump when adding new migrations
@@ -586,7 +587,7 @@ def _migrate_schema(
                must not start on thousands of videos.
         v27 -- Gives the Plex server the flat ``plex_token`` when Setup's sign-in saved the server without one.
         v28 -- Deletes settings nothing reads (``output.width``, ``output.webhook_enabled``, ``media_path``,
-               top-level ``plex_name`` and ``ffmpeg_threads``).
+               top-level ``plex_name`` and ``ffmpeg_threads``) and keeps ``thumbnail_interval`` as the only interval.
 
     A step that raises :class:`_StepUnfinished` is run again on a later start.
     """
@@ -2203,15 +2204,17 @@ def _migrate_to_v27(sm) -> list[str]:
 def _migrate_to_v28(sm) -> list[str]:
     """Delete stored settings that nothing reads any more.
 
-    Every server's ``output.width`` (previews are always ``PREVIEW_WIDTH`` pixels wide) and ``output.webhook_enabled``,
-    and the top-level ``media_path``, ``plex_name`` (the server's own ``name`` holds it) and ``ffmpeg_threads`` (each
-    GPU has its own in ``gpu_config``).
+    From every server: ``output.width`` (previews are always ``PREVIEW_WIDTH`` pixels wide),
+    ``output.webhook_enabled`` and ``output.frame_interval`` (every server uses ``thumbnail_interval``). From the top
+    level: the old ``plex_bif_frame_interval``, ``media_path``, ``plex_name`` (the server's own ``name`` holds it) and
+    ``ffmpeg_threads`` (each GPU has its own in ``gpu_config``).
 
     Returns:
         A note for each change worth logging; only a dropped width that had named files and folders for another width
         is one the user can see.
     """
     notes: list[str] = []
+    _keep_one_interval(sm, notes)
     _drop_unread_server_settings(sm, notes)
     unread = [key for key in ("media_path", "plex_name", "ffmpeg_threads") if sm.get(key) is not None]
     if unread:
@@ -2220,8 +2223,24 @@ def _migrate_to_v28(sm) -> list[str]:
     return notes
 
 
+def _keep_one_interval(sm, notes: list[str]) -> None:
+    """Move the old ``plex_bif_frame_interval`` into ``thumbnail_interval``.
+
+    The old key only counts while ``thumbnail_interval`` holds no number, so it only moves then: what the install
+    extracts at doesn't change.
+    """
+    old = sm.get("plex_bif_frame_interval")
+    if old is None:
+        return
+    updates = {}
+    if whole_number_setting(sm.get("thumbnail_interval")) is None and whole_number_setting(old) is not None:
+        updates["thumbnail_interval"] = whole_number_setting(old)
+        notes.append("v28: renamed plex_bif_frame_interval to thumbnail_interval")
+    sm.apply_changes(updates=updates, deletes=["plex_bif_frame_interval"])
+
+
 def _drop_unread_server_settings(sm, notes: list[str]) -> None:
-    """Drop ``output.width`` and ``output.webhook_enabled`` from every server."""
+    """Drop the ``output`` keys nothing reads (``width``, ``webhook_enabled``, ``frame_interval``) from every server."""
     servers = copy.deepcopy(sm.get("media_servers"))
     if not isinstance(servers, list):
         return
@@ -2231,9 +2250,10 @@ def _drop_unread_server_settings(sm, notes: list[str]) -> None:
         output = server.get("output") if isinstance(server, dict) else None
         if not isinstance(output, dict):
             continue
-        if "webhook_enabled" in output:
-            del output["webhook_enabled"]
-            found = True
+        for key in ("webhook_enabled", "frame_interval"):
+            if key in output:
+                del output[key]
+                found = True
         if "width" in output:
             found = True
             width = output.pop("width")

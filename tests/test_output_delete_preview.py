@@ -158,7 +158,7 @@ def test_plex_never_asks_the_server_to_analyse(video, plex_folder):
 
 
 def _emby_owner(**output):
-    return _cfg(ServerType.EMBY, "emby", **{"frame_interval": 10, **output}), MagicMock(), []
+    return _cfg(ServerType.EMBY, "emby", **output), MagicMock(), []
 
 
 def test_emby_sidecar_with_meta_is_deleted_with_the_meta(video):

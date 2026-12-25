@@ -1283,7 +1283,6 @@ class TestMigrateToV7:
         assert entry["auth"] == {"method": "token", "token": "secret-token"}
         assert entry["output"]["adapter"] == "plex_bundle"
         assert entry["output"]["plex_config_folder"] == "/config/plex"
-        assert entry["output"]["frame_interval"] == 5
         assert entry["path_mappings"] == [{"plex_prefix": "/media", "local_prefix": "/data"}]
         # Two enabled libraries derived from plex_libraries
         names = [lib["name"] for lib in entry["libraries"]]
@@ -4433,4 +4432,32 @@ class TestMigrateToV28:
         assert [key for key in ("media_path", "plex_name", "ffmpeg_threads") if key in saved] == []
         assert saved["webhook_enabled"] is False, "the switch the webhooks read stays"
         assert saved["media_servers"][0]["output"] == {"adapter": "plex_bundle", "webhook_public_url": "http://x"}
+        assert _migrate_to_v28(settings_manager) == []
+
+    @pytest.mark.parametrize(
+        ("stored", "used"),
+        [
+            ({"plex_bif_frame_interval": 5}, 5),
+            ({"thumbnail_interval": 2, "plex_bif_frame_interval": 5}, 2),
+            ({"thumbnail_interval": "", "plex_bif_frame_interval": "5"}, 5),
+            ({"thumbnail_interval": "abc", "plex_bif_frame_interval": 5}, 5),
+            ({"thumbnail_interval": 4}, 4),
+            ({"plex_bif_frame_interval": "abc"}, 10),
+            ({}, 10),
+        ],
+        ids=["old-only", "both-differ", "new-blank", "new-garbled", "new-only", "old-garbled", "neither"],
+    )
+    def test_one_interval_is_left_and_it_is_the_one_the_install_was_using(self, settings_manager, stored, used):
+        from media_preview_generator.config import global_frame_interval
+        from media_preview_generator.upgrade import _migrate_to_v28
+
+        settings_manager.apply_changes(
+            updates={"media_servers": [self._server("a", {"adapter": "emby_sidecar", "frame_interval": 7})], **stored}
+        )
+
+        _migrate_to_v28(settings_manager)
+
+        assert global_frame_interval(settings_manager.get) == used
+        assert settings_manager.get("plex_bif_frame_interval") is None
+        assert settings_manager.get("media_servers")[0]["output"] == {"adapter": "emby_sidecar"}
         assert _migrate_to_v28(settings_manager) == []

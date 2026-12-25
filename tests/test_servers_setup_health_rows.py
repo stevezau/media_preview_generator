@@ -27,7 +27,7 @@ def _server(vendor: type, **output):
             enabled=True,
             url="http://server:8096",
             auth={"method": "api_key", "api_key": "k"},
-            output={"frame_interval": 10, **output},
+            output={**output},
         )
     )
 

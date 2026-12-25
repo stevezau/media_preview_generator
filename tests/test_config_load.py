@@ -121,9 +121,6 @@ class TestFrameInterval:
             ({}, 10),
             ({"thumbnail_interval": 5}, 5),
             ({"thumbnail_interval": "5"}, 5),
-            ({"plex_bif_frame_interval": 5}, 5),
-            ({"thumbnail_interval": None, "plex_bif_frame_interval": 5}, 5),
-            ({"thumbnail_interval": 3, "plex_bif_frame_interval": 7}, 3),
             ({"thumbnail_interval": "often"}, 10),
         ],
     )

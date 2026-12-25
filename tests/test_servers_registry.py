@@ -158,7 +158,7 @@ class TestServerConfigRoundTrip:
                 {"value": "/data/junk", "type": "path"},
                 {"value": r".*\.sample\..*", "type": "regex"},
             ],
-            "output": {"adapter": "plex_bundle", "frame_interval": 5},
+            "output": {"adapter": "plex_bundle"},
             "server_identity": "machine-uuid-xyz",
             "markers": {"enabled": True, "library_ids": ["1"]},
             "loudness": {"enabled": False, "library_ids": None},
@@ -191,7 +191,7 @@ class TestServerConfigRoundTrip:
         assert cfg.timeout == 90
         assert cfg.path_mappings == original_data["path_mappings"]
         assert cfg.exclude_paths == original_data["exclude_paths"]
-        assert cfg.output == {"adapter": "plex_bundle", "frame_interval": 5}
+        assert cfg.output == {"adapter": "plex_bundle"}
         assert cfg.server_identity == "machine-uuid-xyz"
         assert len(cfg.libraries) == 2
         assert cfg.libraries[0].id == "1"

@@ -249,7 +249,7 @@ def _configure_jellyfin_server(local_prefix: Path, *, output: dict | None = None
         "jellyfin",
         url="http://x:8096",
         path_mappings=[{"remote_prefix": "/jf", "local_prefix": str(local_prefix)}],
-        output={"adapter": "jellyfin_trickplay", "frame_interval": 5, **(output or {})},
+        output={"adapter": "jellyfin_trickplay", **(output or {})},
     )
 
 
@@ -422,7 +422,7 @@ class TestBifInfoEndpoint:
                         {"id": "movies", "name": "Movies", "remote_paths": ["/em-media/Movies"], "enabled": True}
                     ],
                     "path_mappings": [{"plex_prefix": "/em-media", "local_prefix": str(media_dir)}],
-                    "output": {"adapter": "emby_sidecar", "frame_interval": 5},
+                    "output": {"adapter": "emby_sidecar"},
                 }
             ],
         )
