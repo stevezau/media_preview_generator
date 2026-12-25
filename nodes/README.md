@@ -12,7 +12,7 @@ There are two kinds:
 
 The Plex database node image is named `plex-marker-agent`, and its release tags are `marker-agent-v*`.
 
-Overview with screenshots: [Remote nodes](https://mediapreviewgenerator.dev/remote-nodes/).
+Overview with screenshots: [Nodes](https://mediapreviewgenerator.dev/remote-nodes/).
 
 ## Worker node
 
