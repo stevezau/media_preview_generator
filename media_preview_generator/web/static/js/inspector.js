@@ -3341,9 +3341,8 @@
         if (verdict.kind === 'differs') return `${Math.round(verdict.gap_ms / 1000)} s from the decision, so not used`;
         // "the season audio", "the chapters", but "SkipDB" for a database and "your times" for the user's own.
         const who = (m.decided_by || []).map(function (s) {
-            const info = SOURCES[s] || [s];
-            if (info[2]) return info[2];
-            return /DB$/.test(info[0]) ? info[0] : `the ${info[0].toLowerCase()}`;
+            const info = sourceInfo(s);
+            return info.article ? `the ${info.inline}` : info.inline;
         });
         return `Agrees with ${joinWith(who, 'and') || 'the decision'}, so ${who.length === 1 ? 'that answer is' : 'those answers are'} kept`;
     }
