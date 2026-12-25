@@ -24,6 +24,7 @@ from media_preview_generator.utils import (
     is_docker_environment,
     is_windows,
     niced,
+    normalise_server_path,
     parse_bool,
     redact_secrets,
     redacted_traceback,
@@ -185,6 +186,20 @@ class TestSanitizePath:
         assert sanitize_path(path) == expected
 
     @patch("os.name", "posix")
+    @pytest.mark.parametrize(
+        ("sent", "expected"),
+        [
+            (" /media/movies/./x.mkv ", "/media/movies/x.mkv"),
+            ("/media/movies/a\\..\\..\\..\\srv\\x.mkv", "/srv/x.mkv"),
+            ("/media/movies/x\0.mkv", ""),
+            ("  ", ""),
+            (None, ""),
+        ],
+        ids=["dot-and-spaces", "backslash-dot-dot", "nul-byte", "blank", "missing"],
+    )
+    def test_normalise_server_path(self, sent, expected):
+        assert normalise_server_path(sent) == expected
+
     def test_sanitize_path_unix(self):
         """Unix paths remain unchanged: no slash conversion, normpath is idempotent."""
         # Real os.path.normpath under POSIX leaves an already-normalised path

@@ -456,6 +456,23 @@ def sanitize_path(path: str) -> str:
     return os.path.normpath(path)
 
 
+def normalise_server_path(path: object) -> str:
+    """A path a webhook or a server sent, with forward slashes and no ``.`` or ``..`` parts.
+
+    Backslashes become slashes before normalising, or the ``..\\..`` of a Windows-style path would survive it.
+
+    Args:
+        path: The path as sent.
+
+    Returns:
+        The path, or "" when there is no usable one (not text, blank, or holding a NUL byte).
+    """
+    text = str(path or "").strip().replace("\\", "/")
+    if not text or "\0" in text:
+        return ""
+    return sanitize_path(text).replace("\\", "/")
+
+
 def _fsync_dir(path: str) -> None:
     """Best-effort fsync of a directory so a just-renamed file survives power loss."""
     try:
@@ -557,7 +574,8 @@ def _backup_limit(key: str, env: str, default: int) -> int:
     The settings manager is imported lazily to avoid an import cycle (utils → settings_manager → utils via atomic
     save), and read through :func:`peek_settings_manager`, which takes no lock. :func:`get_settings_manager` holds
     ``_settings_lock`` around ``SettingsManager.__init__``, so a save made while the singleton is being built would
-    deadlock re-entering it (every 3.7.5 upgrader hit this once, when ``_load`` saved the ``plex_webhook_*`` move).
+    deadlock re-entering it: the constructor saves when a hand-written node record needs repair
+    (``_load`` -> ``_repair_hand_written_nodes`` -> ``_save``).
     When the singleton isn't built yet, this falls through to env / default, as on a brand-new install.
     """
     from .config.limits import SETTING_INT_RANGES  # here: the config package imports this module

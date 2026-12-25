@@ -1713,6 +1713,7 @@ def _run_webhook_paths_phase(
     """
     from ..plex_client import _expand_directory_to_media_files
     from ..processing.types import ProcessableItem as _PI
+    from ..web.routes._helpers import MEDIA_ROOT, PATH_OUTSIDE_MEDIA_ROOT, _safe_resolve_within
     from .worker import resolve_per_item_pin
 
     raw_paths = list(config.webhook_paths or [])
@@ -1766,6 +1767,7 @@ def _run_webhook_paths_phase(
     hints = getattr(config, "webhook_item_id_hints", None) or {}
 
     webhook_items: list[_PI] = []
+    outside_media_root: list[str] = []
     # Keep a parallel canonical→raw-input map so the retried
     # ``unresolved_paths`` and ``failed_paths`` lists (consumed by
     # job_runner.py for file_result rows + retry hint lookup keying) stay
@@ -1792,6 +1794,11 @@ def _run_webhook_paths_phase(
         # and the job lands NO_OWNERS milliseconds later despite
         # multiple servers actually owning the file.
         canonical_path, owners = _resolve_webhook_path_to_canonical(path, server_configs)
+        # The check the manual routes make, on the path after mapping. MEDIA_ROOT is "/" unless it is set.
+        if _safe_resolve_within(canonical_path, MEDIA_ROOT) is None:
+            logger.warning("{} Not processed: {}", PATH_OUTSIDE_MEDIA_ROOT, path)
+            outside_media_root.append(path)
+            continue
         owners_per_path.append(owners)
         per_path = hints.get(path) or {}
         if not owners:
@@ -1868,14 +1875,14 @@ def _run_webhook_paths_phase(
 
     _log_webhook_owning_servers(config, server_configs, owners_per_path)
 
-    unresolved: list[str] = list(no_owners)
+    unresolved: list[str] = [*no_owners, *outside_media_root]
     failed_inputs: list[str] = []
     node_failed: dict[str, str] = {}
     # Path-keyed mismatch hints. Built per-path so a
     # multi-path webhook with N different mismatches displays N
     # different hints — one per file_result row, not one borrowed
     # from slot 0.
-    path_hint_map: dict[str, str] = {}
+    path_hint_map: dict[str, str] = dict.fromkeys(outside_media_root, PATH_OUTSIDE_MEDIA_ROOT)
 
     if no_owners:
         logger.info(

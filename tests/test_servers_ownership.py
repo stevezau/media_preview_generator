@@ -160,6 +160,19 @@ class TestServerOwnsPath:
         assert server_owns_path("/data/movies-archive/Foo.mkv", server) is None
         assert server_owns_path("/data/movies/Foo.mkv", server) is not None
 
+    @pytest.mark.parametrize(
+        "path",
+        ["/data/movies/../../srv/other/x.mkv", "/data/movies/a\\..\\..\\..\\srv\\x.mkv"],
+        ids=["slashes", "backslashes"],
+    )
+    def test_dot_dot_out_of_the_library_folder_is_not_owned(self, path):
+        server = _server(libraries=[Library(id="1", name="Movies", remote_paths=("/data/movies",), enabled=True)])
+        assert server_owns_path(path, server) is None
+
+    def test_dot_dot_that_stays_inside_the_library_folder_is_owned(self):
+        server = _server(libraries=[Library(id="1", name="Movies", remote_paths=("/data/movies",), enabled=True)])
+        assert server_owns_path("/data/movies/a/../Foo.mkv", server) is not None
+
     def test_first_matching_library_wins(self):
         """When two libraries cover the same path, the first one matches."""
         server = _server(

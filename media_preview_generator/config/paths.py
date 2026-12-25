@@ -20,6 +20,8 @@ from typing import Any
 
 from loguru import logger
 
+from ..utils import normalise_server_path
+
 
 def _split_paths(mapping: str) -> list[str]:
     """The paths in a semicolon-separated mapping setting."""
@@ -252,7 +254,7 @@ def is_path_excluded(
     """
     if not local_path or not exclude_paths:
         return False
-    path = unicodedata.normalize("NFC", os.path.normpath(local_path.strip()).replace("\\", "/"))
+    path = unicodedata.normalize("NFC", normalise_server_path(local_path))
     for entry in exclude_paths:
         value = (entry.get("value") or "").strip()
         kind = (entry.get("type") or "path").strip().lower()
@@ -271,7 +273,7 @@ def is_path_excluded(
                 )
                 continue
         else:
-            prefix = _normalize_prefix(os.path.normpath(value))
+            prefix = _normalize_prefix(normalise_server_path(value))
             if prefix != "/" and _path_matches_prefix(path, prefix):
                 return True
     return False
