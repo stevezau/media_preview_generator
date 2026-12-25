@@ -47,14 +47,13 @@ DEFAULT_GLOBS = [
     "media_preview_generator/web/static/js/*.js",
     "media_preview_generator/**/*.py",
 ]
-# docs/README.md is the maintainer's guide to the docs folder, not a site page.
-SKIP_PATHS = {"docs/README.md"}
-
 # A lone em dash is the app's empty-value placeholder (`value ?? "—"`, `<td>—</td>`, `| — |`), not punctuation.
-PLACEHOLDER_DASH = re.compile(r"""(["'`>|]\s*)—+(\s*["'`<|])""")
+# JS and Python can also spell either dash as its escape.
+EM_DASH = r"(?:—|\\u2014)+"
+PLACEHOLDER_DASH = re.compile(rf"""(["'`>|]\s*){EM_DASH}(\s*["'`<|])""")
 # ...or the whole of a line or string.
-PLACEHOLDER_LINE = re.compile(r"^\s*—+\s*$")
-DASH = re.compile(r"[—–]| -- ")
+PLACEHOLDER_LINE = re.compile(rf"^\s*{EM_DASH}\s*$")
+DASH = re.compile(r"[—–]|\\u201[34]| -- ")
 PADDING = re.compile(
     r"\b(genuinely|seamless(?:ly)?|effortless(?:ly)?|quietly|worth noting|worth knowing|it'?s important to note"
     r"|under the hood|out of the box)\b",
@@ -143,7 +142,7 @@ def check(path: Path) -> list[str]:
         bare = "" if PLACEHOLDER_LINE.match(line) else PLACEHOLDER_DASH.sub(r"\1\2", line)
         if path.suffix == ".py":
             # A Python string that is nothing but a dash is a placeholder too.
-            bare = re.sub(r"""(['"])—+\1""", "", bare)
+            bare = re.sub(rf"""(['"]){EM_DASH}\1""", "", bare)
         if DASH.search(bare):
             problems.append(f"{number}: dash used as punctuation")
         for match in PADDING.finditer(line):
@@ -157,7 +156,7 @@ def files(args: list[str]) -> list[Path]:
     found: set[Path] = set()
     for pattern in DEFAULT_GLOBS:
         found.update(ROOT.glob(pattern))
-    return sorted(p for p in found if p.is_file() and p.relative_to(ROOT).as_posix() not in SKIP_PATHS)
+    return sorted(p for p in found if p.is_file())
 
 
 def main(argv: list[str]) -> int:
