@@ -126,6 +126,11 @@ def apply_webhook_prefixes(webhook_path: str, mappings: list[dict[str, Any]]) ->
     return candidates
 
 
+def _server_and_local_prefix(entry: dict[str, Any]) -> tuple[str, str]:
+    """A ``path_mappings`` entry's server-side prefix (either key it has been stored under) and local prefix."""
+    return entry.get("remote_prefix") or entry.get("plex_prefix") or "", entry.get("local_prefix") or ""
+
+
 def apply_path_mappings(remote_path: str, mappings: list[dict[str, Any]]) -> list[str]:
     """Translate a server-side path to candidate local paths.
 
@@ -159,8 +164,7 @@ def path_mapping_candidates(remote_path: str, mappings: list[dict[str, Any]]) ->
     remote_path_fwd = (remote_path or "").replace("\\", "/")
     candidates: list[tuple[str, str | None]] = []
     for entry in mappings:
-        remote = entry.get("remote_prefix") or entry.get("plex_prefix") or ""
-        local = entry.get("local_prefix") or ""
+        remote, local = _server_and_local_prefix(entry)
         if not remote or not local:
             continue
         swapped = _swap_prefix(remote_path_fwd, remote, local)
@@ -169,6 +173,26 @@ def path_mapping_candidates(remote_path: str, mappings: list[dict[str, Any]]) ->
     if not candidates:
         candidates.append((remote_path, None))
     return candidates
+
+
+def library_local_folders(remote_folder: str, mappings: list[dict[str, Any]]) -> list[str]:
+    """Every folder on this app's disk that holds files of a server's library folder.
+
+    Args:
+        remote_folder: A library folder as the server sees it.
+        mappings: The server's ``path_mappings``.
+
+    Returns:
+        :func:`apply_path_mappings`' candidates, then the ``local_prefix`` of each mapping that names a folder inside
+        ``remote_folder`` (a library spread over several disks).
+    """
+    folders = apply_path_mappings(remote_folder, mappings)
+    library = _normalize(remote_folder)
+    for entry in mappings or []:
+        remote, local = _server_and_local_prefix(entry)
+        if remote and local and _normalize(remote) != library and _normalize(remote).startswith(library):
+            folders.append(local.rstrip("/") or "/")
+    return folders
 
 
 def apply_inverse_path_mappings(local_path: str, mappings: list[dict[str, Any]]) -> list[str]:
@@ -189,8 +213,7 @@ def apply_inverse_path_mappings(local_path: str, mappings: list[dict[str, Any]])
     local_fwd = (local_path or "").replace("\\", "/")
     candidates: list[str] = []
     for entry in mappings:
-        remote = entry.get("remote_prefix") or entry.get("plex_prefix") or ""
-        local = entry.get("local_prefix") or ""
+        remote, local = _server_and_local_prefix(entry)
         if not remote or not local:
             continue
         swapped = _swap_prefix(local_fwd, local, remote)
@@ -238,8 +261,8 @@ def server_owns_path(
 
     - the server is enabled, **and**
     - some enabled library has at least one ``remote_paths`` entry which,
-      after applying the server's ``path_mappings``, is a folder-bounded
-      prefix of ``canonical_path``.
+      after applying the server's ``path_mappings`` (:func:`library_local_folders`),
+      is a folder-bounded prefix of ``canonical_path``.
 
     Returns the first matching :class:`OwnershipMatch` or ``None``. Servers
     can declare overlapping libraries (e.g. "Movies" + "4K Movies"); the
@@ -277,7 +300,7 @@ def _library_matches(canonical_path: str, server: ServerConfig, libraries: list[
             matched = next(
                 (
                     local_candidate
-                    for local_candidate in apply_path_mappings(remote_path, server.path_mappings)
+                    for local_candidate in library_local_folders(remote_path, server.path_mappings)
                     if (local_candidate or "").strip() and norm_path.startswith(_normalize(local_candidate))
                 ),
                 None,

@@ -24,6 +24,7 @@ from media_preview_generator.servers.ownership import (
     apply_inverse_path_mappings,
     apply_path_mappings,
     apply_webhook_prefixes,
+    library_local_folders,
     path_mapping_candidates,
 )
 
@@ -209,6 +210,54 @@ class TestServerOwnsPath:
         """A server without libraries owns no path — explicit empty enabled set."""
         server = _server(libraries=[])
         assert server_owns_path("/data/movies/Foo.mkv", server) is None
+
+
+class TestMappingBelowTheLibraryFolder:
+    """A library folder split over several disks: each mapping names a folder inside it."""
+
+    _SPLIT = [
+        {"remote_prefix": "/media/movies", "local_prefix": "/data1/movies"},
+        {"plex_prefix": "/media/tv", "local_prefix": "/data2/tv"},
+    ]
+
+    def _server_with(self, folder: str, mappings: list[dict]) -> ServerConfig:
+        return _server(path_mappings=mappings, libraries=[Library("1", "All", (folder,), True)])
+
+    @pytest.mark.parametrize(
+        ("path", "local_prefix"),
+        [("/data1/movies/x.mkv", "/data1/movies"), ("/data2/tv/Show/S01E01.mkv", "/data2/tv")],
+        ids=["first-disk", "second-disk-legacy-key"],
+    )
+    def test_files_on_each_disk_are_owned(self, path, local_prefix):
+        match = server_owns_path(path, self._server_with("/media", self._SPLIT))
+        assert match is not None
+        assert (match.library_id, match.local_prefix) == ("1", local_prefix)
+
+    @pytest.mark.parametrize(
+        "path",
+        ["/data1/other/x.mkv", "/data1/movies-old/x.mkv", "/data1/x.mkv"],
+        ids=["beside", "name-prefix", "above"],
+    )
+    def test_files_outside_the_mapped_folders_stay_unowned(self, path):
+        assert server_owns_path(path, self._server_with("/media", self._SPLIT)) is None
+
+    def test_a_mapping_beside_the_library_folder_adds_nothing(self):
+        server = self._server_with("/media/movies", self._SPLIT)
+        assert server_owns_path("/data2/tv/x.mkv", server) is None
+
+    @pytest.mark.parametrize(
+        ("folder", "mappings", "expected"),
+        [
+            ("/media/movies", [("/media", "/data")], ["/data/movies"]),
+            ("/media", [("/media", "/data")], ["/data"]),
+            ("/media", [("/media/tv", "/data2/tv/")], ["/media", "/data2/tv"]),
+            ("D:\\Media", [("D:\\Media\\TV", "/tv")], ["D:\\Media", "/tv"]),
+        ],
+        ids=["mapping-above", "mapping-equal", "mapping-below", "windows-below"],
+    )
+    def test_library_local_folders(self, folder, mappings, expected):
+        entries = [{"remote_prefix": remote, "local_prefix": local} for remote, local in mappings]
+        assert library_local_folders(folder, entries) == expected
 
 
 class TestFindOwningServers:
