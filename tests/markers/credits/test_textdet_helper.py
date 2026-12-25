@@ -1741,7 +1741,7 @@ class TestHelperProcessBackendChoice:
     )
     def test_a_webgpu_session_error_is_a_cpu_fallback_not_a_crash(self, selftest_clock, adapters, listed):
         # Dawn gave no adapter, whatever Vulkan lists (a GPU Dawn rejects, say): the GPU can't run text detection here,
-        # a verdict for the process rather than a failure retried every hour. A GPU that has served and then comes back
+        # a verdict for the process rather than a failure that is tried again. A GPU that has served and then comes back
         # this way is a failure all the same (_accept_gpu_helper).
         adapters[0] = listed
         stub = StubTextDet(
