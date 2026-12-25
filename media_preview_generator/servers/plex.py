@@ -295,6 +295,41 @@ class _PlexPref(NamedTuple):
     row: _PrefRow
 
 
+def _part_files(item: Any) -> list[str]:
+    """The file of every part of every version of a plexapi item."""
+    return [
+        str(file)
+        for media in (getattr(item, "media", None) or [])
+        for part in (getattr(media, "parts", None) or [])
+        if (file := getattr(part, "file", None))
+    ]
+
+
+def _leaf_items(item: Any) -> list[Any]:
+    """The playable items under ``item``: a show's or season's episodes, else the item itself.
+
+    A listing that fails is logged and leaves the item itself, which has no files.
+    """
+    from ..plex_client import retry_plex_call
+
+    item_type = (getattr(item, "type", "") or "").lower()
+    if item_type in {"movie", "episode", "track", "clip"}:
+        return [item]
+    try:
+        if hasattr(item, "episodes"):
+            return list(retry_plex_call(item.episodes) or [])
+    except Exception as exc:
+        logger.warning(
+            "Couldn't list the episodes of {!r} (type={}, ratingKey={}) in Plex: {}. Its files are missing from "
+            "this webhook.",
+            getattr(item, "title", "?"),
+            item_type or "?",
+            getattr(item, "ratingKey", "?"),
+            redact_secrets(str(exc)),
+        )
+    return [item]
+
+
 class PlexServer(MediaServer):
     """Wrap a single Plex Media Server in the :class:`MediaServer` interface.
 
@@ -1651,13 +1686,41 @@ class PlexServer(MediaServer):
             logger.debug("Plex fetchItem({}) failed: {}", item_id, exc)
             return []
 
+        return [(bare, f) for f in _part_files(item)]
+
+    def webhook_item_files(self, item_id: str) -> tuple[list[tuple[str, str]], dict[str, Any]]:
+        """Every file under the item a ``library.new`` webhook names, and the fields its title is made from.
+
+        A show or season has no file of its own, so its episodes' files are returned, each under the episode's own
+        ratingKey. Kept apart from :meth:`resolve_item_to_remote_paths`, which lists one item's versions (the
+        Inspector asks it that).
+
+        Args:
+            item_id: The item's ratingKey or metadata path.
+
+        Returns:
+            ``([(ratingKey, file)], fields)``; ``fields`` holds the item's ``type``, ``title``, ``year``,
+            ``grandparentTitle``, ``parentIndex`` and ``index``.
+
+        Raises:
+            ValueError: ``item_id`` isn't a ratingKey.
+            plexapi.exceptions.NotFound: Plex has no such item.
+            Exception: Plex couldn't be asked (unreachable, refused).
+        """
+        from ..plex_client import retry_plex_call
+
+        bare = bare_rating_key(item_id)
+        if bare is None:
+            raise ValueError(f"Plex item id {item_id!r} is not numeric")
+        item = retry_plex_call(self._connect().fetchItem, int(bare))
         files = [
-            str(f)
-            for media in (getattr(item, "media", None) or [])
-            for part in (getattr(media, "parts", None) or [])
-            if (f := getattr(part, "file", None))
+            (str(getattr(leaf, "ratingKey", "") or ""), file)
+            for leaf in _leaf_items(item)
+            for file in _part_files(leaf)
         ]
-        return [(bare, f) for f in files]
+        fields = {name: getattr(item, name, "") for name in ("type", "title", "grandparentTitle")}
+        fields |= {name: getattr(item, name, None) for name in ("year", "parentIndex", "index")}
+        return files, fields
 
     def _resolve_one_path(self, server_view_path: str, *, library_ids: Collection[str] | None = None) -> str | None:
         """The first Plex ratingKey :meth:`_items_at_path` finds for ``server_view_path``, or None."""

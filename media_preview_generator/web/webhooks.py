@@ -22,8 +22,9 @@ from flask import Blueprint, g, jsonify, request
 from loguru import logger
 
 from ..processing.retry_queue import retry_policy
+from ..servers.base import ServerConfig, ServerType
 from ..shutdown import is_shutting_down
-from ..utils import parse_utc, sanitize_path
+from ..utils import parse_utc, redact_secrets, sanitize_path
 from .auth import api_token_required, tokens_match, validate_token
 from .job_start import fail_unstarted_job
 from .jobs import Job, JobStatus, get_job_manager, incoming_job_priority
@@ -395,15 +396,9 @@ def _url_server_labels() -> ServerLabels:
 def _webhook_servers(path: str, pin: str | None) -> tuple[list, list[str]]:
     """The servers a webhook's file counts on (only the pinned one, when pinned) and the file's local path forms."""
     from ..servers.ownership import webhook_path_candidates
-    from ..servers.registry import server_config_from_dict
+    from ..servers.registry import saved_server_configs
 
-    configs = []
-    for entry in get_settings_manager().get("media_servers") or []:
-        if isinstance(entry, dict):
-            try:
-                configs.append(server_config_from_dict(entry))
-            except Exception:
-                continue
+    configs = saved_server_configs(get_settings_manager().get("media_servers"))
     servers = [cfg for cfg in configs if cfg.id == pin] if pin else configs
     return servers, webhook_path_candidates(path, configs)
 
@@ -1076,24 +1071,6 @@ def _format_plex_title_from_metadata(metadata: dict) -> str | None:
         return title
 
     return None
-
-
-def _format_plex_title_from_item(item) -> str | None:
-    """Same format as :func:`_format_plex_title_from_metadata` but for a
-    ``plexapi`` item object. Used when the webhook payload lacks structured
-    fields and we have to fall back to a ratingKey lookup.
-    """
-    if item is None:
-        return None
-    synthetic: dict = {
-        "type": getattr(item, "type", ""),
-        "grandparentTitle": getattr(item, "grandparentTitle", ""),
-        "parentIndex": getattr(item, "parentIndex", None),
-        "index": getattr(item, "index", None),
-        "title": getattr(item, "title", ""),
-        "year": getattr(item, "year", None),
-    }
-    return _format_plex_title_from_metadata(synthetic)
 
 
 def _validate_webhook_delay(handler: Callable) -> Callable:
@@ -2036,140 +2013,62 @@ def _resolve_plex_files_from_rating_key(
     *,
     server_id: str | None = None,
 ) -> tuple[list[tuple[str, str]], str | None]:
-    """Look up a Plex item by ratingKey and return ``(ratingKey, file)`` for
-    every file under it, and a formatted display title.
+    """Look up a Plex item by ratingKey and return ``(ratingKey, file)`` for every file under it, and a display title.
 
-    Plex's ``library.new`` payload identifies items by ratingKey but
-    does not consistently include file paths in the Metadata block.
-    This helper instantiates a PlexServer using the configured token,
-    walks ``item.media[*].parts[*].file`` to recover the paths, and
-    derives a descriptive title from the same fetched item so callers
-    don't need a second Plex round trip.
+    Plex's ``library.new`` payload names an item by ratingKey and doesn't always list its files.
 
     Args:
         rating_key: The Plex ``ratingKey`` from the webhook Metadata.
-        server_id: Optional ``media_servers[].id`` pinning the lookup to
-            a specific Plex install. Required for multi-Plex installs —
-            without it the lookup projects from ``media_servers[0]`` and
-            misses every ratingKey owned only by the second (or later)
-            Plex.
+        server_id: The configured Plex the webhook came from. None asks the only enabled Plex; with several, nothing
+            is looked up, because the same ratingKey is another item on each.
 
-    Returns ``([], None)`` on any failure (item not found, Plex
-    unreachable, no media parts).
+    Returns:
+        ``([], None)`` when nothing can be looked up (no such server, Plex unreachable, unknown item).
     """
-    from ..config import derive_legacy_plex_view, load_config
-    from ..plex_client import plex_server, retry_plex_call
+    from plexapi.exceptions import NotFound
 
-    try:
-        # log_validation_errors=False — the warning below is the
-        # user-facing message; the ❌ Configuration Error preamble
-        # would just duplicate it on every Plex webhook fire.
-        config = load_config(log_validation_errors=False)
-    except Exception as exc:
+    from ..servers.plex import PlexServer
+    from ..servers.registry import ServerRegistry
+
+    registry = ServerRegistry.from_settings(get_settings_manager().get("media_servers"))
+    if server_id:
+        config = registry.get_config(server_id)
+    else:
+        config = _match_sending_server(registry.configs(), ServerType.PLEX, None)
+    server = registry.get(config.id) if config is not None else None
+    if not isinstance(server, PlexServer):
         logger.warning(
-            "Plex webhook lookup: could not load this app's saved settings ({}: {}). "
-            "The incoming Plex webhook for this item is being ignored: open the Settings page and "
-            "confirm it saves cleanly, then try again.",
-            type(exc).__name__,
-            exc,
-        )
-        return [], None
-
-    # Multi-Plex routing: when the caller knows which Plex sent the
-    # webhook (matched the payload's Server.uuid against
-    # server_identity), project that Plex's connection settings onto
-    # ``config`` so the plex_server() call connects to the right server.
-    # Without this, ``load_config`` returns the legacy view derived
-    # from media_servers[0], and a Plex-B-only ratingKey lookup
-    # silently fails with "ratingKey not recognised".
-    try:
-        raw_servers = get_settings_manager().get("media_servers") or []
-        plex_view = derive_legacy_plex_view(raw_servers, server_id=server_id)
-        for key in ("plex_url", "plex_token", "plex_verify_ssl", "plex_timeout"):
-            if key in plex_view:
-                setattr(config, key, plex_view[key])
-    except Exception as exc:
-        logger.debug(
-            "Plex webhook lookup: per-server view projection failed ({}). "
-            "Falling back to load_config()'s default Plex.",
-            exc,
-        )
-
-    try:
-        plex = plex_server(config)
-    except Exception as exc:
-        logger.warning(
-            "Plex webhook lookup: could not connect to Plex to look up the item ({}: {}). "
-            "The incoming webhook for this item is being skipped this time. "
-            "Verify the Plex URL/token in Settings and that Plex is reachable from this app.",
-            type(exc).__name__,
-            exc,
+            "Plex webhook lookup: couldn't tell which Plex server item ratingKey={} is on, so it wasn't looked up. "
+            "For each Plex server, open Servers, edit it, and on Webhook & Scanner click Register with Plex again, so "
+            "the address Plex calls names the server.",
+            rating_key,
         )
         return [], None
 
     try:
-        item = retry_plex_call(plex.fetchItem, int(rating_key))
+        files, fields = server.webhook_item_files(str(rating_key))
+    except NotFound as exc:
+        logger.warning(
+            "Plex webhook lookup: {} doesn't know item ratingKey={} ({}). This webhook is being skipped. The item "
+            "may still be analyzing: another library.new event should fire when Plex finishes. If it doesn't, use "
+            "'Refresh Metadata' on the item.",
+            server.name,
+            rating_key,
+            redact_secrets(str(exc)),
+        )
+        return [], None
     except Exception as exc:
         logger.warning(
-            "Plex webhook lookup: Plex returned an error when asked for item ratingKey={} ({}: {}). "
-            "This webhook is being skipped: Plex itself is reachable, but doesn't recognise that "
-            "ratingKey. The item may still be analyzing; another library.new event should fire when "
-            "Plex finishes. If it doesn't, trigger 'Refresh Metadata' on the item.",
+            "Plex webhook lookup: couldn't ask {} about item ratingKey={} ({}: {}). This webhook is being skipped. "
+            "Check the server's URL and token on the Servers page and that Plex is reachable from this app.",
+            server.name,
             rating_key,
             type(exc).__name__,
-            exc,
+            redact_secrets(str(exc)),
         )
         return [], None
 
-    # When Plex's library.new fires for a Show or Season
-    # (which happens whenever a whole series or season is added at
-    # once, not just per-episode), the item itself has no media/parts
-    # — those live on the child Episodes. Walk down to the leaf items
-    # so the webhook actually finds files for TV instead of silently
-    # logging "had no file paths" and dropping the trigger.
-    files: list[tuple[str, str]] = []
-    for leaf in _walk_to_leaf_items(item):
-        for media in getattr(leaf, "media", None) or []:
-            for part in getattr(media, "parts", None) or []:
-                file_path = getattr(part, "file", None)
-                if file_path:
-                    files.append((str(getattr(leaf, "ratingKey", "") or ""), str(file_path)))
-
-    display_title = _format_plex_title_from_item(item)
-    return files, display_title
-
-
-def _walk_to_leaf_items(item) -> list:
-    """Return the playable leaf items under ``item``.
-
-    Movies / Episodes / Tracks are already leaves. Shows yield every
-    episode across all seasons; Seasons yield their episodes. Anything
-    else with ``.episodes()`` yields those, otherwise the item itself is
-    returned and the caller's media-walk handles the "no parts" case.
-
-    Wrapped in retry_plex_call so transient API hiccups don't drop the
-    webhook silently — the lazy ``.episodes()`` call hits the Plex
-    server, and a network blip would otherwise propagate as an empty
-    paths list.
-    """
-    from ..plex_client import retry_plex_call
-
-    item_type = (getattr(item, "type", "") or "").lower()
-    if item_type in {"movie", "episode", "track", "clip"}:
-        return [item]
-    try:
-        if hasattr(item, "episodes"):
-            return list(retry_plex_call(item.episodes) or [])
-    except Exception as exc:
-        logger.warning(
-            "Plex webhook: could not enumerate child items for {!r} (type={}, ratingKey={}): {}. "
-            "Falling back to the parent item: file paths may be missing.",
-            getattr(item, "title", "?"),
-            item_type or "?",
-            getattr(item, "ratingKey", "?"),
-            exc,
-        )
-    return [item]
+    return files, _format_plex_title_from_metadata(fields)
 
 
 def _classify_plex_event(data: dict) -> tuple[str, tuple | None]:
@@ -2219,16 +2118,52 @@ def _sent_by_another_plex(payload: dict, identity: str | None) -> bool:
     return bool(uuid and identity and uuid != identity)
 
 
+def _match_sending_server(
+    configs: list[ServerConfig], server_type: ServerType, identity: str | None
+) -> ServerConfig | None:
+    """The enabled server of ``server_type`` a webhook came from.
+
+    Args:
+        configs: The configured servers.
+        server_type: The sender's vendor.
+        identity: The id the payload reports for its server (Plex machineIdentifier, Emby and Jellyfin ServerId); the
+            app's own server ids never appear in vendor payloads.
+
+    Returns:
+        The one server with that identity; without such a match, the only one of the vendor (its identity may never
+        have been saved). None when several could be meant.
+    """
+    candidates = [cfg for cfg in configs if cfg.type is server_type and cfg.enabled]
+    if identity:
+        matches = [cfg for cfg in candidates if cfg.server_identity == identity]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            # A cloned VM: refuse rather than pick one.
+            logger.warning(
+                "Two or more configured {} servers share the same server identity ({!r}, {} matches). This app "
+                "can't tell which one a webhook came from. Either re-install one server so it has a fresh identity, "
+                "or point each server at its own URL '/api/webhooks/server/<server_id>' (found on the Servers page).",
+                server_type.value.title(),
+                identity,
+                len(matches),
+            )
+            return None
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _enabled_plex_configs() -> list[ServerConfig]:
+    from ..servers.registry import saved_server_configs
+
+    configs = saved_server_configs(get_settings_manager().get("media_servers"))
+    return [cfg for cfg in configs if cfg.type is ServerType.PLEX and cfg.enabled]
+
+
 def _plex_lookup_identity(server_id: str | None) -> str | None:
-    """The saved identity of the Plex server a ratingKey would be looked up on."""
-    # As ``derive_legacy_plex_view`` picks it: the named enabled Plex, else the first enabled one.
-    enabled = [
-        e
-        for e in get_settings_manager().get("media_servers") or []
-        if isinstance(e, dict) and str(e.get("type") or "").lower() == "plex" and e.get("enabled", True)
-    ]
-    entry = next((e for e in enabled if e.get("id") == server_id), enabled[0] if enabled else {})
-    return entry.get("server_identity") or None
+    """The saved identity a Plex webhook's sender is checked against: the named server's, else the first Plex's."""
+    enabled = _enabled_plex_configs()
+    config = next((cfg for cfg in enabled if cfg.id == server_id), enabled[0] if enabled else None)
+    return config.server_identity if config else None
 
 
 def _resolve_plex_source_server_id(payload: dict) -> str | None:
@@ -2236,45 +2171,19 @@ def _resolve_plex_source_server_id(payload: dict) -> str | None:
 
     Two routing signals are checked, in precedence order:
 
-    1. ``?server_id=`` query string — explicit operator pin. The value
-       must match a persisted ``media_servers[].id`` exactly, as on the
+    1. ``?server_id=`` query string — explicit operator pin. The value must be an enabled Plex's id, as on the
        Sonarr/Radarr URLs, and beats any payload heuristic.
-    2. ``payload["Server"]["uuid"]`` — Plex sends the source server's
-       ``machineIdentifier`` in every webhook. We match it against each
-       enabled Plex's persisted ``server_identity`` (captured at
-       test-connection time). Locally-generated UUIDs never appear in
-       vendor payloads, so we match on identity, not id.
+    2. ``payload["Server"]["uuid"]`` — the sending server's ``machineIdentifier``, matched against each enabled
+       Plex's saved ``server_identity``.
 
-    Returns ``None`` when nothing matches — the caller should treat that
-    as "fall back to the first enabled Plex". Identity collisions (the
-    extremely rare cloned-VM case where two configured Plex installs
-    share the same machineIdentifier) also return ``None`` because we
-    can't tell which one to use; the warning matches webhook_router.py's
-    handling of the same case.
+    Returns:
+        None when neither names one server: the job is then not pinned.
     """
     pin_id = (request.args.get("server_id") or "").strip() or None
-
-    raw_servers: list[dict[str, Any]] = get_settings_manager().get("media_servers") or []
+    enabled = _enabled_plex_configs()
 
     if pin_id:
-        # Strict pin validation: id must point at an ENABLED PLEX entry.
-        # Accepting any id and letting ``derive_legacy_plex_view`` filter
-        # downstream would silently fall back to media_servers[0]'s view
-        # — the same first-Plex ghost this whole helper exists to
-        # eliminate — when the operator pinned a typo'd id, a disabled
-        # Plex, or (worse) an Emby/Jellyfin id by mistake.
-        match = next(
-            (
-                e
-                for e in raw_servers
-                if isinstance(e, dict)
-                and e.get("id") == pin_id
-                and (e.get("type") or "").lower() == "plex"
-                and e.get("enabled", True)
-            ),
-            None,
-        )
-        if match is not None:
+        if any(cfg.id == pin_id for cfg in enabled):
             return pin_id
         logger.warning(
             "Plex webhook routing: ``?server_id={!r}`` doesn't match any enabled Plex server "
@@ -2283,35 +2192,11 @@ def _resolve_plex_source_server_id(payload: dict) -> str | None:
             pin_id,
         )
 
-    server_block = payload.get("Server") if isinstance(payload, dict) else None
-    payload_uuid = ""
-    if isinstance(server_block, dict):
-        raw_uuid = server_block.get("uuid")
-        if isinstance(raw_uuid, str):
-            payload_uuid = raw_uuid.strip()
-    if not payload_uuid:
+    uuid = str(_as_dict(_as_dict(payload).get("Server")).get("uuid") or "").strip()
+    if not uuid:
         return None
-
-    matches = [
-        e
-        for e in raw_servers
-        if isinstance(e, dict)
-        and (e.get("type") or "").lower() == "plex"
-        and e.get("enabled", True)
-        and e.get("server_identity") == payload_uuid
-    ]
-    if len(matches) == 1:
-        return str(matches[0].get("id") or "") or None
-    if len(matches) > 1:
-        logger.warning(
-            "Plex webhook routing: two or more configured Plex servers share the same "
-            "machineIdentifier ({!r}, {} matches). Can't tell which one this webhook came from: "
-            "falling back to the default Plex server. Fix by re-installing one server so it has a "
-            "fresh identity, or pin the URL with ``?server_id=<id>``.",
-            payload_uuid,
-            len(matches),
-        )
-    return None
+    sender = _match_sending_server(enabled, ServerType.PLEX, uuid)
+    return sender.id if sender is not None and sender.server_identity == uuid else None
 
 
 def _resolve_plex_webhook_paths_and_title(
@@ -2418,8 +2303,8 @@ def plex_webhook():
     #      from a successful test-connection probe — Plex's
     #      ``machineIdentifier``). The locally-generated id never
     #      appears in vendor payloads, so we match on identity, not id.
-    # ``None`` when nothing matches: the lookup then uses the first
-    # enabled Plex.
+    # ``None`` when nothing matches: the lookup then asks the only enabled
+    # Plex, and is skipped when there are several.
     resolved_server_id = _resolve_plex_source_server_id(data)
 
     # A ``?server_id=`` pin is the user's own choice of server; without one, don't look another server's item up.
@@ -2482,7 +2367,7 @@ def plex_webhook():
     #      pin and routes the webhook job to that Plex only — without
     #      this the gate's ``enabled_plex_count >= 2`` branch fans the
     #      path out to both Plex servers (double processing).
-    # Every resolved path is scheduled: a show or season add resolves to all its episodes (_walk_to_leaf_items).
+    # Every resolved path is scheduled: a show or season add resolves to all its episodes (PlexServer.webhook_item_files).
     queued = _schedule_webhook_files("plex", display_title, paths, resolved_server_id)
 
     if not queued:
