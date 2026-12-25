@@ -325,6 +325,20 @@ class TestRetryChain:
         assert jm.get_job(head.id).status == JobStatus.FAILED
         assert jm.get_job(head.id).error.startswith("A retry of this job failed: ")
 
+    def test_cancelling_the_retry_cancels_the_chain_head(self, app):
+        head, child, overrides = self._chain()
+
+        def cancelled(*args, **kwargs):
+            get_job_manager().request_cancellation(child.id)
+            return {"cancelled": True}
+
+        with _processing(cancelled):
+            _start_job_async(child.id, overrides)
+
+        jm = get_job_manager()
+        assert jm.get_job(child.id).status == JobStatus.CANCELLED
+        assert jm.get_job(head.id).status == JobStatus.CANCELLED
+
     def test_a_head_with_another_retry_still_waiting_is_left_alone(self, app):
         head, child, overrides = self._chain()
         get_job_manager().create_job(library_name="Retry", config={"is_retry": True, "parent_job_id": head.id})

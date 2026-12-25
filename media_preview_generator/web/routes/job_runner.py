@@ -994,18 +994,20 @@ def resume_running_and_drain_pending() -> None:
                 logger.exception("Could not launch queued job {}; keeping the remaining queue available", pj.id)
 
 
-def settle_failed_retry_chain(job_manager, job_id: str) -> None:
-    """Finish a retry chain's head row when its retry job failed outright.
+def settle_ended_retry_chain(job_manager, job_id: str) -> None:
+    """Finish a retry chain's head row when its retry job failed outright, or cancel it with a cancelled retry.
 
-    The head is normally settled from the retry's results. A retry that ends on an error has none, and the head
-    would otherwise wait for an attempt that never comes, which also makes its schedule skip every later tick.
+    The head is normally settled from the retry's results. A retry that ends on an error or is cancelled has none,
+    and the head would otherwise wait for an attempt that never comes, which also makes its schedule skip every
+    later tick.
 
     Args:
         job_manager: The job manager.
-        job_id: The job a runner has just finished with. Anything but a failed retry of a live chain is left alone.
+        job_id: The job a runner has just finished with. Anything but a failed or cancelled retry of a live chain
+            is left alone.
     """
     child = job_manager.get_job(job_id)
-    if child is None or child.status != JobStatus.FAILED or is_shutting_down():
+    if child is None or child.status not in (JobStatus.FAILED, JobStatus.CANCELLED) or is_shutting_down():
         return
     cfg = child.config or {}
     head = job_manager.get_job(cfg.get("parent_job_id") or "") if cfg.get("is_retry") else None
@@ -1017,6 +1019,9 @@ def settle_failed_retry_chain(job_manager, job_id: str) -> None:
         and other.status in (JobStatus.PENDING, JobStatus.RUNNING)
         for other in job_manager.get_all_jobs()
     ):
+        return
+    if child.status == JobStatus.CANCELLED:
+        job_manager.cancel_job(head.id)
         return
     job_manager.upsert_retry_chain_job(
         canonical_path="",
@@ -2348,7 +2353,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
             # slot; release_slot is a no-op once ``_on_dispatch_start`` has given it back.
             _give_back_slot()
             if job_manager is not None:
-                settle_failed_retry_chain(job_manager, job_id)
+                settle_ended_retry_chain(job_manager, job_id)
             set_file_result_callback(None, job_id=job_id)
             from ...jobs.worker import unregister_job_thread
 
