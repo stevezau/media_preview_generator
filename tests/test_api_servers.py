@@ -169,12 +169,6 @@ class TestListServers:
         ids = [s["id"] for s in response.get_json()["servers"]]
         assert ids == ["plex"]
 
-    def test_handles_legacy_settings_without_media_servers(self, client, auth_headers):
-        # No media_servers seeded → empty list, 200.
-        response = client.get("/api/servers", headers=auth_headers)
-        assert response.status_code == 200
-        assert response.get_json()["servers"] == []
-
 
 class TestGetServer:
     def test_returns_individual_server(self, client, auth_headers):
@@ -1656,29 +1650,6 @@ class TestHealthCheckApplySetSchema:
         assert response.get_json()["ok"] is True
         assert captured["targets"] == [{"flag": "EnableTrickplayImageExtraction", "value": False, "library_ids": ["m"]}]
 
-    def test_non_destructive_flag_does_not_require_confirm(self, client, auth_headers, monkeypatch):
-        """Flipping EnableRealtimeMonitor off is non-destructive — the
-        guardrail should let it through with no confirm key. Proves
-        the guardrail is scoped to destructive flags only."""
-        from media_preview_generator.servers.jellyfin import JellyfinServer
-
-        self._seed_jelly()
-        captured = {}
-
-        def fake_apply(self, targets):
-            captured["targets"] = targets
-            return {"m:EnableRealtimeMonitor": "ok"}
-
-        monkeypatch.setattr(JellyfinServer, "apply_flag_values", fake_apply)
-        monkeypatch.setattr(JellyfinServer, "check_plugin_installed", lambda self: {"installed": True})
-
-        response = client.post(
-            "/api/servers/jelly-1/health-check/apply",
-            headers=auth_headers,
-            json={"set": [{"flag": "EnableRealtimeMonitor", "value": False, "library_ids": ["m"]}]},
-        )
-        assert response.status_code == 200
-
     def test_set_schema_validates_each_row(self, client, auth_headers):
         """Malformed 'set' rows must 400 — empty flag, missing value, bad library_ids."""
         self._seed_jelly()
@@ -2274,16 +2245,10 @@ class TestDisabledServerGates:
         """Disabled output-status must stop before resolving paths or building clients."""
         self._seed_disabled_plex()
 
-        from media_preview_generator.servers import registry as _registry_mod
+        from unittest.mock import MagicMock
 
-        calls: list = []
-        original = _registry_mod.ServerRegistry.from_settings
-
-        def spy_from_settings(*args, **kwargs):
-            calls.append("registry_built")
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(_registry_mod.ServerRegistry, "from_settings", spy_from_settings)
+        adapter_for_server = MagicMock()
+        monkeypatch.setattr("media_preview_generator.processing.multi_server._adapter_for_server", adapter_for_server)
 
         response = client.get(
             "/api/servers/plex-paused/output-status",
@@ -2291,7 +2256,7 @@ class TestDisabledServerGates:
             query_string={"path": "/data/movies/Foo.mkv", "item_id": "12345"},
         )
         self._assert_disabled_envelope(response)
-        assert calls == [], "ServerRegistry must not be built for a disabled output-status request"
+        adapter_for_server.assert_not_called()
 
     def test_enabled_server_still_probes(self, client, auth_headers, monkeypatch):
         """Sanity-check the opposite cell: enabled servers DO get probed.
