@@ -20,6 +20,7 @@ from media_preview_generator.markers.decide import (
     decide,
     late_intro,
     rests_on_an_intro_chapter,
+    with_late_intro,
 )
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from tests.markers.pipeline_helpers import SOURCE_ORDER
@@ -168,6 +169,29 @@ class TestCredits:
 
     def test_no_credits_answer(self):
         assert self._with() is not None
+
+
+class TestARecapTheEarlyIntroTookDown:
+    """An Intro and a Recap chapter that overlap drop each other; a late intro then takes the Intro chapter's place."""
+
+    EARLY = [intro(S.CHAPTERS, 0, 40_000), recap(S.CHAPTERS, 30_000, 70_000)]
+    PAIR = [intro(S.INTRODB, *at(55)), intro(S.SKIPDB, at(55)[0] + 300, at(55)[1] + 300)]
+
+    def test_it_comes_back(self):
+        decisions = decide([*self.EARLY, *self.PAIR], ctx(), {})
+        assert decisions[T.RECAP].status is DecisionStatus.NO_EVIDENCE
+        found = late_intro([*self.EARLY, *self.PAIR], ctx(), decisions, None)
+        after = with_late_intro(decisions, found)
+        assert after[T.INTRO] == found
+        assert after[T.RECAP].status is DecisionStatus.DECIDED
+        assert [(m.start_ms, m.end_ms) for m in after[T.RECAP].markers] == [(30_000, 70_000)]
+
+    def test_a_recap_over_the_late_intro_stays_dropped(self):
+        start, end = at(55)
+        cands = [intro(S.CHAPTERS, 0, 40_000), recap(S.CHAPTERS, 30_000, end), *self.PAIR]
+        decisions = decide(cands, ctx(), {})
+        found = late_intro(cands, ctx(), decisions, None)
+        assert with_late_intro(decisions, found)[T.RECAP] == decisions[T.RECAP]
 
 
 class TestEarlyAnswers:

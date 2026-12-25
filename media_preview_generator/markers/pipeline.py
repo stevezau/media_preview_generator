@@ -106,6 +106,7 @@ from .decide import (
     rests_on_an_intro_chapter,
     season_audio_overruled_chapter,
     unusable_server_marker,
+    with_late_intro,
     without_audio_openings,
 )
 from .external_ids import ServerIdentity, ids_from_path, is_extra, merge_ids, server_identity, show_folder
@@ -1532,7 +1533,7 @@ def _with_a_late_intro(
         named = late_titles_named(ctx, rec, fitted, only_decided=unavailable)
         heard = late_titles_decided(ctx, rec) if unavailable else listed_titles(ctx, rec, fitted, late=True)
     late = late_intro(fitted, dctx, decisions, heard, named)
-    return decisions if late is None else {**decisions, MarkerType.INTRO: late}
+    return decisions if late is None else with_late_intro(decisions, late)
 
 
 def _file_context(

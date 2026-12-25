@@ -149,6 +149,7 @@ EARLIEST_CHOSEN_CREDITS_PERCENT = 50
 # the same edge still agree (rule 4).
 INTRO_RECAP_MAX_OVERLAP_MS = 5_000
 INTRO_RECAP_OVERLAP_REASON = "intro and recap overlap"
+RECAP_BACK_REASON = "the intro it overlapped gave way to one later in the file"
 PREVIEW_CREDITS_MAX_OVERLAP_MS = 10_000
 # Streaming releases can label story "Intro" (one episode: 126 s against
 # the season's 3-11 s). With at least this many other episodes of the season carrying an intro chapter, one lasting
@@ -2942,6 +2943,19 @@ def late_intro(
     if recap.status is DecisionStatus.DECIDED and _overlap_ms(found, recap) > INTRO_RECAP_MAX_OVERLAP_MS:
         return None
     return found
+
+
+def with_late_intro(decisions: Mapping[MarkerType, TypeDecision], late: TypeDecision) -> dict[MarkerType, TypeDecision]:
+    """``decisions`` with the intro replaced by ``late`` (:func:`late_intro`). A recap dropped for overlapping the intro
+    that gave way comes back where it lies clear of the late one."""
+    out = {**decisions, MarkerType.INTRO: late}
+    recap = decisions[MarkerType.RECAP]
+    if recap.reason != INTRO_RECAP_OVERLAP_REASON or recap.proposed is None:
+        return out
+    back = TypeDecision(MarkerType.RECAP, DecisionStatus.DECIDED, (recap.proposed,), None, RECAP_BACK_REASON)
+    if _overlap_ms(late, back) <= INTRO_RECAP_MAX_OVERLAP_MS:
+        out[MarkerType.RECAP] = back
+    return out
 
 
 def rests_on_an_intro_chapter(decision: TypeDecision) -> bool:
