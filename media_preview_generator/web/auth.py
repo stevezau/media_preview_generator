@@ -187,7 +187,7 @@ def _make_token(damage: ValueError | None = None) -> str:
     global _known_token
     token = generate_token()
     try:
-        _save_token(token)
+        _save_token(token, generated=True)
     except TokenNotSavedError as e:
         _known_token = _KnownToken(AUTH_FILE, token, saved=False)
         logger.error(
@@ -211,8 +211,12 @@ def _make_token(damage: ValueError | None = None) -> str:
     return token
 
 
-def _save_token(token: str) -> None:
+def _save_token(token: str, *, generated: bool = False) -> None:
     """Make ``token`` the one in auth.json, first keeping a copy of a file that can't be read as one.
+
+    Args:
+        token: The access token.
+        generated: The app made it by itself, so nobody has chosen one yet (setup then asks for one).
 
     Raises:
         TokenNotSavedError: The file couldn't be copied or written. It is as it was.
@@ -225,7 +229,7 @@ def _save_token(token: str) -> None:
             except (OSError, ValueError):
                 backup_file(AUTH_FILE)
                 config = {}
-            save_auth_config({**config, "token": token})
+            save_auth_config({**config, "token": token, "generated": generated})
         except OSError as e:
             raise TokenNotSavedError(
                 f"Couldn't save the access token to {AUTH_FILE}: {e.strerror or e}. "
@@ -436,12 +440,31 @@ def proxy_user() -> str | None:
     return user.strip() or None
 
 
+def _token_is_generated() -> bool:
+    """True while the token in use is one the app made by itself, which setup has the user replace."""
+    if is_token_env_controlled():
+        return False
+    known = _known_for_auth_file()
+    if known and not known.saved:
+        return True
+    try:
+        config = load_auth_config()
+    except (OSError, ValueError):
+        config = {}
+    if "generated" in config:
+        return bool(config["generated"])
+    # auth.json from before the app recorded this: finishing setup meant choosing a token.
+    from .settings_manager import get_settings_manager
+
+    return not get_settings_manager().is_setup_complete()
+
+
 def get_token_info() -> dict:
     """Describe the current access token for the setup wizard.
 
     Returns:
-        dict with the masked token and its length (0 when auth.json can't be read), where it comes from, and the
-        auth method.
+        dict with the masked token and its length (0 when auth.json can't be read), where it comes from, whether the
+        app made it and nobody has chosen one yet, and the auth method.
     """
     env_controlled = is_token_env_controlled()
     auth_method = get_auth_method()
@@ -452,6 +475,7 @@ def get_token_info() -> dict:
         "token": mask_token(token),
         "token_length": len(token),
         "source": "environment" if env_controlled else "config",
+        "generated": _token_is_generated(),
         "auth_method": auth_method,
     }
 

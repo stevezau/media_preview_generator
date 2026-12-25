@@ -346,13 +346,14 @@ def mock_servers_refresh_libraries(page: Page, count: int = 2) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def mock_setup_token_info(page: Page, *, env_controlled: bool = False) -> None:
+def mock_setup_token_info(page: Page, *, env_controlled: bool = False, generated: bool = True) -> None:
     """GET /api/setup/token-info."""
     body = {
         "env_controlled": env_controlled,
         "token": "****wxyz",
         "token_length": 32,
         "source": "environment" if env_controlled else "config",
+        "generated": generated and not env_controlled,
         "auth_method": "internal",
     }
 

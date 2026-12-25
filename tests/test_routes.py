@@ -440,6 +440,48 @@ class TestHealthCheck:
 # ---------------------------------------------------------------------------
 
 
+class TestGeneratedToken:
+    """Setup insists on a new token only while the app's own generated one is in use."""
+
+    @pytest.fixture(autouse=True)
+    def _token_in_auth_json(self, app, monkeypatch):
+        monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
+
+    @staticmethod
+    def _generated() -> bool:
+        from media_preview_generator.web.auth import get_token_info
+
+        return get_token_info()["generated"]
+
+    def test_the_first_token_is_generated_until_the_user_chooses_one(self):
+        from media_preview_generator.web import auth
+
+        os.unlink(auth.AUTH_FILE)
+        auth.get_auth_token()
+        assert self._generated() is True
+
+        assert auth.set_auth_token("a-token-i-chose") == {"success": True}
+        assert self._generated() is False
+
+        auth.regenerate_token()
+        assert self._generated() is False
+
+    @pytest.mark.parametrize("setup_complete", [True, False])
+    def test_an_auth_file_without_the_flag_goes_by_whether_setup_was_finished(self, setup_complete):
+        from media_preview_generator.web import auth
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        auth.save_auth_config({"token": "written-by-an-older-version"})
+        get_settings_manager().set("setup_complete", setup_complete)
+
+        assert self._generated() is (not setup_complete)
+
+    def test_an_environment_token_is_never_generated(self, monkeypatch):
+        monkeypatch.setenv("WEB_AUTH_TOKEN", "from-the-environment-1234")
+
+        assert self._generated() is False
+
+
 class TestTokenChangeSignsBrowsersOut:
     """A session stands for the token it signed in with, so a new token ends it, in every browser."""
 

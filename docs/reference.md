@@ -1193,6 +1193,7 @@ Information about the current access token (setup wizard step 5).
   "token": "****Wx9z",
   "token_length": 43,
   "source": "config",
+  "generated": false,
   "auth_method": "internal"
 }
 ```
@@ -1203,6 +1204,7 @@ Information about the current access token (setup wizard step 5).
 | `token` | string | `****` and the last four characters of the token. `****` alone for a token of four characters or fewer. |
 | `token_length` | number | Length of the token. |
 | `source` | string | `"environment"` or `"config"`. |
+| `generated` | boolean | `true` while the token is the one the app made on first start. Setup then asks for a new one. |
 | `auth_method` | string | `"internal"`, `"proxy"` or `"external"` (`AUTH_METHOD`). |
 
 #### POST /api/setup/set-token

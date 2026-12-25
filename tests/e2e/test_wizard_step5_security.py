@@ -19,6 +19,7 @@ from ._helpers import drive_wizard_to
 from ._mocks import (
     WizardMocks,
     capture_setup_set_token,
+    mock_setup_token_info,
     mock_wizard,
 )
 
@@ -74,6 +75,21 @@ class TestStep5TokenEnforcement:
         page.wait_for_url("**/", timeout=5000)
         assert [t["token"] for t in mocks.tokens] == ["brand-new-token-1"]
         assert mocks.completed, "POST /api/setup/complete never fired"
+
+
+@pytest.mark.e2e
+class TestChosenToken:
+    def test_finishing_with_blank_fields_keeps_the_token(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mocks = mock_wizard(wizard_page)
+        mock_setup_token_info(wizard_page, generated=False)
+        drive_wizard_to(wizard_page, app_url_wizard, 5)
+        expect(wizard_page.locator("#tokenLead")).to_contain_text("Leave both fields blank to keep it")
+
+        wizard_page.locator("#finishSetup").click()
+
+        wizard_page.wait_for_url("**/", timeout=5000)
+        assert mocks.tokens == []
+        assert mocks.completed
 
 
 @pytest.mark.e2e

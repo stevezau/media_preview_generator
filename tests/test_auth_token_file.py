@@ -83,7 +83,7 @@ class TestMissingFile:
     def test_a_token_is_made_and_saved_privately(self, auth_file):
         token = auth.get_auth_token()
 
-        assert json.loads(auth_file.read_text()) == {"token": token}
+        assert json.loads(auth_file.read_text()) == {"token": token, "generated": True}
         assert auth_file.stat().st_mode & 0o777 == 0o600
         assert auth.get_auth_token() == token
 
@@ -96,7 +96,7 @@ class TestMissingFile:
 
         assert token != OLD_TOKEN
         assert auth.validate_token(OLD_TOKEN) is False
-        assert json.loads(auth_file.read_text()) == {"token": token}
+        assert json.loads(auth_file.read_text()) == {"token": token, "generated": True}
 
     def test_an_edit_while_the_app_runs_is_followed(self, auth_file):
         _write(auth_file, OLD_TOKEN)
@@ -115,7 +115,7 @@ class TestDamagedFile:
         token = auth.get_auth_token()
 
         assert token
-        assert json.loads(auth_file.read_text()) == {"token": token}
+        assert json.loads(auth_file.read_text()) == {"token": token, "generated": True}
         assert auth.get_auth_token() == token
         assert [copy.read_bytes() for copy in _copies(auth_file)] == [content]
         assert sum(line.startswith("WARNING|") and ".bak" in line for line in log_lines) == 1
@@ -299,7 +299,7 @@ class TestTokenText:
     def test_spaces_around_a_new_token_are_dropped(self, auth_file):
         assert auth.set_auth_token("  padded-token-1 \n") == {"success": True}
 
-        assert json.loads(auth_file.read_text()) == {"token": "padded-token-1"}
+        assert json.loads(auth_file.read_text()) == {"token": "padded-token-1", "generated": False}
 
     @pytest.mark.parametrize("supplied", ["padded-token-1", " padded-token-1 "])
     def test_a_token_saved_with_spaces_works_with_and_without_them(self, auth_file, supplied):
