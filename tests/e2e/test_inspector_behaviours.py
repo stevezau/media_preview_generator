@@ -438,7 +438,7 @@ class TestAdjustEditing:
         start.fill("25:00")
         start.press("Enter")
         expect(authed_page.locator("#inspAdjustPanel .insp-adjust-problem")).to_have_text(
-            "Couldn't save the markers: credits sections overlap"
+            "Credits sections overlap. Move one before saving."
         )
         expect(save).to_be_disabled()
         assert api.saves == []
@@ -577,9 +577,22 @@ class TestSharingLines:
         lines = authed_page.locator("#inspSharing .insp-share-line")
         expect(lines).to_have_count(4)
         expect(lines.nth(0)).to_contain_text("Sent to TheIntroDB ")
-        expect(lines.nth(1)).to_contain_text("Not sent: TheIntroDB already has a credits for this episode")
+        expect(lines.nth(1)).to_contain_text("Not sent: TheIntroDB already has credits for this episode")
         expect(lines.nth(2)).to_contain_text("Not sent: these times came from TheIntroDB")
         expect(lines.nth(3)).to_contain_text("Not sent: TheIntroDB turned it down (bad times)")
+
+    @pytest.mark.parametrize(
+        ("detail", "text"),
+        [
+            ("start", "Not sent: TheIntroDB reads credits that start at 0:00 as none."),
+            ("credits", "Not sent: TheIntroDB takes credits of 5 s to 30 min."),
+        ],
+        ids=["starts_at_zero", "out_of_range"],
+    )
+    def test_the_credits_line_reads_as_a_plural(self, authed_page: Page, app_url: str, detail: str, text: str) -> None:
+        self._open_with(authed_page, app_url, {"credits": {"status": "out_of_range", "at": None, "detail": detail}})
+
+        expect(authed_page.locator("#inspSharing .insp-share-line[data-type='credits']")).to_contain_text(text)
 
     @pytest.mark.parametrize(
         ("share", "text"),
@@ -642,10 +655,6 @@ class TestSharingLines:
             (
                 {"status": "out_of_range", "at": None, "detail": "intro"},
                 "Not sent: TheIntroDB takes an intro of 5 s to 5 min.",
-            ),
-            (
-                {"status": "out_of_range", "at": None, "detail": "start"},
-                "Not sent: TheIntroDB reads intro that start at 0:00 as none.",
             ),
             (
                 {"status": "several_spans", "at": None, "detail": ""},
@@ -1292,7 +1301,10 @@ class TestSearchEdges:
 
     @pytest.mark.parametrize(
         ("body", "text"),
-        [({"error": "Plex timed out"}, "Plex timed out"), ({}, "Search failed (HTTP 502)")],
+        [
+            ({"error": "Plex timed out"}, "Couldn't search: Plex timed out"),
+            ({}, "Couldn't search: HTTP 502"),
+        ],
         ids=["with-error", "without-error"],
     )
     def test_a_failed_search_says_why(self, authed_page: Page, app_url: str, body: dict, text: str) -> None:

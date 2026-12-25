@@ -405,7 +405,7 @@
         }
         if (seq !== state.searchSeq) return;
         if (!res.ok) {
-            showMessage((res.data && res.data.error) || `Search failed (HTTP ${res.status})`, 'text-danger');
+            showMessage(`Couldn't search: ${(res.data && res.data.error) || `HTTP ${res.status}`}`, 'text-danger');
             return;
         }
         state.results = (res.data.results || []).filter(function (r) { return (r.paths || []).length; });
@@ -3208,7 +3208,7 @@
                 if (end <= span.start) return `The ${TYPE_WORDS[type]} ${plural ? 'have' : 'has'} to end after ${plural ? 'they start' : 'it starts'}.`;
                 if (span.start >= dur) return `The ${TYPE_WORDS[type]} ${plural ? 'have' : 'has'} to start inside the file.`;
             }
-            if (m.sections && overlappingSections(m.sections).size) return "Couldn't save the markers: credits sections overlap";
+            if (m.sections && overlappingSections(m.sections).size) return 'Credits sections overlap. Move one before saving.';
         }
         return '';
     }
@@ -3522,7 +3522,6 @@
 
     function shareText(type, share) {
         const word = TYPE_WORDS[type] || type;
-        const article = word === 'intro' ? 'an' : 'a';
         const detail = share.detail || '';
         switch (share.status) {
             case 'waiting': {
@@ -3542,7 +3541,7 @@
                 return `Sent to TheIntroDB ${when(share.at)}`.trim();
             case 'already_there':
                 if (detail === 'no_segment') return `Not sent: TheIntroDB has this ${fileWord()} marked as having no ${word}.`;
-                return `Not sent: TheIntroDB already has ${article} ${word} for this ${fileWord()}`;
+                return `Not sent: TheIntroDB already has ${TYPE_NOUNS[type] || word} for this ${fileWord()}`;
             case 'from_source':
             case 'copied': return `Not sent: these times came from ${detail || 'another source'}`;
             case 'not_sure': return 'Not sent: no chapter in the file marks it. Set the times yourself to send them.';
@@ -3557,7 +3556,7 @@
                 return `Not sent: TheIntroDB turned it down (${detail || 'no reason given'})`;
             case 'overlaps': return `Not sent: it overlaps the ${TYPE_WORDS[detail] || detail}, and TheIntroDB takes no overlapping sections.`;
             case 'out_of_range':
-                if (detail === 'start') return `Not sent: TheIntroDB reads ${word} that start at 0:00 as none.`;
+                if (detail === 'start') return `Not sent: TheIntroDB reads ${TYPE_PLURALS[type] || word} that start at 0:00 as none.`;
                 return `Not sent: TheIntroDB takes ${TYPE_NOUNS[type] || word} of 5 s to ${SHARE_MAX[type] || '30 min'}.`;
             case 'several_spans': return 'Not sent: this app sends one section of each type.';
             default: return '';
