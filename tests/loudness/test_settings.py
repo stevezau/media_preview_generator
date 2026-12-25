@@ -49,7 +49,7 @@ def test_explicit_video_choice_does_not_enable_other_libraries():
 
 @pytest.mark.parametrize("kind", ["track", "artist", "album", "photo"])
 def test_explicit_non_video_library_is_refused_and_never_owned(kind):
-    settings = ls.ServerLoudnessSettings(enabled=True, library_ids=("3",))
+    settings = ls.ServerAudioSettings(enabled=True, library_ids=("3",))
     assert not ls.library_chosen(settings, library_id="3", kind=kind)
     block, error = ls.validate_server_loudness(
         {"enabled": True, "library_ids": ["3"]}, "plex", library_kinds={"3": kind}
@@ -59,7 +59,7 @@ def test_explicit_non_video_library_is_refused_and_never_owned(kind):
 
 @pytest.mark.parametrize("kind", [None, "", "movie", "episode", "show"])
 def test_explicit_video_or_legacy_untyped_library_is_supported(kind):
-    settings = ls.ServerLoudnessSettings(enabled=True, library_ids=("3",))
+    settings = ls.ServerAudioSettings(enabled=True, library_ids=("3",))
     assert ls.library_chosen(settings, library_id="3", kind=kind)
     block, error = ls.validate_server_loudness(
         {"enabled": True, "library_ids": ["3"]}, "plex", library_kinds={"3": kind}

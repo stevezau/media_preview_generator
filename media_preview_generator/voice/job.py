@@ -27,6 +27,7 @@ from ..audio_jobs.kind import (
     SOURCE_GONE,
     AudioJobKind,
     PlexAudioContext,
+    feature_owners,
     not_on_disk,
     read_source,
     server_row,
@@ -38,10 +39,8 @@ from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..loudness.job import loudness_nice_level
 from ..loudness.plex_db import ANALYSED_TYPES, PLEX_TYPE_EXTRA, SourceChangedError, SourceFingerprint
-from ..loudness.settings import library_chosen
 from ..markers.external_ids import is_extra
 from ..markers.job_log import display_name, titled, write_line
-from ..markers.ownership import owning_servers
 from ..markers.publishers.base import Capability, DatabaseBusyError, PublishError, cancellable_waits
 from ..markers.publishers.plex_db import BUSY_TIMEOUT_S
 from ..markers.publishers.plex_remote import saved_server_node_id
@@ -192,19 +191,8 @@ class VoiceContext(PlexAudioContext):
 
 
 def owners(canonical_path: str, registry, server_id: str | None = None) -> list[ServerConfig]:
-    """The enabled Plex servers with voice activity on for a library holding the file (exclude rules applied), only
-    ``server_id`` when given."""
-    found = []
-    for cfg, _server, matches in owning_servers(canonical_path, registry):
-        if not cfg.enabled or cfg.type is not ServerType.PLEX or server_id not in (None, cfg.id):
-            continue
-        settings = load_server_voice(cfg)
-        if not settings.enabled:
-            continue
-        kinds = {lib.id: lib.kind for lib in cfg.libraries}
-        if any(library_chosen(settings, library_id=m.library_id, kind=kinds.get(m.library_id)) for m in matches):
-            found.append(cfg)
-    return found
+    """The Plex servers voice activity goes to for the file (``feature_owners``)."""
+    return feature_owners(canonical_path, registry, server_id, load_server_voice)
 
 
 def _needs_work(ctx: VoiceContext, cfg: ServerConfig, part: VoicePart, with_blob: frozenset[int]) -> bool:

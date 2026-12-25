@@ -23,6 +23,7 @@ from ..audio_jobs.kind import (
     SOURCE_GONE,
     AudioJobKind,
     PlexAudioContext,
+    feature_owners,
     not_on_disk,
     read_source,
     server_row,
@@ -40,7 +41,6 @@ from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..markers.external_ids import is_extra
 from ..markers.job_log import display_name, write_line
-from ..markers.ownership import owning_servers
 from ..markers.publishers.base import Capability, DatabaseBusyError, PublishError, cancellable_waits
 from ..markers.publishers.plex_db import BUSY_TIMEOUT_S, LocalPlexDb
 from ..markers.publishers.plex_remote import saved_server_node_id
@@ -69,7 +69,7 @@ from .plex_db import (
     write_stream,
 )
 from .resume import CompletionLedger
-from .settings import library_chosen, load_server_loudness, loudness_libraries
+from .settings import load_server_loudness, loudness_libraries
 
 LABEL = "Plex loudness"
 WRITTEN = "loudness_written"
@@ -213,19 +213,8 @@ def loudness_nice_level() -> int:
 
 
 def owners(canonical_path: str, registry, server_id: str | None = None) -> list[ServerConfig]:
-    """The enabled Plex servers with loudness on for a library holding the file (exclude rules applied), only
-    ``server_id`` when given."""
-    found = []
-    for cfg, _server, matches in owning_servers(canonical_path, registry):
-        if not cfg.enabled or cfg.type is not ServerType.PLEX or server_id not in (None, cfg.id):
-            continue
-        settings = load_server_loudness(cfg)
-        if not settings.enabled:
-            continue
-        kinds = {lib.id: lib.kind for lib in cfg.libraries}
-        if any(library_chosen(settings, library_id=m.library_id, kind=kinds.get(m.library_id)) for m in matches):
-            found.append(cfg)
-    return found
+    """The Plex servers loudness goes to for the file (``feature_owners``)."""
+    return feature_owners(canonical_path, registry, server_id, load_server_loudness)
 
 
 def _verify_source(
