@@ -1,4 +1,4 @@
-"""Bounded viewport/theme coverage for the operational pages."""
+"""Page layouts at desktop and phone width: the Logs, Webhook activity, Automation, setup and login pages."""
 
 import pytest
 from playwright.sync_api import expect

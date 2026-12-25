@@ -1,18 +1,8 @@
-"""E2E tests for the inline Setup Health readiness glyph on a Servers card.
+"""E2E tests for the Setup Health pill on a Servers card.
 
-Replaces the previous hover-pill test (`.server-health-pill`) that was
-driven by `/health-check`. The glyph architecture (Mar 2026):
-
-  * Per-card readiness pill in the card's reserved issue row, sourced from
-    GET /api/servers/<id>/previews-readiness (NOT /health-check).
-  * Class `.server-readiness-glyph`, populated by `probeServerReadiness`
-    after the per-card connection probe resolves.
-  * Hidden when the probe hasn't run yet OR connection failed OR the server
-    is disabled OR setup is healthy (data-state=ok). Otherwise `pill bad`
-    ("N must fix") for critical or `pill warn` ("N to fix") for recommended.
-
-Filename kept for git-history continuity even though the tests no
-longer mention trickplay.
+``.server-readiness-glyph`` sits in the card's issue row and is filled from GET /api/servers/<id>/previews-readiness
+once the connection probe answers. A critical issue reads "N must fix" (``pill bad``), recommended ones alone read
+"N recommended" (``pill warn``), and a healthy server shows no pill (``data-state=ok``).
 """
 
 from __future__ import annotations
