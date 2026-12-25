@@ -32,7 +32,7 @@ from ..results_versions.registry import REDO_MARKER
 from ..scan_filters import ScanFilters, pick_filter_config
 from ..servers.base import ServerConfig
 from ..shutdown import is_shutting_down
-from ..utils import redact_secrets, redacted_traceback
+from ..utils import log_swallowed, redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import (
     PAUSED_BY_SCHEDULE,
@@ -228,12 +228,14 @@ def _upsert_chain(
         )
     except Exception as exc:
         # As the preview runner: the retry still runs, the row just doesn't show it.
-        logger.warning(
+        log_swallowed(
+            "WARNING",
             "Couldn't update the retry status ({}) of Intro & Credits job {}: {}: {}",
             outcome,
             head_id,
             type(exc).__name__,
             exc,
+            exc=exc,
         )
 
 
@@ -278,7 +280,9 @@ def _count_chain(jm, cfg: dict, own: ChainResults, store) -> ChainResults:
         jm.set_marker_sources(head_id, results.sources)
         return results
     except Exception as exc:
-        logger.warning("Couldn't count the results of Intro & Credits job {} again: {}", head_id, type(exc).__name__)
+        log_swallowed(
+            "WARNING", "Couldn't count the results of Intro & Credits job {} again: {!r}", head_id, exc, exc=exc
+        )
         return own
 
 
@@ -616,6 +620,38 @@ def _seal_files(jm, job_id: str, job, cfg: dict) -> dict:
         return {**(latest.config or {}), FILES_SEALED: True}
 
 
+def _due_time(cfg: dict) -> datetime | None:
+    """When a job may start (its ``retry_not_before``); None when it has no due time that can be read."""
+    raw = cfg.get("retry_not_before")
+    try:
+        return datetime.fromisoformat(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+
+
+def seal_if_due(jm, job_id: str, lock: threading.Lock) -> bool:
+    """Seal a webhook job's files, so nothing more joins it, unless its start time is still to come.
+
+    A file that joins while the job waits for its turn moves the start (``markers.triggers``), so the start time is
+    read and the files sealed under the lock the joins take.
+
+    Args:
+        jm: The job manager.
+        job_id: The job about to start.
+        lock: The lock joins of this job's kind hold.
+
+    Returns:
+        False when the job has to wait again.
+    """
+    with lock:
+        job = jm.get_job(job_id)
+        due = _due_time((job.config or {}) if job is not None else {})
+        if due is not None and _utcnow() < due:
+            return False
+        jm.merge_job_config(job_id, {FILES_SEALED: True})
+        return True
+
+
 def wait_for_retry_time(
     job_id: str,
     cfg: dict,
@@ -624,6 +660,8 @@ def wait_for_retry_time(
     mirror: Callable[..., None] | None = None,
 ) -> bool:
     """Hold a retry, a verify or a webhook's job until it is due. Runs before the gate, so waiting costs no slot.
+
+    The due time is read from the job on every poll: a file that joins the job moves it (``markers.triggers``).
 
     Args:
         job_id: The job that waits.
@@ -635,38 +673,51 @@ def wait_for_retry_time(
     Returns:
         False if the job was cancelled while waiting.
     """
-    raw = cfg.get("retry_not_before")
-    try:
-        due = datetime.fromisoformat(raw) if raw else None
-    except (TypeError, ValueError):
-        due = None
-    if due is None or _utcnow() >= due:
+    listed, due = cfg.get("retry_not_before"), _due_time(cfg)
+    if due is None:
+        return True
+    jm = get_job_manager()
+
+    def follow_a_move() -> bool:
+        nonlocal listed, due
+        job = jm.get_job(job_id)
+        latest = (job.config or {}) if job is not None else {}
+        moved = _due_time(latest)
+        if moved is None or latest.get("retry_not_before") == listed:
+            return False
+        listed, due = latest.get("retry_not_before"), moved
+        return True
+
+    follow_a_move()
+    if _utcnow() >= due:
         return True
     get_job_gate().defer_preflight(job_id)
-    jm = get_job_manager()
-    remaining = int((due - _utcnow()).total_seconds())
 
     def update_wait(**kwargs) -> None:
         jm.update_progress(job_id, **kwargs)
         if mirror:
             mirror(**kwargs)
 
-    if cfg.get("verify"):
-        waiting_for = (
-            f"Check starting in {remaining}s. Servers often rescan a replaced file after its markers are sent."
+    def show_countdown() -> None:
+        remaining = int((due - _utcnow()).total_seconds())
+        if cfg.get("verify"):
+            waiting_for = (
+                f"Check starting in {remaining}s. Servers often rescan a replaced file after its markers are sent."
+            )
+        elif not cfg.get("retry_attempt"):
+            waiting_for = f"Starting in {remaining}s to give the servers time to add these files"
+        else:
+            waiting_for = f"Retry starting in {remaining}s. Waiting for these files to appear on disk or on a server."
+        update_wait(
+            percent=0,
+            processed_items=0,
+            total_items=0,
+            current_item=waiting_for,
+            retry_eta=listed,
+            retry_wait_total=int(cfg.get("retry_delay") or remaining),
         )
-    elif not cfg.get("retry_attempt"):
-        waiting_for = f"Starting in {remaining}s to give the servers time to add these files"
-    else:
-        waiting_for = f"Retry starting in {remaining}s. Waiting for these files to appear on disk or on a server."
-    update_wait(
-        percent=0,
-        processed_items=0,
-        total_items=0,
-        current_item=waiting_for,
-        retry_eta=raw,
-        retry_wait_total=int(cfg.get("retry_delay") or remaining),
-    )
+
+    show_countdown()
     was_paused = False
     while _utcnow() < due:
         if cancel_check():
@@ -684,6 +735,8 @@ def wait_for_retry_time(
         if paused:
             # The countdown stands still while everything is paused (Pause all, quiet hours), as a preview retry's does.
             due += _utcnow() - slept_from
+        if follow_a_move():
+            show_countdown()
     update_wait(retry_eta=None)
     return True
 
@@ -835,8 +888,9 @@ def _confirmed_gone_items(listing, registry, path: str, servers: list | None) ->
     try:
         return listing.confirmed_gone_items(registry, path, servers or [])
     except Exception as exc:
-        # Only the exception's type: a message can carry a server's URL or token.
-        logger.warning("Check servers couldn't check the items of {}: {}", os.path.basename(path), type(exc).__name__)
+        log_swallowed(
+            "WARNING", "Check servers couldn't check the items of {}: {!r}", os.path.basename(path), exc, exc=exc
+        )
         return set()
 
 
@@ -864,8 +918,9 @@ def _mark_retried_items_gone(
                 store.mark_item_gone(server_id, item_id)
                 logger.info("{} no longer has item {}. Check servers will stop reading it.", server_id, item_id)
             except Exception as exc:
-                logger.warning("Check servers couldn't mark item {} of {} gone: {}", item_id, server_id,
-                               type(exc).__name__)  # fmt: skip
+                log_swallowed(
+                    "WARNING", "Check servers couldn't mark item {} of {} gone: {!r}", item_id, server_id, exc, exc=exc
+                )
 
 
 def hold_pause_from_before_restart(job_id: str, cancel_check: Callable[[], bool]) -> bool:
@@ -922,7 +977,9 @@ def _skip_finished_before_restart(
     try:
         rows = jm.get_file_results(job_id)
     except Exception as exc:
-        logger.warning("Couldn't read the files this job already finished ({}); checking every file", exc)
+        log_swallowed(
+            "WARNING", "Couldn't read the files this job already finished ({}); checking every file", exc, exc=exc
+        )
         return items, {}, set(), {}
     settled: dict[str, str] = {}
     to_verify: set[str] = set()
@@ -969,7 +1026,7 @@ def _start_fingerprint_sweep(cfg: dict, store: MarkerStore, configs: Sequence[Se
     try:
         start_fingerprint_sweep(store, configs=configs)
     except Exception as exc:
-        logger.warning("Couldn't start clearing old audio fingerprints: {}", exc)
+        log_swallowed("WARNING", "Couldn't start clearing old audio fingerprints: {}", exc, exc=exc)
 
 
 def _retry_follows(cfg: dict) -> bool:
@@ -1009,7 +1066,7 @@ def _log_summary(jm, job_id: str, outcome: dict[str, int], ctx: PipelineContext)
             jm.add_log(job_id, f"INFO - {line}")
     except Exception as exc:
         # The job's work is done: a summary that can't be written mustn't fail it.
-        logger.warning("Couldn't write the summary of Intro & Credits job {}: {}", job_id, type(exc).__name__)
+        log_swallowed("WARNING", "Couldn't write the summary of Intro & Credits job {}: {!r}", job_id, exc, exc=exc)
 
 
 def _share_step(jm, job_id: str, ctx: PipelineContext, cancel_check: Callable[[], bool]) -> list[str]:
@@ -1034,7 +1091,7 @@ def _share_step(jm, job_id: str, ctx: PipelineContext, cancel_check: Callable[[]
             pause_check=lambda: jm.is_pause_requested(job_id) or get_settings_manager().processing_paused,
         )
     except Exception as exc:
-        logger.warning("Sharing with TheIntroDB failed: {}", type(exc).__name__)
+        log_swallowed("WARNING", "Sharing with TheIntroDB failed: {!r}", exc, exc=exc)
         return []
 
 
@@ -1115,7 +1172,7 @@ def _start_decode_checks(ctx: PipelineContext, config, selected_gpus: Sequence[t
             ffmpeg=getattr(config, "ffmpeg_path", None) or "ffmpeg",
         )
     except Exception as exc:  # a diagnostic: it never stops the job
-        logger.warning("Couldn't start the credits decoding check: {}", exc)
+        log_swallowed("WARNING", "Couldn't start the credits decoding check: {}", exc, exc=exc)
 
 
 def _cancel_check_waiting_out_pause(
@@ -1319,11 +1376,19 @@ def _fail_job(jm, job_id: str, exc: Exception, dispatcher) -> None:
         try:
             dispatcher.cancel_job(job_id)
         except Exception as cancel_exc:
-            logger.warning("Could not stop the remaining files of Intro & Credits job {}: {}", job_id, cancel_exc)
+            log_swallowed(
+                "WARNING",
+                "Could not stop the remaining files of Intro & Credits job {}: {}",
+                job_id,
+                cancel_exc,
+                exc=cancel_exc,
+            )
     try:
         jm.complete_job(job_id, error=detail)
     except Exception as complete_exc:
-        logger.warning("Could not mark Intro & Credits job {} failed: {}", job_id, complete_exc)
+        log_swallowed(
+            "WARNING", "Could not mark Intro & Credits job {} failed: {}", job_id, complete_exc, exc=complete_exc
+        )
 
 
 def _tear_down_pass(jm, job_id: str, state: _PassState, handler_id: int) -> None:
@@ -1349,19 +1414,23 @@ def _tear_down_pass(jm, job_id: str, state: _PassState, handler_id: int) -> None
         try:
             _end_chain_of_ended_retry(jm, job_id, state.cfg)
         except Exception as exc:
-            logger.warning(
-                "Couldn't end the retries of Intro & Credits job {}: {}", state.cfg["parent_job_id"], type(exc).__name__
+            log_swallowed(
+                "WARNING",
+                "Couldn't end the retries of Intro & Credits job {}: {!r}",
+                state.cfg["parent_job_id"],
+                exc,
+                exc=exc,
             )
     if state.listing_on_job and not state.parked:
         try:
             jm.merge_job_config(job_id, {}, remove=(LISTING_CONFIG_KEY,))
         except Exception as exc:
-            logger.debug("Could not drop the Check servers listing of {}: {}", job_id, exc)
+            log_swallowed("DEBUG", "Could not drop the Check servers listing of {}: {}", job_id, exc, exc=exc)
     try:
         if not jm.get_running_jobs():
             jm.clear_worker_statuses()
     except Exception as exc:
-        logger.debug("Could not clear worker statuses after {}: {}", job_id, exc)
+        log_swallowed("DEBUG", "Could not clear worker statuses after {}: {}", job_id, exc, exc=exc)
     unregister_job_thread()
     # After the slot is back, and outside the job's log: a skipped cleanup's warning isn't about this job.
     if state.sweep_store is not None:
@@ -1494,7 +1563,14 @@ def _wait_for_job_slot(
             and not jm.is_pause_requested(job_id)
             and not get_settings_manager().processing_paused
         ):
-            return True
+            if not cfg.get(WEBHOOK_FILES) or seal_if_due(jm, job_id, FOLLOW_UP_LOCK):
+                return True
+            # A file joined while this job waited for its slot and moved its start: give the slot back and wait.
+            release_slot(state.slot, get_job_gate())
+            if not wait_for_retry_time(job_id, cfg, cancel_check, mirror=mirror_countdown if chain_head else None):
+                jm.cancel_job(job_id)
+                return False
+            continue
         release_slot(state.slot, get_job_gate())
 
 
@@ -1665,7 +1741,7 @@ def _start_dispatcher(jm, settings, job_id: str, config, state: _PassState, ctx:
     try:
         fit_pool_to_settings(dispatcher.worker_pool, settings, config)
     except Exception as exc:
-        logger.debug("Could not reconcile the worker pool with the saved settings: {}", exc)
+        log_swallowed("DEBUG", "Could not reconcile the worker pool with the saved settings: {}", exc, exc=exc)
     return dispatcher
 
 
@@ -1763,7 +1839,7 @@ def _run_job(
         trigger = trigger_words(job, cfg)
     except Exception as exc:
         # A line describing the job mustn't end it.
-        logger.debug("Couldn't describe what started job {}: {}", job_id, type(exc).__name__)
+        log_swallowed("DEBUG", "Couldn't describe what started job {}: {!r}", job_id, exc, exc=exc)
         trigger = ""
     logger.info("{}", start_line(job_id, len(items), trigger))
     wait_for_job_log(job_id)  # the lines added straight to the job's log below come after it

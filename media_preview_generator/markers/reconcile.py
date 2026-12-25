@@ -28,6 +28,7 @@ from loguru import logger
 from ..job_kinds import JOB_KIND_INTRO_CREDITS
 from ..processing.types import ProcessableItem
 from ..servers.base import ServerConfig
+from ..utils import log_swallowed
 from ..web.jobs import PRIORITY_LOW, Job, get_job_manager, is_live_retry_chain
 from .models import MarkerType
 from .models import utcnow as _utcnow
@@ -120,20 +121,16 @@ def find_drift(
             continue
         name = cfg.name or cfg.id
         server = registry.get(cfg.id)
-        publisher = (
-            publisher_for(
-                server,
-                cfg,
-                sibling_markers=lambda path: markers_for_path(store, path),
-                item_record=functools.partial(item_record_for, store, cfg.id),
-                ui_details=False,
-            )
-            if server is not None
-            else None
-        )
-        if publisher is None:
+        if server is None:
             warnings.append(f"Couldn't check {name}: no connection to it")
             continue
+        publisher = publisher_for(
+            server,
+            cfg,
+            sibling_markers=lambda path: markers_for_path(store, path),
+            item_record=functools.partial(item_record_for, store, cfg.id),
+            ui_details=False,
+        )
         answers: dict[str, Shown | None] = {}
         live: dict[str, tuple[str, ...]] = {}
         sibling_kept: dict[str, frozenset[MarkerType]] = {}
@@ -169,7 +166,7 @@ def find_drift(
                 if progress_callback is not None:
                     progress_callback(first + len(batch), len(rows), f"Checking {name}…")
         except Exception as exc:
-            logger.warning("Check servers couldn't check {}: {!r}", name, exc)
+            log_swallowed("WARNING", "Check servers couldn't check {}: {!r}", name, exc, exc=exc)
             failed = True  # what was read before this batch is still looked at
         found, unreadable = _drifted(
             store, cfg, rows, answers, live, sibling_kept, release_kept=not settings.keeps_server_markers
@@ -437,8 +434,12 @@ class CheckServersListing:
             try:
                 count()
             except Exception as exc:
-                logger.warning(
-                    "Check servers couldn't count the checks of {}: {}", os.path.basename(path), type(exc).__name__
+                log_swallowed(
+                    "WARNING",
+                    "Check servers couldn't count the checks of {}: {!r}",
+                    os.path.basename(path),
+                    exc,
+                    exc=exc,
                 )
 
     def confirmed_gone_items(self, registry: Any, path: str, rows: Iterable[object]) -> set[tuple[str, str]]:
@@ -505,9 +506,11 @@ def _confirmed_missing(registry: Any, server_id: str, item_id: str) -> bool:
         return False
     try:
         publisher = publisher_for(server, cfg, ui_details=False)
-        return publisher is not None and publisher.item_missing(item_id) is True
+        return publisher.item_missing(item_id) is True
     except Exception as exc:
-        logger.debug("Couldn't ask {} whether item {} exists: {!r}", cfg.name or server_id, item_id, exc)
+        log_swallowed(
+            "DEBUG", "Couldn't ask {} whether item {} exists: {!r}", cfg.name or server_id, item_id, exc, exc=exc
+        )
         return False
 
 

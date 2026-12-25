@@ -11,7 +11,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
 
-from loguru import logger
+from ..utils import log_swallowed
 
 # The longest a file's run waits for a title lookup; the lookup itself may go on in the background.
 LOOKUP_TIMEOUT_S = 2.0
@@ -116,7 +116,7 @@ def look_up(path: str, asks: Iterable[Callable[[], object]], *, timeout_s: float
                 try:
                     found = title_of(call())
                 except Exception as exc:  # a server's failure only costs the film its title
-                    logger.debug("Title lookup for {} failed: {}", path, type(exc).__name__)
+                    log_swallowed("DEBUG", "Title lookup for {} failed: {!r}", path, exc, exc=exc)
                     continue
                 if found[0]:
                     TITLE_CACHE.put(path, found)
@@ -131,7 +131,7 @@ def look_up(path: str, asks: Iterable[Callable[[], object]], *, timeout_s: float
         threading.Thread(target=ask_each, name="ic-title-lookup", daemon=True).start()
     except Exception as exc:  # no thread, no title: the run goes on
         _IN_FLIGHT.release()
-        logger.debug("Title lookup for {} not started: {}", path, type(exc).__name__)
+        log_swallowed("DEBUG", "Title lookup for {} not started: {!r}", path, exc, exc=exc)
         return NO_TITLE
     done.wait(LOOKUP_TIMEOUT_S if timeout_s is None else timeout_s)
     return answer.get("title", NO_TITLE)

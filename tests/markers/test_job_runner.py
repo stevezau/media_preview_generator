@@ -3322,6 +3322,53 @@ class TestRetryWait:
         env.dispatcher.submit_items.assert_called_once()
         assert not any("retry_eta" in c.kwargs for c in env.jm.update_progress.call_args_list)
 
+    def test_a_file_that_joins_during_the_countdown_moves_the_start(self, env, monkeypatch):
+        start = datetime(2026, 9, 14, 10, 0, tzinfo=UTC)
+        now = self._clock(monkeypatch, start)
+        env.job.config = {"file_paths": ["/m/a.mkv"], "webhook_files": True, "retry_delay": 60,
+                          "retry_not_before": (start + timedelta(seconds=60)).isoformat()}  # fmt: skip
+        moved = (start + timedelta(seconds=90)).isoformat()
+        sleeps = []
+
+        def fake_sleep(_seconds):
+            sleeps.append(1)
+            env.job.config = {**env.job.config, "retry_not_before": moved}
+            now["t"] += timedelta(seconds=30)
+
+        monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
+        with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
+            job_runner.run_intro_credits_job("j1")
+
+        assert len(sleeps) == 3
+        assert any(c.kwargs.get("retry_eta") == moved for c in env.jm.update_progress.call_args_list)
+        env.gate.acquire.assert_called_once()
+
+    def test_a_file_that_joins_during_the_slot_wait_sends_the_job_back_to_waiting(self, env, monkeypatch):
+        start = datetime(2026, 9, 14, 10, 0, tzinfo=UTC)
+        now = self._clock(monkeypatch, start)
+        env.job.config = {"file_paths": ["/m/a.mkv"], "webhook_files": True, "retry_delay": 60,
+                          "retry_not_before": start.isoformat()}  # fmt: skip
+        events = []
+
+        def acquire(**_kwargs):
+            events.append("acquire")
+            if events.count("acquire") == 1:
+                env.job.config = {**env.job.config, "retry_not_before": (start + timedelta(seconds=60)).isoformat()}
+            return True
+
+        def fake_sleep(_seconds):
+            events.append("sleep")
+            now["t"] += timedelta(seconds=60)
+
+        env.gate.acquire.side_effect = acquire
+        env.gate.release.side_effect = lambda: events.append("release")
+        monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
+        with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
+            job_runner.run_intro_credits_job("j1")
+
+        assert events[:4] == ["acquire", "release", "sleep", "acquire"]
+        env.dispatcher.submit_items.assert_called_once()
+
     def test_retry_now_on_the_chain_head_skips_the_rest_of_the_wait(self, env, monkeypatch):
         # POST /api/jobs/<head>/retry-now flags the chain's pending retry, as it does a preview retry.
 

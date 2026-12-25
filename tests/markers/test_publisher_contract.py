@@ -2190,7 +2190,7 @@ class TestSeasonAudioAnswerLost:
             # A previous season's hint never decides alone (``decide._AGREEMENT_ONLY``); it stays the proposal.
             (
                 (TITLE_HINT,),
-                "only the previous season's audio found the intro; matching audio needs another source to agree",
+                "only last season's audio found the intro; matching audio needs another source to agree",
                 (70_000, 82_000),
             ),
         ],

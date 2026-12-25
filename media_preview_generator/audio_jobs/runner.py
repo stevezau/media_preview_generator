@@ -29,6 +29,7 @@ from ..markers.job_runner import (
     has_ended,
     hold_pause_from_before_restart,
     job_freeze_check,
+    seal_if_due,
     sent_by_a_sender,
     server_pin,
     start_created_job,
@@ -236,7 +237,13 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                 return False
             slot["held"] = True
             if runtime_capacity(spec.kind)["open"] and not held_by_pause():
-                return True
+                if not cfg.get(WEBHOOK_FILES) or seal_if_due(jm, job_id, WEBHOOK_JOIN_LOCK):
+                    return True
+                # A file joined while this job waited for its slot and moved its start: give the slot back and wait.
+                release_slot(slot, get_job_gate())
+                if not wait_for_retry_time(job_id, cfg, cancel_check, mirror=write_head if chain_head else None):
+                    return False
+                continue
             release_slot(slot, get_job_gate())
 
     dispatcher = None

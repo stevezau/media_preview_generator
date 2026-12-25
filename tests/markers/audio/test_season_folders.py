@@ -18,8 +18,7 @@ from media_preview_generator.servers.base import Library, ServerType
 from tests.markers.audio.helpers import SEASON_RAW, Audio, fake_points, planted_ms, season_spec
 from tests.markers.audio.store_helpers import record
 from tests.markers.fakes import FakeRegistry, ready_publisher, server_config
-from tests.markers.pipeline_helpers import _ctx, _run
-from tests.markers.test_season_cache import _settled
+from tests.markers.pipeline_helpers import _ctx, _run, settle_folder
 
 SHOW = "Lioness (2023) {tvdb-1}"
 
@@ -278,7 +277,7 @@ class TestListedThroughTheJobsCache:
         configs = [_library(str(disks[0]), str(disks[1]))]
         expected = [(season.season_folders(p, configs), season.previous_season_files(p, configs)) for p in paths]
         for disk in disks:
-            _settled(disk)
+            settle_folder(disk)
         listed = self._counting(monkeypatch, {str(d) for d in disks})
         cache = SeasonCache(ttl_s=60.0)
         got = [
@@ -293,7 +292,7 @@ class TestListedThroughTheJobsCache:
         configs = [_library(str(disks[0]), str(disks[1]))]
         cache = SeasonCache(ttl_s=60.0, clock=lambda: 0.0)
         for disk in disks:
-            _settled(disk)
+            settle_folder(disk)
         assert season.season_folders(e1, configs, None, cache) == (os.path.dirname(e1),)
         (e2,) = _episodes(disks[1], 1, 2)
         assert season.season_folders(e1, configs, None, cache) == (os.path.dirname(e1), os.path.dirname(e2))
@@ -304,7 +303,7 @@ class TestListedThroughTheJobsCache:
         configs = [_library(str(disks[0]), str(disks[1]))]
         cache = SeasonCache(ttl_s=60.0, clock=lambda: 0.0)
         for disk in disks:
-            _settled(disk)
+            settle_folder(disk)
         with monkeypatch.context() as broken:
             _unreadable(broken, disks[1])
             for _ in range(2):
@@ -322,7 +321,7 @@ class TestListedThroughTheJobsCache:
         now = [0.0]
         cache = SeasonCache(ttl_s=60.0, clock=lambda: now[0])
         for disk in disks:
-            _settled(disk)
+            settle_folder(disk)
         assert season.season_folders(e1, configs, set(), cache) == (os.path.dirname(e1),)
         _unreadable(monkeypatch, disks[1])
         unreadable: set[str] = set()

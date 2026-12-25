@@ -25,7 +25,15 @@ from typing import Any, Optional, cast
 
 from loguru import logger
 
-from ..job_kinds import JOB_KIND_PREVIEWS, JOB_KIND_SENTENCE_NAMES, LEDGER_KINDS, parse_job_kind
+from ..job_kinds import (
+    JOB_KIND_PREVIEWS,
+    JOB_KIND_SENTENCE_NAMES,
+    LEDGER_KINDS,
+    PRIORITY_HIGH,
+    PRIORITY_LOW,
+    PRIORITY_NORMAL,
+    parse_job_kind,
+)
 from ..shutdown import is_shutting_down
 from ..sqlite_maintenance import add_missing_columns, ensure_incremental_autovacuum, reclaim_space
 from ..utils import redact_secrets
@@ -238,10 +246,6 @@ class _UnsetType:
 
 
 _UNSET = _UnsetType()
-
-PRIORITY_HIGH = 1
-PRIORITY_NORMAL = 2
-PRIORITY_LOW = 3
 
 PRIORITY_LABELS = {
     PRIORITY_HIGH: "high",

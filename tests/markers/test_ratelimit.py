@@ -109,13 +109,6 @@ def test_usage_callback_receives_header_values():
     assert lim.usage()["used"] == 1 and lim.usage()["remaining"] == 417
 
 
-def test_priority_low_mirrors_web_jobs_constant():
-    from media_preview_generator.web.jobs import PRIORITY_LOW, PRIORITY_NORMAL
-
-    assert ratelimit.PRIORITY_LOW == PRIORITY_LOW
-    assert PRIORITY_NORMAL < ratelimit.PRIORITY_LOW
-
-
 class TestDailyBudget:
     def test_low_priority_may_spend_down_to_the_reserve_boundary_exactly(self):
         c = FakeClock()
@@ -309,27 +302,6 @@ class TestUsageReset:
         assert lim.resets_at() is None
         day["v"] = "2026-09-14"
         assert lim.exhausted() is False
-
-    def test_mark_exhausted_with_a_wait_ends_the_budget_then(self):
-        c, wall = FakeClock(), {"t": WALL}
-        lim = _trusting(c, wall)
-        lim.mark_exhausted(retry_after_s=1800)
-        assert lim.resets_at() == datetime.fromtimestamp(WALL + 1800, UTC)
-        wall["t"] += 1801
-        assert lim.exhausted() is False
-
-    @pytest.mark.parametrize("wait", [0, -5, None])
-    def test_mark_exhausted_ignores_a_wait_that_is_not_positive(self, wait):
-        c, wall = FakeClock(), {"t": WALL}
-        lim = _trusting(c, wall)
-        lim.mark_exhausted(retry_after_s=wait)
-        assert lim.exhausted() is True and lim.resets_at() is None
-
-    def test_an_untrusting_limiter_ignores_the_wait(self):
-        c = FakeClock()
-        lim = SourceLimiter("skipdb", min_interval_s=0.0, clock=c.now, sleep=c.sleep, utc_day=lambda: "2026-09-13")
-        lim.mark_exhausted(retry_after_s=60)
-        assert lim.exhausted() is True and lim.resets_at() is None
 
     def test_resets_at_is_none_until_known(self):
         c, wall = FakeClock(), {"t": WALL}
@@ -599,7 +571,7 @@ class TestCircuit:
         lim = _limiter(c, failure_threshold=2)
         for _ in range(4):
             lim.record(500, None)
-        opened = [r for r in loguru_caplog.records if "circuit" in r.getMessage().lower()]
+        opened = [r for r in loguru_caplog.records if "in a row" in r.getMessage()]
         assert len(opened) == 1 and "theintrodb" in opened[0].getMessage()
 
 
@@ -1054,7 +1026,7 @@ class TestRegistry:
         lim = get_limiter("skipdb")
         assert lim.usage()["used"] == 0
         assert lim.acquire(priority=3) is Acquire.ALLOWED
-        assert "Could not read skipdb usage" in loguru_caplog.text
+        assert "Couldn't read today's SkipDB request count" in loguru_caplog.text
 
     @pytest.mark.parametrize(
         ("seed_day", "requests_first", "expected_used"),

@@ -2,7 +2,7 @@
 
 import os
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -525,6 +525,36 @@ class TestWebhookFollowUp:
         assert len([j for j in jm.get_all_jobs() if j.kind == JOB_KIND_INTRO_CREDITS]) == 1
 
 
+class TestAJoiningFileGetsItsDelayToo:
+    """A file that joins a waiting webhook job moves its start, so it isn't run before the server has added it."""
+
+    @pytest.mark.parametrize(
+        ("delay", "joins_at", "due_at"),
+        [(60, 58, 118), (60, 90, 150), (60, 580, 600), (900, 100, 900), (0, 58, 60)],
+        ids=["during-the-countdown", "after-it", "capped", "a-long-delay-is-the-cap", "no-delay"],
+    )
+    def test_the_waiting_jobs_start_moves(self, settings, tmp_path, monkeypatch, delay, joins_at, due_at):
+        settings["media_servers"] = [_server("jf-1", "jellyfin")]
+        jm = JobManager(config_dir=str(tmp_path))
+        monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
+        monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda _job_id: None)
+        job_id = triggers.submit_webhook_follow_up(
+            preview_job_id=None, paths=["/media/tv/a.mkv"], source="sonarr", delay_s=60
+        )
+        job = jm.get_job(job_id)
+        created = datetime.fromisoformat(job.created_at)
+        job.config["retry_not_before"] = (created + timedelta(seconds=60)).isoformat()
+        monkeypatch.setattr(triggers, "_utcnow", lambda: created + timedelta(seconds=joins_at))
+
+        joined = triggers.submit_webhook_follow_up(
+            preview_job_id=None, paths=["/media/tv/b.mkv"], source="sonarr", delay_s=delay
+        )
+
+        cfg = jm.get_job(job_id).config
+        assert joined == job_id and cfg["file_paths"] == ["/media/tv/a.mkv", "/media/tv/b.mkv"]
+        assert datetime.fromisoformat(cfg["retry_not_before"]) == created + timedelta(seconds=due_at)
+
+
 class TestWebhookJobPriority:
     """A webhook queues these jobs with no preview job to follow: they take the incoming-job priority, never above
     Normal."""
@@ -763,6 +793,11 @@ class TestSeasonPublish(_ReuseRules):
         show = tmp_path / "tv" / "Show"
         (episode,) = self._files(show / folder if folder else show, name)
         assert jm.get_job(triggers.submit_season_publish(episode)).library_name == expected
+
+    def test_job_name_leaves_out_the_show_folders_ids(self, jm, tmp_path):
+        (episode,) = self._files(tmp_path / "tv" / "Show (2020) {tvdb-1}" / "Season 01", "Show - S01E01.mkv")
+        job = jm.get_job(triggers.submit_season_publish(episode))
+        assert job.library_name == "Intro & Credits: Show (2020) · Season 1"
 
     def test_a_finished_job_is_not_reused(self, jm, season):
         first = triggers.submit_season_publish(season[0])

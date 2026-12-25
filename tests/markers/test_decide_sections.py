@@ -92,7 +92,10 @@ class TestWinterSoldier:
         decision = decide(candidates, ctx(), {})[T.CREDITS]
 
         assert decision.markers == (Marker(T.CREDITS, sec(7900.0), DUR, ("credits_text",)),)
-        assert decision.reason == "single source (credits_text); sources disagree: credits_text, server_markers, skipdb"
+        assert (
+            decision.reason
+            == "single source (credits_text); sources disagree: credit text, a server's own marker, SkipDB"
+        )
 
 
 class TestReaderAndDecidedStart:

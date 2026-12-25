@@ -22,6 +22,7 @@ from ..config import Config
 from ..job_kinds import JOB_KIND_PREVIEWS, ItemOutcome, KindHandlers, normalize_outcome
 from ..nodes.executor import REQUEUE_NODE_NOT_STARTED, REQUEUE_NODE_UNAVAILABLE, NodeRequeue
 from ..processing.generator import CodecNotSupportedError, ProcessingResult
+from ..utils import JOB_LOG_SKIP
 from ..web.jobs import PRIORITY_NORMAL
 from .node_members import (
     checked_ready_since_drop,
@@ -29,7 +30,7 @@ from .node_members import (
     worker_node_id,
 )
 from .routing import Requirement, file_requirement
-from .worker import JOB_LOG_SKIP, Worker, WorkerPool, logging_for_job
+from .worker import Worker, WorkerPool, logging_for_job
 from .worker_naming import cpu_worker_label, friendly_device_label, gpu_worker_label, node_worker_label
 
 if TYPE_CHECKING:

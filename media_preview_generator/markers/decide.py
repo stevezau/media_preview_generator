@@ -78,7 +78,18 @@ from typing import NamedTuple, cast
 
 from loguru import logger
 
-from .models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, Source, ordered_spans, spans_problem
+from .models import (
+    ONLINE_SOURCES,
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    SOURCE_LABELS,
+    Candidate,
+    Marker,
+    MarkerType,
+    Source,
+    ordered_spans,
+    spans_problem,
+)
 from .speed import online_time_scale
 
 # These rules' version: a change that can decide stored answers differently raises it, and every file decided under
@@ -201,8 +212,7 @@ _AGREEMENT_ONLY = SERVER_SOURCES | {
 }
 # Season audio doesn't confirm markers already on a server on its own: a server's own intro detection matches audio
 # across episodes too (precision first). Agreement needs a source outside these.
-_SEASON_AUDIO_GROUP = frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS})
-AUDIO_OR_SERVER = SERVER_SOURCES | _SEASON_AUDIO_GROUP
+AUDIO_OR_SERVER = SERVER_SOURCES | SEASON_AUDIO_SOURCES
 SEASON_AUDIO_WITH_SERVER_REASON = (
     "Season audio and a server's own marker agree, but both come from matching audio; needs another source"
 )
@@ -210,19 +220,13 @@ SEASON_AUDIO_WITH_SERVER_REASON = (
 # (always two agreeing sources) left most of a library undecided and was removed from Settings; ``DecisionContext``
 # still takes it, for measurements and tests.
 APP_PUBLISH_WHEN = "medium"
-# How a reason names a source, mid-sentence.
-_SOURCE_LABELS = {
-    Source.CHAPTERS: "chapters",
-    Source.THEINTRODB: "TheIntroDB",
-    Source.INTRODB: "IntroDB",
-    Source.SKIPDB: "SkipDB",
-    Source.SEASON_AUDIO: "season audio",
-    Source.SEASON_AUDIO_PREVIOUS: "the previous season's audio",
-    Source.CREDITS_TEXT: "credit text",
+# How a reason names a source, mid-sentence. A marker on a server is one thing that server holds ("only a server's own
+# marker has the intro"), where the job log's lines speak of its markers.
+_SOURCE_LABELS = SOURCE_LABELS | {
     Source.SERVER_MARKERS: "a server's own marker",
     Source.SERVER_MARKERS_IMPORTED: "a server's imported marker",
 }
-_READS_THE_FILE = frozenset({Source.CHAPTERS, Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS, Source.CREDITS_TEXT})
+_READS_THE_FILE = SEASON_AUDIO_SOURCES | {Source.CHAPTERS, Source.CREDITS_TEXT}
 # The file reads that win a disagreement with online or server answers: where those can't settle credits, credit text
 # decides, and an agreeing pair of them doesn't overrule it. Season audio doesn't: an intro disagreement stays undecided
 # by these rules, unless it is about a chapter, which season audio settles by agreeing with either side
@@ -510,6 +514,11 @@ class TypeDecision:
     reason: str
     told_by_others: bool = False
 
+    @property
+    def is_locked(self) -> bool:
+        """Whether the user set or kept this answer (any of its markers is locked)."""
+        return any(marker.locked for marker in self.markers)
+
 
 def resolve_end_ms(candidate: Candidate, duration_ms: int) -> int:
     """Resolve a candidate's end offset against the file duration.
@@ -717,7 +726,7 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
             confirmed = [c for c in audio if c.shows_name]
     if not confirmed:
         return None
-    logos = [c for c in of_type if c.source in _SEASON_AUDIO_GROUP and is_short_opening(c, ctx.duration_ms)]
+    logos = [c for c in of_type if c.source in SEASON_AUDIO_SOURCES and is_short_opening(c, ctx.duration_ms)]
     sane = _on_file_clock([c for c in of_type if c in found or c not in logos], ctx)
     pool = _without_another_releases_intro([*sane, *(c for c in found if all(c is not s for s in sane))], ctx)
     if why and all(is_short_opening(c, ctx.duration_ms) for c in confirmed):
@@ -771,7 +780,7 @@ def without_audio_openings(candidates: Iterable[Candidate], duration_ms: int) ->
     Returns:
         The others, in the order given.
     """
-    return [c for c in candidates if not (c.source in _SEASON_AUDIO_GROUP and is_short_opening(c, duration_ms))]
+    return [c for c in candidates if not (c.source in SEASON_AUDIO_SOURCES and is_short_opening(c, duration_ms))]
 
 
 def _season_confirms(candidate: Candidate, ctx: DecisionContext) -> bool:
@@ -1409,7 +1418,7 @@ def _decide_from_chapters(
             overruled = _audio_over_chapter(clusters, chapter_marker, others, ctx)
         if overruled is not None:
             return overruled
-        names = ", ".join(contradicting[0][1].decided_by)
+        names = ", ".join(_source_names(contradicting[0][1].decided_by))
         reason = f"{_CHAPTERS_CONTRADICTED}: {names}"
         if reads := _reads_that_agree(chapter_marker, others, ctx):
             confirmed = _chapter_a_read_confirms(chosen, reads, ctx)
@@ -1481,11 +1490,6 @@ def _decided_marker(decision: TypeDecision) -> Marker:
     """The one span of a DECIDED decision still on the start rules, before a stage may add sections."""
     assert len(decision.markers) == 1, decision
     return decision.markers[0]
-
-
-def _is_locked(decision: TypeDecision) -> bool:
-    """Whether the decision is a user's lock (a lock covers every span of the type)."""
-    return any(marker.locked for marker in decision.markers)
 
 
 def _agreed(decision: TypeDecision) -> bool:
@@ -1679,7 +1683,7 @@ def _audio_should_check_chapter(chapter: Marker, others: list[Candidate], ctx: D
     does, wherever they end (:func:`_audio_over_chapter`)."""
     if not _may_still_answer(Source.SEASON_AUDIO, ctx):
         return False
-    if any(c.source in _SEASON_AUDIO_GROUP for c in others):
+    if any(c.source in SEASON_AUDIO_SOURCES for c in others):
         return False
     tol = _tolerance_ms(MarkerType.INTRO)
     ends = [(c, resolve_end_ms(c, ctx.duration_ms)) for c in others]
@@ -1817,7 +1821,7 @@ def _decide_from_single_source(mtype: MarkerType, sane: list[Candidate], ctx: De
         return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
     disagree = any(_group(a) != _group(b) and not _agree(a, b, ctx.duration_ms) for a, b in combinations(sane, 2))
     if disagree:
-        reason = f"sources disagree: {', '.join(groups)}"
+        reason = f"sources disagree: {', '.join(map(_group_label, groups))}"
         proposal = next((c for c in ranked if c.source in _WINS_A_DISAGREEMENT), None)
     elif _only_audio_and_server_markers({c.source for c in sane}):
         reason = SEASON_AUDIO_WITH_SERVER_REASON
@@ -2292,9 +2296,14 @@ def _part_the_sides_share(
     return None
 
 
+def _source_names(decided_by: Iterable[str]) -> list[str]:
+    """What a reason calls a marker's sources (``Marker.decided_by``), each once."""
+    return list(dict.fromkeys(_SOURCE_LABELS.get(Source(s), s) for s in decided_by))
+
+
 def _names_of(marker: Marker) -> str:
     """The sources a marker was decided by, as a reason names them."""
-    return " and ".join(dict.fromkeys(_SOURCE_LABELS.get(Source(s), s) for s in marker.decided_by))
+    return " and ".join(_source_names(marker.decided_by))
 
 
 def rests_on_a_disagreement(reason: str) -> bool:
@@ -2459,7 +2468,7 @@ def _credit_sections(decision: TypeDecision, sane: list[Candidate], ctx: Decisio
     """
     if decision.type is not MarkerType.CREDITS or decision.status is not DecisionStatus.DECIDED:
         return decision
-    if _is_locked(decision) or decision.reason.startswith(LATEST_START_REASON):
+    if decision.is_locked or decision.reason.startswith(LATEST_START_REASON):
         return decision
     sections = _credit_text_sections(sane, ctx)
     if len(sections) < 2:
@@ -2497,7 +2506,7 @@ def _server_sections_after(decision: TypeDecision, sane: list[Candidate], ctx: D
     """
     if decision.type is not MarkerType.CREDITS or decision.status is not DecisionStatus.DECIDED:
         return decision
-    if _is_locked(decision):
+    if decision.is_locked:
         return decision
     servers = [c for c in sane if c.type is MarkerType.CREDITS and c.source in SERVER_SOURCES]
     if not servers:
@@ -2678,12 +2687,12 @@ def _demote_overlapping_intro_and_recap(out: dict[MarkerType, TypeDecision]) -> 
         # the intro stays (Smoke S01, Severance S02E10: the "Recap" chapter covers the title sequence).
         chapters_are_off = (
             season_audio_overruled_chapter(intro_d.reason)
-            and not _is_locked(recap_d)
+            and not recap_d.is_locked
             and Source.CHAPTERS.value in _decided_marker(recap_d).decided_by
         )
-        if not _is_locked(intro_d) and not chapters_are_off:
+        if not intro_d.is_locked and not chapters_are_off:
             out[MarkerType.INTRO] = _demote(intro_d, INTRO_RECAP_OVERLAP_REASON)
-        if not _is_locked(recap_d):
+        if not recap_d.is_locked:
             out[MarkerType.RECAP] = _demote(recap_d, INTRO_RECAP_OVERLAP_REASON)
 
 
@@ -2717,7 +2726,7 @@ def listing_shift_ms(listed: Candidate, audio: Candidate, duration_ms: int) -> i
 
 def _decided_unlocked(decision: TypeDecision) -> bool:
     """Whether the rules, not the user's lock, decided the type."""
-    return decision.status is DecisionStatus.DECIDED and not _is_locked(decision)
+    return decision.status is DecisionStatus.DECIDED and not decision.is_locked
 
 
 def _moved_listings(candidates: list[Candidate], ctx: DecisionContext) -> list[Candidate] | None:
@@ -2733,7 +2742,7 @@ def _moved_listings(candidates: list[Candidate], ctx: DecisionContext) -> list[C
     if any(c.source is Source.CHAPTERS for c in intros):
         return None
     audio = [c for c in intros if c.source is Source.SEASON_AUDIO]
-    others = [c for c in intros if c.source not in _SEASON_AUDIO_GROUP]
+    others = [c for c in intros if c.source not in SEASON_AUDIO_SOURCES]
 
     def moved(c: Candidate) -> Candidate:
         if c.type is not MarkerType.INTRO or any(_agree(c, o, d) for o in others if _group(o) != _group(c)):
@@ -2819,7 +2828,7 @@ def decide(
         return out
     if settle_intro:
         out = _decide_types(usual, usual_ctx, locked, settle_intro=True)
-    heard = any(c.source in _SEASON_AUDIO_GROUP for c in openings(candidates, ctx.duration_ms))
+    heard = any(c.source in SEASON_AUDIO_SOURCES for c in openings(candidates, ctx.duration_ms))
     if heard and out[MarkerType.INTRO].reason == NO_EVIDENCE_REASON:
         out[MarkerType.INTRO] = replace(out[MarkerType.INTRO], reason=UNCONFIRMED_OPENING_REASON)
     return out
@@ -2883,7 +2892,7 @@ def _decide_types(
         if with_answer == {**out, mtype: decision}:
             out = with_answer
     for mtype, decision in out.items():
-        if decision.status is DecisionStatus.DECIDED and not _is_locked(decision):
+        if decision.status is DecisionStatus.DECIDED and not decision.is_locked:
             shortened = _shorten_to_server_markers(decision, on_clock[mtype], type_contexts[mtype])
             with_sections = _credit_sections(shortened, on_clock[mtype], type_contexts[mtype])
             out[mtype] = _server_sections_after(with_sections, on_clock[mtype], type_contexts[mtype])
@@ -2923,7 +2932,7 @@ def late_intro(
         return None
     anywhere = replace(ctx, intro_anywhere=True)
     of_type = [
-        c for c in candidates if c.type is MarkerType.INTRO and c.source not in _SEASON_AUDIO_GROUP and not c.stale
+        c for c in candidates if c.type is MarkerType.INTRO and c.source not in SEASON_AUDIO_SOURCES and not c.stale
     ]
     pool = _on_file_clock(of_type, anywhere)
     late = [c for c in pool if starts_late(c.start_ms, ctx.duration_ms)]
@@ -2950,7 +2959,7 @@ def rests_on_an_intro_chapter(decision: TypeDecision) -> bool:
     return (
         decision.type is MarkerType.INTRO
         and decision.status is DecisionStatus.DECIDED
-        and not _is_locked(decision)
+        and not decision.is_locked
         and set(_decided_marker(decision).decided_by) == {Source.CHAPTERS.value}
     )
 
@@ -2961,7 +2970,7 @@ def _gives_way_to_a_late_intro(decision: TypeDecision, ctx: DecisionContext) -> 
     found (a logo: American Horror Story S13E01). A lock and a disabled type stay."""
     if decision.status is DecisionStatus.NO_EVIDENCE:
         return True
-    if decision.status is not DecisionStatus.DECIDED or _is_locked(decision):
+    if decision.status is not DecisionStatus.DECIDED or decision.is_locked:
         return False
     marker = _decided_marker(decision)
     as_answer = Candidate(MarkerType.INTRO, marker.start_ms, marker.end_ms, Source.SEASON_AUDIO)

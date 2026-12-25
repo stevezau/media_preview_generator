@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from media_preview_generator.markers import versions
-from media_preview_generator.markers.audio.season import SEASON_AUDIO_ANSWER_VERSION
+from media_preview_generator.markers.audio.season import (
+    SEASON_AUDIO_ANSWER_VERSION,
+    SEASON_AUDIO_VERSION,
+    season_answer_version,
+)
 from media_preview_generator.markers.credits.detector import CREDITS_TEXT_VERSION
 from media_preview_generator.markers.models import SERVER_SOURCES, MarkerType, Source
 from media_preview_generator.markers.pipeline import PARSER_VERSIONS
@@ -14,6 +18,10 @@ T = MarkerType
 
 
 class TestTheDetectors:
+    def test_the_first_end_picture_check_adds_nothing_to_the_season_audio_version(self):
+        # Answers stored before the check was counted carry the season version alone and stay current.
+        assert season_answer_version(SEASON_AUDIO_VERSION, 1) == SEASON_AUDIO_VERSION
+
     def test_every_detector_and_reader_with_a_stored_version_is_listed_at_its_version_now(self):
         found = {a.key: (a.sources, a.types, a.version, a.version_step) for a in versions.answer_versions()}
         every_type = frozenset(MarkerType)

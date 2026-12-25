@@ -100,6 +100,26 @@ def log_failure(level: str, what: str, exc: BaseException) -> None:
     )
 
 
+# Loguru ``extra`` key: a record bound with it stays out of a job's own log (the app log still has it) — a traceback,
+# say, that belongs in the log file but would bury the job's Logs panel. Honoured by both kinds' job logs.
+JOB_LOG_SKIP = "job_log_skip"
+
+
+def log_swallowed(level: str, message: str, *args: object, exc: BaseException) -> None:
+    """Log a failure that is caught on purpose, so that a fault in our own code can still be traced.
+
+    Args:
+        level: The message's level.
+        message: The message, with loguru ``{}`` fields; it should show ``exc``.
+        *args: Its fields.
+        exc: The exception. Its traceback is logged at DEBUG and kept out of a job's own log.
+    """
+    logger.opt(depth=1).log(level, message, *args)
+    logger.bind(**{JOB_LOG_SKIP: True}).opt(depth=1, lazy=True).debug(
+        "Traceback of that failure:\n{}", lambda: redacted_traceback(exc)
+    )
+
+
 def to_utc_naive(value: datetime) -> datetime:
     """Convert a datetime to a UTC-naive value safe for comparison.
 

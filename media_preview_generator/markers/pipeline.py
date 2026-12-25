@@ -27,7 +27,7 @@ from typing import Any, cast
 from loguru import logger
 
 from ..config.paths import is_path_excluded
-from ..job_kinds import ItemOutcome, KindHandlers
+from ..job_kinds import PRIORITY_LOW, ItemOutcome, KindHandlers
 from ..jobs.worker import JOB_LOG_SKIP
 from ..library_health.failures import NO_DURATION_MESSAGE, clear_failure, record_failure
 from ..library_health.models import Feature
@@ -36,6 +36,7 @@ from ..processing.types import ProcessableItem
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType, different_title
 from ..servers.ownership import OwnershipMatch
 from ..servers.registry import server_config_from_dict
+from ..utils import log_swallowed
 from ..web.settings_manager import get_settings_manager
 from . import share
 from .audio.fingerprint import ChromaprintState, chromaprint_state
@@ -105,7 +106,6 @@ from .external_ids import ServerIdentity, ids_from_path, is_extra, merge_ids, se
 from .job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
-    SOURCE_LABELS,
     TIME_RANGE_DASH,
     RunNotes,
     ServerResult,
@@ -130,6 +130,7 @@ from .job_log import (
     server_source_line,
     show_name,
     source_line,
+    source_names,
     titled,
     totals_line,
     version_tag,
@@ -142,7 +143,9 @@ from .locks import KeyedLocks as _KeyedLocks
 from .missing import adopt_moved, gone_now, mark_if_missing
 from .models import (
     ONLINE_SOURCES,
+    SEASON_AUDIO_SOURCES,
     SERVER_SOURCES,
+    SOURCE_LABELS,
     STALE_SERVER_MARKERS_DETAIL,
     Candidate,
     FileIdentity,
@@ -161,7 +164,6 @@ from .outcomes import (
     PLEX_PASS_UNKNOWN,
     READ_BACK_FAILED,
     REPLACED_OWN,
-    RETRY_REASON_CODES,
     STATE_BY_STATUS,
     VERIFY_LATER,
     FileOutcome,
@@ -216,7 +218,7 @@ from .sources import introdb, skipdb, theintrodb
 from .sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from .sources.introdb import IntroDbClient
 from .sources.online import DAILY_LIMIT_CODE, LookupResult, is_budget_exhausted
-from .sources.ratelimit import PRIORITY_LOW, Acquire, after_reset, capped_waits, get_limiter
+from .sources.ratelimit import Acquire, after_reset, capped_waits, get_limiter
 from .sources.server_markers import (
     PLEX_CHECKED_SINCE,
     READER_VERSION,
@@ -777,7 +779,13 @@ def _holder_frozen(path: str, logged: set[str]) -> bool:
         error = type(exc).__name__
         if error not in logged:
             logged.add(error)
-            logger.debug("Couldn't tell whether the job running {} is paused: {!r}", os.path.basename(path), exc)
+            log_swallowed(
+                "DEBUG",
+                "Couldn't tell whether the job running {} is paused: {!r}",
+                os.path.basename(path),
+                exc,
+                exc=exc,
+            )
         return False
 
 
@@ -928,7 +936,9 @@ class _ItemServers:
                         self._path, library_ids=owner.item_library_ids()
                     )
                 except Exception as exc:
-                    logger.debug("Item id lookup on {} failed for {}: {}", owner.config.name, self._path, exc)
+                    log_swallowed(
+                        "DEBUG", "Item id lookup on {} failed for {}: {}", owner.config.name, self._path, exc, exc=exc
+                    )
                     self._item_ids[sid] = None
         return self._item_ids[sid]
 
@@ -943,7 +953,9 @@ class _ItemServers:
                 try:
                     raw = owner.server.get_external_ids(item_id)
                 except Exception as exc:
-                    logger.debug("External ids from {} failed for {}: {}", owner.config.name, self._path, exc)
+                    log_swallowed(
+                        "DEBUG", "External ids from {} failed for {}: {}", owner.config.name, self._path, exc, exc=exc
+                    )
                     continue
                 if isinstance(raw, dict):
                     self._identity = server_identity(raw)
@@ -1001,7 +1013,9 @@ class _ItemServers:
                     server, owner.config, item_id, duration_ms=duration_ms, canonical_path=self._path
                 )
             except Exception as exc:
-                logger.debug("Reading markers on {} failed for {}: {}", owner.config.name, self._path, exc)
+                log_swallowed(
+                    "DEBUG", "Reading markers on {} failed for {}: {}", owner.config.name, self._path, exc, exc=exc
+                )
                 self._markers[sid] = None
         return self._markers[sid]
 
@@ -1104,7 +1118,7 @@ def default_local_detectors(
                 "Season audio is on, but this FFmpeg has no chromaprint support, so TV intros come from the other "
                 "sources only."
             )
-    if settings.detect_credits and settings.source_enabled(Source.CREDITS_TEXT.value):
+    if settings.reads_credit_text:
         if credits_text is TextDetState.AVAILABLE:
             detectors.append(credits_text_spec())
         elif credits_text is TextDetState.UNKNOWN:
@@ -1143,11 +1157,7 @@ def run_detector_checks(
         if settings.source_enabled(Source.SEASON_AUDIO.value)
         else ChromaprintState.ABSENT
     )
-    credits_text = (
-        text_detection_state()
-        if settings.detect_credits and settings.source_enabled(Source.CREDITS_TEXT.value)
-        else TextDetState.ABSENT
-    )
+    credits_text = text_detection_state() if settings.reads_credit_text else TextDetState.ABSENT
     return chromaprint, credits_text
 
 
@@ -1362,7 +1372,7 @@ _RIDERS = {
     Source.SEASON_AUDIO.value: Source.SEASON_AUDIO_PREVIOUS.value,
 }
 # Sources whose answers only a local detector makes (the previous-season hint included).
-_LOCAL_DETECTOR_SOURCES = frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS, Source.CREDITS_TEXT})
+_LOCAL_DETECTOR_SOURCES = SEASON_AUDIO_SOURCES | {Source.CREDITS_TEXT}
 
 
 def _frame_rate(
@@ -1526,7 +1536,7 @@ def _unavailable_sources(ctx: PipelineContext) -> set[str]:
     registered = {source.value for spec in ctx.local_detectors for source in (spec.source, *spec.stored_sources)}
     unavailable = {source.value for source in _LOCAL_DETECTOR_SOURCES} - registered
     if ctx.chromaprint is ChromaprintState.UNKNOWN:
-        unavailable -= {Source.SEASON_AUDIO.value, Source.SEASON_AUDIO_PREVIOUS.value}
+        unavailable -= {s.value for s in SEASON_AUDIO_SOURCES}
     if ctx.credits_text is TextDetState.UNKNOWN:
         unavailable -= {Source.CREDITS_TEXT.value}
     return unavailable
@@ -1570,9 +1580,7 @@ def intro_settled(
 ) -> bool:
     """Whether the file gets an intro from the other sources' stored answers and what season audio found now, so nothing
     else has to look for one."""
-    evidence = [
-        c for c in ctx.store.get_evidence(rec.id) if c.source not in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS)
-    ]
+    evidence = [c for c in ctx.store.get_evidence(rec.id) if c.source not in SEASON_AUDIO_SOURCES]
     decided = _decide_by(ctx, rec, frozenset({MarkerType.INTRO}), [*evidence, *found], intro_chapter_limit)
     return decided[MarkerType.INTRO].status is DecisionStatus.DECIDED
 
@@ -1666,11 +1674,7 @@ def _decide_by_other_episodes(
     if not _answered_at_this_version(ctx, rec, Source.SEASON_AUDIO):
         return None
     enabled = _decision_order(ctx.settings)
-    others = [
-        c
-        for c in evidence
-        if c.source.value in enabled and c.source not in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS)
-    ]
+    others = [c for c in evidence if c.source.value in enabled and c.source not in SEASON_AUDIO_SOURCES]
     duration_ms = rec.duration_ms or 0
     heard = _heard_where_a_server_has_it((c for c in evidence if c.source.value in enabled), duration_ms)
     listed = {c.source for c in others if c.type is MarkerType.INTRO}
@@ -2175,7 +2179,7 @@ def _detector_pending(
     """
     wanted = spec.types & types
     if spec.reads_every_answer:
-        wanted = frozenset(t for t in wanted if not any(marker.locked for marker in decisions[t].markers))
+        wanted = frozenset(t for t in wanted if not decisions[t].is_locked)
     if not wanted:
         return False
     if refresh or _answer_from_another_version(ctx, rec, spec):
@@ -2207,11 +2211,7 @@ def _detector_pending(
 
 def _decided_by_chapters_alone(decision: TypeDecision) -> bool:
     """Decided by chapters (markers already on servers may have confirmed or shortened it), not locked."""
-    return (
-        bool(decision.markers)
-        and not any(marker.locked for marker in decision.markers)
-        and _rests_only_on(decision, _CHAPTERS_AND_SERVERS)
-    )
+    return bool(decision.markers) and not decision.is_locked and _rests_only_on(decision, _CHAPTERS_AND_SERVERS)
 
 
 def _decided_with_a_due_answer(
@@ -2245,7 +2245,7 @@ def _reads_every_answer(
     user's lock, and the detector didn't fail on the file as it is now."""
     return (
         spec.reads_every_answer
-        and any(not any(marker.locked for marker in decisions[t].markers) for t in spec.types & types)
+        and any(not decisions[t].is_locked for t in spec.types & types)
         and not spec.has_failed(rec, ctx)
     )
 
@@ -2261,7 +2261,7 @@ def _only_checks(
         decisions[t].status is DecisionStatus.DECIDED
         and not _decided_by_chapters_alone(decisions[t])
         and not _rests_on_detector(spec, decisions, frozenset({t}))
-        and not any(marker.locked for marker in decisions[t].markers)
+        and not decisions[t].is_locked
         for t in wanted
     )
 
@@ -2464,7 +2464,9 @@ def _lookup(
                 ids, duration_ms=rec.duration_ms, priority=ctx.priority(), cancel_check=cancel_check, **extra
             )
     except Exception as exc:
-        logger.warning("{} lookup failed for {}: {!r}", _ONLINE_LABELS[source], rec.canonical_path, exc)
+        log_swallowed(
+            "WARNING", "{} lookup failed for {}: {!r}", _ONLINE_LABELS[source], rec.canonical_path, exc, exc=exc
+        )
         return None
     if not isinstance(result, LookupResult):
         logger.debug("{} lookup for {}: {}", _ONLINE_LABELS[source], rec.canonical_path, result)
@@ -2543,7 +2545,7 @@ def _importer_plugin(ctx: PipelineContext, owner: _Owning) -> tuple[bool, str | 
             try:
                 names = owner.server.get_plugin_names()
             except Exception as exc:
-                logger.debug("Plugin list on {} failed: {!r}", owner.config.name, exc)
+                log_swallowed("DEBUG", "Plugin list on {} failed: {!r}", owner.config.name, exc, exc=exc)
                 names = None
             ctx._importers[sid] = None if names is None else (importer_plugin(names) or "")
         found = ctx._importers[sid]
@@ -2651,10 +2653,13 @@ def _read_server_markers(
                     also_replaces=SERVER_SOURCES - {Source.SERVER_MARKERS},
                 )
                 asked.add(cfg.id)  # servers.markers() above did contact it -- it just had nothing usable to give
-            elif ctx.recheck_empty_server_markers:
-                # The stored answer stays, but the re-read counts: a read that always fails (another cut on a Plex
-                # item, a server that can't serve markers) stops being asked after the last backoff step too.
-                ctx.store.count_failed_server_reread(rec.id, cfg.id)
+            else:
+                if notes is not None:
+                    notes.kept_saved_answer(cfg.id)
+                if ctx.recheck_empty_server_markers:
+                    # The stored answer stays, but the re-read counts: a read that always fails (another cut on a Plex
+                    # item, a server that can't serve markers) stops being asked after the last backoff step too.
+                    ctx.store.count_failed_server_reread(rec.id, cfg.id)
             continue
         if item_wide and ctx.store.published_to_item(cfg.id, item_id):
             # Another version of this item was published while the read was out: it may show ours.
@@ -2801,8 +2806,6 @@ def _plex_types_not_made_for_file(
                 ui_details=False,
                 db_timeout_s=STALE_READ_WAIT_S,
             )
-            if publisher is None:
-                return frozenset()
             with cancellable_waits(servers.cancel_check):
                 report = _cached_capability(ctx, cfg, publisher, wait_s=STALE_READ_WAIT_S)
                 if report is None:
@@ -2816,7 +2819,7 @@ def _plex_types_not_made_for_file(
                 ctx._stale_unanswerable.add(cfg.id)
             return stale
         except Exception as exc:
-            logger.debug("Couldn't ask {} which markers are stale: {!r}", cfg.name, exc)
+            log_swallowed("DEBUG", "Couldn't ask {} which markers are stale: {!r}", cfg.name, exc, exc=exc)
             return None
 
     return servers.stale_types(owner, read)
@@ -2880,7 +2883,7 @@ def _kept_own_applies(ctx: PipelineContext, cfg: ServerConfig, rec: FileRecord, 
     try:
         keeps = _live_markers_settings(ctx, cfg).keeps_server_markers
     except Exception as exc:
-        logger.warning("Couldn't read the saved settings of {}: {!r}", cfg.name, exc)
+        log_swallowed("WARNING", "Couldn't read the saved settings of {}: {!r}", cfg.name, exc, exc=exc)
         return False
     return keeps and store.get_publish_state(rec.id, cfg.id) is not None
 
@@ -2920,7 +2923,9 @@ def _kept_by_every_destination(
         if not all(_live_markers_settings(ctx, owner.config).keeps_server_markers for owner in owners):
             return frozenset()
     except Exception as exc:
-        logger.warning("Couldn't read the saved server settings for {}: {!r}", rec.canonical_path, exc)
+        log_swallowed(
+            "WARNING", "Couldn't read the saved server settings for {}: {!r}", rec.canonical_path, exc, exc=exc
+        )
         return frozenset()
     for owner in owners:
         candidates &= _own_types_now(ctx, rec, servers, owner, stale_counts=stale_counts)
@@ -3138,7 +3143,9 @@ def _shown_on_server(
         return publisher.shows(item_id, ours, kept_types=kept_types, item_files=item_files)
     except Exception as exc:
         # A transient read problem mustn't fail or rewrite a file whose records say it is up to date.
-        logger.debug("Couldn't read back the markers on {} for item {}: {!r}", cfg.name, item_id, exc)
+        log_swallowed(
+            "DEBUG", "Couldn't read back the markers on {} for item {}: {!r}", cfg.name, item_id, exc, exc=exc
+        )
         return None
 
 
@@ -3349,15 +3356,13 @@ class _ServerPublish:
             ui_details=False,  # Plex's own detection settings are for the Edit dialog: one more Plex request per check
             db_timeout_s=db_timeout_s,
         )
-        if publisher is None:
-            return self._not_written(ServerStatus.SKIPPED, "Not supported for this server type yet")
         self.publisher, self.publisher_name = publisher, publisher.name
         # Another thread's check of the same Plex server can itself wait minutes for its busy database.
         capability_wait_s = db_timeout_s if brief_db_wait and cfg.type is ServerType.PLEX else None
         try:
             report = _cached_capability(ctx, cfg, publisher, wait_s=capability_wait_s)
         except Exception as exc:
-            logger.warning("Couldn't check whether {} can receive markers: {!r}", cfg.name, exc)
+            log_swallowed("WARNING", "Couldn't check whether {} can receive markers: {!r}", cfg.name, exc, exc=exc)
             message = f"Couldn't check this server: {type(exc).__name__}"
             return self._not_written(ServerStatus.FAILED, message)
         if report is None:
@@ -3465,7 +3470,7 @@ class _ServerPublish:
         try:
             refused = _consent_problem(ctx, cfg, path)
         except Exception as exc:
-            logger.warning("Couldn't read the saved settings of {}: {!r}", cfg.name, exc)
+            log_swallowed("WARNING", "Couldn't read the saved settings of {}: {!r}", cfg.name, exc, exc=exc)
             ctx._capabilities.pop(cfg.id, None)
             message = f"Couldn't read this server's saved settings ({type(exc).__name__})"
             return self._not_written(ServerStatus.FAILED, message)
@@ -3742,7 +3747,7 @@ def publish_now(
                 try:
                     refused = _consent_problem(ctx, cfg, canonical_path)
                 except Exception as exc:
-                    logger.warning("Couldn't read the saved settings of {}: {!r}", cfg.name, exc)
+                    log_swallowed("WARNING", "Couldn't read the saved settings of {}: {!r}", cfg.name, exc, exc=exc)
                     refused = f"Couldn't read this server's saved settings ({type(exc).__name__})"
                 rows.append(_row(cfg, "", ServerStatus.SKIPPED, refused or SERVER_MARKERS_OFF, canonical_path))
                 continue
@@ -3773,11 +3778,12 @@ def _summary(
     parts = []
     for mtype in MarkerType:
         d = decisions[mtype]
-        if mtype not in types and not any(m.locked for m in d.markers):
+        if mtype not in types and not d.is_locked:
             continue
         if d.status is DecisionStatus.DECIDED and d.markers:
             spans = ", ".join(
-                f"{clock(m.start_ms)}{TIME_RANGE_DASH}{clock(m.end_ms)} ({', '.join(m.decided_by)})" for m in d.markers
+                f"{clock(m.start_ms)}{TIME_RANGE_DASH}{clock(m.end_ms)} ({', '.join(source_names(m.decided_by))})"
+                for m in d.markers
             )
             parts.append(f"{mtype.value} {spans}")
         elif d.status is DecisionStatus.DISABLED:
@@ -3818,7 +3824,7 @@ def _built_line(build: Callable[[], str | None]) -> str | None:
     try:
         return build()
     except Exception as exc:
-        logger.debug("Couldn't write a job log line: {!r}", exc)
+        log_swallowed("DEBUG", "Couldn't write a job log line: {!r}", exc, exc=exc)
         return None
 
 
@@ -3829,7 +3835,7 @@ def _node_label(gpu: str | None, gpu_device_path: str | None) -> str:
     try:
         return placement_label(None if gpu is None else (gpu, gpu_device_path or ""))
     except Exception as exc:  # a log line's wording must never stop the read
-        logger.debug("Couldn't name the node for a job log line: {!r}", exc)
+        log_swallowed("DEBUG", "Couldn't name the node for a job log line: {!r}", exc, exc=exc)
         return ""
 
 
@@ -3926,7 +3932,9 @@ def _queue_shares(
             ref_is_free=answered is not None and share.identity_is_definite(answered),
         )
     except Exception as exc:
-        logger.warning("Couldn't queue {} for sharing with TheIntroDB: {!r}", rec.canonical_path, exc)
+        log_swallowed(
+            "WARNING", "Couldn't queue {} for sharing with TheIntroDB: {!r}", rec.canonical_path, exc, exc=exc
+        )
 
 
 class _Turns(Enum):
@@ -4579,17 +4587,14 @@ class _FileRun:
             sections = len(decisions[MarkerType.CREDITS].markers) if MarkerType.CREDITS in decisions else 0
             _log_live(lambda: titled(title, read_corrected_line(updated=updated, sections=sections)), notes=notes)
         rows = _keep_early_sends(notes, rows, decisions)
-        waiting_to_retry = any(
-            r["status"] == ServerStatus.WAITING.value and r.get("reason_code") in RETRY_REASON_CODES for r in rows
-        )
-        outcome = file_outcome({r["status"] for r in rows}, waiting_to_retry=waiting_to_retry)
+        outcome = file_outcome({r["status"] for r in rows})
         if outcome is not FileOutcome.FAILED:
             ctx.decided_by.add(decided_groups(decisions))
         try:
             _log_file(ctx, rows, notes, outcome=outcome, title=title)
         except Exception as exc:
             # The file is done: a problem describing it mustn't fail it.
-            logger.warning("Couldn't write the job log lines for {}: {!r}", self.path, exc)
+            log_swallowed("WARNING", "Couldn't write the job log lines for {}: {!r}", self.path, exc, exc=exc)
         labels = tuple(
             sorted(_ONLINE_LABELS[source] for source, answer in self.skipped.items() if is_budget_exhausted(answer))
         )
@@ -4740,7 +4745,7 @@ def _note_title(
         else:
             title = display_name(path)
     except Exception as exc:
-        logger.debug("Couldn't name {} for the job log: {!r}", path, exc)
+        log_swallowed("DEBUG", "Couldn't name {} for the job log: {!r}", path, exc, exc=exc)
         title = display_name(path)
     notes.title = _claim_title(ctx, title, path)
     return notes.title
@@ -4953,7 +4958,7 @@ def _log_failure(ctx: PipelineContext, path: str, notes: RunNotes, message: str)
             write_line(titled(title, done_line(seconds, failed=True)), "WARNING")
         notes.logged = True
     except Exception as exc:
-        logger.warning("Couldn't write the job log lines for {}: {!r}", path, exc)
+        log_swallowed("WARNING", "Couldn't write the job log lines for {}: {!r}", path, exc, exc=exc)
 
 
 def _log_closing(ctx: PipelineContext, path: str, notes: RunNotes, message: str) -> None:
@@ -4977,7 +4982,7 @@ def _log_closing(ctx: PipelineContext, path: str, notes: RunNotes, message: str)
             write_line(f"{title}: {message}")
         notes.logged = True
     except Exception as exc:
-        logger.warning("Couldn't write the job log line for {}: {!r}", path, exc)
+        log_swallowed("WARNING", "Couldn't write the job log line for {}: {!r}", path, exc, exc=exc)
 
 
 def log_pickup(item: ProcessableItem, worker: str, *, ctx: PipelineContext) -> None:

@@ -1148,7 +1148,7 @@ class TestStoredAnswerLeftUndecided:
         credits = _decision(store, movie, T.CREDITS)
         assert (credits.status, credits.reason) == (
             DecisionStatus.DECIDED,
-            "single source (credits_text); sources disagree: credits_text, server_markers",
+            "single source (credits_text); sources disagree: credit text, a server's own marker",
         )
         # Under "Keep Plex's" the publisher itself keeps Plex's credits (its kept note); the decision is the same.
         assert plex.write.call_args.args[1] == [Marker(T.CREDITS, 1_190_000, DUR, ("credits_text",))]
@@ -1172,7 +1172,7 @@ class TestStoredAnswerLeftUndecided:
             # Plex's credits as stored still disagree with the fresh read; the file's own read decides with its edges.
             assert (credits.status, credits.reason) == (
                 DecisionStatus.DECIDED,
-                "single source (credits_text); sources disagree: credits_text, server_markers",
+                "single source (credits_text); sources disagree: credit text, a server's own marker",
             )
             assert plex.write.call_args.args[1] == [Marker(T.CREDITS, TEXT_CREDITS.start_ms, DUR, ("credits_text",))]
             assert out.outcome_key == FileOutcome.PUBLISHED.value
@@ -1343,7 +1343,7 @@ class TestSeasonAudioBesidePlexsOwnIntro:
         intro = _decision(store, media, T.INTRO)
         assert (intro.status, intro.reason) == (
             DecisionStatus.NO_EVIDENCE,
-            "sources disagree: season_audio, server_markers",
+            "sources disagree: season audio, a server's own marker",
         )
         assert T.INTRO not in store.get_markers(store.get_file(media).id)
         assert [m for m in plex.write.call_args.args[1] if m.type is T.INTRO] == []

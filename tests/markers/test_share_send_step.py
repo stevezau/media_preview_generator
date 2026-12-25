@@ -141,7 +141,7 @@ class TestIdsFromTheServers:
         first = self._server("Attic", side_effect=ConnectionError("down"))
         self._save(store, saved_file, {"first": first, "second": self._server("Living room", return_value=EPISODE_IDS)})
         failed = [r.getMessage() for r in loguru_caplog.records if "External ids for sharing" in r.getMessage()]
-        assert failed == ["External ids for sharing couldn't be read from Attic: ConnectionError"]
+        assert failed == ["External ids for sharing couldn't be read from Attic: ConnectionError('down')"]
 
 
 class TestWaitingForAnotherSender:

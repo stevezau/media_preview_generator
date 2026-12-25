@@ -19,6 +19,7 @@ from loguru import logger
 
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch, apply_path_mappings
+from ..utils import log_swallowed
 from . import share
 from .audio.season import season_group, season_size, season_videos
 from .decide import (
@@ -28,15 +29,16 @@ from .decide import (
     marker_agreement,
     shortened_by,
 )
-from .external_ids import ids_from_path, season_label, show_folder
+from .external_ids import ids_from_path, season_label
+from .job_log import show_name
 from .models import (
     MAX_CREDITS_SPANS,
+    SEASON_AUDIO_SOURCES,
     SERVER_SOURCES,
     STALE_SERVER_MARKERS_DETAIL,
     Candidate,
     Marker,
     MarkerType,
-    Source,
 )
 from .outcomes import is_kept_own, kept_note, kept_own_reason, lock_overrides_note, with_kept_note, with_sentence
 from .ownership import allowed_matches, owning_servers
@@ -301,7 +303,7 @@ def _plex_status(server: Any) -> dict:
     try:
         status = server.get_server_status()
     except Exception as exc:
-        logger.debug("Plex status for the Intro & Credits tab failed: {!r}", exc)
+        log_swallowed("DEBUG", "Plex status for the Intro & Credits tab failed: {!r}", exc, exc=exc)
         status = None
     status = status or {}
     return {"plex_pass": status.get("plex_pass"), "plex_version": status.get("version")}
@@ -317,7 +319,7 @@ def _preview_capability(server: Any, config: ServerConfig, settings: ServerMarke
         return _CAPABILITY_CACHE.get(config, "status", lambda: _checked_as_if_on(server, config, settings))
     except Exception as exc:
         # Not cached: the next load checks again.
-        logger.warning("Couldn't check whether {} can receive markers: {!r}", config.name, exc)
+        log_swallowed("WARNING", "Couldn't check whether {} can receive markers: {!r}", config.name, exc, exc=exc)
         return _capability(CAPABILITY_UNKNOWN, f"Couldn't check this server ({type(exc).__name__})")
 
 
@@ -330,8 +332,6 @@ def _checked_as_if_on(server: Any, config: ServerConfig, settings: ServerMarkers
     # stays on — Plex's own detection settings are one HTTP request, and both this tab and the Setup Health card's
     # "Plex's own detection can replace your markers" row are built from them.
     publisher = publisher_for(server, config, settings=preview, db_timeout_s=UI_DB_WAIT_S)
-    if publisher is None:
-        return _capability(Capability.NEEDS_PLUGIN, "No marker publisher for this server type")
     report = publisher.capability()
     details = dict(report.details)
     warning = ""
@@ -357,7 +357,7 @@ def _emby_intro_skip_registered(server: Any, config: ServerConfig) -> bool | Non
     try:
         registered = server.intro_skip_registered()
     except Exception as exc:
-        logger.debug("Couldn't read {}'s Emby Premiere registration: {!r}", config.name, exc)
+        log_swallowed("DEBUG", "Couldn't read {}'s Emby Premiere registration: {!r}", config.name, exc, exc=exc)
         return None
     return registered if isinstance(registered, bool) else None
 
@@ -442,7 +442,7 @@ def resolve_local_path(server: Any, config: ServerConfig, item_id: str, version_
     try:
         versions = [(vid, remote) for vid, remote in server.resolve_item_to_remote_paths(item_id) or [] if remote]
     except Exception as exc:
-        logger.debug("Item {} lookup on {} failed: {!r}", item_id, config.name, exc)
+        log_swallowed("DEBUG", "Item {} lookup on {} failed: {!r}", item_id, config.name, exc, exc=exc)
         return None
     mappings = list(config.path_mappings or [])
 
@@ -484,7 +484,7 @@ def _capability_state(server: Any, cfg: ServerConfig) -> str:
     try:
         return _CAPABILITY_CACHE.get(cfg, "inspector", lambda: _checked_state(server, cfg))
     except Exception as exc:
-        logger.warning("Couldn't check whether {} can receive markers: {!r}", cfg.name, exc)
+        log_swallowed("WARNING", "Couldn't check whether {} can receive markers: {!r}", cfg.name, exc, exc=exc)
         return CAPABILITY_UNKNOWN
 
 
@@ -492,7 +492,7 @@ def _checked_state(server: Any, cfg: ServerConfig) -> str:
     # Only the state is shown: Plex's own detection settings (one more Plex request) are the Edit tab's. Bounded like
     # the Edit tab's check — this too is a page load, not a job.
     publisher = publisher_for(server, cfg, ui_details=False, db_timeout_s=UI_DB_WAIT_S)
-    return Capability.NEEDS_PLUGIN.value if publisher is None else publisher.capability().state.value
+    return publisher.capability().state.value
 
 
 def _item_id(
@@ -504,7 +504,7 @@ def _item_id(
         # The libraries holding the file, as the pipeline looks it up (Plex otherwise searches preview libraries only).
         return server.resolve_remote_path_to_item_id(canonical_path, library_ids=[m.library_id for m in matches])
     except Exception as exc:
-        logger.debug("Item id lookup on {} failed for {}: {!r}", cfg.name, canonical_path, exc)
+        log_swallowed("DEBUG", "Item id lookup on {} failed for {}: {!r}", cfg.name, canonical_path, exc, exc=exc)
         return None
 
 
@@ -515,7 +515,7 @@ def _current(server: Any, cfg: ServerConfig, item_id: str | None, can_show: tupl
         # What clients see now, ours included (for Jellyfin too): the Inspector shows the server's real state.
         found = read_server_markers(server, cfg, item_id, include_ours=True)
     except Exception as exc:
-        logger.debug("Reading markers on {} failed for item {}: {!r}", cfg.name, item_id, exc)
+        log_swallowed("DEBUG", "Reading markers on {} failed for item {}: {!r}", cfg.name, item_id, exc, exc=exc)
         return None
     if found is None:
         return None
@@ -538,7 +538,7 @@ def _server_duration(server: Any, cfg: ServerConfig, item_id: str | None) -> int
             return max(known)
         runtime = server.get_runtime_ms(item_id)
     except Exception as exc:
-        logger.debug("Reading the length of item {} on {} failed: {!r}", item_id, cfg.name, exc)
+        log_swallowed("DEBUG", "Reading the length of item {} on {} failed: {!r}", item_id, cfg.name, exc, exc=exc)
         return None
     return runtime if isinstance(runtime, int) and runtime > 0 else None
 
@@ -563,9 +563,11 @@ def _read_stale_types(server: Any, cfg: ServerConfig, item_id: str) -> frozenset
     try:
         # Its lock waits end with the page's wait, so a busy database frees this thread as soon as the page gives up.
         publisher = publisher_for(server, cfg, ui_details=False, db_timeout_s=UI_STALE_WAIT_S)
-        stale = publisher.types_not_made_for_file(item_id) if publisher is not None else None
+        stale = publisher.types_not_made_for_file(item_id)
     except Exception as exc:
-        logger.debug("Couldn't ask {} which markers were made for an earlier file: {!r}", cfg.name, exc)
+        log_swallowed(
+            "DEBUG", "Couldn't ask {} which markers were made for an earlier file: {!r}", cfg.name, exc, exc=exc
+        )
         return frozenset()
     return stale if isinstance(stale, frozenset) else frozenset()
 
@@ -591,7 +593,7 @@ def _version_count(server: Any, cfg: ServerConfig, item_id: str | None) -> int |
     try:
         return server.get_version_count(item_id)
     except Exception as exc:
-        logger.debug("Reading the versions of item {} on {} failed: {!r}", item_id, cfg.name, exc)
+        log_swallowed("DEBUG", "Reading the versions of item {} on {} failed: {!r}", item_id, cfg.name, exc, exc=exc)
         return None
 
 
@@ -840,7 +842,9 @@ def _left_to_servers(
         try:
             settings = load_server(cfg.markers, cfg.type.value)
         except Exception as exc:
-            logger.warning("Couldn't read the saved Intro & Credits settings of {}: {!r}", cfg.name, exc)
+            log_swallowed(
+                "WARNING", "Couldn't read the saved Intro & Credits settings of {}: {!r}", cfg.name, exc, exc=exc
+            )
             return {}
         if _off_reason(cfg, settings, matches):
             continue  # nothing of this file goes there
@@ -1240,12 +1244,11 @@ def _sharing(store: MarkerStore, rec: FileRecord, markers: dict[MarkerType, tupl
     try:
         return share.inspector_sharing(store, rec, markers, store.get_evidence(rec.id), get_global_settings())
     except Exception as exc:
-        logger.debug("Sharing status for {} failed: {!r}", rec.canonical_path, exc)
+        log_swallowed("DEBUG", "Sharing status for {} failed: {!r}", rec.canonical_path, exc, exc=exc)
         return None
 
 
 _SEASON_TYPES = (MarkerType.INTRO, MarkerType.CREDITS)
-_SEASON_AUDIO_SOURCES = frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS})
 _DOT_STATES = {"written": "ok", "waiting": "waiting", "failed": "failed", "skipped": "skipped"}
 
 
@@ -1263,19 +1266,18 @@ def _chips(rows: list[Any]) -> list[dict]:
     chips: dict[str, str] = {}
     for row in rows:
         if row.type in _SEASON_TYPES and row.source not in SERVER_SOURCES and not row.found_nothing:
-            chips.setdefault(row.source.value, row.label if row.source in _SEASON_AUDIO_SOURCES else "")
+            chips.setdefault(row.source.value, row.label if row.source in SEASON_AUDIO_SOURCES else "")
     return [{"source": source, "label": label} for source, label in chips.items()]
 
 
 def _season_header(episode: str) -> tuple[str, str]:
     """The show and season the Season view names, as the Publish job names them (``triggers._season_job_name``).
 
-    The show is the season folder's parent, or the folder itself when episodes sit straight in the show folder; the
-    season comes from the episode's name ("Season 2" / "Specials"), so two seasons of one flat folder read apart.
+    The show is named as the job log names it (``job_log.show_name``); the season comes from the episode's name ("Season 2" / "Specials"), so two seasons of one flat folder read apart.
     """
     season = ids_from_path(episode).season
     label = os.path.basename(os.path.dirname(episode)) if season is None else season_label(season)
-    return os.path.basename(show_folder(episode)), label
+    return show_name(episode), label
 
 
 def _dot(cfg: ServerConfig, matches: list[OwnershipMatch], rec: FileRecord | None, store: MarkerStore) -> dict:
@@ -1301,7 +1303,7 @@ def season_payload(canonical_path: str, *, registry: Any, store: MarkerStore) ->
         store: The markers store.
 
     Returns:
-        ``folder``; ``show`` and ``season`` as the Publish job names them (the show folder's name; "Season N" or
+        ``folder``; ``show`` and ``season`` as the Publish job names them (the show folder's name without its ids and tags; "Season N" or
         "Specials"); ``servers`` (the enabled servers owning the asked file, in registry order, with
         ``markers_enabled``: Intro & Credits on there and its library selected); ``episodes`` (the season group's
         files from every disk of the library, sorted; each with ``path``, ``name``, ``episode`` "E01", ``known``,

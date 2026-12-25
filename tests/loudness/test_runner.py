@@ -386,6 +386,30 @@ def test_a_job_cancelled_while_it_waits_to_start_holds_no_slot(run, monkeypatch,
     run["gate"].acquire.assert_not_called()
 
 
+def test_a_file_that_joins_during_the_slot_wait_sends_the_job_back_to_waiting(run, monkeypatch):
+    cfg = run["jm"].get_job.return_value.config
+    cfg["webhook_files"] = True
+    events = []
+
+    def acquire(**_kwargs):
+        events.append("acquire")
+        if events.count("acquire") == 1:
+            cfg["retry_not_before"] = "2099-01-01T00:00:00+00:00"
+        return True
+
+    def wait(job_id, job_cfg, cancel_check, **_kwargs):
+        events.append("wait")
+        cfg.pop("retry_not_before", None)
+        return True
+
+    run["gate"].acquire.side_effect = acquire
+    run["gate"].release.side_effect = lambda: events.append("release")
+    monkeypatch.setattr(audio_runner, "wait_for_retry_time", wait)
+    job.run_loudness_job("j1")
+
+    assert events[:5] == ["wait", "acquire", "release", "wait", "acquire"]
+
+
 def test_waiting_for_a_slot_and_listing_files_show_on_the_job(run, monkeypatch):
     def acquire(**kwargs):
         kwargs["on_wait"](1)

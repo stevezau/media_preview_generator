@@ -20,7 +20,12 @@ from loguru import logger
 from ..sqlite_maintenance import open_readonly
 from .audio.season import SEASON_AUDIO_ANSWER_VERSION
 from .credits.detector import _WINDOW_VERSION_STEP, CREDITS_TEXT_VERSION
-from .models import SERVER_SOURCES, MarkerType, Source
+from .models import (
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    MarkerType,
+    Source,
+)
 from .ownership import paths_with_markers
 from .pipeline import PARSER_VERSIONS
 from .settings import GlobalMarkersSettings
@@ -76,14 +81,14 @@ def answer_versions() -> tuple[AnswerVersion, ...]:
             frozenset({MarkerType.CREDITS}),
             CREDITS_TEXT_VERSION,
             _WINDOW_VERSION_STEP,
-            asked=lambda settings: settings.detect_credits and settings.source_enabled(Source.CREDITS_TEXT.value),
+            asked=lambda settings: settings.reads_credit_text,
         ),
         AnswerVersion(
             "season_audio",
-            frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS}),
+            SEASON_AUDIO_SOURCES,
             frozenset({MarkerType.INTRO}),
             SEASON_AUDIO_ANSWER_VERSION,
-            asked=lambda settings: settings.detect_intro and settings.source_enabled(Source.SEASON_AUDIO.value),
+            asked=lambda settings: settings.matches_season_audio,
         ),
         AnswerVersion("server_markers", SERVER_SOURCES, _EVERY_TYPE, READER_VERSION),
         AnswerVersion("chapters", frozenset({Source.CHAPTERS}), _EVERY_TYPE, CHAPTER_RULES_VERSION),

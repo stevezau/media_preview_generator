@@ -19,9 +19,10 @@ from ..processing.generator import ProcessingResult, clear_failures, log_failure
 from ..processing.retry_queue import CHAPTER_PUBLISHER_STATUSES, PENDING_PUBLISHER_STATUSES, publisher_needs_retry
 from ..scan_filters import ScanFilters
 from ..servers.ownership import find_owning_servers, webhook_path_candidates
+from ..utils import JOB_LOG_SKIP
 from .checkpoints import checkpoint_items
 from .parking import JobParked
-from .worker import JOB_LOG_SKIP, WorkerPool
+from .worker import WorkerPool
 
 if TYPE_CHECKING:
     from ..config import Config

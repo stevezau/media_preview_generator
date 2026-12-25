@@ -20,7 +20,8 @@ from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web import jobs
 from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.jobs import JobManager, JobStatus
-from tests.markers.fakes import FakeRegistry, poll_until, server_config
+from tests.helpers.waiting import wait_for
+from tests.markers.fakes import FakeRegistry, server_config
 from tests.markers.pipeline_helpers import _ctx
 
 
@@ -112,7 +113,7 @@ def test_forced_marker_job_parks_then_keeps_counts_and_verify_obligations(tmp_pa
     try:
         # park_job commits the checkpoint first and only then releases the tracker and gate slot.
         assert slot_released.wait(8)
-        assert poll_until(lambda: parent.id not in dispatcher._trackers, within_s=2)
+        wait_for(lambda: parent.id not in dispatcher._trackers, timeout=2)
         assert parent.status is JobStatus.PENDING and parent.config.get("parked_checkpoint"), parent.error
         assert gate.snapshot()[0] == 0 and parent.id not in dispatcher._trackers
         assert parent.progress.processed_items == 1

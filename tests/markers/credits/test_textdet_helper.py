@@ -21,7 +21,8 @@ import pytest
 from media_preview_generator.gpu.vulkan_probe import VulkanProbeResult
 from media_preview_generator.markers.credits import textdet_helper as th
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
-from tests.markers.fakes import infos_in, warnings_in
+from tests.helpers.waiting import wait_for
+from tests.markers.fakes import SettableClock, infos_in, warnings_in
 
 FAKE = Path(__file__).with_name("fake_textdet_helper.py")
 HARDWARE = VulkanProbeResult(device="NVIDIA GPU (NVIDIA)", is_software=False)
@@ -109,17 +110,14 @@ def envs(monkeypatch):
         env.pool.close_all()
 
 
-class Clock:
+class Clock(SettableClock):
     """The pool's monotonic clock, moved on only by a test (a GPU's back-off) instead of waiting it out. It stands
     still otherwise: real time passing while a loaded box starts a helper must not eat into a back-off a test is
     checking the edge of."""
 
     def __init__(self, monkeypatch):
-        self.now = time.monotonic()
-        monkeypatch.setattr(th, "_monotonic", lambda: self.now)
-
-    def advance(self, seconds: float) -> None:
-        self.now += seconds
+        super().__init__(time.monotonic())
+        monkeypatch.setattr(th, "_monotonic", self)
 
 
 @pytest.fixture
@@ -627,9 +625,7 @@ class TestFallback:
         env = envs(idle_exit_s=0.3)
         assert env.pool.detect_boxes(PLANES, gpu=gpu, gpu_device_path=device) == ANSWER
         proc = env.procs[0]
-        deadline = time.monotonic() + 10
-        while proc.returncode is None and time.monotonic() < deadline:
-            time.sleep(0.05)
+        wait_for(lambda: proc.returncode is not None, what="the app to reap the idle helper")
         assert proc.returncode == th.IDLE_EXIT_CODE
         assert not Path(f"/proc/{proc.pid}").exists()
 
@@ -668,10 +664,7 @@ class TestFallback:
             with pytest.raises(th.TextDetUnavailableError, match="no answer within"):
                 env.pool.detect_boxes(PLANES, gpu=None, gpu_device_path=None)
             child = int(pid_file.read_text())
-            deadline = time.monotonic() + 10
-            while _alive(child) and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert not _alive(child)
+            wait_for(lambda: not _alive(child), what="the helper's child to be killed")
             assert env.started[0]["start_new_session"] is True  # what gives the helper a group of its own
         finally:
             if pid_file.exists() and _alive(int(pid_file.read_text())):
@@ -721,9 +714,11 @@ def alive(procs) -> list[bool]:
 
 
 def wait_until_alive_count(procs, count: int, timeout_s: float = 10.0) -> None:
-    deadline = time.monotonic() + timeout_s
-    while sum(proc.poll() is None for proc in procs) > count and time.monotonic() < deadline:
-        time.sleep(0.05)
+    wait_for(
+        lambda: sum(proc.poll() is None for proc in procs) <= count,
+        timeout=timeout_s,
+        what=f"{count} helpers to be left running",
+    )
 
 
 class TestCpuHelpers:
@@ -1131,13 +1126,6 @@ class FakeDetector:
         return [[] for _ in planes]
 
 
-class FakeClock:
-    now = 0.0
-
-    def __call__(self):
-        return self.now
-
-
 @pytest.mark.parametrize(
     ("gpu_counts", "gpu_shift", "gpu_s", "use_gpu", "same"),
     [
@@ -1153,7 +1141,7 @@ class FakeClock:
     ids=["same-boxes-and-faster", "same-boxes-and-slower", "different-counts", "same-counts-other-places"],
 )
 def test_the_self_test_needs_the_same_boxes_whatever_the_speed(gpu_counts, gpu_shift, gpu_s, use_gpu, same):
-    clock = FakeClock()
+    clock = SettableClock(0.0)
     frames = np.zeros((3, 180, 320), np.uint8)
     gpu = FakeDetector(gpu_counts, gpu_s, clock, shift=gpu_shift)
     result = th.self_test(gpu, FakeDetector([1, 0, 3], 0.018, clock), frames, clock=clock, warmup=1)
@@ -1165,7 +1153,7 @@ def test_the_self_test_needs_the_same_boxes_whatever_the_speed(gpu_counts, gpu_s
 def test_the_self_test_compares_the_boxes_at_640x360_too(large_shift, use_gpu):
     # The detector's larger reading sends 640x360 frames to the same helper. A GPU that finds the CPU's boxes at
     # 320x180 and other ones at 640x360 would answer differently from the CPU on every file read at that size.
-    clock = FakeClock()
+    clock = SettableClock(0.0)
     frames = np.zeros((3, 180, 320), np.uint8)
     large = np.zeros((2, 360, 640), np.uint8)
     gpu = FakeDetector([1, 0, 3], 0.005, clock, large_shift=large_shift)
@@ -1178,7 +1166,7 @@ def test_the_self_test_compares_the_boxes_at_640x360_too(large_shift, use_gpu):
 
 
 def test_the_self_test_warms_both_detectors_before_timing():
-    clock = FakeClock()
+    clock = SettableClock(0.0)
     frames = np.zeros((6, 180, 320), np.uint8)
     gpu, cpu = FakeDetector([0] * 6, 0.001, clock), FakeDetector([0] * 6, 0.002, clock)
     seen: list[int] = []
@@ -1360,8 +1348,7 @@ def test_the_speed_ratio_never_decides(ratio, same_boxes, same_large, same_text)
 
 def _self_test(gpu_rounds_s: list[float], cpu_rounds_s: list[float]) -> th.SelfTest:
     """The self-test on detectors whose timed rounds cost these seconds per frame (warm-up free)."""
-    clock = FakeClock()
-    clock.now = 0.0
+    clock = SettableClock(0.0)
     frames = np.zeros((3, 180, 320), np.uint8)
     gpu = PacedDetector([[1, 0, 3]], [0.0, *gpu_rounds_s], clock)
     cpu = PacedDetector([[1, 0, 3]], [0.0, *cpu_rounds_s], clock)
@@ -1426,8 +1413,7 @@ def test_the_cpu_reason_counts_the_pictures_the_gpu_got_wrong(result, reason):
 
 
 def test_boxes_that_differ_in_any_round_fail_the_self_test():
-    clock = FakeClock()
-    clock.now = 0.0
+    clock = SettableClock(0.0)
     frames = np.zeros((3, 180, 320), np.uint8)
     gpu = PacedDetector([[1, 0, 3], [1, 0, 3], [1, 0, 3], [9, 9, 9]], [0.001], clock)
     cpu = PacedDetector([[1, 0, 3]], [0.010], clock)
@@ -1590,8 +1576,7 @@ class TestHelperProcessBackendChoice:
 
     @pytest.fixture
     def selftest_clock(self, monkeypatch):
-        selftest_clock = FakeClock()
-        selftest_clock.now = 0.0
+        selftest_clock = SettableClock(0.0)
         monkeypatch.setattr(th, "_perf_counter", selftest_clock)
         return selftest_clock
 
@@ -2278,7 +2263,7 @@ class _Reads(FakeDetector):
 
 
 def test_the_self_test_needs_the_same_words_too():
-    clock = FakeClock()
+    clock = SettableClock(0.0)
     frames = np.zeros((4, 180, 320), np.uint8)
     card = np.zeros((1, 720, 1280), np.uint8)
     gpu = _Reads("NAME 0 gpu.", [1] * 4, 0.001, clock)
@@ -2295,7 +2280,7 @@ def test_the_self_test_needs_the_same_words_from_the_other_scripts_models_too():
         def read_scripts(self, planes):
             return [[self.word] for _ in planes]
 
-    clock = FakeClock()
+    clock = SettableClock(0.0)
     frames = np.zeros((4, 180, 320), np.uint8)
     card = np.zeros((1, 720, 1280), np.uint8)
     gpu = _ReadsScripts("脚本 gpu", [1] * 4, 0.001, clock)
@@ -2318,7 +2303,7 @@ def _helper_args() -> SimpleNamespace:
 
 
 def test_a_gpu_whose_reads_differ_serves_from_the_cpu_in_the_helper_process(monkeypatch):
-    clock = FakeClock()
+    clock = SettableClock(0.0)
     monkeypatch.setattr(th, "_perf_counter", clock)
     monkeypatch.setattr(th, "_vulkan_adapters", lambda: [("Test GPU", th.VK_DISCRETE_GPU)])
     rec = StubTextRec(gpu_reads_differ=True)
@@ -2331,7 +2316,7 @@ def test_a_gpu_whose_reads_differ_serves_from_the_cpu_in_the_helper_process(monk
 
 
 def test_a_recognition_session_that_fails_on_the_gpu_is_a_cpu_fallback_this_time(monkeypatch):
-    clock = FakeClock()
+    clock = SettableClock(0.0)
     monkeypatch.setattr(th, "_perf_counter", clock)
     monkeypatch.setattr(th, "_vulkan_adapters", lambda: [("Test GPU", th.VK_DISCRETE_GPU)])
     rec = StubTextRec(webgpu_error=RuntimeError("EP_FAIL"))
@@ -2376,7 +2361,7 @@ class TestSelfTestCounts:
     COUNTS = [1, 2, 3, 4, 5]
 
     def _run(self, gpu, **kwargs):
-        clock = FakeClock()
+        clock = SettableClock(0.0)
         frames = np.zeros((len(self.COUNTS), 180, 320), np.uint8)
         cpu = FakeDetector(self.COUNTS, 0.01, clock)
         gpu.clock = clock
@@ -2415,7 +2400,7 @@ class TestSelfTestCounts:
     def test_the_larger_and_read_pictures_are_counted_after_the_small_ones(self):
         gpu = _Reads("NAME gpu.", self.COUNTS, 0.01, None, large_shift=40)
         cpu = _Reads("NAME cpu.", self.COUNTS, 0.01, None)
-        clock = FakeClock()
+        clock = SettableClock(0.0)
         gpu.clock = cpu.clock = clock
         frames = np.zeros((5, 180, 320), np.uint8)
         large = np.zeros((2, 360, 640), np.uint8)

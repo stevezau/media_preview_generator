@@ -18,12 +18,15 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from loguru import logger
 
 from media_preview_generator import utils
 from media_preview_generator.utils import (
+    JOB_LOG_SKIP,
     cause_chain,
     get_config_dir,
     is_docker_environment,
+    log_swallowed,
     niced,
     normalise_server_path,
     parse_bool,
@@ -118,6 +121,28 @@ class TestRedactSecrets:
             text = redacted_traceback(exc)
         assert text.startswith("Traceback (most recent call last):")
         assert "in fetch" in text and "X-Plex-Token=****" in text and "abc123" not in text
+
+
+class TestLogSwallowed:
+    def test_a_swallowed_failure_logs_its_traceback_for_the_app_log_only(self):
+        records = []
+        handler = logger.add(lambda message: records.append(message.record), level="DEBUG", format="{message}")
+        try:
+            try:
+                raise KeyError("?X-Plex-Token=abc123")
+            except KeyError as exc:
+                log_swallowed("WARNING", "Couldn't read {}: {!r}", "Home", exc, exc=exc)
+        finally:
+            logger.remove(handler)
+
+        message, trace = records
+        assert (message["level"].name, JOB_LOG_SKIP in message["extra"]) == ("WARNING", False)
+        assert message["message"].startswith("Couldn't read Home: KeyError(")
+        assert (trace["level"].name, trace["extra"][JOB_LOG_SKIP]) == ("DEBUG", True)
+        assert "Traceback (most recent call last):" in trace["message"] and "abc123" not in trace["message"]
+        # Both are credited to the caller, not to the helper.
+        caller = "test_a_swallowed_failure_logs_its_traceback_for_the_app_log_only"
+        assert (message["function"], trace["function"]) == (caller, caller)
 
 
 class TestSanitizePath:

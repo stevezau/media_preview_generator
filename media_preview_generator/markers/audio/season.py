@@ -76,7 +76,15 @@ from ..decide import (
 from ..external_ids import FolderNames, ids_from_path, is_extra, same_show_names, season_folder_number
 from ..freeze import Freeze
 from ..missing import adopt_moved, library_folders
-from ..models import ONLINE_SOURCES, Candidate, FileIdentity, Marker, MarkerType, Source
+from ..models import (
+    ONLINE_SOURCES,
+    SEASON_AUDIO_SOURCES,
+    Candidate,
+    FileIdentity,
+    Marker,
+    MarkerType,
+    Source,
+)
 from ..probe import ProbeError, ProbeStalledError, probe_media
 from ..progress import StepProgress, WorkerProgress
 from ..season_cache import SeasonCache, SeasonResults
@@ -138,7 +146,14 @@ PAIR_RUNS_VERSION = 9
 # from an older version (``markers.versions``): a change to the check alone needs only the check's version. The check's
 # first version adds nothing: answers stored before it counted stay current.
 _CHECK_VERSION_STEP = 1_000
-SEASON_AUDIO_ANSWER_VERSION = SEASON_AUDIO_VERSION + (end_picture.CHECK_VERSION - 1) * _CHECK_VERSION_STEP
+
+
+def season_answer_version(season_version: int, check_version: int) -> int:
+    """What a season audio answer made at these two versions is stored under."""
+    return season_version + (check_version - 1) * _CHECK_VERSION_STEP
+
+
+SEASON_AUDIO_ANSWER_VERSION = season_answer_version(SEASON_AUDIO_VERSION, end_picture.CHECK_VERSION)
 # A pair's runs are cached under a version naming the speed each side was matched at (its own, or retimed to film or
 # to 25 fps), so runs matched from one pair of fingerprints never stand in for another pair's. A file's cached pairs
 # also go when its stored frame rate changes (``MarkerStore.set_frame_rate``).
@@ -3903,7 +3918,7 @@ def _contradicted(ctx: PipelineContext, rec: FileRecord, heard: IntroSegment, fo
         if c.type is MarkerType.INTRO
         and not c.stale
         and c.source.value in enabled
-        and c.source not in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS)
+        and c.source not in SEASON_AUDIO_SOURCES
     )
     if agrees or not elsewhere:
         return None
@@ -4596,7 +4611,7 @@ def season_audio_spec(ffmpeg_path: str | None) -> LocalDetectorSpec | None:
         source=Source.SEASON_AUDIO,
         types=frozenset({MarkerType.INTRO}),
         detect=detect_season_audio,
-        stores=frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS}),
+        stores=SEASON_AUDIO_SOURCES,
         version=SEASON_AUDIO_ANSWER_VERSION,
         due=season_audio_due,
         needs_worker=season_audio_needs_worker,

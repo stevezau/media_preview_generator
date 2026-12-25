@@ -1047,7 +1047,7 @@ def test_a_busy_message_from_an_older_node_is_reworded_when_this_job_retries_the
 def test_a_node_name_that_cant_be_read_is_left_out_of_the_line_and_the_reason_logged(loguru_caplog):
     with patch("media_preview_generator.nodes.executor.placement_label", side_effect=RuntimeError("no placement")):
         assert pipeline._node_label("NVIDIA", "cuda:0") == ""
-    (record,) = [r for r in loguru_caplog.records if "node" in r.getMessage()]
+    (record,) = [r for r in loguru_caplog.records if r.getMessage().startswith("Couldn't name the node")]
     assert (record.levelname, record.getMessage()) == (
         "DEBUG",
         "Couldn't name the node for a job log line: RuntimeError('no placement')",

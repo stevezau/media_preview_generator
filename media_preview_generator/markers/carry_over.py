@@ -58,7 +58,6 @@ from .store import REPLACED_LENGTH_TOLERANCE_MS, FileRecord, MarkerStore, Previo
 # ``Marker.decided_by`` of a carried marker (not a source: nothing answered for this file).
 CARRIED_OVER = "carried_over"
 CARRIED_OVER_REASON = "carried over from the file it replaced (same length)"
-MAX_LENGTH_CHANGE_MS = REPLACED_LENGTH_TOLERANCE_MS
 _START_SEGMENTS = (MarkerType.INTRO, MarkerType.RECAP)
 # Per type detection decides, the type it must not overlap once both are decided (decide's cross-type checks) and how
 # far it may. A preview comes only from the user, so it is never carried; the user's own still bounds the credits.
@@ -196,7 +195,7 @@ def carry_over(
             markers = stored if all(is_carried_over(m) and not m.locked for m in stored) else ()
         elif (
             not held.spans
-            or abs(held.duration_ms - duration_ms) > MAX_LENGTH_CHANGE_MS
+            or abs(held.duration_ms - duration_ms) > REPLACED_LENGTH_TOLERANCE_MS
             or not _sources_on(held.decided_by, enabled)
             or (read_by is not None and _passed_over_by_a_newer_version(held, read_by(mtype)))
         ):

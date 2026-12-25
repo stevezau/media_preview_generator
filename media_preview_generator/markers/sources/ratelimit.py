@@ -23,9 +23,9 @@ from enum import Enum
 
 from loguru import logger
 
-# The value of web.jobs.PRIORITY_LOW (a test holds the two together). Not imported from there: the Plex database node
-# loads this module, and importing web.jobs needs packages that node doesn't install.
-PRIORITY_LOW = 3
+from ...job_kinds import PRIORITY_LOW
+from ...utils import log_swallowed
+
 _MAX_BLOCK_S = 3600.0
 _DEFAULT_429_S = 300.0
 _MIN_RETRY_S = 1.0
@@ -349,10 +349,10 @@ class SourceLimiter:
             snapshot = (self._day, self._used, self._limit, self._remaining)
         if circuit_opened:
             logger.warning(
-                "{} circuit open after {} failures in a row; pausing {} for {} minutes",
+                "{} failed {} times in a row (no answer or a server error). {} paused for {} minutes.",
                 self._name,
                 self._failure_threshold,
-                self._paused_work,
+                "Sharing with it is" if self._paused_work == "sharing" else "Lookups there are",
                 round(paused_s / 60),
             )
         self._publish_usage(seq, snapshot)
@@ -392,7 +392,7 @@ class SourceLimiter:
             try:
                 self._on_usage(self.source_id, *snapshot)
             except Exception as exc:  # usage is display-only; a failed save must never break pacing
-                logger.warning("Couldn't save today's {} request count: {}", self._name, exc)
+                log_swallowed("WARNING", "Couldn't save today's {} request count: {}", self._name, exc, exc=exc)
 
     def seed_usage(self, *, day: str, used: int | None, limit: int | None, remaining: int | None) -> None:
         """Carry on from usage stored earlier today (after a restart), so the daily reserve and "used today" hold.
@@ -415,18 +415,12 @@ class SourceLimiter:
             if remaining is not None:
                 self._replace_remaining(max(0, int(remaining)))
 
-    def mark_exhausted(self, retry_after_s: float | None = None) -> None:
-        """Treat today's budget as used up, for a refusal that said so without saying how much was left.
-
-        Args:
-            retry_after_s: Seconds until the budget resets, when the refusal said. Ignored unless positive, and for a
-                source whose reset isn't trusted; the budget then lasts until the UTC day rolls.
-        """
+    def mark_exhausted(self) -> None:
+        """Treat today's budget as used up, for a refusal that said so without saying how much was left. It ends at the
+        reset time an earlier answer gave, else when the UTC day rolls."""
         with self._lock:
             self._roll_day()
             self._replace_remaining(0)
-            if self._trust_usage_reset and retry_after_s is not None and retry_after_s > 0 and self._reset_at is None:
-                self._reset_at = self._wall_clock() + min(retry_after_s, _MAX_USAGE_RESET_S)
 
     def resets_at(self) -> datetime | None:
         """When the source said the daily budget resets (UTC), or None when it hasn't."""
@@ -524,7 +518,7 @@ def get_limiter(source_id: str) -> SourceLimiter:
             try:
                 stored = _stored_usage(source_id, day)
             except Exception as exc:  # usage is a courtesy to the source; an unreadable store must never block lookups
-                logger.warning("Could not read {} usage: {}", source_id, type(exc).__name__)
+                log_swallowed("WARNING", "Couldn't read today's {} request count: {!r}", name, exc, exc=exc)
                 stored = None
             if stored:
                 limiter.seed_usage(day=day, **stored)

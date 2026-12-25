@@ -12,8 +12,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from loguru import logger
-
+from ...utils import log_swallowed
 from ..models import Marker, MarkerType
 
 if TYPE_CHECKING:
@@ -405,7 +404,7 @@ class MarkerPublisher(ABC):
                 out[item_id] = self.shows(item_id, ours, kept_types=kept_types, item_files=item_files)
             except Exception as exc:
                 # Counted as unreadable by the caller: a transport error mustn't stop the other items' reads.
-                logger.debug("Couldn't read back item {}: {}", item_id, type(exc).__name__)
+                log_swallowed("DEBUG", "Couldn't read back item {}: {!r}", item_id, exc, exc=exc)
                 out[item_id] = None
             failed_in_a_row = failed_in_a_row + 1 if out[item_id] is None else 0
         return out

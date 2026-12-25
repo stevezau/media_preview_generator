@@ -1426,7 +1426,7 @@ class TestACancelStopsTheFileWheneverItLands:
         for pid, _argv in started():
             if _running(pid):
                 os.kill(pid, signal.SIGKILL)
-        wait_for(lambda: not TestCreditTextOnTheWorkers._worker().is_busy, timeout=15)
+        assert wait_for(lambda: not TestCreditTextOnTheWorkers._worker().is_busy, timeout=15)
         store.close()
 
     @staticmethod
@@ -1546,7 +1546,7 @@ class TestACancelStopsTheFileWheneverItLands:
     def test_a_cancel_during_the_end_picture_decode_stops_it(self, engine, lab, monkeypatch):
         # The season's fingerprints match on an intro in the first 30 s, so its end picture is decoded.
         from media_preview_generator.markers.audio import fingerprint
-        from tests.markers.audio.test_season import early_points
+        from tests.markers.audio.helpers import early_points
 
         monkeypatch.setattr(fingerprint, "compute_fingerprint", lambda path, duration_ms, **kwargs: early_points(path))
         lab.source = "season_audio"

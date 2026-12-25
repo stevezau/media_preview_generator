@@ -716,9 +716,3 @@ class TestEmbyOwnVersion:
             _src(T.CREDITS, 7, None, "emby-1")
         ]
         server.get_chapters_and_versions.assert_not_called()
-
-
-def test_unknown_server_type_is_none():
-    config = MagicMock(type="kodi", id="k-1")
-    assert read_server_markers(MagicMock(), config, "1") is None
-    assert read_server_markers(MagicMock(), config, "1", include_ours=True) is None

@@ -9,7 +9,7 @@ import unicodedata
 
 from ..markers.audio.season import folder_videos
 from ..markers.decide import DecisionStatus
-from ..markers.external_ids import ids_from_path, is_season_folder, season_folder_number
+from ..markers.external_ids import ids_from_path, is_season_folder, season_folder_number, season_label
 from ..markers.job_log import display_name, show_name
 from ..markers.models import MarkerType
 from ..markers.store import MarkerStore
@@ -126,12 +126,6 @@ def file_title(canonical_path: str) -> str:
     return folder if not in_season_folder and _names_the_film(folder, own_name) else own_name
 
 
-def _season_label(season: int | None) -> str:
-    if season is None:
-        return "Episodes"
-    return "Specials" if season == 0 else f"Season {season}"
-
-
 def show_seasons(folders: list[str], store: MarkerStore) -> list[dict]:
     """A show's seasons and episodes from its folders on disk (every disk it is spread over), each episode's Intro &
     Credits state from markers.db.
@@ -185,5 +179,7 @@ def show_seasons(folders: list[str], store: MarkerStore) -> list[dict]:
             seasons[season].values(),
             key=lambda e: (e["episode"] is None, e["episode"] or 0, e["path"]),
         )
-        out.append({"season": season, "label": _season_label(season), "episodes": episodes})
+        out.append(
+            {"season": season, "label": "Episodes" if season is None else season_label(season), "episodes": episodes}
+        )
     return out

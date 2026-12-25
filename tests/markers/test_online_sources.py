@@ -1167,7 +1167,7 @@ class TestPacedPostJson:
         limiter.record.assert_not_called()
 
 
-class TestRound2Reads:
+class TestPinnedEpisodeAndMarkedNone:
     @staticmethod
     def _lookup(body, **kw):
         session = _session(_resp(200, body))

@@ -12,12 +12,17 @@ from typing import Any
 
 import requests
 
-from ..models import MarkerType, MediaIds, Source
+from ..models import (
+    SOURCE_LABELS,
+    MarkerType,
+    MediaIds,
+    Source,
+)
 from .online import LookupResult, http_session, paced_get_json, result_from, spans_from, valid_imdb
 from .ratelimit import SourceLimiter, get_limiter
 
 BASE_URL = "https://api.introdb.app/segments"
-_LABEL = "IntroDB"
+_LABEL = SOURCE_LABELS[Source.INTRODB]
 # Bump when parsing changes what a stored answer would hold, so files are asked again.
 PARSER_VERSION = 1
 _SEGMENT_KEYS = (("intro", MarkerType.INTRO), ("recap", MarkerType.RECAP), ("outro", MarkerType.CREDITS))

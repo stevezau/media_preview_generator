@@ -81,7 +81,7 @@ def _post_markers(client, posted, stored=STORED_GLOBAL):
 
 
 def test_settings_post_partial_markers_block_keeps_everything_it_doesnt_name(client):
-    # A partial save must not reset detection, locks and the source order (which would also re-decide every file).
+    # A partial save must not reset detection and the source order (which would also re-decide every file).
     no_recap = {**STORED_GLOBAL["detect"], "recap": False}
     assert _post_markers(client, {"detect": {"recap": False}}) == {**STORED_GLOBAL, "detect": no_recap}
 

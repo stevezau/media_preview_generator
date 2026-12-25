@@ -67,7 +67,7 @@ def _settings(raw=None):
 def _publish(monkeypatch, store, media, registry, publishers, **kwargs):
     monkeypatch.setattr(pipeline, "get_marker_store", lambda: store)
     monkeypatch.setattr(pipeline, "get_global_settings", _settings)
-    with patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers.get(cfg.id)):
+    with patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers[cfg.id]):
         return pipeline.publish_now(media, registry=registry, live_config=registry.get_config, **kwargs)
 
 
@@ -202,12 +202,6 @@ class TestCapabilityMatrix:
         # Check servers picks the item up from here; the save itself is untouched.
         assert store.get_item_publish_state("jellyfin-1", "item-jellyfin-1").status == "failed"
         assert store.get_locked(rec.id) == {T.INTRO: (Marker(T.INTRO, 5_000, 35_000, ("user",), locked=True),)}
-
-    def test_a_server_without_a_publisher_is_skipped_not_failed(self, store, media, monkeypatch):
-        _known(store, media, [INTRO])
-        reg = _registry(media, ServerType.EMBY)
-        rows = _publish(monkeypatch, store, media, reg, {})
-        assert rows[0]["status"] == ServerStatus.SKIPPED.value
 
 
 class TestOwners:

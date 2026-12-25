@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pathlib
-import time
 from dataclasses import dataclass, field
 from unittest.mock import MagicMock
 
@@ -14,6 +13,7 @@ from media_preview_generator.servers.emby import NOTHING_STORED, EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.ownership import find_owning_servers
 from media_preview_generator.servers.plex import PlexServer
+from tests.helpers.waiting import became_true
 
 
 def server_config(sid, stype, *, root="/media", enabled=True, markers=None, libraries=None, exclude_paths=None):
@@ -178,31 +178,21 @@ def read_count(path: pathlib.Path) -> int:
 
 
 def wait_for(predicate, timeout: float = 10.0, poll: float = 0.01) -> bool:
-    """Poll ``predicate`` every ``poll`` seconds until it is true or ``timeout`` passes; returns whether it was.
-
-    It is checked once more at the deadline, so a sleep that overshoots it on a busy host can't fail a test.
-    """
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(poll)
-    return bool(predicate())
-
-
-def poll_until(condition, *, within_s: float = 5.0) -> bool:
-    """:func:`wait_for` with a 5 second default."""
-    return wait_for(condition, within_s, poll=0.02)
+    """:func:`tests.helpers.waiting.became_true` polling every ``poll`` seconds: whether ``predicate`` became true."""
+    return became_true(predicate, timeout=timeout, interval=poll)
 
 
 class SettableClock:
-    """A callable clock a test moves by assigning ``.now``."""
+    """A callable clock a test moves by assigning ``.now`` or with :meth:`advance`."""
 
     def __init__(self, now):
         self.now = now
 
     def __call__(self):
         return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
 
 
 # --- Inspector editor API builders (shared by test_api_markers_edit and test_api_markers_publish_fallback) ---

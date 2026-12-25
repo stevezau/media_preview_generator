@@ -313,16 +313,6 @@ _INSTALLED = {"installed": True, "version": "1.4.0", "features": [MARKERS_FEATUR
     [
         (_INSTALLED, "ok", "ready", "Media Preview Bridge plugin"),
         (_INSTALLED, "forbidden", "misconfigured", "needs administrator rights"),
-        (_INSTALLED, "unauthorized", "misconfigured", "rejected this server's credentials"),
-        (_INSTALLED, None, "unreachable", "markers endpoint"),
-        (
-            {"installed": False, "version": None, "features": []},
-            "ok",
-            "needs_plugin",
-            "Install the Media Preview Bridge",
-        ),
-        ({"installed": True, "version": "1.0.0", "features": []}, "ok", "plugin_outdated", "installed 1.0.0"),
-        (None, "ok", "unreachable", "Can't reach this Jellyfin server"),
     ],
 )
 @pytest.mark.parametrize("stored_enabled", [False, True])
@@ -442,15 +432,6 @@ def test_premiere_is_still_asked_of_an_emby_whose_account_lacks_administrator_ri
     assert capability["state"] == "misconfigured" and "administrator rights" in capability["message"]
     assert capability["details"] == {"intro_skip_registered": False}
     server.intro_skip_registered.assert_called_once_with()
-
-
-def test_a_server_type_without_a_publisher_says_so(monkeypatch):
-    monkeypatch.setattr(inspect, "publisher_for", lambda server, config, **kwargs: None)
-    payload = inspect.server_status_payload(MagicMock(), server_config("jf", ServerType.JELLYFIN))
-    assert payload["capability"]["state"] == "needs_plugin"
-    assert payload["capability"]["message"] == "No marker publisher for this server type"
-    # The Inspector's row asks for the state alone.
-    assert inspect._checked_state(MagicMock(), server_config("jf", ServerType.JELLYFIN)) == "needs_plugin"
 
 
 def test_server_turned_off_is_never_probed(factory):
@@ -2828,7 +2809,7 @@ class TestSeasonPayload:
         payload = inspect.season_payload(season.paths[1], registry=season.reg, store=season.store)
 
         assert payload["folder"] == season.folder
-        assert (payload["show"], payload["season"]) == ("Show (2020) {tvdb-1}", "Season 1")
+        assert (payload["show"], payload["season"]) == ("Show (2020)", "Season 1")
         assert payload["servers"] == [
             {"server_id": "plex-1", "server_name": "PLEX-1", "server_type": "plex", "markers_enabled": True},
             {"server_id": "jf-1", "server_name": "JF-1", "server_type": "jellyfin", "markers_enabled": False},
@@ -2937,11 +2918,9 @@ class TestSeasonPayload:
 
         payload = inspect.season_payload(asked, registry=reg, store=store)
 
-        assert (payload["show"], payload["season"]) == ("Show (2020) {tvdb-1}", season_label)
+        assert (payload["show"], payload["season"]) == ("Show (2020)", season_label)
         assert [e["name"] for e in payload["episodes"]] == [name]
-        assert triggers._season_job_name(asked, payload["folder"]) == (
-            f"Intro & Credits: {payload['show']} · {payload['season']}"
-        )
+        assert triggers._season_job_name(asked) == (f"Intro & Credits: {payload['show']} · {payload['season']}")
 
     def _older_answer_kept_by_plex(self, season, path, age=OLDER, item_id="rk-1"):
         rec = self._decide(season.store, path)

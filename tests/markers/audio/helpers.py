@@ -68,6 +68,16 @@ def noise(seed: int, size: int) -> np.ndarray:
     return np.random.default_rng(seed).integers(0, 2**32, size=size, dtype=np.uint64).astype("<u4")
 
 
+EARLY_OFFSETS = {"S01E01": 80, "S01E02": 100, "S01E03": 120, "S01E04": 110, "S02E01": 90}  # 9.9-14.9 s: all checked
+
+
+def early_points(path: str) -> np.ndarray:
+    key = re.search(r"S\d\dE\d\d", path).group(0)
+    body = noise(zlib.crc32(key.encode()), N_POINTS)
+    body[EARLY_OFFSETS[key] : EARLY_OFFSETS[key] + 240] = INTRO
+    return body
+
+
 class Audio:
     """Patches ffmpeg (fingerprints), ffprobe of other episodes, the chromaprint check and the end-picture decode (every
     pair of pictures alike unless ``share`` says otherwise, and sharing no card before the end unless ``cards`` does), and the reading of a short opening's frames (no
@@ -240,6 +250,21 @@ class Plant:
         target = pts(start) + shared
         inside = target < len(body)
         body[target[inside]] = noise(self.seed, pts(self.length_s))[shared[inside]]
+
+
+def planted_season(
+    path_format: str, *plants, episodes: int, length_s: float
+) -> tuple[list[str], dict[str, np.ndarray]]:
+    """A season's file names (``path_format`` with each episode's number) and fingerprints: each episode's own noise
+    with ``plants`` in it. The files are not written."""
+    files = [path_format.format(e) for e in range(1, episodes + 1)]
+    points = {}
+    for i, path in enumerate(files):
+        body = noise(1_000 + i, pts(length_s))
+        for plant in plants:
+            plant.into(body, i)
+        points[path] = body
+    return files, points
 
 
 def runs(points):

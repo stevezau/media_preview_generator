@@ -259,5 +259,4 @@ def read_server_markers(
         server has none; None when they couldn't be read or may describe another cut.
     """
     readers = {ServerType.PLEX: _from_plex, ServerType.JELLYFIN: _from_jellyfin, ServerType.EMBY: _from_emby}
-    reader = readers.get(config.type)
-    return reader(server, config, item_id, include_ours, duration_ms, canonical_path) if reader else None
+    return readers[config.type](server, config, item_id, include_ours, duration_ms, canonical_path)

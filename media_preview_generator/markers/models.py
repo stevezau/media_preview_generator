@@ -44,8 +44,24 @@ class Source(str, Enum):
     SEASON_AUDIO_PREVIOUS = "season_audio_previous"
 
 
+# What a source is called wherever a person reads it: the job log, decision reasons and the job summary's "Decided by"
+# counts (web/static/js/app.js MARKER_SOURCE_NAMES). Proper nouns keep their capitals; the rest read mid-sentence.
+SOURCE_LABELS: dict[Source, str] = {
+    Source.CHAPTERS: "chapters",
+    Source.THEINTRODB: "TheIntroDB",
+    Source.INTRODB: "IntroDB",
+    Source.SKIPDB: "SkipDB",
+    Source.SEASON_AUDIO: "season audio",
+    Source.SEASON_AUDIO_PREVIOUS: "last season's audio",
+    Source.CREDITS_TEXT: "credit text",
+    Source.SERVER_MARKERS: "server markers",
+    Source.SERVER_MARKERS_IMPORTED: "server markers",
+    Source.USER: "your edits",
+}
 # The crowd databases this app asks.
 ONLINE_SOURCES: frozenset[Source] = frozenset({Source.INTRODB, Source.THEINTRODB, Source.SKIPDB})
+# Season audio: this season's episodes matched with one another, and the hint taken from the previous season.
+SEASON_AUDIO_SOURCES: frozenset[Source] = frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS})
 # Markers already on a server: agreement evidence that may shorten a skip and add the credits it marks again after a
 # scene, never a type's sole source.
 SERVER_SOURCES: frozenset[Source] = frozenset({Source.SERVER_MARKERS, Source.SERVER_MARKERS_IMPORTED})
@@ -75,7 +91,9 @@ class Candidate:
             sources both absent from the user's order), then higher confidence (NaN or infinite
             counts as 0.0), then the shorter skip. Chapter selection ignores confidence (first
             intro/recap chapter, last credits/preview chapter, the earlier end on a tied start).
-        origin: Free text: the server id for server markers, the chapter title for chapters.
+        origin: Free text that says where the claim comes from: the server id for server markers, the chapter title for
+            chapters, "support/others" for season audio (``decide.support_of``), and for credit text the credit words
+            read or the hint of the chapter the frames were read against (``decide.chapter_hint``).
         copied_from: For markers an importer plugin wrote (``server_markers_imported``): the crowd database the plugin
             imports, "introdb" (IntroDB or TheIntroDB), "skipdb" or "aniskip"; "" when it can't be told.
         stale: For a server's own marker: it was made for an earlier file at this path (Plex keeps an item's markers

@@ -16,6 +16,7 @@ from typing import Any
 from loguru import logger
 
 from .decide import APP_PUBLISH_WHEN
+from .models import Source
 from .sources.theintrodb import sendable_api_key
 
 SOURCE_IDS: tuple[str, ...] = (
@@ -115,6 +116,16 @@ class GlobalMarkersSettings:
         """Whether ``source_id`` is enabled."""
         s = self.source(source_id)
         return bool(s and s.enabled)
+
+    @property
+    def reads_credit_text(self) -> bool:
+        """Whether a run has credit text read a file: credits are detected and the source is on."""
+        return self.detect_credits and self.source_enabled(Source.CREDITS_TEXT.value)
+
+    @property
+    def matches_season_audio(self) -> bool:
+        """Whether a run compares a file's audio across its season: intros are detected and the source is on."""
+        return self.detect_intro and self.source_enabled(Source.SEASON_AUDIO.value)
 
     def ordered_enabled_sources(self) -> tuple[str, ...]:
         """Enabled source ids in the user's order (also the timestamp precedence order)."""
@@ -589,7 +600,7 @@ def load_server(raw: object, server_type: str) -> ServerMarkersSettings:
     Args:
         raw: The stored ``media_servers[].markers`` value (any shape; ``None`` for a server added
             before this field existed).
-        server_type: ``plex``, ``emby`` or ``jellyfin``.
+        server_type: ``plex``, ``emby`` or ``jellyfin``, in any case (settings.json is read as stored).
 
     Returns:
         A :class:`ServerMarkersSettings`. Falls back to :func:`default_server_markers` — i.e.
@@ -597,6 +608,7 @@ def load_server(raw: object, server_type: str) -> ServerMarkersSettings:
         Plex block with ``enabled: true`` but no confirmation) when invalid. A Plex server keeps its Plex database node
         even then: the other features that write Plex's database go through it as well.
     """
+    server_type = server_type.strip().lower()
     block, err = validate_server(raw, server_type, raw)
     if err or block is None:
         if err:

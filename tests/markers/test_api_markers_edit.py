@@ -932,18 +932,6 @@ class TestRemoveServerMarkersRoute:
         assert "secret" not in resp.get_data(as_text=True)
         assert redetects == []
 
-    def test_a_server_no_publisher_can_be_built_for_is_left_out(
-        self, client, servers, known, removal, redetects, episode
-    ):
-        removal.add("plex-1", "Plex", frozenset({T.INTRO}))
-        removal.publishers["plex-1"] = None
-
-        resp = _post(client, self.URL, {"path": episode})
-
-        assert resp.status_code == 202
-        assert resp.get_json() == {"job_id": None, "results": []}
-        assert redetects == []
-
     def test_every_server_failing_is_409_with_the_rows(self, client, servers, known, removal, redetects, episode):
         from media_preview_generator.markers.publishers.base import Capability, ItemNotFoundError, PublishError
 

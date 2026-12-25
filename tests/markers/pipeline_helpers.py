@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -153,6 +154,12 @@ def _ctx(
     )
 
 
+def settle_folder(folder, *, changed_s_ago: float = 3600.0) -> None:
+    """Date a folder's mtime back: the season cache never keeps one changed in the last two minutes."""
+    when = time.time_ns() - int(changed_s_ago * 1e9)
+    os.utime(folder, ns=(when, when))
+
+
 def _media_root(path):
     """The tmp "media" folder every test file lives in: each server's one library covers it."""
     return path[: path.index("/media/") + len("/media")]
@@ -177,7 +184,7 @@ def _run(ctx, media, publishers, probe=None, stage="check", probe_effect=None, h
         # The season step reads frame rates with its own import: the same double, unless the test already put one there
         # (``audio.helpers.Audio`` answers for the season's other episodes).
         patch.object(season, "probe_media", probe_mock) if season.probe_media is probe_media else nullcontext(),
-        patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers.get(cfg.id)),
+        patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers[cfg.id]),
     ):
         fn = check_item if stage == "check" else process_item
         out = fn(_item(media, hints), ctx=ctx, **kwargs)

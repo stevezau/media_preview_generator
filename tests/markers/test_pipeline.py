@@ -26,6 +26,7 @@ from media_preview_generator.markers.decide import (
     SEASON_CONFIRMED_REASON,
     DecisionStatus,
     FittedCandidates,
+    TypeDecision,
 )
 from media_preview_generator.markers.job_log import RunNotes
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
@@ -134,25 +135,19 @@ class TestOwners:
         assert store.get_file(media) is None  # nothing detected for a file without an enabled owner
         assert all(c.calls == [] for c in ctx.clients.values())
 
-    def test_owner_without_a_publisher_is_skipped_not_failed(self, store, media):
-        # A server type the factory builds no publisher for (none given here): the owner counts, its row says why.
-        reg = _registry(media, ServerType.EMBY)
-        out, _ = _run(_ctx(store, reg), media, {}, probe=_probe(CHAPTERS_BOTH))
-        assert [r["status"] for r in out.publisher_rows] == [ServerStatus.SKIPPED.value]
-        assert out.outcome_key == FileOutcome.SKIPPED.value
-        assert _state(store, media, "emby-1").status == "skipped"
-
     def test_many_owners_each_get_a_row_in_registry_order(self, store, media):
         reg = _registry(media, ServerType.PLEX, ServerType.JELLYFIN, ServerType.EMBY)
         plex = ready_publisher()
         jf = ready_publisher("jellyfin_bridge", ("intro", "credits", "recap", "preview"))
-        out, _ = _run(_ctx(store, reg), media, {"plex-1": plex, "jellyfin-1": jf}, probe=_probe(CHAPTERS_BOTH))
+        emby = ready_publisher("emby_bridge")
+        publishers = {"plex-1": plex, "jellyfin-1": jf, "emby-1": emby}
+        out, _ = _run(_ctx(store, reg), media, publishers, probe=_probe(CHAPTERS_BOTH))
         assert [(r["server_id"], r["server_type"], r["status"]) for r in out.publisher_rows] == [
             ("plex-1", "plex", ServerStatus.WRITTEN.value),
             ("jellyfin-1", "jellyfin", ServerStatus.WRITTEN.value),
-            ("emby-1", "emby", ServerStatus.SKIPPED.value),
+            ("emby-1", "emby", ServerStatus.WRITTEN.value),
         ]
-        for pub, sid in ((plex, "plex-1"), (jf, "jellyfin-1")):
+        for pub, sid in ((plex, "plex-1"), (jf, "jellyfin-1"), (emby, "emby-1")):
             assert pub.write.call_args.args == (f"item-{sid}", [INTRO_CH, CREDITS_CH])
         assert out.outcome_key == FileOutcome.PUBLISHED.value
 
@@ -255,9 +250,8 @@ class TestItemIdLookupScope:
             Library("2", "TV Shows", (root,), enabled=previews),
             Library("3", "TV (4K)", (root,), enabled=previews),
         ]
-        publishers = {} if stype is ServerType.EMBY else {sid: ready_publisher()}
-        # No chapters: the evidence search reaches the server's own markers, so Emby (no publisher) is asked too.
-        _run(_ctx(store, reg), media, publishers, probe=_probe())
+        # No chapters: the evidence search reaches the server's own markers.
+        _run(_ctx(store, reg), media, {sid: ready_publisher()}, probe=_probe())
         calls = reg.get(sid).resolve_remote_path_to_item_id.call_args_list
         assert [(c.args, c.kwargs) for c in calls] == [((media,), {"library_ids": ["2", "3"]})]
 
@@ -1115,7 +1109,7 @@ class TestEvidenceAndDecisions:
         assert _rows(out)["plex-1"]["message"] == "No markers found"
         assert out.message == (
             "intro: none (only IntroDB has the intro; an online answer needs a check against the file); "
-            "credits: none (sources disagree: introdb/theintrodb, skipdb)"
+            "credits: none (sources disagree: IntroDB/TheIntroDB, SkipDB)"
         )
         decisions = store.get_decisions(store.get_file(media).id)
         assert decisions[T.INTRO].status is decisions[T.CREDITS].status is DecisionStatus.NO_EVIDENCE
@@ -1175,7 +1169,7 @@ class TestEvidenceAndDecisions:
         else:
             assert (decision.status, decision.reason) == (
                 DecisionStatus.NO_EVIDENCE,
-                "sources disagree: introdb/theintrodb, season_audio",
+                "sources disagree: IntroDB/TheIntroDB, season audio",
             )
             assert T.INTRO not in store.get_markers(store.get_file(media).id)
 
@@ -1271,7 +1265,7 @@ class TestEvidenceAndDecisions:
             decision = store.get_decisions(store.get_file(media).id)[T.INTRO]
             assert (decision.status, decision.reason) == (
                 DecisionStatus.NO_EVIDENCE,
-                "chapters contradicted by agreeing sources: introdb, skipdb",
+                "chapters contradicted by agreeing sources: IntroDB, SkipDB",
             )
             assert (decision.proposed_start_ms, decision.proposed_end_ms) == (0, 95_000)
             assert out.outcome_key == FileOutcome.NO_MARKERS.value
@@ -1351,7 +1345,7 @@ class TestEvidenceAndDecisions:
         assert all(c.calls == [] for c in clients.values())
         assert store.get_decisions(rec.id)[T.INTRO].status is DecisionStatus.DECIDED
         assert plex.write.call_args.args[1] == [locked]
-        assert out.message == "intro 0:05–0:30 (user)"
+        assert out.message == "intro 0:05–0:30 (your edits)"
 
     def test_locked_marker_beats_chapters_and_survives_a_file_change(self, store, media):
         reg = _registry(media, ServerType.PLEX)
@@ -1456,7 +1450,8 @@ class TestOnlineLookups:
 
     def test_ids_are_fetched_from_a_server_at_most_once_per_file(self, store, media):
         reg = _registry(media, ServerType.PLEX, ServerType.JELLYFIN)
-        _run(_ctx(store, reg), media, {"plex-1": ready_publisher()})
+        publishers = {"plex-1": ready_publisher(), "jellyfin-1": ready_publisher("jellyfin_bridge")}
+        _run(_ctx(store, reg), media, publishers)
         assert reg.get("plex-1").get_external_ids.call_count == 1
         assert reg.get("jellyfin-1").get_external_ids.call_count == 1  # plex had nothing, so jellyfin was asked
         reg.get("plex-1").resolve_remote_path_to_item_id.assert_called_once_with(media, library_ids=["1"])
@@ -1729,7 +1724,7 @@ class TestJobWideRefusalsAcrossStages:
             _run(
                 _ctx(store, reg, clients=answered, detectors=(spec,), settings_raw=INTRO_ONLY),
                 media,
-                {},
+                {"plex-1": ready_publisher()},
                 stage="process",
             )
         client = FakeClient(refused)
@@ -1875,7 +1870,12 @@ class TestServerMarkers:
     def test_server_markers_read_from_owner_without_markers_enabled(self, store, media):
         reg = _registry(media, ServerType.PLEX, ServerType.JELLYFIN, ServerType.EMBY)
         reg.configs_by_id["plex-1"].markers.update({"enabled": False})
-        _run(_ctx(store, reg), media, {"jellyfin-1": ready_publisher("jellyfin_bridge")})
+        publishers = {
+            "plex-1": ready_publisher(),
+            "jellyfin-1": ready_publisher("jellyfin_bridge"),
+            "emby-1": ready_publisher("emby_bridge"),
+        }
+        _run(_ctx(store, reg), media, publishers)
         for sid in ("plex-1", "jellyfin-1", "emby-1"):
             # Plex's evidence read is unknown while the item's library hides a type (its own setting off).
             hidden = (
@@ -1948,6 +1948,21 @@ class TestServerMarkers:
         _run(_ctx(store, reg), media, {"plex-1": ready_publisher()})
         assert server.get_markers.call_count == 2
 
+    def test_a_forced_read_that_gets_nothing_usable_says_the_saved_answer_counts(
+        self, store, media, loguru_caplog, every_file_logged
+    ):
+        reg = _registry(media, ServerType.PLEX)
+        server = reg.get("plex-1")
+        server.get_markers.return_value = []
+        _run(_ctx(store, reg), media, {"plex-1": ready_publisher()})
+        server.get_markers.return_value = None
+        loguru_caplog.clear()
+
+        _run(_ctx(store, reg, force=True), media, {"plex-1": ready_publisher()})
+
+        (line,) = [r.getMessage() for r in loguru_caplog.records if "'s own markers" in r.getMessage()]
+        assert "couldn't be used now, using the answer saved " in line
+
     def test_versions_sharing_an_item_never_read_our_own_plex_or_emby_markers_back(self, store, tmp_path):
         # Plex (and Emby) can't tell our rows from their own and show one set per item, so once version B is
         # published, version A must not count those markers as a second source. Jellyfin's reader skips ours itself.
@@ -1973,6 +1988,7 @@ class TestServerMarkers:
         pubs = {
             "plex-1": ready_publisher(),
             "jellyfin-1": ready_publisher("jellyfin_bridge", ("intro", "credits", "recap")),
+            "emby-1": ready_publisher("emby_bridge"),
         }
         out, _ = _run(
             _ctx(store, reg, settings_raw={"detect": {"recap": True}}), version_a, pubs, probe=_probe(CHAPTERS_BOTH)
@@ -4799,7 +4815,7 @@ class TestDecideRulesVersion:
         decision = store.get_decisions(rec.id)[T.INTRO]
         assert (decision.status, decision.reason) == (
             DecisionStatus.NO_EVIDENCE,
-            "sources disagree: introdb/theintrodb, skipdb",
+            "sources disagree: IntroDB/TheIntroDB, SkipDB",
         )
         assert store.get_markers(rec.id) == {}
         assert plex.write.call_args.args == ("item-plex-1", [])  # the SkipDB intro comes off
@@ -6109,24 +6125,18 @@ def test_file_outcome_precedence(statuses, expected):
     assert file_outcome({s.value for s in statuses}) is expected
 
 
-@pytest.mark.parametrize(
-    ("statuses", "expected"),
-    [
-        # A server that hasn't indexed the file (or couldn't confirm Plex Pass) is retried by the job: waiting, whatever
-        # else the file's servers say, short of a failure.
-        ({A}, FileOutcome.WAITING),
-        ({W, A}, FileOutcome.WAITING),
-        ({U, A}, FileOutcome.WAITING),
-        ({N, A}, FileOutcome.WAITING),
-        ({A, F}, FileOutcome.FAILED),
-        # The flag says a waiting row has a retry reason; without a waiting row it changes nothing.
-        ({W}, FileOutcome.PUBLISHED),
-        ({N}, FileOutcome.NO_MARKERS),
-    ],
-)
-def test_file_outcome_when_a_server_waits_with_a_retry_queued(statuses, expected):
-    outcome = file_outcome({s.value for s in statuses}, waiting_to_retry=True)
-    assert outcome is expected
+def test_the_file_result_names_its_sources_as_the_job_log_does():
+    decided = TypeDecision(
+        MarkerType.CREDITS,
+        DecisionStatus.DECIDED,
+        (Marker(MarkerType.CREDITS, 1_250_000, 1_300_000, ("credits_text", "server_markers")),),
+        None,
+        "sources agree",
+    )
+    off = TypeDecision(MarkerType.INTRO, DecisionStatus.DISABLED, (), None, "off")
+    decisions = {mtype: off for mtype in MarkerType} | {MarkerType.CREDITS: decided}
+    text = pipeline._summary(decisions, frozenset({MarkerType.CREDITS}))
+    assert text.endswith("(credit text, server markers)")
 
 
 def test_outcome_keys_are_every_file_outcome_in_order():

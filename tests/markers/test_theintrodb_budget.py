@@ -1,6 +1,5 @@
-"""TheIntroDB's daily budget: series it has no entries for stop being asked, and files its used-up budget refused are
-checked again after the reset (the day's lookups ran out early, most of them on
-talk shows with no entries, and files refused in jobs were never asked again)."""
+"""TheIntroDB's daily budget: series it has no entries for stop being asked, so the day's lookups don't run out early
+on talk shows with no entries."""
 
 from __future__ import annotations
 

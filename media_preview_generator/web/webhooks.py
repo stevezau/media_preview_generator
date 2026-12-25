@@ -22,6 +22,7 @@ from flask import Blueprint, g, jsonify, request
 from loguru import logger
 
 from ..config.limits import SETTING_INT_RANGES
+from ..join_delay import MAX_JOIN_WAIT_S, joined_start_in_s, max_join_wait_s
 from ..processing.retry_queue import retry_policy
 from ..shutdown import is_shutting_down
 from ..utils import normalise_server_path
@@ -50,9 +51,9 @@ _RECENT_DISPATCH_TTL_SECONDS = 600
 # are reported long before the event, well past _RECENT_DISPATCH_TTL_SECONDS.
 _import_file_events: dict[tuple[str, str, str, str], float] = {}
 _IMPORT_FILE_EVENT_TTL_SECONDS = 6 * 3600
-# Default maximum batch age, extended to the longest accepted delay when explicitly longer. Without a cap a
-# steady stream of imports held its batch until the stream stopped (342 files waited 55 minutes in one job).
-_WEBHOOK_BATCH_MAX_WAIT_SECONDS = 600
+# Without a cap a steady stream of imports held its batch until the stream stopped (342 files waited 55 minutes in one
+# job).
+_WEBHOOK_BATCH_MAX_WAIT_SECONDS = MAX_JOIN_WAIT_S
 
 
 def reset_webhook_debounce() -> None:
@@ -1305,8 +1306,8 @@ def _schedule_webhook_job(
                 now_ts = datetime.now(UTC).timestamp()
                 opened_at = now_ts if batch is None else float(batch.get("opened_at", now_ts))
                 elapsed = now_ts - opened_at
-                max_wait = max(_WEBHOOK_BATCH_MAX_WAIT_SECONDS, delay, float(batch.get("max_wait", 0)) if batch else 0)
-                wait_s = min(delay, max(0.0, max_wait - elapsed))
+                max_wait = max_join_wait_s(delay, float(batch.get("max_wait", 0)) if batch else 0)
+                wait_s = joined_start_in_s(delay, waited_s=elapsed, max_wait_s=max_wait)
                 fire_at_ts = now_ts + wait_s
                 fire_at_iso = datetime.fromtimestamp(fire_at_ts, tz=UTC).isoformat()
 

@@ -19,9 +19,9 @@ from media_preview_generator.markers.pipeline import SEASON_CACHE_TTL_S
 from media_preview_generator.markers.season_cache import SeasonCache
 from tests.markers.audio import test_season
 from tests.markers.audio.helpers import INTRO, N_POINTS, Audio, noise
+from tests.markers.audio.season_helpers import season_context
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _run
-from tests.markers.test_season_followups import _season_ctx
 
 show = test_season.show
 EPISODES = 10
@@ -94,7 +94,7 @@ def _check(ctx, path, publishers, **kwargs):
 @pytest.fixture
 def steady_season(store, show):
     paths = show(1, EPISODES)
-    ctx = _season_ctx(store, paths[0])
+    ctx = season_context(store, paths[0])
     ctx.seasons = SeasonCache(ttl_s=SEASON_CACHE_TTL_S)
     publishers = {"plex-1": ready_publisher()}
     with Audio(points=_points):

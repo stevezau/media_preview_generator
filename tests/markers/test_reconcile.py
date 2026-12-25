@@ -344,19 +344,17 @@ class TestFindDrift:
             assert store.get_item_publish_state("jf-1", "x").status == "gone"
             assert store.published_items("jf-1") == []
 
-    @pytest.mark.parametrize("missing", ["publisher", "client"])
-    def test_a_server_without_a_client_or_publisher_is_named_in_a_warning(self, store, media, missing):
+    def test_a_server_without_a_client_is_named_in_a_warning(self, store, media):
         cfg = server_config("plex-1", ServerType.PLEX, root=media.root)
         _published(store, "plex-1", "1", media("a.mkv"))
         registry = _registry(cfg)
-        if missing == "client":
-            registry.servers_by_id["plex-1"] = None
-        with patch.object(reconcile, "publisher_for", return_value=None) as build:
+        registry.servers_by_id["plex-1"] = None
+        with patch.object(reconcile, "publisher_for") as build:
             assert reconcile.find_drift(registry=registry, store=store) == (
                 [],
                 ["Couldn't check PLEX-1: no connection to it"],
             )
-        assert build.call_count == (1 if missing == "publisher" else 0)  # no publisher is built without a client
+        build.assert_not_called()  # no publisher is built without a client
 
     def test_a_drifted_item_with_no_file_here_is_left_out(self, store, media):
         cfg = server_config("plex-1", ServerType.PLEX, root=media.root)
@@ -1272,7 +1270,7 @@ class TestChecksAreUsedOnlyOnceTheirFileRan:
             broken.assert_called_once_with([("plex-1", "7")], listed_at=NOW.isoformat())
             assert world.counters() == ((0, NOW.isoformat()), None)
         assert warnings_in(loguru_caplog) == [
-            "Check servers couldn't count the checks of recheck.mkv: OperationalError"
+            "Check servers couldn't count the checks of recheck.mkv: OperationalError('locked')"
         ]
 
 
@@ -1349,14 +1347,27 @@ class TestQueueing:
             queued = reconcile.run_markers_reconcile()
             assert (queued.job_id, queued.created) == ("r1", True)
 
-    def test_two_calls_at_once_queue_one_job(self, jm):
+    def test_two_calls_at_once_queue_one_job(self, jm, monkeypatch):
         created = []
         entered = threading.Event()
+        lock, second_waits = threading.Lock(), threading.Event()
+
+        class SaysWhenTaken:
+            def __enter__(self):
+                if not lock.acquire(blocking=False):
+                    second_waits.set()
+                    lock.acquire()
+
+            def __exit__(self, *exc):
+                lock.release()
+
+        monkeypatch.setattr(reconcile, "_queue_lock", SaysWhenTaken())
 
         def create(**kwargs):
             entered.set()
             job = MagicMock(id=f"r{len(created)}", kind=JOB_KIND_INTRO_CREDITS, config={"reconcile": True})
-            threading.Event().wait(0.1)  # the second call arrives while the first job is being created
+            # Hold the first job's creation until the second call is waiting for it; without the lock none ever waits.
+            second_waits.wait(2)
             created.append(job)
             jm.get_pending_jobs.return_value = list(created)
             return job

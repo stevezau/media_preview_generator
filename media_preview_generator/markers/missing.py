@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from ..servers.ownership import path_mapping_candidates
+from ..utils import log_swallowed
 from .fs import gone_from_disk
 from .locks import FILE_RUN_LOCKS
 
@@ -138,7 +139,9 @@ def _within(work: Callable[[], None], timeout_s: float) -> None:
         try:
             work()
         except Exception as exc:
-            logger.warning("Couldn't tell whether files are missing from disk: {}: {}", type(exc).__name__, exc)
+            log_swallowed(
+                "WARNING", "Couldn't tell whether files are missing from disk: {}: {}", type(exc).__name__, exc, exc=exc
+            )
 
     worker = threading.Thread(target=run, name="markers-missing-check", daemon=True)
     worker.start()
@@ -166,7 +169,7 @@ def mark_if_missing(store: MarkerStore, rec: FileRecord | None, configs: Sequenc
     try:
         return bool(answer and answer[0]) and store.mark_missing(rec)
     except Exception as exc:
-        logger.warning("Couldn't mark a file missing from disk in markers.db: {}", exc)
+        log_swallowed("WARNING", "Couldn't mark a file missing from disk in markers.db: {}", exc, exc=exc)
         return False
 
 
@@ -240,7 +243,7 @@ def adopt_moved(store: MarkerStore, path: str, size: int, mtime_ns: int) -> File
         # Another run (a sibling's season step) may have given it its row meanwhile.
         return store.get_file(path)
     except Exception as exc:
-        logger.warning("Couldn't look for where {} was moved from in markers.db: {}", path, exc)
+        log_swallowed("WARNING", "Couldn't look for where {} was moved from in markers.db: {}", path, exc, exc=exc)
         return None
 
 

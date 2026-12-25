@@ -1,9 +1,10 @@
 """Plain-words job log lines for Intro & Credits: what each source answered, what was decided and what was sent where.
 
-Every line is its own log record, logged the moment that step happens -- not batched until the file finishes. A
-worker's pickup line names the file and what it's checked for in one line; every line after that for the same file
-starts with its short title and " · ", so lines from several workers (or the checking thread and a worker) can
-interleave in the log and still be read one file at a time (``titled``)::
+Every line is its own log record, logged the moment its step happens, except while the checking thread is only
+re-reading what's stored and asking the online sources: those lines are held (below). A worker's pickup line names the
+file and what it's checked for in one line; every line after that for the same file starts with its short title and
+" · ", so lines from several workers (or the checking thread and a worker) can interleave in the log and still be read
+one file at a time (``titled``)::
 
     GPU Worker 2 (Intel UHD 770) picked up: Accused S04E05, checking intro and credits
     Accused S04E05 · Checking chapters… none
@@ -22,9 +23,10 @@ A file with no worker (everything decided on the checking thread) opens with its
 "Reading … on the GPU/CPU…" line when it starts and its result as its own line when it finishes; a fallback, a retry
 or an error is logged live too, with the reason.
 
-Every file gets the same lines, whatever it did: an unchanged file logs every source's check too -- a source's own
-answer this job didn't ask for again shows the stored answer with "saved <date>" it was last stored (``_saved_note``),
-and a source not read or not asked always says why. Every job starts with ``start_line`` and ends with a totals line
+Lines the checking thread finds are held until the file is read, picked up by a worker, fails or has something to
+report, and are written then, in order; a file that ends with nothing new to send drops them and logs only its "done"
+line, at DEBUG, like an unchanged preview. In a file that logs, a stored answer this job didn't ask for again shows
+"saved <date>" (``_saved_note``), and a source not read or not asked says why. Every job starts with ``start_line`` and ends with a totals line
 (``totals_line``), after every file's lines and summary line.
 """
 
@@ -55,44 +57,22 @@ from .decide import (
     story_chapter_ms,
     took_start_from_text,
 )
-from .external_ids import ids_from_path, is_season_folder
-from .models import SERVER_SOURCES, STALE_SERVER_MARKERS_DETAIL, Marker, MarkerType, Source
+from .external_ids import ids_from_path, show_folder
+from .models import (
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    SOURCE_LABELS,
+    STALE_SERVER_MARKERS_DETAIL,
+    Marker,
+    MarkerType,
+    Source,
+)
 from .outcomes import NOT_IN_LIBRARY, PLEX_PASS_UNKNOWN, FileOutcome, ServerStatus, is_kept_own
 from .sources.online import is_budget_exhausted
 from .store import EvidenceRow
 
-# The names the job summary's "Decided by" counts use (web/static/js/app.js MARKER_SOURCE_NAMES), and how a decision
-# names its sources.
-SOURCE_LABELS: dict[Source, str] = {
-    Source.CHAPTERS: "chapters",
-    Source.THEINTRODB: "TheIntroDB",
-    Source.INTRODB: "IntroDB",
-    Source.SKIPDB: "SkipDB",
-    Source.SEASON_AUDIO: "season audio",
-    Source.SEASON_AUDIO_PREVIOUS: "last season's audio",
-    Source.CREDITS_TEXT: "credit text",
-    Source.SERVER_MARKERS: "server markers",
-    Source.SERVER_MARKERS_IMPORTED: "server markers",
-    Source.USER: "your edits",
-}
-# How a source's own line names it, mid-sentence after "Checking " (a proper noun keeps its own capitals).
-_CHECKING_LABEL: dict[Source, str] = {
-    Source.CHAPTERS: "chapters",
-    Source.THEINTRODB: "TheIntroDB",
-    Source.INTRODB: "IntroDB",
-    Source.SKIPDB: "SkipDB",
-    Source.SEASON_AUDIO: "season audio",
-    Source.SEASON_AUDIO_PREVIOUS: "last season's audio",
-    Source.CREDITS_TEXT: "credit text",
-}
-# The two local detectors that read the file itself for long enough to get their own "Reading … on the GPU/CPU…"
-# start line and a separate result line, rather than one "Checking …" line.
-_READING_LABEL: dict[Source, str] = {
-    Source.CREDITS_TEXT: "credit text",
-    Source.SEASON_AUDIO: "season audio",
-}
 # Sources that describe TV episodes only: a film's block leaves them out (its first line says films get credits only).
-EPISODE_ONLY_SOURCES = frozenset({Source.INTRODB, Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS})
+EPISODE_ONLY_SOURCES = SEASON_AUDIO_SOURCES | {Source.INTRODB}
 # Sources that read the file itself ("not read") rather than being asked ("not asked"), and the types each can answer.
 _READS_FILE: dict[Source, frozenset[MarkerType]] = {
     Source.SEASON_AUDIO: frozenset({MarkerType.INTRO}),
@@ -118,7 +98,7 @@ ASKED_NOW = "asked now"
 # "asked now".
 DROPPED_NOW = "dropped now"
 _SEP = " · "
-# The decision reason of a type a chapter decides alone (``decide._chapter_decision``).
+# The decision reason of a type a chapter decides alone (``decide._decide_from_chapters``).
 _CHAPTER_RULE = "chapters"
 # Release tags and ids in a folder or file name ("{tvdb-275274}", "[imdbid-tt0944947]", "[1080p]").
 _TAG_RE = re.compile(r"[\{\[][^\}\]]*[\}\]]")
@@ -153,6 +133,8 @@ class RunNotes:
         not_asked: Why a source wasn't asked (``ALREADY_DECIDED``, "not read (every server keeps its own credits)").
         server_not_read: Why a server's own markers were never read for this file at all ("this server shows our
             markers"), keyed by server id; consulted only when the file has no evidence row for that server.
+        server_unreadable: The servers (ids) read during this job that gave nothing usable while an answer from the
+            current reader is stored: their line says the saved answer is what counts.
         title: How the log names the file (``file_title``); "" until a stage needs it.
         types: The types the file is checked for, once a stage knew them (the pickup line names them).
         is_episode: Whether the file was checked as a TV episode, once a stage knew it.
@@ -191,6 +173,7 @@ class RunNotes:
     read_failed: dict[Source, str] = field(default_factory=dict)
     not_asked: dict[Source, str] = field(default_factory=dict)
     server_not_read: dict[str, str] = field(default_factory=dict)
+    server_unreadable: set[str] = field(default_factory=set)
     title: str = ""
     types: frozenset[MarkerType] | None = None
     is_episode: bool | None = None
@@ -223,6 +206,15 @@ class RunNotes:
         # A fresh answer, even to a key an earlier stage of this run already logged a line for (``logged_sources``):
         # the line that answer earns isn't held back as a repeat of one that no longer describes it.
         self.logged_sources.discard((source, origin))
+
+    def kept_saved_answer(self, server_id: str) -> None:
+        """Record that a server was read during this job and gave nothing usable, so its saved answer stays.
+
+        Args:
+            server_id: The server.
+        """
+        self.server_unreadable.add(server_id)
+        self.logged_sources.discard((Source.SERVER_MARKERS, server_id))
 
     def dropped_evidence(self, source: Source, origin: str = "") -> None:
         """Record that ``source``'s stored evidence was cleared this job without asking it (``origin``'s server was
@@ -357,9 +349,8 @@ def show_name(canonical_path: str) -> str:
     Returns:
         E.g. ``Rick and Morty (2013)``.
     """
-    folder = os.path.dirname(canonical_path)
-    show_folder = os.path.dirname(folder) if is_season_folder(os.path.basename(folder)) else folder
-    return _clean(os.path.basename(show_folder)) or os.path.basename(show_folder)
+    name = os.path.basename(show_folder(canonical_path))
+    return _clean(name) or name
 
 
 def display_name(canonical_path: str) -> str:
@@ -518,7 +509,8 @@ def done_line(seconds: float | None, *, failed: bool = False, nothing_sent: bool
     return text
 
 
-def _names(sources: Iterable[str], chapter: str = "") -> list[str]:
+def source_names(sources: Iterable[str], chapter: str = "") -> list[str]:
+    """What a decision's sources are called (``Marker.decided_by``), each once; ``chapter`` names the one that decided."""
     names = []
     for source in sources:
         if source == CARRIED_OVER:
@@ -582,7 +574,7 @@ def type_phrase(decision: TypeDecision, chapters: Mapping[MarkerType, Mapping[in
         marker = decision.markers[0]
         decided_by = tuple(dict.fromkeys(source for m in decision.markers for source in m.decided_by))
         chapter = _chapter_of(names_by_type, decision.type, marker.start_ms)
-        names = _names(decided_by, chapter)
+        names = source_names(decided_by, chapter)
         span = f"{mtype} {_spans(decision.markers)}"
         # The chapter a rule moved or overruled no longer starts where the marker does: named when it is the only one.
         overruled = _chapter_of(names_by_type, decision.type, None)
@@ -626,7 +618,7 @@ def _shown(decisions: Mapping[MarkerType, TypeDecision], types: Collection[Marke
     return [
         decisions[mtype]
         for mtype in MarkerType
-        if mtype in decisions and (mtype in types or any(marker.locked for marker in decisions[mtype].markers))
+        if mtype in decisions and (mtype in types or decisions[mtype].is_locked)
     ]
 
 
@@ -833,7 +825,7 @@ def _row_phrase(row: EvidenceRow, chapters: Mapping[MarkerType, Mapping[int, str
         where = where if row.end_ms is None else f"at {where}"
         return (f'"{row.label}" chapter {where}' if row.label else f"{row_type.value} chapter {where}"), ""
     phrase = _typed_span(row_type, start_ms, row.end_ms)
-    if row.source in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS):
+    if row.source in SEASON_AUDIO_SOURCES:
         return phrase, _season_detail(row.source, row.label)
     if row.source is Source.CREDITS_TEXT:
         return phrase, _chapter_check(row.label, start_ms, chapters)
@@ -947,7 +939,7 @@ def source_line(source: Source, view: _SourceView) -> str:
         E.g. ``Checking chapters… "Credits" chapter at 2:00:11–2:03:39``, ``Checking SkipDB… no entry (asked now)`` or
         ``Checking credit text… not read (a chapter named Credits is used as-is)``.
     """
-    label = _CHECKING_LABEL[source]
+    label = SOURCE_LABELS[source]
     notes = view.notes
     if source in view.skipped:
         return f"Checking {label}… skipped ({_skip_reason(label, view.skipped[source])})"
@@ -978,9 +970,9 @@ def reading_line(source: Source, *, on_gpu: bool, device: str = "", node: str = 
         node, ``Reading credit text on lab-gpu/GPU0…`` (the prefix that node's own lines carry).
     """
     if node:
-        return f"Reading {_READING_LABEL[source]} on {node}…"
+        return f"Reading {SOURCE_LABELS[source]} on {node}…"
     where = f"GPU ({device})" if on_gpu and device else ("GPU" if on_gpu else "CPU")
-    return f"Reading {_READING_LABEL[source]} on the {where}…"
+    return f"Reading {SOURCE_LABELS[source]} on the {where}…"
 
 
 def published_first_line() -> str:
@@ -1091,7 +1083,8 @@ def server_source_line(server_id: str, name: str, view: _SourceView, server_deta
 
     Returns:
         E.g. ``Checking Plex's own markers… none (asked now)``, ``Checking Plex's own markers… not read (this server
-        shows our markers)`` or ``Checking Plex's imported markers… intro 0:41–1:12 (saved 2026-09-25)``.
+        shows our markers)``, ``Checking Plex's imported markers… intro 0:41–1:12 (saved 2026-09-25)`` or ``… (couldn't
+        be used now, using the answer saved 2026-09-25)``.
     """
     own = [r for r in view.rows if r.source in SERVER_SOURCES and r.origin == server_id]
     if not own:
@@ -1104,6 +1097,9 @@ def server_source_line(server_id: str, name: str, view: _SourceView, server_deta
         extras = [ASKED_NOW]
     elif key in view.notes.dropped:
         extras = [DROPPED_NOW]
+    elif server_id in view.notes.server_unreadable:
+        # Not only a read error: the markers can also be another cut's.
+        extras = [f"couldn't be used now, using the answer {_saved_note(own)}"]
     else:
         extras = [_saved_note(own)]
     unusable = next((server_details[r.detail] for r in own if r.detail in server_details), None)

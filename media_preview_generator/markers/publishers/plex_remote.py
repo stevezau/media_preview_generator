@@ -890,7 +890,7 @@ def saved_server_node_id(server_id: str) -> str | None:
 
     for entry in get_settings_manager().get("media_servers") or []:
         if isinstance(entry, dict) and str(entry.get("id") or "") == server_id:
-            return node_in_use(load_server(entry.get("markers"), str(entry.get("type") or "").strip().lower()))
+            return node_in_use(load_server(entry.get("markers"), str(entry.get("type") or "")))
     return None
 
 

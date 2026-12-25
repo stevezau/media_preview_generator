@@ -64,7 +64,7 @@ pytestmark = pytest.mark.usefixtures("plex_holds_the_database")
 
 def _plex_item(tmp_path, *, plex_own_intro=True, redetect="keep_plex"):
     folder = tmp_path / "Plex Media Server"
-    db = _make_db(folder, journal_mode="delete")
+    db = _make_db(folder)
     if plex_own_intro:
         _insert_taggings(db, (7, 563, 0, "intro", *PLEX_OWN_INTRO_ROW, INTRO_ROW_EXTRA))
     return db, _plex_publisher(tmp_path, folder, redetect=redetect)
@@ -126,7 +126,7 @@ class TestPlexPublisher:
     ):
         # The override must name only what it really took off Plex: rows that already serve the locked times are ours.
         folder = tmp_path / "Plex Media Server"
-        db = _make_db(folder, journal_mode="delete")
+        db = _make_db(folder)
         _insert_taggings(db, (7, 563, 0, "intro", 11_000, 37_000, INTRO_ROW_EXTRA))
         _set_intro_key(db)
         pub = _plex_publisher(tmp_path, folder, redetect="keep_plex")
@@ -140,7 +140,7 @@ class TestPlexPublisher:
 
     def test_only_the_locked_type_is_taken_back_while_the_other_stays_plexs(self, tmp_path):
         folder = tmp_path / "Plex Media Server"
-        db = _make_db(folder, journal_mode="delete")
+        db = _make_db(folder)
         _insert_taggings(
             db,
             (7, 563, 0, "intro", *PLEX_OWN_INTRO_ROW, INTRO_ROW_EXTRA),
@@ -162,7 +162,7 @@ class TestPlexPublisher:
             '{"MediaPartMarkersArray":{"attributeName":"credits","version":4,'
             '"MediaPartMarker":[{"startTimeOffset":1297000,"endTimeOffset":1322000}]}}'
         )
-        db = _make_db(folder, parts=((PLEX_PATH, encode_extra_data({"pv:credits": stale_key})),), journal_mode="delete")
+        db = _make_db(folder, parts=((PLEX_PATH, encode_extra_data({"pv:credits": stale_key})),))
         _insert_taggings(db, (7, 563, 0, "credits", 1_297_000, DUR + 2_000, CREDITS_ROW_EXTRA))
         unlocked = _plex_publisher(tmp_path, folder, redetect="keep_plex")
         before = _rows(db, "SELECT time_offset, end_time_offset, extra_data FROM taggings")
@@ -192,7 +192,7 @@ class TestPlexPublisher:
         # keep its own rows.
         other = "/data/tv/S01E01 - 2160p.mkv"
         folder = tmp_path / "Plex Media Server"
-        db = _make_db(folder, parts=((PLEX_PATH, None), (other, None)), journal_mode="delete")
+        db = _make_db(folder, parts=((PLEX_PATH, None), (other, None)))
         nearly = Marker(T.INTRO, 11_900, 37_900, ("chapters",))
         pub = _plex_publisher(
             tmp_path, folder, redetect="keep_plex", sibling_markers=lambda p: {T.INTRO: nearly} if p == other else None
@@ -216,7 +216,7 @@ class TestPlexPublisher:
         # Discarding it reported the row ``unchanged`` and never set a new publish basis, so every later run repeated
         # the same silent no-op.
         folder = tmp_path / "Plex Media Server"
-        db = _make_db(folder, parts=((PLEX_PATH, None),), journal_mode="delete")
+        db = _make_db(folder, parts=((PLEX_PATH, None),))
         pub = _plex_publisher(tmp_path, folder, redetect="keep_plex")
         item_row = _write_one(pub, [INTRO], path=PLEX_PATH)
         nudged = replace(INTRO, end_ms=37_500, decided_by=(Source.USER.value,), locked=True)
@@ -476,7 +476,7 @@ def _settings():
 def _publish_now(monkeypatch, store, media, registry, publishers):
     monkeypatch.setattr(pipeline, "get_marker_store", lambda: store)
     monkeypatch.setattr(pipeline, "get_global_settings", _settings)
-    with patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers.get(cfg.id)):
+    with patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers[cfg.id]):
         return pipeline.publish_now(media, registry=registry, live_config=registry.get_config)
 
 
@@ -688,7 +688,7 @@ class TestPublishNowBoundsPlexsDatabaseWait:
         from media_preview_generator.markers.publishers.factory import publisher_for
 
         folder = tmp_path / "Plex Media Server"
-        _make_db(folder, journal_mode="delete")
+        _make_db(folder)
         cfg = server_config("plex-1", ServerType.PLEX, root="/")
         cfg.output = {"plex_config_folder": str(folder)}
 
