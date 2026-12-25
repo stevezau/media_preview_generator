@@ -235,50 +235,44 @@ class TestTurnedOffAfterTheDatabaseWasOpened:
         monkeypatch.setattr("requests.Session.get", sent)
         return sent
 
-    TURNED = [pytest.param({"enabled": False}, AGENT_DISABLED, id="turned-off")]
-
-    @pytest.mark.parametrize(("change", "refused"), TURNED)
-    def test_markers(self, node, nothing_sent, change, refused):
+    def test_markers(self, node, nothing_sent):
         node(enabled=True)
         db = plex_database(load_server(MARKERS, "plex"), path_provider=lambda: "/local/db", label="Home")
-        node(**change)
+        node(enabled=False)
         report = db.file_checks(deadline=1e12)
-        assert report.state is Capability.AGENT_UNAVAILABLE and report.message.startswith(MESSAGES[refused])
-        assert report.details["agent"]["state"] == refused
+        assert report.state is Capability.AGENT_UNAVAILABLE and report.message.startswith(MESSAGES[AGENT_DISABLED])
+        assert report.details["agent"]["state"] == AGENT_DISABLED
         nothing_sent.assert_not_called()
 
-    @pytest.mark.parametrize(("change", "refused"), TURNED)
-    def test_chapters(self, node, nothing_sent, monkeypatch, change, refused):
+    def test_chapters(self, node, nothing_sent, monkeypatch):
         node(enabled=True)
         monkeypatch.setattr(plex_chapters, "_server_identity", lambda server, plex, reuse_recent: ("machine", "1.43"))
         backend, *_ = plex_chapters._context(MagicMock(), SimpleNamespace(markers=MARKERS, output={}))
-        node(**change)
+        node(enabled=False)
         with pytest.raises(AgentError) as caught:
             backend.post("/v1/chapters/write", {}, timeout=1)
-        assert str(caught.value).startswith(MESSAGES[refused])
+        assert str(caught.value).startswith(MESSAGES[AGENT_DISABLED])
         nothing_sent.assert_not_called()
 
-    @pytest.mark.parametrize(("change", "refused"), TURNED)
-    def test_loudness(self, node, nothing_sent, tmp_path, change, refused):
+    def test_loudness(self, node, nothing_sent, tmp_path):
         node(enabled=True)
         server = MagicMock()
         server._connect.return_value.query.return_value = Element(
             "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
         )
         db = create_loudness_db(_cfg(tmp_path), server)
-        node(**change)
+        node(enabled=False)
         with pytest.raises(PublishError) as caught:
             loudness_db.write_stream(db, 11, FIELDS, deadline=time.monotonic() + 5)
-        assert str(caught.value).startswith(MESSAGES[refused])
+        assert str(caught.value).startswith(MESSAGES[AGENT_DISABLED])
         assert caught.value.state is Capability.AGENT_UNAVAILABLE
         nothing_sent.assert_not_called()
 
-    @pytest.mark.parametrize(("change", "refused"), TURNED)
-    def test_library_health(self, node, nothing_sent, tmp_path, change, refused):
+    def test_library_health(self, node, nothing_sent, tmp_path):
         node(enabled=True)
         db = health_plex._open_db(_cfg(tmp_path))
-        node(**change)
-        assert health_plex._node_refusal(db).startswith(MESSAGES[refused])
+        node(enabled=False)
+        assert health_plex._node_refusal(db).startswith(MESSAGES[AGENT_DISABLED])
         nothing_sent.assert_not_called()
 
     def test_turned_back_on_it_is_used_again(self, node, nothing_sent):

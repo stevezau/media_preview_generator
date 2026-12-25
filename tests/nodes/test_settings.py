@@ -116,10 +116,10 @@ class TestValidateNode:
             "nuc\rforged",
             "a\x00b",
             "a\tb",
-            "nuc forged",
+            "nuc\u2028forged",
             "nuc\x85forged",
-            "‮edon",
-            "nuc​",
+            "\u202eedon",
+            "nuc\u200b",
         ],
         ids=["newline", "carriage-return", "nul", "tab", "line-separator", "next-line", "rtl-override", "zero-width"],
     )
@@ -128,7 +128,7 @@ class TestValidateNode:
         record, err = ns.validate_node(_post(name=name), existing=None, others=[])
         assert record is None and err == "The node's name can't have line breaks, tabs or hidden characters"
 
-    @pytest.mark.parametrize("name", ["́", "　́"], ids=["combining-mark", "wide-space-and-mark"])
+    @pytest.mark.parametrize("name", ["\u0301", "\u3000\u0301"], ids=["combining-mark", "wide-space-and-mark"])
     def test_a_name_with_nothing_to_see_is_refused(self, name):
         record, err = ns.validate_node(_post(name=name), existing=None, others=[])
         assert record is None and err == "Give the node a name"
@@ -141,7 +141,7 @@ class TestValidateNode:
     @pytest.mark.parametrize(
         ("taken", "typed"),
         [
-            ("Café", "Café"),
+            ("Café", "Cafe\u0301"),
             ("nuc", "ＮＵＣ"),
             ("Straße", "STRASSE"),
             ("nuc 1", "nuc  1"),
@@ -392,7 +392,7 @@ class TestSettingsManagerNodes:
         sm.update_nodes([{**sm.nodes[0], "url": "http://nuc.lan:9494"}])  # an address can be entered again
 
     @pytest.mark.parametrize("hand_written", [9494, None, "missing"], ids=["number", "null", "missing"])
-    def test_a_hand_written_key_that_isnt_text_is_cleared(self, tmp_path, hand_written, monkeypatch):
+    def test_a_hand_written_key_that_isnt_text_is_cleared(self, tmp_path, hand_written):
         """Read as it was, asking the node for its log failed with an error page."""
         first, _ = ns.validate_node(_post(), existing=None, others=[])
         record = {**first, "key": hand_written}
@@ -446,14 +446,14 @@ class TestSettingsManagerNodes:
     def test_the_id_the_node_reports_is_still_recorded_on_a_bad_record_written_by_hand(self, tmp_path):
         """Without it a Plex database node's requests never name the saved id, so another machine at the address
         isn't refused."""
-        bad = {"id": "bad1", "node_uid": None, "name": "nas‏", "url": "http://nas:9494", "key": "k" * 24}
+        bad = {"id": "bad1", "node_uid": None, "name": "nas\u200f", "url": "http://nas:9494", "key": "k" * 24}
         (tmp_path / "settings.json").write_text(json.dumps({"nodes": [bad]}))
         sm = SettingsManager(str(tmp_path))
 
         sm.update_nodes([{**bad, "node_uid": "uid-from-node"}])
 
         assert sm.nodes == [{**bad, "node_uid": "uid-from-node"}]
-        with pytest.raises(ValueError, match=r"^nas‏: "):
+        with pytest.raises(ValueError, match=r"^nas\u200f: "):
             sm.update_nodes([{**bad, "node_uid": "uid-2", "url": "http://nas2:9494"}])
 
     def test_an_invalid_list_is_refused_and_nothing_is_saved(self, tmp_path):
