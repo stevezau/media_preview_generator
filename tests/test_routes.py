@@ -16,6 +16,7 @@ import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.config import normalize_path_mappings
+from media_preview_generator.job_kinds import JOB_KINDS
 from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
@@ -1293,7 +1294,7 @@ class TestJobsAPI:
         assert data["log_cleared_by_retention"] is True
         assert data["logs"] == ["Log file was cleared due to log retention policy."]
 
-    @pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
+    @pytest.mark.parametrize("kind", JOB_KINDS)
     def test_pause_resume_job_matrix_by_kind(self, client, kind):
         """Every job kind has an independent manual pause."""
         from media_preview_generator.web.jobs import get_job_manager
@@ -2954,7 +2955,20 @@ class TestSchedulesAPI:
 class TestSystemAPI:
     """Test /api/system/* endpoints."""
 
-    @pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
+    @pytest.fixture(autouse=True)
+    def _fresh_server_status_cache(self):
+        """The media-server status is cached in the module for 30 seconds, across tests."""
+        from media_preview_generator.web.routes import api_system
+
+        def reset():
+            with api_system._media_server_status_lock:
+                api_system._media_server_status_cache.update(result=None, fetched_at=0.0)
+
+        reset()
+        yield
+        reset()
+
+    @pytest.mark.parametrize("kind", JOB_KINDS)
     def test_pending_status_matches_visible_stats_with_retry_children(self, client, kind):
         """Retry attempts belong to their visible head, while active work still appears in system status."""
         from media_preview_generator.web.jobs import get_job_manager
@@ -3042,17 +3056,8 @@ class TestSystemAPI:
         assert ("config_warning" in body) is not on_node
 
     def test_media_servers_status_empty_when_unconfigured(self, client):
-        from media_preview_generator.web.routes import api_system as _api_system
+        resp = client.get("/api/system/media-servers", headers=_api_headers())
 
-        with _api_system._media_server_status_lock:
-            _api_system._media_server_status_cache["result"] = None
-            _api_system._media_server_status_cache["fetched_at"] = 0.0
-
-        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_get_sm:
-            sm = MagicMock()
-            sm.get.return_value = []
-            mock_get_sm.return_value = sm
-            resp = client.get("/api/system/media-servers", headers=_api_headers())
         assert resp.status_code == 200
         body = resp.get_json()
         assert body["servers"] == []
@@ -3060,46 +3065,36 @@ class TestSystemAPI:
         assert body["ttl"] == 30
 
     def test_media_servers_status_summarises_each_entry(self, client):
-        from media_preview_generator.web.routes import api_system as _api_system
+        from media_preview_generator.servers import ConnectionResult
+        from media_preview_generator.web.settings_manager import get_settings_manager
 
-        with _api_system._media_server_status_lock:
-            _api_system._media_server_status_cache["result"] = None
-            _api_system._media_server_status_cache["fetched_at"] = 0.0
-
-        entries = [
-            {
-                "id": "p1",
-                "name": "Home Plex",
-                "type": "plex",
-                "url": "http://plex:32400",
-                "enabled": True,
-                "auth": {"method": "token", "token": "abc"},
-            },
-            {
-                "id": "e1",
-                "name": "Living Room Emby",
-                "type": "emby",
-                "url": "http://emby:8096",
-                "enabled": False,
-                "auth": {"method": "api_key", "api_key": "k"},
-            },
-        ]
-
-        ok = MagicMock(ok=True, server_id="srv-uuid-1", error=None)
+        get_settings_manager().set(
+            "media_servers",
+            [
+                {
+                    "id": "p1",
+                    "name": "Home Plex",
+                    "type": "plex",
+                    "url": "http://plex:32400",
+                    "enabled": True,
+                    "auth": {"method": "token", "token": "abc"},
+                },
+                {
+                    "id": "e1",
+                    "name": "Living Room Emby",
+                    "type": "emby",
+                    "url": "http://emby:8096",
+                    "enabled": False,
+                    "auth": {"method": "api_key", "api_key": "k"},
+                },
+            ],
+        )
         live = MagicMock()
-        live.test_connection.return_value = ok
+        live.test_connection.return_value = ConnectionResult(ok=True, server_id="srv-uuid-1")
 
-        with (
-            patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_get_sm,
-            patch(
-                "media_preview_generator.web.routes.api_servers._instantiate_for_probe",
-                return_value=live,
-            ),
-        ):
-            sm = MagicMock()
-            sm.get.return_value = entries
-            mock_get_sm.return_value = sm
+        with patch("media_preview_generator.web.routes.api_servers._instantiate_for_probe", return_value=live):
             resp = client.get("/api/system/media-servers", headers=_api_headers())
+
         assert resp.status_code == 200
         body = resp.get_json()
         assert len(body["servers"]) == 2
@@ -3112,48 +3107,26 @@ class TestSystemAPI:
         live.test_connection.assert_called_once()
 
     def test_media_servers_status_uses_30s_cache(self, client):
-        from media_preview_generator.web.routes import api_system as _api_system
+        from media_preview_generator.web.routes import api_system
 
-        with _api_system._media_server_status_lock:
-            _api_system._media_server_status_cache["result"] = [
-                {"id": "p1", "status": "connected", "name": "X", "type": "plex"}
-            ]
-            _api_system._media_server_status_cache["fetched_at"] = time.time()
+        with api_system._media_server_status_lock:
+            api_system._media_server_status_cache.update(
+                result=[{"id": "p1", "status": "connected", "name": "X", "type": "plex"}], fetched_at=time.time()
+            )
 
-        try:
-            resp = client.get("/api/system/media-servers", headers=_api_headers())
-            body = resp.get_json()
-            assert body["cached"] is True
-            assert body["servers"][0]["id"] == "p1"
-        finally:
-            with _api_system._media_server_status_lock:
-                _api_system._media_server_status_cache["result"] = None
-                _api_system._media_server_status_cache["fetched_at"] = 0.0
+        body = client.get("/api/system/media-servers", headers=_api_headers()).get_json()
+
+        assert body["cached"] is True
+        assert body["servers"][0]["id"] == "p1"
 
     def test_media_servers_status_classifies_401_as_unauthorised(self, client):
-        """ConnectionResult uses .message (not .error). The unauthorised
-        classification used to read result.error which doesn't exist on the
-        dataclass, so every auth failure was silently bucketed as
-        'unreachable' — masking misconfig in the dashboard badge."""
+        """The reason is in ``ConnectionResult.message``; a rejected token must not read as "unreachable"."""
         from media_preview_generator.servers import ConnectionResult
-        from media_preview_generator.web.routes import api_system as _api_system
+        from media_preview_generator.web.settings_manager import get_settings_manager
 
-        with _api_system._media_server_status_lock:
-            _api_system._media_server_status_cache["result"] = None
-            _api_system._media_server_status_cache["fetched_at"] = 0.0
-
-        live = MagicMock()
-        live.test_connection.return_value = ConnectionResult(ok=False, message="HTTP 401 Unauthorized — token rejected")
-
-        with (
-            patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_get_sm,
-            patch(
-                "media_preview_generator.web.routes.api_servers._instantiate_for_probe",
-                return_value=live,
-            ),
-        ):
-            sm = MagicMock()
-            sm.get.return_value = [
+        get_settings_manager().set(
+            "media_servers",
+            [
                 {
                     "id": "e1",
                     "name": "Emby",
@@ -3162,11 +3135,15 @@ class TestSystemAPI:
                     "enabled": True,
                     "auth": {"method": "api_key", "api_key": "bad"},
                 }
-            ]
-            mock_get_sm.return_value = sm
+            ],
+        )
+        live = MagicMock()
+        live.test_connection.return_value = ConnectionResult(ok=False, message="HTTP 401 Unauthorized — token rejected")
+
+        with patch("media_preview_generator.web.routes.api_servers._instantiate_for_probe", return_value=live):
             resp = client.get("/api/system/media-servers", headers=_api_headers())
-        body = resp.get_json()
-        row = body["servers"][0]
+
+        row = resp.get_json()["servers"][0]
         assert row["status"] == "unauthorised", row
         assert "401" in row["error"]
 
@@ -3523,7 +3500,7 @@ class TestSchedulesCRUD:
         assert resp.status_code == 404
 
     @pytest.mark.real_job_async
-    def test_run_now(self, client):
+    def test_run_now(self, client, monkeypatch):
         create_resp = client.post(
             "/api/schedules",
             headers=_api_headers(),
@@ -3545,7 +3522,7 @@ class TestSchedulesCRUD:
         def fake_run_job(**kwargs):
             called.append(kwargs)
 
-        sm.run_job_callback = fake_run_job
+        monkeypatch.setattr(sm, "run_job_callback", fake_run_job)
 
         resp = client.post(f"/api/schedules/{schedule_id}/run", headers=_api_headers())
         assert resp.status_code == 200
@@ -3562,14 +3539,14 @@ class TestSchedulesCRUD:
         after = client.get(f"/api/schedules/{schedule_id}", headers=_api_headers()).get_json()
         assert after["last_run"] is not None, after
 
-    def test_run_now_reports_paused_when_processing_is_paused(self, client):
+    def test_run_now_reports_paused_when_processing_is_paused(self, client, monkeypatch):
         schedule_id = client.post(
             "/api/schedules", headers=_api_headers(), json={"name": "Held", "cron_expression": "0 0 * * *"}
         ).get_json()["id"]
         from media_preview_generator.web.scheduler import get_schedule_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        get_schedule_manager().run_job_callback = lambda **kwargs: None
+        monkeypatch.setattr(get_schedule_manager(), "run_job_callback", lambda **kwargs: None)
         get_settings_manager().processing_paused = True
 
         body = client.post(f"/api/schedules/{schedule_id}/run", headers=_api_headers()).get_json()
@@ -3588,7 +3565,19 @@ class TestSchedulesCRUD:
 class TestReprocessJob:
     """Test /api/jobs/<id>/reprocess endpoint."""
 
-    @pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
+    @pytest.fixture(autouse=True)
+    def _no_job_left_in_flight(self):
+        """A runner with its thread mocked out never takes its job off the in-flight list."""
+        from media_preview_generator.markers import job_runner as marker_runner
+        from media_preview_generator.web.routes import job_runner as preview_runner
+
+        runners = (preview_runner, marker_runner, audio_runner)
+        before = [set(runner._inflight_jobs) for runner in runners]
+        yield
+        for runner, jobs in zip(runners, before, strict=True):
+            runner._inflight_jobs.intersection_update(jobs)
+
+    @pytest.mark.parametrize("kind", JOB_KINDS)
     @pytest.mark.parametrize("outcome", ["completed", "exhausted"])
     def test_explicit_head_rerun_dispatches_new_job_while_generic_resume_skips_head(self, client, kind, outcome):
         from media_preview_generator.markers import job_runner as marker_runner
@@ -3614,10 +3603,10 @@ class TestReprocessJob:
         with (
             patch.object(preview_runner, "threading") as previews,
             patch.object(marker_runner, "threading") as markers,
-            patch.object(audio_runner, "threading") as loudness,
+            patch.object(audio_runner, "threading") as audio,
         ):
             preview_runner.resume_running_and_drain_pending()
-            for runner in (previews, markers, loudness):
+            for runner in (previews, markers, audio):
                 runner.Thread.assert_not_called()
             jm.complete_job(child.id)
             jm.upsert_retry_chain_job(**chain, outcome=outcome)
@@ -3629,15 +3618,15 @@ class TestReprocessJob:
             assert new_job.kind == kind
             assert new_job.config["file_paths"] == ["/test/original.mkv"]
             assert "is_retry_chain" not in new_job.config
-            expected = {"previews": previews, "intro_credits": markers, "loudness": loudness}[kind]
+            expected = {"previews": previews, "intro_credits": markers, "loudness": audio, "voice": audio}[kind]
             expected.Thread.assert_called_once()
             expected.Thread.return_value.start.assert_called_once()
-            for runner in (previews, markers, loudness):
+            for runner in (previews, markers, audio):
                 if runner is not expected:
                     runner.Thread.assert_not_called()
-        preview_runner._inflight_jobs.discard(new_id)
-        marker_runner._inflight_jobs.discard(new_id)
-        audio_runner._inflight_jobs.discard(new_id)
+            # Loudness and voice share one runner; only the thread's name tells them apart.
+            if kind != "previews":
+                assert expected.Thread.call_args.kwargs["name"] == f"run_job_{kind}_{new_id}"
 
     def test_reprocess_completed_job(self, client):
         """Re-run of a chain that gave up keeps the files and drops every key of the retry chain."""
@@ -3784,7 +3773,7 @@ class TestReprocessJob:
             f"(inherited is_retry_chain → stuck-RUNNING bug, issue #242)"
         )
 
-    @pytest.mark.parametrize("kind", ["previews", "intro_credits"])
+    @pytest.mark.parametrize("kind", JOB_KINDS)
     def test_reprocess_keeps_the_job_kind(self, client, kind):
         from media_preview_generator.web.jobs import get_job_manager
 
