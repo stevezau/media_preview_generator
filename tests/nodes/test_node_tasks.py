@@ -8,6 +8,7 @@ import os
 import shutil
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from loguru import logger
@@ -15,6 +16,7 @@ from loguru import logger
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.protocol import OpError
 from media_preview_generator.nodes.server import tasks
+from tests.markers.fakes import SettableClock
 
 WAIT_S = 10.0
 
@@ -48,6 +50,14 @@ def make_table(tmp_path):
     yield make
     for table in made:
         table.close()
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The task table's clock, moved by the test. Only its module's ``time``: ``_until`` keeps the real one."""
+    now = SettableClock(1000.0)
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=now, sleep=time.sleep))
+    return now
 
 
 def _spec(media, op: str = "test.op", **extra) -> dict:
@@ -176,12 +186,27 @@ class TestStatuses:
 
         _until(lambda: rechecks == [1])
 
-    def test_other_failures_dont_recheck_gpus(self, make_table, media):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            RuntimeError("boom"),
+            OpError(protocol.KIND_FAILED, "damaged file"),
+            OpError(protocol.KIND_CODEC_NOT_SUPPORTED, "no hevc"),
+        ],
+        ids=["exception", "failed", "codec"],
+    )
+    def test_other_failures_dont_recheck_gpus(self, make_table, media, error):
         rechecks = []
-        table = make_table({"test.op": lambda *a: {}}, on_gpu_failed=lambda: rechecks.append(1))
 
-        _finished(table, table.start(_spec(media)))
+        def op(ctx, node_path, params):
+            raise error
 
+        table = make_table({"test.op": op}, on_gpu_failed=lambda: rechecks.append(1))
+        task_id = table.start(_spec(media))
+
+        assert _finished(table, task_id)["status"] == protocol.STATUS_FAILED
+        # The re-check is asked for after the status turns readable: wait for the task's thread to end.
+        table.get(task_id).thread.join(WAIT_S)
         assert rechecks == []
 
 
@@ -742,28 +767,38 @@ class TestExpiry:
 
         _until(lambda: seen.get("cancelled") and not os.path.exists(seen["temp"]))
 
-    def test_polling_keeps_a_running_task_alive(self, make_table, media):
+    def test_polling_keeps_a_running_task_alive(self, make_table, media, clock):
         release = threading.Event()
 
         def op(ctx, node_path, params):
             release.wait(WAIT_S)
             return {}
 
-        table = make_table({"test.op": op}, unpolled_expiry_s=0.3)
+        table = make_table({"test.op": op}, unpolled_expiry_s=30)
         task_id = table.start(_spec(media))
-        for _ in range(10):
+        for _ in range(3):
+            clock.now += 20
+            table.reap()
             assert table.poll(task_id) is not None
-            time.sleep(0.1)
         release.set()
 
         assert _finished(table, task_id)["status"] == protocol.STATUS_DONE
 
-    def test_finished_task_kept_until_its_keep_time_after_the_last_poll(self, make_table, media):
-        table = make_table({"test.op": lambda ctx, p, q: {"temp": ctx.temp_dir}}, finished_keep_s=0.3)
+    def test_finished_task_kept_until_its_keep_time_after_the_last_poll(self, make_table, media, clock):
+        table = make_table({"test.op": lambda ctx, p, q: {"temp": ctx.temp_dir}}, finished_keep_s=30)
         task_id = table.start(_spec(media))
         temp = _finished(table, task_id)["result"]["temp"]
 
-        # Expiry drops the task from the table first and removes its temp dir just after, so wait for both.
+        clock.now += 29
+        table.reap()
+        assert table.poll(task_id) is not None
+        clock.now += 29  # past the keep time since it finished, not since that poll
+        table.reap()
+        assert task_id in table and os.path.isdir(temp)
+
+        clock.now += 2
+        table.reap()
+        # The reaper thread may have dropped it first and still be removing its folder.
         _until(lambda: task_id not in table and not os.path.exists(temp))
 
     def test_delete_removes_at_once(self, make_table, media):
@@ -918,8 +953,8 @@ class TestStopping:
                 table.poll(task_id)
 
         poller = threading.Thread(target=app_polls_later)
-        poller.start()
         started = time.monotonic()
+        poller.start()
         table.wait_until_told(timeout_s=5)
         waited = time.monotonic() - started
         poller.join(5)
