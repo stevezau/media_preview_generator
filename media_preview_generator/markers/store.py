@@ -3480,7 +3480,8 @@ class MarkerStore:
             server_ids: The servers to look at.
 
         Returns:
-            ``(canonical_path, server_id)`` pairs, sorted by path then server.
+            ``(canonical_path, server_id)`` pairs, the longest untried first (every attempt rewrites the publish row,
+            a skipped one too), then by path and server.
         """
         ids = sorted(set(server_ids))
         if not ids:
@@ -3491,7 +3492,7 @@ class MarkerStore:
                 "SELECT DISTINCT f.canonical_path, p.server_id FROM markers m "
                 "JOIN files f ON f.id = m.file_id JOIN publish_state p ON p.file_id = m.file_id "
                 f"WHERE m.locked=1 AND p.status IN ('failed','skipped') AND p.server_id IN ({marks}) "
-                "AND f.missing_since IS NULL ORDER BY f.canonical_path, p.server_id",
+                "AND f.missing_since IS NULL ORDER BY p.updated_at, f.canonical_path, p.server_id",
                 ids,
             ).fetchall()
         return [(r["canonical_path"], r["server_id"]) for r in rows]

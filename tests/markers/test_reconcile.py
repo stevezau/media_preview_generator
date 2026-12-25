@@ -787,9 +787,9 @@ class TestCheckServersListing:
         assert find.call_args.kwargs["capability"] is capability
         assert find.call_args.kwargs["progress_callback"] is progress
         assert find.call_args.kwargs["cancel_check"]() is False
-        # Failed items' files count against the run's files (drifted e1, e2), then e3 does.
-        retry.assert_called_once_with(registry="reg", store=store, limit=500 - 2, now=NOW)
-        ask.assert_called_once_with(registry="reg", store=store, limit=500 - 3, now=NOW)
+        # Each list may fill the run by itself; the run shares its places out afterwards.
+        retry.assert_called_once_with(registry="reg", store=store, limit=500, now=NOW)
+        ask.assert_called_once_with(registry="reg", store=store, limit=500, now=NOW)
         # What each file is checked for, used once it ran (CheckServersListing.count_checked).
         assert listing.rechecks == {"/tv/S 1/b.mkv": frozenset({"jf-1"}), "/tv/S/e2.mkv": frozenset({"jf-1"})}
         assert listing.retries == {path: frozenset({("plex-1", "9")}) for path in ("/tv/S/e3.mkv", "/tv/S/e1.mkv")}
@@ -805,23 +805,58 @@ class TestCheckServersListing:
             rechecks=["/tv/S/e4.mkv"],
         )
         assert [i.canonical_path for i in listing.items] == [f"/tv/S/e{n}.mkv" for n in (2, 3, 4, 5)]
-        self.locked_files.assert_called_once_with(registry="reg", store=store, limit=reconcile.UNDELIVERED_LOCKS_MAX)
-        retry.assert_called_once_with(registry="reg", store=store, limit=500 - 2, now=NOW)
-        ask.assert_called_once_with(registry="reg", store=store, limit=500 - 3, now=NOW)
+        self.locked_files.assert_called_once_with(registry="reg", store=store, limit=500)
         # Nothing is counted for them: they are due again on every run until a server has them.
         assert "/tv/S/e5.mkv" not in listing.retries and "/tv/S/e5.mkv" not in listing.rechecks
 
     @pytest.mark.parametrize(
-        ("max_files", "drifted", "room_for_locks"),
-        [(500, 0, 100), (500, 450, 50), (150, 0, 100), (80, 0, 80)],
-        ids=["a full run", "drift takes most of it", "a small run", "a run smaller than the cap"],
+        ("max_files", "waiting", "taken"),
+        [
+            # waiting and taken: drifted, locked, failed, asked again
+            (500, (600, 200, 200, 200), (200, 100, 100, 100)),  # every list longer than its share
+            (500, (500, 200, 200, 200), (200, 100, 100, 100)),  # no jump between 500 and 501 drifted files
+            (500, (501, 0, 0, 200), (400, 0, 0, 100)),
+            (500, (30, 600, 600, 600), (30, 270, 100, 100)),  # drift's unused places go to locks first
+            (500, (0, 20, 600, 600), (0, 20, 380, 100)),
+            (500, (0, 0, 0, 600), (0, 0, 0, 500)),
+            (80, (600, 200, 200, 200), (20, 20, 20, 20)),  # a small run keeps a place for every list
+        ],
+        ids=["all-full", "500-drifted", "501-drifted", "little-drift", "few-locks", "rechecks-only", "small-run"],
     )
-    def test_locked_edits_a_server_missed_are_capped_so_they_cannot_crowd_out_the_other_lists(
-        self, store, max_files, drifted, room_for_locks
-    ):
-        drifts = [reconcile.Drift("plex-1", str(n), Shown.REPLACED, (f"/tv/S/d{n}.mkv",)) for n in range(drifted)]
-        self._listing(store, drifts, max_files=max_files)
-        assert self.locked_files.call_args.kwargs["limit"] == room_for_locks
+    def test_every_list_keeps_its_share_and_unused_places_are_handed_on(self, store, max_files, waiting, taken):
+        drifts = [reconcile.Drift("plex-1", f"{n:03d}", Shown.REPLACED, (f"/m/drift/{n:03d}.mkv",))
+                  for n in range(waiting[0])]  # fmt: skip
+        locked, failed, rechecks = (
+            [f"/m/{name}/{n:03d}.mkv" for n in range(count)]
+            for name, count in zip(("locked", "failed", "recheck"), waiting[1:], strict=True)
+        )
+        listing, *_ = self._listing(store, drifts, locked=locked, failed=failed, rechecks=rechecks, max_files=max_files)
+        paths = [i.canonical_path for i in listing.items]
+        assert tuple(sum(p.startswith(f"/m/{name}/") for p in paths) for name in ("drift", "locked", "failed", "recheck")) == taken  # fmt: skip
+        assert (len(listing.drifted), len(listing.retries), len(listing.rechecks)) == (taken[0], taken[2], taken[3])
+
+    def test_stuck_locked_edits_dont_hide_one_behind_them_on_the_next_run(self, tmp_path, media):
+        clock = {"t": NOW}
+        store = MarkerStore(str(tmp_path / "locks.db"), clock=lambda: clock["t"])
+        paths = [media(f"{n:03d}.mkv") for n in range(reconcile.UNDELIVERED_LOCKS_SHARE + 1)]
+        for path in paths:
+            TestUndeliveredLocks._locked(store, path, "jf-1", "skipped")
+        registry = _registry(server_config("jf-1", ServerType.JELLYFIN, root=media.root))
+        drifts = [reconcile.Drift("plex-1", str(n), Shown.REPLACED, (f"/m/drift/{n}.mkv",)) for n in range(500)]
+
+        def check_servers():
+            with patch.object(reconcile, "find_drift", return_value=(drifts, [])):
+                listing = reconcile.check_servers_listing(registry=registry, store=store, max_files=500)
+            return [i.canonical_path for i in listing.items if i.canonical_path.startswith(media.root)]
+
+        first = check_servers()
+        assert first == paths[:-1]
+        clock["t"] = NOW + timedelta(days=1)
+        for path in first:  # the run tries each again, and the server still can't take it
+            rec = store.get_file(path)
+            store.set_publish_state(rec.id, "jf-1", item_id="7", markers=None, status="skipped")
+        assert paths[-1] in check_servers()
+        store.close()
 
     def test_the_listing_survives_a_round_trip_through_the_jobs_config(self, store):
         drifts = [reconcile.Drift("plex-1", "2", Shown.REPLACED, ("/tv/S/e2.mkv", "/tv/S/e1.mkv")),
@@ -872,17 +907,16 @@ class TestCheckServersListing:
             clock["t"] = NOW + timedelta(days=run)
             drifts = stuck if run == 0 else [*stuck, later]  # "later" drifts after the first run
             listing, _find, _retry, ask = self._listing(store, drifts, rechecks=[f"/m/recheck/{run}.mkv"])
-            assert ask.call_args.kwargs["limit"] == reconcile.RECHECK_SHARE  # rechecks keep their share
-            assert f"/m/recheck/{run}.mkv" in [i.canonical_path for i in listing.items]
-            assert len(listing.drifted) == 500 - reconcile.RECHECK_SHARE
+            assert f"/m/recheck/{run}.mkv" in [i.canonical_path for i in listing.items]  # rechecks keep a place
+            assert len(listing.drifted) == 499
             assert listing.warnings == [
                 f"{len(drifts) - len(listing.drifted)} more changed file(s) are checked on a later run"
             ]
             listed.append(set(listing.drifted))
-        assert listed[0] == set(stuck_files[:400])
-        # Never listed first (the new drift and the 200 left over), then the least recently listed.
-        assert listed[1] == {"/m/later.mkv", *stuck_files[400:], *stuck_files[:199]}
-        assert listed[2] == set(stuck_files[199:400]) | {"/m/later.mkv", *stuck_files[:198]}
+        assert listed[0] == set(stuck_files[:499])
+        # Never listed first (the new drift and the 101 left over), then the least recently listed.
+        assert listed[1] == {"/m/later.mkv", *stuck_files[499:], *stuck_files[:397]}
+        assert listed[2] == set(stuck_files[397:499]) | {"/m/later.mkv", *stuck_files[:396]}
         assert set().union(*listed) == {*stuck_files, "/m/later.mkv"}
         store.close()
 

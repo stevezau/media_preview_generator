@@ -1117,18 +1117,28 @@ class TestUndeliveredLocks:
         store.unlock_markers(rec.id, [MarkerType.INTRO])
         assert store.files_with_undelivered_locks(["jf-1"]) == []
 
-    def test_only_the_servers_asked_for_count_and_each_pair_is_listed_once_in_path_order(self, store):
+    def test_only_the_servers_asked_for_count_and_each_pair_is_listed_once(self, store):
         b, a = self._file(store, "/m/b.mkv"), self._file(store, "/m/a.mkv")
         for rec in (a, b):
             store.set_publish_state(rec.id, "jf-1", item_id="7", markers=None, status="failed")
             store.set_publish_state(rec.id, "emby-1", item_id="7", markers=None, status="skipped")
             store.set_publish_state(rec.id, "plex-1", item_id="7", markers=None, status="failed")
-        assert store.files_with_undelivered_locks(["jf-1", "emby-1"]) == [
+        assert sorted(store.files_with_undelivered_locks(["jf-1", "emby-1"])) == [
             ("/m/a.mkv", "emby-1"),
             ("/m/a.mkv", "jf-1"),
             ("/m/b.mkv", "emby-1"),
             ("/m/b.mkv", "jf-1"),
         ]
+
+    def test_the_longest_untried_come_first_whatever_their_path(self, tmp_path):
+        clock = {"t": datetime(2026, 1, 1, tzinfo=UTC)}
+        store = MarkerStore(str(tmp_path / "turns.db"), clock=lambda: clock["t"])
+        a, b = self._file(store, "/m/a.mkv"), self._file(store, "/m/b.mkv")
+        for day, rec in ((0, a), (1, b), (2, a)):  # a was tried again after b
+            clock["t"] = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=day)
+            store.set_publish_state(rec.id, "jf-1", item_id="7", markers=None, status="skipped")
+        assert store.files_with_undelivered_locks(["jf-1"]) == [("/m/b.mkv", "jf-1"), ("/m/a.mkv", "jf-1")]
+        store.close()
 
     def test_no_servers_lists_nothing(self, store):
         rec = self._file(store)
