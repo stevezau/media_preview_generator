@@ -33,7 +33,7 @@ from .publishers.plex_db import SAME_HOST_PATH_ADVICE
 from .settings import ServerMarkersSettings, get_global_settings, is_sports_library, load_server
 from .sources.server_markers import SAME_CUT_MS, read_server_markers
 from .store import DecisionRow, EvidenceRow, FileRecord, MarkerStore, PublishStateRow
-from .versions import EXPENSIVE_KEYS, AnswerVersion, answer_versions
+from .versions import AnswerVersion, answer_versions
 
 # The marker types each server can show at all. The editor refuses a type no enabled owner is in this table for
 # (Plex and Emby take no recap or preview); an Emby credits *end* is not covered here -- it is accepted and
@@ -815,7 +815,7 @@ def _left_to_servers(
     left = {
         mtype
         for answer in answer_versions()
-        if answer.key in EXPENSIVE_KEYS
+        if answer.reads_file
         for mtype, spans in markers.items()
         if mtype in answer.types and any(not m.locked and _older_answer(store, rec, m, answer) for m in spans)
     }
