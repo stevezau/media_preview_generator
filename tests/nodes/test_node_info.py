@@ -7,11 +7,21 @@ import sys
 import threading
 import time
 import types
+from unittest.mock import create_autospec
 
 import pytest
 from loguru import logger
 
+from media_preview_generator.markers.credits import textdet_helper
 from media_preview_generator.nodes.server import info, nodelog
+
+_REAL_FFMPEG = info._ffmpeg
+
+
+@pytest.fixture(autouse=True)
+def _no_real_ffmpeg(monkeypatch):
+    """``block()`` asks FFmpeg for its version on first use; no test here may start the host's."""
+    monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})
 
 
 def _until(check, timeout: float = 10.0) -> None:
@@ -307,7 +317,6 @@ class TestHost:
         monkeypatch.setattr(info, "_cores", lambda: cores)
         monkeypatch.setattr(info.os, "cpu_count", lambda: 20)
         monkeypatch.setattr(info.os, "getloadavg", lambda: (21.0, 20.0, 19.0))
-        monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})
         worker = info.WorkerInfo(temp_root=str(tmp_path), detect=list)
 
         cpu = worker.block(busy=0)["cpu"]
@@ -357,14 +366,14 @@ class TestHost:
             lambda *a, **k: types.SimpleNamespace(stdout="ffmpeg version 7.1 Copyright\nbuilt with gcc\n"),
         )
 
-        assert info._ffmpeg() == {"path": "/opt/ff/ffmpeg", "version": "ffmpeg version 7.1 Copyright"}
+        assert _REAL_FFMPEG() == {"path": "/opt/ff/ffmpeg", "version": "ffmpeg version 7.1 Copyright"}
 
     def test_no_ffmpeg(self, monkeypatch):
         import media_preview_generator.config as config
 
         monkeypatch.setattr(config, "_resolve_ffmpeg_path", lambda: None)
 
-        assert info._ffmpeg() == {"path": None, "version": None}
+        assert _REAL_FFMPEG() == {"path": None, "version": None}
 
 
 class TestTempFolderInTheNodesLog:
@@ -382,7 +391,6 @@ class TestTempFolderInTheNodesLog:
     def _worker(tmp_path, monkeypatch, problems: list[str | None]) -> info.WorkerInfo:
         answers = iter(problems)
         monkeypatch.setattr(info, "probe_temp_folder", lambda root: next(answers))
-        monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})
         return info.WorkerInfo(temp_root=str(tmp_path), recheck_s=3600, detect=list)
 
     @pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a 0500 folder")
@@ -428,13 +436,6 @@ class TestTempFolderInTheNodesLog:
 
 
 class TestCreditText:
-    def _fake_textdet(self, monkeypatch, pool):
-        fake = types.ModuleType("media_preview_generator.markers.credits.textdet_helper")
-        fake._pool_lock = threading.Lock()
-        fake._pool = pool
-        fake.device_key = lambda gpu, device: device or gpu
-        monkeypatch.setitem(sys.modules, fake.__name__, fake)
-
     def test_absent_until_text_detection_has_run(self, monkeypatch, tmp_path):
         monkeypatch.delitem(sys.modules, "media_preview_generator.markers.credits.textdet_helper", raising=False)
         worker = info.WorkerInfo(temp_root=str(tmp_path), detect=lambda: [("NVIDIA", "cuda:0", {})])
@@ -443,11 +444,11 @@ class TestCreditText:
 
     def test_reported_from_the_running_pool(self, monkeypatch, tmp_path):
         backends = {"cuda:0": "webgpu", "/dev/dri/renderD128": "cpu", "/dev/dri/renderD129": None}
-        pool = types.SimpleNamespace(
-            backend_of=lambda gpu, device: backends[device],
-            credits_on_cpu=lambda: [{"key": "/dev/dri/renderD128", "reason": "self-test found other boxes"}],
-        )
-        self._fake_textdet(monkeypatch, pool)
+        # Autospecced from the real pool, so a renamed or re-shaped method fails here instead of on a node.
+        pool = create_autospec(textdet_helper.TextDetectorPool, instance=True)
+        pool.backend_of.side_effect = lambda gpu, device: backends[device]
+        pool.credits_on_cpu.return_value = [{"key": "/dev/dri/renderD128", "reason": "self-test found other boxes"}]
+        monkeypatch.setattr(textdet_helper, "_pool", pool)
         detected = [("NVIDIA", "cuda:0", {}), ("AMD", "/dev/dri/renderD128", {}), ("INTEL", "/dev/dri/renderD129", {})]
         worker = info.WorkerInfo(temp_root=str(tmp_path), detect=lambda: detected)
 

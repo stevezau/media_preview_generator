@@ -8,8 +8,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+from loguru import logger
 
 from media_preview_generator.version_check import (
+    get_branch_head_sha,
     get_current_version,
     get_latest_github_release,
     parse_version,
@@ -99,29 +101,36 @@ class TestParseVersion:
             parse_version("2.0.0.1")
 
 
-def _http_error(status: int) -> requests.exceptions.HTTPError:
+_REPO = "https://api.github.com/repos/stevezau/media_preview_generator"
+
+_LOOKUPS = [
+    pytest.param(get_latest_github_release, {"tag_name": ""}, id="release"),
+    pytest.param(lambda: get_branch_head_sha("dev"), {"commit": {"sha": ""}}, id="branch-head"),
+]
+
+
+def _answer(body: object) -> MagicMock:
     response = MagicMock()
-    response.status_code = status
-    return requests.exceptions.HTTPError(response=response)
+    response.json.return_value = body
+    return response
 
 
-def _failure_cases(empty_body: dict) -> list:
-    """What GitHub, the network or a bad answer can do to a lookup; each one makes it answer None."""
-    bad_status = MagicMock()
-    bad_status.raise_for_status.side_effect = _http_error(429)
-    empty = MagicMock()
-    empty.json.return_value = empty_body
-    broken_json = MagicMock()
-    broken_json.json.side_effect = KeyError("missing")
-    return [
-        pytest.param({"side_effect": requests.exceptions.Timeout("Timeout")}, id="timeout"),
-        pytest.param({"side_effect": requests.exceptions.ConnectionError("No connection")}, id="connection-error"),
-        pytest.param({"side_effect": requests.exceptions.RequestException("fail")}, id="request-exception"),
-        pytest.param({"side_effect": RuntimeError("unexpected")}, id="unexpected-exception"),
-        pytest.param({"return_value": bad_status}, id="rate-limited"),
-        pytest.param({"return_value": empty}, id="empty-value"),
-        pytest.param({"return_value": broken_json}, id="unreadable-body"),
-    ]
+def _error_status(status: int, headers: dict[str, str] | None = None) -> MagicMock:
+    response = MagicMock(status_code=status, headers=headers or {})
+    response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=response)
+    return response
+
+
+@pytest.fixture
+def records():
+    seen: list[tuple[str, str]] = []
+    sink = logger.add(lambda m: seen.append((m.record["level"].name, m.record["message"])), level=0)
+    yield seen
+    logger.remove(sink)
+
+
+def _above_debug(records: list[tuple[str, str]]) -> list[str]:
+    return [level for level, _ in records if level not in ("TRACE", "DEBUG")]
 
 
 class TestGetLatestGitHubRelease:
@@ -130,26 +139,11 @@ class TestGetLatestGitHubRelease:
     @patch("requests.get")
     def test_get_latest_github_release(self, mock_get):
         """Test fetching latest release from GitHub."""
-        mock_response = MagicMock()
-        mock_response.json.return_value = {"tag_name": "v2.1.0"}
-        mock_response.raise_for_status = MagicMock()
-        mock_get.return_value = mock_response
+        mock_get.return_value = _answer({"tag_name": "v2.1.0"})
 
-        version = get_latest_github_release()
-        assert version == "v2.1.0"
-
-    @pytest.mark.parametrize("answer", _failure_cases({"tag_name": ""}))
-    def test_answers_none_when_the_lookup_fails(self, answer):
-        with patch("requests.get", **answer):
-            assert get_latest_github_release() is None
-
-    @pytest.mark.parametrize("status", [404, 500])
-    def test_answers_none_on_an_http_error_status(self, status):
-        response = MagicMock()
-        response.status_code = status
-        response.raise_for_status.side_effect = _http_error(status)
-        with patch("requests.get", return_value=response):
-            assert get_latest_github_release() is None
+        assert get_latest_github_release() == "v2.1.0"
+        assert mock_get.call_args.args == (f"{_REPO}/releases/latest",)
+        assert mock_get.call_args.kwargs["timeout"] == 3
 
 
 class TestGetBranchHeadSha:
@@ -157,25 +151,60 @@ class TestGetBranchHeadSha:
 
     @patch("requests.get")
     def test_returns_sha_on_success(self, mock_get):
-        from media_preview_generator.version_check import get_branch_head_sha
+        mock_get.return_value = _answer({"commit": {"sha": "abc1234567890abcdef1234567890abcdef123456"}})
 
-        mock_response = MagicMock()
-        mock_response.json.return_value = {"commit": {"sha": "abc1234567890abcdef1234567890abcdef123456"}}
-        mock_response.raise_for_status = MagicMock()
-        mock_get.return_value = mock_response
+        assert get_branch_head_sha("main") == "abc1234567890abcdef1234567890abcdef123456"
+        assert mock_get.call_args.args == (f"{_REPO}/branches/main",)
+        assert mock_get.call_args.kwargs["timeout"] == 3
 
-        sha = get_branch_head_sha("dev")
-        assert sha == "abc1234567890abcdef1234567890abcdef123456"
-
-    @pytest.mark.parametrize("answer", _failure_cases({"commit": {"sha": ""}}))
-    def test_returns_none_when_the_lookup_fails(self, answer):
-        from media_preview_generator.version_check import get_branch_head_sha
-
-        with patch("requests.get", **answer):
+    @pytest.mark.parametrize("body", [{}, {"commit": None}, []], ids=["no-commit", "null-commit", "not-an-object"])
+    def test_returns_none_for_an_odd_body(self, body, records):
+        with patch("requests.get", return_value=_answer(body)):
             assert get_branch_head_sha("dev") is None
 
-    def test_returns_none_on_an_http_error_raised_by_the_call(self):
-        from media_preview_generator.version_check import get_branch_head_sha
+        assert _above_debug(records) == []
 
-        with patch("requests.get", side_effect=_http_error(404)):
-            assert get_branch_head_sha("dev") is None
+
+@pytest.mark.parametrize(("lookup", "empty_body"), _LOOKUPS)
+class TestFailedLookup:
+    """Both lookups answer None, and only an unexpected error is worth more than a debug line."""
+
+    def test_network_failure(self, lookup, empty_body, records):
+        with patch("requests.get", side_effect=requests.exceptions.ConnectionError("No connection")):
+            assert lookup() is None
+
+        assert _above_debug(records) == []
+
+    def test_http_error_status(self, lookup, empty_body, records):
+        with patch("requests.get", return_value=_error_status(500)):
+            assert lookup() is None
+
+        assert _above_debug(records) == []
+
+    def test_empty_value(self, lookup, empty_body, records):
+        with patch("requests.get", return_value=_answer(empty_body)):
+            assert lookup() is None
+
+        assert _above_debug(records) == []
+
+    def test_unexpected_error_warns_once(self, lookup, empty_body, records):
+        with patch("requests.get", side_effect=RuntimeError("unexpected")):
+            assert lookup() is None
+
+        assert _above_debug(records) == ["WARNING"]
+
+    @pytest.mark.parametrize(
+        ("status", "headers", "rate_limited"),
+        [
+            (429, {}, True),
+            (403, {"x-ratelimit-remaining": "0"}, True),
+            (403, {"retry-after": "60"}, True),
+            (403, {"x-ratelimit-remaining": "41"}, False),
+        ],
+        ids=["429", "403-primary-limit", "403-secondary-limit", "403-refused"],
+    )
+    def test_rate_limit_is_named(self, lookup, empty_body, records, status, headers, rate_limited):
+        with patch("requests.get", return_value=_error_status(status, headers)):
+            assert lookup() is None
+
+        assert any("rate limit" in message for _, message in records) is rate_limited

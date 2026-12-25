@@ -109,6 +109,8 @@ def _parse_time(value: str | None) -> datetime | None:
 
 
 def _date(moment: datetime) -> str:
+    """The day ``moment`` falls on in this machine's time zone."""
+    moment = moment.astimezone()
     return f"{moment.day} {moment:%b} {moment.year}"
 
 
@@ -151,7 +153,7 @@ def build_report(key: str) -> FeatureReport:
     feature = FEATURES[key]
     entry = state.read_state().get(key)
     enabled = _is_enabled(key)
-    counted = key in ("intro_credits", "loudness", "voice")
+    counted = key == "intro_credits" or key in registry.RECORD_STORE_KEYS
     count = _count_older(key) if counted and enabled and entry is not None else None
     since = _parse_time(entry.since) if entry else None
     line = _line(key, feature.label, count, since) if entry else ""

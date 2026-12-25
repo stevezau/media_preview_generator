@@ -1,14 +1,11 @@
-"""Configuration management for Plex Video Preview Generator.
-
-Handles environment variable loading, validation, and provides a centralized
-configuration object for the entire application.
-"""
+"""Configuration for the whole app: the ``Config`` object, and loading and checking it from settings.json."""
 
 import os
 import shutil
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -17,12 +14,13 @@ from dotenv import load_dotenv
 from loguru import logger
 
 from ..utils import is_docker_environment
+from .limits import VALID_LOG_LEVELS
 from .paths import (  # noqa: F401
-    _legacy_settings_to_path_mappings,
     detect_unhealthy_media_mounts,
     expand_path_mapping_candidates,
     get_path_mapping_pairs,
     is_path_excluded,
+    legacy_settings_to_path_mappings,
     local_path_to_webhook_aliases,
     normalize_exclude_paths,
     normalize_path_mappings,
@@ -47,6 +45,9 @@ from .validation import (  # noqa: F401
 
 # When both are installed we always prefer the Jellyfin build.
 _JELLYFIN_FFMPEG_PATH = "/usr/lib/jellyfin-ffmpeg/ffmpeg"
+
+# Seconds between frames when none is saved: the interval most BIF files use (Emby's ``<name>-320-10.bif``).
+DEFAULT_FRAME_INTERVAL = 10
 
 
 def _resolve_ffmpeg_path() -> str | None:
@@ -155,7 +156,7 @@ class Config:
     # A Regenerate job's retry: the files its chain already regenerated, which only wait on a server indexing them or
     # on Plex chapters. They aren't regenerated again (see ``jobs.worker.resolve_per_item_regenerate``).
     regenerated_paths: frozenset[str] | None = None
-    # The features (results_versions.registry.REDO_SCOPE) whose results an earlier version made that this job redoes,
+    # The features (results_versions.registry.REDO_SCOPE_KEYS) whose results an earlier version made that this job redoes,
     # and when previews' version was last bumped (epoch seconds; a Plex bundle older than it, bar clock skew, is older).
     redo_older: frozenset[str] = frozenset()
     redo_previews_since: float | None = None
@@ -178,7 +179,7 @@ class Config:
     # A scan that picked libraries on several servers: each server's library ids (server id -> ids). None = the
     # job is pinned to one server or scans every library.
     library_ids_by_server: dict[str, list[str]] | None = None
-    # Exclude paths: list of {"value": str, "type": "path"|"regex"}; path = prefix match, regex = full match
+    # Exclude paths: list of {"value": str, "type": "path"|"regex"}; path = prefix, regex = found anywhere in the path
     exclude_paths: list[dict[str, str]] | None = None
     # When a job is pinned to one configured media-server (via the Schedules
     # picker, manual scan, or per-server webhook URL), the dispatcher drops
@@ -224,41 +225,54 @@ class Config:
         self.plex_bif_frame_interval = int(value)
 
 
+def _global_frame_interval(read: Callable[[str], Any]) -> int:
+    """The seconds between frames the user chose in Settings, for every server.
+
+    Extraction and labels both use it: a preview labelled with another interval than its frames were taken at shows
+    the wrong moment.
+
+    Args:
+        read: Returns a saved setting by key, or None.
+
+    Returns:
+        The saved value as it is, valid or not, or :data:`DEFAULT_FRAME_INTERVAL` when none is saved.
+    """
+    # The second key is the setting's name in old settings files.
+    for key in ("thumbnail_interval", "plex_bif_frame_interval"):
+        value = read(key)
+        if value in (None, ""):
+            continue
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            logger.debug("Ignoring the saved {}: {!r} isn't a number", key, value)
+    return get_setting({}, "", "PLEX_BIF_FRAME_INTERVAL", DEFAULT_FRAME_INTERVAL, int)
+
+
 def resolve_frame_interval(server_output: dict | None) -> int:
-    """Resolve a server entry's effective BIF frame interval, in seconds.
+    """Resolve a server entry's effective frame interval, in seconds.
 
-    Lookup order (each layer heals a drift introduced by a different code path):
+    Args:
+        server_output: The server's ``output`` settings. A valid ``frame_interval`` there wins over the global one.
 
-      1. ``server_output["frame_interval"]`` -- the per-server override. Post-#240
-         this matches the global; pre-#240 entries may carry a stale value, and
-         entries created before the field existed (the Jellyfin/Emby drift the
-         user's own settings exhibits today) have it missing entirely.
-      2. The global ``thumbnail_interval`` setting -- the value the user actually
-         chose in the UI. This is what FFmpeg's fps argument is derived from, so
-         honouring it here is what keeps the BIF multiplier consistent with the
-         extraction cadence.
-      3. The documented ``10`` second default -- matches the BIF/Plex community
-         convention (every sidecar in the repo's own user library is ``-320-10``)
-         and the Roku spec example.
-
-    The settings-manager singleton is imported lazily to avoid a circular
-    dependency: ``servers/plex.py`` and ``processing/multi_server.py`` must
-    not import ``web/`` at module load. The pattern matches existing usage
-    in ``processing/frame_cache.py`` and ``jobs/orchestrator.py``.
+    Returns:
+        That value, else the global interval ``load_config`` extracts at. Always at least 1: callers divide by it.
     """
     if isinstance(server_output, dict):
         val = server_output.get("frame_interval")
         if isinstance(val, int) and val > 0:
             return val
     try:
+        # Imported here: servers/plex.py and processing/multi_server.py must not import web/ at module load.
         from ..web.settings_manager import get_settings_manager
 
-        val = get_settings_manager().get("thumbnail_interval")
-        if isinstance(val, int) and val > 0:
-            return val
-    except Exception:
-        pass
-    return 10
+        interval = _global_frame_interval(get_settings_manager().get)
+    except Exception as exc:
+        logger.warning(
+            "Couldn't read the thumbnail interval from Settings, so {} seconds is used: {}", DEFAULT_FRAME_INTERVAL, exc
+        )
+        return DEFAULT_FRAME_INTERVAL
+    return interval if interval > 0 else DEFAULT_FRAME_INTERVAL
 
 
 def show_docker_help():
@@ -414,10 +428,11 @@ def derive_legacy_plex_view(media_servers: list, server_id: str | None = None) -
 
 
 def load_config(*, log_validation_errors: bool = True) -> Config:
-    """Load and validate configuration from settings.json and environment variables.
+    """Load and validate configuration from settings.json.
 
-    settings.json is the primary source. Environment variables act as
-    fallbacks (for backward compat / first-run before migration).
+    ``upgrade._migrate_env_vars`` copies the documented environment variables into settings.json once, on the first
+    start. A setting missing there gets its default, but the Plex connection and libraries, the worker and FFmpeg
+    thread counts, the thumbnail interval and the temp folder read their variable before that.
 
     Within settings.json, when a Plex entry exists in ``media_servers``,
     its fields take precedence over the legacy flat ``plex_*`` keys —
@@ -464,14 +479,13 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
     if plex_view:
         ui_settings = {**ui_settings, **plex_view}
 
-    def get_value(settings_key, env_key, default, value_type=str):
+    def get_value(settings_key: str, default: Any, value_type: type = str, *, env_key: str = "") -> Any:
         return get_setting(ui_settings, settings_key, env_key, default, value_type)
 
-    # Load configuration: settings.json > env vars > defaults
-    plex_url = get_value("plex_url", "PLEX_URL", "", str)
-    plex_token = get_value("plex_token", "PLEX_TOKEN", "", str)
-    plex_timeout = get_value("plex_timeout", "PLEX_TIMEOUT", 60, int)
-    plex_verify_ssl = get_value("plex_verify_ssl", "PLEX_VERIFY_SSL", True, bool)
+    plex_url = get_value("plex_url", "", env_key="PLEX_URL")
+    plex_token = get_value("plex_token", "", env_key="PLEX_TOKEN")
+    plex_timeout = get_value("plex_timeout", 60, int)
+    plex_verify_ssl = get_value("plex_verify_ssl", True, bool)
 
     # Handle plex_libraries (comma-separated string OR list from settings.json)
     plex_libraries_setting = ui_settings.get("selected_libraries", [])
@@ -481,58 +495,32 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
         plex_libraries = selected_titles
         plex_library_ids = selected_ids or None
     else:
-        plex_libraries_raw = get_value("selected_libraries", "PLEX_LIBRARIES", "", str)
+        plex_libraries_raw = get_value("selected_libraries", "", env_key="PLEX_LIBRARIES")
         plex_libraries = [library.strip().lower() for library in plex_libraries_raw.split(",") if library.strip()]
 
     plex_config_folder = get_value(
         "plex_config_folder",
-        "PLEX_CONFIG_FOLDER",
         "/path_to/plex/Library/Application Support/Plex Media Server",
-        str,
+        env_key="PLEX_CONFIG_FOLDER",
     )
-    plex_local_videos_path_mapping = get_value(
-        "plex_local_videos_path_mapping",
-        "PLEX_LOCAL_VIDEOS_PATH_MAPPING",
-        "",
-        str,
-    )
-    plex_videos_path_mapping = get_value(
-        "plex_videos_path_mapping",
-        "PLEX_VIDEOS_PATH_MAPPING",
-        "",
-        str,
-    )
+    plex_local_videos_path_mapping = get_value("plex_local_videos_path_mapping", "")
+    plex_videos_path_mapping = get_value("plex_videos_path_mapping", "")
 
     path_mappings = normalize_path_mappings(ui_settings)
     if not path_mappings and (plex_videos_path_mapping or plex_local_videos_path_mapping):
-        path_mappings = _legacy_settings_to_path_mappings(plex_videos_path_mapping, plex_local_videos_path_mapping)
+        path_mappings = legacy_settings_to_path_mappings(plex_videos_path_mapping, plex_local_videos_path_mapping)
     exclude_paths = normalize_exclude_paths(ui_settings.get("exclude_paths"))
 
-    # Accept either the modern ``thumbnail_interval`` (vendor-neutral) or the
-    # legacy ``plex_bif_frame_interval`` key. settings_manager and migrations write the legacy key; without
-    # this fallback those values are silently ignored and the env-var/default
-    # wins instead — which is exactly how a 30s clip ends up with 13 frames
-    # in a "5s-interval" BIF when a stale .env sets PLEX_BIF_FRAME_INTERVAL=2.
-    _interval_setting = ui_settings.get("thumbnail_interval")
-    if _interval_setting in (None, ""):
-        _interval_setting = ui_settings.get("plex_bif_frame_interval")
-    if _interval_setting in (None, ""):
-        plex_bif_frame_interval = get_value("__never_set__", "PLEX_BIF_FRAME_INTERVAL", 10, int)
-    else:
-        try:
-            plex_bif_frame_interval = int(_interval_setting)
-        except (TypeError, ValueError):
-            plex_bif_frame_interval = get_value("__never_set__", "PLEX_BIF_FRAME_INTERVAL", 10, int)
-    thumbnail_quality = get_value("thumbnail_quality", "THUMBNAIL_QUALITY", 4, int)
-    tonemap_algorithm = get_value("tonemap_algorithm", "TONEMAP_ALGORITHM", "hable", str).strip().lower()
-    # Settings-only, with no env var to seed it. Imported here: jobs.routing imports processing, which imports this.
+    plex_bif_frame_interval = _global_frame_interval(ui_settings.get)
+    thumbnail_quality = get_value("thumbnail_quality", 4, int)
+    tonemap_algorithm = get_value("tonemap_algorithm", "hable").strip().lower()
+    # Imported here: jobs.routing imports processing, which imports this.
     from ..jobs.routing import rule_states
 
     routing_rules = rule_states(ui_settings.get("routing_rules"))
-    regenerate_thumbnails = get_value("regenerate_thumbnails", "REGENERATE_THUMBNAILS", False, bool)
+    regenerate_thumbnails = get_value("regenerate_thumbnails", False, bool)
 
-    sort_by_raw = get_value("sort_by", "SORT_BY", "newest", str)
-    sort_by = sort_by_raw.strip().lower() if sort_by_raw else "newest"
+    sort_by = get_value("sort_by", "newest").strip().lower()
 
     # Load per-GPU config from settings (populated by settings UI or migration)
     gpu_config = usable_gpu_config(ui_settings)
@@ -543,10 +531,10 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
         enabled_ffmpeg = [entry.get("ffmpeg_threads", 2) for entry in gpu_config if entry.get("enabled", True)]
         ffmpeg_threads = max(enabled_ffmpeg) if enabled_ffmpeg else 2
     else:
-        gpu_threads = get_value("gpu_threads", "GPU_THREADS", 1, int)
-        ffmpeg_threads = get_value("ffmpeg_threads", "FFMPEG_THREADS", 2, int)
+        gpu_threads = get_value("gpu_threads", 1, int, env_key="GPU_THREADS")
+        ffmpeg_threads = get_value("ffmpeg_threads", 2, int, env_key="FFMPEG_THREADS")
 
-    cpu_threads = get_value("cpu_threads", "CPU_THREADS", 1, int)
+    cpu_threads = get_value("cpu_threads", 1, int, env_key="CPU_THREADS")
     worker_groups = None
     # Workers on nodes: not in gpu_threads / cpu_threads (those size this app's own pool), but they run jobs.
     node_workers = 0
@@ -560,29 +548,28 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
     # Library-scanning concurrency. 0 = Auto (resolved by the orchestrator).
     # A positive value is clamped to [1, 256] so a typo can't spawn an absurd
     # thread pool; a negative/garbage value falls back to Auto.
-    scan_workers = get_value("scan_workers", "SCAN_WORKERS", 0, int)
+    scan_workers = get_value("scan_workers", 0, int)
     if scan_workers < 0:
         scan_workers = 0
     elif scan_workers > 256:
         scan_workers = 256
 
-    tmp_folder = get_value("tmp_folder", "TMP_FOLDER", tempfile.gettempdir(), str)
+    tmp_folder = get_value("tmp_folder", tempfile.gettempdir(), env_key="TMP_FOLDER")
 
-    log_level = get_value("log_level", "LOG_LEVEL", "INFO", str).upper()
+    log_level = get_value("log_level", "INFO").upper()
 
     # Initialize validation lists
     missing_params: list[str] = []
     validation_errors = []
 
     # Validate log level
-    valid_log_levels = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
-    if log_level not in valid_log_levels:
-        validation_errors.append(f"LOG_LEVEL must be one of {valid_log_levels} (got: {log_level})")
+    if log_level not in VALID_LOG_LEVELS:
+        validation_errors.append(f"The log level must be one of {', '.join(VALID_LOG_LEVELS)} (it is {log_level}).")
 
     # Validate sort_by
     valid_sort_by = ["default", "newest", "oldest", "random"]
-    if sort_by is not None and sort_by not in valid_sort_by:
-        validation_errors.append(f"SORT_BY must be one of {valid_sort_by} or empty (got: {sort_by})")
+    if sort_by not in valid_sort_by:
+        validation_errors.append(f"The processing order must be one of {', '.join(valid_sort_by)} (it is {sort_by}).")
 
     ffmpeg_path = _resolve_ffmpeg_path()
     if not ffmpeg_path:

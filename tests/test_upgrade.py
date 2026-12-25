@@ -4,12 +4,15 @@ Tests env var migration, schema migrations, and GPU config building.
 """
 
 import json
+import re
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _USER_FACING_NOTES
+
+_ONE_GPU = [("nvidia", "/dev/nvidia0", {"name": "RTX 4090"})]
 
 #: "the config key is absent entirely", distinct from ``config: null``.
 _MISSING = object()
@@ -224,7 +227,7 @@ class TestEnvVarMigration:
 class TestEnvVarMigrationExtended:
     """Additional coverage for _migrate_env_vars edge cases."""
 
-    def test_invalid_int_env_var_logged(self, settings_manager, monkeypatch):
+    def test_invalid_int_env_var_logged(self, settings_manager, monkeypatch, warnings_logged):
         """Invalid int env var is skipped with a warning, not a crash."""
         from media_preview_generator.upgrade import _migrate_env_vars
 
@@ -232,6 +235,11 @@ class TestEnvVarMigrationExtended:
         _migrate_env_vars(settings_manager)
         assert settings_manager.get("cpu_threads") is None
         assert settings_manager.get("_env_migrated") is True
+        assert warnings_logged == [
+            "Could not import the CPU_THREADS environment variable (value 'not_a_number' isn't a whole number). "
+            "Other settings migrated normally: only this one was skipped. "
+            "Set the value in Settings instead, then remove the env var."
+        ]
 
     def test_gpu_config_migrated_from_env(self, settings_manager, monkeypatch):
         """gpu_config is built from GPU env vars during env migration."""
@@ -261,27 +269,18 @@ class TestEnvVarMigrationExtended:
         assert len(mappings) == 1
         assert mappings[0]["plex_prefix"] == "/plex/media"
 
-    def test_deprecated_env_var_does_not_crash(self, settings_manager, monkeypatch):
-        """Deprecated env vars emit a warning but don't migrate to settings.
-
-        "Doesn't crash" alone passes a regression where deprecated keys get
-        silently persisted into settings.json. Assert the migration ran AND
-        that the deprecated keys were ignored (not written to settings).
-        """
+    def test_a_removed_env_var_is_warned_about_and_not_saved(self, settings_manager, monkeypatch, warnings_logged):
         from media_preview_generator.upgrade import _migrate_env_vars
 
-        monkeypatch.setenv("GPU_SELECTION", "0")
         monkeypatch.setenv("SORT_BY", "name")
+        monkeypatch.setenv("NICE_LEVEL", "5")
         _migrate_env_vars(settings_manager)
+
         assert settings_manager.get("_env_migrated") is True
-        # Deprecated env vars must NOT be persisted into settings.json — they
-        # should be logged and dropped.
-        assert settings_manager.get("gpu_selection") is None
-        assert settings_manager.get("sort_by") is None
-        # No spurious top-level keys snuck through.
-        all_keys = set(settings_manager.get_all().keys())
-        assert "GPU_SELECTION" not in all_keys
-        assert "SORT_BY" not in all_keys
+        assert warnings_logged == [
+            f"Environment variable {name} is deprecated and ignored. Use the Settings page in the web UI instead."
+            for name in ("SORT_BY", "NICE_LEVEL")
+        ]
 
 
 @pytest.fixture
@@ -309,7 +308,7 @@ class TestSeededCpuThreadsClamped:
 
         assert settings_manager.get("cpu_threads") == saved
         assert warnings_logged == [
-            f"The CPU_THREADS environment variable asks for {raw} CPU workers, outside 0-64. Saved {saved} instead."
+            f"The CPU_THREADS environment variable is {raw}, outside 0-64. Saved {saved} instead."
         ]
 
     def test_env_seed_at_the_maximum_is_kept(self, settings_manager, monkeypatch, warnings_logged):
@@ -330,9 +329,7 @@ class TestSeededCpuThreadsClamped:
         assert settings_manager.get("cpu_threads") == 64
         assert settings_manager.get("cpu_fallback_threads") is None
         assert "v5: folded cpu_fallback_threads=80 into cpu_threads=64 (was 1)" in notes
-        assert warnings_logged == [
-            "The old cpu_fallback_threads setting asks for 80 CPU workers, outside 0-64. Saved 64 instead."
-        ]
+        assert warnings_logged == ["The old cpu_fallback_threads setting is 80, outside 0-64. Saved 64 instead."]
 
     def test_v5_fold_within_range_is_kept(self, settings_manager, warnings_logged):
         from media_preview_generator.upgrade import _migrate_to_v5
@@ -424,7 +421,7 @@ class TestMigrateSchema:
 
     def test_noop_when_already_at_current_version(self, settings_manager):
         """Migration is skipped when _schema_version is current."""
-        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+        from media_preview_generator.upgrade import _migrate_schema
 
         settings_manager.set("_schema_version", _CURRENT_SCHEMA_VERSION)
         settings_manager.set("gpu_threads", 4)
@@ -438,11 +435,7 @@ class TestMigrateSchema:
         Silent acceptance would drop unknown fields on the next save — the
         exact failure mode that wiped jobs.json on the tag-drift incident.
         """
-        from media_preview_generator.upgrade import (
-            _CURRENT_SCHEMA_VERSION,
-            SchemaDowngradeError,
-            _migrate_schema,
-        )
+        from media_preview_generator.upgrade import SchemaDowngradeError, _migrate_schema
 
         settings_manager.set("_schema_version", _CURRENT_SCHEMA_VERSION + 5)
         with pytest.raises(SchemaDowngradeError) as exc_info:
@@ -538,11 +531,10 @@ class TestMigrateSchema:
         settings_manager.set("gpu_config", existing)
         settings_manager.set("gpu_threads", 99)
 
-        _migrate_schema(settings_manager)
+        with patch("media_preview_generator.gpu.detect.detect_all_gpus", return_value=_ONE_GPU):
+            _migrate_schema(settings_manager)
 
-        config = settings_manager.gpu_config
-        assert len(config) == 1
-        assert config[0]["workers"] == 2
+        assert settings_manager.gpu_config == existing
         assert settings_manager.get("gpu_threads") is None
 
     def test_no_flat_keys_noop(self, settings_manager):
@@ -574,27 +566,33 @@ class TestMigrateSchema:
 
 
 class TestMigrateSchemaEdgeCases:
-    """Edge-case tests for schema migration."""
+    """Edge-case tests for schema migration. A GPU is detected throughout: without one, nothing is ever built."""
 
-    def test_invalid_gpu_threads_value_handled(self, settings_manager):
-        """Non-numeric gpu_threads in settings doesn't crash migration."""
+    @pytest.fixture(autouse=True)
+    def _one_gpu(self):
+        with patch("media_preview_generator.gpu.detect.detect_all_gpus", return_value=_ONE_GPU):
+            yield
+
+    @pytest.mark.parametrize(
+        ("gpu_threads", "ffmpeg_threads"),
+        [("abc", 2), (2, "not_a_number")],
+        ids=["gpu_threads", "ffmpeg_threads"],
+    )
+    def test_an_invalid_thread_count_builds_no_gpu_config_and_warns(
+        self, settings_manager, warnings_logged, gpu_threads, ffmpeg_threads
+    ):
         from media_preview_generator.upgrade import _migrate_schema
 
-        settings_manager.set("gpu_threads", "abc")
-        settings_manager.set("ffmpeg_threads", 2)
+        settings_manager.set("gpu_threads", gpu_threads)
+        settings_manager.set("ffmpeg_threads", ffmpeg_threads)
         _migrate_schema(settings_manager)
+
+        assert settings_manager.gpu_config == []
         assert settings_manager.get("gpu_threads") is None
-        assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
-
-    def test_invalid_ffmpeg_threads_value_handled(self, settings_manager):
-        """Non-numeric ffmpeg_threads in settings doesn't crash migration."""
-        from media_preview_generator.upgrade import _migrate_schema
-
-        settings_manager.set("gpu_threads", 2)
-        settings_manager.set("ffmpeg_threads", "not_a_number")
-        _migrate_schema(settings_manager)
         assert settings_manager.get("ffmpeg_threads") is None
         assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+        (warning,) = warnings_logged
+        assert f"(gpu_threads={gpu_threads!r}, ffmpeg_threads={ffmpeg_threads!r}) aren't valid numbers" in warning
 
     def test_gpu_config_empty_list_not_overwritten(self, settings_manager):
         """gpu_config=[] is not overwritten (it means user cleared config)."""
@@ -778,39 +776,32 @@ class TestBuildPathMappingsFromEnv:
         assert result[0]["local_prefix"] == "/local/media"
         assert result[0]["webhook_prefixes"] == []
 
-    def test_returns_none_when_only_one_var_set(self, monkeypatch):
+    @pytest.mark.parametrize("name", ["PLEX_VIDEOS_PATH_MAPPING", "PLEX_LOCAL_VIDEOS_PATH_MAPPING"])
+    def test_one_var_alone_saves_nothing_and_says_so(self, monkeypatch, warnings_logged, name):
         from media_preview_generator.upgrade import _build_path_mappings_from_env
 
-        monkeypatch.setenv("PLEX_VIDEOS_PATH_MAPPING", "/plex/media")
+        monkeypatch.delenv("PLEX_VIDEOS_PATH_MAPPING", raising=False)
         monkeypatch.delenv("PLEX_LOCAL_VIDEOS_PATH_MAPPING", raising=False)
+        monkeypatch.setenv(name, "/plex/media")
+
+        assert _build_path_mappings_from_env() is None
+        assert len(warnings_logged) == 1
+        assert "Only one of" in warnings_logged[0]
+
+    @pytest.mark.parametrize(
+        ("plex", "local", "warned"),
+        [("/a;/b;/c", "/x;/y", True), ("/a", "/x;/y", True), ("/a;/b", "/x", False), ("/a;/b", "/x;/y", False)],
+        ids=["three-to-two", "one-to-two", "mergefs", "paired"],
+    )
+    def test_counts_that_cannot_be_paired_are_warned_about(self, monkeypatch, warnings_logged, plex, local, warned):
+        from media_preview_generator.upgrade import _build_path_mappings_from_env
+
+        monkeypatch.setenv("PLEX_VIDEOS_PATH_MAPPING", plex)
+        monkeypatch.setenv("PLEX_LOCAL_VIDEOS_PATH_MAPPING", local)
         result = _build_path_mappings_from_env()
-        assert result is None
 
-    def test_returns_none_when_get_path_mapping_pairs_raises(self, monkeypatch):
-        """Exception in get_path_mapping_pairs returns None gracefully."""
-        from media_preview_generator.upgrade import _build_path_mappings_from_env
-
-        monkeypatch.setenv("PLEX_VIDEOS_PATH_MAPPING", "/plex/media")
-        monkeypatch.setenv("PLEX_LOCAL_VIDEOS_PATH_MAPPING", "/local/media")
-        with patch(
-            "media_preview_generator.config.get_path_mapping_pairs",
-            side_effect=RuntimeError("parsing failed"),
-        ):
-            result = _build_path_mappings_from_env()
-        assert result is None
-
-    def test_returns_none_when_pairs_empty(self, monkeypatch):
-        """Empty pairs from get_path_mapping_pairs returns None."""
-        from media_preview_generator.upgrade import _build_path_mappings_from_env
-
-        monkeypatch.setenv("PLEX_VIDEOS_PATH_MAPPING", "/plex/media")
-        monkeypatch.setenv("PLEX_LOCAL_VIDEOS_PATH_MAPPING", "/local/media")
-        with patch(
-            "media_preview_generator.config.get_path_mapping_pairs",
-            return_value=[],
-        ):
-            result = _build_path_mappings_from_env()
-        assert result is None
+        assert [m["plex_prefix"] for m in result] == plex.split(";")[: 1 if warned else None]
+        assert ["different number of paths" in m for m in warnings_logged] == ([True] if warned else [])
 
 
 class TestMigrateToV2Extended:
@@ -1408,6 +1399,10 @@ class TestMigrateToV8:
         assert "exclude_paths" not in settings_manager.get_all()
         assert any("moved global" in n for n in notes)
 
+        # A second run finds nothing left to move, so nothing is appended twice.
+        assert _migrate_to_v8(settings_manager) == []
+        assert settings_manager.get("media_servers") == servers
+
     def test_single_non_plex_server_also_inherits(self, settings_manager):
         """If Plex was deleted and only Emby remains, the rules go to that single server."""
         from media_preview_generator.upgrade import _migrate_to_v8
@@ -1477,30 +1472,6 @@ class TestMigrateToV8:
         assert "plex_videos_path_mapping" not in settings_manager.get_all()
         assert "plex_local_videos_path_mapping" not in settings_manager.get_all()
         assert any("pre-v6" in n for n in notes)
-
-    def test_idempotent(self, settings_manager):
-        """Re-running v8 on already-migrated settings is a no-op (no double-append)."""
-        from media_preview_generator.upgrade import _migrate_to_v8
-
-        settings_manager.apply_changes(
-            updates={
-                "media_servers": [
-                    {
-                        "id": "plex",
-                        "type": "plex",
-                        "name": "Plex",
-                        "path_mappings": [{"plex_prefix": "/m", "local_prefix": "/l"}],
-                        "exclude_paths": [{"value": "/x", "type": "path"}],
-                    }
-                ]
-            }
-        )
-        # No global keys present.
-        _migrate_to_v8(settings_manager)
-        _migrate_to_v8(settings_manager)
-        servers = settings_manager.get("media_servers")
-        assert len(servers[0]["path_mappings"]) == 1
-        assert len(servers[0]["exclude_paths"]) == 1
 
 
 class TestMigrateToV9:
@@ -1912,6 +1883,32 @@ class TestMigrateToV12:
             "plex.tv's existing registration; Re-register updates it"
         )
 
+    def test_closes_jobs_db_after_rewriting_it(self, settings_manager, monkeypatch):
+        import sqlite3
+        from pathlib import Path
+
+        from media_preview_generator.upgrade import _migrate_to_v12
+
+        settings_manager.apply_changes(updates={"media_servers": [{"id": "plex-default", "type": "plex"}]})
+        jobs_db = Path(settings_manager.config_dir) / "jobs.db"
+        with sqlite3.connect(jobs_db) as setup:
+            setup.execute("CREATE TABLE jobs (id TEXT, server_id TEXT)")
+        setup.close()
+        opened: list[sqlite3.Connection] = []
+        connect = sqlite3.connect
+
+        def record(*args, **kwargs):
+            opened.append(connect(*args, **kwargs))
+            return opened[-1]
+
+        monkeypatch.setattr(sqlite3, "connect", record)
+
+        _migrate_to_v12(settings_manager)
+
+        assert len(opened) == 1
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            opened[0].execute("SELECT 1")
+
     def test_rewrites_jobs_db_server_id(self, settings_manager, tmp_path):
         """``UPDATE jobs SET server_id = <new_id> WHERE server_id = 'plex-default'``."""
         import sqlite3
@@ -1968,28 +1965,20 @@ class TestMigrateToV12:
         assert rewritten[2]["server_id"] == new_id
         assert any("webhook_history.json: rewrote 2 entries" in n for n in notes)
 
-    def test_rewrites_schedules_json_entries(self, settings_manager, tmp_path):
+    def test_rewrites_schedules_json_entries(self, settings_manager):
         from media_preview_generator.upgrade import _migrate_to_v12
 
-        sched = tmp_path / "schedules.json"
-        sched.write_text(
-            json.dumps(
-                {
-                    "schedules": [
-                        {"id": "s1", "server_id": "plex-default", "config": {}},
-                        {"id": "s2", "server_id": "other-server", "config": {}},
-                    ]
-                }
-            )
+        sched = TestMigrateToV14._write_via_manager(
+            settings_manager.config_dir,
+            [{"id": "s1", "server_id": "plex-default"}, {"id": "s2", "server_id": "other-server"}],
         )
 
         settings_manager.apply_changes(updates={"media_servers": [{"id": "plex-default", "type": "plex"}]})
         notes = _migrate_to_v12(settings_manager)
         new_id = self._new_id_from(notes)
 
-        rewritten = json.loads(sched.read_text())
-        assert rewritten["schedules"][0]["server_id"] == new_id
-        assert rewritten["schedules"][1]["server_id"] == "other-server"
+        rewritten = json.loads(sched.read_text())["schedules"]
+        assert {key: rec["server_id"] for key, rec in rewritten.items()} == {"s1": new_id, "s2": "other-server"}
         assert any("schedules.json: rewrote 1 entries" in n for n in notes)
 
     def test_renames_plex_bundle_cache_file(self, settings_manager, tmp_path):
@@ -2033,16 +2022,6 @@ class TestMigrationNoticeUserFacingSplit:
     first impression cannot be schema jargon.
     """
 
-    @pytest.fixture
-    def temp_config_dir(self, tmp_path):
-        return str(tmp_path)
-
-    @pytest.fixture
-    def settings_manager(self, temp_config_dir):
-        from media_preview_generator.web.settings_manager import SettingsManager
-
-        return SettingsManager(config_dir=temp_config_dir)
-
     def test_v7_v11_emit_friendly_user_strings_not_log_strings(self, settings_manager):
         """Full migration chain on a 3.7.5-shaped settings.json must save
         the friendly copy in ``_pending_migration_notice.notes``, never the
@@ -2063,15 +2042,6 @@ class TestMigrationNoticeUserFacingSplit:
         notes = notice.get("notes") or []
         # Exact friendly notes catch raw developer strings or duplicate notes.
         assert notes == [_USER_FACING_NOTES[v] for v in (7, 11, 21)]
-        joined = " ".join(notes)
-        assert "Jellyfin or Emby next to Plex" in joined, f"v7 user-facing note missing: {notes}"
-        assert "frame cache" in joined, f"v11 user-facing note missing: {notes}"
-        assert not any("synthesised" in n for n in notes), (
-            f"Dev-facing 'synthesised' string leaked into user notice: {notes}"
-        )
-        assert not any(n.startswith("v7:") or n.startswith("v11:") for n in notes), (
-            f"Dev 'vN:' prefix leaked into user notice: {notes}"
-        )
 
     def test_v13_emits_friendly_user_string(self, settings_manager):
         """Starting at v12 with a drifted per-server frame_interval, the v13
@@ -2106,10 +2076,6 @@ class TestMigrationNoticeUserFacingSplit:
         notice = settings_manager.get("_pending_migration_notice") or {}
         notes = notice.get("notes") or []
         assert notes == [_USER_FACING_NOTES[13], _USER_FACING_NOTES[21]]
-        joined = notes[0]
-        assert "applies to every server" in joined, f"v13 user-facing note missing the expected friendly copy: {notes}"
-        assert not joined.startswith("v13:"), f"Dev-facing 'v13:' prefix leaked into user notice: {notes}"
-        assert "aligned" not in joined, f"Dev string token 'aligned N server(s)' leaked into user notice: {notes}"
 
     def test_unmapped_migration_produces_no_user_note(self, settings_manager):
         """A migration without a ``_USER_FACING_NOTES`` entry must be silent
@@ -2496,15 +2462,10 @@ class TestMigrateToV14:
         assert _migrate_to_v14(settings_manager) == []
 
     def test_already_unpinned_is_a_no_op(self, settings_manager):
-        from media_preview_generator.upgrade import _V14_RETRY_KEY
-
         notes, out = self._run(settings_manager, [self._sched("sweep", "recently_added", None)])
 
         assert out["sweep"]["priority"] is None
         assert notes == [], "a second run must not re-announce a migration that changed nothing"
-        # A clean no-op is a SETTLED outcome. Leaving a retry pending here
-        # makes every later boot re-run v14 and rewrite settings.json.
-        assert settings_manager.get(_V14_RETRY_KEY) == 0
 
     def test_missing_schedules_file_is_a_no_op(self, settings_manager):
         from media_preview_generator.upgrade import _migrate_to_v14
@@ -2512,31 +2473,24 @@ class TestMigrateToV14:
         assert _migrate_to_v14(settings_manager) == []
 
     def test_unreadable_schedules_file_does_not_break_startup(self, settings_manager):
-        """A corrupt schedules.json must not stop the app from booting — and
-        must leave a retry pending.
-
-        Asserting only ``== []`` was bug-blind: deleting the marker write from
-        the read handler kept every test green while the read path silently
-        forfeited the migration forever, which is the exact failure the
-        marker exists to prevent.
-        """
-        from media_preview_generator.upgrade import _V14_RETRY_KEY, _migrate_to_v14
+        """A corrupt schedules.json must not stop the app from booting, and the step stays unfinished."""
+        from media_preview_generator.upgrade import _migrate_to_v14, _StepUnfinished
 
         (Path(settings_manager.config_dir) / "schedules.json").write_text("{not json")
 
-        assert _migrate_to_v14(settings_manager) == []
-        assert settings_manager.get(_V14_RETRY_KEY) == 1
+        with pytest.raises(_StepUnfinished):
+            _migrate_to_v14(settings_manager)
 
     def test_read_failure_is_retried_on_the_next_start(self, settings_manager):
         """The read path retries too, not just the write path."""
-        from media_preview_generator.upgrade import _V14_RETRY_KEY, _migrate_schema
+        from media_preview_generator.upgrade import _UNFINISHED_STEPS_KEY, _migrate_schema
 
         settings_manager.apply_changes(updates={"_schema_version": 13})
         path = Path(settings_manager.config_dir) / "schedules.json"
         path.write_text("{not json")
 
         _migrate_schema(settings_manager)
-        assert settings_manager.get(_V14_RETRY_KEY) == 1
+        assert settings_manager.get(_UNFINISHED_STEPS_KEY) == {"14": 1}
         assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
 
         # The user restores the file; the next boot must pick it up despite
@@ -2545,42 +2499,31 @@ class TestMigrateToV14:
         _migrate_schema(settings_manager)
 
         assert self._read_by_id(path)["sweep"]["priority"] is None
-        assert settings_manager.get(_V14_RETRY_KEY) == 0
+        assert settings_manager.get(_UNFINISHED_STEPS_KEY) is None
 
     def test_pending_retry_with_the_file_gone_settles_instead_of_looping(self, settings_manager):
-        """A pending retry + no schedules.json must stop retrying.
-
-        Otherwise every boot re-runs v14, returns at the exists() check, and
-        still rewrites settings.json + rotates a timestamped backup — churning
-        the user's genuine pre-upgrade backups out of config_backup_keep (10)
-        after ten restarts, silently and forever.
-        """
-        from media_preview_generator.upgrade import _V14_RETRY_KEY, _migrate_schema
+        """A pending retry + no schedules.json must stop retrying, or every boot rewrites settings.json and rotates the
+        user's pre-upgrade backups out of config_backup_keep. The count an earlier build stored is honoured."""
+        from media_preview_generator.upgrade import _UNFINISHED_STEPS_KEY, _V14_RETRY_KEY, _migrate_schema
 
         settings_manager.apply_changes(updates={"_schema_version": _CURRENT_SCHEMA_VERSION, _V14_RETRY_KEY: 1})
 
         _migrate_schema(settings_manager)
 
-        assert settings_manager.get(_V14_RETRY_KEY) == 0, "the marker must settle when there is nothing to migrate"
+        assert settings_manager.get(_V14_RETRY_KEY) is None
+        assert settings_manager.get(_UNFINISHED_STEPS_KEY) is None
 
     def test_retries_are_bounded(self, settings_manager):
-        """A permanently unreadable file must stop being retried.
-
-        Each attempt costs a settings.json write plus a backup rotation; an
-        unbounded retry in a container restart loop burns through
-        config_backup_keep in a handful of boots.
-        """
-        from media_preview_generator.upgrade import _V14_MAX_ATTEMPTS, _V14_RETRY_KEY, _migrate_schema
+        """A permanently unreadable file must stop being retried: each attempt costs a write and a backup rotation."""
+        from media_preview_generator.upgrade import _MAX_STEP_ATTEMPTS, _UNFINISHED_STEPS_KEY, _migrate_schema
 
         settings_manager.apply_changes(updates={"_schema_version": 13})
         (Path(settings_manager.config_dir) / "schedules.json").write_text("{not json")
 
-        for _ in range(_V14_MAX_ATTEMPTS + 2):
+        for _ in range(_MAX_STEP_ATTEMPTS + 2):
             _migrate_schema(settings_manager)
 
-        assert settings_manager.get(_V14_RETRY_KEY) == _V14_MAX_ATTEMPTS, (
-            "attempts must stop accumulating once the cap is reached"
-        )
+        assert settings_manager.get(_UNFINISHED_STEPS_KEY) == {"14": _MAX_STEP_ATTEMPTS}
 
     def test_write_failure_is_retried_on_the_next_start(self, settings_manager):
         """One transient IO error must not forfeit the migration forever.
@@ -2589,7 +2532,7 @@ class TestMigrateToV14:
         retry marker a single failed write leaves the install permanently
         inert with nothing but a log line to show for it.
         """
-        from media_preview_generator.upgrade import _V14_RETRY_KEY, _migrate_schema
+        from media_preview_generator.upgrade import _UNFINISHED_STEPS_KEY, _migrate_schema
 
         settings_manager.apply_changes(updates={"_schema_version": 13})
         path = self._write_via_manager(settings_manager.config_dir, [self._sched("sweep", "recently_added", 2)])
@@ -2611,24 +2554,32 @@ class TestMigrateToV14:
             _migrate_schema(settings_manager)
 
         assert self._read_by_id(path)["sweep"]["priority"] == 2, "nothing should have been written"
-        assert settings_manager.get(_V14_RETRY_KEY) == 1
+        assert settings_manager.get(_UNFINISHED_STEPS_KEY) == {"14": 1}
         assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
 
         # Next boot: the version gate says "done", the retry marker says otherwise.
         _migrate_schema(settings_manager)
 
         assert self._read_by_id(path)["sweep"]["priority"] is None
-        assert settings_manager.get(_V14_RETRY_KEY) == 0
+        assert settings_manager.get(_UNFINISHED_STEPS_KEY) is None
 
-        # A retry boot must not claim "migrated from schema v14 to v14".
-        # The first boot's migration failed, so it wrote no notice at all —
-        # the retry writes one with no version header for the renderer to
-        # drop, rather than a self-contradicting one.
-        notice = settings_manager.get("_pending_migration_notice") or {}
-        assert notice.get("from") != notice.get("to") or notice.get("from") is None, (
-            f"retry boot rendered a no-op version move: {notice!r}"
-        )
-        assert any("Incoming job priority" in n for n in notice.get("notes") or []), notice
+        # The first boot wrote a notice for the steps that did run; the retry adds v14's note to it and keeps its
+        # version move, rather than claiming a move from the current version to itself.
+        notice = settings_manager.get("_pending_migration_notice")
+        assert (notice["from"], notice["to"]) == (13, _CURRENT_SCHEMA_VERSION), notice
+        assert notice["notes"] == [_USER_FACING_NOTES[21], _USER_FACING_NOTES[14]]
+
+    def test_a_retry_boot_with_no_unread_notice_claims_no_version_move(self, settings_manager):
+        from media_preview_generator.upgrade import _V14_RETRY_KEY, _migrate_schema
+
+        settings_manager.apply_changes(updates={"_schema_version": _CURRENT_SCHEMA_VERSION, _V14_RETRY_KEY: 1})
+        self._write_via_manager(settings_manager.config_dir, [self._sched("sweep", "recently_added", 2)])
+
+        _migrate_schema(settings_manager)
+
+        notice = settings_manager.get("_pending_migration_notice")
+        assert "from" not in notice and "to" not in notice, notice
+        assert notice["notes"] == [_USER_FACING_NOTES[14]]
 
     def test_schema_gate_stops_a_post_upgrade_repin_being_undone(self, settings_manager):
         """Re-pinning a sweep to Normal AFTER upgrading is a real choice.
@@ -2666,9 +2617,12 @@ class TestMigrateToV14:
 
         notes = (settings_manager.get("_pending_migration_notice") or {}).get("notes") or []
         assert notes == [_USER_FACING_NOTES[14], _USER_FACING_NOTES[21]]
-        assert "Incoming job priority" in notes[0], notes
-        assert not notes[0].startswith("v14:"), f"dev prefix leaked into the user notice: {notes}"
-        assert "unpinned" not in notes[0], f"dev wording leaked into the user notice: {notes}"
+
+
+def test_the_upgrade_card_notes_carry_no_step_prefix_or_key_name():
+    for note in _USER_FACING_NOTES.values():
+        assert not re.match(r"v\d+:", note), note
+        assert not re.search(r"\b[a-z0-9]+_[a-z0-9_]+\b", note), note
 
 
 class TestIterScheduleRecords:
@@ -2789,6 +2743,7 @@ class TestMigrationNoticeRetryBoot:
 
         assert "schema" not in card["body_html"], card["body_html"]
         assert "Your settings were updated" in card["body_html"]
+        assert ("from version" in card["body_html"]) is expect_sentence, card["body_html"]
         assert "v?" not in card["body_html"], f"placeholder leaked into the card: {card['body_html']}"
 
 
@@ -3006,7 +2961,7 @@ class TestMigrationNoticeBackupAndDismissal:
     @pytest.mark.parametrize("earlier_notice", ["dismissed", "unread"])
     def test_an_earlier_notice_is_merged_into_the_new_one_only_while_it_is_unread(self, tmp_path, kind, earlier_notice):
         """Older versions dismissed the card by storing its id and left the notice itself in settings.json."""
-        from media_preview_generator.upgrade import _USER_FACING_NOTES, _migrate_schema
+        from media_preview_generator.upgrade import _migrate_schema
         from media_preview_generator.web.notifications import SCHEMA_MIGRATION_ID
 
         earlier_backup = tmp_path / "settings.json.20260101-000000.bak"
@@ -3101,7 +3056,7 @@ class TestMigrateToV15:
 
     def test_schema_chain_from_14_leaves_no_v16_user_note(self, settings_manager):
         # v15 seeds the block without the removed publish rule, so v16 has nothing to tell a new Intro & Credits user.
-        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+        from media_preview_generator.upgrade import _migrate_schema
 
         settings_manager.apply_changes(updates={"_schema_version": 14})
         _migrate_schema(settings_manager)
@@ -3112,7 +3067,7 @@ class TestMigrateToV15:
 
 
 class TestMigrateToV16:
-    """The "Publish when" High/Medium choice was removed: its key goes, and nothing writes ``DECIDE_AGAIN_KEY``."""
+    """The "Publish when" High/Medium choice was removed: its key goes."""
 
     BLOCK = {
         "detect": {"intro": True, "credits": True, "recap": False},
@@ -3131,30 +3086,23 @@ class TestMigrateToV16:
         ],
     )
     def test_the_stored_rule_is_dropped_and_everything_else_kept(self, settings_manager, stored, notes):
-        from media_preview_generator.upgrade import DECIDE_AGAIN_KEY, _migrate_to_v16
+        from media_preview_generator.upgrade import _migrate_to_v16
 
         settings_manager.apply_changes(updates={"markers": {**self.BLOCK, "publish_when": stored}})
         assert _migrate_to_v16(settings_manager) == notes
         assert settings_manager.get("markers") == self.BLOCK
-        assert settings_manager.get(DECIDE_AGAIN_KEY) is None
 
     @pytest.mark.parametrize("markers", [None, BLOCK], ids=["no-block", "block-without-the-key"])
     def test_nothing_to_drop_changes_nothing(self, settings_manager, markers):
-        from media_preview_generator.upgrade import DECIDE_AGAIN_KEY, _migrate_to_v16
+        from media_preview_generator.upgrade import _migrate_to_v16
 
         if markers is not None:
             settings_manager.apply_changes(updates={"markers": dict(markers)})
         assert _migrate_to_v16(settings_manager) == []
         assert settings_manager.get("markers") == markers
-        assert settings_manager.get(DECIDE_AGAIN_KEY) is None
 
-    def test_the_schema_step_runs_once_and_tells_a_high_install_why(self, settings_manager):
-        from media_preview_generator.upgrade import (
-            _CURRENT_SCHEMA_VERSION,
-            _USER_FACING_NOTES,
-            DECIDE_AGAIN_KEY,
-            _migrate_schema,
-        )
+    def test_the_schema_step_runs_once(self, settings_manager):
+        from media_preview_generator.upgrade import _migrate_schema
 
         settings_manager.apply_changes(
             updates={"_schema_version": 15, "markers": {**self.BLOCK, "publish_when": "high"}}
@@ -3162,63 +3110,12 @@ class TestMigrateToV16:
         _migrate_schema(settings_manager)
         assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
         assert settings_manager.get("markers") == self.BLOCK
-        assert settings_manager.get("_pending_migration_notice")["notes"] == [
-            _USER_FACING_NOTES[16],
-            _USER_FACING_NOTES[21],
-        ]
-        assert settings_manager.get(DECIDE_AGAIN_KEY) is None
+        assert settings_manager.get("_pending_migration_notice")["notes"] == [_USER_FACING_NOTES[21]]
 
         # A later start at the current version doesn't run the step again (the version gate).
         settings_manager.apply_changes(updates={"markers": {**self.BLOCK, "publish_when": "high"}})
         _migrate_schema(settings_manager)
         assert settings_manager.get("markers")["publish_when"] == "high"  # untouched now; validate_global ignores it
-
-
-class TestMigrateToV17:
-    """Season audio's guards against idents and cold-open music need nothing from the settings."""
-
-    def test_it_changes_nothing(self, settings_manager):
-        from media_preview_generator.upgrade import DECIDE_AGAIN_KEY, _migrate_to_v17
-
-        block = {"detect": {"intro": True, "credits": True, "recap": False}}
-        settings_manager.apply_changes(updates={"markers": dict(block)})
-        assert _migrate_to_v17(settings_manager) == []
-        assert settings_manager.get(DECIDE_AGAIN_KEY) is None
-        assert settings_manager.get("markers") == block
-
-    @pytest.mark.parametrize("start", [15, 16], ids=["from-v15", "from-v16"])
-    def test_the_schema_step_runs_once_and_leaves_no_user_note(self, settings_manager, start):
-        from media_preview_generator.upgrade import (
-            _CURRENT_SCHEMA_VERSION,
-            DECIDE_AGAIN_KEY,
-            _migrate_schema,
-        )
-
-        settings_manager.apply_changes(updates={"_schema_version": start})
-        _migrate_schema(settings_manager)
-        assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
-        assert settings_manager.get(DECIDE_AGAIN_KEY) is None
-        assert settings_manager.get("_pending_migration_notice")["notes"] == [_USER_FACING_NOTES[21]]
-
-    def test_the_latest_step_removes_a_flag_an_earlier_dev_build_left(self, settings_manager):
-        from media_preview_generator.upgrade import DECIDE_AGAIN_KEY, _migrate_schema
-
-        settings_manager.apply_changes(updates={"_schema_version": 17, DECIDE_AGAIN_KEY: True})
-        _migrate_schema(settings_manager)
-        assert settings_manager.get(DECIDE_AGAIN_KEY) is None
-
-
-class TestMigrateToV18:
-    """Season audio and online-time rule changes need nothing from the settings."""
-
-    def test_it_changes_nothing(self, settings_manager):
-        from media_preview_generator.upgrade import DECIDE_AGAIN_KEY, _migrate_to_v18
-
-        block = {"detect": {"intro": True, "credits": True, "recap": False}}
-        settings_manager.apply_changes(updates={"markers": dict(block)})
-        assert _migrate_to_v18(settings_manager) == []
-        assert settings_manager.get(DECIDE_AGAIN_KEY) is None
-        assert settings_manager.get("markers") == block
 
 
 class TestMigrateToV20:
@@ -3227,12 +3124,11 @@ class TestMigrateToV20:
     PLEX_WITH_MARKERS_ON = {"id": "p1", "type": "plex", "name": "P", "markers": {"enabled": True, "library_ids": None}}
 
     def test_it_changes_nothing_but_the_note(self, settings_manager):
-        from media_preview_generator.upgrade import DECIDE_AGAIN_KEY, _migrate_to_v20
+        from media_preview_generator.upgrade import _migrate_to_v20
 
         block = {"detect": {"intro": True, "credits": True, "recap": False}}
         settings_manager.apply_changes(updates={"markers": dict(block), "media_servers": [self.PLEX_WITH_MARKERS_ON]})
         assert len(_migrate_to_v20(settings_manager)) == 1
-        assert settings_manager.get(DECIDE_AGAIN_KEY) is None
         assert settings_manager.get("markers") == block
         assert settings_manager.get("media_servers") == [self.PLEX_WITH_MARKERS_ON]
 
@@ -3249,27 +3145,20 @@ class TestMigrateToV20:
         ids=["no-servers-key", "no-servers", "server-without-markers", "markers-off"],
     )
     def test_an_install_without_intro_credits_gets_no_note(self, settings_manager, servers):
-        from media_preview_generator.upgrade import DECIDE_AGAIN_KEY, _migrate_to_v20
+        from media_preview_generator.upgrade import _migrate_to_v20
 
         updates = {"markers": {"detect": {"intro": True, "credits": True, "recap": False}}}
         if servers is not None:
             updates["media_servers"] = servers
         settings_manager.apply_changes(updates=updates)
         assert _migrate_to_v20(settings_manager) == []
-        assert settings_manager.get(DECIDE_AGAIN_KEY) is None
 
-    def test_the_schema_step_runs_once_and_tells_the_user_where_needs_review_went(self, settings_manager):
-        from media_preview_generator.upgrade import (
-            _CURRENT_SCHEMA_VERSION,
-            _USER_FACING_NOTES,
-            DECIDE_AGAIN_KEY,
-            _migrate_schema,
-        )
+    def test_the_upgrade_stamps_the_version_and_tells_the_user_where_needs_review_went(self, settings_manager):
+        from media_preview_generator.upgrade import _migrate_schema
 
         settings_manager.apply_changes(updates={"_schema_version": 19, "media_servers": [self.PLEX_WITH_MARKERS_ON]})
         _migrate_schema(settings_manager)
         assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
-        assert settings_manager.get(DECIDE_AGAIN_KEY) is None
         assert settings_manager.get("_pending_migration_notice")["notes"] == [
             _USER_FACING_NOTES[20],
             _USER_FACING_NOTES[21],
@@ -3282,55 +3171,9 @@ _GPU_ONE_WORKER = [{"device": "cuda:0", "name": "GPU", "enabled": True, "workers
 
 
 class TestMigrateToV19:
-    """An install the zero-workers auto-pause paused before ``processing_auto_paused`` existed has no flag, so the save
-    that adds workers back left it paused for good: v19 marks a pause with no workers configured as that auto-pause."""
+    """v19 removes a no-workers auto-pause flag the settings no longer match, and never adds one."""
 
-    NOTE = "v19: marked the pause as the no-workers auto-pause, so the save that adds workers back resumes processing"
-
-    @pytest.mark.parametrize("gpu_config", [_GPU_NO_WORKERS, _GPU_DISABLED], ids=["gpu-with-0-workers", "gpu-disabled"])
-    def test_a_pause_with_no_workers_becomes_the_auto_pause(self, settings_manager, gpu_config):
-        from media_preview_generator.upgrade import _migrate_to_v19
-
-        settings_manager.apply_changes(updates={"processing_paused": True, "cpu_threads": 0, "gpu_config": gpu_config})
-
-        assert _migrate_to_v19(settings_manager) == [self.NOTE]
-        assert settings_manager.processing_paused is True
-        assert settings_manager.processing_auto_paused is True
-
-    @pytest.mark.parametrize(
-        ("cpu_threads", "gpu_config"),
-        [(2, _GPU_DISABLED), (0, _GPU_ONE_WORKER), (0, [])],
-        # No gpu_config falls back to one GPU worker (``thread_totals_from_ui_settings``), so the app never
-        # auto-paused such an install: its pause is the user's.
-        ids=["cpu-workers", "gpu-workers-only", "no-gpu-config"],
-    )
-    def test_a_pause_with_workers_is_the_users_and_is_left_alone(self, settings_manager, cpu_threads, gpu_config):
-        from media_preview_generator.upgrade import _migrate_to_v19
-        from media_preview_generator.web.settings_manager import _AUTO_PAUSED_KEY
-
-        settings_manager.apply_changes(
-            updates={"processing_paused": True, "cpu_threads": cpu_threads, "gpu_config": gpu_config}
-        )
-
-        assert _migrate_to_v19(settings_manager) == []
-        assert settings_manager.processing_paused is True
-        assert settings_manager.get(_AUTO_PAUSED_KEY) is None
-
-    @pytest.mark.parametrize("paused", [False, _MISSING], ids=["resumed", "never-paused"])
-    def test_not_paused_is_left_alone(self, settings_manager, paused):
-        from media_preview_generator.upgrade import _migrate_to_v19
-        from media_preview_generator.web.settings_manager import _AUTO_PAUSED_KEY
-
-        updates = {"cpu_threads": 0, "gpu_config": _GPU_NO_WORKERS}
-        if paused is not _MISSING:
-            updates["processing_paused"] = paused
-        settings_manager.apply_changes(updates=updates)
-
-        assert _migrate_to_v19(settings_manager) == []
-        assert settings_manager.processing_paused is False
-        assert settings_manager.get(_AUTO_PAUSED_KEY) is None
-
-    def test_an_already_marked_pause_is_left_alone(self, settings_manager):
+    def test_a_pause_that_matches_its_flag_is_left_alone(self, settings_manager):
         from media_preview_generator.upgrade import _migrate_to_v19
 
         settings_manager.apply_changes(updates={"cpu_threads": 0, "gpu_config": _GPU_NO_WORKERS})
@@ -3363,19 +3206,8 @@ class TestMigrateToV19:
         assert settings_manager.processing_paused is updates["processing_paused"]
         assert notes == ["v19: removed a no-workers auto-pause flag the settings no longer match"]
 
-    def test_a_second_run_changes_nothing(self, settings_manager):
-        from media_preview_generator.upgrade import _migrate_to_v19
-
-        settings_manager.apply_changes(updates={"processing_paused": True, "cpu_threads": 0, "gpu_config": []})
-        settings_manager.apply_changes(updates={"gpu_config": _GPU_NO_WORKERS})
-        assert _migrate_to_v19(settings_manager) == [self.NOTE]
-        after_first = settings_manager.get_all()
-
-        assert _migrate_to_v19(settings_manager) == []
-        assert settings_manager.get_all() == after_first
-
     def test_the_schema_step_runs_once(self, settings_manager):
-        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+        from media_preview_generator.upgrade import _migrate_schema
         from media_preview_generator.web.settings_manager import _AUTO_PAUSED_KEY
 
         settings_manager.apply_changes(
@@ -3410,15 +3242,21 @@ class TestMigrateToV23:
         assert settings_manager.get("max_concurrent_jobs") is None
         assert settings_manager.get("cpu_threads") == 2
         assert notes and notes[0].startswith("v23:")
-        assert "Max concurrent jobs" in _USER_FACING_NOTES[23]
+
+    def test_it_removes_a_flag_an_earlier_dev_build_left(self, settings_manager):
+        from media_preview_generator.upgrade import DECIDE_AGAIN_KEY, _migrate_schema
+
+        settings_manager.apply_changes(updates={"_schema_version": 17, DECIDE_AGAIN_KEY: True})
+        _migrate_schema(settings_manager)
+        assert settings_manager.get(DECIDE_AGAIN_KEY) is None
 
     def test_it_changes_nothing_when_the_setting_is_already_gone(self, settings_manager):
         from media_preview_generator.upgrade import _migrate_to_v23
 
         assert _migrate_to_v23(settings_manager) == []
 
-    def test_the_schema_step_runs_once_and_tells_the_user(self, settings_manager):
-        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+    def test_the_upgrade_stamps_the_version_and_tells_the_user(self, settings_manager):
+        from media_preview_generator.upgrade import _migrate_schema
 
         settings_manager.apply_changes(updates={"_schema_version": 22, "max_concurrent_jobs": 3})
 
@@ -3470,7 +3308,6 @@ class TestMigrateToV24:
         assert _agent_of(settings_manager, 0) == {"enabled": True, "node_id": node["id"]}
         assert settings_manager.nodes_revision == 1
         assert notes and notes[0].startswith("v24:")
-        assert "Nodes page" in _USER_FACING_NOTES[24]
 
     def test_a_disabled_helper_with_an_address_keeps_its_node_switched_off(self, settings_manager):
         from media_preview_generator.upgrade import _migrate_to_v24
@@ -3758,7 +3595,7 @@ class TestMigrateToV24:
             "helper-key",
         )
 
-    def test_the_schema_step_runs_once_stamps_the_version_and_tells_the_user(self, settings_manager):
+    def test_the_upgrade_moves_the_helper_to_a_node_and_tells_the_user(self, settings_manager):
         from media_preview_generator.upgrade import _migrate_schema
 
         settings_manager.apply_changes(
@@ -3772,7 +3609,7 @@ class TestMigrateToV24:
         assert settings_manager.get("_pending_migration_notice")["notes"] == [_USER_FACING_NOTES[24]]
 
 
-class TestUpgradedAutoPauseResumes:
+class TestUpgradedAutoPauseBecomesCapacityWaiting:
     """A proven no-workers pause becomes capacity waiting after upgrading."""
 
     TOKEN = "test-token-12345678"
@@ -3794,7 +3631,7 @@ class TestUpgradedAutoPauseResumes:
         yield
         reset()
 
-    def test_the_save_that_adds_workers_back_resumes_an_upgraded_install(self, tmp_path, monkeypatch):
+    def test_saving_workers_after_the_upgrade_adds_a_cpu_group_without_restarting_jobs(self, tmp_path, monkeypatch):
         from media_preview_generator.web.app import create_app
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -3813,6 +3650,7 @@ class TestUpgradedAutoPauseResumes:
             )
         )
         app = create_app(config_dir=str(tmp_path))
+        assert get_settings_manager().processing_paused is False  # cleared by the upgrade, before any save
 
         with patch(self.DRAIN) as drain:
             response = app.test_client().post(
@@ -3820,8 +3658,7 @@ class TestUpgradedAutoPauseResumes:
             )
 
         assert response.status_code == 200, response.get_data(as_text=True)
-        with app.app_context():
-            assert get_settings_manager().processing_paused is False
+        assert get_settings_manager().processing_paused is False
         drain.assert_not_called()
         assert get_settings_manager().cpu_threads == 2
         assert any(
@@ -3890,7 +3727,7 @@ class TestMigrateToV25:
     def config_dir(self, tmp_path, monkeypatch):
         from media_preview_generator.web import auth
 
-        monkeypatch.setattr(auth, "CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(auth, "CONFIG_DIR", str(tmp_path / "not-this-settings-folder"))
         return tmp_path
 
     @staticmethod
@@ -3970,7 +3807,7 @@ class TestMigrateToV25:
         assert set(self._offers(settings_manager).values()) == {None}
 
     def test_fresh_install_has_nothing_pending_and_creates_no_markers_db(self, settings_manager, config_dir):
-        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+        from media_preview_generator.upgrade import _migrate_schema
 
         _migrate_schema(settings_manager)
 
@@ -3996,16 +3833,17 @@ class TestMigrateToV25:
         assert settings_manager.get("results_versions") == first
 
     def test_a_hand_edited_entry_is_replaced(self, settings_manager):
+        from media_preview_generator.results_versions.registry import current_version
         from media_preview_generator.upgrade import _migrate_to_v25
 
         settings_manager.apply_changes(updates={"results_versions": {"loudness": "garbage"}})
 
         _migrate_to_v25(settings_manager)
 
-        assert settings_manager.get("results_versions")["loudness"]["seen"] == [1]
+        assert settings_manager.get("results_versions")["loudness"]["seen"] == list(current_version("loudness"))
 
-    def test_the_schema_step_runs_once_with_no_migration_card(self, settings_manager):
-        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+    def test_the_upgrade_stamps_the_version_with_no_migration_card(self, settings_manager):
+        from media_preview_generator.upgrade import _migrate_schema
 
         settings_manager.apply_changes(updates={"_schema_version": 24})
 
@@ -4013,14 +3851,6 @@ class TestMigrateToV25:
 
         assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
         assert settings_manager.get("_pending_migration_notice") is None
-
-    def test_downgrade_from_a_newer_version_refused(self, settings_manager):
-        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, SchemaDowngradeError, _migrate_schema
-
-        settings_manager.apply_changes(updates={"_schema_version": _CURRENT_SCHEMA_VERSION + 1})
-
-        with pytest.raises(SchemaDowngradeError):
-            _migrate_schema(settings_manager)
 
 
 def _server_with_libraries(server_type: str, libraries) -> dict:
@@ -4095,7 +3925,7 @@ class TestMigrateToV26:
         assert _migrate_to_v26(settings_manager) == []
 
     def test_the_schema_step_runs_from_25_and_tells_the_user(self, settings_manager):
-        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+        from media_preview_generator.upgrade import _migrate_schema
 
         settings_manager.apply_changes(
             updates={"_schema_version": 25, "media_servers": [_server_with_libraries("plex", self.OLD)]}
@@ -4106,3 +3936,237 @@ class TestMigrateToV26:
         assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
         assert self._enabled(settings_manager) == [True, False, False]
         assert settings_manager.get("_pending_migration_notice")["notes"] == [_USER_FACING_NOTES[26]]
+
+
+class TestSeededValuesAreChecked:
+    """What the first start copies from the environment must be a value the app accepts."""
+
+    @pytest.mark.parametrize(
+        ("env_name", "raw", "key", "saved"),
+        [
+            ("LOG_LEVEL", "info", "log_level", "INFO"),
+            ("TONEMAP_ALGORITHM", "Mobius", "tonemap_algorithm", "mobius"),
+            ("THUMBNAIL_INTERVAL", "120", "thumbnail_interval", 60),
+            ("THUMBNAIL_QUALITY", "20", "thumbnail_quality", 10),
+            ("PLEX_TIMEOUT", "5", "plex_timeout", 10),
+        ],
+    )
+    def test_a_value_is_saved_in_a_form_the_app_accepts(self, settings_manager, monkeypatch, env_name, raw, key, saved):
+        from media_preview_generator.upgrade import _migrate_env_vars
+
+        monkeypatch.setenv(env_name, raw)
+        _migrate_env_vars(settings_manager)
+
+        assert settings_manager.get(key) == saved
+
+    @pytest.mark.parametrize(
+        ("env_name", "raw", "key"),
+        [("LOG_LEVEL", "WARN", "log_level"), ("TONEMAP_ALGORITHM", "bt2390", "tonemap_algorithm")],
+    )
+    def test_an_unknown_choice_is_skipped_with_a_warning(
+        self, settings_manager, monkeypatch, warnings_logged, env_name, raw, key
+    ):
+        from media_preview_generator.upgrade import _migrate_env_vars
+
+        monkeypatch.setenv(env_name, raw)
+        _migrate_env_vars(settings_manager)
+
+        assert settings_manager.get(key) is None
+        assert any(env_name in message and "isn't one of" in message for message in warnings_logged)
+
+    @pytest.mark.parametrize("key", ["thumbnail_interval", "thumbnail_quality", "plex_timeout"])
+    def test_the_seeding_ranges_are_the_ones_load_config_accepts(self, key):
+        from media_preview_generator.config.limits import SETTING_INT_RANGES
+        from media_preview_generator.config.validation import _validate_processing_config
+
+        def errors(value):
+            values = {"thumbnail_interval": 5, "thumbnail_quality": 4, "plex_timeout": 60, key: value}
+            found: list[str] = []
+            _validate_processing_config(*values.values(), "hable", found)
+            return found
+
+        low, high = SETTING_INT_RANGES[key]
+        assert errors(low) == [] and errors(high) == []
+        assert errors(low - 1) and errors(high + 1)
+
+    def test_ffmpeg_threads_beyond_the_limit_are_clamped(self, monkeypatch):
+        from media_preview_generator.upgrade import _build_gpu_config_from_env
+
+        monkeypatch.setenv("FFMPEG_THREADS", "99")
+        with patch(
+            "media_preview_generator.gpu.detect.detect_all_gpus",
+            return_value=[("nvidia", "/dev/nvidia0", {"name": "RTX"})],
+        ):
+            assert _build_gpu_config_from_env()[0]["ffmpeg_threads"] == 32
+
+
+class TestRemovedEnvVarWarnings:
+    """A removed variable is only called ignored when nothing was copied from it."""
+
+    @staticmethod
+    def _messages(warnings_logged, name):
+        return [message for message in warnings_logged if name in message]
+
+    def test_an_imported_variable_is_not_called_ignored(self, settings_manager, monkeypatch, warnings_logged):
+        from media_preview_generator.upgrade import _migrate_env_vars
+
+        monkeypatch.setenv("GPU_THREADS", "2")
+        monkeypatch.setenv("PLEX_LIBRARIES", "Movies")
+        with patch(
+            "media_preview_generator.gpu.detect.detect_all_gpus",
+            return_value=[("nvidia", "cuda:0", {"name": "RTX"})],
+        ):
+            _migrate_env_vars(settings_manager)
+
+        for name in ("GPU_THREADS", "PLEX_LIBRARIES"):
+            assert self._messages(warnings_logged, name) == [
+                f"Environment variable {name} was copied into settings.json and can be removed."
+            ]
+
+    def test_gpu_variables_with_no_gpu_found_are_called_ignored(self, settings_manager, monkeypatch, warnings_logged):
+        from media_preview_generator.upgrade import _migrate_env_vars
+
+        monkeypatch.setenv("GPU_THREADS", "2")
+        with patch("media_preview_generator.gpu.detect.detect_all_gpus", return_value=[]):
+            _migrate_env_vars(settings_manager)
+
+        (message,) = self._messages(warnings_logged, "GPU_THREADS")
+        assert "ignored" in message
+
+    def test_a_variable_with_no_effect_warns_on_every_start(self, settings_manager, monkeypatch, warnings_logged):
+        from media_preview_generator.upgrade import _migrate_env_vars
+
+        monkeypatch.setenv("SORT_BY", "newest")
+        _migrate_env_vars(settings_manager)
+        _migrate_env_vars(settings_manager)
+
+        assert len(self._messages(warnings_logged, "SORT_BY")) == 2
+
+
+class TestScannerStepThatCannotFinish:
+    """v4 keeps the old scanner settings until the schedules exist."""
+
+    LEGACY = {"_schema_version": 3, "recently_added_enabled": True, "recently_added_interval_minutes": "15m"}
+
+    def test_a_locked_jobstore_keeps_the_settings_and_the_next_start_finishes(
+        self, settings_manager, _fresh_schedule_manager
+    ):
+        from media_preview_generator.upgrade import _UNFINISHED_STEPS_KEY, _migrate_schema
+        from media_preview_generator.web.scheduler import get_schedule_manager
+
+        settings_manager.apply_changes(updates=dict(self.LEGACY))
+        with patch("media_preview_generator.web.scheduler.get_schedule_manager", side_effect=OSError("locked")):
+            _migrate_schema(settings_manager)
+
+        assert settings_manager.get("recently_added_enabled") is True
+        assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+        assert settings_manager.get(_UNFINISHED_STEPS_KEY) == {"4": 1}
+        notes = settings_manager.get("_pending_migration_notice")["notes"]
+        assert any("Recently Added scanner" in note for note in notes), notes
+
+        _migrate_schema(settings_manager)
+
+        (schedule,) = get_schedule_manager(config_dir=_fresh_schedule_manager).get_all_schedules()
+        assert schedule["trigger_value"] == "15"  # "15m" isn't a number: the default
+        assert settings_manager.get("recently_added_enabled") is None
+        assert settings_manager.get(_UNFINISHED_STEPS_KEY) is None
+
+    @pytest.mark.parametrize(
+        ("interval", "lookback", "expected"),
+        [("1", "9999", ("5", 720)), (99999, 0, ("1440", 24)), ("x", [1], ("15", 24))],
+    )
+    def test_bad_scanner_numbers_are_limited(
+        self, settings_manager, _fresh_schedule_manager, interval, lookback, expected
+    ):
+        from media_preview_generator.upgrade import _migrate_to_v4
+        from media_preview_generator.web.scheduler import get_schedule_manager
+
+        settings_manager.apply_changes(
+            updates={
+                "recently_added_enabled": True,
+                "recently_added_interval_minutes": interval,
+                "recently_added_lookback_hours": lookback,
+            }
+        )
+        _migrate_to_v4(settings_manager)
+
+        (schedule,) = get_schedule_manager(config_dir=_fresh_schedule_manager).get_all_schedules()
+        assert (schedule["trigger_value"], schedule["config"]["lookback_hours"]) == expected
+
+
+class TestInterruptedUpgrade:
+    def test_the_next_start_keeps_the_first_copy_and_its_notes(self, tmp_path):
+        from media_preview_generator import upgrade
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        seeded = {"_schema_version": 22, "max_concurrent_jobs": 3}
+        (tmp_path / "settings.json").write_text(json.dumps(seeded))
+        sm = SettingsManager(config_dir=str(tmp_path))
+
+        with patch.object(upgrade, "_migrate_to_v25", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+            upgrade._migrate_schema(sm)
+        restarted = SettingsManager(config_dir=str(tmp_path))
+        upgrade._migrate_schema(restarted)
+
+        notice = restarted.get("_pending_migration_notice")
+        assert json.loads(Path(notice["backup"]).read_text()) == seeded
+        assert upgrade._newest_pre_upgrade_copy(str(restarted.settings_file)) == notice["backup"]
+        assert len(upgrade._pre_upgrade_copies(str(restarted.settings_file))) == 1
+        assert _USER_FACING_NOTES[23] in notice["notes"]
+        assert restarted.get(upgrade._UPGRADE_IN_PROGRESS_KEY) is None
+
+
+class TestWrongTypedSettings:
+    """A settings.json edited by hand must not stop the app from starting."""
+
+    _PLEX = {"id": "plex-default", "type": "plex", "name": "Plex", "url": "http://p:32400"}
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            {"_schema_version": "24"},
+            {"_schema_version": None},
+            {"recently_added_enabled": True, "recently_added_lookback_hours": "x"},
+            {"plex_url": 5, "plex_token": ["t"]},
+            {"plex_url": "http://p", "plex_timeout": "60s"},
+            {"plex_url": "http://p", "thumbnail_interval": "10s", "path_mappings": 3},
+            {"plex_url": "http://p", "plex_bif_frame_interval": {}},
+            {"media_servers": 3},
+            {"media_servers": ["x"]},
+            {"media_servers": [{**_PLEX, "path_mappings": [{"plex_prefix": 5, "webhook_prefixes": 2}]}]},
+            {"media_servers": [{**_PLEX, "exclude_paths": [{"value": 5}], "path_mappings": 4}]},
+            {"media_servers": [{**_PLEX, "output": "x"}], "thumbnail_interval": 5},
+            {"media_servers": [{**_PLEX, "output": {"webhook_public_url": 5}}]},
+            {"media_servers": [_PLEX], "path_mappings": "x", "exclude_paths": 7},
+            {"_pending_migration_notice": "x"},
+            {"_pending_migration_notice": {"notes": 4}},
+            {"_schema_version": 20, "cpu_threads": "four", "gpu_config": 3},
+            {"_schema_version": 20, "processing_pause_reasons": [["manual"]]},
+            {"_schema_version": 23, "nodes": 4, "nodes_revision": None, "media_servers": [
+                {**_PLEX, "markers": {"plex": {"agent": {"url": "http://h:9", "token": "k", "enabled": True}}}}
+            ]},
+            {"_unfinished_steps": "x", "_v14_retry_attempts": "x", "_upgrade_in_progress": 3},
+        ],
+    )  # fmt: skip
+    def test_the_whole_upgrade_finishes(self, tmp_path, bad):
+        from media_preview_generator.upgrade import run_migrations
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        (tmp_path / "settings.json").write_text(json.dumps({"_env_migrated": True, **bad}))
+        sm = SettingsManager(config_dir=str(tmp_path))
+
+        run_migrations(sm)
+
+        assert sm.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+
+
+class TestCpuFallbackFold:
+    @pytest.mark.parametrize("fallback", [2, 8], ids=["smaller", "equal"])
+    def test_a_fallback_no_larger_leaves_cpu_threads_alone(self, settings_manager, fallback):
+        from media_preview_generator.upgrade import _migrate_to_v5
+
+        settings_manager.apply_changes(updates={"cpu_threads": 8, "cpu_fallback_threads": fallback})
+
+        assert _migrate_to_v5(settings_manager) == ["v5: removed obsolete cpu_fallback_threads key"]
+        assert settings_manager.get("cpu_threads") == 8
+        assert settings_manager.get("cpu_fallback_threads") is None

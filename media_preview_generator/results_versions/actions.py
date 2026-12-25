@@ -23,11 +23,23 @@ def _files_left_waiting(job: Job) -> bool:
     return any(count and "waiting" in name for name, count in outcome.items())
 
 
+def _retry_chain_fell_short(head_id: str) -> bool:
+    """Whether the job a retry belongs to failed files of its own, was cancelled or ended with an error or warning."""
+    from ..web.jobs import JobStatus, get_job_manager
+
+    head = get_job_manager().get_job(head_id)
+    if head is None:
+        return False
+    if head.status in (JobStatus.FAILED, JobStatus.CANCELLED) or head.error:
+        return True
+    return any(count and "failed" in name for name, count in (head.progress.outcome or {}).items())
+
+
 def mark_redone_if_clean(job: Job) -> None:
     """Record a redo as finished when its job ended completed with no error and no warning.
 
     A retry chain counts as one redo: a job that has a retry pending, or left files waiting, changes nothing, and
-    the chain's last job marks it.
+    the chain's last job marks it, unless the job that queued the retries failed files, was cancelled or warned.
 
     Args:
         job: Any job; one without the redo marker, or one that failed, was cancelled or warned, changes nothing.
@@ -38,6 +50,9 @@ def mark_redone_if_clean(job: Job) -> None:
     if key not in FEATURES or job.status != JobStatus.COMPLETED or job.error or _files_left_waiting(job):
         return
     chain_head = (job.config or {}).get("parent_job_id")
+    # A retry runs only the files that were waiting, so its clean end says nothing about the ones that failed before.
+    if chain_head and _retry_chain_fell_short(chain_head):
+        return
     if _live_redo_job_id(key, ignore=(job.id, chain_head)):
         return
     state.mark_redone(key)
@@ -74,10 +89,12 @@ def _start_job(key: str, title: str) -> str:
         from ..voice.job import create_voice_job
 
         job = create_voice_job(library_name=title, priority=PRIORITY_LOW, source="results_versions", redo_older=True)
-    else:
+    elif key == "loudness":
         from ..loudness.job import create_loudness_job
 
         job = create_loudness_job(library_name=title, priority=PRIORITY_LOW, source="results_versions", redo_older=True)
+    else:
+        raise KeyError(key)
     return job.id
 
 

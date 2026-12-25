@@ -185,12 +185,11 @@ def test_count_older_counts_the_table_with_a_fingerprint_and_leaves_out_sentinel
 def test_forget_older_drops_every_row_below_the_version_including_legacy(store, monkeypatch):
     _old_store(store)
     monkeypatch.setattr(measured, "db_path", lambda: store)
-    measured.record("plex1", "kept", 1, "aac", registry.LOUDNESS_VERSION, fingerprint="f")
+    measured.record("plex1", "older", 1, "aac", 1, fingerprint="f")
     measured.record("plex1", "gone", 1, "aac", 0, fingerprint="f")
-    monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
-    measured.record("plex1", "kept2", 1, "aac", 2, fingerprint="f")
+    measured.record("plex1", "kept", 1, "aac", 2, fingerprint="f")
     measured.forget_older(2, store)
-    assert sorted(h for _s, h, _i, _c in measured.read_records(store)) == ["h2", "kept2"]
+    assert sorted(h for _s, h, _i, _c in measured.read_records(store)) == ["h2", "kept"]
 
 
 # -- job level: one Plex database stands in for both servers' (the fixture has one) -------------------------------
