@@ -30,7 +30,7 @@ def scan(monkeypatch):
     plex, emby = _cfg("plex-1", ServerType.PLEX), _cfg("emby-1", ServerType.EMBY)
     registry = MagicMock()
     registry.configs.return_value = [plex, emby]
-    monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda: registry)
+    monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda config: registry)
     listed = {
         "plex-1": [ProcessableItem("/media/tv/S/a.mkv", "plex-1", {"plex-1": "11"})],
         "emby-1": [ProcessableItem("/media/tv/S/b.mkv", "emby-1", {"emby-1": "22"})],
@@ -121,8 +121,7 @@ def test_the_dispatch_queues_only_the_follow_up_kinds_the_schedule_ticked(ticked
     dispatcher.submit_items.return_value.completed = 1
     with (
         patch("media_preview_generator.web.jobs.get_job_manager") as manager,
-        patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=dispatcher),
-        patch.object(orchestrator, "refresh_worker_groups"),
+        patch("media_preview_generator.jobs.dispatcher.get_or_create_dispatcher", return_value=dispatcher),
         patch("media_preview_generator.markers.triggers._submit_loudness_follow_up", return_value=["l"]) as loudness,
         patch("media_preview_generator.markers.triggers._submit_voice_follow_up", return_value=["v"]) as voice,
     ):

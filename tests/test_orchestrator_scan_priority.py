@@ -36,7 +36,7 @@ def _dispatch_with_fake_dispatcher(tmp_path, priority):
     dispatcher = MagicMock()
     dispatcher.submit_items.return_value.get_result.return_value = {"outcome": {}}
     items = [(MagicMock(), ProcessableItem(canonical_path="/data/a.mkv", server_id="srv-a"))]
-    with patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=dispatcher):
+    with patch("media_preview_generator.jobs.dispatcher.get_or_create_dispatcher", return_value=dispatcher):
         orchestrator._dispatch_processable_items(
             items,
             config=_config(tmp_path),
@@ -78,7 +78,6 @@ class TestScanDispatchPriority:
     def test_run_processing_forwards_job_priority_to_full_scan(self, tmp_path):
         with (
             patch(f"{MODULE}._classify_processing_mode", return_value="full_scan"),
-            patch(f"{MODULE}._should_use_multi_server_full_scan", return_value=True),
             patch(f"{MODULE}._run_full_scan_multi_server", return_value={}) as mock_scan,
         ):
             orchestrator.run_processing(_config(tmp_path), selected_gpus=[], job_id="job-1", priority=PRIORITY_HIGH)
@@ -91,7 +90,6 @@ class TestScanDispatchPriority:
         config.library_ids_by_server = {"plex-1": ["1"], "jf-1": ["abc"]}
         with (
             patch(f"{MODULE}._classify_processing_mode", return_value="full_scan"),
-            patch(f"{MODULE}._should_use_multi_server_full_scan", return_value=True),
             patch(f"{MODULE}._run_full_scan_multi_server", return_value={}) as mock_scan,
         ):
             orchestrator.run_processing(config, selected_gpus=[], job_id="job-1")

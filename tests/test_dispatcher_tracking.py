@@ -353,8 +353,7 @@ def test_a_scans_failing_dispatch_callbacks_are_warnings(loguru_caplog):
     broken = MagicMock(side_effect=ValueError("boom"))
 
     with (
-        patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=shared),
-        patch("media_preview_generator.jobs.group_runtime.refresh_worker_groups"),
+        patch("media_preview_generator.jobs.dispatcher.get_or_create_dispatcher", return_value=shared),
     ):
         orchestrator._dispatch_processable_items(
             [("cfg", _items("/m/a.mkv")[0])],

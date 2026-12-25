@@ -2629,6 +2629,8 @@ def get_or_create_dispatcher(config: Config, selected_gpus: list) -> JobDispatch
             )
     if created:
         existing.worker_pool.log_created()
+    else:
+        logger.info("Using the running worker pool ({})", existing.worker_pool.size_summary())
     return existing
 
 

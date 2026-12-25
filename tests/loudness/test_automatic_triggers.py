@@ -181,7 +181,7 @@ def test_real_dispatch_queues_already_previewed_files_before_checking(automatic,
     dispatcher = MagicMock()
     tracker = dispatcher.submit_items.return_value
     tracker.get_result.return_value = {"outcome": {"skipped_bif_exists": 1}}
-    monkeypatch.setattr("media_preview_generator.jobs.dispatcher.get_dispatcher", lambda *args: dispatcher)
+    monkeypatch.setattr("media_preview_generator.jobs.dispatcher.get_or_create_dispatcher", lambda *args: dispatcher)
     seen = []
     dispatcher.submit_items.side_effect = lambda **kwargs: seen.extend(_loudness(manager)) or tracker
     outcome = orchestrator._dispatch_processable_items(

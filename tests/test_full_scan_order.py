@@ -1,4 +1,4 @@
-"""Processing order reaches the vendor query through both full-scan routes."""
+"""Processing order reaches the vendor query through a full scan."""
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -12,19 +12,8 @@ from media_preview_generator.servers.base import Library, ServerConfig, ServerTy
 
 
 @pytest.mark.parametrize("sort_by", ["newest", "oldest", "default", None, "random"])
-@pytest.mark.parametrize(
-    ("route", "vendor"),
-    [
-        (route, vendor)
-        for vendor in ("plex_movie", "plex_episode", "emby", "jellyfin")
-        for route in ("single_plex", "multi_server")
-        # Non-Plex scans always use the multi-server route.
-        if route == "multi_server" or vendor.startswith("plex")
-    ],
-)
-def test_full_scan_submits_requested_order(
-    monkeypatch: pytest.MonkeyPatch, sort_by: str | None, route: str, vendor: str
-) -> None:
+@pytest.mark.parametrize("vendor", ["plex_movie", "plex_episode", "emby", "jellyfin"])
+def test_full_scan_submits_requested_order(monkeypatch: pytest.MonkeyPatch, sort_by: str | None, vendor: str) -> None:
     """Mock only server I/O and dispatch, keeping processors and adapters real.
 
     Server order deliberately differs from added-date order. Emby/Jellyfin
@@ -96,24 +85,11 @@ def test_full_scan_submits_requested_order(
     shuffle = MagicMock(side_effect=lambda items: items.reverse())
     monkeypatch.setattr(orchestrator.random, "Random", lambda: SimpleNamespace(shuffle=shuffle))
 
-    if route == "single_plex":
-        dispatch = MagicMock(return_value={"completed": 6, "failed": 0, "cancelled": False})
-        assert orchestrator._run_plex_full_scan_phase(
-            config,
-            registry,
-            dispatch_items=dispatch,
-            progress_callback=None,
-            cancel_check=None,
-            totals={"processed": 0, "successful": 0, "failed": 0, "cancelled": False},
-            aggregate_outcome={},
-        )
-        items = dispatch.call_args.args[0]
-    else:
-        monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda: registry)
-        dispatch = MagicMock(return_value={})
-        monkeypatch.setattr(orchestrator, "_dispatch_processable_items", dispatch)
-        orchestrator._run_full_scan_multi_server(config, selected_gpus=[])
-        items = [item for cfg, item in dispatch.call_args.args[0]]
+    monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda config: registry)
+    dispatch = MagicMock(return_value={})
+    monkeypatch.setattr(orchestrator, "_dispatch_processable_items", dispatch)
+    orchestrator._run_full_scan_multi_server(config, selected_gpus=[])
+    items = [item for cfg, item in dispatch.call_args.args[0]]
 
     expected_ids = {"newest": ["new", "middle", "old"], "oldest": ["old", "middle", "new"]}.get(sort_by, original_ids)
     expected_paths = [f"/media/{library.id}-{item_id}.mkv" for library in libraries for item_id in expected_ids]
@@ -139,8 +115,7 @@ def test_full_scan_submits_requested_order(
             assert "SortBy" not in query and "SortOrder" not in query
 
 
-@pytest.mark.parametrize("route", ["single_plex", "multi_server"])
-def test_a_file_in_two_plex_libraries_is_sent_once_naming_no_item(monkeypatch: pytest.MonkeyPatch, route: str) -> None:
+def test_a_file_in_two_plex_libraries_is_sent_once_naming_no_item(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each of its two Plex items has its own chapters, so the one job handles both (#420)."""
     server_cfg = ServerConfig(id="server", type=ServerType.PLEX, name="Test", enabled=True, url="http://test", auth={})
     client = PlexServer(server_cfg)
@@ -162,24 +137,11 @@ def test_a_file_in_two_plex_libraries_is_sent_once_naming_no_item(monkeypatch: p
     registry.configs.return_value = [server_cfg]
     config = SimpleNamespace(sort_by=None, plex_library_ids=None)
 
-    if route == "single_plex":
-        dispatch = MagicMock(return_value={"completed": 3, "failed": 0, "cancelled": False})
-        orchestrator._run_plex_full_scan_phase(
-            config,
-            registry,
-            dispatch_items=dispatch,
-            progress_callback=None,
-            cancel_check=None,
-            totals={"processed": 0, "successful": 0, "failed": 0, "cancelled": False},
-            aggregate_outcome={},
-        )
-        items = dispatch.call_args.args[0]
-    else:
-        monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda: registry)
-        dispatch = MagicMock(return_value={})
-        monkeypatch.setattr(orchestrator, "_dispatch_processable_items", dispatch)
-        orchestrator._run_full_scan_multi_server(config, selected_gpus=[])
-        items = [item for cfg, item in dispatch.call_args.args[0]]
+    monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda config: registry)
+    dispatch = MagicMock(return_value={})
+    monkeypatch.setattr(orchestrator, "_dispatch_processable_items", dispatch)
+    orchestrator._run_full_scan_multi_server(config, selected_gpus=[])
+    items = [item for cfg, item in dispatch.call_args.args[0]]
 
     assert [(item.canonical_path, item.server_id, item.item_id_by_server) for item in items] == [
         ("/media/Film.mkv", "server", {}),
