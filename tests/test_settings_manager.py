@@ -1104,3 +1104,60 @@ def test_a_pause_change_logs_one_line_in_the_apps_own_words_and_a_repeat_none(tm
         "Processing stays paused (Pause all ended; Pause schedule is still on)",
         "Processing resumed (Pause schedule ended)",
     ]
+
+
+class TestSettingsManagerWebhookMigration:
+    """Settings load migrates legacy global Plex webhook keys onto the Plex server."""
+
+    def test_migration_moves_url_onto_plex_server(self, tmp_path):
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        cfg = tmp_path / "config"
+        cfg.mkdir()
+        (cfg / "settings.json").write_text(
+            json.dumps(
+                {
+                    "plex_webhook_public_url": "http://legacy.example/api/webhooks/plex",
+                    "plex_webhook_enabled": True,
+                    "media_servers": [
+                        {
+                            "id": "plex-1",
+                            "type": "plex",
+                            "name": "Plex",
+                            "enabled": True,
+                            "url": "http://p:32400",
+                            "auth": {},
+                            "output": {"adapter": "plex_bundle"},
+                        }
+                    ],
+                }
+            )
+        )
+
+        sm = SettingsManager(config_dir=str(cfg))
+
+        # Legacy keys gone
+        assert sm.get("plex_webhook_public_url") is None
+        assert sm.get("plex_webhook_enabled") is None
+        # Migrated onto plex-1 output
+        plex = sm.get("media_servers")[0]
+        assert plex["output"]["webhook_public_url"] == "http://legacy.example/api/webhooks/plex"
+        assert plex["output"]["webhook_enabled"] is True
+
+    def test_migration_drops_keys_when_no_plex_server(self, tmp_path):
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        cfg = tmp_path / "config"
+        cfg.mkdir()
+        (cfg / "settings.json").write_text(
+            json.dumps(
+                {
+                    "plex_webhook_public_url": "http://legacy/api/webhooks/plex",
+                    "media_servers": [],
+                }
+            )
+        )
+
+        sm = SettingsManager(config_dir=str(cfg))
+        assert sm.get("plex_webhook_public_url") is None
+        assert sm.get("media_servers") == []

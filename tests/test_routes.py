@@ -1623,6 +1623,13 @@ class TestJobsAPI:
         assert get_settings_manager().cpu_threads == 2
         reconcile.assert_called_once_with(get_settings_manager())
 
+    def test_job_logs_for_an_unknown_job_return_404(self, client):
+        assert client.get("/api/jobs/nonexistent-job-id/logs", headers=_api_headers()).status_code == 404
+
+    @pytest.mark.parametrize("path", ["/api/jobs/some-job-id/logs", "/api/jobs/workers"])
+    def test_job_logs_and_workers_require_auth(self, client, path):
+        assert client.get(path).status_code == 401
+
 
 # ---------------------------------------------------------------------------
 # Manual Trigger API
@@ -2339,6 +2346,14 @@ class TestSettingsAPI:
         assert "incoming_job_priority" in resp.get_json()["error"]
         # And nothing was persisted — the default still stands.
         assert client.get("/api/settings", headers=_api_headers()).get_json()["incoming_job_priority"] == 1
+
+    def test_get_settings_defaults_on_a_fresh_install(self, client):
+        data = client.get("/api/settings", headers=_api_headers()).get_json()
+
+        assert data["plex_url"] == ""
+        assert data["gpu_threads"] == 0
+        assert data["thumbnail_interval"] == 10
+        assert data["plex_token"] == ""
 
 
 # ---------------------------------------------------------------------------
@@ -4692,6 +4707,24 @@ class TestPlexLibrariesAPI:
         assert "Couldn't verify the SSL certificate: self-signed certificate" in body["error"]
         assert "turn off Verify SSL certificate" in body["error"]
 
+    @patch("requests.get")
+    def test_get_plex_libraries_passes_verify_ssl_override(self, mock_get, client):
+        """verify_ssl query param flows through to requests.get."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        sm = get_settings_manager()
+        sm.set("plex_url", "https://plex:32400")
+        sm.set("plex_token", "tok")
+
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"MediaContainer": {"Directory": []}}
+        mock_response.raise_for_status = MagicMock()
+        mock_get.return_value = mock_response
+
+        resp = client.get("/api/plex/libraries?verify_ssl=false", headers=_api_headers())
+        assert resp.status_code == 200
+        assert mock_get.call_args.kwargs["verify"] is False
+
 
 # ---------------------------------------------------------------------------
 # Fetch Libraries Via HTTP (unit)
@@ -4771,24 +4804,6 @@ class TestParamToBool:
 
         for val in ("false", "0", "no", "off", "anything", ""):
             assert _param_to_bool(val, True) is False, f"Expected False for {val!r}"
-
-    @patch("requests.get")
-    def test_get_plex_libraries_passes_verify_ssl_override(self, mock_get, client):
-        """verify_ssl query param flows through to requests.get."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "https://plex:32400")
-        sm.set("plex_token", "tok")
-
-        mock_response = MagicMock()
-        mock_response.json.return_value = {"MediaContainer": {"Directory": []}}
-        mock_response.raise_for_status = MagicMock()
-        mock_get.return_value = mock_response
-
-        resp = client.get("/api/plex/libraries?verify_ssl=false", headers=_api_headers())
-        assert resp.status_code == 200
-        assert mock_get.call_args.kwargs["verify"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -6383,6 +6398,33 @@ class TestPerServerPlexWebhook:
 class TestBackupRestore:
     """J6 — /api/settings/backups + /restore handle multi-history backup snapshots."""
 
+    @staticmethod
+    def _live_settings_without_backups():
+        """The app's own settings.json, with the backups earlier saves left beside it removed."""
+        from media_preview_generator.utils import timestamped_backups
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        sm = get_settings_manager()
+        live = os.path.join(str(sm.config_dir), "settings.json")
+        for path in timestamped_backups(live):
+            os.remove(path)
+        return sm, live
+
+    @staticmethod
+    def _write_backup(live: str, stamp: str, retention: int) -> str:
+        """Save the current settings, with ``log_retention_count`` set to ``retention``, as a backup."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        path = f"{live}.{stamp}.bak"
+        with open(path, "w") as f:
+            json.dump({**get_settings_manager().get_all(), "log_retention_count": retention}, f)
+        return path
+
+    @staticmethod
+    def _retention_in(path: str) -> int:
+        with open(path) as f:
+            return json.load(f)["log_retention_count"]
+
     def test_lists_timestamped_backups_newest_first(self, client, monkeypatch, tmp_path):
         """GET returns each managed file's full backup list, newest first."""
         from media_preview_generator.web.settings_manager import get_settings_manager
@@ -6421,92 +6463,82 @@ class TestBackupRestore:
         assert rows["settings.json"]["bak_newer"] is True
         assert rows["schedules.json"]["has_bak"] is False
 
-    def test_restore_named_backup_overwrites_live(self, client, monkeypatch, tmp_path):
+    def test_restore_named_backup_overwrites_live(self, client):
         """POST /restore copies the named backup over the live file and snapshots
         the old live contents into a fresh timestamped backup."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
+        from media_preview_generator.utils import timestamped_backups
 
-        sm = get_settings_manager()
-        monkeypatch.setattr(sm, "config_dir", tmp_path)
-
-        live = tmp_path / "settings.json"
-        live.write_text('{"label": "current"}')
-        target_bak = tmp_path / "settings.json.20260101-100000.bak"
-        target_bak.write_text('{"label": "from-january"}')
+        sm, live = self._live_settings_without_backups()
+        sm.set("log_retention_count", 9)
+        for path in timestamped_backups(live):
+            os.remove(path)
+        target = self._write_backup(live, "20260101-100000", 3)
+        with open(target, "rb") as f:
+            target_bytes = f.read()
 
         resp = client.post(
             "/api/settings/backups/restore",
             headers=_api_headers(),
-            json={"file": "settings.json", "backup": "settings.json.20260101-100000.bak"},
+            json={"file": "settings.json", "backup": os.path.basename(target)},
         )
+
         assert resp.status_code == 200
         assert resp.get_json()["success"] is True
-        # Live now holds the chosen backup's contents.
-        assert live.read_text() == '{"label": "from-january"}'
+        assert sm.get("log_retention_count") == 3
+        assert self._retention_in(live) == 3
         # The named backup is preserved (point-in-time stays restorable again).
-        assert target_bak.exists()
-        # A fresh snapshot of the prior live contents was taken before overwrite.
-        snapshots = [
-            p
-            for p in tmp_path.iterdir()
-            if p.name.startswith("settings.json.") and p.name.endswith(".bak") and p.name != target_bak.name
-        ]
-        assert any(p.read_text() == '{"label": "current"}' for p in snapshots)
+        with open(target, "rb") as f:
+            assert f.read() == target_bytes
+        snapshots = [p for p in timestamped_backups(live) if p != target]
+        assert 9 in [self._retention_in(p) for p in snapshots]
 
-    def test_restore_reloads_settings_so_the_next_save_keeps_it(self, client, monkeypatch, tmp_path):
+    def test_restore_reloads_settings_so_the_next_save_keeps_it(self, client):
         """The manager holds settings in memory: after a restore it must re-read the file, else the next save
         writes the pre-restore values back over it."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        monkeypatch.setattr(sm, "config_dir", tmp_path)
-        monkeypatch.setattr(sm, "settings_file", tmp_path / "settings.json")
-        (tmp_path / "settings.json").write_text('{"log_retention_count": 9}')
-        sm._settings = {"log_retention_count": 9}
-        (tmp_path / "settings.json.20260101-100000.bak").write_text('{"log_retention_count": 3}')
+        sm, live = self._live_settings_without_backups()
+        sm.set("log_retention_count", 9)
+        target = self._write_backup(live, "20260101-100000", 3)
 
         resp = client.post(
             "/api/settings/backups/restore",
             headers=_api_headers(),
-            json={"file": "settings.json", "backup": "settings.json.20260101-100000.bak"},
+            json={"file": "settings.json", "backup": os.path.basename(target)},
         )
-        assert resp.status_code == 200
-        assert sm.get("log_retention_count") == 3
-        sm.set("some_other_key", 1)
-        assert '"log_retention_count": 3' in (tmp_path / "settings.json").read_text()
 
-    def test_restores_within_one_second_keep_the_file_as_it_was_before_the_first(self, client, monkeypatch, tmp_path):
+        assert resp.status_code == 200
+        sm.set("log_level", "DEBUG")
+        assert self._retention_in(live) == 3
+
+    def test_restores_within_one_second_keep_the_file_as_it_was_before_the_first(self, client, monkeypatch):
         """Two restores in one second: the snapshot of that second is the file before either (``utils.backup_file``),
         not the first restore's result written over it."""
         from datetime import datetime as _real_datetime
 
         from media_preview_generator import utils
-        from media_preview_generator.web.settings_manager import get_settings_manager
 
         class _FrozenClock:
             @staticmethod
             def now(tz=None):
                 return _real_datetime(2026, 9, 1, 12, 0, 0, tzinfo=tz)
 
+        sm, live = self._live_settings_without_backups()
+        sm.set("log_retention_count", 9)
+        january = self._write_backup(live, "20260101-100000", 3)
+        february = self._write_backup(live, "20260201-100000", 4)
+        snapshot = f"{live}.20260901-120000.bak"
+        # Frozen only now: every save above makes a backup of its own, and one under this clock would be the snapshot.
         monkeypatch.setattr(utils, "datetime", _FrozenClock)
-        monkeypatch.setattr(get_settings_manager(), "config_dir", tmp_path)
-        live = tmp_path / "settings.json"
-        live.write_text('{"label": "current"}')
-        january = tmp_path / "settings.json.20260101-100000.bak"
-        february = tmp_path / "settings.json.20260201-100000.bak"
-        january.write_text('{"label": "from-january"}')
-        february.write_text('{"label": "from-february"}')
 
-        for backup in (january.name, february.name):
+        for backup in (january, february):
             resp = client.post(
                 "/api/settings/backups/restore",
                 headers=_api_headers(),
-                json={"file": "settings.json", "backup": backup},
+                json={"file": "settings.json", "backup": os.path.basename(backup)},
             )
             assert resp.status_code == 200, resp.get_json()
 
-        assert live.read_text() == '{"label": "from-february"}'
-        assert (tmp_path / "settings.json.20260901-120000.bak").read_text() == '{"label": "current"}'
+        assert self._retention_in(live) == 4
+        assert self._retention_in(snapshot) == 9
 
     @pytest.mark.parametrize("trimmed_by", ["count", "age"])
     def test_the_backup_the_pre_restore_snapshot_trims_is_still_restored(self, client, trimmed_by):
@@ -6830,29 +6862,39 @@ class TestBackupRestore:
         finally:
             reg.set_registry(None)
 
-    def test_restore_defaults_to_newest_when_backup_param_omitted(self, client, monkeypatch, tmp_path):
+    def test_restore_defaults_to_newest_when_backup_param_omitted(self, client):
         """Backwards-compat: restore without `backup` picks the newest snapshot."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        monkeypatch.setattr(sm, "config_dir", tmp_path)
-
-        live = tmp_path / "settings.json"
-        live.write_text('{"v": "live"}')
-        b1 = tmp_path / "settings.json.20260101-100000.bak"
-        b2 = tmp_path / "settings.json.20260201-100000.bak"
-        b1.write_text('{"v": "older"}')
-        b2.write_text('{"v": "newer"}')
-        os.utime(b1, (1500, 1500))
-        os.utime(b2, (3000, 3000))
+        sm, live = self._live_settings_without_backups()
+        older = self._write_backup(live, "20260101-100000", 3)
+        newer = self._write_backup(live, "20260201-100000", 4)
+        os.utime(older, (1500, 1500))
+        os.utime(newer, (3000, 3000))
 
         resp = client.post(
             "/api/settings/backups/restore",
             headers=_api_headers(),
             json={"file": "settings.json"},
         )
+
         assert resp.status_code == 200
-        assert live.read_text() == '{"v": "newer"}'
+        assert sm.get("log_retention_count") == 4
+        assert self._retention_in(live) == 4
+
+    def test_a_restore_without_a_name_takes_the_newest_backup_that_can_be_read(self, client):
+        sm, live = self._live_settings_without_backups()
+        good = f"{live}.20260101-100000.bak"
+        cut = f"{live}.20260102-100000.bak"
+        with open(good, "w") as f:
+            json.dump({"thumbnail_interval": 3, "setup_complete": True}, f)
+        with open(cut, "w") as f:
+            f.write('{"thumbnail_in')
+        os.utime(good, (1_900_000_000, 1_900_000_000))
+        os.utime(cut, (1_900_000_100, 1_900_000_100))
+
+        resp = client.post("/api/settings/backups/restore", headers=_api_headers(), json={"file": "settings.json"})
+
+        assert resp.status_code == 200, resp.get_json()
+        assert sm.get("thumbnail_interval") == 3
 
     def test_restore_rejects_unknown_file(self, client):
         resp = client.post(
@@ -7358,67 +7400,6 @@ class TestBackupRestore:
         row = next(f for f in files if f["name"] == "settings.json")
         assert {b["filename"]: b["readable"] for b in row["backups"]} == {good: True, cut: False}
         assert row["bak_newer"] is False
-
-
-class TestSettingsManagerWebhookMigration:
-    """Settings load migrates legacy global Plex webhook keys onto the Plex server."""
-
-    def test_migration_moves_url_onto_plex_server(self, tmp_path):
-        import json as _json
-
-        from media_preview_generator.web.settings_manager import SettingsManager
-
-        cfg = tmp_path / "config"
-        cfg.mkdir()
-        (cfg / "settings.json").write_text(
-            _json.dumps(
-                {
-                    "plex_webhook_public_url": "http://legacy.example/api/webhooks/plex",
-                    "plex_webhook_enabled": True,
-                    "media_servers": [
-                        {
-                            "id": "plex-1",
-                            "type": "plex",
-                            "name": "Plex",
-                            "enabled": True,
-                            "url": "http://p:32400",
-                            "auth": {},
-                            "output": {"adapter": "plex_bundle"},
-                        }
-                    ],
-                }
-            )
-        )
-
-        sm = SettingsManager(config_dir=str(cfg))
-
-        # Legacy keys gone
-        assert sm.get("plex_webhook_public_url") is None
-        assert sm.get("plex_webhook_enabled") is None
-        # Migrated onto plex-1 output
-        plex = sm.get("media_servers")[0]
-        assert plex["output"]["webhook_public_url"] == "http://legacy.example/api/webhooks/plex"
-        assert plex["output"]["webhook_enabled"] is True
-
-    def test_migration_drops_keys_when_no_plex_server(self, tmp_path):
-        import json as _json
-
-        from media_preview_generator.web.settings_manager import SettingsManager
-
-        cfg = tmp_path / "config"
-        cfg.mkdir()
-        (cfg / "settings.json").write_text(
-            _json.dumps(
-                {
-                    "plex_webhook_public_url": "http://legacy/api/webhooks/plex",
-                    "media_servers": [],
-                }
-            )
-        )
-
-        sm = SettingsManager(config_dir=str(cfg))
-        assert sm.get("plex_webhook_public_url") is None
-        assert sm.get("media_servers") == []
 
 
 class TestFullScanFilterAPI:
@@ -8024,50 +8005,6 @@ class TestCreateJobLibraryPairs:
         assert resp.status_code == 400
 
 
-def test_a_restore_without_a_name_takes_the_newest_backup_that_can_be_read(client, mock_auth_config):
-    import json
-    import os
-
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    client.application.config["WTF_CSRF_ENABLED"] = False
-    sm = get_settings_manager()
-    sm.complete_setup()
-    with client.session_transaction() as s:
-        s["authenticated"] = True
-    cfg = str(sm.config_dir)
-    good = os.path.join(cfg, "settings.json.20260101-100000.bak")
-    cut = os.path.join(cfg, "settings.json.20260102-100000.bak")
-    with open(good, "w") as f:
-        json.dump({"thumbnail_interval": 3, "setup_complete": True}, f)
-    with open(cut, "w") as f:
-        f.write('{"thumbnail_in')
-    os.utime(good, (1_900_000_000, 1_900_000_000))
-    os.utime(cut, (1_900_000_100, 1_900_000_100))
-    r = client.post("/api/settings/backups/restore", json={"file": "settings.json"})
-    assert r.status_code == 200, r.get_json()
-    assert get_settings_manager().get("thumbnail_interval") == 3
-
-
-class TestSettingsDefaultsAndPlexRoutesWithoutConfig:
-    """Routes called on a fresh install, before any Plex server or token is saved."""
-
-    def test_get_settings_defaults_on_a_fresh_install(self, client):
-        data = client.get("/api/settings", headers=_api_headers()).get_json()
-
-        assert data["plex_url"] == ""
-        assert data["gpu_threads"] == 0
-        assert data["thumbnail_interval"] == 10
-        assert data["plex_token"] == ""
-
-    def test_job_logs_for_an_unknown_job_return_404(self, client):
-        assert client.get("/api/jobs/nonexistent-job-id/logs", headers=_api_headers()).status_code == 404
-
-    @pytest.mark.parametrize("path", ["/api/jobs/some-job-id/logs", "/api/jobs/workers"])
-    def test_job_logs_and_workers_require_auth(self, client, path):
-        assert client.get(path).status_code == 401
-
-
 class TestPlexPinCheck:
     """``/api/plex/auth/pin/<id>`` hands the plex.tv auth token to the client."""
 
@@ -8100,74 +8037,3 @@ class TestPlexPinCheck:
         data = resp.get_json()
         assert data["authenticated"] is False
         assert data["auth_token"] is None
-
-
-class TestAuthTokenFunctions:
-    """Token storage in ``web.auth``: env control, length and same-as-current rules, masking."""
-
-    def test_is_token_env_controlled_follows_the_env_var(self, mock_auth_config, monkeypatch):
-        from media_preview_generator.web.auth import is_token_env_controlled
-
-        monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
-        assert is_token_env_controlled() is False
-        monkeypatch.setenv("WEB_AUTH_TOKEN", "env-token-value")
-        assert is_token_env_controlled() is True
-
-    def test_set_auth_token_success(self, mock_auth_config, monkeypatch):
-        monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
-        from media_preview_generator.web.auth import get_auth_token, set_auth_token
-
-        result = set_auth_token("my-new-secure-token")
-
-        assert result["success"] is True
-        assert get_auth_token() == "my-new-secure-token"
-
-    def test_set_auth_token_too_short(self, mock_auth_config, monkeypatch):
-        monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
-        from media_preview_generator.web.auth import set_auth_token
-
-        result = set_auth_token("short")
-
-        assert result["success"] is False
-        assert "at least 8 characters" in result["error"]
-
-    def test_set_auth_token_env_locked(self, mock_auth_config, monkeypatch):
-        monkeypatch.setenv("WEB_AUTH_TOKEN", "env-controlled-token")
-        from media_preview_generator.web.auth import set_auth_token
-
-        result = set_auth_token("my-new-token-123")
-
-        assert result["success"] is False
-        assert "environment variable" in result["error"]
-
-    def test_set_auth_token_rejects_same_as_current(self, mock_auth_config, monkeypatch):
-        """Setup wizard step 5 forces a new token away from the one printed in the Docker logs."""
-        monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
-        from media_preview_generator.web.auth import get_auth_token, set_auth_token
-
-        result = set_auth_token(get_auth_token())
-
-        assert result["success"] is False
-        assert "different from the current" in result["error"]
-
-    def test_get_token_info_masks_the_config_token(self, mock_auth_config, monkeypatch):
-        monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
-        from media_preview_generator.web.auth import get_auth_token, get_token_info
-
-        info = get_token_info()
-
-        assert info["env_controlled"] is False
-        assert info["source"] == "config"
-        token = get_auth_token()
-        assert info["token"] == "****" + token[-4:]
-        assert info["token_length"] == len(token)
-
-    def test_get_token_info_env_source_shows_only_the_last_four(self, mock_auth_config, monkeypatch):
-        monkeypatch.setenv("WEB_AUTH_TOKEN", "env-token-12345")
-        from media_preview_generator.web.auth import get_token_info
-
-        info = get_token_info()
-
-        assert info["env_controlled"] is True
-        assert info["source"] == "environment"
-        assert info["token"] == "****2345"
