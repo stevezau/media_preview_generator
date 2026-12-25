@@ -199,7 +199,7 @@ class TestInfo:
         assert worker["temp"]["path"] == os.environ["NODE_TEMP_DIR"] and worker["temp"]["free_bytes"] > 0
         assert worker["busy"] == 0
         assert worker["ffmpeg"] == {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"}
-        assert worker["gpu_checked_at"] is not None and worker["gpu_error"] is None
+        assert worker["gpu_error"] is None
         assert "plex_db" not in body
 
     def test_info_still_answers_when_gpu_detection_raises(self, make_app, monkeypatch):
@@ -229,7 +229,6 @@ class TestInfo:
         body = client.post("/v1/gpus/rescan", headers=HEADERS).get_json()
 
         assert [g["device"] for g in body["worker"]["gpus"]] == ["cuda:0"]
-        assert body["worker"]["gpu_checked_at"] is not None
 
 
 class TestAccessCheck:

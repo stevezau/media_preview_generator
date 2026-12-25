@@ -262,7 +262,6 @@ class WorkerInfo:
         self._recheck_s = recheck_s
         self._detect = detect
         self._gpus: list[dict[str, Any]] | None = None
-        self._checked_at: float | None = None
         self._gpu_error: str | None = None
         self._ffmpeg: dict[str, Any] | None = None
         self._ffmpeg_retry_s = ffmpeg_retry_s
@@ -391,7 +390,7 @@ class WorkerInfo:
                 error = f"{type(exc).__name__}: {exc}"
             with self._cache_lock:
                 changed = (found, error) != (self._gpus, self._gpu_error)
-                self._gpus, self._checked_at, self._gpu_error = found, time.time(), error
+                self._gpus, self._gpu_error = found, error
             self._detected.set()
             for level, message in held:
                 logger.log(level if changed else "DEBUG", "{}", message)
@@ -423,8 +422,8 @@ class WorkerInfo:
         """The cached GPU list, with ``credit_text`` where known (see :meth:`_gpu_report`)."""
         return self._gpu_report()[0]
 
-    def _gpu_report(self) -> tuple[list[dict[str, Any]], float | None, str | None]:
-        """The GPU list, when it was checked and why that failed, all from one detection.
+    def _gpu_report(self) -> tuple[list[dict[str, Any]], str | None]:
+        """The GPU list and why checking it failed, both from one detection.
 
         Before any detection has answered, it waits up to :data:`FIRST_DETECTION_WAIT_S` for the background loop's
         first pass (one detection, not a second of its own after it), then answers no GPUs with
@@ -436,13 +435,13 @@ class WorkerInfo:
             while not self._detected.is_set() and thread.is_alive() and (left := deadline - time.monotonic()) > 0:
                 self._detected.wait(min(left, 1.0))
             if not self._detected.is_set() and thread.is_alive():
-                return [], None, STILL_CHECKING_GPUS
+                return [], STILL_CHECKING_GPUS
         with self._cache_lock:
             cached = self._gpus
         if cached is None:
             self.rescan()
         with self._cache_lock:
-            found, checked_at, error = self._gpus or [], self._checked_at, self._gpu_error
+            found, error = self._gpus or [], self._gpu_error
         out = []
         for entry in found:
             row = dict(entry)
@@ -453,11 +452,7 @@ class WorkerInfo:
             if credit is not None:
                 row["credit_text"] = credit
             out.append(row)
-        return out, checked_at, error
-
-    @property
-    def gpu_checked_at(self) -> float | None:
-        return self._checked_at
+        return out, error
 
     @property
     def gpu_error(self) -> str | None:
@@ -492,7 +487,7 @@ class WorkerInfo:
         Returns:
             The block.
         """
-        gpus, checked_at, gpu_error = self._gpu_report()
+        gpus, gpu_error = self._gpu_report()
         ram_total, ram_available = _memory()
         cores = _cores()
         # The load average is the whole host's: beside a node held to fewer cores (--cpus, --cpuset-cpus) it reads as
@@ -521,6 +516,5 @@ class WorkerInfo:
             "temp": {"path": self._temp_root, "free_bytes": free_bytes, "problem": temp_problem},
             "busy": busy,
             **ffmpeg,
-            "gpu_checked_at": checked_at,
             "gpu_error": gpu_error,
         }

@@ -86,7 +86,7 @@ class TestDetection:
 
         block = worker.block(busy=0)
 
-        assert block["gpus"] == [] and block["gpu_checked_at"] is not None
+        assert block["gpus"] == []
         assert block["gpu_error"] == "OSError: vulkaninfo: device lost"
 
     def test_a_detection_that_raises_keeps_the_last_gpu_list(self, tmp_path):

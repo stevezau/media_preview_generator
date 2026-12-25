@@ -347,7 +347,6 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
             {
                 "worker": {
                     "gpus": state.worker_info.gpus(),
-                    "gpu_checked_at": state.worker_info.gpu_checked_at,
                     "gpu_error": state.worker_info.gpu_error,
                 }
             }

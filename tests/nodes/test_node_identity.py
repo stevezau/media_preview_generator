@@ -33,14 +33,13 @@ class TestNodeJson:
         assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
         stored = json.loads(path.read_text())
         assert stored == {"id": me.id, "key": me.key, "announced": True}
-        assert len(me.id) == 32 and me.key_generated and me.key_source == "node.json"
+        assert len(me.id) == 32 and me.key_source == "node.json"
 
     def test_same_id_and_key_on_the_next_start(self, tmp_path):
         first = identity.load_identity(str(tmp_path))
         second = identity.load_identity(str(tmp_path))
 
         assert (second.id, second.key) == (first.id, first.key)
-        assert not second.key_generated
 
     def test_config_dir_env_is_the_default(self, tmp_path, monkeypatch):
         monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "cfg"))

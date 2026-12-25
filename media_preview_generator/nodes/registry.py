@@ -733,11 +733,6 @@ class NodeRegistry:
                 return NodeCapacity(False, False, _CAUSE_CAPACITY_REASONS[live.probe_cause])
             return NodeCapacity(False, False, _CAPACITY_REASONS.get(state, reason))
 
-    def plex_db_refusal(self, node_id: str) -> str:
-        """Why this app sends no Plex database work to the node now ("" when it may); see :meth:`plex_db_hold`."""
-        hold = self.plex_db_hold(node_id)
-        return hold.message if hold is not None else ""
-
     def plex_db_hold(self, node_id: str) -> PlexDbHold | None:
         """Why this app sends no Plex database work to the node now, or None when it may.
 

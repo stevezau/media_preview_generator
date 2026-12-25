@@ -559,10 +559,12 @@ class TestAPlexDatabaseNodeSwappedAtItsAddress:
         assert _served(machines["b"][1]) == []
         assert get_registry().plex_db_hold("n1") is not None  # its work waits while it is checked again, at once
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and "reports a new id" not in get_registry().plex_db_refusal("n1"):
+        hold = get_registry().plex_db_hold("n1")
+        while time.monotonic() < deadline and "reports a new id" not in hold.message:
             time.sleep(0.02)
+            hold = get_registry().plex_db_hold("n1")
         # It has another id, and nothing ties it to the server's Plex: held until its key is typed again.
-        assert "reports a new id" in get_registry().plex_db_refusal("n1")
+        assert "reports a new id" in hold.message
 
     def test_the_other_machine_registers_no_chapters_and_the_app_holds_the_node(self, swapped, monkeypatch):
         from types import SimpleNamespace

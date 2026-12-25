@@ -41,7 +41,6 @@ def test_info_answers_while_the_first_gpu_detection_hangs(tmp_path, monkeypatch)
         assert answered, "/v1/info waited for the detection"
         assert answered[0]["gpus"] == []
         assert answered[0]["gpu_error"] == info.STILL_CHECKING_GPUS
-        assert answered[0]["gpu_checked_at"] is None
 
         release.set()
         _until(lambda: worker.block(busy=0)["gpus"])
