@@ -315,7 +315,7 @@ Start with a few workers and raise the count while you watch system load. Device
 
 ## Unraid
 
-Install the template from **Community Applications** (search for `media-preview-generator`), or use the `docker run` command below. The template's main fields are **Media Path** (`/media`), **Plex Data Path** (`/plex`), **Config Path** (`/config`), **PUID** (`99`) and **PGID** (`100`). Then open `http://YOUR_UNRAID_IP:8080`, sign in with the token from `auth.json` in the app's config folder (or set `WEB_AUTH_TOKEN`), and complete the [setup wizard](#step-3-complete-the-setup-wizard).
+Install the template from **Community Applications** (search for `media-preview-generator`), or use the `docker run` command below. The template's main fields are **Media Path** (`/media`), **Plex Config Folder** (`/plex`), **Config Path** (`/config`), **PUID** (`99`) and **PGID** (`100`). Then open `http://YOUR_UNRAID_IP:8080`, sign in with the token from `auth.json` in the app's config folder (or set `WEB_AUTH_TOKEN`), and complete the [setup wizard](#step-3-complete-the-setup-wizard).
 
 ### Manual docker run (Intel iGPU)
 

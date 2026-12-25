@@ -176,7 +176,7 @@ When one share is backed by several disks (Unraid's `shfs`, mergerfs, JBOD), wor
 
 ### Why does my container fail to start?
 
-The usual cause is `init: true` in your Docker Compose file. Remove it. If that isn't it, run `docker logs media-preview-generator` and read the last lines.
+The usual cause is `init: true` in your Docker Compose file, or `--init` on `docker run`. Run `docker logs media-preview-generator`: the line `s6-overlay-suexec: fatal: can only run as pid 1` means one of them is set. Remove it. Otherwise read the last lines of the log.
 
 ### Why can't the container find my files?
 
