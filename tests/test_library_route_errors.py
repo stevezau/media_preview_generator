@@ -147,20 +147,34 @@ class TestAllConfiguredServers:
         build.assert_called_once()
 
     @pytest.mark.parametrize(
-        ("kind", "label"),
-        [("episode", "show"), ("tvshows", "show"), ("movies", "movie"), ("movie", "movie"), (None, "library")],
+        ("kind", "agent", "plain", "shown"),
+        [
+            ("episode", "tv.plex.agents.series", "show", "show"),
+            ("episode", "dev.sportarr.agents.sports", "show", "sports"),
+            ("movie", "tv.plex.agents.movie", "movie", "movie"),
+            ("movie", "com.plexapp.agents.none", "movie", "other_videos"),
+            ("photo", "", "photo", "photo"),
+            ("movies", "", "movie", "movie"),
+            ("tvshows", "", "show", "show"),
+            ("homevideos", "", "", "home_videos"),
+            ("musicvideos", "", "", "music_videos"),
+            (None, "", "", "mixed"),
+            ("boxsets", "", "", "boxsets"),
+        ],
     )
-    def test_every_vendor_type_name_reaches_the_pickers_as_one(self, client, kind, label):
+    def test_every_vendor_type_name_reaches_the_pickers_as_one(self, client, kind, agent, plain, shown):
         _servers("one")
         server = MagicMock()
-        server.list_libraries.return_value = [Library(id="1", name="L", enabled=True, kind=kind, remote_paths=())]
+        server.list_libraries.return_value = [
+            Library(id="1", name="L", enabled=True, kind=kind, agent=agent, remote_paths=())
+        ]
         registry = MagicMock()
         registry.get.return_value = server
 
         with patch("media_preview_generator.servers.ServerRegistry.from_settings", return_value=registry):
             body = client.get("/api/libraries", headers=AUTH).get_json()
 
-        assert body["libraries"][0]["display_type"] == label
+        assert (body["libraries"][0]["type"], body["libraries"][0]["display_type"]) == (plain, shown)
         assert "errors" not in body
 
 

@@ -66,7 +66,8 @@ window.MediaScanFilters = (() => {
         // A Photo library's videos have no season or movie year, so it brings neither filter.
         const kinds = selected.map(cb => (cb.dataset.libraryKind || '').toLowerCase()).filter(kind => kind !== 'photo');
         const movieKinds = ['movie', 'movies'];
-        const tvKinds = ['show', 'shows', 'tvshow', 'tvshows', 'episode', 'series'];
+        // A kept schedule library carries its saved kind (episode, movies, tvshows), the listed ones the API's type.
+        const tvKinds = ['show', 'tvshows', 'episode'];
         const unknown = kinds.some(kind => !movieKinds.includes(kind) && !tvKinds.includes(kind));
         const hasTv = unknown || kinds.some(kind => tvKinds.includes(kind));
         const hasMovies = unknown || kinds.some(kind => movieKinds.includes(kind));

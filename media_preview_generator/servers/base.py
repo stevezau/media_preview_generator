@@ -131,6 +131,7 @@ class Library:
             ``should_publish`` in the dispatcher.
         kind: Optional server-specific media type marker (e.g. ``"movie"``,
             ``"show"``). Treated as opaque metadata.
+        agent: Plex's metadata agent, as listed live; "" for other servers and for a saved library.
     """
 
     id: str
@@ -138,6 +139,7 @@ class Library:
     remote_paths: tuple[str, ...]
     enabled: bool = True
     kind: str | None = None
+    agent: str = ""
 
     def enabled_as(self, kind: str | None) -> bool:
         """This saved library's switch, now that the server says what kind it is.

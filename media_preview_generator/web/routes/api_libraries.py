@@ -28,8 +28,8 @@ _SPORTS_AGENT_PATTERNS = ("sportarr", "sportscanner")
 # The Plex library types with videos to make previews for.
 _VIDEO_SECTION_TYPES = tuple(PLEX_SECTION_KINDS)
 
-# The library type each vendor reports, as the pickers' labels name it (Plex says "episode" for a TV library).
-_DISPLAY_TYPES = {"episode": "show", "tvshows": "show", "movies": "movie"}
+# The pickers' ``type`` for each display type; any other library has none, so both media filters stay on offer.
+_PLAIN_TYPES = {"movie": "movie", "other_videos": "movie", "show": "show", "sports": "show", "photo": "photo"}
 
 NOT_PLEX_DATA = "Server responded but did not return valid Plex data. The URL may not be pointing at a Plex server."
 
@@ -50,26 +50,24 @@ def clear_library_cache() -> None:
 
 
 def classify_library_type(section_type: str, agent: str) -> str:
-    """Derive a display-friendly library type from Plex section type and agent.
+    """Name a library's type the same way for every server.
 
     Args:
-        section_type: Plex library type (``"movie"``, ``"show"``, etc.).
-        agent: Plex metadata agent identifier string.
+        section_type: Plex's section type or saved kind (``"movie"``, ``"show"``, ``"episode"``, ``"photo"``), or an
+            Emby or Jellyfin collection type (``"movies"``, ``"tvshows"``, ``"homevideos"``, empty for mixed).
+        agent: Plex metadata agent identifier, "" for other servers.
 
     Returns:
-        One of ``"movie"``, ``"show"``, ``"sports"``, ``"other_videos"`` or ``"photo"``.
+        ``"movie"``, ``"show"``, ``"sports"``, ``"other_videos"``, ``"photo"``, ``"home_videos"``,
+        ``"music_videos"``, ``"mixed"``, or a type not listed here unchanged.
     """
+    kind = (section_type or "").lower()
     agent_lower = (agent or "").lower()
-    if section_type == "show":
-        for pattern in _SPORTS_AGENT_PATTERNS:
-            if pattern in agent_lower:
-                return "sports"
-        return "show"
-    if section_type == "movie":
-        if agent_lower == "com.plexapp.agents.none":
-            return "other_videos"
-        return "movie"
-    return section_type
+    if kind in ("show", "episode", "tvshows"):
+        return "sports" if any(pattern in agent_lower for pattern in _SPORTS_AGENT_PATTERNS) else "show"
+    if kind in ("movie", "movies"):
+        return "other_videos" if agent_lower == "com.plexapp.agents.none" else "movie"
+    return {"homevideos": "home_videos", "musicvideos": "music_videos", "": "mixed"}.get(kind, kind)
 
 
 class NotPlexDataError(ValueError):
@@ -206,14 +204,14 @@ def _enabled_libraries(registry: ServerRegistry, entry: dict) -> tuple[list[dict
             # full list from /api/servers/<id>.
             if not lib.enabled:
                 continue
-            kind = (lib.kind or "").lower()
+            display_type = classify_library_type(lib.kind or "", lib.agent)
             rows.append(
                 {
                     "id": str(lib.id),
                     "name": lib.name,
-                    "type": lib.kind or "",
-                    "agent": "",
-                    "display_type": _DISPLAY_TYPES.get(kind, kind) or "library",
+                    "type": _PLAIN_TYPES.get(display_type, ""),
+                    "agent": lib.agent,
+                    "display_type": display_type,
                     "server_id": server_id,
                     "server_name": entry.get("name") or "",
                     "server_type": (entry.get("type") or "").lower(),

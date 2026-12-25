@@ -220,6 +220,7 @@ class TestListLibraries:
         section_movies.title = "Movies"
         section_movies.locations = ["/media/movies"]
         section_movies.METADATA_TYPE = "movie"
+        section_movies.agent = "com.plexapp.agents.none"
 
         section_tv = MagicMock()
         section_tv.key = 2
@@ -239,6 +240,7 @@ class TestListLibraries:
         assert by_name["TV Shows"].enabled is False
         assert by_name["Movies"].remote_paths == ("/media/movies",)
         assert by_name["Movies"].kind == "movie"
+        assert by_name["Movies"].agent == "com.plexapp.agents.none"
 
     def test_returns_library_objects_with_enabled_filter_by_title(self, mock_config):
         mock_config.plex_libraries = ["movies"]

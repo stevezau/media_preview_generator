@@ -316,10 +316,11 @@ function sanitizeNotificationHtml(html) {
     return template.innerHTML;
 }
 
-var _libraryTypeLabels = {movie: 'Movies', show: 'TV Shows', sports: 'Sports', other_videos: 'Other Videos', photo: 'Photos'};
+var _libraryTypeLabels = {movie: 'Movies', show: 'TV Shows', sports: 'Sports', other_videos: 'Other Videos', photo: 'Photos',
+    home_videos: 'Home videos', music_videos: 'Music videos', mixed: 'Mixed'};
 
 function libraryTypeLabel(lib) {
-    return _libraryTypeLabels[lib.display_type] || _libraryTypeLabels[lib.type] || lib.type;
+    return _libraryTypeLabels[lib.display_type] || _libraryTypeLabels[lib.type] || lib.display_type || lib.type;
 }
 
 async function copyToClipboard(text, successMessage = 'Copied to clipboard', errorMessage = 'Select the text and copy it yourself.') {

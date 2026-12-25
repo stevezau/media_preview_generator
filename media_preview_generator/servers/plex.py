@@ -577,6 +577,7 @@ class PlexServer(MediaServer):
                     remote_paths=locations,
                     enabled=enabled,
                     kind=kind,
+                    agent=str(getattr(section, "agent", "") or ""),
                 )
             )
         return libraries
