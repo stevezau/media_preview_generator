@@ -825,6 +825,9 @@ class TestEditModalShowsWhatIsTrue:
         authed_page.route("**/api/settings/plex_webhook/status*", status)
         _open_edit(authed_page, app_url, "plex-a")
         expect(authed_page.locator("#plexWebhookPublicUrl")).to_have_value("http://plex-a")
+        # An address typed for this server is not carried to the next one either.
+        _tab(authed_page, "automation")
+        authed_page.locator("#plexWebhookPublicUrl").fill("http://typed-for-the-first")
         authed_page.locator("#editServerModal .btn-close").first.click()
         expect(authed_page.locator("#editServerModal")).to_be_hidden()
 
