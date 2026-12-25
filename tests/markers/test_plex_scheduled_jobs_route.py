@@ -37,7 +37,7 @@ def _server(markers_on: bool) -> PlexServer:
 def test_needs_authentication(app, seed, conn):
     seed(_plex())
     assert app.test_client().post(URL).status_code == 401
-    conn.query.assert_not_called()
+    conn.put.assert_not_called()
 
 
 def test_sends_exactly_the_recomputed_values_and_forgets_the_cached_settings(client, seed, conn):
@@ -53,9 +53,7 @@ def test_sends_exactly_the_recomputed_values_and_forgets_the_cached_settings(cli
 
     assert resp.get_json() == {"ok": True, "error": ""}
     # Intro & Credits is on for this server, so the app does intro itself; loudness is not its job here.
-    conn.query.assert_called_once_with(
-        "/:/prefs?GenerateIntroMarkerBehavior=never&LoudnessAnalysisBehavior=asap", method=conn._session.put
-    )
+    conn.put.assert_called_once_with("/:/prefs?GenerateIntroMarkerBehavior=never&LoudnessAnalysisBehavior=asap")
     assert plex_scheduled_jobs.cached_settings("plex-1") is None
 
 
@@ -64,12 +62,12 @@ def test_nothing_to_change_is_refused_without_writing(client, seed, conn):
     with patch(FETCH_PREFS, return_value=_prefs(GenerateIntroMarkerBehavior="never")):
         resp = client.post(URL)
     assert resp.status_code == 409
-    conn.query.assert_not_called()
+    conn.put.assert_not_called()
 
 
 def test_plexs_refusal_is_reported_not_raised(client, seed, conn):
     seed(_plex(enabled=True))
-    conn.query.side_effect = RuntimeError("(401) unauthorized")
+    conn.put.side_effect = RuntimeError("(401) unauthorized")
     with patch(FETCH_PREFS, return_value=_prefs(LoudnessAnalysisBehavior="scheduled")):
         assert client.post(URL).get_json() == {"ok": False, "error": "(401) unauthorized"}
 
@@ -82,7 +80,7 @@ def test_plexs_refusal_is_reported_not_raised(client, seed, conn):
 def test_refuses_a_server_the_row_could_not_show_for(client, seed, conn, server, status):
     seed(server)
     assert client.post(URL).status_code == status
-    conn.query.assert_not_called()
+    conn.put.assert_not_called()
 
 
 def test_the_readiness_row_names_never_for_what_the_app_does_itself(conn):

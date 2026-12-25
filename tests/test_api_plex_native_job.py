@@ -114,7 +114,7 @@ def test_needs_authentication(app, seed, conn, library_off, kind, scope):
     response = app.test_client().post(_url(kind, scope), json={"library_ids": ["1"]})
 
     assert response.status_code == 401
-    conn.query.assert_not_called()
+    conn.put.assert_not_called()
     library_off.assert_not_called()
 
 
@@ -127,7 +127,7 @@ def test_no_cpu_capacity_refuses(client, seed, conn, library_off, kind, scope):
 
     assert response.status_code == 409
     assert "CPU worker group" in response.get_json()["error"]
-    conn.query.assert_not_called()
+    conn.put.assert_not_called()
     library_off.assert_not_called()
 
 
@@ -141,7 +141,7 @@ def test_cpu_hours_fully_blocked_by_the_pause_schedule_refuse(client, seed, conn
     )
 
     assert client.post(kind.url).status_code == 409
-    conn.query.assert_not_called()
+    conn.put.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -152,7 +152,7 @@ def test_sets_only_this_jobs_pref_to_never(client, seed, conn, ready_writer, kin
 
     assert client.post(kind.url).get_json() == {"ok": True, "error": ""}
 
-    conn.query.assert_called_once_with(f"/:/prefs?{kind.pref}=never", method=conn._session.put)
+    conn.put.assert_called_once_with(f"/:/prefs?{kind.pref}=never")
     ready_writer.assert_called_once()
     live_server, cfg = ready_writer.call_args.args
     assert live_server.id == cfg.id == "plex-1"
@@ -173,7 +173,7 @@ def test_refuses_a_server_the_row_could_not_show_for(client, seed, conn, kind, c
 
     assert response.status_code == status
     assert error in response.get_json()["error"]
-    conn.query.assert_not_called()
+    conn.put.assert_not_called()
 
 
 @pytest.mark.parametrize("library_ids", [[], ["missing"]])
@@ -188,19 +188,19 @@ def test_no_chosen_library_refuses_without_probing_or_writing(client, seed, conn
         "error": f"Choose at least one movie or TV library for {kind.name} first.",
     }
     ready_writer.assert_not_called()
-    conn.query.assert_not_called()
+    conn.put.assert_not_called()
 
 
 def test_plexs_refusal_is_reported_not_raised(client, seed, conn, kind):
     seed(_server(kind))
-    conn.query.side_effect = RuntimeError("(401) unauthorized")
+    conn.put.side_effect = RuntimeError("(401) unauthorized")
 
     assert client.post(kind.url).get_json() == {"ok": False, "error": "(401) unauthorized"}
 
 
 def test_plex_error_masks_credentials_in_response_and_log(client, seed, conn, kind):
     seed(_server(kind))
-    conn.query.side_effect = RuntimeError("Failed /:/prefs?X-Plex-Token=private-review-token")
+    conn.put.side_effect = RuntimeError("Failed /:/prefs?X-Plex-Token=private-review-token")
     messages: list[str] = []
     sink = logger.add(lambda message: messages.append(message.record["message"]))
     try:
@@ -222,7 +222,7 @@ def test_the_writer_must_still_be_ready_when_the_action_runs(client, seed, conn,
 
     assert response.status_code == 409
     assert response.get_json() == {"ok": False, "error": "Writer is unavailable now"}
-    conn.query.assert_not_called()
+    conn.put.assert_not_called()
 
 
 def test_a_missing_local_database_refuses(client, seed, conn, monkeypatch, kind):
@@ -234,7 +234,7 @@ def test_a_missing_local_database_refuses(client, seed, conn, monkeypatch, kind)
     assert response.status_code == 409
     assert response.get_json()["ok"] is False
     assert "local Plex config folder" in response.get_json()["error"]
-    conn.query.assert_not_called()
+    conn.put.assert_not_called()
 
 
 def test_a_failed_probe_refuses_without_leaking_connection_details(client, seed, conn, ready_writer, kind):
@@ -248,7 +248,7 @@ def test_a_failed_probe_refuses_without_leaking_connection_details(client, seed,
         "ok": False,
         "error": f"Couldn't check {kind.name}. Check the Plex connection, then check Setup Health again.",
     }
-    conn.query.assert_not_called()
+    conn.put.assert_not_called()
 
 
 def test_library_off_turns_off_the_chosen_libraries(client, seed, library_off, kind):

@@ -15,6 +15,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.plex_puts import record_pref_writes
+
 INTRO = "enableIntroMarkerGeneration"
 CREDITS = "enableCreditsMarkerGeneration"
 LIBRARY_URL = "/api/servers/plex-1/plex-library-markers"
@@ -68,9 +70,10 @@ def seed(app):
 
 
 @pytest.fixture
-def conn():
+def conn(monkeypatch):
     """The Plex connection every ``PlexServer`` the route builds gets: a movie library 1 and a TV library 2."""
     connection = MagicMock()
+    connection.put = record_pref_writes(monkeypatch)
     connection.library.sections.return_value = [
         MagicMock(key="1", type="movie", title="Movies"),
         MagicMock(key="2", type="show", title="TV Shows"),
@@ -88,7 +91,7 @@ def test_needs_authentication(app, seed, conn, url, body):
     resp = app.test_client().post(url, json=body)
 
     assert resp.status_code == 401
-    conn.query.assert_not_called()
+    conn.put.assert_not_called()
 
 
 class TestTurnOn:
@@ -107,7 +110,7 @@ class TestTurnOn:
 
         assert resp.status_code == 200
         assert resp.get_json() == {"ok": True, "library_id": library_id, "prefs": prefs}
-        conn.query.assert_called_once_with(f"/library/sections/{library_id}/prefs?{query}", method=conn._session.put)
+        conn.put.assert_called_once_with(f"/library/sections/{library_id}/prefs?{query}")
 
     @pytest.mark.parametrize(
         "body",
@@ -139,7 +142,7 @@ class TestTurnOn:
 
         assert resp.status_code == 400
         assert resp.get_json()["ok"] is False
-        conn.query.assert_not_called()
+        conn.put.assert_not_called()
 
     @pytest.mark.parametrize(
         ("server", "library_id"),
@@ -157,7 +160,7 @@ class TestTurnOn:
 
         assert resp.status_code == 400
         assert "isn't one Intro & Credits goes to" in resp.get_json()["error"]
-        conn.query.assert_not_called()
+        conn.put.assert_not_called()
 
     @pytest.mark.parametrize(
         ("server", "status", "error"),
@@ -174,7 +177,7 @@ class TestTurnOn:
 
         assert resp.status_code == status
         assert error in resp.get_json()["error"]
-        conn.query.assert_not_called()
+        conn.put.assert_not_called()
 
     def test_unknown_server_is_404(self, client, seed, conn):
         seed(_plex())
@@ -182,11 +185,11 @@ class TestTurnOn:
         resp = client.post("/api/servers/nope/plex-library-markers", json={"library_id": "2", "prefs": [CREDITS]})
 
         assert resp.status_code == 404
-        conn.query.assert_not_called()
+        conn.put.assert_not_called()
 
     def test_plexs_refusal_is_reported_not_raised(self, client, seed, conn):
         seed(_plex())
-        conn.query.side_effect = RuntimeError("(400) bad_request")
+        conn.put.side_effect = RuntimeError("(400) bad_request")
 
         resp = client.post(LIBRARY_URL, json={"library_id": "2", "prefs": [CREDITS]})
 
@@ -199,7 +202,7 @@ class TestTurnOn:
         resp = client.post(LIBRARY_URL, json={"library_id": "1", "prefs": [INTRO]})
 
         assert resp.get_json() == {"ok": False, "error": "library 1 has no intro detection: only TV libraries do"}
-        conn.query.assert_not_called()
+        conn.put.assert_not_called()
 
 
 class TestServerWideNever:
@@ -219,7 +222,7 @@ class TestServerWideNever:
 
         assert resp.status_code == 200
         assert resp.get_json() == {"ok": True, "types": types}
-        conn.query.assert_called_once_with(f"/:/prefs?{query}", method=conn._session.put)
+        conn.put.assert_called_once_with(f"/:/prefs?{query}")
 
     @pytest.mark.parametrize(
         "body",
@@ -233,7 +236,7 @@ class TestServerWideNever:
 
         assert resp.status_code == 400
         assert resp.get_json()["ok"] is False
-        conn.query.assert_not_called()
+        conn.put.assert_not_called()
 
     @pytest.mark.parametrize(
         ("server", "status", "error"),
@@ -251,7 +254,7 @@ class TestServerWideNever:
 
         assert resp.status_code == status
         assert error in resp.get_json()["error"]
-        conn.query.assert_not_called()
+        conn.put.assert_not_called()
 
     def test_unknown_server_is_404(self, client, seed, conn):
         seed(_plex())
@@ -259,11 +262,11 @@ class TestServerWideNever:
         resp = client.post("/api/servers/nope/plex-marker-detection", json={"types": ["intro"]})
 
         assert resp.status_code == 404
-        conn.query.assert_not_called()
+        conn.put.assert_not_called()
 
     def test_plexs_refusal_is_reported_not_raised(self, client, seed, conn):
         seed(_plex())
-        conn.query.side_effect = RuntimeError("(401) unauthorized")
+        conn.put.side_effect = RuntimeError("(401) unauthorized")
 
         resp = client.post(NEVER_URL, json={"types": ["credits"]})
 
