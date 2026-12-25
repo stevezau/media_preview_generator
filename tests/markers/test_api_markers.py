@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from unittest.mock import MagicMock
 
 import pytest
 
 from media_preview_generator.markers.settings import SECRET_MASK
 from tests.markers.conftest import api_headers as _api_headers
+from tests.markers.fakes import EDITOR_PLEX_TOKEN as PLEX_TOKEN
 
-PLEX_TOKEN = "plex-token-SECRET-1234"
 JF_KEY = "jf-api-key-SECRET-5678"
 TIDB_KEY = "tidb-key-SECRET-9012"
 AGENT_KEY = "agent-key-SECRET-3456"
@@ -691,12 +692,16 @@ def test_redetect_non_object_body_is_400(client, servers, created):
     assert created == []
 
 
-def test_redetect_refuses_when_config_is_unwritable(client, servers, media, created, monkeypatch):
+@pytest.fixture
+def unwritable_config(monkeypatch):
     import media_preview_generator.web.config_health as config_health
 
     monkeypatch.setattr(
         config_health, "probe_config_health", lambda config_dir: {"writable": False, "detail": "ro", "hint": "fix"}
     )
+
+
+def test_redetect_refuses_when_config_is_unwritable(client, servers, media, created, unwritable_config):
     resp = client.post(
         "/api/markers/item/redetect", json={"path": str(media / "tv" / "Show" / "S01E01.mkv")}, headers=_api_headers()
     )
@@ -794,12 +799,7 @@ def test_season_publish_refuses_other_bodies(client, servers, media, tmp_path, c
     assert (resp.status_code, resp.get_json(), created) == (400, {"error": error}, [])
 
 
-def test_season_publish_refuses_when_config_is_unwritable(client, servers, media, created, monkeypatch):
-    import media_preview_generator.web.config_health as config_health
-
-    monkeypatch.setattr(
-        config_health, "probe_config_health", lambda config_dir: {"writable": False, "detail": "ro", "hint": "fix"}
-    )
+def test_season_publish_refuses_when_config_is_unwritable(client, servers, media, created, unwritable_config):
     body = {"path": str(media / "tv" / "Show" / "S01E01.mkv")}
     resp = client.post("/api/markers/season/publish", json=body, headers=_api_headers())
     assert resp.status_code == 503
@@ -874,23 +874,21 @@ def test_local_sources_keeps_the_other_row_when_one_check_raises(client, servers
 # --------------------------------------------------------------------------- auth
 
 
-@pytest.mark.parametrize(
-    ("method", "url"),
-    [
-        ("get", "/api/markers/servers/plex-1/status"),
-        ("get", "/api/markers/sources/usage"),
-        ("get", "/api/markers/item?path=/x"),
-        ("post", "/api/markers/item/redetect"),
-        ("post", "/api/markers/item/markers"),
-        ("delete", "/api/markers/item/markers"),
-        ("get", "/api/markers/season?path=/x"),
-        ("post", "/api/markers/season/publish"),
-        ("get", "/api/markers/sources/local"),
-    ],
-)
-def test_every_route_needs_authentication(app, servers, created, method, url):
-    resp = getattr(app.test_client(), method)(url, json={"path": "/x"} if method in ("post", "delete") else None)
-    assert resp.status_code == 401
+def test_every_route_needs_authentication(app, servers, created):
+    client = app.test_client()
+    routes = [
+        (method, re.sub(r"<[^>]+>", "plex-1", rule.rule))
+        for rule in app.url_map.iter_rules()
+        if rule.rule.startswith("/api/markers")
+        for method in sorted(rule.methods - {"HEAD", "OPTIONS"})
+    ]
+    assert routes
+
+    answered = {
+        (method, url): client.open(url, method=method, json={"path": "/x"}).status_code for method, url in routes
+    }
+
+    assert {route: status for route, status in answered.items() if status != 401} == {}
     assert created == []
 
 
@@ -990,9 +988,14 @@ def test_check_again_drops_the_cached_answer_first(client, servers, monkeypatch,
     # The Edit tab's "Check again" button exists to ask the agent again, not to re-read a few-seconds-old answer.
     from media_preview_generator.markers import inspect
 
-    forgotten = []
-    monkeypatch.setattr(inspect, "forget_capability", lambda server_id: forgotten.append(server_id))
-    monkeypatch.setattr(inspect, "server_status_payload", lambda server, config: {"server_id": config.id})
+    calls = []
+
+    def payload(server, config):
+        calls.append("payload")
+        return {"server_id": config.id}
+
+    monkeypatch.setattr(inspect, "forget_capability", lambda server_id: calls.append(f"forget {server_id}"))
+    monkeypatch.setattr(inspect, "server_status_payload", payload)
     resp = client.get(f"/api/markers/servers/plex-1/status{query}", headers=_api_headers())
     assert resp.status_code == 200
-    assert forgotten == (["plex-1"] if forgets else [])
+    assert calls == (["forget plex-1", "payload"] if forgets else ["payload"])
