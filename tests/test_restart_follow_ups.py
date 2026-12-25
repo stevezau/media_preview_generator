@@ -22,7 +22,6 @@ from media_preview_generator.web.jobs import JobManager, JobStatus
 from tests.helpers.restart import boot_requeue, resume_all
 
 EPISODE = "/data/tv/Show/Season 01/Show - S01E01.mkv"
-SUBMIT = "media_preview_generator.markers.triggers.submit_follow_ups"
 SCAN = "media_preview_generator.jobs.orchestrator._run_recently_added_multi_server"
 FULL_SCAN = "media_preview_generator.jobs.orchestrator._run_full_scan_multi_server"
 # The config key a runner writes when a job that never started begins waiting for a slot (web.jobs.SLOT_WAIT_SINCE).

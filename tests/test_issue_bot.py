@@ -45,7 +45,6 @@ PATHS = frozenset(
     }
 )
 VETTED = frozenset({3, 7, 12})
-OWNER_ISSUES = {3, 7, 12}
 
 # Harmful replies a free-text filter let through, plus the commands, links and secrets it chased.
 HOSTILE = [

@@ -483,10 +483,6 @@ class TestANodeRecreatedWithANewKeyMidJob:
         assert check._probe(record, _client(url)).state == STATE_KEY_REFUSED
 
 
-def _wait_until_running(app, count: int) -> bool:
-    return wait_for(lambda: app.extensions[node_app.EXTENSION].tasks.busy() >= count, timeout=5, what="running tasks")
-
-
 class TestAPlexDatabaseNodeSwappedAtItsAddress:
     """Another machine, given the same key, starts answering at a Plex database node's address between the app's
     check of the node and its write: that machine writes nothing into its Plex, and the app checks the node again."""

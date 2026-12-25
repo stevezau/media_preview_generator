@@ -109,10 +109,6 @@ def _schema_4_database_without_original_title(path: str) -> None:
     raw.close()
 
 
-def _columns(store: MarkerStore) -> list[str]:
-    return [r["name"] for r in store._conn.execute("PRAGMA table_info(files)")]
-
-
 def test_a_v4_database_gains_the_original_title_and_keeps_its_rows(tmp_path):
     path = str(tmp_path / "markers.db")
     _schema_4_database_without_original_title(path)

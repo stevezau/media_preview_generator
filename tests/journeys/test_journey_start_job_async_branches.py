@@ -1546,29 +1546,6 @@ def test_chapter_retry_scan_uses_eligibility_and_dispatches_only_the_affected_pa
         assert len(calls) == 1
 
 
-def _pending_chapters_processing(path):
-    from media_preview_generator.jobs.file_results import notify_file_result
-    from media_preview_generator.jobs.orchestrator import fold_publisher_rows_into_aggregate
-    from media_preview_generator.processing.generator import ProcessingResult
-
-    def processing(config, selected_gpus, **kwargs):
-        chapter = {"status": "waiting", "message": "Plex has not indexed this source yet", "retryable": True}
-        row = {
-            "server_id": "plex-1",
-            "server_name": "Plex Main",
-            "server_type": "plex",
-            "status": "published_pending_chapters",
-            "artifacts": {"chapters": chapter},
-        }
-        notify_file_result(path, ProcessingResult.SKIPPED_BIF_EXISTS, "", "Checking", servers=[row])
-        aggregate = {}
-        fold_publisher_rows_into_aggregate(aggregate, [row])
-        get_job_manager().set_publishers(kwargs["job_id"], list(aggregate.values()))
-        return {"outcome": {"skipped_bif_exists": 1}, "webhook_resolution": _all_resolved(1, {path: path})}
-
-    return processing
-
-
 def _pending_registration_processing(path):
     from media_preview_generator.jobs.file_results import notify_file_result
     from media_preview_generator.jobs.orchestrator import fold_publisher_rows_into_aggregate
