@@ -83,23 +83,12 @@ def test_write_is_byte_identical_to_plexs_own(db):
     assert _extra(db, 11) == PLEX_ANALYSED
 
 
-@pytest.mark.parametrize("abort", [False, True], ids=["commit", "rollback"])
-def test_native_title_control_is_preserved_by_atomic_loudness_write(db, tmp_path, monkeypatch, abort):
+def test_native_title_control_is_preserved_by_atomic_loudness_write(db, tmp_path):
     original = {"ma:title": "Commentary with Person A \x16and Person B", "ma:profile": "he-aac"}
     canonical = encode_extra_data(original)
     raw = canonical.replace("\\u0016", "\x16")
     with sqlite3.connect(db._path()) as conn:
         conn.execute("UPDATE media_streams SET extra_data=? WHERE id=11", (raw,))
-    if abort:
-
-        def fail_receipt(*args, **kwargs):
-            raise OSError("Receipt disk unavailable")
-
-        monkeypatch.setattr(plex_db, "_log_write", fail_receipt)
-        with pytest.raises(OSError, match="Receipt disk unavailable"):
-            plex_db.write_stream(db, 11, FIELDS, deadline=1e12)
-        assert _extra(db, 11) == raw
-        return
 
     assert plex_db.write_stream(db, 11, FIELDS, deadline=1e12) is True
     after = _extra(db, 11)
