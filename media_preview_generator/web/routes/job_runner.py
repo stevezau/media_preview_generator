@@ -2439,31 +2439,6 @@ def _start_recently_added_job_async(
     follow_up_kinds: list[str] | None = None,
     make_previews: bool = True,
 ) -> str:
-    """Coalesce only never-started requests for the same schedule and scope."""
-    with _recently_added_creation_lock:
-        return _create_recently_added_job(
-            schedule_id=schedule_id,
-            server_id=server_id,
-            library_ids=library_ids,
-            lookback_hours=lookback_hours,
-            library_name=library_name,
-            priority=priority,
-            follow_up_kinds=follow_up_kinds,
-            make_previews=make_previews,
-        )
-
-
-def _create_recently_added_job(
-    *,
-    schedule_id: str,
-    server_id: str | None,
-    library_ids: list[str] | None,
-    lookback_hours: float,
-    library_name: str,
-    priority: int | None = None,
-    follow_up_kinds: list[str] | None = None,
-    make_previews: bool = True,
-) -> str:
     """Create the Job for a scheduled "Recently Added" scan and start it through the preview runner.
 
     The scan is a preview job like any other (:func:`_start_job_async`): it waits for a JobGate slot, shows in the
@@ -2479,52 +2454,55 @@ def _create_recently_added_job(
     ``make_previews=False`` makes it a list-only scan: it queues those follow-ups and generates no previews.
 
     Returns the new Job's UUID, or the waiting one's.
+
+    One lock covers the lookup through the start, so two ticks can't both queue a scan.
     """
-    job_manager = get_job_manager()
-    resolved_priority = parse_priority(priority) if priority is not None else incoming_job_priority()
-    waiting = _waiting_recently_added_job(
-        job_manager,
-        schedule_id,
-        server_id=server_id,
-        library_ids=library_ids,
-        priority=resolved_priority,
-        follow_up_kinds=follow_up_kinds,
-        make_previews=make_previews,
-    )
-    if waiting is not None:
-        _widen_recently_added_window(job_manager, waiting, lookback_hours)
-        logger.info(
-            "Schedule {}: its Recently Added scan {} hasn't started yet and covers this tick; not queueing another",
+    with _recently_added_creation_lock:
+        job_manager = get_job_manager()
+        resolved_priority = parse_priority(priority) if priority is not None else incoming_job_priority()
+        waiting = _waiting_recently_added_job(
+            job_manager,
             schedule_id,
-            waiting.id[:8],
+            server_id=server_id,
+            library_ids=library_ids,
+            priority=resolved_priority,
+            follow_up_kinds=follow_up_kinds,
+            make_previews=make_previews,
         )
-        return waiting.id
-    # An explicit High/Low pin on the schedule wins; an unset one falls back
-    # to the global "Incoming job priority" setting (issue #285) so Recently
-    # Added sweeps overtake full scans by default, same as webhooks. Either
-    # way the value reaches the gate, which admits at job.priority.
-    scan_config: dict[str, object] = {
-        "source": RECENTLY_ADDED_JOB_SOURCE,
-        "parent_schedule_id": schedule_id,
-        # The publish pin as well as the servers scanned: a scan pinned to one Plex server must not fan out to
-        # every server owning the file (issue #259).
-        "server_id": server_id,
-        "library_ids": library_ids,
-        "lookback_hours": lookback_hours,
-    }
-    if follow_up_kinds is not None:
-        scan_config["follow_up_kinds"] = list(follow_up_kinds)
-    if not make_previews:
-        scan_config["make_previews"] = False
-    job = job_manager.create_job(
-        library_name=library_name,
-        config=scan_config,
-        server_id=server_id,
-        parent_schedule_id=schedule_id,
-        priority=resolved_priority,
-    )
-    _start_job_async(job.id, dict(job.config))
-    return job.id
+        if waiting is not None:
+            _widen_recently_added_window(job_manager, waiting, lookback_hours)
+            logger.info(
+                "Schedule {}: its Recently Added scan {} hasn't started yet and covers this tick; not queueing another",
+                schedule_id,
+                waiting.id[:8],
+            )
+            return waiting.id
+        # An explicit High/Low pin on the schedule wins; an unset one falls back
+        # to the global "Incoming job priority" setting (issue #285) so Recently
+        # Added sweeps overtake full scans by default, same as webhooks. Either
+        # way the value reaches the gate, which admits at job.priority.
+        scan_config: dict[str, object] = {
+            "source": RECENTLY_ADDED_JOB_SOURCE,
+            "parent_schedule_id": schedule_id,
+            # The publish pin as well as the servers scanned: a scan pinned to one Plex server must not fan out to
+            # every server owning the file (issue #259).
+            "server_id": server_id,
+            "library_ids": library_ids,
+            "lookback_hours": lookback_hours,
+        }
+        if follow_up_kinds is not None:
+            scan_config["follow_up_kinds"] = list(follow_up_kinds)
+        if not make_previews:
+            scan_config["make_previews"] = False
+        job = job_manager.create_job(
+            library_name=library_name,
+            config=scan_config,
+            server_id=server_id,
+            parent_schedule_id=schedule_id,
+            priority=resolved_priority,
+        )
+        _start_job_async(job.id, dict(job.config))
+        return job.id
 
 
 def _waiting_recently_added_job(
