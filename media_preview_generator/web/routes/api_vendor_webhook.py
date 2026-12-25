@@ -124,12 +124,10 @@ def _info_handler(vendor: str):
             "webhook_url": webhook_url_per_server,
             "webhook_url_per_server": webhook_url_per_server,
             "auth_header_name": "X-Auth-Token",
-            "auth_token_placeholder": "[YOUR WEBHOOK SECRET]",
             "webhook_secret_set": secret_set,
             "plugin": instructions,
             # The latest accepted / rejected request on this server's URL, for the card's "Working" status.
             "contact": get_server_contact(cast(str, server_id)),
-            "auto_register_supported": False,
         }
     )
 
