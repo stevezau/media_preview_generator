@@ -1871,8 +1871,7 @@ const MARKER_SOURCE_GROUPS_SHOWN = 5;
 const MARKER_SOURCES_TIP = 'Files each source decided in this job.';
 const MARKER_SOURCES_DETAIL = '<p>A file counts once per marker type, under the sources its marker came from. A marker '
     + 'from a chapter set counts as chapters.</p><p>Markers already on your servers appear only when a source needed '
-    + 'them as a second opinion.</p><p>Markers that need review, and files that failed or weren\'t checked, aren\'t '
-    + 'counted.</p>';
+    + 'them as a second opinion.</p><p>Files that failed or weren\'t checked aren\'t counted.</p>';
 
 function _markerSourceGroupLabel(group) {
     const names = String(group).split('+').map(function (id) { return MARKER_SOURCE_NAMES[id] || id; });
