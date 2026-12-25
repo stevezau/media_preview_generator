@@ -689,6 +689,8 @@ def reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
     Media Server keeps posting with the stale token and we silently start
     rejecting all of its events.
 
+    Only the token of an entry changes, never its address: that is for the Register button.
+
     A saved ``webhook_public_url`` outlives Unregister (it pre-fills the user's
     host on the server card), so only a webhook plex.tv still lists is
     re-registered: one the user removed stays removed (#438).
@@ -704,11 +706,8 @@ def reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
     try:
         from .. import plex_webhook_registration as pwh
         from .api_plex_webhook import (
-            listed_in_plex,
-            other_webhook_urls,
-            persist_server_webhook_url,
+            own_webhook_urls,
             plex_webhook_auth_token,
-            registration_url,
             server_token,
             stored_webhook_url,
         )
@@ -717,25 +716,15 @@ def reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
             if not isinstance(entry, dict) or (entry.get("type") or "").lower() != "plex":
                 continue
             token = server_token(entry)
-            stored = stored_webhook_url(entry)
-            if not token or not stored:
+            if not token or not stored_webhook_url(entry):
                 continue
             name = entry.get("name") or entry.get("id")
-            keep = other_webhook_urls(entry)
             try:
-                public_url = registration_url(entry)
-                incoming = pwh.incoming_entries(pwh.list_webhooks(token), [stored])
-                registered = listed_in_plex(token, public_url, stored, keep=keep)
-                if not registered and not incoming:
+                urls = own_webhook_urls(entry)
+                if not pwh.app_webhooks(pwh.list_webhooks(token), urls):
                     logger.info("Plex webhook for {!r} isn't registered on plex.tv; leaving it unregistered", name)
                     continue
-                new_auth = plex_webhook_auth_token()
-                moved = bool(incoming) and pwh.move_incoming(token, stored, new_auth)
-                if registered:
-                    pwh.register(token, public_url, auth_token=new_auth, keep=keep)
-                    if public_url != stored:
-                        persist_server_webhook_url(entry, public_url)
-                if registered or moved:
+                if pwh.swap_token(token, urls, plex_webhook_auth_token()):
                     reregistered.append(str(name))
                     logger.info("Plex webhook re-registered for {!r} after secret rotation", name)
             except Exception:

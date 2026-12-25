@@ -90,12 +90,10 @@ def stored_webhook_url(server_entry: dict | None) -> str:
     return str((server_entry.get("output") or {}).get("webhook_public_url") or "").strip()
 
 
-def registration_url(server_entry: dict) -> str:
-    """Where this server's own webhook belongs: its stored URL, or its per-server form when that is ``/incoming``."""
-    from .. import plex_webhook_registration as pwh
-
+def own_webhook_urls(server_entry: dict) -> list[str]:
+    """The addresses a webhook of this server may be at: the stored URL and its per-server form."""
     url = stored_webhook_url(server_entry)
-    return _rebuild_path_preserving_host(url, server_entry.get("id")) if pwh.is_incoming(url) else url
+    return [url, _rebuild_path_preserving_host(url, server_entry.get("id"))]
 
 
 def other_webhook_urls(server_entry: dict | None) -> list[str]:
@@ -113,19 +111,23 @@ def other_webhook_urls(server_entry: dict | None) -> list[str]:
 def listed_in_plex(token: str, *urls: str, keep: Iterable[str]) -> bool:
     """Whether plex.tv lists a webhook at one of these URLs, or an older one of this server's (``app_webhooks``).
 
-    An every-server (``/api/webhooks/incoming``) entry never counts: people add those by hand.
+    An every-server (``/api/webhooks/incoming``) entry counts only at the URL the server stores (the last of
+    ``urls``): people add others by hand.
 
     Raises:
         PlexWebhookError: plex.tv couldn't be asked, so nothing is known either way.
     """
     from .. import plex_webhook_registration as pwh
 
-    registered = [url for url in pwh.list_webhooks(token) if not pwh.is_incoming(url)]
+    saved = pwh.base_url(urls[-1])
+    registered = [
+        url for url in pwh.list_webhooks(token) if pwh.base_url(url) == saved or not pwh.is_incoming(url, *urls)
+    ]
     wanted = {pwh.base_url(url) for url in urls if url}
     return any(pwh.base_url(url) in wanted for url in registered) or bool(pwh.app_webhooks(registered, urls, keep=keep))
 
 
-def persist_server_webhook_url(server_entry: dict | None, public_url: str) -> None:
+def _persist_server_webhook_url(server_entry: dict | None, public_url: str) -> None:
     """Write the public URL back onto the server entry's ``output``."""
     if not server_entry:
         return
@@ -277,7 +279,7 @@ def plex_webhook_register():
             status_code,
         )
 
-    persist_server_webhook_url(server_entry, public_url)
+    _persist_server_webhook_url(server_entry, public_url)
 
     return jsonify(
         {
