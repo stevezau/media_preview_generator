@@ -1,9 +1,9 @@
 """The node's task table: each task is one op run on one file, in its own thread, polled by the app.
 
-A task lives only in this process's memory (the node is served by one process for that reason). The app polls it about once a
-second; one nobody has polled for ``unpolled_expiry_s`` is cancelled and its temp dir removed, so an app that
-restarted mid-task never leaves FFmpeg running here. A finished task is kept ``finished_keep_s`` after its last poll
-so the app can still fetch the artifact, unless the app deletes it first.
+A task lives only in this process's memory (the node is served by one process for that reason). The app polls it
+about once a second; one nobody has polled for ``unpolled_expiry_s`` is cancelled and its temp dir removed, so an app
+that restarted mid-task never leaves FFmpeg running here. A finished task is kept ``finished_keep_s`` after its last
+poll so the app can still fetch the artifact, unless the app deletes it first.
 """
 
 from __future__ import annotations

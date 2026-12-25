@@ -57,9 +57,9 @@ SELECT_CONNECTION_LIMIT = 500
 USE_POLL = hasattr(select, "poll") and sys.platform != "darwin"
 # Connections one address may hold at once. Each of the app's workers running a file here keeps one open (a keep-alive
 # per worker thread), and one app can give a node up to MAX_CPU_WORKERS + MAX_GPU_WORKERS of them, plus its checks,
-# clean-ups and pages (a few dozen at most). An address at the limit only loses an idle keep-alive, which it opens again,
-# so this needn't be more; it leaves room for six such machines (three on Windows) before the node is full (waitress has
-# no per-address limit of its own).
+# clean-ups and pages (a few dozen at most). An address at the limit only loses an idle keep-alive, which it opens
+# again, so this needn't be more; it leaves room for six such machines (three on Windows) before the node is full
+# (waitress has no per-address limit of its own).
 CONNECTIONS_PER_ADDRESS = MAX_CPU_WORKERS + MAX_GPU_WORKERS + 32
 # Connections one IPv6 /64 may hold at once (``identity.caller_network``): a machine there can take a new address for
 # every connection, and every other machine of its network shares the /64. Half of Windows' smaller limit.

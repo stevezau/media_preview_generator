@@ -22,8 +22,8 @@ The wire protocol is the agent's (``markers.publishers.plex_remote``: header ``X
 and protocol 2, which adds the node id) so every app that already talks to a Plex helper keeps working. ``/v1/health`` belongs to the node server
 (``nodes.server.app``), which carries :func:`agent_block` on it while this role is on.
 
-Run it in one process (``nodes.server.wsgi`` serves one): the app's "one writer at a time" guarantee is a lock inside one
-process, and the database's own lock proof assumes this process is the only one of ours holding it.
+Run it in one process (``nodes.server.wsgi`` serves one): the app's "one writer at a time" guarantee is a lock inside
+one process, and the database's own lock proof assumes this process is the only one of ours holding it.
 
 Import-light on purpose: Flask, loguru and the app's ``markers/publishers``, ``loudness`` database and
 ``library_health.plex_rows`` modules only, so the slim Plex database image (no ffmpeg, no numpy) can run it.
@@ -165,8 +165,8 @@ def undo_record_problem(*, mountinfo_path: str = "/proc/self/mountinfo") -> str:
     ``CONFIG_DIR`` is no mount of its own, it lives in the container's writable layer and goes with the container on
     the next update (and so do the node's id and generated key), whatever storage driver that layer sits on (overlay,
     rootless Podman's fuse-overlayfs, unRAID's btrfs, ZFS). The Windows and macOS nodes keep it in their own folder
-    (``%LOCALAPPDATA%``, ``~/Library/Application Support``; the entry point sets ``CONFIG_DIR`` to it), and a Linux node outside a container keeps it on
-    the machine's own disk; neither needs a volume.
+    (``%LOCALAPPDATA%``, ``~/Library/Application Support``; the entry point sets ``CONFIG_DIR`` to it), and a Linux node
+    outside a container keeps it on the machine's own disk; neither needs a volume.
 
     The plex-db image declares ``VOLUME /config``, so a container started without a volume of its own gets an unnamed
     one there: it is a mount, but the next ``docker rm`` + ``docker run`` leaves it behind for a new, empty one, so it
@@ -586,7 +586,7 @@ class PlexDbRole:
         return agent_block()
 
     def info_block(self) -> dict:
-        """The role's part of the node's ``/v1/info``: which folder it serves, whether the database is there, which Plex.
+        """The role's part of the node's ``/v1/info``: which folder it serves, whether the database is there, what Plex.
 
         Plex's identifier is read each time, as it changes when a server is claimed. The app compares it with the
         machineIdentifier its Plex reports, so a node beside the wrong Plex is refused instead of writing another
