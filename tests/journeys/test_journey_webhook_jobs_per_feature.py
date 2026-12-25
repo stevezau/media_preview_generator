@@ -19,7 +19,8 @@ import pytest
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS
 from media_preview_generator.markers.job_runner import WEBHOOK_FILES
 
-pytestmark = pytest.mark.journey
+pytest_plugins = ["tests.webhook_fixtures"]
+pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("no_early_scan")]
 
 EPISODE = "/data/tv/Show (2020)/Season 01/Show (2020) - S01E01.mkv"
 EPISODE_2 = "/data/tv/Show (2020)/Season 01/Show (2020) - S01E02.mkv"
@@ -151,7 +152,7 @@ class TestPreviewsOffIntroCreditsOn:
         from media_preview_generator.web import webhooks as wh
 
         client = app.test_client()
-        with patch.object(wh.threading, "Timer", MagicMock()), patch.object(wh, "_kick_early_scan"):
+        with patch.object(wh.threading, "Timer", MagicMock()):
             response = client.post(f"/api/webhooks/{route}", json=payload, headers={"X-Auth-Token": TOKEN})
         assert response.status_code == 202, response.get_json()
         assert _jobs(JOB_KIND_PREVIEWS) == []

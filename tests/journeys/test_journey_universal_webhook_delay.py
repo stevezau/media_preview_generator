@@ -18,6 +18,7 @@ from media_preview_generator.web.routes import job_runner
 
 from . import test_journey_webhook_delay as delay_tests
 
+pytest_plugins = ["tests.webhook_fixtures"]
 pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("previews_on_for_every_path")]
 _HEADERS = {"X-Auth-Token": "test-token-12345678"}
 _PATH = "/data/movie.mkv"
