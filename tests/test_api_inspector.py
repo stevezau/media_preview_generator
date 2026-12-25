@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import threading
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -381,9 +382,68 @@ def test_show_bad_body_is_400(authed_client, servers):
     resp = authed_client.post("/api/inspector/show", json={"paths": [f"/m/{i}" for i in range(11)]})
 
     assert resp.status_code == 400
+    assert resp.get_json() == {"error": "At most 10 paths at a time"}
+
+
+def test_a_status_row_that_hangs_or_fails_leaves_the_others_answered(authed_client, servers, monkeypatch):
+    from media_preview_generator.web.routes import api_inspector
+
+    release = threading.Event()
+
+    def status_of(path, *_args):
+        if path == "/m/broken.mkv":
+            raise RuntimeError("boom")
+        if path == "/m/slow.mkv":
+            release.wait(10)
+        return {"in_library": False}
+
+    monkeypatch.setattr(api_inspector, "_status_of", status_of)
+    monkeypatch.setattr(api_inspector, "_STATUS_WAIT_S", 0.3)
+    try:
+        resp = authed_client.post(
+            "/api/inspector/status", json={"paths": ["/m/slow.mkv", "/m/broken.mkv", "/m/fine.mkv"]}
+        )
+    finally:
+        release.set()
+
+    assert resp.status_code == 200
+    assert resp.get_json()["items"] == {
+        "/m/slow.mkv": {"in_library": True, "error": "Took too long to check"},
+        "/m/broken.mkv": {"in_library": True, "error": "Couldn't check this file"},
+        "/m/fine.mkv": {"in_library": False},
+    }
 
 
 # --------------------------------------------------------------------------- file
+
+
+def test_file_lists_the_versions_plex_keeps_under_one_item(authed_client, app, media, film, tmp_path, monkeypatch):
+    from media_preview_generator.servers.plex import PlexServer
+
+    other = os.path.join(os.path.dirname(film), "Film (2020) {tmdb-1} [Bluray-1080p].mkv")
+    with open(other, "wb") as f:
+        f.write(b"film")
+    parts = [("a" * 40, film), ("b" * 40, other)]
+    monkeypatch.setattr(PlexServer, "resolve_remote_path_to_item_id", lambda self, path, *, library_ids=None: "7")
+    monkeypatch.setattr(PlexServer, "get_bundle_metadata", lambda self, item_id: parts)
+    plex = {
+        "id": "plex-1",
+        "type": "plex",
+        "name": "Plex",
+        "enabled": True,
+        "url": "http://127.0.0.1:9",
+        "auth": {"method": "token", "token": "plex-token"},
+        "libraries": [{"id": "1", "name": "Movies", "remote_paths": [str(media / "movies")]}],
+        "output": {"plex_config_folder": str(tmp_path / "plexcfg")},
+    }
+    get_settings_manager().set("media_servers", [plex])
+
+    body = authed_client.get("/api/inspector/file", query_string={"path": film}).get_json()
+
+    assert body["versions"] == [
+        {"path": other, "label": "1080p", "current": False},
+        {"path": film, "label": "2160p Dolby Vision", "current": True},
+    ]
 
 
 @pytest.mark.parametrize(
