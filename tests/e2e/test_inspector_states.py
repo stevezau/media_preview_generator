@@ -115,6 +115,21 @@ class TestStates:
         assert top and title and top["y"] < title["y"]
         fx.screenshot(authed_page, "10-job-banner")
 
+    def test_screen_readers_hear_the_file_and_its_job_once_not_every_progress_event(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        file, item = fx.checked_episode()
+        file["job"] = {"id": "job-9", "kind": "intro_credits", "status": "running", "name": "1 file", "percent": 42.0}
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+
+        status = authed_page.locator("#inspStatus")
+        expect(status).to_contain_text(". Working on this file: Intro & Credits job “1 file”")
+        expect(status).not_to_contain_text("%")
+        for selector in ("#inspFile", "#inspResults"):
+            expect(authed_page.locator(selector)).not_to_have_attribute("aria-live", "polite")
+        expect(authed_page.locator("#inspJobBanner [role='status']")).to_have_count(0)
+
     def test_several_versions_switch_in_place(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.unchecked_film()
         file["versions"] = [

@@ -112,6 +112,9 @@
         itemError: '',
         loadSeq: 0,
         adjust: null,
+        // What screen readers have been told: the job's id, and whether the file being opened is still to be named.
+        announcedJob: null,
+        announceFile: false,
         confirmUnlock: false,
         confirmLock: false,
         locking: false,
@@ -374,6 +377,11 @@
         return $('inspResults');
     }
 
+    // The results and the file view repaint too often to be live regions: screen readers hear these instead.
+    function announce(text) {
+        $('inspStatus').textContent = text;
+    }
+
     function showMessage(text, className) {
         const box = resultsBox();
         box.hidden = false;
@@ -400,12 +408,16 @@
         try {
             res = await getJson('/api/media/search?' + params.toString());
         } catch (e) {
-            if (seq === state.searchSeq) showMessage(`Couldn't search: ${e.message}`, 'text-danger');
+            if (seq !== state.searchSeq) return;
+            showMessage(`Couldn't search: ${e.message}`, 'text-danger');
+            announce(`Couldn't search: ${e.message}`);
             return;
         }
         if (seq !== state.searchSeq) return;
         if (!res.ok) {
-            showMessage((res.data && res.data.error) || `Search failed (HTTP ${res.status})`, 'text-danger');
+            const reason = (res.data && res.data.error) || `Search failed (HTTP ${res.status})`;
+            showMessage(reason, 'text-danger');
+            announce(reason);
             return;
         }
         state.results = (res.data.results || []).filter(function (r) { return (r.paths || []).length; });
@@ -415,6 +427,7 @@
         state.showSeasons = {};
         state.showSeason = {};
         renderResults();
+        announce(state.results.length ? countNoun(state.results.length, 'result') : `Nothing found for “${state.query}”.`);
         fetchStatuses(seq);
     }
 
@@ -719,6 +732,8 @@
         state.season = null;
         state.seasonError = '';
         state.job = null;
+        state.announcedJob = null;
+        state.announceFile = true;
         state.busy = null;
         state.publishing = null;
         timeline = null;
@@ -735,6 +750,7 @@
         state.titleHint = opts.title || '';
         state.scope = opts.scope === 'season' ? 'season' : 'episode';
         fold(true);
+        announce('Reading this file');
         if (!opts.fromHistory) setUrl(fileParams(), !!opts.replace);
         watchJobs();
         loadFile();
@@ -772,6 +788,16 @@
             state.itemError = (itemRes.data && itemRes.data.error) || `HTTP ${itemRes.status}`;
         }
         render();
+        announceFile();
+    }
+
+    // Once per opening: a re-read after a job says nothing.
+    function announceFile() {
+        if (!state.announceFile) return;
+        state.announceFile = false;
+        const file = state.file || {};
+        const name = file.error || state.titleHint || file.title || (state.path || state.bifOnly).split('/').pop();
+        announce(state.job ? `${name}. ${jobSentence(state.job)}` : name);
     }
 
     async function openBif(path, options) {
@@ -779,6 +805,7 @@
         state.path = '';
         state.bifOnly = path;
         fold(true);
+        announce('Reading this file');
         if (!(options && options.fromHistory)) setUrl(new URLSearchParams({ bif: path }), !!(options && options.replace));
         const seq = ++state.loadSeq;
         render();
@@ -808,6 +835,7 @@
             };
         }
         render();
+        announceFile();
     }
 
     // ------------------------------------------------------------------ model
@@ -1423,10 +1451,26 @@
         return bar;
     }
 
+    function jobSentence(job) {
+        const what = job.kind === JOB_KIND_PREVIEWS ? 'Preview' : (JOB_KIND_LABELS[job.kind] || 'Processing');
+        const when = job.status === 'running' ? 'Working on this file' : 'Pending for this file';
+        return `${when}: ${what} job “${job.name || job.id}”`;
+    }
+
+    // The banner is rebuilt on every progress event, so only a job's start and end are read out. The file's own
+    // announcement carries a job that was already there when it opened.
+    function announceJob(job) {
+        const id = job ? job.id : null;
+        if (id === state.announcedJob) return;
+        state.announcedJob = id;
+        if (!state.announceFile) announce(job ? jobSentence(job) : 'The job on this file ended.');
+    }
+
     function renderJobBanner(node) {
         const target = node || $('inspJobBanner');
         if (!target) return;
         const job = state.job;
+        announceJob(job);
         if (!job) {
             target.replaceChildren();
             target.hidden = true;
@@ -1434,12 +1478,10 @@
         }
         target.hidden = false;
         const box = el('div', 'insp-banner');
-        box.setAttribute('role', 'status');
         const running = job.status === 'running';
         box.appendChild(running ? el('span', 'spinner-border spinner-border-sm insp-banner-icon') : icon('hourglass-split'));
-        const what = job.kind === JOB_KIND_PREVIEWS ? 'Preview' : (JOB_KIND_LABELS[job.kind] || 'Processing');
         const pctText = running && job.percent ? ` · ${Math.round(job.percent)}%` : '';
-        box.appendChild(el('span', 'insp-banner-text', `${running ? 'Working on this file' : 'Pending for this file'}: ${what} job “${job.name || job.id}”${pctText}`));
+        box.appendChild(el('span', 'insp-banner-text', jobSentence(job) + pctText));
         const link = el('a', 'insp-banner-link', 'Open on the Dashboard');
         link.href = '/?job=' + encodeURIComponent(job.id);
         box.appendChild(link);
