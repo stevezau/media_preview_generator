@@ -619,12 +619,26 @@ class TestPause:
         assert not pathlib.Path(f"/proc/{pid}").exists() or _state(pid) == "Z"
         assert group_signals[:2] == [(pid, signal.SIGSTOP), (pid, signal.SIGCONT)]
 
-    def test_no_ffmpeg_starts_while_paused(self, tmp_path, group_signals):
+    def test_no_ffmpeg_starts_while_paused(self, tmp_path, monkeypatch, group_signals):
+        # The freeze's clock is moved on past the time limit while paused, so the limit itself can stay long enough for
+        # a busy host to start the stand-in ffmpeg.
+        from media_preview_generator.markers import freeze
+
+        moved = [0.0]
+        clock = SimpleNamespace(monotonic=lambda: time.monotonic() + moved[0], sleep=time.sleep)
+        monkeypatch.setattr(freeze, "time", clock)
         ffmpeg = _fake_ffmpeg(tmp_path, steps=1)
         paused = threading.Event()
         paused.set()
-        thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=paused.is_set, timeout_s=0.4)
-        time.sleep(0.6)  # past the time limit: it counts from the start of ffmpeg
+        looks: list[None] = []
+
+        def is_paused() -> bool:
+            looks.append(None)
+            return paused.is_set()
+
+        thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=is_paused, timeout_s=30.0)
+        assert _wait_for(lambda: len(looks) >= 3)  # holding, not merely not there yet
+        moved[0] += 100.0  # past the time limit, which counts from the start of ffmpeg
         assert not (tmp_path / "ffmpeg.pid").exists() and thread.is_alive()
         paused.clear()
         thread.join(10)
