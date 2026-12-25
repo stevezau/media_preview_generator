@@ -312,7 +312,7 @@ class NodeTask:
 
     def set_artifact(self, path: str) -> None:
         real = os.path.realpath(path)
-        if os.path.commonpath([real, os.path.realpath(self.temp_dir)]) != os.path.realpath(self.temp_dir):
+        if not _inside(real, self.temp_dir):
             raise ValueError("an artifact must be inside the task's temp dir")
         with self._lock:
             self._artifact = real
