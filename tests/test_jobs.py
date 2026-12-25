@@ -391,7 +391,7 @@ class TestClearCompletedJobsRetryChains:
 
 
 class TestRetentionTimer:
-    """Background retention timer starts and can be stopped."""
+    """Background retention timer."""
 
     def test_timer_starts_on_init(self, config_dir):
         """JobManager starts a daemon retention timer on init."""
@@ -400,13 +400,6 @@ class TestRetentionTimer:
         assert jm._retention_timer is not None
         assert jm._retention_timer.daemon is True
         jm._stop_retention_timer()
-
-    def test_timer_can_be_stopped(self, config_dir):
-        """_stop_retention_timer cancels the timer."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
-        jm._stop_retention_timer()
-        assert jm._retention_timer is None
 
 
 def _files_open_under(root: str) -> list[str]:

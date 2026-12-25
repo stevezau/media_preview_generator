@@ -97,33 +97,7 @@ class TestUpsertMutatesOriginatingJob:
         # status flipped to PENDING (chain re-armed the lifecycle)
         assert job.status == JobStatus.PENDING
         # Only ONE Job row exists (originating == chain)
-        all_jobs = jm.get_all_jobs()
-        retry_chain_rows = [j for j in all_jobs if j.config.get("is_retry_chain")]
-        assert len(retry_chain_rows) == 1
-        assert retry_chain_rows[0].id == original.id
-
-    def test_no_separate_retry_hash_row_created(self, jm):
-        """Pre-rewrite a ``retry-<sha256(path)[:16]>`` row was created.
-        Post-rewrite the chain IS the originating Job — never a
-        separate row. Pinned so a regression that re-introduces the
-        synthetic row gets caught."""
-        original = _seed_originating_job(jm)
-        jm.upsert_retry_chain_job(
-            canonical_path="/data/Foo.mkv",
-            basename="Foo",
-            attempt=1,
-            max_attempts=5,
-            next_run_at=None,
-            wait_seconds=30,
-            outcome="scheduled",
-            originating_job_id=original.id,
-        )
-        # No retry- prefixed Jobs anywhere in the JobManager.
-        for job in jm.get_all_jobs():
-            assert not job.id.startswith("retry-"), (
-                f"Legacy retry-<hash> row leaked: {job.id}. Post-rewrite the "
-                f"chain is the originating Job's UUID; no separate row should exist."
-            )
+        assert [j.id for j in jm.get_all_jobs()] == [original.id]
 
     def test_subsequent_mutations_update_in_place(self, jm):
         """Each subsequent ``upsert_retry_chain_job`` call (attempt 2,
@@ -151,7 +125,7 @@ class TestUpsertMutatesOriginatingJob:
         )
         assert job_v2.id == original.id
         assert job_v2.config["retry_attempt"] == 2
-        assert len([j for j in jm.get_all_jobs() if j.config.get("is_retry_chain")]) == 1
+        assert [j.id for j in jm.get_all_jobs()] == [original.id]
 
 
 class TestStateMachine:
