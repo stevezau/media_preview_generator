@@ -232,6 +232,16 @@ def find(monkeypatch):
 
 
 @pytest.fixture
+def unwritable_config(monkeypatch):
+    """The config folder's health check says it can't be written."""
+    import media_preview_generator.web.config_health as config_health
+
+    monkeypatch.setattr(
+        config_health, "probe_config_health", lambda config_dir: {"writable": False, "detail": "ro", "hint": "fix"}
+    )
+
+
+@pytest.fixture
 def every_file_logged(monkeypatch):
     """Log a file that ends with nothing new to send like any other: for tests of a line's wording, which an
     unchanged file would otherwise never write."""

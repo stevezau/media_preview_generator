@@ -49,14 +49,6 @@ def emby_features(monkeypatch):
     return features
 
 
-def _unwritable_config(monkeypatch):
-    import media_preview_generator.web.config_health as config_health
-
-    monkeypatch.setattr(
-        config_health, "probe_config_health", lambda config_dir: {"writable": False, "detail": "ro", "hint": "fix"}
-    )
-
-
 @pytest.fixture
 def only_plex_and_emby(servers):
     """The two servers that can't show a recap or a preview, so those types have no owner that shows them."""
@@ -630,8 +622,9 @@ class TestResetRoutesRefuse:
         assert resp.get_json()["error"] == FILE_NOT_CHECKED_TEXT
         assert redetects == []
 
-    def test_an_unwritable_config_folder_is_503(self, client, servers, known, redetects, url, episode, monkeypatch):
-        _unwritable_config(monkeypatch)
+    def test_an_unwritable_config_folder_is_503(
+        self, client, servers, known, redetects, url, episode, unwritable_config
+    ):
         assert _post(client, url, {"path": episode, "on": True}).status_code == 503
         assert redetects == []
         assert get_marker_store().is_use_ours(known.id) is False
@@ -963,10 +956,8 @@ class TestSaveAndUnlockFailures:
     INTRO = [{"type": "intro", "start_ms": 5_000, "end_ms": 35_000}]
 
     def test_a_save_with_an_unwritable_config_folder_is_503_and_stores_nothing(
-        self, client, servers, known, episode, published, monkeypatch
+        self, client, servers, known, episode, published, unwritable_config
     ):
-        _unwritable_config(monkeypatch)
-
         resp = _save(client, episode, self.INTRO)
 
         assert resp.status_code == 503
@@ -975,10 +966,10 @@ class TestSaveAndUnlockFailures:
         assert published.calls == []
 
     def test_an_unlock_with_an_unwritable_config_folder_is_503_and_keeps_the_lock(
-        self, client, servers, known, episode, published, monkeypatch
+        self, client, servers, known, episode, published, request
     ):
         _save(client, episode, self.INTRO)
-        _unwritable_config(monkeypatch)
+        request.getfixturevalue("unwritable_config")  # only the unlock finds the folder read-only
 
         resp = client.delete(
             "/api/markers/item/markers", headers=_api_headers(), json={"path": episode, "types": ["intro"]}

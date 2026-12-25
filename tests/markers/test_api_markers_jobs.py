@@ -5,8 +5,15 @@ from types import SimpleNamespace
 import pytest
 
 from tests.markers.conftest import api_headers as _api_headers
+from tests.markers.fakes import editor_server
 
 SHARED_FLASK_APP = "signed_in"
+
+
+@pytest.fixture
+def jellyfin_only(media):
+    """A ``media_servers`` setting with one Jellyfin server that has Intro & Credits on."""
+    return [editor_server("jf-1", "jellyfin", media)]
 
 
 @pytest.mark.parametrize(
@@ -217,14 +224,7 @@ def test_requires_authentication(app, created):
     assert created == []
 
 
-def test_unwritable_config_refuses_to_start_a_job(client, created, monkeypatch):
-    import media_preview_generator.web.config_health as config_health
-
-    monkeypatch.setattr(
-        config_health,
-        "probe_config_health",
-        lambda config_dir: {"writable": False, "detail": "/config is read-only", "hint": "fix the mount"},
-    )
+def test_unwritable_config_refuses_to_start_a_job(client, created, unwritable_config):
     resp = client.post("/api/markers/jobs", json={}, headers=_api_headers())
     assert resp.status_code == 503
     assert created == []
@@ -288,15 +288,12 @@ class TestCheckServersRoute:
         resp = client.post("/api/markers/reconcile", json={"priority": "high"}, headers=_api_headers())
         assert resp.status_code == 202 and resp.get_json() == {"job_id": "r1", "already_queued": True}
 
-    def test_a_pending_check_servers_job_in_the_job_manager_is_reused(self, client):
+    def test_a_pending_check_servers_job_in_the_job_manager_is_reused(self, client, jellyfin_only):
         from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        get_settings_manager().set(
-            "media_servers",
-            [{"id": "jf-1", "type": "jellyfin", "name": "JF", "enabled": True, "markers": {"enabled": True}}],
-        )
+        get_settings_manager().set("media_servers", jellyfin_only)
         jm = get_job_manager()
         pending = jm.create_job(
             library_name="Intro & Credits · Check servers", config={"reconcile": True}, kind=JOB_KIND_INTRO_CREDITS
@@ -306,15 +303,12 @@ class TestCheckServersRoute:
         assert resp.status_code == 202 and resp.get_json() == {"job_id": pending.id, "already_queued": True}
         assert {job.id for job in jm.get_all_jobs()} == before
 
-    def test_a_paused_check_servers_job_is_named_as_paused(self, client):
+    def test_a_paused_check_servers_job_is_named_as_paused(self, client, jellyfin_only):
         from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        get_settings_manager().set(
-            "media_servers",
-            [{"id": "jf-1", "type": "jellyfin", "name": "JF", "enabled": True, "markers": {"enabled": True}}],
-        )
+        get_settings_manager().set("media_servers", jellyfin_only)
         jm = get_job_manager()
         paused = jm.create_job(
             library_name="Intro & Credits · Check servers", config={"reconcile": True}, kind=JOB_KIND_INTRO_CREDITS
@@ -343,12 +337,7 @@ class TestCheckServersRoute:
         assert resp.status_code == 400 and resp.get_json()["error"]
         assert run.calls == []
 
-    def test_refused_when_the_config_folder_isnt_writable(self, client, run, monkeypatch):
-        import media_preview_generator.web.config_health as config_health
-
-        monkeypatch.setattr(
-            config_health, "probe_config_health", lambda config_dir: {"writable": False, "detail": "ro", "hint": "fix"}
-        )
+    def test_refused_when_the_config_folder_isnt_writable(self, client, run, unwritable_config):
         assert client.post("/api/markers/reconcile", headers=_api_headers()).status_code == 503
         assert run.calls == []
 
@@ -361,16 +350,13 @@ class TestRerunIntroCreditsJobs:
     """POST /api/jobs/<id>/reprocess on a finished Intro & Credits job (real JobManager)."""
 
     @pytest.fixture
-    def jm(self, client):
+    def jm(self, client, jellyfin_only):
         from unittest.mock import patch
 
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        get_settings_manager().set(
-            "media_servers",
-            [{"id": "jf-1", "type": "jellyfin", "name": "JF", "enabled": True, "markers": {"enabled": True}}],
-        )
+        get_settings_manager().set("media_servers", jellyfin_only)
         with (
             patch("media_preview_generator.markers.triggers.start_intro_credits_job_async"),
             patch("media_preview_generator.web.routes.api_jobs._start_job_async"),

@@ -692,15 +692,6 @@ def test_redetect_non_object_body_is_400(client, servers, created):
     assert created == []
 
 
-@pytest.fixture
-def unwritable_config(monkeypatch):
-    import media_preview_generator.web.config_health as config_health
-
-    monkeypatch.setattr(
-        config_health, "probe_config_health", lambda config_dir: {"writable": False, "detail": "ro", "hint": "fix"}
-    )
-
-
 def test_redetect_refuses_when_config_is_unwritable(client, servers, media, created, unwritable_config):
     resp = client.post(
         "/api/markers/item/redetect", json={"path": str(media / "tv" / "Show" / "S01E01.mkv")}, headers=_api_headers()
