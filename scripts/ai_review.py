@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import functools
+import importlib.util
 import json
 import os
 import re
@@ -33,6 +35,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
 # The checkout this file sits in (gate/ in CI): hooks and agent prompts are read from here.
 ROOT = Path(__file__).resolve().parents[1]
@@ -193,12 +196,16 @@ def binary_excludes(base: str, head: str) -> tuple[str, ...]:
     return tuple(excludes)
 
 
-def review_paths():
-    """The review_paths module, so the path rules are never copied here."""
-    sys.path.insert(0, str(ROOT / ".claude" / "hooks"))
-    import review_paths
+@functools.cache
+def review_paths() -> ModuleType:
+    """The review_paths module, so the path rules are never copied here.
 
-    return review_paths
+    Loaded on first use, not imported at the top: the aggregate and comment jobs check out this file alone.
+    """
+    spec = importlib.util.spec_from_file_location("review_paths", ROOT / ".claude" / "hooks" / "review_paths.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def head_lines(head: str, path: str) -> int:
