@@ -1,4 +1,4 @@
-"""install-worker.sh takes the model variables from the release's fetch scripts, and refuses an older app or macOS."""
+"""install-worker.sh: the model variables from the release's fetch scripts, and its app and macOS version checks."""
 
 from __future__ import annotations
 
@@ -46,29 +46,29 @@ def test_the_installer_refuses_an_older_app(version, installs):
     assert (result.returncode == 0) is installs, result.stdout + result.stderr
 
 
-@pytest.mark.parametrize(("macos", "installs"), [("14.8.1", False), ("15.0", True), ("26.1", True)])
-def test_the_installer_refuses_a_mac_its_libraries_have_no_build_for(macos, installs):
+@pytest.mark.parametrize(("macos", "warns"), [("14.8.1", True), ("15.0", False), ("26.1", False)])
+def test_the_installer_warns_on_a_macos_opencv_has_no_build_for(macos, warns):
     text = INSTALLER.read_text(encoding="utf-8")
-    minimum = re.search(r"^readonly min_macos=\d+\n", text, re.M)
-    guard = re.search(r'^macos="\$\(sw_vers .*\n.*\n.*\n', text, re.M)
-    assert minimum and guard
+    oldest = re.search(r"^readonly prebuilt_macos=\d+\n", text, re.M)
+    check = re.search(r'^macos="\$\(sw_vers .*\n.*\n.*\n', text, re.M)
+    assert oldest and check
 
     result = run_bash(
-        f'set -euo pipefail\nfail() {{ echo "$*"; exit 1; }}\nsw_vers() {{ echo {macos}; }}\n'
-        f"{minimum.group(0)}{guard.group(0)}"
+        f"set -euo pipefail\nsw_vers() {{ echo {macos}; }}\n{oldest.group(0)}{check.group(0)}echo goes on"
     )
 
-    assert (result.returncode == 0) is installs, result.stdout + result.stderr
-    assert installs or macos in result.stdout
+    assert result.returncode == 0, result.stderr
+    assert (f"This Mac has macOS {macos}." in result.stdout) is warns
+    assert result.stdout.endswith("goes on\n")
 
 
-def test_the_oldest_macos_is_the_one_the_locked_opencv_has_a_build_for():
+def test_the_macos_it_warns_below_is_the_one_the_locked_opencv_has_a_build_for():
     lock = (MACOS.parents[1] / "uv.lock").read_text(encoding="utf-8")
-    minimum = re.search(r"^readonly min_macos=(\d+)$", INSTALLER.read_text(encoding="utf-8"), re.M)
+    oldest = re.search(r"^readonly prebuilt_macos=(\d+)$", INSTALLER.read_text(encoding="utf-8"), re.M)
 
     built_for = re.findall(r"opencv_python_headless-[^\"/]*-macosx_(\d+)_\d+_(?:arm64|universal2)\.whl", lock)
 
-    assert minimum and minimum.group(1) == min(built_for, key=int)
+    assert oldest and oldest.group(1) == min(built_for, key=int)
 
 
 def _model_block(tmp_path: Path, fetch_script: str) -> subprocess.CompletedProcess[str]:
