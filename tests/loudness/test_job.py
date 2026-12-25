@@ -21,6 +21,7 @@ from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
+from .fake_ffmpeg import fake_ffmpeg
 from .test_plex_db import FIELDS, db  # noqa: F401 - the fixture
 
 FILE = "/data/kids/Puffin Rock S01E34.mp4"
@@ -308,7 +309,7 @@ def test_the_saved_nice_level_reaches_each_stream_run(ctx, db, media, monkeypatc
 def test_worker_analyses_each_stream_once_and_writes_it(ctx, db, media):  # noqa: F811
     with _batch_gives() as run_many:
         outcome = job.process_item(_item(media), ctx=ctx, gpu="intel")
-    # One pass over the file, by absolute index; the codec picks the decoder settings. A GPU worker runs it plainly.
+    # One pass over the file, by absolute index; the codec picks the decoder settings.
     run_many.assert_called_once()
     assert run_many.call_args.args == (ctx.ffmpeg, media, BATCH_TRACKS)
     assert outcome.outcome_key == job.WRITTEN
@@ -900,7 +901,6 @@ def test_worker_uses_the_real_batch_parser_and_writes_each_named_report_to_its_s
     tmp_path,
 ):
     args_file = tmp_path / "args.txt"
-    ffmpeg = tmp_path / "ffmpeg"
     report_1 = {**json.loads(json.dumps(FIELDS)), "ln:loudness": "-21.11", "ln:gainOffset": "0.11"}
     report_2 = {**FIELDS, "ln:loudness": "-32.22", "ln:gainOffset": "0.22"}
     loudnorm_1 = {
@@ -917,15 +917,13 @@ def test_worker_uses_the_real_batch_parser_and_writes_each_named_report_to_its_s
         "input_thresh": report_2["ln:threshold"],
         "target_offset": report_2["ln:gainOffset"],
     }
-    ffmpeg.write_text(
-        "#!/bin/sh\n"
+    ctx.ffmpeg = fake_ffmpeg(
+        tmp_path,
         f"printf '%s\\n' \"$@\" > '{args_file}'\n"
         "printf '%s\\n' "
         f"'[loudnorm@track2 @ 0x1234] {json.dumps(loudnorm_2)}' "
-        f"'[loudnorm@track1 @ 0x1234] {json.dumps(loudnorm_1)}' >&2\n"
+        f"'[loudnorm@track1 @ 0x1234] {json.dumps(loudnorm_1)}' >&2",
     )
-    ffmpeg.chmod(0o755)
-    ctx.ffmpeg = str(ffmpeg)
 
     with patch.object(job.analyze, "run_many", _REAL_RUN_MANY):  # the real one, which runs the script above
         outcome = job.process_item(_item(media), ctx=ctx)
