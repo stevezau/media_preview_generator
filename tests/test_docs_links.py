@@ -9,7 +9,9 @@ so those use the absolute GitHub URL.
 from __future__ import annotations
 
 import re
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import unquote, urljoin, urlsplit
 
 import pytest
 
@@ -21,7 +23,12 @@ from tests.test_docs_site import site  # noqa: F401
 
 pytestmark = pytest.mark.tooling
 
-DOCS = Path(__file__).resolve().parent.parent / "docs"
+REPO = Path(__file__).resolve().parent.parent
+DOCS = REPO / "docs"
+SITE_HOST = "mediapreviewgenerator.dev"
+APP_SITE_LINK = re.compile(rf"https://{re.escape(SITE_HOST)}(?:/[A-Za-z0-9_./#-]*)?")
+# docs.yml adds the plugin manifest at deploy time; a local build never has it.
+DEPLOY_TIME_PATHS = {"/jellyfin-plugin/manifest.json"}
 
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 # A reference-style definition, `[label]: target` (comparison.md cites its sources this way).
@@ -106,3 +113,65 @@ def test_heading_ids_match_what_the_site_serves(site: Path) -> None:  # noqa: F8
         wrong += [f"{relative}: served #{i}, not predicted" for i in sorted(served - predicted)]
         wrong += [f"{relative}: predicted #{i}, not on the page" for i in sorted(predicted) if f'id="{i}"' not in html]
     assert wrong == []
+
+
+class _LinksAndIds(HTMLParser):
+    def __init__(self, text: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.links: list[str] = []
+        self.ids: set[str] = set()
+        self.feed(text)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr = dict(attrs)
+        if tag == "a" and attr.get("href"):
+            self.links.append(attr["href"])
+        if attr.get("id"):
+            self.ids.add(attr["id"])
+
+
+def _links_outside_the_site() -> list[tuple[str, str]]:
+    """(file, URL) for every link to the site in what ships with the app, the nodes and the READMEs."""
+    sources = [REPO / "README.md", REPO / "DOCKERHUB_README.md", *(REPO / "nodes").rglob("*.md")]
+    sources += [
+        p
+        for folder in ("media_preview_generator", "nodes")
+        for p in (REPO / folder).rglob("*")
+        if p.suffix in {".py", ".html", ".js"}
+    ]
+    return [
+        (path.relative_to(REPO).as_posix(), url.rstrip("."))
+        for path in sorted(sources)
+        for url in APP_SITE_LINK.findall(path.read_text(encoding="utf-8", errors="replace"))
+    ]
+
+
+def test_every_link_to_a_site_page_or_heading_lands(site: Path) -> None:  # noqa: F811
+    # The Markdown test above never sees layouts, _data, the app's help links or the READMEs.
+    pages: dict[str, _LinksAndIds] = {}
+    links = _links_outside_the_site()
+    assert links, "no link to the site found in the app or the READMEs"
+    for path in site.rglob("*.html"):
+        text = path.read_text(encoding="utf-8")
+        if 'http-equiv="refresh"' in text:  # a redirect stub from jekyll-redirect-from
+            continue
+        relative = path.relative_to(site).as_posix()
+        parsed = _LinksAndIds(text)
+        pages["/" + relative.removesuffix("index.html")] = parsed
+        url = f"https://{SITE_HOST}/{relative.removesuffix('index.html')}"
+        links += [(relative, urljoin(url, href)) for href in parsed.links]
+
+    broken = set()
+    for source, link in links:
+        parts = urlsplit(link)
+        if parts.scheme not in ("http", "https") or parts.netloc != SITE_HOST:
+            continue
+        target = unquote(parts.path) or "/"
+        if target in DEPLOY_TIME_PATHS:
+            continue
+        file = site / target.lstrip("/")
+        if not (file.is_file() or (file / "index.html").is_file()):
+            broken.add(f"{source}: {link} (no such page)")
+        elif parts.fragment and target in pages and unquote(parts.fragment) not in pages[target].ids:
+            broken.add(f"{source}: {link} (no such heading)")
+    assert not broken, "\n".join(sorted(broken))
