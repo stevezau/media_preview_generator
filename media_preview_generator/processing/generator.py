@@ -671,6 +671,10 @@ class CodecNotSupportedError(Exception):
         self.kind = kind
 
 
+class FfmpegStartError(RuntimeError):
+    """This machine couldn't start FFmpeg, so nothing is known about the file and no other device is tried."""
+
+
 class WorkingFolderError(OSError):
     """FFmpeg couldn't write the thumbnails: the folder they go to is full, over its quota, read-only, or not writable
     by the user this runs as.

@@ -83,6 +83,7 @@ from .generator import (
     NO_DECODER_SUMMARY,
     CancellationError,
     CodecNotSupportedError,
+    FfmpegStartError,
     WorkingFolderError,
     _clean_output_images,
     generate_images,
@@ -2157,6 +2158,11 @@ def _process_canonical_path_previews(
                 logger.error("{}: {}", canonical_path, message)
                 return MultiServerResult(
                     canonical_path=canonical_path, status=MultiServerStatus.FAILED, message=message
+                )
+            except FfmpegStartError as exc:
+                logger.error("{}: {}", canonical_path, exc)
+                return MultiServerResult(
+                    canonical_path=canonical_path, status=MultiServerStatus.FAILED, message=str(exc)
                 )
             except Exception as exc:
                 # It passed the up-front check and went away since (an upgrade replacing it mid-run).

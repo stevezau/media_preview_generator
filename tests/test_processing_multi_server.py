@@ -2562,6 +2562,22 @@ class TestAWorkingFolderThatRefusesTheThumbnails:
         errors = [message for level, message in records if level == "ERROR"]
         assert errors == [f"{source}: {result.message}"], "no 'corrupt video' traceback"
 
+    def test_an_ffmpeg_that_could_not_start_fails_the_file_saying_so(self, mock_config, tmp_path):
+        from media_preview_generator.processing.generator import FfmpegStartError
+
+        season = TestSourceVanishesDuringGeneration._season(tmp_path)
+        source = _video(season / TestSourceVanishesDuringGeneration.OLD)
+
+        def generate(*_args, **_kwargs):
+            raise FfmpegStartError("Couldn't start FFmpeg: ffmpeg: Permission denied")
+
+        result, records, _ = TestSourceVanishesDuringGeneration._run(source, mock_config, tmp_path, generate)
+
+        assert result.status is MultiServerStatus.FAILED
+        assert result.message == "Couldn't start FFmpeg: ffmpeg: Permission denied"
+        errors = [message for level, message in records if level == "ERROR"]
+        assert errors == [f"{source}: {result.message}"], "no 'corrupt video' traceback"
+
 
 class TestAdapterFactory:
     @pytest.mark.parametrize(
