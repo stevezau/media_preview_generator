@@ -77,6 +77,10 @@
     --page-max: 1440px;
     /* Height of the pinned navbar, for anything that sits below it or scrolls to a spot under it. */
     --navbar-h: 57px;
+    /* Each server's logo colour (images/vendors): the -text one is for text and icons. */
+    --v-plex: #e5a00d; --v-plex-text: #e5a00d;
+    --v-emby: #52b54b; --v-emby-text: #58bb51;
+    --v-jellyfin: #aa5cc3; --v-jellyfin-text: #cc90e0;
     --mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, monospace;
 }
 /* The bar holds a 44px control here: the menu button below 1200px, finger-sized icon buttons on touch. */
@@ -211,6 +215,7 @@ html[data-bs-theme="light"] {
     --t-voice: #a8500c;    --t-voice-soft: rgba(217, 119, 6, 0.10);
     --t-chapters: #be185d;
     --accent-fill: #e5a00d;
+    --v-plex-text: #7a4f00; --v-emby-text: #276b22; --v-jellyfin-text: #8a3fa5;
 }
 
 .skip-link {

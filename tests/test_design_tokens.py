@@ -166,12 +166,13 @@ DARK_SURFACES = ["page", "card-top", "card-bottom", "inset", "panel"]
 LIGHT_SURFACES = ["page", "card-top", "inset", "navbar"]
 STATUS = ["ok", "bad", "run", "warn"]
 JOB_TYPES = ["t-previews", "t-intro", "t-loud", "t-voice"]
+SERVER_TEXT = ["--v-plex-text", "--v-emby-text", "--v-jellyfin-text"]
 
 
 class TestDarkTokens:
     @pytest.mark.parametrize(
         ("token", "surface"),
-        _cases("dark", ["--muted", "--faint", "--ok", "--bad", "--run", "--accent-text"], DARK_SURFACES),
+        _cases("dark", ["--muted", "--faint", "--ok", "--bad", "--run", "--accent-text", *SERVER_TEXT], DARK_SURFACES),
     )
     def test_text_tokens_reach_aa_when_drawn_on_any_dark_surface(self, dark, dark_surfaces, token, surface) -> None:
         assert contrast(dark[token], dark_surfaces[surface]) >= 4.5, f"{token} on {surface}"
@@ -203,7 +204,7 @@ class TestLightTokens:
         _cases(
             "light",
             ["--bs-body-color", "--bs-secondary-color", "--muted", "--faint", "--ok", "--bad", "--run", "--warn"]
-            + ["--accent-text", "--plex-orange-text", "--bs-link-color"],
+            + ["--accent-text", "--plex-orange-text", "--bs-link-color", *SERVER_TEXT],
             LIGHT_SURFACES,
         ),
     )

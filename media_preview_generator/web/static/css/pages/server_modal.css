@@ -285,9 +285,9 @@
 #addServerModal .sm-name { font-size: 20px; font-weight: 600; }
 .sm-add .sm-logo-lg { width: 52px; height: 52px; border-radius: 14px; font-size: 26px; border-color: transparent; }
 .sm-add #addServerLogoTile { background: var(--accent-soft); color: var(--accent); }
-.sm-add #addServerLogoTile[data-vendor="plex"] { background: color-mix(in srgb, #e5a00d 18%, var(--sm-bg)); }
-.sm-add #addServerLogoTile[data-vendor="emby"] { background: color-mix(in srgb, #52b54b 18%, var(--sm-bg)); }
-.sm-add #addServerLogoTile[data-vendor="jellyfin"] { background: color-mix(in srgb, #aa5cc3 18%, var(--sm-bg)); }
+.sm-add #addServerLogoTile[data-vendor="plex"] { background: color-mix(in srgb, var(--v-plex) 18%, var(--sm-bg)); }
+.sm-add #addServerLogoTile[data-vendor="emby"] { background: color-mix(in srgb, var(--v-emby) 18%, var(--sm-bg)); }
+.sm-add #addServerLogoTile[data-vendor="jellyfin"] { background: color-mix(in srgb, var(--v-jellyfin) 18%, var(--sm-bg)); }
 .sm-add #addServerLogoTile img { width: 28px; height: 28px; }
 
 .sm-prog { list-style: none; margin: 0; padding: 22px 32px 20px; display: grid; grid-template-columns: repeat(3, 1fr); position: relative; border-bottom: 1px solid var(--line); }

@@ -118,12 +118,11 @@
     font-weight: 800;
     font-size: 0.8rem;
     color: #111;
-    background: var(--accent);
+    background: var(--v-plex);
 }
 
-/* The colours of the logos in images/vendors. */
-.lh-logo-emby { background: #52b54b; }
-.lh-logo-jellyfin { background: #aa5cc3; }
+.lh-logo-emby { background: var(--v-emby); }
+.lh-logo-jellyfin { background: var(--v-jellyfin); }
 
 .lh-chip {
     display: inline-flex;

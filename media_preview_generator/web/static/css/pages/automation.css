@@ -19,7 +19,9 @@ html {
 .automation-page pre code { padding: 0; border: 0; background: transparent; }
 .automation-page pre.payload { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--inset); border: 1px solid var(--line); font: 12px/1.5 var(--mono); color: var(--muted); overflow-x: auto; }
 
-
+.automation-page #trigger-plex .tile { color: var(--v-plex-text); }
+.automation-page #trigger-emby .tile { color: var(--v-emby-text); }
+.automation-page #trigger-jellyfin .tile { color: var(--v-jellyfin-text); }
 /* Sidebar — amber only on the active link; group labels stay neutral. */
 .automation-sidebar {
     top: calc(var(--navbar-h) + 1.5rem);
