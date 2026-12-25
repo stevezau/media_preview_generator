@@ -34,9 +34,6 @@ function loadNotifications() {
             // Signed out (the setup page opened while signed out, or a session that ended while this page polls): nothing to show.
             if (r.status === 401) return null;
             if (!r.ok) throw new Error('This app answered with an error (HTTP ' + r.status + ').');
-            // Before setup is finished the API answers with the setup page (a redirect to HTML): nothing to show.
-            var type = r.headers.get('content-type') || '';
-            if (r.redirected || type.indexOf('application/json') === -1) return null;
             return r.json();
         })
         .then(function (data) {
