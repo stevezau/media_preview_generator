@@ -34,7 +34,7 @@
             if (!section || !Array.from(select.options).some(function (item) { return item.value === id; })) return;
             navigationLockedUntil = Date.now() + NAVIGATION_LOCK_MS;
             markSection(id);
-            if (scroll) section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            if (scroll) section.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
         }
 
         select.addEventListener('change', function () {

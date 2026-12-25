@@ -113,6 +113,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 // Manual URL + token path: skip server discovery, pre-fill
                 // the server card, and jump straight to loading libraries.
                 document.getElementById('serverLoading').classList.add('d-none');
+                document.getElementById('serverLoadError').classList.add('d-none');
                 const select = document.getElementById('serverSelect');
                 select.innerHTML = '';
                 const option = document.createElement('option');
@@ -795,7 +796,6 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (value !== undefined && value !== null) document.getElementById(id).value = value;
             }
             document.getElementById('qualityValue').textContent = document.getElementById('thumbnailQuality').value;
-            window.MPGShared.attachSteppersTo(document);
             next.disabled = false;
         } catch (error) {
             showSetupResumeMessage(`Couldn't load the saved options: ${error.message} Go back and try again.`, true);

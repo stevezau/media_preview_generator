@@ -1,5 +1,5 @@
-/* Servers page. Tokens (--ok, --bad, --warn, --inset, --line, --accent ...) live in style.css; the pill and
- * icon-button primitives are redefined here because the shared ones are scoped to the dashboard layout. */
+/* Servers page. Tokens (--ok, --bad, --warn, --inset, --line, --accent ...), .pill and .ibtn live in style.css;
+ * only what differs here is set below. */
 .servers-page .page-header .page-subtitle { color: var(--muted); }
 .servers-page .page-header .btn-primary { font-weight: 600; }
 

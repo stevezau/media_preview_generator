@@ -2,7 +2,7 @@
    choice and its hint. #}
 <div class="ov-fld">
     <label for="{{ prefix }}Priority" class="ov-lbl">Priority
-        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Which pending job runs first: High, then Normal, then Low." data-explain-title="Priority" data-explain-template="infoJobPriorityTpl" aria-label="About priority"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About priority" data-explain-title="Priority" data-explain-template="infoJobPriorityTpl" aria-label="About priority"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
     </label>
     <select class="form-select ov-seg-select" id="{{ prefix }}Priority">
         {% if schedule_priority %}<option value="" selected>Default</option>{% endif %}

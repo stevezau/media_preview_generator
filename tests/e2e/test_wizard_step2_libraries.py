@@ -14,7 +14,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import drive_wizard_to, expect_wizard_step, settle, wait_until
+from ._helpers import connect_plex_by_hand, drive_wizard_to, expect_wizard_step, settle, wait_until
 from ._mocks import (
     _fulfill_json,
     capture_settings_save,
@@ -320,3 +320,25 @@ class TestPickingTheServerOnStep2:
         expect_wizard_step(wizard_page, 2)
         expect(wizard_page.locator("#step2Next")).to_be_enabled()
         assert saved[0]["plex_verify_ssl"] is False
+
+
+@pytest.mark.e2e
+def test_connecting_by_hand_clears_the_failed_server_list_message(wizard_page: Page, app_url_wizard: str) -> None:
+    mock_wizard(wizard_page)
+    pin = {"id": 1, "code": "x", "auth_url": "about:blank", "authenticated": True, "auth_token": "signed-in"}
+    wizard_page.route("**/api/plex/auth/pin**", lambda route: _fulfill_json(route, pin))
+    wizard_page.route("**/api/plex/servers", lambda route: _fulfill_json(route, {"error": "plex.tv is down"}, 502))
+    wizard_page.goto(app_url_wizard + "/setup")
+    wizard_page.evaluate("() => { window.open = () => ({closed: false, location: {}, close() {}}); }")
+    wizard_page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
+    wizard_page.locator("#plexSignInBtn").click()
+    wizard_page.locator("#step1Next").click()
+    expect(wizard_page.locator("#serverLoadError")).to_be_visible()
+
+    wizard_page.locator("#step2Back").click()
+    connect_plex_by_hand(wizard_page)
+    wizard_page.locator("#step1Next").click()
+
+    expect_wizard_step(wizard_page, 2)
+    expect(wizard_page.locator(".library-card").first).to_be_visible()
+    expect(wizard_page.locator("#serverLoadError")).to_be_hidden()

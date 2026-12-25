@@ -59,7 +59,6 @@ async function loadSettingsForm(gpuPromise) {
         document.getElementById('gpuDetecting').classList.add('d-none');
         return;
     }
-    window.MPGShared.attachSteppersTo(document);
     _savedSettings = _collectSettings();
     _rememberNumberFields();
     if (typeof window.bindAutoSave === 'function') {
@@ -107,7 +106,6 @@ function _makeNumberFieldsSavable() {
             if (input.validity.rangeOverflow) input.value = input.max;
         }
     });
-    window.MPGShared.attachSteppersTo(document);
 }
 
 // Issue #238 — show or hide the slow-path notice based on the current value
@@ -631,7 +629,7 @@ async function regenerateToken() {
             const panel = document.getElementById('newTokenPanel');
             document.getElementById('newTokenValue').value = data.token;
             panel.classList.remove('d-none');
-            panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            panel.scrollIntoView({ behavior: scrollBehavior(), block: 'center' });
             document.getElementById('newTokenCopyBtn').onclick = async () => {
                 const copied = await copyToClipboard(data.token, 'New access token copied to clipboard.', 'Select the token and copy it yourself.');
                 if (!copied) document.getElementById('newTokenValue').select();

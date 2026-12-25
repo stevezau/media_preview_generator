@@ -566,10 +566,10 @@ function scrollLogsTo(position) {
     if (!el) return;
     _suppressScrollDetect = Date.now() + 600;
     if (position === 'top') {
-        el.scrollTo({ top: 0, behavior: 'smooth' });
+        el.scrollTo({ top: 0, behavior: scrollBehavior() });
         document.getElementById('logsAutoScroll').checked = false;
     } else {
-        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+        el.scrollTo({ top: el.scrollHeight, behavior: scrollBehavior() });
     }
 }
 
@@ -621,7 +621,7 @@ function _scrollLogsIfFollowing() {
     if (!document.getElementById('logsAutoScroll').checked) return;
     const logsContent = document.getElementById('logsContent');
     _suppressScrollDetect = Date.now() + 600;
-    logsContent.scrollTo({ top: logsContent.scrollHeight, behavior: 'smooth' });
+    logsContent.scrollTo({ top: logsContent.scrollHeight, behavior: scrollBehavior() });
 }
 
 // Takes ``lines`` (starting at ``offset``) as the loaded log, in place of what was shown.

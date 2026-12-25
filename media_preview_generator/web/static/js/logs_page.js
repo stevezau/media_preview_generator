@@ -518,7 +518,7 @@
     document.getElementById('logScrollTop').addEventListener('click', () => {
         suppressScroll = Date.now() + 600;
         stopFollowing();
-        container.scrollTo({ top: 0, behavior: 'smooth' });
+        container.scrollTo({ top: 0, behavior: scrollBehavior() });
     });
     document.getElementById('logScrollBottom').addEventListener('click', startFollowing);
 

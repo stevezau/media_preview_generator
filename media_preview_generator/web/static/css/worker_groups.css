@@ -26,7 +26,6 @@
 /* ===== Dashboard Workers panel ===== */
 .dash-block { margin: 0 0 1.25rem; }
 .dash-workers-head { display:flex; align-items:center; flex-wrap:wrap; gap:.75rem; min-height:52px; }
-.dash-workers-head .flex-fill { flex:1 1 0; }
 .workers-heading { display:inline-flex; align-items:center; min-width:0; }
 .dash-occupancy { display:inline-flex; align-items:center; min-width:0; max-width:100%; gap:.625rem; font-size:.8125rem; color:var(--muted); font-weight:600; }
 .dash-occupancy .occ { display:inline-flex; flex-wrap:wrap; align-items:center; min-width:0; gap:4px; }

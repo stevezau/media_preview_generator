@@ -13,7 +13,7 @@
 </template>
 <template id="infoJobKindLoudnessTpl">
     <p>Runs Plex's loudness analysis on each audio track in the chosen libraries, for Normalize Loudness.</p>
-    <p>Libraries need Loudness turned on in the server settings. Requires Plex {{ plex_min_version }} or newer with its database mounted locally, or a Plex database node (version {{ loudness_node_version }} or newer; a newer Plex can need a newer one, and Setup Health names it) beside a Plex on another machine, and a CPU worker group that allows Plex loudness.</p>
+    <p>Libraries need Loudness turned on in the server settings. Requires Plex {{ plex_min_version }} or newer with its database mounted locally, or a Plex database node (version {{ loudness_node_version }} or newer) beside a Plex on another machine, and a CPU worker group that allows Plex loudness.</p>
 </template>
 <template id="infoJobKindVoiceTpl">
     <p>Finds where people speak, using CPU workers. Plex Pass users can then turn on Auto-Sync Subtitles.</p>
@@ -22,7 +22,7 @@
 <template id="infoJobSortTpl">
     <p>Newest and oldest use the date added to the library. Date ordering applies within each library; parallel workers may finish out of order.</p>
     <p>Pick <strong>Random</strong> if your media is split across multiple disks, so workers don't all hit one disk at the same time.</p>
-    <p>Previews, loudness and voice activity use this order. Intro &amp; Credits always keeps each season together.</p>
+    <p>Previews, loudness and voice activity use this order.</p>
 </template>
 <template id="infoManualFindMediaTpl">
     <p>Pick a show to process its episodes, or a movie or episode to process just that file. Choose what to run under Job type.</p>

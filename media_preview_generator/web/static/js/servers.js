@@ -868,7 +868,7 @@
                 // Test connection is the next step; a long server list pushes it off screen.
                 const testBtn = document.getElementById('step-connect-test');
                 if (testBtn && testBtn.scrollIntoView) {
-                    testBtn.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    testBtn.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
                 }
             });
         });
@@ -1144,7 +1144,6 @@
 
         const headerEl = document.getElementById('editVendorWebhookHeader');
         const urlInput = document.getElementById('editVendorWebhookUrl');
-        const headerNameEl = document.getElementById('editVendorWebhookHeaderName');
         const hintEl = document.getElementById('editVendorWebhookPluginHint');
         const stepsEl = document.getElementById('editVendorWebhookSteps');
         const copyBtn = document.getElementById('editVendorWebhookCopyBtn');

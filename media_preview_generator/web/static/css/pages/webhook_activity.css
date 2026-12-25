@@ -1,5 +1,4 @@
-/* Webhook activity page. Tokens live in style.css; the pill, segmented tab and icon-button primitives are redefined
- * here because the shared ones are scoped to the dashboard layout. */
+/* Webhook activity page. Tokens, .pill and .ibtn live in style.css; only what differs here is set below. */
 .wh-page .page-header .page-title { font-weight: 600; }
 .wh-page .page-header .page-subtitle { color: var(--muted); font-size: 14px; max-width: 70ch; }
 

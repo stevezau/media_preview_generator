@@ -416,7 +416,7 @@
     function renderStatusError() {
         const block = $('#markersStatusBlock');
         if (!block) return;
-        block.innerHTML = `<div class="small text-muted"><i class="bi bi-exclamation-circle me-1"></i>Couldn't check this server right now · <a href="#" class="markers-status-retry">Retry</a></div>`;
+        block.innerHTML = `<div class="small text-muted"><i class="bi bi-exclamation-circle me-1"></i>Couldn't check this server right now · <a href="#" class="markers-status-retry">Check again</a></div>`;
     }
 
     // refresh=1 drops the few-seconds-old cached answer first: what "Check again" is for.

@@ -1,7 +1,6 @@
-/* Servers → Add and Edit modals. Tokens (--ok, --bad, --warn, --run, --inset, --line, --accent, --panel-2 ...) live in
- * style.css. The .pill and icon-button primitives are scoped to the dashboard layout there, so the pill is
- * redefined here, scoped to these modals. The Add form partial is also inlined in the Setup wizard, so everything
- * the form uses is keyed on .sm-* classes rather than on the modal id. */
+/* Servers → Add and Edit modals. Tokens (--ok, --bad, --warn, --run, --inset, --line, --accent, --panel-2 ...),
+ * .pill and .ibtn live in style.css; only what differs here is set below. The Add form partial is also inlined in the
+ * Setup wizard, so everything the form uses is keyed on .sm-* classes rather than on the modal id. */
 
 .sm-modal,
 .sm-step {

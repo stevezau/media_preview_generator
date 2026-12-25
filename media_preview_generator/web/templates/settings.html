@@ -4,6 +4,7 @@
 {% block title %}Settings - Media Preview Generator{% endblock %}
 
 {% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/settings_sidebar.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/pages/settings.css') }}">
 {% endblock %}
 
@@ -215,7 +216,7 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="thumbnailInterval" class="sr-title">Thumbnail interval
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Lower gives finer scrubbing in your player." data-explain-title="Thumbnail interval" data-explain-template="infoThumbnailIntervalTpl"><i class="bi bi-info-circle"></i></button>
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About thumbnail interval" data-explain-title="Thumbnail interval" data-explain-template="infoThumbnailIntervalTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
                         <div class="sr-hint">Seconds between thumbnails.</div>
                     </div>
@@ -294,7 +295,7 @@
                     <p>Hable is the Plex default. If thumbnails look too dark, try Reinhard. The list shows how each option looks.</p>
                 </template>
 
-                <!-- Frame cache across servers: per-knob detail lives in the ⓘ tooltips. -->
+                <!-- Frame cache across servers: the heading's ⓘ explains both settings. -->
                 <h3 class="settings-subheading"><i class="bi bi-hdd-stack" aria-hidden="true"></i>Frame cache across servers
                     <button type="button" class="info-icon info-icon-more ms-1" tabindex="0"
                             data-bs-toggle="tooltip" data-bs-placement="top"
@@ -325,7 +326,6 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="frameReuseEnabled" class="sr-title">Enable frame cache
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="On: another server's webhook for the same file reuses the result within the cache window. Off: frames are kept for 10 minutes only."><i class="bi bi-info-circle"></i></button>
                         </label>
                     </div>
                     <div class="sr-control">

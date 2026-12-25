@@ -1512,7 +1512,7 @@
                 const target = document.getElementById('inspServers');
                 if (!target) return;
                 target.tabIndex = -1;
-                target.scrollIntoView({ behavior: 'smooth' });
+                target.scrollIntoView({ behavior: scrollBehavior() });
                 target.focus({ preventScroll: true });
             };
             tile.addEventListener('click', goToServers);
@@ -2263,7 +2263,7 @@
             const left = Math.max(0, tl.pad + xOf(t) - tl.vw / 2);
             const glide = smooth && Math.abs(left - scroller.scrollLeft) <= tl.vw * GLIDE_SCREENS;
             tl.target = glide ? clamp(Math.round(t / step), 0, count - 1) : null;
-            if (glide) scroller.scrollTo({ left: left, behavior: 'smooth' });
+            if (glide) scroller.scrollTo({ left: left, behavior: scrollBehavior() });
             else scroller.scrollLeft = left;
             if (k !== null && k !== undefined) setActive(k);
             schedule();
@@ -2893,7 +2893,7 @@
         const first = adjustTypes()[0];
         if (first && timeline) timeline.goTo(spanOf(first).start, first, true);
         const panel = $('inspAdjustPanel');
-        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        if (panel) panel.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
     }
 
     function cancelAdjust() {
