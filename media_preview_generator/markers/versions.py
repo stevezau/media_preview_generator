@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from .audio.season import SEASON_AUDIO_ANSWER_VERSION
-from .credits.detector import _WINDOW_VERSION_STEP, CREDITS_TEXT_VERSION
+from .credits.detector import CREDITS_TEXT_VERSION, WINDOW_VERSION_STEP
 from .models import SERVER_SOURCES, MarkerType, Source
 from .ownership import paths_with_markers
 from .pipeline import PARSER_VERSIONS
@@ -64,7 +64,7 @@ def answer_versions() -> tuple[AnswerVersion, ...]:
     """Every detector and reader whose answers carry a version, at its version now.
 
     Season audio's includes its end-picture check's (``SEASON_AUDIO_ANSWER_VERSION``), and credit text's stored version
-    carries the user's window above ``_WINDOW_VERSION_STEP`` (``credits.detector.credits_answer_version``).
+    carries the user's window above ``WINDOW_VERSION_STEP`` (``credits.detector.credits_answer_version``).
 
     Returns:
         The detectors and readers.
@@ -75,7 +75,7 @@ def answer_versions() -> tuple[AnswerVersion, ...]:
             frozenset({Source.CREDITS_TEXT}),
             frozenset({MarkerType.CREDITS}),
             CREDITS_TEXT_VERSION,
-            _WINDOW_VERSION_STEP,
+            WINDOW_VERSION_STEP,
             asked=lambda settings: settings.detect_credits and settings.source_enabled(Source.CREDITS_TEXT.value),
         ),
         AnswerVersion(

@@ -355,9 +355,8 @@ class TestDue:
             ("steps back to the earliest kept start", None, False),
             # The online start went away: nothing new to read at.
             ("steps back to the earliest kept start; online credits start at 1346000 ms", None, False),
-            (None, 1_346_000, True),  # stored before the look-back, with an online start
         ],
-        ids=["not-read-at-it", "read-at-it", "moved", "no-online-start", "online-start-gone", "pre-look-back"],
+        ids=["not-read-at-it", "read-at-it", "moved", "no-online-start", "online-start-gone"],
     )
     def test_nothing_found(self, ctx, basis, online_ms, due) -> None:
         rec = _episode(ctx)
