@@ -991,7 +991,7 @@ class TestProgressNeverEndsOnAStaleCount:
         dispatcher = make_dispatcher(pool)
 
         def third_completion_then_periodic_emit(tracker):
-            tracker._last_progress_update = time.time()  # the completion's own emit is throttled away
+            tracker._last_progress_update = time.monotonic()  # the completion's own emit is throttled away
             tracker.record_completion(True, "CPU 1", "t2")
             tracker._last_progress_update = 0.0
             dispatcher._trackers[tracker.job_id] = tracker
@@ -1027,9 +1027,9 @@ class TestProgressNeverEndsOnAStaleCount:
             while not stop.is_set():
                 dispatcher._emit_progress_updates()
 
-        # Every time.time() read is 10 s later than the last, so neither emit path is ever throttled.
+        # Every clock read is 10 s later than the last, so neither emit path is ever throttled.
         with patch("media_preview_generator.jobs.dispatcher.time") as fake_time:
-            fake_time.time.side_effect = lambda: next(ticks)
+            fake_time.monotonic.side_effect = lambda: next(ticks)
             completers = [threading.Thread(target=complete, args=(total // 8,)) for _ in range(8)]
             ticker = threading.Thread(target=periodic)
             ticker.start()
@@ -1129,7 +1129,7 @@ class TestDispatcherProgressLogSkipsRepeats:
         first = self._add_tracker(dispatcher, "aaaaaaaa-job")
         dispatcher._log_progress()
         first.cancel()
-        first._done_at = time.time() - 61
+        first._done_at = time.monotonic() - 61
         dispatcher._cleanup_done_trackers()
         assert "aaaaaaaa-job" not in dispatcher._trackers
         remembered = [
@@ -1144,6 +1144,27 @@ class TestDispatcherProgressLogSkipsRepeats:
             "Dispatcher progress: job aaaaaaaa 0/4 (0%)",
             "Dispatcher progress: job aaaaaaaa 0/4 (0%)",
         ]
+
+    def test_a_clock_set_back_neither_silences_progress_nor_keeps_a_finished_job(self, dispatcher):
+        """An NTP correction moves ``time.time()`` back; the throttle and the 60 s retention must not wait for it."""
+        emitted = []
+        tracker = self._add_tracker(dispatcher, "clockjob-job")
+        tracker.progress_callback = lambda *args, **kwargs: emitted.append(args)
+        wall = [1_000_000.0]
+        mono = [500.0]
+        with patch("media_preview_generator.jobs.dispatcher.time") as clock:
+            clock.time.side_effect = lambda: wall[0]
+            clock.monotonic.side_effect = lambda: mono[0]
+            tracker.emit_progress(1.0)
+            tracker.cancel()
+            dispatcher._cleanup_done_trackers()
+            wall[0] -= 3600
+            mono[0] += 61
+            tracker.emit_progress(1.0)
+            dispatcher._cleanup_done_trackers()
+
+        assert len(emitted) == 2
+        assert "clockjob-job" not in dispatcher._trackers
 
 
 def test_concurrent_first_submits_start_one_dispatch_loop():

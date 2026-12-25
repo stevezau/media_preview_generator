@@ -416,7 +416,7 @@ class JobTracker:
         if not self.progress_callback:
             return
         with self._progress_emit_lock:
-            now = time.time()
+            now = time.monotonic()
             if not force and now - self._last_progress_update < min_interval:
                 return
             # The counts lock is released before the callback runs: a callback is free to read the tracker.
@@ -2526,8 +2526,8 @@ class JobDispatcher:
                 if not still_referenced:
                     tracker = self._trackers[jid]
                     if tracker._done_at is None:
-                        tracker._done_at = time.time()
-                    elif time.time() - tracker._done_at > 60:
+                        tracker._done_at = time.monotonic()
+                    elif time.monotonic() - tracker._done_at > 60:
                         del self._trackers[jid]
 
     def _all_idle(self) -> bool:
