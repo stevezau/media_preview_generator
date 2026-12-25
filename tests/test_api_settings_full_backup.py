@@ -267,10 +267,15 @@ class TestRestore:
         schedule_snaps = list(config_dir.glob("schedules.json.*.bak"))
         assert json.loads(schedule_snaps[0].read_text())["marker"] == "live"
 
-    def test_restore_refuses_newer_settings_schema_changes_nothing(self, post, assert_unchanged):
+    @pytest.mark.parametrize("as_saved", [int, str], ids=["number", "text"])
+    def test_restore_refuses_newer_settings_schema_changes_nothing(self, post, assert_unchanged, as_saved):
         check = assert_unchanged()
         entries = _backup_entries(
-            **{"settings.json": _json_bytes({"setup_complete": True, "_schema_version": _CURRENT_SCHEMA_VERSION + 1})}
+            **{
+                "settings.json": _json_bytes(
+                    {"setup_complete": True, "_schema_version": as_saved(_CURRENT_SCHEMA_VERSION + 1)}
+                )
+            }
         )
 
         resp = _restore(post, entries)

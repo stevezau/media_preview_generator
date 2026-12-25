@@ -224,6 +224,33 @@ class TestSettingsManagerProperties:
         settings_manager.set("thumbnail_interval", 5)
         assert settings_manager.thumbnail_interval == 5
 
+    @pytest.mark.parametrize(
+        ("saved", "seconds"),
+        [
+            ({"thumbnail_interval": 5}, 5),
+            ({"plex_bif_frame_interval": 7}, 7),
+            ({"thumbnail_interval": "10s"}, 10),
+            ({"thumbnail_interval": 0}, 10),
+            ({}, 10),
+        ],
+        ids=["saved", "old-key", "not-a-number", "zero", "unset"],
+    )
+    def test_thumbnail_interval_follows_the_rule_extraction_uses(self, settings_manager, monkeypatch, saved, seconds):
+        monkeypatch.delenv("PLEX_BIF_FRAME_INTERVAL", raising=False)
+        settings_manager.apply_changes(updates=saved)
+
+        assert settings_manager.thumbnail_interval == seconds
+
+    @pytest.mark.parametrize("workers", ["two", None, [2]], ids=["text", "null", "list"])
+    def test_a_hand_written_worker_count_that_isnt_a_number_counts_as_none(self, settings_manager, workers):
+        from media_preview_generator.config.validation import thread_totals_from_ui_settings
+
+        gpus = [{"device": "/a", "workers": workers}, {"device": "/b", "workers": "3"}]
+        settings_manager.apply_changes(updates={"gpu_config": gpus})
+
+        assert settings_manager.gpu_threads == 3
+        assert thread_totals_from_ui_settings({"gpu_config": gpus, "cpu_threads": 0}) == (3, 0)
+
 
 class TestGpuConfig:
     """Tests for gpu_config property and computed gpu_threads."""
@@ -974,3 +1001,109 @@ class TestSettingsManagerWebhookMigration:
         sm = SettingsManager(config_dir=str(cfg))
         assert sm.get("plex_webhook_public_url") is None
         assert sm.get("media_servers") == []
+
+    @pytest.mark.parametrize(
+        "saved",
+        [
+            {"plex_webhook_public_url": 7, "media_servers": [{"type": "plex"}]},
+            {"plex_webhook_public_url": "http://old", "media_servers": 7},
+            {"plex_webhook_enabled": True, "media_servers": "plex"},
+            {"plex_webhook_public_url": "http://old", "media_servers": [{"type": "plex", "output": "text"}]},
+        ],
+        ids=["url-not-text", "servers-a-number", "servers-text", "output-text"],
+    )
+    def test_a_wrong_typed_value_never_stops_the_settings_loading(self, tmp_path, saved):
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        (tmp_path / "settings.json").write_text(json.dumps(saved))
+
+        sm = SettingsManager(config_dir=str(tmp_path))
+
+        assert not sm.load_failed
+        assert sm.get("media_servers") is not None
+
+
+def _group(group_id: str, **member) -> dict:
+    return {
+        "id": group_id,
+        "name": group_id.title(),
+        "members": [{"id": "m1", "resource": "cpu", "count": 2, "job_types": ["preview"], **member}],
+    }
+
+
+class TestHandWrittenWorkerGroups:
+    """A group typed into settings.json wrongly is left out, so Settings still loads and it can be added again."""
+
+    @staticmethod
+    def _load(tmp_path, groups, **other):
+        from loguru import logger
+
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        (tmp_path / "settings.json").write_text(json.dumps({"worker_groups": groups, **other}))
+        warnings: list[str] = []
+        sink = logger.add(lambda m: warnings.append(m.record["message"]), level="WARNING")
+        try:
+            sm = SettingsManager(config_dir=str(tmp_path))
+        finally:
+            logger.remove(sink)
+        return sm, warnings
+
+    @pytest.mark.parametrize(
+        "bad",
+        [_group("bad", count="2"), _group("good"), {"id": "bad", "name": "Bad"}, "text"],
+        ids=["count-in-quotes", "duplicate-id", "no-members", "not-an-object"],
+    )
+    def test_only_the_bad_group_is_left_out_and_named(self, tmp_path, bad):
+        sm, warnings = self._load(tmp_path, [_group("good"), bad, _group("other")])
+
+        assert [g["id"] for g in sm.worker_groups] == ["good", "other"]
+        assert sm.cpu_threads == 4
+        (warning,) = warnings
+        assert "Settings → Workers" in warning
+
+    def test_a_group_that_takes_the_total_past_the_limit_is_left_out(self, tmp_path):
+        groups = [_group(f"g{n}", count=32) for n in range(3)]
+
+        sm, _ = self._load(tmp_path, groups)
+
+        assert [g["id"] for g in sm.worker_groups] == ["g0", "g1"]
+
+    def test_a_value_that_isnt_a_list_uses_the_old_worker_counts(self, tmp_path):
+        sm, warnings = self._load(tmp_path, {"id": "g"}, cpu_threads=3)
+
+        assert [(g["id"], sm.cpu_threads) for g in sm.worker_groups] == [("legacy-cpu", 3)]
+        assert len(warnings) == 1
+
+    def test_the_file_keeps_what_was_written_until_the_next_save(self, tmp_path):
+        groups = [_group("bad", count="2")]
+
+        sm, _ = self._load(tmp_path, groups)
+        on_disk = json.loads((tmp_path / "settings.json").read_text())
+        sm.set("unrelated", True)
+
+        assert on_disk["worker_groups"] == groups
+        assert json.loads((tmp_path / "settings.json").read_text())["worker_groups"] == []
+
+    def test_a_valid_list_is_left_as_it_is_and_says_nothing(self, tmp_path):
+        sm, warnings = self._load(tmp_path, [_group("good")])
+
+        assert sm.get("worker_groups") == [_group("good")]
+        assert warnings == []
+
+
+def test_a_cache_that_fails_to_clear_is_not_reported_as_an_unsaved_setting(tmp_path, monkeypatch):
+    from media_preview_generator.web.settings_manager import SettingsManager
+
+    sm = SettingsManager(config_dir=str(tmp_path))
+
+    def broken() -> None:
+        raise AttributeError("no cache")
+
+    monkeypatch.setattr("media_preview_generator.config.clear_config_cache", broken)
+
+    with pytest.raises(AttributeError):
+        sm.set("kept", 2)
+
+    assert json.loads((tmp_path / "settings.json").read_text()) == {"kept": 2}
+    assert sm.get("kept") == 2

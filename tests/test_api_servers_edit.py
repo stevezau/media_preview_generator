@@ -201,7 +201,7 @@ class TestSaveValues:
         assert response.status_code == 200, response.get_json()
 
     def test_interval_defaults_to_ten_when_no_global_one_is_saved(self, client, auth_headers, probe):
-        get_settings_manager().delete("thumbnail_interval")
+        get_settings_manager().apply_changes(deletes=["thumbnail_interval"])
 
         response = client.post(
             "/api/servers", headers=auth_headers, json={"type": "emby", "name": "E", "url": "http://e:1"}

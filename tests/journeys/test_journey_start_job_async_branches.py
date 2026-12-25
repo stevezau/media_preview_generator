@@ -2098,7 +2098,7 @@ class TestDefaultRetryCount:
             return {"outcome": {"skipped_not_indexed": 1}, "webhook_resolution": _all_resolved(1, {late: late})}
 
         with _chain_env(app, fake_run_processing, backoff=False):
-            get_settings_manager().delete("webhook_retry_count")
+            get_settings_manager().apply_changes(deletes=["webhook_retry_count"])
             jm = get_job_manager()
             job = jm.create_job(library_name="TV Shows", config={})
             with _chain_ends(jm) as ends:

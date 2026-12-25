@@ -1778,13 +1778,13 @@ def _bring_restored_settings_up_to_date(
     Raises:
         ValueError: The restored file couldn't be read; nothing is saved over it.
     """
-    from ...upgrade import _CURRENT_SCHEMA_VERSION, run_migrations
+    from ...upgrade import _CURRENT_SCHEMA_VERSION, run_migrations, stored_schema_version
 
     if settings.load_failed:
         # Migrated and saved, the nothing a failed read leaves would replace the file with a new install.
         raise ValueError("the restored file can't be read")
     try:
-        if settings.get("_schema_version", 1) < _CURRENT_SCHEMA_VERSION:
+        if stored_schema_version(settings) < _CURRENT_SCHEMA_VERSION:
             run_migrations(settings, plex_server_id=_live_plex_server_id(live_servers, settings.get("plex_url")))
     finally:
         # Even when a migration failed: the restored file is in place either way, and the pool must follow it.
@@ -1869,13 +1869,12 @@ def _restore_refusal(name: str, path: str, settings: Any) -> str:
         path: The backup file.
         settings: The settings manager.
     """
-    from ...upgrade import _CURRENT_SCHEMA_VERSION
+    from ...upgrade import _CURRENT_SCHEMA_VERSION, stored_schema_version
 
     readable, data = _read_backup(name, path)
     if not readable:
         return _UNREADABLE_BACKUP
-    version = data.get("_schema_version", 1) if name == "settings.json" else 1
-    if isinstance(version, int) and version > _CURRENT_SCHEMA_VERSION:
+    if name == "settings.json" and stored_schema_version(data) > _CURRENT_SCHEMA_VERSION:
         return (
             "This backup was saved by a newer version of the app, and this version can't read all of it. Nothing "
             "was changed. Update the app, then restore it."
