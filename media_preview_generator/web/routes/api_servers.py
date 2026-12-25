@@ -1984,8 +1984,11 @@ def apply_server_health_fixes(server_id: str):
                 flag = str(row.get("flag") or "").strip()
                 if not flag:
                     return jsonify({"error": f"set[{idx}] requires a non-empty 'flag'"}), 400
-                if "value" not in row:
-                    return jsonify({"error": f"set[{idx}] requires an explicit 'value'"}), 400
+                if flag not in live.settable_flags():
+                    return jsonify({"error": f"set[{idx}]: this app doesn't change the setting {flag!r}"}), 400
+                # Only a real boolean: the typed confirmation below is asked for False itself, not "false" or 0.
+                if not isinstance(row.get("value"), bool):
+                    return jsonify({"error": f"set[{idx}].value must be true or false"}), 400
                 lib_ids = row.get("library_ids")
                 if lib_ids is not None and not isinstance(lib_ids, list):
                     return jsonify({"error": f"set[{idx}].library_ids must be a list or null"}), 400

@@ -194,6 +194,9 @@ class EmbyishHealthClient(EmbyApiClient):
 
         return self._update_video_library_options(edit)
 
+    def settable_flags(self) -> frozenset[str]:
+        return frozenset(self._FLAG_METADATA)
+
     def apply_flag_values(self, targets: list[FlagTarget]) -> dict[str, str]:
         """Set each option to the value asked for, which can be the opposite of the recommended one.
 
@@ -212,7 +215,7 @@ class EmbyishHealthClient(EmbyApiClient):
             flag = str(target.get("flag") or "")
             if not flag:
                 continue
-            refusal = flag_refusal(flag, target.get("value"), self._FLAG_METADATA)
+            refusal = flag_refusal(flag, target.get("value"), self.settable_flags())
             if refusal:
                 refused[f":{flag}"] = refusal
             else:

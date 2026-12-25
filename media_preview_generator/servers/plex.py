@@ -887,6 +887,9 @@ class PlexServer(MediaServer):
             }
         }
 
+    def settable_flags(self) -> frozenset[str]:
+        return frozenset(pref.flag for pref in self._PLEX_RECOMMENDED_PREFS)
+
     def apply_flag_values(self, targets: list[FlagTarget]) -> dict[str, str]:
         """Set each ``(flag, value)`` pair explicitly on Plex's server-wide prefs.
 
@@ -902,7 +905,7 @@ class PlexServer(MediaServer):
         if not self._has_credentials():
             return {"_global": "Enter the Plex URL and token."}
 
-        offered = {pref.flag for pref in self._PLEX_RECOMMENDED_PREFS}
+        offered = self.settable_flags()
         results: dict[str, str] = {}
         for target in targets:
             pref_id = str(target.get("flag") or "")

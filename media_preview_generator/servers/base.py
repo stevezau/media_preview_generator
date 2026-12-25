@@ -686,6 +686,10 @@ class MediaServer(ABC):
         del flag, value
         return None
 
+    def settable_flags(self) -> frozenset[str]:
+        """The settings :meth:`apply_flag_values` may write; every one of them is a boolean."""
+        return frozenset()
+
     def apply_flag_values(self, targets: list[FlagTarget]) -> dict[str, str]:
         """Set each ``(flag, value)`` pair to its explicit value across libraries.
 
