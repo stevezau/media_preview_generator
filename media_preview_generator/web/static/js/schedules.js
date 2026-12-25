@@ -502,7 +502,7 @@ function updateScheduleList() {
         html += `
             <tr>
                 <td class="sched-name"><div class="sched-name-text"><span class="sched-title">${escapeHtml(schedule.name)}</span>${overlapBadge}${typeBadge}</div></td>
-                <td><span class="sched-main">${escapeHtml(schedule.library_name) || 'All libraries'}</span>${_serverBadge(schedule)}${filesLabel}</td>
+                <td><span class="sched-main">${escapeHtml(scheduleLibraryLabel(schedule))}</span>${_serverBadge(schedule)}${filesLabel}</td>
                 <td><span class="sched-main">${escapeHtml(scheduleInWords(schedule.trigger_type, schedule.trigger_value))}</span>${stopBadge}</td>
                 <td><span class="badge ${schedPriBadge} priority-badge" title="${escapeHtml(schedPriTitle)}">${schedPriLabel}</span></td>
                 <td>${nextRun}</td>
@@ -796,7 +796,7 @@ function _builtinJobRow(job) {
     return `
         <tr data-builtin-id="${jid}">
             <td class="sched-name"><div class="sched-name-text"><span class="sched-title">${label}</span><div class="sched-kinds">${kindChip}</div></div></td>
-            <td><span class="sched-main">All libraries</span><span class="sched-sub">${librarySub}</span></td>
+            <td><span class="sched-main">${ALL_LIBRARIES_LABEL}</span><span class="sched-sub">${librarySub}</span></td>
             <td><span class="sched-main">${'Daily at ' + escapeHtml(job.time)}</span>${scheduleSub ? '<span class="sched-sub">' + scheduleSub + '</span>' : ''}</td>
             <td>${priorityBadge}</td>
             <td>${nextRun}</td>

@@ -509,7 +509,7 @@ def _skip_if_already_scanned(
         library_name or "all libraries",
         "is" if not plural else "are",
         covering.id[:8],
-        covering.library_name or "All Libraries",
+        covering.library_name or "All libraries",
     )
     manager._update_last_run(schedule_id)
     return True

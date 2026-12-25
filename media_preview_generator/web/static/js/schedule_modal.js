@@ -436,11 +436,11 @@ async function _saveScheduleForm(opening) {
     }
 
     const scheduleType = _getSelectedScheduleType();
-    // Empty list → "All Libraries" master is checked → backend treats as None.
+    // Empty list → "All libraries" master is checked → backend treats as None.
     const allLibsCb = document.getElementById('scheduleLibraryAll');
     const ticked = allLibsCb && !allLibsCb.checked ? _libraryCheckboxes('schedule', true) : [];
     if (allLibsCb && !allLibsCb.checked && ticked.length === 0) {
-        _setScheduleFieldError('scheduleLibrariesError', 'Select at least one library or check All Libraries.');
+        _setScheduleFieldError('scheduleLibrariesError', `Select at least one library or check ${ALL_LIBRARIES_LABEL}.`);
         return;
     }
     const selectedLibraryIds = ticked.map(cb => cb.value);
@@ -448,7 +448,7 @@ async function _saveScheduleForm(opening) {
     const tickedServerIds = new Set(ticked.map(cb => cb.dataset.serverId || ''));
     const serverId = tickedServerIds.size === 1 ? Array.from(tickedServerIds)[0] : '';
     // Display name: a single library uses its name; multi shows count.
-    let libraryDisplay = 'All Libraries';
+    let libraryDisplay = ALL_LIBRARIES_LABEL;
     if (selectedLibraryIds.length === 1) {
         const lib = libraries.find(l => String(l.id) === String(selectedLibraryIds[0])
             && (l.server_id || '') === (ticked[0].dataset.serverId || ''));
@@ -461,7 +461,7 @@ async function _saveScheduleForm(opening) {
 
     // Build the config blob: which job types, which files, and the options that go with those files.
     const scheduleConfig = { job_kinds: jobKinds, job_type: files };
-    // Exact {server_id, library_id} picks, as Start new job sends them; absent for All Libraries.
+    // Exact {server_id, library_id} picks, as Start new job sends them; absent for All libraries.
     if (ticked.length && ticked.every(cb => cb.dataset.serverId)) {
         scheduleConfig.libraries = ticked.map(cb => ({ server_id: cb.dataset.serverId, library_id: cb.value }));
     }

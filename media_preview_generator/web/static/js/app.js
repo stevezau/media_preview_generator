@@ -156,7 +156,7 @@ function updateJobLibraryChoices(resetSelection = false) {
     if (!select) return;
     const previousLabel = select.selectedOptions[0]?.textContent || 'Previously selected library';
     const choices = jobFilterOptions.libraries.filter(lib => !jobServerFilter || String(lib.server_id) === jobServerFilter);
-    select.replaceChildren(new Option('All libraries', ''), ...choices.map(lib => new Option(`${lib.name} · ${lib.server_name || lib.server_id}`, JSON.stringify([String(lib.server_id), String(lib.id)]))));
+    select.replaceChildren(new Option(ALL_LIBRARIES_LABEL, ''), ...choices.map(lib => new Option(`${lib.name} · ${lib.server_name || lib.server_id}`, JSON.stringify([String(lib.server_id), String(lib.id)]))));
     if (jobLibraryFilter && ![...select.options].some(option => option.value === jobLibraryFilter)) {
         if (resetSelection) jobLibraryFilter = '';
         else select.add(new Option(previousLabel, jobLibraryFilter));
@@ -1591,6 +1591,14 @@ const STATUS_META = {
     voice_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analysed for voice activity.' },
 };
 
+// What no picked library means, everywhere a job's or a schedule's libraries are named.
+const ALL_LIBRARIES_LABEL = 'All libraries';
+// The stored name is only for picked libraries: a schedule with none reads right whatever was saved with it.
+function scheduleLibraryLabel(schedule) {
+    const picked = schedule.library_ids?.length || schedule.library_id;
+    return (picked && schedule.library_name) || ALL_LIBRARIES_LABEL;
+}
+
 const JOB_KIND_INTRO_CREDITS = 'intro_credits';
 const JOB_KIND_LOUDNESS = 'loudness';
 const JOB_KIND_VOICE = 'voice';
@@ -2501,7 +2509,7 @@ function updateJobQueue(force) {
             ? (job.library_name || '').replace(/^((?:Retry|Verify): )?Plex (?:loudness|voice activity)(?::| ·) (.+)$/, '$1$2') : (job.library_name || '');
         const nameHtml = (followsId
             ? `<i class="bi bi-arrow-return-right job-follow-arrow" tabindex="0" data-bs-toggle="tooltip" title="${escapeHtml(followTip)}" aria-label="${escapeHtml(followTip)}"></i>` : '')
-            + `<span class="queue-job-title">${escapeHtml(rowTitle) || 'All Libraries'}</span>` + _versionRerunInfoHtml(job);
+            + `<span class="queue-job-title">${escapeHtml(rowTitle) || ALL_LIBRARIES_LABEL}</span>` + _versionRerunInfoHtml(job);
         const wait = job.config?.resource_wait;
         const phase = _queuePhase(job);
         if (phase.detail && !isWaitingRetryRow && !isWaitingWebhookRow && !isActiveRetryChain) progressCell = '';
@@ -3305,7 +3313,7 @@ function _syncJobDialog(prefix = 'job') {
     if (summary) {
         const all = document.getElementById(`${prefix}LibraryAll`)?.checked;
         const picked = _libraryCheckboxes(prefix, true).length;
-        const scope = all ? 'All libraries' : countNoun(picked, 'library', 'libraries');
+        const scope = all ? ALL_LIBRARIES_LABEL : countNoun(picked, 'library', 'libraries');
         const priorityName = PRIORITY_LABELS[parseInt(priority?.value, 10)] || (prefix === 'schedule' ? 'Default priority' : 'Normal');
         const parts = [scope];
         if (prefix === 'schedule') {
@@ -3466,7 +3474,7 @@ async function _submitNewJobs(jobs) {
 // ids repeat across servers (Plex numbers its libraries from "1" on every server, #244), so each tick carries its
 // server. No pairs means All libraries. Null, with the reason shown, when nothing is ticked.
 function _pickedLibraries() {
-    if (document.getElementById('jobLibraryAll').checked) return { pairs: [], label: 'All Libraries' };
+    if (document.getElementById('jobLibraryAll').checked) return { pairs: [], label: ALL_LIBRARIES_LABEL };
     const ticked = Array.from(document.querySelectorAll('.job-library-checkbox:checked'));
     if (!ticked.length) {
         _jobLibrariesMissing();

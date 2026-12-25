@@ -235,7 +235,7 @@ class TestStartJobModalIntroCredits:
         assert posts[0]["libraries"] == []
         assert posts[0]["force"] is True
         assert posts[0]["priority"] == 1
-        assert posts[0]["library_name"] == "Intro & Credits: All Libraries"
+        assert posts[0]["library_name"] == "Intro & Credits: All libraries"
 
     def test_previews_post_to_jobs_with_unrestricted_filters_and_server_order(self, dashboard) -> None:
         page = dashboard()
@@ -413,14 +413,14 @@ class TestQueueRows:
         previews = _job(
             "cccccccc-0000-4000-8000-000000000444",
             status="running",
-            library_name="All Libraries",
+            library_name="All libraries",
             parent_schedule_id=schedule,
             config={"selected_libraries": []},
         )
         intro = _markers_job(
             "dddddddd-0000-4000-8000-000000000444",
             status="running",
-            library_name="All Libraries",
+            library_name="All libraries",
             parent_schedule_id=schedule,
             config={"kind": "intro_credits", "source": "schedule", "libraries": []},
         )
@@ -778,7 +778,7 @@ class TestRowFilesAndLibraries:
             ("TV Shows", ["TV Shows"], []),  # a library scan's title already names its library
             ("Intro & Credits: TV Shows", ["TV Shows"], []),  # so does a scheduled Intro & Credits scan's
             ("Movies", ["Movies", "4K Movies"], ["Movies · 4K Movies"]),
-            ("All Libraries", [], []),  # a whole-server scan names none
+            ("All libraries", [], []),  # a whole-server scan names none
         ],
         ids=["preview-title-is-the-library", "markers-title-is-the-library", "two-libraries", "none-known"],
     )

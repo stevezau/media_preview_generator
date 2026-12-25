@@ -201,3 +201,24 @@ apiPatch('/a', {{ x: 1 }}).then(() => apiGet('/b', {{ headers: {{ 'X-Plex-Token'
         ["/a", {"method": "PATCH", "headers": {"Content-Type": "application/json"}, "body": '{"x":1}'}],
         ["/b", {"method": "GET", "headers": {"X-Plex-Token": "t"}}],
     ]
+
+
+@pytest.mark.parametrize(
+    ("schedule", "label"),
+    [
+        ({"library_ids": [], "library_name": "All Libraries"}, "All libraries"),
+        ({"library_ids": [], "library_id": None, "library_name": ""}, "All libraries"),
+        ({"library_ids": ["1"], "library_name": "Films"}, "Films"),
+        ({"library_id": "1", "library_name": "Films"}, "Films"),
+    ],
+    ids=["saved-with-the-old-words", "no-name", "picked", "single-id-only"],
+)
+def test_a_schedule_is_named_by_the_libraries_it_picks(schedule: dict, label: str) -> None:
+    constant = re.search(r"^const ALL_LIBRARIES_LABEL = .*$", APP_JS.read_text(), re.MULTILINE)
+    assert constant
+    snippet = f"""
+{constant.group(0)}
+{_function("scheduleLibraryLabel")}
+console.log(JSON.stringify(scheduleLibraryLabel({json.dumps(schedule)})));
+"""
+    assert _run(snippet) == label

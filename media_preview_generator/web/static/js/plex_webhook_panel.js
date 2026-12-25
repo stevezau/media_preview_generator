@@ -214,7 +214,7 @@ async function loadRecentlyAddedScanners() {
             const items = recentlyAddedScanners.map(function(s) {
                 const hours = (s.config || {}).lookback_hours;
                 const lookback = hours > 0 ? _lookbackLabel(hours) : '';
-                const library = s.library_name || 'All libraries';
+                const library = scheduleLibraryLabel(s);
                 const tail = (lookback ? ' · ' + lookback : '');
                 return '<li>' + escapeHtml(s.name) +
                     ' <span class="text-muted">' +

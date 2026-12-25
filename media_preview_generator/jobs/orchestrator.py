@@ -1073,7 +1073,7 @@ def _run_full_scan_multi_server(
         priority=priority,
         tracker_wait=tracker_wait,
         on_item_complete=on_item_complete,
-        library_name="All Libraries",
+        library_name="All libraries",
     )
 
 
@@ -1994,7 +1994,7 @@ def _run_plex_full_scan_phase(
     total_items = len(all_media_items)
     logger.info("Processing {} items across selected Plex libraries", total_items)
 
-    result = dispatch_items(all_media_items, "All Libraries")
+    result = dispatch_items(all_media_items, "All libraries")
     totals["successful"] += result["completed"]
     totals["failed"] += result["failed"]
     totals["processed"] += result["completed"] + result["failed"]

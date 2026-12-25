@@ -238,6 +238,7 @@ function loadSchedulesContext(formValues) {
         document: docStub,
         window: { appConfirm: async () => true },
         _scheduleQuietHoursOverlap: () => '',
+        ALL_LIBRARIES_LABEL: 'All libraries',
         Option: class { constructor(text, value) { this.text = text; this.value = value; } },
         bootstrap: { Modal: class {
             static getInstance() { return { hide: () => {} }; }
