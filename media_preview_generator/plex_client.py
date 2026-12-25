@@ -359,15 +359,6 @@ def _mismatch_covered_by_mappings(
     return False
 
 
-def _resolve_item_media_type(section_type: str) -> str | None:
-    """Map Plex section metadata type to internal media type."""
-    if section_type == "movie":
-        return "movie"
-    if section_type in ("episode", "photo"):
-        return section_type
-    return None
-
-
 # A webhook burst (a season pack: one job per file, each nudging on arrival, on every retry and after publishing) would
 # otherwise ask Plex to scan the same series folder hundreds of times an hour. Process-wide: server objects are rebuilt
 # per job. Keyed by (server URL, section, folder); the value is when the request that started the window was sent.
