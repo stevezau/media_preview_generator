@@ -52,8 +52,9 @@ class TestRoles:
         assert credit_words.has_role(["DIRECCION"])
         assert credit_words.has_role(["Dirección"])
 
-    def test_present_day_is_not_a_role(self) -> None:
-        assert not credit_words.has_role(["PRESENT DAY"])
+    def test_presents_alone_is_not_a_role(self) -> None:
+        # A studio's presenting card, not a credit.
+        assert not credit_words.has_role(["PRESENTS"])
 
     def test_kamera_matches_exactly_only(self) -> None:
         # One edit would make "Camera 2" (a live shot's label) a German credit.
@@ -62,9 +63,9 @@ class TestRoles:
         assert not credit_words.has_role(["LIVE", "Camera 2"])
 
     def test_everyday_words_one_letter_from_a_role_are_not_misreads(self) -> None:
-        # A weigh-in board ("STARTING WEIGHT") and a marquee ("FRIDAY NIGHTS") say what they say.
+        # A weigh-in board ("STARTING WEIGHT") and a menu ("TASTING NOTES") say what they say.
         assert not credit_words.has_role(["STARTING WEIGHT", "CURRENT WEIGHT"])
-        assert not credit_words.has_role(["FRIDAY NIGHTS"])
+        assert not credit_words.has_role(["TASTING NOTES"])
         # Misreads seen on real credits still match, and so do a role's own forms.
         assert credit_words.has_role(["PRADUCER"])
         assert credit_words.has_role(["Superuisor"])
@@ -131,8 +132,9 @@ class TestCardKind:
         assert card_kind(["Glenn McQueen"]) is CardKind.OTHER
 
     def test_prose_wins_over_a_role(self) -> None:
-        lines = ["The producers would like to thank the people of the town for their kindness."]
+        lines = ["The producer of the show was arrested in 1994 and", "Executive Producer", "died in prison."]
 
+        assert credit_words.has_role(lines)
         assert card_kind(lines) is CardKind.PROSE
 
 
@@ -151,6 +153,14 @@ class TestDocuments:
         form = ["STATE OF MARYLAND", "BALTIMORE POLICE DEPARTMENT", "FORM 204/3 rev. 4", "Name", "JENKINS", "H383",
                 "9477", "CHARLIE", "Supervisor", "SOUTHEASTERN DISTRICT", "2C09", "RUN SHEET", "1500"]  # fmt: skip
         assert card_kind(form) is CardKind.OTHER
+
+    @pytest.mark.parametrize(
+        ("codes", "kind"),
+        [(["H383", "9477", "2C09"], CardKind.OTHER), (["H383", "9477"], CardKind.CREDIT)],
+        ids=["three-code-lines-make-a-document", "two-do-not"],
+    )
+    def test_lines_of_bare_codes_make_a_card_a_document(self, codes: list[str], kind: CardKind) -> None:
+        assert card_kind([*codes, "Supervisor"]) is kind
 
     def test_a_cast_list_with_numbered_parts_is_a_credit(self) -> None:
         cast = ["CAST", "Medical Officer #1", "JOHN DOE", "Medical Officer #2", "JANE ROE", "© 2024"]

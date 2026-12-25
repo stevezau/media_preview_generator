@@ -19,8 +19,8 @@ from collections.abc import Sequence
 from pathlib import Path, PurePath
 
 # Credit roles and phrases in several languages, lower case, accents optional (OCR drops them). A phrase matches as
-# consecutive words. "presents" is left out on purpose: one edit makes it "present", the word of a time card
-# ("PRESENT DAY") on story.
+# consecutive words. "presents" is left out on purpose: it is the word of a studio's presenting card
+# (``PRESENTER_WORDS``), not of a credit role.
 FUZZY_ROLE_WORDS: tuple[str, ...] = (
     "directed by", "director", "written by", "screenplay", "teleplay", "story by", "created by", "developed by",
     "based on", "produced by", "producer", "producers", "executive producer", "executive producers",
