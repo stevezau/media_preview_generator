@@ -30,14 +30,14 @@ from media_preview_generator.config.validation import (
     get_setting,
     plex_folder_layout,
 )
-from media_preview_generator.upgrade import _DEPRECATED_ENV_VARS, _ENV_MIGRATION_MAP
+from media_preview_generator.upgrade import _ENV_MIGRATION_MAP, _IGNORED_ENV_VARS, _SEEDED_GPU_ENV_VARS
 from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
 
 # Every variable upgrade.py reads on the first start, and the removed ones it warns about.
 _ONCE_ONLY_ENV_VARS = sorted(
     {name for name, *_ in _ENV_MIGRATION_MAP}
-    | set(_DEPRECATED_ENV_VARS)
+    | {*_SEEDED_GPU_ENV_VARS, "PLEX_LIBRARIES", *_IGNORED_ENV_VARS}
     | {"PLEX_VIDEOS_PATH_MAPPING", "PLEX_LOCAL_VIDEOS_PATH_MAPPING"}
 )
 

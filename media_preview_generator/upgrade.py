@@ -190,9 +190,8 @@ _ENV_CHOICES = {
 # Removed variables with no effect at all: every start warns while one is still set.
 _IGNORED_ENV_VARS = ["REGENERATE_THUMBNAILS", "SORT_BY", "NICE_LEVEL", "FALLBACK_CPU_THREADS"]
 
-# Every removed variable. The GPU and library ones still seed their settings on the first start.
+# Removed variables that still seed gpu_config on the first start (as PLEX_LIBRARIES seeds the libraries).
 _SEEDED_GPU_ENV_VARS = ["GPU_SELECTION", "GPU_THREADS", "FFMPEG_THREADS"]
-_DEPRECATED_ENV_VARS = [*_SEEDED_GPU_ENV_VARS, "PLEX_LIBRARIES", *_IGNORED_ENV_VARS]
 
 
 # =========================================================================
