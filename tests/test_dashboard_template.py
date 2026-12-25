@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 
@@ -94,3 +95,20 @@ class TestDashboardPlacement:
         tabs = _section(dashboard_html, "jobStatusTabs", "jobSearch")
         statuses = re.findall(r'data-status="([a-z_]*)"', tabs)
         assert statuses == ["active", "running", "pending", "completed", "failed", "cancelled", "chapter_warnings", ""]
+
+
+def test_the_files_filter_names_each_outcome_as_its_badge_does(dashboard_html):
+    app_js = (Path(__file__).parents[1] / "media_preview_generator/web/static/js/app.js").read_text(encoding="utf-8")
+    meta = app_js[app_js.index("const STATUS_META = {") :]
+    badges = dict(re.findall(r"^ +(\w+): +\{[^\n]*?label: '((?:[^'\\]|\\.)*)'", meta[: meta.index("\n};")], re.M))
+    options = dict(
+        re.findall(
+            r'<option value="(\w+)"[^>]*>([^<]+)</option>',
+            _section(dashboard_html, "fileOutcomeFilter", "fileResultsSearch"),
+        )
+    )
+
+    assert options
+    assert {value: text.replace("&amp;", "&") for value, text in options.items()} == {
+        value: badges[value] for value in options
+    }
