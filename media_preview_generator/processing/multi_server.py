@@ -1345,7 +1345,8 @@ def _already_current_result(
         ``PUBLISHED_PENDING_REGISTRATION`` when the server still has to index the file (so it is retried), else
         ``SKIPPED_OUTPUT_EXISTS``.
     """
-    needs_registration = server.looks_up_item_id()
+    # Only a plugin known to be there: with Jellyfin down, every current file of a scan would wait and be retried.
+    needs_registration = server.looks_up_item_id(if_unanswered=False)
     refresh_requested = False
     if server.type is ServerType.PLEX or needs_registration or deleted_paths:
         refresh_requested = _refresh_after_publish(server, item_id, canonical_path, deleted_paths)

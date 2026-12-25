@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from loguru import logger
 from PIL import Image
 
@@ -3543,3 +3544,41 @@ class TestBifReuseHashesTheFileItself:
         recovered, _ = self._reuse(tmp_path, media_file, "ab" * 20)
 
         assert recovered == 3
+
+
+class TestJellyfinDownWithCurrentPreviews:
+    """A scan while Jellyfin is off or hung: files whose previews are current end as before, after one ping (S1)."""
+
+    def test_a_current_preview_ends_skipped_after_one_ping(self, mock_config, tmp_path):
+        from media_preview_generator.servers import JellyfinServer
+
+        media_dir = tmp_path / "data" / "movies"
+        media_file = _seed_canonical_file(media_dir)
+        library = Library(id="1", name="Movies", remote_paths=(str(media_dir),), enabled=True)
+        config = _server_config(server_id="jelly-1", server_type=ServerType.JELLYFIN, libraries=[library])
+
+        def up(method, path, **kwargs):
+            body = {"ok": True, "version": "1.0", "itemId": "item-1"}
+            return MagicMock(status_code=204 if "Trickplay" in path else 200, json=MagicMock(return_value=body))
+
+        def run(request):
+            with (
+                patch.object(JellyfinServer, "_request", side_effect=request) as sent,
+                patch(
+                    "media_preview_generator.processing.multi_server.generate_images",
+                    side_effect=_fake_extract(3),
+                ),
+            ):
+                result = process_canonical_path(
+                    canonical_path=str(media_file),
+                    registry=ServerRegistry.from_settings([config]),
+                    config=mock_config,
+                )
+            return result.publishers[0].status, [c.args[1] for c in sent.call_args_list]
+
+        assert run(up)[0] is PublisherStatus.PUBLISHED
+
+        status, sent = run(requests.ConnectionError("powered off"))
+
+        assert status is PublisherStatus.SKIPPED_OUTPUT_EXISTS
+        assert sent == ["/MediaPreviewBridge/Ping"]

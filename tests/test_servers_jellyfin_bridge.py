@@ -12,6 +12,7 @@ from loguru import logger
 from media_preview_generator.output.jellyfin_trickplay import normalize_trickplay_root
 from media_preview_generator.servers import JellyfinServer, Library, ServerConfig, ServerType
 from media_preview_generator.servers import jellyfin as jellyfin_module
+from media_preview_generator.servers.base import ServerNoAnswerError
 
 PING = "/MediaPreviewBridge/Ping"
 RESOLVE = "/MediaPreviewBridge/ResolvePath"
@@ -298,3 +299,29 @@ def test_the_location_confirm_text_matches_where_this_server_saves(save_with_med
     body = actions["disable" if current else "enable"]["confirm"]["body"]
     said_off_media = "data folder" in body
     assert said_off_media is not save_with_media
+
+
+class TestSilentServerIsLeftAlone:
+    """After a lookup or a refresh got no answer, the next files don't each wait out the same timeout."""
+
+    CALLS = [
+        lambda server: server._uncached_resolve_remote_path_to_item_id("/tv/a.mkv"),
+        lambda server: server._trigger_item_refresh("abc"),
+        lambda server: server._trigger_path_refresh("/tv/a.mkv"),
+    ]
+
+    @pytest.mark.parametrize("call", CALLS, ids=["resolve", "item-refresh", "path-refresh"])
+    def test_nothing_more_is_sent_while_the_silence_is_fresh(self, call, clock):
+        server = _server()
+        with patch.object(JellyfinServer, "_request", side_effect=requests.Timeout("t")) as request:
+            with pytest.raises(ServerNoAnswerError):
+                call(server)
+            clock[0] += 9
+            for other in self.CALLS:
+                with pytest.raises(ServerNoAnswerError):
+                    other(server)
+            assert request.call_count == 1
+            clock[0] += 2
+            with pytest.raises(ServerNoAnswerError):
+                call(server)
+            assert request.call_count == 2

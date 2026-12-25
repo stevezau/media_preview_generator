@@ -448,11 +448,14 @@ class MediaServer(ABC):
         cfg = getattr(self, "_config", None)
         return getattr(cfg, "path_mappings", None) or []
 
-    def looks_up_item_id(self) -> bool:
+    def looks_up_item_id(self, *, if_unanswered: bool = True) -> bool:
         """Whether publishing asks this server for an item id by path, and so has to register the output under it.
 
         False by default: Plex and Emby publish without one. Only a server that answers True can be left waiting for
         a registration; for the others the id never comes, so the retry could not end.
+
+        Args:
+            if_unanswered: What to answer when the server didn't say whether it has what takes the registration.
         """
         return False
 

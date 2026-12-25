@@ -55,9 +55,9 @@ _monotonic = time.monotonic
 # Jellyfin re-reads the file (ffprobe, metadata providers) inside this call before answering.
 _REFRESH_IF_CHANGED_TIMEOUT_S = 120
 _PING_TIMEOUT_S = 10
-# An unanswered ping is kept only as long as a ping can take: a hung server then holds a job up at most half the time,
+# No answer is remembered only as long as a ping can take: a hung server then holds a job up at most half the time,
 # and one that comes back is seen within seconds.
-_PING_UNANSWERED_TTL_S = 10.0
+_UNANSWERED_TTL_S = 10.0
 _SCAN_EXTRACTION_FLAG = "ExtractTrickplayImagesDuringLibraryScan"
 # How Jellyfin finds previews without the Bridge plugin; every Setup Health text about it follows this. From
 # Jellyfin's source: a scan runs trickplay only for a new or changed video and only with scan-time extraction on
@@ -136,8 +136,8 @@ class JellyfinServer(EmbyishHealthClient):
         # The last definite answer about the Media Preview Bridge plugin; None until the server has given one. Read
         # it through ``plugin_installed``.
         self._media_preview_bridge_installed: bool | None = None
-        # When a ping last got no usable answer, and why.
-        self._unanswered_ping: tuple[float, str] | None = None
+        # When a ping, lookup or refresh last got no usable answer, and why.
+        self._no_answer: tuple[float, str] | None = None
         # Jellyfin's off-media trickplay folder relative to the config root
         # (e.g. ``data/trickplay``), reported by the plugin's ``Ping``.
         # ``None`` until probed; the off-media adapter falls back to its
@@ -175,6 +175,27 @@ class JellyfinServer(EmbyishHealthClient):
         """
         return not bool((self._config.output or {}).get("save_with_media", True))
 
+    def _silent_lately(self) -> str | None:
+        """Why the last request got no answer, while that is recent enough to still hold; else None."""
+        if self._no_answer is not None and _monotonic() - self._no_answer[0] < _UNANSWERED_TTL_S:
+            return self._no_answer[1]
+        return None
+
+    def _request_unless_silent(self, method: str, path: str, **kwargs: Any) -> requests.Response:
+        """``_request`` for the calls made once per file, so a silent server isn't waited out for each of them.
+
+        Raises:
+            ServerNoAnswerError: No HTTP answer, now or a moment ago. In the latter case nothing was sent.
+        """
+        if silent := self._silent_lately():
+            raise ServerNoAnswerError(silent)
+        try:
+            return self._request(method, path, **kwargs)
+        except NO_ANSWER_ERRORS as exc:
+            error = redact_secrets(f"{type(exc).__name__}: {exc}")
+            self._remember_no_answer(error[:200])
+            raise ServerNoAnswerError(error) from exc
+
     def _trigger_path_refresh(self, server_view_path: str) -> bool:
         """Nudge Jellyfin to scan a single server-view path.
 
@@ -196,7 +217,7 @@ class JellyfinServer(EmbyishHealthClient):
         every mount.
         """
         try:
-            response = self._request(
+            response = self._request_unless_silent(
                 "POST",
                 "/Library/Media/Updated",
                 json_body={"Updates": [{"Path": server_view_path, "UpdateType": "Created"}]},
@@ -208,7 +229,7 @@ class JellyfinServer(EmbyishHealthClient):
                 server_view_path,
             )
             return True
-        except NO_ANSWER_ERRORS:
+        except ServerNoAnswerError:
             raise
         except Exception as exc:
             logger.warning(
@@ -247,7 +268,7 @@ class JellyfinServer(EmbyishHealthClient):
         # Quoted: the id arrives from webhook payloads, and "../" or "?" mustn't reach another route.
         quoted_id = urllib.parse.quote(str(item_id), safe="")
         try:
-            resp = self._request(
+            resp = self._request_unless_silent(
                 "POST",
                 f"/MediaPreviewBridge/Trickplay/{quoted_id}",
                 params={
@@ -276,7 +297,7 @@ class JellyfinServer(EmbyishHealthClient):
                     resp.status_code,
                     _plugin_error(resp) or (resp.text or "")[:200],
                 )
-        except NO_ANSWER_ERRORS:
+        except ServerNoAnswerError:
             raise
         except Exception as exc:
             logger.warning(
@@ -288,7 +309,7 @@ class JellyfinServer(EmbyishHealthClient):
 
         # 2. Standard metadata refresh (separate concern from trickplay).
         try:
-            response = self._request("POST", f"/Items/{quoted_id}/Refresh")
+            response = self._request_unless_silent("POST", f"/Items/{quoted_id}/Refresh")
             response.raise_for_status()
             logger.info(
                 "[{}] Triggered item refresh: {}",
@@ -296,7 +317,7 @@ class JellyfinServer(EmbyishHealthClient):
                 item_id,
             )
             return
-        except NO_ANSWER_ERRORS:
+        except ServerNoAnswerError:
             raise
         except Exception as exc:
             logger.warning("[{}] Jellyfin per-item refresh failed for {}: {}", self.name, item_id, exc)
@@ -399,14 +420,14 @@ class JellyfinServer(EmbyishHealthClient):
         if not remote_path:
             return None
         try:
-            response = self._request(
+            response = self._request_unless_silent(
                 "GET",
                 "/MediaPreviewBridge/ResolvePath",
                 params={"path": remote_path},
             )
-        except NO_ANSWER_ERRORS as exc:
+        except ServerNoAnswerError:
             # The public search would hit the same server and wait out a second timeout.
-            raise ServerNoAnswerError(redact_secrets(f"{type(exc).__name__}: {exc}")) from exc
+            raise
         except Exception as exc:
             # Any other exception (HTTPError, JSON decode errors, etc.)
             # is plugin-specific and the base resolver may still find
@@ -491,11 +512,12 @@ class JellyfinServer(EmbyishHealthClient):
         probe = self.check_plugin_installed()
         return None if probe.get("unknown") else bool(probe.get("installed"))
 
-    def looks_up_item_id(self) -> bool:
+    def looks_up_item_id(self, *, if_unanswered: bool = True) -> bool:
         """Unless the Media Preview Bridge plugin is known to be missing: without it the lookup is slow and registers
-        nothing. No answer counts as installed, so the file is looked up and waits to be registered.
+        nothing. By default no answer counts as installed, so a preview just written waits to be registered.
         """
-        return self.plugin_installed() is not False
+        installed = self.plugin_installed()
+        return if_unanswered if installed is None else installed
 
     def check_plugin_installed(self) -> dict[str, Any]:
         """Probe the plugin's anonymous Ping endpoint.
@@ -513,14 +535,14 @@ class JellyfinServer(EmbyishHealthClient):
         call this and the user shouldn't see a stack trace just because
         the plugin isn't installed yet.
         """
-        if self._unanswered_ping is not None and _monotonic() - self._unanswered_ping[0] < _PING_UNANSWERED_TTL_S:
-            return self._unknown_plugin(self._unanswered_ping[1])
+        if silent := self._silent_lately():
+            return self._unknown_plugin(silent)
         try:
             response = self._request("GET", "/MediaPreviewBridge/Ping", timeout=_PING_TIMEOUT_S)
         except Exception as exc:
-            return self._remember_unanswered_ping(redact_secrets(f"{type(exc).__name__}: {exc}")[:200])
+            return self._remember_no_answer(redact_secrets(f"{type(exc).__name__}: {exc}")[:200])
         if response.status_code >= 500:
-            return self._remember_unanswered_ping(f"HTTP {response.status_code}")
+            return self._remember_no_answer(f"HTTP {response.status_code}")
         if response.status_code != 200:
             self._media_preview_bridge_installed = False
             return {"installed": False, "version": "", "error": f"HTTP {response.status_code}"}
@@ -543,8 +565,8 @@ class JellyfinServer(EmbyishHealthClient):
             self._media_preview_bridge_installed = False
             return {"installed": False, "version": "", "error": redact_secrets(f"bad JSON: {exc}")[:200]}
 
-    def _remember_unanswered_ping(self, error: str) -> dict[str, Any]:
-        self._unanswered_ping = (_monotonic(), error)
+    def _remember_no_answer(self, error: str) -> dict[str, Any]:
+        self._no_answer = (_monotonic(), error)
         return self._unknown_plugin(error)
 
     @staticmethod
