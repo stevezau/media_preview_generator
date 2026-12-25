@@ -548,3 +548,41 @@ def test_groups_from_legacy_emits_member_shape_with_m1():
     assert groups[1]["name"] == "RTX"
     assert groups[1]["enabled"] is False
     assert groups[1]["members"] == [member("m1", "gpu", "cuda:0", 2, ["previews", "intro_credits"])]
+
+
+@pytest.mark.parametrize(
+    ("saved", "expected"), [(64, 64), (65, 64), (80, 64), ("12", 12), ("lots", 1), (None, 1), ("", 1), ([], 1)]
+)
+def test_groups_from_legacy_holds_a_saved_cpu_count_to_what_a_group_accepts(saved, expected):
+    groups = groups_from_legacy({"cpu_threads": saved, "gpu_config": []})
+    assert [g["members"][0]["count"] for g in groups] == [expected]
+
+
+@pytest.mark.parametrize("saved", [0, -3])
+def test_groups_from_legacy_makes_no_cpu_group_for_no_cpu_workers(saved):
+    assert groups_from_legacy({"cpu_threads": saved, "gpu_config": []}) == []
+
+
+@pytest.mark.parametrize("cpu_threads", [65, 80])
+def test_upgrade_with_more_saved_cpu_workers_than_the_limit_still_finishes(tmp_path, cpu_threads):
+    from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+    from media_preview_generator.web.settings_manager import SettingsManager
+
+    settings = SettingsManager(str(tmp_path))
+    settings.update({"_schema_version": 20, "cpu_threads": cpu_threads, "gpu_config": []})
+
+    _migrate_schema(settings)
+
+    assert settings.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+    assert settings.cpu_threads == 64
+
+
+@pytest.mark.parametrize("prefix", ["", ":"])
+def test_a_tz_given_as_a_zone_file_is_read(monkeypatch, prefix):
+    from datetime import timedelta
+
+    from media_preview_generator.worker_groups import application_timezone
+
+    monkeypatch.setenv("TZ", f"{prefix}/usr/share/zoneinfo/America/New_York")
+
+    assert datetime(2026, 7, 5, 12, tzinfo=application_timezone()).utcoffset() == timedelta(hours=-4)
