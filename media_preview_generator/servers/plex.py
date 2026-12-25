@@ -2443,7 +2443,7 @@ class PlexServer(MediaServer):
             sections = retry_plex_call(plex.library.sections)
         except Exception as exc:
             return f"couldn't list Plex's libraries: {redact_secrets(str(exc))}"
-        pref = next(job.library_pref for job in plex_scheduled_jobs.PLEX_JOBS if job.key == job_key)
+        pref = next(j.library_pref for j in plex_scheduled_jobs.PLEX_JOBS if j.key == job_key and j.library_pref)
         for library_id in dict.fromkeys(str(i) for i in library_ids):
             section = _section_by_key(sections, library_id)
             if section is None:
