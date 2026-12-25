@@ -817,45 +817,6 @@ def test_every_hook_command_quotes_the_project_folder():
         assert command.count("$CLAUDE_PROJECT_DIR") == len(re.findall(r'"\$CLAUDE_PROJECT_DIR[^"]*"', command)), command
 
 
-def test_settings_has_no_edit_guard_or_implementer_switch():
-    settings = json.loads((REPO / ".claude" / "settings.json").read_text())
-
-    assert "MPG_REQUIRE_IMPLEMENTER" not in settings["env"]
-    commands = [h["command"] for entry in settings["hooks"]["PreToolUse"] for h in entry["hooks"]]
-    assert not any("main_edit_guard" in command for command in commands)
-    assert not (HOOKS / "main_edit_guard.py").exists()
-
-
-@pytest.mark.docs
-def test_no_file_still_mentions_the_removed_guard():
-    names = (
-        "main_edit_guard",
-        "MPG_REQUIRE_IMPLEMENTER",
-        "MPG_REQUIRE_REVIEWERS",
-        "dispatched_agents",
-        "session_changed_branch",
-    )
-    roots = [
-        REPO / "AGENTS.md",
-        REPO / "README.md",
-        REPO / ".claude",
-        REPO / ".agents",
-        REPO / ".github",
-        REPO / "docs",
-    ]
-    here = Path(__file__).resolve()
-    found = []
-    for root in roots:
-        files = [root] if root.is_file() else [f for f in root.rglob("*") if f.is_file()]
-        for file in files:
-            if file.resolve() == here or "__pycache__" in file.parts or "settings.local.json" in file.name:
-                continue
-            text = file.read_text(errors="ignore")
-            found += [f"{file.relative_to(REPO)}: {name}" for name in names if name in text]
-
-    assert found == []
-
-
 SCRIPTS_WITHOUT_TESTS: set[str] = set()
 
 

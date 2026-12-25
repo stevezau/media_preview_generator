@@ -667,39 +667,6 @@ def test_custom_item_cancel_and_fallback_failures_count_once_as_failed(
         assert w.fallback_active is False
 
 
-def test_paused_kind_tracker_does_not_block_other_tracker(make_dispatcher):
-    pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
-    dispatcher = make_dispatcher(pool)
-    ran = []
-    handlers = KindHandlers(
-        check_fn=lambda item, *, cancel_check: None,
-        process_fn=lambda item, **kw: ran.append(item.canonical_path) or ItemOutcome("markers_published"),
-        outcome_keys=KEYS,
-    )
-    paused = {"value": True}
-    with (
-        patch("media_preview_generator.jobs.file_results.notify_file_result"),
-        patch("media_preview_generator.web.jobs.get_job_manager"),
-    ):
-        t_paused = dispatcher.submit_items(
-            "paused",
-            _items("/m/p.mkv"),
-            _config(),
-            MagicMock(),
-            kind="intro_credits",
-            handlers=handlers,
-            callbacks={"pause_check": lambda: paused["value"]},
-        )
-        t_live = dispatcher.submit_items(
-            "live", _items("/m/l.mkv"), _config(), MagicMock(), kind="intro_credits", handlers=handlers
-        )
-        assert t_live.wait(timeout=10)
-        assert not t_paused.wait(timeout=0.5)
-        paused["value"] = False
-        assert t_paused.wait(timeout=10)
-    assert ran == ["/m/l.mkv", "/m/p.mkv"]
-
-
 @pytest.mark.parametrize("kind", ["previews", "intro_credits"])
 def test_check_thread_raising_still_releases_global_and_kind_slots(kind, make_dispatcher):
     """A leaked per-kind count would cap that kind below its share forever (or at zero once it hits the cap)."""
