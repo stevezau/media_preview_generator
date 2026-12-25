@@ -204,7 +204,7 @@ function renderHistoryPage() {
         // The expander sits in a fixed-width slot (empty when there is nothing to expand) so every title starts at
         // the same x.
         const expander = hasFiles
-            ? '<button type="button" class="ibtn wh-exp" id="history-files-toggle-' + idx + '" onclick="toggleHistoryFiles(' + idx + '); event.stopPropagation();" aria-expanded="false" aria-controls="history-detail-' + idx + '" aria-label="Show files" title="Show files"><i class="bi bi-chevron-down"></i></button>'
+            ? '<button type="button" class="ibtn ibtn-sm wh-exp" id="history-files-toggle-' + idx + '" onclick="toggleHistoryFiles(' + idx + '); event.stopPropagation();" aria-expanded="false" aria-controls="history-detail-' + idx + '" aria-label="Show files" title="Show files"><i class="bi bi-chevron-down"></i></button>'
             : '';
         const titleCell = '<div class="wh-title' + (hasFiles ? ' has-files' : '') + '"' + (hasFiles ? ' onclick="toggleHistoryFiles(' + idx + ')"' : '') + '>' +
             '<span class="wh-exp-slot">' + expander + '</span><span class="wh-name">' + escapeHtml(evt.title || '-') + '</span></div>';

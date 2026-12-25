@@ -14,7 +14,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import connect_plex_by_hand, drive_wizard_to, expect_wizard_step, settle, wait_until
+from ._helpers import drive_wizard_to, expect_wizard_step, settle, wait_until
 from ._mocks import (
     _fulfill_json,
     capture_settings_save,
@@ -336,7 +336,11 @@ def test_connecting_by_hand_clears_the_failed_server_list_message(wizard_page: P
     expect(wizard_page.locator("#serverLoadError")).to_be_visible()
 
     wizard_page.locator("#step2Back").click()
-    connect_plex_by_hand(wizard_page)
+    wizard_page.evaluate("document.getElementById('manualConnectDetails').open = true")
+    wizard_page.locator("#manualPlexUrl").fill("http://plex.local:32400")
+    wizard_page.locator("#manualPlexToken").fill("tok")
+    wizard_page.locator("#manualPlexTestBtn").click()
+    expect(wizard_page.locator("#manualPlexResult")).to_contain_text("Connected")
     wizard_page.locator("#step1Next").click()
 
     expect_wizard_step(wizard_page, 2)

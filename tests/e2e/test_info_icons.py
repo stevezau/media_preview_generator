@@ -100,7 +100,7 @@ class TestInfoIconRule:
 
     def test_a_hover_only_icon_opens_nothing(self, authed_page: Page, app_url: str) -> None:
         _open(authed_page, app_url, "/settings")
-        icon = authed_page.locator('label[for="frameReuseEnabled"] .info-icon')
+        icon = authed_page.locator('label[for="markersDetectRecap"]').locator("..").locator(".info-icon")
         expect(icon).not_to_have_class("info-icon-more")
         icon.click()
         authed_page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
