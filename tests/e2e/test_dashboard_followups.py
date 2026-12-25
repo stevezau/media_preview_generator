@@ -223,9 +223,10 @@ class TestQueuedProgressText:
         ("message", "short"),
         [
             (WAIT_SLOT, "Waiting to start"),
-            ("Queued: waiting for GPU memory", "waiting for GPU memory"),
-            ("Queued \u2014 waiting for GPU memory", "waiting for GPU memory"),
-            ("Waiting for the Plex scan", "Waiting for the Plex scan"),
+            ("Queued: waiting for preview worker capacity", "waiting for preview worker capacity"),
+            # Jobs written by older versions separate with a dash.
+            ("Queued \u2014 waiting for preview worker capacity", "waiting for preview worker capacity"),
+            ("Retrying now", "Retrying now"),
         ],
     )
     def test_queued_reason_is_shortened_to_one_line_with_the_full_text_in_title(
@@ -237,8 +238,7 @@ class TestQueuedProgressText:
         expect(line).to_have_text(short)
         expect(line).to_have_attribute("title", message)
         expect(line).to_have_attribute("aria-label", message)
-        if not short.startswith("Queued"):
-            expect(cell).not_to_contain_text("Pending")
+        expect(cell).not_to_contain_text("Pending")
         style = line.evaluate(
             "e => { const s = getComputedStyle(e); return [s.whiteSpace, s.textOverflow, s.overflow]; }"
         )
@@ -376,18 +376,14 @@ class TestQueueColumns:
         expect(cell.locator(".queue-items")).to_have_text("382 / 124,896")
         expect(cell.locator(".queue-phase")).to_have_text("1 file waiting for another GPU")
 
-    @pytest.mark.parametrize(
-        ("message", "expected"),
-        [
-            ("Checking Plex loudness… 382/124896", "Checking Plex loudness"),
-            ("382/124896 completed", ""),
-            ("Checking Plex loudness 100/124896", "Checking Plex loudness 100/124896"),
-            ("Waiting for an available worker", "Waiting for an available worker"),
-            ("", ""),
-        ],
-    )
-    def test_dedupe_strips_only_a_trailing_count_equal_to_the_shown_one(
-        self, authed_page: Page, app_url: str, message: str, expected: str
-    ) -> None:
+    def test_dedupe_strips_only_a_trailing_count_equal_to_the_shown_one(self, authed_page: Page, app_url: str) -> None:
+        cases = {
+            "Checking Plex loudness\u2026 382/124896": "Checking Plex loudness",
+            "382/124896 completed": "",
+            "Checking Plex loudness 100/124896": "Checking Plex loudness 100/124896",
+            "Waiting for an available worker": "Waiting for an available worker",
+            "": "",
+        }
         self._open(authed_page, app_url, "x")
-        assert authed_page.evaluate("([m]) => _dedupeActivityCount(m, 382, 124896)", [message]) == expected
+        results = authed_page.evaluate("(ms) => ms.map((m) => _dedupeActivityCount(m, 382, 124896))", list(cases))
+        assert dict(zip(cases, results, strict=True)) == cases
