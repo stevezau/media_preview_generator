@@ -13,11 +13,11 @@
 </template>
 <template id="infoJobKindLoudnessTpl">
     <p>Runs Plex's loudness analysis on each audio track in the chosen libraries, for Normalize Loudness.</p>
-    <p>Libraries need Loudness turned on in the server settings. Requires Plex {{ plex_min_version }} or newer with its database mounted locally, or a Plex database node (version {{ loudness_node_version }} or newer; a newer Plex can need a newer one, and Setup Health names it) beside a Plex on another machine, and a CPU worker group that allows Plex loudness.</p>
+    <p>Libraries need Loudness turned on in the server settings. Requires Plex {{ plex_min_version }} or newer with its database mounted locally, or a Plex database node (version {{ plex_db_node_version }} or newer) beside a Plex on another machine, and a CPU worker group that allows Plex loudness.</p>
 </template>
 <template id="infoJobKindVoiceTpl">
     <p>Finds where people speak, using CPU workers. Plex Pass users can then turn on Auto-Sync Subtitles.</p>
-    <p>Libraries need Voice activity turned on in the server settings. Requires Plex's database mounted locally, or a Plex database node (version {{ voice_node_version }} or newer) beside a Plex on another machine, and a CPU worker group that allows Plex voice activity.</p>
+    <p>Libraries need Voice activity turned on in the server settings. Requires Plex's database mounted locally, or a Plex database node (version {{ plex_db_node_version }} or newer) beside a Plex on another machine, and a CPU worker group that allows Plex voice activity.</p>
 </template>
 <template id="infoJobSortTpl">
     <p>Newest and oldest use the date added to the library. Date ordering applies within each library; parallel workers may finish out of order.</p>
@@ -42,10 +42,10 @@
 </template>
 <template id="infoManualVoiceTpl">
     <p>Finds where people speak in movie and TV files on Plex servers and libraries that have Voice activity turned on. Files Plex already has voice activity for are kept.</p>
-    <p>Requires Plex's database mounted locally, or a Plex database node (version {{ voice_node_version }} or newer) beside a Plex on another machine, and a CPU worker group that allows Plex voice activity. Network-mounted databases are unsupported. Source media is not rewritten.</p>
+    <p>Requires Plex's database mounted locally, or a Plex database node (version {{ plex_db_node_version }} or newer) beside a Plex on another machine, and a CPU worker group that allows Plex voice activity. Network-mounted databases are unsupported. Source media is not rewritten.</p>
     <p>Plex Pass users can then turn on Auto-Sync Subtitles.</p>
 </template>
 <template id="infoManualLoudnessTpl">
     <p>Analyses movie and TV audio tracks on Plex servers and libraries that have Loudness turned on. Complete measurements are kept.</p>
-    <p>Requires Plex {{ plex_min_version }} or newer with its database mounted locally, or a Plex database node (version {{ loudness_node_version }} or newer) beside a Plex on another machine, and a CPU worker group that allows Plex loudness. Network-mounted databases are unsupported. Source media is not rewritten.</p>
+    <p>Requires Plex {{ plex_min_version }} or newer with its database mounted locally, or a Plex database node (version {{ plex_db_node_version }} or newer) beside a Plex on another machine, and a CPU worker group that allows Plex loudness. Network-mounted databases are unsupported. Source media is not rewritten.</p>
 </template>

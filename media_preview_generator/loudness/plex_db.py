@@ -28,6 +28,7 @@ from ..markers.publishers.plex_db import (
     publish_error_from_sqlite,
     same_extra_data,
 )
+from ..plex_versions import not_optimized_copy_sql
 from ..utils import get_config_dir
 from .analyze import ANALYSIS_VERSION, LoudnessError, ln_fields
 
@@ -318,12 +319,8 @@ def _marked(item_extra_data: str | None) -> bool:
     return fields.get(VERSION_FIELD) == ANALYSIS_VERSION
 
 
-# Leaves out Plex's optimized copies, which the app never analyses: a proxy_type and a "Plex Versions" folder, as the
-# markers publisher tells them (``_is_optimized_copy``). ``instr`` matches case exactly; ``LIKE`` would not.
-NOT_OPTIMIZED_COPY = (
-    "NOT (COALESCE(mi.proxy_type, 0) != 0 "
-    "AND instr('/' || REPLACE(mp.file, char(92), '/') || '/', '/Plex Versions/') > 0)"
-)
+# Plex's optimized copies are never analysed.
+NOT_OPTIMIZED_COPY = not_optimized_copy_sql()
 _STREAM_SELECT = (
     'SELECT ms.id, ms."index", ms.codec, ms.extra_data, mi.duration, mp.file, md.id, md.extra_data, '
     "mp.id, mi.id, mp.hash, mp.size, mp.updated_at, ms.created_at, ms.channels, md.metadata_type "

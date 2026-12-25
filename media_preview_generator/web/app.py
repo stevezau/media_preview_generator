@@ -903,13 +903,11 @@ def create_app(config_dir: str | None = None) -> Flask:
     @app.context_processor
     def _inject_plex_requirements() -> dict[str, str]:
         from ..markers.publishers.plex_db import MIN_PMS_LABEL
-        from ..servers.loudness_readiness import LOUDNESS_NODE_VERSION
-        from ..voice.guard import VOICE_AGENT_VERSION
+        from ..markers.publishers.plex_remote import MIN_AGENT_VERSION
 
         return {
             "plex_min_version": MIN_PMS_LABEL,
-            "loudness_node_version": LOUDNESS_NODE_VERSION,
-            "voice_node_version": VOICE_AGENT_VERSION,
+            "plex_db_node_version": MIN_AGENT_VERSION,
         }
 
     load_history_from_disk()

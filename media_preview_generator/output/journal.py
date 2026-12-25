@@ -267,9 +267,10 @@ def outputs_fresh_for_source(
         return True
     if saw_mismatch:
         return False
-    # No usable meta on any output — legacy outputs from before the
-    # journal feature; preserve the pre-journal skip-if-exists semantic
-    # so upgrades don't force a regeneration storm.
+    # No usable note on any output: a preview the server or another tool made, or one from before the notes. It is
+    # kept, so an upgrade doesn't remake every library, and no note is ever written for it: a note would say this app
+    # checked it against the video, and nobody did. So it stays "unknown", and nothing a user reads may call it
+    # checked. It is never used as frames for another server (``require_source_fingerprint``).
     return not require_source_fingerprint
 
 

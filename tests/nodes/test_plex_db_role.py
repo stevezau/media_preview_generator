@@ -952,26 +952,12 @@ class TestChapterRefusalsNameTheNode:
             "beside it.",
         )
 
-    def test_too_old_for_chapters(self, check, monkeypatch):
+    def test_a_node_older_than_this_app_takes(self, check, monkeypatch):
         _client, run = check
-        monkeypatch.setattr(plex_db_role, "AGENT_VERSION", "1.0.4")
-        monkeypatch.setattr(plex_db_role, "CAPABILITIES", [])
+        monkeypatch.setattr(plex_db_role, "AGENT_VERSION", "1.2.3")
         report = run()
-        assert (report.state, report.message) == (
-            Capability.PLUGIN_OUTDATED,
-            "The Plex database node Plex box is version 1.0.4; chapter thumbnails need version 1.1.0 or newer. "
-            "Update the node.",
-        )
-
-    def test_too_old_for_plex_1_43_5(self, check, monkeypatch):
-        _client, run = check
-        monkeypatch.setattr(plex_db_role, "AGENT_VERSION", "1.1.1")
-        report = run(version="1.43.5.10000")
-        assert (report.state, report.message) == (
-            Capability.PLUGIN_OUTDATED,
-            "The Plex database node Plex box is version 1.1.1; chapter thumbnails for Plex 1.43.5 need version 1.1.2 "
-            "or newer. Update the node.",
-        )
+        assert report.state is Capability.AGENT_UNAVAILABLE
+        assert report.message.endswith("is version 1.2.3; this app needs 1.3.0 or newer. Update the node.")
 
     def test_no_chapter_answer(self, check, monkeypatch):
         client, run = check
@@ -1136,30 +1122,13 @@ class TestTheAgentBlock:
         assert plex_db_role.agent_block()["protocols"] == [1, 2]
 
     def test_no_version_the_apps_update_messages_name_is_newer_than_this_build(self):
-        from media_preview_generator.library_health.plex import (
-            LIBRARY_HEALTH_AGENT_VERSION,
-            PHOTO_LIBRARY_AGENT_VERSION,
-        )
-        from media_preview_generator.loudness.guard import LOUDNESS_AGENT_VERSION
+        from media_preview_generator.library_health.plex import PHOTO_LIBRARY_AGENT_VERSION
 
-        # The app names these versions in "update the helper" messages, so each must be a build that exists: the
+        # The app names these versions in "update the node" messages, so each must be a build that exists: the
         # build that first shipped the feature, never newer than this one.
-        from media_preview_generator.markers.publishers.plex_db import (
-            NODE_FOR_PMS,
-            PART_LENGTH_AGENT_VERSION,
-            REMOVE_OWN_AGENT_VERSION,
-        )
-        from media_preview_generator.voice.guard import VOICE_AGENT_VERSION
+        from media_preview_generator.markers.publishers.plex_db import PART_LENGTH_AGENT_VERSION
 
-        named = [
-            LOUDNESS_AGENT_VERSION,
-            LIBRARY_HEALTH_AGENT_VERSION,
-            PHOTO_LIBRARY_AGENT_VERSION,
-            REMOVE_OWN_AGENT_VERSION,
-            PART_LENGTH_AGENT_VERSION,
-            VOICE_AGENT_VERSION,
-            *NODE_FOR_PMS.values(),
-        ]
+        named = [plex_remote.MIN_AGENT_VERSION, PHOTO_LIBRARY_AGENT_VERSION, PART_LENGTH_AGENT_VERSION]
         assert all(not plex_remote.agent_older_than(plex_db_role.AGENT_VERSION, v) for v in named)
 
 
@@ -1204,7 +1173,6 @@ class TestTheNodeSaysWhetherItHasTheRole:
         plex.mkdir()
         monkeypatch.setenv("PLEX_CONFIG_DIR", str(plex))
         monkeypatch.setattr(plex_db_role, "AGENT_VERSION", "1.2.0")
-        monkeypatch.setattr(plex_remote, "MIN_AGENT_VERSION", "9.0.0")
         with _node_server(tmp_path / "cfg", ["plex_db"], self.KEY) as app:
             headers = {"Authorization": f"Bearer {self.KEY}", "X-MPG-Node-Protocol": "1"}
             info = app.test_client().get("/v1/info", headers=headers).get_json()
@@ -1212,7 +1180,7 @@ class TestTheNodeSaysWhetherItHasTheRole:
         record = {"id": "n1", "name": "plex-box", "url": "http://plex:9494", "key": self.KEY, "enabled": True}
         registry = reg.NodeRegistry(nodes_provider=lambda: [record], app_version=lambda: "5.2.0")
         outcome = registry._read_info(record, info)
-        assert outcome.state == reg.STATE_UPDATE_NEEDED and "9.0.0" in outcome.reason
+        assert outcome.state == reg.STATE_UPDATE_NEEDED and "needs 1.3.0 or newer" in outcome.reason
 
     def test_the_readmes_contract_names_the_routes_the_app_reads_and_their_header(self, tmp_path, monkeypatch):
         # A proxy allowlist built from the README's table must let the app's node checks and log reads through.

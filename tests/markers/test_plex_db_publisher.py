@@ -4004,27 +4004,6 @@ class TestPlexVersionRules:
     @pytest.mark.parametrize(
         ("version", "expected"),
         [
-            ("1.43.4.10903-e5521bd8c", ("", "")),
-            ("1.43.5.11029-6bf8af3f0", ("1.43.5", "1.1.2")),
-            ("1.43.6.11212-fa660d0cd", ("1.43.6", "1.2.1")),
-            # Node 1.2.1 still accepts only Plex 1.43.4 to 1.43.6; 1.2.2 accepts any newer Plex.
-            ("1.43.7.1", ("1.43.7", "1.2.2")),
-            ("1.44.0.1", ("1.44.0", "1.2.2")),
-            ("2.0.0.1-abc", ("2.0.0", "1.2.2")),
-            ("1.43.6", ("", "")),
-            ("", ("", "")),
-            (None, ("", "")),
-            ("garbage", ("", "")),
-        ],
-    )
-    def test_node_needed_for_each_plex(self, version, expected):
-        from media_preview_generator.markers.publishers.plex_db import node_needed_for_pms
-
-        assert node_needed_for_pms(version) == expected
-
-    @pytest.mark.parametrize(
-        ("version", "expected"),
-        [
             ("1.43.3.1", "Loudness analysis needs Plex 1.43.4 or newer. Update Plex."),
             ("", "Loudness analysis couldn't read Plex's version. Check the Plex connection, then try again."),
             (None, "Loudness analysis couldn't read Plex's version. Check the Plex connection, then try again."),

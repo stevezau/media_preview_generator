@@ -44,8 +44,6 @@ from .base import (
     wait_cancelled,
 )
 from .plex_db import (
-    REMOVE_OWN_AGENT_VERSION,
-    REMOVE_OWN_CAPABILITY,
     ItemRead,
     LocalPlexDb,
     Part,
@@ -74,7 +72,7 @@ AGENT_PROTOCOL = 1
 AGENT_PROTOCOL_NODE_UID = 2
 PROTOCOL_HEADER = "X-Marker-Agent-Protocol"
 # The oldest node build this app works with. The node's version is its own (its image tag), not the app's.
-MIN_AGENT_VERSION = "1.0.0"
+MIN_AGENT_VERSION = "1.3.0"
 # A version or protocol list a node sends is a few characters; it is cut to this before it is quoted.
 AGENT_FIELD_MAX = 200
 # Seconds allowed for the TCP connect, and for the node to answer after the deadline it was given has passed.
@@ -194,6 +192,11 @@ def agent_too_old(version: str) -> bool:
         result".
     """
     return agent_older_than(version, MIN_AGENT_VERSION)
+
+
+def too_old_reason(who: str, version: str) -> str:
+    """What a node older than ``MIN_AGENT_VERSION`` is told, on every page and in every job log."""
+    return f"{who} is version {version or 'unknown'}; this app needs {MIN_AGENT_VERSION} or newer. Update the node."
 
 
 def agent_older_than(version: str, needed: str) -> bool:
@@ -1135,6 +1138,10 @@ class AgentClient:
             NodeFullError: The node stayed full for as long as the body lets it wait (it is asked again until then).
             PublishError: The node ran the request and it was refused (the original exception, rebuilt).
         """
+        # A node older than MIN_AGENT_VERSION must run nothing, and its own answer is read only after it ran: an
+        # unknown or too old version is asked for first (``_read`` raises for one that is too old).
+        if not self.version or agent_too_old(self.version):
+            self.ping(timeout=PING_TIMEOUT_S, unreachable=unreachable)
         # A full node gives back the wait it would have spent on one of its threads: this app spends it instead,
         # asking again with what is left, and stops asking once the job is cancelled.
         give_up = time.monotonic() + _time_left(body)
@@ -1158,9 +1165,9 @@ class AgentClient:
             body = _with_time_left(body, left)
             timeout = min(timeout, left + ANSWER_GRACE_S)
 
-    def ping(self, *, timeout: float) -> dict:
-        """Read advertised optional capabilities before sending their typed operations."""
-        return self._send(self._session.get, "/v1/ping", {}, timeout=timeout)
+    def ping(self, *, timeout: float, unreachable: str = "") -> dict:
+        """Ask the node who it is: its version, its optional capabilities and which Plex it is beside."""
+        return self._send(self._session.get, "/v1/ping", {}, timeout=timeout, unreachable=unreachable)
 
     def _send(
         self,
@@ -1276,63 +1283,6 @@ class AgentClient:
             error = AgentUnreachableError if refusal.waits else NodeRefusedError
             raise error(refusal.message, state=refusal.state)
 
-    def require(
-        self, capability: str, *, feature: str, needs: str, verb: str = "needs", timeout: float = PING_TIMEOUT_S
-    ) -> None:
-        """Make sure the node advertises an optional capability before sending its requests.
-
-        Every answer of the node's refreshes ``capabilities``, so this asks ``/v1/ping`` only when the last one didn't
-        list it.
-
-        Args:
-            capability: The capability name, e.g. ``loudness_v1``.
-            feature: What needs it, for the message ("loudness analysis").
-            needs: The node version that first shipped it, for the message.
-            verb: "need" for a plural ``feature``.
-            timeout: Seconds allowed for the ping.
-
-        Raises:
-            AgentError: PLUGIN_OUTDATED when the node doesn't have it (an older node: nothing is sent), or the
-                ping's own refusal.
-        """
-        if capability in self.capabilities:
-            return
-        self.ping(timeout=timeout)
-        if capability not in self.capabilities:
-            raise AgentError(
-                f"The Plex database node {self.describe()} is version {self.version or 'unknown'}; {feature} "
-                f"{verb} version {needs} or newer. Update the node.",
-                state=Capability.PLUGIN_OUTDATED,
-            )
-
-    def require_for_plex(
-        self, pms_version: object, *, feature: str, verb: str = "needs", timeout: float = PING_TIMEOUT_S
-    ) -> None:
-        """Make sure the node is new enough for this Plex's version (``plex_db.node_needed_for_pms``).
-
-        Args:
-            pms_version: Plex's version as ``/identity`` reports it.
-            feature: What needs it, for the message ("loudness analysis").
-            verb: "need" for a plural ``feature``.
-            timeout: Seconds allowed for the ping that learns the node's version.
-
-        Raises:
-            AgentError: PLUGIN_OUTDATED when the node is too old for this Plex, or the ping's own refusal.
-        """
-        from .plex_db import node_needed_for_pms
-
-        release, node_version = node_needed_for_pms(pms_version)
-        if not node_version:
-            return
-        if not self.version:
-            self.ping(timeout=timeout)
-        if agent_older_than(self.version, node_version):
-            raise AgentError(
-                f"The Plex database node {self.describe()} is version {self.version or 'unknown'}; {feature} for "
-                f"Plex {release} {verb} version {node_version} or newer. Update the node.",
-                state=Capability.PLUGIN_OUTDATED,
-            )
-
     def _node_without_role(self) -> bool:
         """Whether a node answers at this address without the Plex database role (it 404s the role's routes).
 
@@ -1398,16 +1348,19 @@ class AgentClient:
             # only older protocols than the one sent (from before the node id check); anything else that doesn't
             # speak it has moved past us, and telling the user to update it again would send them in a circle --
             # including a node that reports no version at all.
+            who = f"The Plex database node {self.describe()}"
             if agent_too_old(version):
-                advice = f"this app needs {MIN_AGENT_VERSION} or newer. Update the node."
+                message = too_old_reason(who, version)
             elif only_older(protocols, sent):
-                advice = f"it speaks protocol {spoken} and this app needs {sent}. Update the node."
+                message = (
+                    f"{who} is version {named}; it speaks protocol {spoken} and this app needs {sent}. Update the node."
+                )
             else:
-                advice = f"it speaks protocol {spoken} and this app speaks {sent}. Update this app to match the node."
-            raise AgentError(
-                f"The Plex database node {self.describe()} is version {named}; {advice}",
-                state=Capability.AGENT_UNAVAILABLE,
-            )
+                message = (
+                    f"{who} is version {named}; it speaks protocol {spoken} and this app speaks {sent}. Update this "
+                    "app to match the node."
+                )
+            raise AgentError(message, state=Capability.AGENT_UNAVAILABLE)
         if status_code == 409 and isinstance(error, dict) and error.get("kind") == KIND_PROTOCOL:
             # The node speaks our protocol and still refused it (a proxy dropped the id header): every request ends
             # the same way, so this is the node's state, not one write's failure. Nothing ran.
@@ -1614,20 +1567,9 @@ class RemotePlexDb(PlexDatabase):
             The types that had rows removed.
 
         Raises:
-            AgentError: The node is older than ``REMOVE_OWN_AGENT_VERSION`` (nothing is sent), or couldn't be used.
+            AgentError: The node couldn't be used.
             PublishError: Nothing was removed (the node's own refusal).
         """
-        try:
-            self._client.require(
-                REMOVE_OWN_CAPABILITY, feature="removing Plex's markers", needs=REMOVE_OWN_AGENT_VERSION
-            )
-        except AgentError as exc:
-            if exc.state is not Capability.PLUGIN_OUTDATED:
-                raise
-            raise AgentError(
-                f"Update the Plex database node to {REMOVE_OWN_AGENT_VERSION} to remove Plex's markers.",
-                state=Capability.PLUGIN_OUTDATED,
-            ) from exc
         remaining = self._remaining(deadline)
         body = {"deadline_s": remaining, "remove": remove_request_to_json(request)}
         result = self._client.post("/v1/item/remove-own", body, timeout=remaining + ANSWER_GRACE_S)
@@ -1706,62 +1648,54 @@ class RemotePlexDb(PlexDatabase):
         self._client.machine_identifier = answer if isinstance(answer, str) else ""
         return self._client.machine_identifier
 
-    def loudness(self, operation: str, body: dict, *, deadline: float, needs: str) -> dict:
+    def loudness(self, operation: str, body: dict, *, deadline: float) -> dict:
         """Run one fixed loudness operation (``/v1/loudness/{operation}``) on the node.
 
         Args:
             operation: ``file_checks``, ``check``, ``streams``, ``snapshot``, ``write`` or ``mark``.
             body: The operation's fields (``loudness.guard.RemoteLoudnessDb`` builds them).
             deadline: When to stop waiting.
-            needs: The node version that first ran loudness, for the "update the node" message.
 
         Returns:
             The answer's ``result``.
 
         Raises:
-            PublishError: The node refused (the original exception, rebuilt), is too old for loudness, or couldn't
-                be used.
+            PublishError: The node refused (the original exception, rebuilt) or couldn't be used.
         """
         from ...loudness.plex_db import LOUDNESS_CAPABILITY
 
         return self._feature_call(
             "loudness",
             LOUDNESS_CAPABILITY,
-            feature="loudness analysis",
             waits=LOUDNESS_WAITS_FOR_THE_NODE,
             operation=operation,
             body=body,
             deadline=deadline,
-            needs=needs,
         )
 
-    def voice(self, operation: str, body: dict, *, deadline: float, needs: str) -> dict:
+    def voice(self, operation: str, body: dict, *, deadline: float) -> dict:
         """Run one fixed voice activity operation (``/v1/voice/{operation}``) on the node.
 
         Args:
             operation: ``file_checks``, ``check``, ``parts``, ``blob_ids`` or ``write``.
             body: The operation's fields (``voice.guard.RemoteVoiceDb`` builds them).
             deadline: When to stop waiting.
-            needs: The node version that first ran voice activity, for the "update the node" message.
 
         Returns:
             The answer's ``result``.
 
         Raises:
-            PublishError: The node refused (the original exception, rebuilt), is too old for voice activity, or
-                couldn't be used.
+            PublishError: The node refused (the original exception, rebuilt) or couldn't be used.
         """
         from ...voice.plex_db import VOICE_CAPABILITY
 
         return self._feature_call(
             "voice",
             VOICE_CAPABILITY,
-            feature="voice activity",
             waits=VOICE_WAITS_FOR_THE_NODE,
             operation=operation,
             body=body,
             deadline=deadline,
-            needs=needs,
         )
 
     def _feature_call(
@@ -1769,20 +1703,16 @@ class RemotePlexDb(PlexDatabase):
         route: str,
         capability: str,
         *,
-        feature: str,
         waits: str,
         operation: str,
         body: dict,
         deadline: float,
-        needs: str,
     ) -> dict:
-        """One operation of a feature the node checks against Plex's version (``/v1/{route}/{operation}``).
+        """One operation of a feature of the node's (``/v1/{route}/{operation}``).
 
         Raises:
-            PublishError: The node lacks the capability or is too old for this Plex, refused, or couldn't be used.
+            PublishError: The node refused or couldn't be used.
         """
-        self._client.require(capability, feature=feature, needs=needs)
-        self._client.require_for_plex(body.get("pms_version"), feature=feature)
         remaining = self._remaining(deadline)
         result = self._client.post(
             f"/v1/{route}/{operation}",
@@ -1798,12 +1728,6 @@ class RemotePlexDb(PlexDatabase):
         """Whether the node's last answer listed an optional capability."""
         return capability in self._client.capabilities
 
-    def require_library_health(self, *, needs: str) -> None:
-        """Raise the "update the node" refusal unless the node can run the Library Health queries."""
-        from ...library_health.plex_rows import LIBRARY_HEALTH_CAPABILITY
-
-        self._client.require(LIBRARY_HEALTH_CAPABILITY, feature="Library Health's database counts", needs=needs)
-
     def library_health_rows(
         self,
         section_ids: list[int],
@@ -1811,7 +1735,6 @@ class RemotePlexDb(PlexDatabase):
         want_markers: bool,
         want_chapters: bool,
         deadline: float,
-        needs: str,
         machine_identifier: str = "",
     ) -> dict:
         """The Library Health queries' rows (``library_health.plex_rows.query_rows``), run on the node.
@@ -1821,7 +1744,6 @@ class RemotePlexDb(PlexDatabase):
             want_markers: Also read the intro/credits marker rows.
             want_chapters: Also read chapters and durations.
             deadline: When to stop waiting.
-            needs: The node version that first ran these queries, for the "update the node" message.
             machine_identifier: The server's Plex ``machineIdentifier``; the node refuses when it is beside another
                 Plex ("" = unknown, allowed).
 
@@ -1829,12 +1751,11 @@ class RemotePlexDb(PlexDatabase):
             ``query_rows``' keys, each a list of rows; a row arrives as a list.
 
         Raises:
-            PublishError: The node refused (the original exception, rebuilt, also for a read that failed partway),
-                is too old for Library Health counts, or couldn't be used.
+            PublishError: The node refused (the original exception, rebuilt, also for a read that failed partway)
+                or couldn't be used.
         """
         from ...library_health.plex_rows import LIBRARY_HEALTH_CAPABILITY
 
-        self.require_library_health(needs=needs)
         remaining = self._remaining(deadline)
         body = {
             "section_ids": list(section_ids),

@@ -1535,9 +1535,9 @@ const STATUS_META = {
     published_pending_registration: { label: 'Generated (auto-retrying)', cls: 'bg-success', tip: 'Previews are saved, but the server hasn\'t scanned this file yet. The app retries on its own. If the retries run out, the next scheduled scan picks the file up.' },
 
     // Output already on disk; source unchanged — nothing to redo.
-    skipped_bif_exists:     { label: 'Already existed', cls: 'bg-info text-dark', tip: 'The preview was already there and the video hasn\'t changed.' },
-    skipped_output_exists:  { label: 'Already existed', cls: 'bg-info text-dark', tip: 'The preview was already there and the video hasn\'t changed.' },
-    skipped:                { label: 'Already existed', cls: 'bg-info text-dark', tip: 'The preview was already there and the video hasn\'t changed.' },
+    skipped_bif_exists:     { label: 'Already existed', cls: 'bg-info text-dark', tip: 'The preview was already there, so it wasn\'t made again.' },
+    skipped_output_exists:  { label: 'Already existed', cls: 'bg-info text-dark', tip: 'The preview was already there, so it wasn\'t made again.' },
+    skipped:                { label: 'Already existed', cls: 'bg-info text-dark', tip: 'The preview was already there, so it wasn\'t made again.' },
 
     // The server doesn't list the file yet, so there is no item to show the
     // preview on. The retry queue tries again on a slow backoff.
@@ -2023,7 +2023,7 @@ function _renderPublishersBlock(job, options) {
             // Existed (output already on disk).
             [['extracted', 'Generated', 'bg-success', 'Generated for this server.'],
              ['cache_hit', 'Reused', 'bg-info text-dark', 'Reused from another server.'],
-             ['output_existed', 'Already existed', 'bg-secondary', 'The preview was already there and the video hasn\'t changed.']]
+             ['output_existed', 'Already existed', 'bg-secondary', 'The preview was already there, so it wasn\'t made again.']]
                 .forEach(function (s) {
                     if (fs[s[0]] > 0) badgeSpecs.push({
                         label: hasChapters || legacyPreviewUpdates ? 'Preview ' + s[1].toLowerCase() : s[1],

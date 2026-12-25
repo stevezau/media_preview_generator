@@ -57,7 +57,6 @@ TRUST_S = 60.0
 # them.
 BUSY_SLICE_PAUSE_S = 0.4
 # The Plex database node version that first runs loudness on Plex's machine; named in the "update the node" message.
-LOUDNESS_AGENT_VERSION = "1.2.0"
 
 _Local = TypeVar("_Local")
 _Remote = TypeVar("_Remote")
@@ -526,7 +525,7 @@ class RemoteLoudnessDb(RemoteNodeDb):
     """
 
     def _node(self, operation: str, body: dict, *, deadline: float) -> dict:
-        return self._remote.loudness(operation, body, deadline=deadline, needs=LOUDNESS_AGENT_VERSION)
+        return self._remote.loudness(operation, body, deadline=deadline)
 
     def read_streams(self, plex_paths: list[str], *, deadline: float) -> tuple[list[AudioStream], bool]:
         """``plex_db.read_streams``, run on the node."""

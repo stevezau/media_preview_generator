@@ -100,7 +100,7 @@ class TestStates:
         h.client().default_info = _info(gpus=[GPU_OK])
         view = check_now(h.registry, "n1")
         assert view.state == reg.STATE_READY and view.reason == ""
-        assert (view.version, view.roles, view.cpu_cores, view.legacy) == (APP_VERSION, (ROLE_WORKER,), 8, False)
+        assert (view.version, view.roles, view.cpu_cores) == (APP_VERSION, (ROLE_WORKER,), 8)
         assert view.gpus == ({"type": "NVIDIA", "device": "cuda:0", "name": "RTX", "status": "ok"},)
         assert view.last_seen == 1_700_000_000.0
         assert h.registry.capacity("n1") == reg.NodeCapacity(True, True, "")
@@ -318,13 +318,13 @@ class TestStates:
 
     @pytest.mark.parametrize(
         ("roles", "shown"),
-        [((ROLE_PLEX_DB,), "1.2.0"), ((ROLE_WORKER, ROLE_PLEX_DB), APP_VERSION)],
+        [((ROLE_PLEX_DB,), "1.3.0"), ((ROLE_WORKER, ROLE_PLEX_DB), APP_VERSION)],
         ids=["plex-database-only", "worker-too"],
     )
     def test_a_plex_database_only_node_shows_its_plex_database_roles_version(self, h, roles, shown):
         """Its package version is the app release it was built from (0.0.0.dev0 locally); the docs, the minimum and
         Servers -> Connection all speak of the Plex database role's version."""
-        h.client().default_info = _info(roles=roles, agent={"version": "1.2.0"})
+        h.client().default_info = _info(roles=roles, agent={"version": "1.3.0"})
         assert check_now(h.registry, "n1").version == shown
 
     def test_a_plex_database_role_older_than_the_agent_minimum_needs_an_update(self, h):
@@ -538,18 +538,18 @@ class TestStates:
     def test_a_node_on_another_node_protocol_needs_an_update_naming_both_versions(self, h):
         node = {"id": "uid-1", "name": "nuc", "version": "9.10.0", "protocols": [2], "roles": [ROLE_WORKER]}
         legacy_asked = []
-        h.registry._legacy_ping = lambda url, key: legacy_asked.append(url) or ("connected", "1.2.0")
+        h.registry._legacy_ping = lambda url, key: legacy_asked.append(url) or ("connected", "1.3.0")
         h.client().default_info = NodeProtocolError("another protocol", node=node)
         view = check_now(h.registry, "n1")
         assert view.state == reg.STATE_UPDATE_NEEDED
         assert "9.10.0" in view.reason and APP_VERSION in view.reason
-        assert (view.version, view.legacy) == ("9.10.0", False)
+        assert view.version == "9.10.0"
         assert legacy_asked == []
 
     def test_an_answer_without_a_node_block_is_tried_as_an_older_plex_helper(self, h):
         h.client().default_info = NodeProtocolError("doesn't know /v1/info")
         view = check_now(h.registry, "n1")
-        assert (view.state, view.legacy) == (reg.STATE_READY, True)
+        assert view.state == reg.STATE_UPDATE_NEEDED
 
     def test_a_turned_off_node_is_disabled_and_never_asked(self, h):
         h.change(enabled=False)
@@ -559,26 +559,21 @@ class TestStates:
 
 
 class TestLegacyHelper:
-    def test_an_old_helper_that_answers_its_ping_is_a_ready_plex_database_node(self, h):
+    @pytest.mark.parametrize("answered", ["connected", "incompatible"])
+    def test_an_old_helper_needs_an_update_and_is_listed_as_a_plex_database_node(self, h, answered):
         h.client().default_info = NodeProtocolError("404")
+        h.legacy = (answered, "1.1.2")
         view = check_now(h.registry, "n1")
-        assert (view.state, view.legacy, view.roles, view.version) == (
-            reg.STATE_READY,
-            True,
-            (ROLE_PLEX_DB,),
-            "1.2.0",
+        assert (view.state, view.roles, view.version) == (reg.STATE_UPDATE_NEEDED, (ROLE_PLEX_DB,), "1.1.2")
+        assert view.reason == (
+            "nuc's Plex database role is version 1.1.2; this app needs 1.3.0 or newer. Update the node."
         )
         assert h.registry.capacity("n1").cpu is False
 
     @pytest.mark.parametrize(
         ("ping", "state"),
-        [
-            # No released Plex helper speaks anything but this app's protocol.
-            (("incompatible", "3.0.0"), reg.STATE_OFFLINE),
-            (("rejected", ""), reg.STATE_KEY_REFUSED),
-            (("unreachable", ""), reg.STATE_OFFLINE),
-        ],
-        ids=["another-protocol", "key-refused", "not-a-helper"],
+        [(("rejected", ""), reg.STATE_KEY_REFUSED), (("unreachable", ""), reg.STATE_OFFLINE)],
+        ids=["key-refused", "not-a-helper"],
     )
     def test_what_the_ping_says_decides_the_state(self, h, ping, state):
         h.client().default_info = NodeProtocolError("404")
@@ -1789,7 +1784,7 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
         assert h.registry.plex_db_hold("n1").waits
 
     @pytest.mark.parametrize("after", ["app-start", "node-down"])
-    def test_an_older_release_that_gives_no_id_is_held_until_updated_or_confirmed(self, h, after):
+    def test_an_older_release_that_gives_no_id_is_held(self, h, after):
         # An answer without an id used to count as hearing the node: an older Plex helper beside another Plex, with
         # the saved key at the saved address, got this server's markers.
         client = h.client()
@@ -1799,20 +1794,21 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
             client.infos = [NodeUnreachableError("down")] * reg.CHECK_ATTEMPTS
             check_now(h.registry, "n1")
         client.default_info = NodeProtocolError("404")  # an older Plex helper doesn't know /v1/info
-        h.legacy = ("connected", "1.2.0")
+        h.legacy = ("incompatible", "1.1.2")
         if after == "node-down":
             check_now(h.registry, "n1")
 
         hold = h.registry.plex_db_hold("n1")
 
         assert hold is not None and not hold.waits
-        assert hold.message == f"{reg.no_id_reason('nuc')} Until then this app doesn't use it for Plex's database."
+        reason = "nuc's Plex database role is version 1.1.2; this app needs 1.3.0 or newer. Update the node."
+        assert hold.message == f"{reason} Until then this app doesn't use it for Plex's database."
         # Every Plex database request is refused, so its card, list and bell say it needs an update, not Ready.
         view = h.registry.view("n1")
-        assert (view.state, view.reason, view.legacy) == (reg.STATE_UPDATE_NEEDED, reg.no_id_reason("nuc"), True)
+        assert (view.state, view.reason) == (reg.STATE_UPDATE_NEEDED, reason)
         h.change(node_uid=None)  # its key typed again
         assert h.registry.plex_db_hold("n1") is None
-        assert check_now(h.registry, "n1").state == reg.STATE_READY
+        assert check_now(h.registry, "n1").state == reg.STATE_UPDATE_NEEDED
 
     @pytest.mark.parametrize("held", ["new-id", "no-id"])
     def test_a_held_node_is_checked_again_soon_so_the_saved_machines_return_lifts_the_hold(self, h, held):
@@ -1908,14 +1904,14 @@ def test_a_plex_database_node_from_before_the_id_check_needs_an_update(h, protoc
     # Its role ignores the saved id the app sends, so it would run a request meant for another machine: the app sends
     # it protocol 2, which it refuses, and the Nodes page says why instead of showing it ready.
     info = _info(roles=(ROLE_PLEX_DB,))
-    info["agent"] = {"version": "1.2.0", "protocols": protocols, "capabilities": []}
+    info["agent"] = {"version": "1.3.0", "protocols": protocols, "capabilities": []}
     h.client().default_info = info
 
     view = check_now(h.registry, "n1")
 
     assert view.state == state
     if state == reg.STATE_UPDATE_NEEDED:
-        assert view.reason == "nuc's Plex database role is version 1.2.0, too old for this app. Update the node."
+        assert view.reason == "nuc's Plex database role is version 1.3.0, too old for this app. Update the node."
 
 
 def test_a_node_asking_this_apps_address_to_wait_reads_offline_not_key_refused(h):

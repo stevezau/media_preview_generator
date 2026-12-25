@@ -23,7 +23,6 @@ from media_preview_generator.loudness import plex_db as loudness_db
 from media_preview_generator.loudness.guard import LoudnessPlexDb, RemoteLoudnessDb
 from media_preview_generator.markers.publishers import plex_db, plex_remote
 from media_preview_generator.markers.publishers.base import Capability, PublishError
-from media_preview_generator.markers.publishers.plex_chapters import CHAPTER_CAPABILITY
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from tests.loudness.plex_fixture import BEFORE, FIELDS, FILE, PLEX_ANALYSED
@@ -340,50 +339,20 @@ class TestTheNodeProvesWhichPlexItWrites:
 
 
 class TestAnOlderHelper:
-    def test_a_helper_without_loudness_gets_an_update_message_and_no_request(self, node, folder, monkeypatch):
-        monkeypatch.setattr(plex_db_role, "CAPABILITIES", [CHAPTER_CAPABILITY])
+    def test_it_gets_an_update_message_and_no_request(self, node, folder, monkeypatch):
+        monkeypatch.setattr(plex_db_role, "AGENT_VERSION", "1.2.3")
         db, session = _remote(node)
         with pytest.raises(PublishError) as ei:
             loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
-        assert ei.value.state is Capability.PLUGIN_OUTDATED
-        assert "1.2.0 or newer" in str(ei.value) and plex_db_role.AGENT_VERSION in str(ei.value)
+        assert str(ei.value).endswith("is version 1.2.3; this app needs 1.3.0 or newer. Update the node.")
         assert session.paths == ["/v1/ping"]
         assert _extra(folder, "media_streams", 11) == BEFORE
 
-    @pytest.mark.parametrize(
-        ("node_version", "plex_version", "needed"),
-        [
-            ("1.2.0", "1.43.6.11212-fa660d0cd", "1.2.1"),
-            ("1.2.1", "1.43.6.11212-fa660d0cd", None),
-            ("1.2.0", "1.44.0.1-new", "1.2.2"),
-            ("1.2.1", "1.44.0.1-new", "1.2.2"),
-            ("1.2.2", "1.44.0.1-new", None),
-        ],
-    )
-    def test_plex_1_43_6_and_later_names_the_node_update_it_needs(
-        self, node, folder, monkeypatch, node_version, plex_version, needed
-    ):
-        monkeypatch.setattr(plex_db_role, "AGENT_VERSION", node_version)
-        db, session = _remote(node, plex_server(version=plex_version))
-        if needed:
-            with pytest.raises(PublishError) as ei:
-                loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
-            assert ei.value.state is Capability.PLUGIN_OUTDATED
-            assert str(ei.value).endswith(
-                f"is version {node_version}; loudness analysis for Plex {plex_version[:6]} needs version {needed} or newer. "
-                "Update the node."
-            )
-            assert "/v1/loudness/write" not in session.paths
-            assert _extra(folder, "media_streams", 11) == BEFORE
-        else:
-            loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
-            assert "/v1/loudness/write" in session.paths
-
     def test_its_readiness_says_to_update_it(self, node, monkeypatch):
-        monkeypatch.setattr(plex_db_role, "CAPABILITIES", [CHAPTER_CAPABILITY])
+        monkeypatch.setattr(plex_db_role, "AGENT_VERSION", "1.2.3")
         db, _ = _remote(node)
         report = db.file_checks(deadline=_deadline())
-        assert report.state is Capability.PLUGIN_OUTDATED and "Update the node" in report.message
+        assert report.state is Capability.AGENT_UNAVAILABLE and "Update the node" in report.message
 
     def test_an_unreachable_helper_is_a_database_this_app_cant_reach_now_not_a_crash(self, node):
         db, session = _remote(node)

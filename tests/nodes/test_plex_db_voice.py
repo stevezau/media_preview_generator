@@ -243,16 +243,6 @@ def test_write_order_same_as_local(node, folder, tmp_path):
     assert query(Path(plex_db.plex_db_path(str(folder))), "SELECT count(*) FROM media_stream_settings") == [(0,)]
 
 
-def test_an_old_node_is_never_sent_a_voice_request(node):
-    db, session = _remote(node)
-    db._remote._client.capabilities = []
-    db._remote._client.post = MagicMock()
-    db._remote._client.ping = MagicMock()
-    db._remote._client.version = "1.2.3"
-    assert db.file_checks(deadline=_deadline()).state is Capability.PLUGIN_OUTDATED
-    db._remote._client.post.assert_not_called()
-
-
 def test_a_read_back_problem_reaches_the_app_as_written_but_unconfirmed(node, folder, monkeypatch):
     monkeypatch.setattr(voice_db, "_read_back", lambda *a, **k: "Plex's database doesn't show the mark")
     remote, _ = _remote(node)

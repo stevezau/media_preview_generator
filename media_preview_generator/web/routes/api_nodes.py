@@ -30,6 +30,7 @@ from ...nodes.client import (
 from ...nodes.mappings import default_mappings_for, library_roots, run_test_access
 from ...nodes.readiness import cached_file_checks, node_readiness, to_fix
 from ...nodes.registry import (
+    STATE_UPDATE_NEEDED,
     NodeDetails,
     app_version,
     get_registry,
@@ -107,7 +108,6 @@ def _node_row(record: dict, details: NodeDetails | None) -> dict[str, Any]:
         "reason": view.reason if view else "",
         "version": view.version if view else "",
         "roles": list(view.roles) if view else [],
-        "legacy": bool(view.legacy) if view else False,
         "platform": _node_sent(details.platform) if details else {},
         "gpus": [_node_sent(dict(g)) for g in details.gpus] if details else [],
         "cpu": {key: protocol.finite_number(cpu.get(key)) for key in ("cores", "load1", "ram_total", "ram_available")},
@@ -221,7 +221,6 @@ def _probe_info(info: dict) -> dict[str, Any]:
                 "version": version,
                 "roles": roles,
             },
-            "legacy": False,
             "platform": info.get("platform") if isinstance(info.get("platform"), dict) else {},
             "worker": None
             if worker is None
@@ -243,7 +242,12 @@ def _probe_info(info: dict) -> dict[str, Any]:
 
 def _probe(url: str, key: str) -> dict[str, Any]:
     """Ask an address what it is, without saving anything: ``{"ok", "info"}`` or ``{"ok": False, "error"}``."""
-    from ...markers.publishers.plex_remote import AGENT_CONNECTED, AGENT_REJECTED
+    from ...markers.publishers.plex_remote import (
+        AGENT_CONNECTED,
+        AGENT_INCOMPATIBLE,
+        AGENT_REJECTED,
+        too_old_reason,
+    )
 
     try:
         info = make_client(url, key).info()
@@ -263,21 +267,13 @@ def _probe(url: str, key: str) -> dict[str, Any]:
         state, version = legacy_ping(url, key)
         if state == AGENT_REJECTED:
             return _probe_error(protocol.KIND_AUTH, "The Plex database node refused this key.")
-        if state != AGENT_CONNECTED:
+        if state not in (AGENT_CONNECTED, AGENT_INCOMPATIBLE):
             return _not_a_node(exc) or _probe_error(
                 protocol.KIND_PROTOCOL, "Something else answers at this address, not a node.", PROBE_NOT_A_NODE
             )
-        return {
-            "ok": True,
-            "info": {
-                "node": {"id": None, "name": "", "version": version, "roles": [protocol.ROLE_PLEX_DB]},
-                "legacy": True,
-                "platform": {},
-                "worker": None,
-                "plex_db": None,
-                "version_match": None,
-            },
-        }
+        answer = _probe_error(protocol.KIND_PROTOCOL, too_old_reason("This Plex database node", version))
+        answer["error"]["node_version"] = version or "unknown"
+        return answer
     except NodeError as exc:
         reason = getattr(exc, "reason", "")
         answer = _probe_error(KIND_UNREACHABLE, str(exc), reason)
@@ -299,8 +295,8 @@ def _log_line(raw: object) -> dict[str, str]:
 def _in_app_time(ts: object, node_time: str) -> str:
     """A node log line's moment in this app's time zone (as the app's own log reads), ISO 8601 with its offset.
 
-    ``ts`` is epoch seconds; a node older than ``ts`` sends only ``time`` with its own offset, read instead. A time
-    that can't be read, or lies outside the years a ``datetime`` holds, is passed on as the node wrote it.
+    ``ts`` is epoch seconds; without it, ``time`` with its own offset is read instead. A time that can't be read, or
+    lies outside the years a ``datetime`` holds, is passed on as the node wrote it.
     """
     when = None
     if isinstance(ts, int | float) and not isinstance(ts, bool):
@@ -669,7 +665,7 @@ def node_log(node_id: str):
             # An older Plex helper (the check found one here) has no log to share, which is how it is, not a failure
             # (the page logged a 502 for it). Anything else refusing without a node block isn't a node at all.
             view = get_registry().view(node_id)
-            if view is not None and view.legacy:
+            if view is not None and view.state == STATE_UPDATE_NEEDED:
                 message = (
                     "This Plex database node is an older release and can't share its log. "
                     "Update it to see its log here."

@@ -520,23 +520,22 @@ def test_wrong_size_prefix_or_path_in_bundle_hash_is_refused(backend, size, bund
         target_from_json(raw)
 
 
-@pytest.mark.parametrize("capabilities,machine", [([], MACHINE), (["chapters_v1"], "other")])
-def test_remote_refuses_old_or_wrong_helper_before_sending_operation(capabilities, machine):
+def test_a_node_beside_another_plex_is_sent_no_operation():
     class Client(AgentClient):
-        name, url, version = "Plex box", "http://plex-host.lan:9494", "1.0.4"
+        name, url = "Plex box", "http://plex-host.lan:9494"
 
         def __init__(self):
-            self.capabilities = capabilities
+            pass
 
         def describe(self):
             return "Plex box"
 
         def ping(self, *, timeout):
             assert timeout == 5
-            return {"machine_identifier": machine}
+            return {"machine_identifier": "other"}
 
         def post(self, *args, **kwargs):
-            pytest.fail("An incompatible helper must never receive the operation")
+            pytest.fail("A node beside another Plex must never receive the operation")
 
     with pytest.raises(ChapterError):
         _remote(Client(), "register", MACHINE, VERSION, target={})
@@ -548,8 +547,6 @@ def test_a_node_that_cant_say_which_plex_it_is_beside_answers_for_itself():
     sent = []
 
     class Client(AgentClient):
-        capabilities = ["chapters_v1"]
-
         def __init__(self):
             pass
 
@@ -599,51 +596,6 @@ class TestTheWriterNamesWhatItCantWriteBeforeWhichPlex:
         monkeypatch.setattr(plex_chapters, "plex_machine_identifier", lambda folder: "")
         report = backend.capability(MACHINE, VERSION, deadline=time.monotonic() + 3)
         assert report.message == "Cannot prove this database belongs to the connected Plex server"
-
-
-@pytest.mark.parametrize(
-    "agent_version,pms_version,refused",
-    [
-        ("1.1.1", "1.43.5.11029-6bf8af3f0", True),
-        ("1.1.2", "1.43.5.11029-6bf8af3f0", False),
-        ("1.1.1", VERSION, False),
-        ("1.2.0", "1.43.6.11212-fa660d0cd", True),
-        ("1.2.1", "1.43.6.11212-fa660d0cd", False),
-        ("1.2.0", "1.44.0.12-abc", True),
-        ("1.2.1", "1.44.0.12-abc", True),
-        ("1.2.2", "1.44.0.12-abc", False),
-    ],
-)
-def test_remote_names_the_node_update_a_newer_plex_needs(agent_version, pms_version, refused):
-    sent = []
-
-    class Client(AgentClient):
-        capabilities = ["chapters_v1"]
-        version = agent_version
-
-        def __init__(self):
-            pass
-
-        def describe(self):
-            return "Plex box"
-
-        def ping(self, *, timeout):
-            return {"machine_identifier": MACHINE}
-
-        def post(self, path, body, timeout, **_kwargs):
-            sent.append(body["pms_version"])
-            return {"capability": "chapters_v1"}
-
-    if refused:
-        release = ".".join(pms_version.split(".")[:3])
-        needed = {"1.43.5": "1.1.2", "1.43.6": "1.2.1"}.get(release, "1.2.2")
-        with pytest.raises(ChapterError, match=f"for Plex {release} need version {needed} or newer") as caught:
-            _remote(Client(), "check", MACHINE, pms_version)
-        assert caught.value.state is Capability.PLUGIN_OUTDATED
-        assert sent == []
-    else:
-        _remote(Client(), "check", MACHINE, pms_version)
-        assert sent == [pms_version]
 
 
 def test_second_update_failure_rolls_back_the_first(backend, monkeypatch):
@@ -1069,10 +1021,3 @@ def test_a_local_check_failure_isnt_blamed_on_a_node(backend, monkeypatch):
     # It reaches the caller's own handler, which words it without a node (servers/chapter_readiness.py).
     with pytest.raises(KeyError):
         plex_chapters.chapter_capability(MagicMock())
-
-
-def test_the_version_chapter_thumbnails_ask_a_node_for_is_one_that_exists():
-    from media_preview_generator.markers.publishers.plex_remote import agent_older_than
-    from media_preview_generator.nodes.server import plex_db as plex_db_role
-
-    assert not agent_older_than(plex_db_role.AGENT_VERSION, plex_chapters.CHAPTERS_AGENT_VERSION)

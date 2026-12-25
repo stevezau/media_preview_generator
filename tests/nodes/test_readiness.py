@@ -11,12 +11,11 @@ from media_preview_generator.nodes import mappings as nm
 from media_preview_generator.nodes import registry as reg
 from media_preview_generator.nodes.protocol import ROLE_PLEX_DB, ROLE_WORKER, PathMapping
 from media_preview_generator.nodes.readiness import UPDATE_DOCS_URL, node_readiness, to_fix
-from media_preview_generator.nodes.server.plex_db import AGENT_VERSION
 
 GPU = {"type": "NVIDIA", "device": "cuda:0", "name": "RTX", "status": "ok"}
 
 
-def _details(state=reg.STATE_READY, *, roles=(ROLE_WORKER,), gpus=(GPU,), legacy=False, access=None, reason=""):
+def _details(state=reg.STATE_READY, *, roles=(ROLE_WORKER,), gpus=(GPU,), access=None, reason=""):
     view = reg.NodeView(
         id="n1",
         name="nuc",
@@ -28,7 +27,6 @@ def _details(state=reg.STATE_READY, *, roles=(ROLE_WORKER,), gpus=(GPU,), legacy
         roles=roles,
         gpus=gpus,
         cpu_cores=8,
-        legacy=legacy,
         last_seen=1.0,
     )
     return reg.NodeDetails(
@@ -560,44 +558,26 @@ def test_a_plex_database_nodes_version_row_shows_its_plex_database_version():
     assert row["current"] == "1.2.0"
 
 
-def test_a_legacy_helper_is_recommended_an_update_and_gets_the_plex_database_rows():
+def test_an_old_helper_fails_its_version_row_and_gets_the_plex_database_rows():
+    reason = "nuc's Plex database role is version 1.1.2; this app needs 1.3.0 or newer. Update the node."
     envelope = _envelope(
-        _details(roles=(ROLE_PLEX_DB,), gpus=(), legacy=True),
-        file_checks=_report(Capability.READY, "", db_path="/d", lock_holder=True),
-    )
-    legacy = _check(envelope, "node_legacy_helper")
-    assert (legacy["ok"], legacy["severity"], legacy["fix_where"]) == (False, "recommended", "node")
-    # The exact image and tag to update to, and where the steps are.
-    assert legacy["reason"] == f"Update its image to ghcr.io/stevezau/plex-marker-agent:{AGENT_VERSION}."
-    assert legacy["docs_url"] == UPDATE_DOCS_URL
-    assert [s["id"] for s in envelope["sections"]] == ["node_connection", "node_plex_db"]
-    assert envelope["overall_ok"] is True
-
-
-def test_an_older_helper_at_a_node_that_saved_an_id_fails_its_version_row_and_isnt_said_to_keep_working():
-    # A rollback to the released helper: every Plex database request is refused, so Setup Health can't say it's fine.
-    envelope = node_readiness(
-        _details(reg.STATE_UPDATE_NEEDED, roles=(ROLE_PLEX_DB,), gpus=(), legacy=True, reason=reg.no_id_reason("nuc")),
-        key="k",
-        worker_groups=[],
-        app_version="9.9.9",
-        node_uid="uid-1",
-        file_checks=_report(
-            Capability.AGENT_UNAVAILABLE, "it speaks protocol 1 and this app needs 2. Update the node."
-        ),
+        _details(reg.STATE_UPDATE_NEEDED, roles=(ROLE_PLEX_DB,), gpus=(), reason=reason),
+        file_checks=_report(Capability.AGENT_UNAVAILABLE, reason),
     )
     row = _check(envelope, "node_version")
-    assert (row["ok"], row["severity"], row["label"]) == (False, "critical", "The node needs an update")
-    # Both rows give the same advice, naming the node: the protocol numbers the node refused with said only half.
-    assert row["reason"] == reg.no_id_reason("nuc")
-    assert _check(envelope, "plex_db_reachable")["reason"] == reg.no_id_reason("nuc")
-    assert not any(c["id"] == "node_legacy_helper" for s in envelope["sections"] for c in s["checks"])
+    assert (row["ok"], row["severity"], row["label"], row["reason"]) == (
+        False,
+        "critical",
+        "The node needs an update",
+        reason,
+    )
+    assert [s["id"] for s in envelope["sections"]] == ["node_connection", "node_plex_db"]
     assert envelope["overall_ok"] is False
 
 
 def test_a_refusal_of_the_plex_database_check_is_the_nodes_own_words_when_no_id_was_saved():
     envelope = node_readiness(
-        _details(roles=(ROLE_PLEX_DB,), gpus=(), legacy=True),
+        _details(roles=(ROLE_PLEX_DB,), gpus=()),
         key="k",
         worker_groups=[],
         app_version="9.9.9",
@@ -607,10 +587,9 @@ def test_a_refusal_of_the_plex_database_check_is_the_nodes_own_words_when_no_id_
     assert _check(envelope, "plex_db_reachable")["reason"] == "The node refused this app's key."
 
 
-@pytest.mark.parametrize("legacy", [False, True], ids=["plex-db-node", "old-plex-helper"])
-def test_a_plex_database_nodes_version_row_says_new_enough_not_matching(legacy):
+def test_a_plex_database_nodes_version_row_says_new_enough_not_matching():
     envelope = _envelope(
-        _details(roles=(ROLE_PLEX_DB,), gpus=(), legacy=legacy),
+        _details(roles=(ROLE_PLEX_DB,), gpus=()),
         file_checks=_report(Capability.READY, "", db_path="/d", lock_holder=True),
     )
     row = _check(envelope, "node_version")

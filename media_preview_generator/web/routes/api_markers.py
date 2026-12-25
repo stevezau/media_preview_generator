@@ -351,8 +351,8 @@ def _resolve_item_path(get: Callable[[str], Any], registry: Any) -> tuple[str | 
         resolved = inspect.resolve_local_path(
             server, cfg, item_id, version_file=version_file if isinstance(version_file, str) else None
         )
-    except inspect.VersionNotHereError:
-        return None, (jsonify({"error": inspect.VERSION_NOT_HERE, "reason": "version_not_here"}), 404)
+    except inspect.VersionNotHereError as exc:
+        return None, (jsonify({"error": str(exc), "reason": "version_not_here"}), 404)
     if not resolved:
         return None, (jsonify({"error": "No file on this app's disk for that item"}), 404)
     return resolved, None
@@ -368,8 +368,8 @@ def marker_item():
         200 with ``markers.inspect.item_payload`` (a server whose state can't be read gets a degraded row); 400 when the
         path isn't a file inside a server library, the query is incomplete or ``item_id`` isn't shaped like that
         server's ids; 404 for an unknown server or an item with no file here (``reason: version_not_here`` when the
-        server has the version asked for but its file isn't on this disk); 409 when the server is off; 500 with a
-        JSON error when the file's data can't be built.
+        version asked for isn't on the server any more, or its file isn't on this disk); 409 when the server is off;
+        500 with a JSON error when the file's data can't be built.
     """
     from ...markers import inspect
     from ...markers.store import MarkerStoreUnavailable, get_marker_store

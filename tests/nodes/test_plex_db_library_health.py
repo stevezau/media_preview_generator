@@ -27,7 +27,6 @@ from media_preview_generator.library_health.models import CellState, Feature
 from media_preview_generator.loudness.guard import RemoteLoudnessDb
 from media_preview_generator.markers.publishers import plex_remote
 from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError
-from media_preview_generator.markers.publishers.plex_chapters import CHAPTER_CAPABILITY
 from media_preview_generator.markers.publishers.plex_db import LocalPlexDb, plex_db_path
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
@@ -130,7 +129,7 @@ class TestWhenTheNodeCantCount:
     def test_an_older_helper_counts_previews_through_the_api_and_says_to_update_it(
         self, monkeypatch, node_folder, tmp_path, cfg
     ):
-        monkeypatch.setattr(plex_db_role, "CAPABILITIES", [CHAPTER_CAPABILITY])
+        monkeypatch.setattr(plex_db_role, "AGENT_VERSION", "1.2.3")
         session = _through_node(monkeypatch, node_folder, tmp_path)
         server = MagicMock()
         server.listing_videos.return_value = []
@@ -140,7 +139,7 @@ class TestWhenTheNodeCantCount:
         assert session.paths == ["/v1/ping"]
         assert result.access == plex.ACCESS_API_ONLY
         loudness = _cell(result, "1", Feature.LOUDNESS)
-        assert loudness.state == CellState.UNAVAILABLE and "1.2.0 or newer" in loudness.reason
+        assert loudness.state == CellState.UNAVAILABLE and "1.3.0 or newer" in loudness.reason
 
     # What node 1.3.1 lists: its counts leave a Photo library's videos out.
     NODE_1_3_1 = ["chapters_v1", "loudness_v1", "library_health_v1", "remove_own_markers", "voice_v1"]
@@ -200,7 +199,7 @@ class TestADatabaseThatCantBeReadIsRefusedAsItIs:
 
     def _rows(self, session: FlaskSession, wait_s: float = 5.0) -> dict:
         return RemotePlexDb(NODE_URL, TOKEN, session=session).library_health_rows(
-            [1], want_markers=True, want_chapters=True, deadline=time.monotonic() + wait_s, needs="1.2.0"
+            [1], want_markers=True, want_chapters=True, deadline=time.monotonic() + wait_s
         )
 
     def test_a_database_plex_is_writing_is_busy_and_lets_go_of_the_slot(self, journal_folder, tmp_path):
@@ -437,7 +436,7 @@ class TestABigLibraryIsKeptCompressedUntilSent:
     def _rows(big_folder, tmp_path) -> dict:
         session = FlaskSession(node_app(str(big_folder), mountinfo_path=_mountinfo(tmp_path)).test_client())
         return RemotePlexDb(NODE_URL, TOKEN, session=session).library_health_rows(
-            [1], want_markers=True, want_chapters=True, deadline=time.monotonic() + 5, needs="1.2.0"
+            [1], want_markers=True, want_chapters=True, deadline=time.monotonic() + 5
         )
 
     @pytest.mark.parametrize(
@@ -567,7 +566,7 @@ class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
             return remote.file_checks(deadline=deadline).state
         if asked == "loudness file check":
             return RemoteLoudnessDb(MagicMock(), remote, server_name="Plex").file_checks(deadline=deadline).state
-        rows = remote.library_health_rows([1], want_markers=True, want_chapters=True, deadline=deadline, needs="1.2.0")
+        rows = remote.library_health_rows([1], want_markers=True, want_chapters=True, deadline=deadline)
         return len(rows["parts"])
 
     @pytest.mark.parametrize(

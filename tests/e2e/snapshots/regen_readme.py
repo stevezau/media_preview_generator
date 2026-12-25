@@ -445,7 +445,6 @@ def _fake_nodes_body(app_version: str) -> dict:
         "state": "ready",
         "reason": "",
         "version": app_version,
-        "legacy": False,
         "last_seen": now - 12,
         "checking": False,
         "path_mappings": [],

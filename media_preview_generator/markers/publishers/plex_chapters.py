@@ -28,6 +28,7 @@ from typing import Any
 from loguru import logger
 from PIL import Image
 
+from ...plex_versions import not_optimized_copy_sql
 from ..fs import PROC_MOUNTINFO
 from ..settings import load_server
 from .base import Capability, CapabilityReport, DatabaseBusyError, PublishError
@@ -51,7 +52,6 @@ from .plex_remote import (
     CHAPTERS_WAIT_FOR_THE_NODE,
     PING_TIMEOUT_S,
     AgentClient,
-    AgentError,
     node_connection,
     node_refusal,
     report_from_json,
@@ -59,7 +59,6 @@ from .plex_remote import (
 )
 
 CHAPTER_CAPABILITY = "chapters_v1"
-CHAPTERS_AGENT_VERSION = "1.1.0"  # the Plex database node version that first ran chapter thumbnails
 # Chapters are read and registered by a job's worker, which previews need, and a failed attempt is retried: every
 # database wait here is a worker's.
 _DB_WAIT_S = WORKER_BUSY_TIMEOUT_S
@@ -448,7 +447,7 @@ class LocalChapters:
             "AND ms.stream_type_id IN (1, 2)) "
             "FROM media_parts mp JOIN media_items mi ON mi.id=mp.media_item_id "
             "WHERE mp.file=? AND mp.deleted_at IS NULL AND mi.deleted_at IS NULL "
-            "AND (mi.proxy_type IS NULL OR mi.proxy_type=0)",
+            "AND " + not_optimized_copy_sql(),
             (source_path,),
         ).fetchall()
         if item_id_hint is not None:
@@ -462,7 +461,7 @@ class LocalChapters:
         live_parts = conn.execute(
             "SELECT mi.id, mp.id FROM media_parts mp JOIN media_items mi ON mi.id=mp.media_item_id "
             "WHERE mi.metadata_item_id=? AND mp.deleted_at IS NULL AND mi.deleted_at IS NULL "
-            "AND (mi.proxy_type IS NULL OR mi.proxy_type=0)",
+            "AND " + not_optimized_copy_sql(),
             (row[0],),
         ).fetchall()
         if sum(1 for media_id, _ in live_parts if media_id == row[1]) != 1:
@@ -779,11 +778,6 @@ def _remote(
         **body: The operation's own fields.
     """
     identity = client.ping(timeout=PING_TIMEOUT_S)
-    try:
-        client.require(CHAPTER_CAPABILITY, feature="chapter thumbnails", needs=CHAPTERS_AGENT_VERSION, verb="need")
-        client.require_for_plex(version, feature="chapter thumbnails", verb="need")
-    except AgentError as exc:
-        raise ChapterError(str(exc), state=exc.state) from exc
     if not machine:
         raise ChapterError(
             f"Plex didn't say which server it is, so this app can't tell whether the Plex database node "

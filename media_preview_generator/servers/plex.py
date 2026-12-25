@@ -18,6 +18,7 @@ from loguru import logger
 
 from ..config.paths import expand_path_mapping_candidates
 from ..markers.external_ids import ORDER_UNKNOWN
+from ..plex_versions import is_optimized_copy
 from ..rating_key import bare_rating_key
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..search import SearchQuery
@@ -2606,7 +2607,7 @@ class PlexServer(MediaServer):
     def get_version_count(self, item_id: str) -> int | None:
         """How many versions an item has: its ``Media`` nodes, leaving out Plex's optimized copies.
 
-        A stacked version has several parts but is one version; an "Optimize" copy carries ``proxyType``.
+        A stacked version has several parts but is one version.
 
         Args:
             item_id: Rating key or metadata key.
@@ -2627,7 +2628,11 @@ class PlexServer(MediaServer):
         node = next(iter(root), None) if root is not None else None
         if node is None:
             return None
-        return sum(1 for media in node.findall("Media") if not media.get("proxyType"))
+        return sum(
+            1
+            for media in node.findall("Media")
+            if not any(is_optimized_copy(media.get("proxyType"), part.get("file")) for part in media.findall("Part"))
+        )
 
     def parse_webhook(self, payload: dict[str, Any] | bytes, headers: dict[str, str]) -> WebhookEvent | None:
         """Normalise a Plex webhook payload to a :class:`WebhookEvent`.

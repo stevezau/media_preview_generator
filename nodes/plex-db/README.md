@@ -1,9 +1,8 @@
 # Plex database node
 
 A small container you run **next to Plex**. It lets Media Preview Generator write into the database of a Plex that
-runs on a different machine: Intro & Credits markers, chapter thumbnails (1.1.0 and newer), loudness measurements and
-Library Health's database counts (1.2.0 and newer, 1.3.2 and newer for Photo libraries), and voice activity (1.3.0
-and newer).
+runs on a different machine: Intro & Credits markers, chapter thumbnails, loudness measurements, voice activity and
+Library Health's database counts (Photo libraries need 1.3.2 or newer).
 
 The image and container are named `plex-marker-agent`. `AGENT_TOKEN` still works as the key.
 
@@ -101,7 +100,8 @@ Three rules:
 2. Run `docker compose pull && docker compose up -d`.
 
 The `/config` volume stays. The node only has to be new enough for the app, not match its version. The app says when
-it needs an update. Update the node before the app: a newer node still speaks the older app's protocol.
+it needs an update: the app works with 1.3.0 or newer, and sends an older node nothing. Update the node before the app:
+a newer node still speaks the older app's protocol.
 
 If loudness reports "Mount a volume at /config", your compose file or `docker run` has no `/config` volume. Add
 `-v plex-db-node-config:/config` (or the compose file's `volumes:` line).
@@ -204,8 +204,8 @@ The published image is `ghcr.io/stevezau/plex-marker-agent` and the release tags
 The node has its own version (`AGENT_VERSION`, the image tag) and implements one or more numbered protocols, the shape of the requests and answers. The app sends the protocol it speaks on every request and reads the node's
 version and protocols off every answer, so a mismatch is caught on the first call, in either direction:
 
-- the node is older than the app's `MIN_AGENT_VERSION` → refused, naming both versions and saying to update the
-  node;
+- the node is older than the app's `MIN_AGENT_VERSION` (1.3.0) → refused, naming both versions and saying to update
+  the node. The app asks a node it hasn't heard from for its version before it sends it work;
 - the node has moved past the protocol the app speaks → refused, naming both protocols and saying to update the
   **app** (updating the node again would send you in a circle);
 - either way the app shows **Update needed** on the Edit tab and **writes nothing**. Markers wait for the next run.
@@ -220,8 +220,7 @@ writes the app's own.
 
 Item reads include `stale_types` (the types whose markers Plex made for
 an earlier file at the path, from `taggings.created_at`, `media_parts.updated_at` and the parts' `pv:` records) and
-each part's `updated_at`. If a node omits these fields, the app reads that as "can't tell": every Plex marker counts
-as before, and its "Keep Plex's" keeps stale markers even where the app has an answer of its own.
+each part's `updated_at`.
 
 `AGENT_VERSION` in `media_preview_generator/nodes/server/plex_db.py` is the one place that version is decided. The image tag in
 `docker-compose.yml` and in the `docker run` above are copies of it that a human has to read, so a test
@@ -248,12 +247,12 @@ into its Plex what was meant for that node's.
 | `POST /v1/checks/db` | Is it the tested schema, is its marker data readable, is Plex's marker tag row there? | `result.report` |
 | `POST /v1/item/read` | One item's live parts (schema and tag row checked first). | `result.item` |
 | `POST /v1/item/write` | Write one item's markers, in one transaction. | `result.write` |
-| `POST /v1/item/remove-own` | Delete Plex's own Intro & Credits rows of the asked types from one item, in one transaction (capability `remove_own_markers`, node 1.2.3 or newer). Rows serving what the app left, and a type the app holds a locked marker of, stay. | `result.removed` (the types that lost rows) |
+| `POST /v1/item/remove-own` | Delete Plex's own Intro & Credits rows of the asked types from one item, in one transaction (capability `remove_own_markers`). Rows serving what the app left, and a type the app holds a locked marker of, stay. | `result.removed` (the types that lost rows) |
 | `POST /v1/items/shown` | What items show of what the app left on them (a read-back). | `result.batch` |
 | `POST /v1/item/exists` | Does this Plex still have that item? | `result.exists` |
 | `POST /v1/chapters/{check,read,register}` | Chapter thumbnails (capability `chapters_v1`, below). | `result.report` / `result.target` / `result.registered` |
 | `POST /v1/loudness/{file_checks,check,streams,snapshot,write,mark}` | Loudness (capability `loudness_v1`): the database's checks, a file's audio streams, an item's snapshot before analysis, one stream's write, the item's mark. Every one but `file_checks` carries the identity the app read from Plex (`machine_identifier`, `pms_version`), which must match `Preferences.xml` and be Plex 1.43.4 or newer. | `result.report` / `result.streams`, `result.in_plex` / `result.snapshot` / `result.written` / `result.marked` |
-| `POST /v1/voice/{file_checks,check,parts,blob_ids,write}` | Voice activity (capability `voice_v1`, node 1.3.0 or newer): the checks of both databases, a file's parts and audio tracks, which parts have a speech map, and one part's write (the map is sent as `blob_b64`, a few KB, at most 320 KiB before encoding; the 512 KB request limit below applies). Every one but `file_checks` carries the identity the app read from Plex. | `result.report` / `result.parts`, `result.in_plex` / `result.part_ids` / `result.written` |
+| `POST /v1/voice/{file_checks,check,parts,blob_ids,write}` | Voice activity (capability `voice_v1`): the checks of both databases, a file's parts and audio tracks, which parts have a speech map, and one part's write (the map is sent as `blob_b64`, a few KB, at most 320 KiB before encoding; the 512 KB request limit below applies). Every one but `file_checks` carries the identity the app read from Plex. | `result.report` / `result.parts`, `result.in_plex` / `result.part_ids` / `result.written` |
 | `POST /v1/library-health/rows` | Library Health's fixed counting queries for the named sections (capability `library_health_v1`). | `result.rows` |
 
 Status codes: `200` a result, `400` a body the node can't read, `401` no key or the wrong key (and nothing else, so
@@ -268,9 +267,8 @@ sides, so they can't disagree about a field.
 ### Optional capabilities
 
 An answer's `agent.capabilities` lists what this build can do beyond markers: `chapters_v1`, `loudness_v1`,
-`library_health_v1`, `remove_own_markers`, `voice_v1`. The app checks for a capability (asking `/v1/ping` when it isn't sure) before it sends one of
-those requests, so an older node gets an "update the node" message from the app instead of a request it
-can't answer, and nothing is written.
+`library_health_v1`, `remove_own_markers`, `voice_v1`, `library_health_photo_v1`. Every node the app accepts has the
+first five. The app checks for the Photo library one and says to update a node that lacks it.
 
 ### Chapter capability
 

@@ -83,7 +83,7 @@
     function isPlexDbNode(node) {
         if (!node) return false;
         const roles = Array.isArray(node.roles) ? node.roles : [];
-        return !roles.length || roles.includes('plex_db') || !!node.legacy;
+        return !roles.length || roles.includes('plex_db');
     }
 
     function dbNodeOptionText(name, node) {

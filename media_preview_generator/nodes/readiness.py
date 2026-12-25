@@ -51,7 +51,6 @@ from .registry import (
     NodeView,
     library_outcome,
     minutes_text,
-    no_id_reason,
 )
 
 PLEX_DB_CHECK_S = 10.0
@@ -212,9 +211,7 @@ def _connection(
             )
         )
         return rows
-    # A saved id means a node that gives one answered here before: an older release that gives none is refused.
-    rolled_back = view.legacy and bool(node_uid)
-    version_ok = view.state != STATE_UPDATE_NEEDED and not rolled_back
+    version_ok = view.state != STATE_UPDATE_NEEDED
     # A node ahead of this app is matched by updating this app, so nothing points at the node's machine.
     app_behind = not version_ok and view.cause == UPDATE_APP_BEHIND
     # The registry holds a worker to this app's exact version, a Plex database node only to a minimum one.
@@ -242,7 +239,7 @@ def _connection(
             explanation=explanation,
             current=current,
             recommended=recommended,
-            reason=None if version_ok else no_id_reason(view.name) if rolled_back else view.reason,
+            reason=None if version_ok else view.reason,
             fix_where=None if app_behind else FIX_ON_NODE,
             docs_url=None if app_behind else UPDATE_DOCS_URL,
             help_label=None if app_behind else "How to update a node",
@@ -272,23 +269,6 @@ def _connection(
                 explanation="A worker node makes a folder there for every file it is sent (NODE_TEMP_DIR).",
                 reason=None if temp_ok else view.reason,
                 fix_where=FIX_ON_NODE,
-            )
-        )
-    if view.legacy and not rolled_back:
-        from .server.plex_db import AGENT_VERSION
-
-        rows.append(
-            _row(
-                "node_legacy_helper",
-                "This Plex database node is an older release",
-                severity=RECOMMENDED,
-                ok=False,
-                explanation="It keeps working for Plex's database. Updating it adds health details and the newer "
-                "Plex database features.",
-                reason=f"Update its image to {PLEX_DB_IMAGE}:{AGENT_VERSION}.",
-                fix_where=FIX_ON_NODE,
-                docs_url=UPDATE_DOCS_URL,
-                help_label="How to update a node",
             )
         )
     return rows
@@ -573,9 +553,7 @@ def _plex_db(
                 severity=CRITICAL,
                 ok=False,
                 explanation="The node opens Plex's database on Plex's own machine.",
-                # An older release refuses the saved id every request names: the version row's advice, not its
-                # protocol number.
-                reason=no_id_reason(view.name) if view.legacy and node_uid else report.message,
+                reason=report.message,
                 fix_where=FIX_ON_NODE,
             )
         ]
@@ -669,7 +647,7 @@ def node_readiness(
     sections = [_section("node_connection", "Connection", _connection(details, app_version, app_build, node_uid))]
     usable = view.state not in (STATE_DISABLED, STATE_OFFLINE, STATE_CONNECTING, STATE_KEY_REFUSED, STATE_DUPLICATE)
     worker = protocol.ROLE_WORKER in view.roles or not view.roles
-    if usable and worker and not view.legacy:
+    if usable and worker:
         sections.append(_section("node_media_access", "Media access", _media_access(details)))
         sections.append(_section("node_workers", "Workers", _workers(details, worker_groups)))
     if usable and protocol.ROLE_PLEX_DB in view.roles:

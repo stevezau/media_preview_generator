@@ -116,19 +116,22 @@ class FakeSession:
         return self.post(url, headers=headers, timeout=timeout, **kwargs)
 
 
-def _envelope(result: dict, *, version: str = "1.0.0", protocols=(1,)) -> FakeResponse:
+def _envelope(result: dict, *, version: str = "1.3.0", protocols=(1,)) -> FakeResponse:
     return FakeResponse(
         200, {"ok": True, "agent": {"version": version, "protocols": list(protocols)}, "result": result}
     )
 
 
-def _refusal(error: dict, *, version: str = "1.0.0", protocols=(1,)) -> FakeResponse:
+def _refusal(error: dict, *, version: str = "1.3.0", protocols=(1,)) -> FakeResponse:
     return FakeResponse(409, {"ok": False, "agent": {"version": version, "protocols": list(protocols)}, "error": error})
 
 
 def _remote(*answers) -> tuple[RemotePlexDb, FakeSession]:
+    """A node that answered before (its version is known, so a request goes straight to its route)."""
     session = FakeSession(*answers)
-    return RemotePlexDb(URL, TOKEN, session=session), session
+    remote = RemotePlexDb(URL, TOKEN, session=session)
+    remote._client.version = plex_remote.MIN_AGENT_VERSION
+    return remote, session
 
 
 class TestCodec:
@@ -430,16 +433,16 @@ class TestOneClientForAJobsThreads:
     """Loudness and voice activity jobs call one client from many threads."""
 
     def test_an_answer_that_isnt_the_nodes_keeps_what_the_node_last_said(self):
-        node = _envelope({}, version="1.2.0")
+        node = _envelope({}, version="1.3.0")
         remote, session = _remote(
-            FakeResponse(200, {**json.loads(node.body), "agent": {"version": "1.2.0", "capabilities": ["x_v1"]}}),
+            FakeResponse(200, {**json.loads(node.body), "agent": {"version": "1.3.0", "capabilities": ["x_v1"]}}),
             FakeResponse(502, {}),
         )
         remote._client.ping(timeout=1)
         with pytest.raises(AgentError):
             remote._client.ping(timeout=1)
-        remote._client.require("x_v1", feature="x", needs="1.0.0")
-        assert remote._client.version == "1.2.0" and len(session.calls) == 2
+        assert remote.can("x_v1")
+        assert remote._client.version == "1.3.0" and len(session.calls) == 2
 
     def test_a_request_never_sends_one_addresss_key_to_another(self, monkeypatch):
         remote, session = _remote(_envelope({}))
@@ -484,8 +487,9 @@ class TestVersionSkew:
         ("version", "too_old"),
         [
             ("0.9.0", True),
-            ("1.0.0", False),
-            ("1.0.1", False),
+            ("1.2.3", True),
+            ("1.3.0", False),
+            ("1.3.1", False),
             ("2.0.0", False),
             ("", False),
             ("dev", False),
@@ -558,7 +562,7 @@ class TestVersionSkew:
         remote, _ = _remote(_envelope({"item": {"exists": True, "parts": []}}, version="0.3.0"))
         with pytest.raises(AgentError) as ei:
             remote.read_item(7, deadline=_deadline())
-        assert "0.3.0" in str(ei.value) and "1.0.0" in str(ei.value)
+        assert "0.3.0" in str(ei.value) and plex_remote.MIN_AGENT_VERSION in str(ei.value)
 
     def test_every_request_says_which_protocol_it_speaks(self):
         remote, session = _remote(_envelope({"item": {"exists": True, "parts": []}}))
@@ -573,11 +577,44 @@ class TestVersionSkew:
 
 
 _CAPABILITIES = ["loudness_v1", "library_health_v1"]
+_WRITE = WriteRequest(7, [PART], [INTRO], [], 1, [], (1,), frozenset(), False)
+_REMOVE = RemoveOwnRequest(7, [PART], frozenset({T.INTRO}), None)
+
+
+class TestANodeTooOldIsSentNothing:
+    @pytest.mark.parametrize(
+        "call",
+        [
+            pytest.param(lambda r: r.write_item(_WRITE, deadline=_deadline()), id="write"),
+            pytest.param(lambda r: r.remove_own_rows(_REMOVE, deadline=_deadline()), id="remove-own"),
+            pytest.param(lambda r: r.loudness("write", {}, deadline=_deadline()), id="loudness"),
+            pytest.param(lambda r: r.voice("write", {}, deadline=_deadline()), id="voice"),
+            pytest.param(lambda r: _library_health_rows(r), id="library-health"),
+        ],
+    )
+    def test_only_the_ping_goes_out_and_it_says_to_update_the_node(self, call):
+        session = FakeSession(_envelope({}, version="1.2.3"), _envelope({}, version="1.2.3"))
+        remote = RemotePlexDb(URL, TOKEN, session=session)
+
+        for _ in range(2):
+            with pytest.raises(AgentError) as ei:
+                call(remote)
+            assert str(ei.value).endswith("is version 1.2.3; this app needs 1.3.0 or newer. Update the node.")
+
+        assert [c["url"] for c in session.calls] == [f"{URL}/v1/ping"] * 2
+
+    def test_a_node_not_heard_from_yet_is_asked_once_and_then_takes_requests(self):
+        session = FakeSession(_envelope({}), _envelope({"exists": True}), _envelope({"exists": False}))
+        remote = RemotePlexDb(URL, TOKEN, session=session)
+
+        assert remote.item_exists(7, deadline=_deadline()) is True
+        assert remote.item_exists(8, deadline=_deadline()) is False
+        assert [c["url"].removeprefix(URL) for c in session.calls] == ["/v1/ping", "/v1/item/exists", "/v1/item/exists"]
 
 
 def _answer_of(size: int, result: dict) -> FakeResponse:
     """An agent's answer with ``result``, exactly ``size`` bytes long (padded with whitespace, which JSON allows)."""
-    agent = {"version": "1.2.0", "protocols": [1], "capabilities": _CAPABILITIES}
+    agent = {"version": "1.3.0", "protocols": [1], "capabilities": _CAPABILITIES}
     body = json.dumps({"ok": True, "agent": agent, "result": result}).encode()
     return FakeResponse(200, {}, body=body + b" " * (size - len(body)))
 
@@ -599,7 +636,7 @@ def _outcome(call, remote: RemotePlexDb) -> str:
 
 
 def _library_health_rows(remote: RemotePlexDb) -> dict:
-    return remote.library_health_rows([1], want_markers=False, want_chapters=False, deadline=_deadline(), needs="1")
+    return remote.library_health_rows([1], want_markers=False, want_chapters=False, deadline=_deadline())
 
 
 def test_what_a_node_can_do_goes_by_its_last_answer():
@@ -624,7 +661,7 @@ _SMALL_ANSWER_CALLS = [
     ),
     pytest.param(lambda r: r.item_exists(7, deadline=_deadline()), {"exists": True}, id="exists"),
     pytest.param(
-        lambda r: r.loudness("streams", {}, deadline=_deadline(), needs="1"),
+        lambda r: r.loudness("streams", {}, deadline=_deadline()),
         {"capability": "loudness_v1"},
         id="loudness",
     ),
@@ -638,42 +675,23 @@ class TestVoiceAndLoudnessShareTheirCall:
     def test_loudness_call_unchanged(self):
         remote, session = _remote(_answer_of(1000, {"capability": "loudness_v1", "streams": []}))
         remote._client.capabilities = ["loudness_v1"]
-        result = remote.loudness(
-            "streams", {"plex_paths": ["/a"], "pms_version": "1.43.4.1-x"}, deadline=_deadline(), needs="1.2.0"
-        )
+        result = remote.loudness("streams", {"plex_paths": ["/a"], "pms_version": "1.43.4.1-x"}, deadline=_deadline())
         assert result["streams"] == []
         call = session.calls[0]
         assert call["url"] == f"{URL}/v1/loudness/streams"
         assert call["json"]["plex_paths"] == ["/a"] and 0 < call["json"]["deadline_s"] <= 10
 
-    def test_loudness_for_a_plex_the_node_is_too_old_for_names_loudness(self):
-        remote, session = _remote()
-        remote._client.capabilities = ["loudness_v1"]
-        remote._client.version = "1.2.0"
-        with pytest.raises(PublishError) as ei:
-            remote.loudness("streams", {"pms_version": "1.43.6.1-x"}, deadline=_deadline(), needs="1.2.0")
-        assert str(ei.value).endswith(
-            "loudness analysis for Plex 1.43.6 needs version 1.2.1 or newer. Update the node."
-        )
-        assert session.calls == []
-
     def test_a_loudness_answer_without_its_capability_is_unreadable(self):
         remote, _ = _remote(_answer_of(1000, {"capability": "voice_v1"}))
         remote._client.capabilities = ["loudness_v1"]
         with pytest.raises(PublishError, match="sent an answer this app can't read"):
-            remote.loudness("streams", {}, deadline=_deadline(), needs="1.2.0")
+            remote.loudness("streams", {}, deadline=_deadline())
 
     def test_voice_goes_to_its_own_route_and_capability(self):
         remote, session = _remote(_answer_of(1000, {"capability": "voice_v1", "part_ids": []}))
         remote._client.capabilities = ["voice_v1"]
-        assert remote.voice("blob_ids", {}, deadline=_deadline(), needs="1.3.0")["part_ids"] == []
+        assert remote.voice("blob_ids", {}, deadline=_deadline())["part_ids"] == []
         assert session.calls[0]["url"] == f"{URL}/v1/voice/blob_ids"
-
-    def test_voice_with_a_loudness_only_node_says_update_to_1_3_0(self):
-        remote, session = _remote(_envelope({}, version="1.2.3"))
-        remote._client.capabilities = ["loudness_v1"]
-        with pytest.raises(PublishError, match="voice activity needs version 1.3.0 or newer"):
-            remote.voice("parts", {}, deadline=_deadline(), needs="1.3.0")
 
 
 class TestANodesFailureRaisesWhatALocalDatabaseDoes:
@@ -695,13 +713,11 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
         [
             (lambda r: r.read_item(7, deadline=_deadline()), "Markers wait here until it answers again"),
             (
-                lambda r: r.loudness("streams", {}, deadline=_deadline(), needs="1.2.0"),
+                lambda r: r.loudness("streams", {}, deadline=_deadline()),
                 "Loudness waits until it answers again",
             ),
             (
-                lambda r: r.library_health_rows(
-                    [1], want_markers=True, want_chapters=False, deadline=_deadline(), needs="1.2.0"
-                ),
+                lambda r: r.library_health_rows([1], want_markers=True, want_chapters=False, deadline=_deadline()),
                 "Library Health counts these once it answers again",
             ),
         ],
@@ -723,6 +739,7 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
 
     def test_an_unreachable_agent_is_a_capability_answer_with_the_wait_here_wording(self):
         remote, _ = _remote(requests.ConnectionError("connection refused"))
+        remote._client.version = ""  # not heard from yet
         report = remote.file_checks(deadline=_deadline())
         assert report.state is Capability.AGENT_UNAVAILABLE
         assert "Can't reach the Plex database node" in report.message and "nothing is lost" in report.message
@@ -827,7 +844,7 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
         with pytest.raises(AgentError, match="too large"):
             _library_health_rows(_answering(_answer_of(2 * 1024 * 1024 + 1, rows)))
 
-    ROWS_HEAD = b'{"ok":true,"agent":{"version":"1.2.0","protocols":[1]},"result":{"rows":{"parts":['
+    ROWS_HEAD = b'{"ok":true,"agent":{"version":"1.3.0","protocols":[1]},"result":{"rows":{"parts":['
     ROWS_TAIL = b']},"capability":"library_health_v1"}}'
 
     @pytest.mark.parametrize(
@@ -880,9 +897,7 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
             (lambda r: r.node_machine_identifier(timeout=1.0), 0.5 + 1.0),
             # Library Health's own: its wait for the database, then ROWS_ANSWER_S for the read and the sending.
             (
-                lambda r: r.library_health_rows(
-                    [1], want_markers=False, want_chapters=False, deadline=_deadline(0.5), needs="1"
-                ),
+                lambda r: r.library_health_rows([1], want_markers=False, want_chapters=False, deadline=_deadline(0.5)),
                 0.5 + 1.5,
             ),
         ],
@@ -894,7 +909,7 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
         monkeypatch.setattr(plex_remote, "CONNECT_TIMEOUT_S", 0.5)
         monkeypatch.setattr(plex_remote, "ANSWER_GRACE_S", 0.5)
         monkeypatch.setattr(plex_remote, "ROWS_ANSWER_S", 1.5)
-        agent = {"version": "1.2.0", "protocols": [1], "capabilities": _CAPABILITIES}
+        agent = {"version": "1.3.0", "protocols": [1], "capabilities": _CAPABILITIES}
         body = json.dumps({"ok": True, "agent": agent, "result": {}}).encode()
         with dripping_server(body, drip_s=60, gap_s=0.05) as url:
             session = requests.Session()
@@ -924,7 +939,7 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
         for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-        agent = {"version": "1.2.0", "protocols": [1], "capabilities": _CAPABILITIES}
+        agent = {"version": "1.3.0", "protocols": [1], "capabilities": _CAPABILITIES}
         body = json.dumps({"ok": True, "agent": agent, "result": {}}).encode()
         with headers_dripping_server(body, drip_s=10, gap_s=0.05) as url:
             remote = RemotePlexDb(url, TOKEN)
@@ -940,7 +955,7 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
         # The default deadline counted from the request, so an answer whose headers took 0.9 s had 0.6 s for its body.
         # Here the body ends about 0.9 s after 0.9 s of headers: past a 1.5 s deadline counted from the request.
         monkeypatch.setattr(plex_remote, "CONNECT_TIMEOUT_S", 0.5)
-        agent = {"version": "1.2.0", "protocols": [1], "capabilities": _CAPABILITIES}
+        agent = {"version": "1.3.0", "protocols": [1], "capabilities": _CAPABILITIES}
         body = json.dumps({"ok": True, "agent": agent, "result": {"machine_identifier": "m1"}}).encode()
         pieces = [b" ", b" ", b" ", body]
         session = requests.Session()
@@ -1098,6 +1113,7 @@ class TestTheNodesSavedId:
         session = FakeSession(*answers)
         told: list = []
         remote = RemotePlexDb(URL, TOKEN, session=session, node_uid=lambda: uid, wrong_node=lambda: told.append(1))
+        remote._client.version = plex_remote.MIN_AGENT_VERSION
         return remote, session, told
 
     @staticmethod
@@ -1119,7 +1135,7 @@ class TestTheNodesSavedId:
         assert headers[plex_remote.PROTOCOL_HEADER] == str(plex_remote.AGENT_PROTOCOL)
 
     def test_another_machine_at_the_address_is_a_wait_and_a_recheck_never_a_failed_write(self):
-        wrong = _refusal({"kind": KIND_WRONG_NODE, "message": "another id"}, version="1.2.0", protocols=(1, 2))
+        wrong = _refusal({"kind": KIND_WRONG_NODE, "message": "another id"}, version="1.3.0", protocols=(1, 2))
         remote, _, told = self._remote(wrong)
         with pytest.raises(plex_remote.AgentUnreachableError) as ei:
             remote.write_item(self._write(), deadline=_deadline())
@@ -1131,7 +1147,7 @@ class TestTheNodesSavedId:
 
     def test_a_node_from_before_the_check_refuses_the_request_and_is_to_be_updated(self):
         # Its guard refuses protocol 2 before anything runs; the app says which side to update.
-        older = FakeResponse(409, {"agent": {"version": "1.2.0", "protocols": [1]}, "error": {"kind": "protocol"}})
+        older = FakeResponse(409, {"agent": {"version": "1.3.0", "protocols": [1]}, "error": {"kind": "protocol"}})
         remote, _, told = self._remote(older)
         with pytest.raises(AgentError) as ei:
             remote.write_item(self._write(), deadline=_deadline())
@@ -1148,7 +1164,7 @@ class TestTheNodesSavedId:
         said = "The node's id (X-MPG-Node-Uid) didn't arrive with this request, so this node ran nothing."
         stripped = _refusal(
             {"kind": "protocol", "message": said, "state": Capability.AGENT_UNAVAILABLE.value},
-            version="1.2.0",
+            version="1.3.0",
             protocols=(1, 2),
         )
         remote, _, told = self._remote(stripped)
@@ -1164,6 +1180,7 @@ class TestTheNodesSavedId:
         uids = iter(["uid-a", ""])
         session = FakeSession(_envelope({"exists": True}, protocols=(1, 2)), _envelope({"exists": True}))
         remote = RemotePlexDb(URL, TOKEN, session=session, node_uid=lambda: next(uids))
+        remote._client.version = plex_remote.MIN_AGENT_VERSION
         remote.item_exists(7, deadline=_deadline())
         remote.item_exists(7, deadline=_deadline())  # the key typed again cleared the saved id
         assert [c["headers"].get(NODE_UID_HEADER) for c in session.calls] == ["uid-a", None]
@@ -1173,8 +1190,8 @@ class TestARefusalCallsTheNodeByItsName:
     """A refusal in the job log and Setup Health names the node as the Nodes page does. The address stays only where
     checking it is the fix."""
 
-    WRONG_NODE = _refusal({"kind": KIND_WRONG_NODE, "message": "another id"}, version="1.2.0", protocols=(1, 2))
-    OLDER = FakeResponse(409, {"agent": {"version": "1.2.0", "protocols": [1]}, "error": {"kind": "protocol"}})
+    WRONG_NODE = _refusal({"kind": KIND_WRONG_NODE, "message": "another id"}, version="1.3.0", protocols=(1, 2))
+    OLDER = FakeResponse(409, {"agent": {"version": "1.3.0", "protocols": [1]}, "error": {"kind": "protocol"}})
 
     @pytest.mark.parametrize(
         ("answer", "named", "unnamed"),
@@ -1198,9 +1215,9 @@ class TestARefusalCallsTheNodeByItsName:
             ),
             (
                 OLDER,
-                "The Plex database node plex-box is version 1.2.0; it speaks protocol 1 and this app needs 2. "
+                "The Plex database node plex-box is version 1.3.0; it speaks protocol 1 and this app needs 2. "
                 "Update the node.",
-                f"The Plex database node at {URL} is version 1.2.0; it speaks protocol 1 and this app needs 2. "
+                f"The Plex database node at {URL} is version 1.3.0; it speaks protocol 1 and this app needs 2. "
                 "Update the node.",
             ),
             (
@@ -1223,6 +1240,7 @@ class TestARefusalCallsTheNodeByItsName:
         if isinstance(answer, FakeResponse):
             answer = answer.unread()
         remote = RemotePlexDb(URL, TOKEN, name=name, session=FakeSession(answer), node_uid=lambda: "uid-a")
+        remote._client.version = plex_remote.MIN_AGENT_VERSION
 
         with pytest.raises(PublishError) as ei:
             remote.item_exists(7, deadline=_deadline())
@@ -1732,16 +1750,6 @@ class TestRemoveOwnRows:
         assert session.calls[0]["url"].endswith("/v1/item/remove-own")
         assert session.calls[0]["json"]["remove"] == plex_remote.remove_request_to_json(self.REQUEST)
 
-    def test_an_old_node_is_told_to_update_and_is_sent_nothing(self):
-        remote, session = _remote(_envelope({"machine_identifier": "m1"}, version="1.2.2"))
-
-        with pytest.raises(AgentError) as ei:
-            remote.remove_own_rows(self.REQUEST, deadline=_deadline())
-
-        assert str(ei.value) == "Update the Plex database node to 1.2.3 to remove Plex's markers."
-        assert ei.value.state is Capability.PLUGIN_OUTDATED
-        assert [c["url"].rsplit("/", 1)[-1] for c in session.calls] == ["ping"]
-
     def test_an_answer_without_the_removed_list_is_unreadable(self):
         remote, _ = _remote(_envelope({}))
         remote._client.capabilities = ["remove_own_markers"]
@@ -1750,7 +1758,7 @@ class TestRemoveOwnRows:
 
     def test_the_publisher_goes_through_the_node(self):
         def answer(result):
-            agent = {"version": "1.2.3", "protocols": [1], "capabilities": ["remove_own_markers"]}
+            agent = {"version": "1.3.0", "protocols": [1], "capabilities": ["remove_own_markers"]}
             return FakeResponse(200, {"ok": True, "agent": agent, "result": result})
 
         remote, session = _remote(

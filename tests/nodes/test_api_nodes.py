@@ -36,7 +36,6 @@ NODE_ROW_KEYS = {
     "reason",
     "version",
     "roles",
-    "legacy",
     "platform",
     "gpus",
     "cpu",
@@ -117,12 +116,12 @@ def nodes(client, monkeypatch):
         return fakes.setdefault(url, FakeNode())
 
     monkeypatch.setattr(api_nodes, "make_client", lambda url, key: fake(url))
-    monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("connected", "1.2.0"))
+    monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("connected", "1.3.0"))
     monkeypatch.setattr(api_nodes, "app_version", lambda: APP_VERSION)
     reg.set_registry(
         reg.NodeRegistry(
             client_factory=lambda record: fake(record["url"]),
-            legacy_ping=lambda url, key: ("connected", "1.2.0"),
+            legacy_ping=lambda url, key: ("connected", "1.3.0"),
             quick_access=lambda client, mappings: True,
             app_version=lambda: APP_VERSION,
             attempt_gap_s=0.0,
@@ -194,7 +193,6 @@ class TestListAndProbe:
         assert resp.status_code == 200 and body["ok"] is True
         assert body["info"] == {
             "node": {"id": "uid-1", "name": "nuc", "version": APP_VERSION, "roles": ["worker"]},
-            "legacy": False,
             "platform": {"os": "Linux", "arch": "x86_64", "python": "3.12"},
             "worker": {
                 "gpus": [GPU],
@@ -233,10 +231,10 @@ class TestListAndProbe:
         answer = _info(version="0.0.0.dev0")
         answer["node"]["roles"] = ["plex_db"]
         del answer["worker"]
-        answer["agent"] = {"version": "1.2.0", "protocols": [1], "capabilities": []}
+        answer["agent"] = {"version": "1.3.0", "protocols": [1], "capabilities": []}
         nodes("http://nuc:9494").info_answer = answer
         info = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()["info"]
-        assert info["node"]["version"] == "1.2.0"
+        assert info["node"]["version"] == "1.3.0"
 
     def test_probe_suggests_one_row_per_library_folder(self, client, nodes, tmp_path):
         movies = _library(tmp_path)
@@ -367,17 +365,18 @@ class TestListAndProbe:
         resp = client.get("/v1/info")
         assert resp.headers["X-MPG-App-Instance"] == client.application.config["APP_INSTANCE_ID"]
 
-    def test_probe_of_an_old_helper(self, client, nodes):
+    def test_probe_of_an_old_helper_says_to_update_it(self, client, nodes, monkeypatch):
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("incompatible", "1.1.2"))
         nodes("http://nuc:9494").info_answer = NodeProtocolError("404")
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
-        assert body["ok"] is True
-        info = body["info"]
-        assert (info["legacy"], info["node"], info["worker"]) == (
-            True,
-            {"id": None, "name": "", "version": "1.2.0", "roles": ["plex_db"]},
-            None,
-        )
-        assert (info["version_match"], info["already_added"]) == (None, None)
+        assert body == {
+            "ok": False,
+            "error": {
+                "kind": "protocol",
+                "message": "This Plex database node is version 1.1.2; this app needs 1.3.0 or newer. Update the node.",
+                "node_version": "1.1.2",
+            },
+        }
 
     def test_probe_refuses_a_bad_address(self, client, nodes):
         resp = client.post("/api/nodes/probe", json={"url": "ftp://x", "key": "k"})
@@ -694,7 +693,7 @@ class TestRowState:
         node_id = _add(client).get_json()["id"]
         row = _checked(client, node_id)
         assert row["state"] == "ready" and row["checking"] is False
-        assert (row["version"], row["roles"], row["legacy"], row["busy"]) == (APP_VERSION, ["worker"], False, 2)
+        assert (row["version"], row["roles"], row["busy"]) == (APP_VERSION, ["worker"], 2)
         assert row["cpu"] == {"cores": 8, "load1": 0.25, "ram_total": 16, "ram_available": 9}
         assert row["platform"] == {"os": "Linux", "arch": "x86_64", "python": "3.12"}
         assert row["gpus"] == [{"type": "NVIDIA", "device": "cuda:0", "name": "RTX", "status": "ok", "error": ""}]
@@ -1087,7 +1086,7 @@ class TestHealthAndLog:
 
         def other_machine(session, url, *, headers, **kwargs):
             # Its own database is fine; work that names another node's id, it refuses.
-            agent = {"version": "1.2.0", "protocols": [1, 2]}
+            agent = {"version": "1.3.0", "protocols": [1, 2]}
             if headers.get(NODE_UID_HEADER, "uid-2") != "uid-2":
                 status, body = 409, {"ok": False, "agent": agent, "error": {"kind": KIND_WRONG_NODE}}
             else:
@@ -1097,6 +1096,7 @@ class TestHealthAndLog:
 
         monkeypatch.setattr(readiness, "_last_reports", {})
         monkeypatch.setattr("requests.Session.post", other_machine)
+        monkeypatch.setattr("requests.Session.get", other_machine)
         nodes("http://nuc:9494").info_answer["node"]["roles"] = ["plex_db"]
         node_id = _add(client).get_json()["id"]
         _checked(client, node_id)
@@ -1201,7 +1201,7 @@ class TestHealthAndLog:
         nodes("http://nuc:9494").info_answer = NodeProtocolError(refusal)
         nodes("http://nuc:9494").log_answer = NodeProtocolError(refusal)
         node_id = _add(client).get_json()["id"]
-        assert _checked(client, node_id)["legacy"] is True
+        assert _checked(client, node_id)["state"] == "update_needed"
         resp = client.get(f"/api/nodes/{node_id}/log")
         assert resp.status_code == 200
         assert resp.get_json() == {
@@ -1222,7 +1222,7 @@ class TestHealthAndLog:
         """Only a node the check found to be an older Plex helper is called one: a worker node whose address now
         answers with a web page (or this app) read "This Plex database node is an older release"."""
         node_id = _add(client).get_json()["id"]
-        assert _checked(client, node_id)["legacy"] is False
+        assert _checked(client, node_id)["state"] == "ready"
         nodes("http://nuc:9494").log_answer = refusal
         resp = client.get(f"/api/nodes/{node_id}/log")
         assert resp.status_code == 502

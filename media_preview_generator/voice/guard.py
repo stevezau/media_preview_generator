@@ -49,7 +49,6 @@ if TYPE_CHECKING:
     from ..servers.base import ServerConfig
 
 # The Plex database node version that first ran voice activity.
-VOICE_AGENT_VERSION = "1.3.0"
 UNREADABLE = "The Plex database node sent a voice activity answer this app can't read"
 
 
@@ -153,7 +152,7 @@ class RemoteVoiceDb(RemoteNodeDb):
     UNREADABLE = UNREADABLE
 
     def _node(self, operation: str, body: dict, *, deadline: float) -> dict:
-        return self._remote.voice(operation, body, deadline=deadline, needs=VOICE_AGENT_VERSION)
+        return self._remote.voice(operation, body, deadline=deadline)
 
     def read_parts(self, plex_paths: list[str], *, deadline: float) -> list[VoicePart]:
         """``plex_db.read_parts``, run on the node."""

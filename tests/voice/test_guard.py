@@ -234,19 +234,6 @@ def _remote(session, *, capabilities=(), version=None):
     return RemoteVoiceDb(server, remote, server_name="Plex A"), session
 
 
-def test_remote_old_node_says_update_to_1_3_0():
-    ping = MagicMock(side_effect=lambda **_: None)
-    db, session = _remote(_Session(), version="1.2.3")
-    db._remote._client.ping = ping
-    report = db.file_checks(deadline=time.monotonic() + 5)
-    assert report.state is Capability.PLUGIN_OUTDATED
-    assert "voice activity needs version 1.3.0 or newer. Update the node." in report.message
-    with pytest.raises(PublishError, match="voice activity needs version 1.3.0 or newer") as caught:
-        db.read_parts([FILE], deadline=time.monotonic() + 5)
-    assert caught.value.state is Capability.PLUGIN_OUTDATED
-    assert session.posted == []
-
-
 def test_remote_unreachable_is_waiting():
     import requests
 
