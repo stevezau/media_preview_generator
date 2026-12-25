@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from media_preview_generator.job_kinds import JOB_KINDS, LEDGER_KINDS
 from media_preview_generator.web import jobs
 
 
@@ -128,8 +129,9 @@ def test_job_history_cleanup_removes_loudness_ledger_and_sidecars(manager):
     assert all(not path.exists() for path in paths)
 
 
-@pytest.mark.parametrize(("kind", "name"), [("loudness", "loudness"), ("voice", "voice activity")])
-def test_revival_keeps_saved_counts_and_deadline_until_validation(manager, kind, name):
+@pytest.mark.parametrize("kind", sorted(LEDGER_KINDS))
+def test_revival_keeps_saved_counts_and_deadline_until_validation(manager, kind):
+    name = "voice activity" if kind == "voice" else kind
     job = manager.create_job(kind=kind, config={"pause_reasons": ["manual"]})
     job.paused = True
     job.started_at = (datetime.now(UTC) - timedelta(days=2)).isoformat()
@@ -158,7 +160,7 @@ def test_revival_keeps_saved_counts_and_deadline_until_validation(manager, kind,
     assert job.paused and job.config["pause_reasons"] == ["manual"]
 
 
-@pytest.mark.parametrize("kind", ["previews", "intro_credits"])
+@pytest.mark.parametrize("kind", [kind for kind in JOB_KINDS if kind not in LEDGER_KINDS])
 def test_revival_of_an_unparked_job_without_a_ledger_starts_its_progress_again(manager, kind):
     job = manager.create_job(kind=kind)
     job.progress = jobs.JobProgress(percent=50, processed_items=1, total_items=2)
