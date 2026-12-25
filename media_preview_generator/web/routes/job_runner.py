@@ -664,6 +664,31 @@ def _is_force_fire_now_set(job_manager, job_id: str) -> bool:
     return bool((job.config or {}).get("force_fire_now"))
 
 
+def _job_retry_budget(job_config: dict, settings) -> tuple[int, int]:
+    """How many retries a preview job may make, and the base delay between them.
+
+    Webhook and retry jobs carry both in their config. Scheduled, manual and Recently added jobs don't, and use the
+    global retry policy, so a count of 0 in Settings turns retries off for every job.
+
+    Args:
+        job_config: The job's stored config.
+        settings: The settings manager.
+
+    Returns:
+        ``(retry_count, retry_delay_seconds)``.
+    """
+    from ...processing.retry_queue import retry_policy
+
+    count, delay = retry_policy(settings)
+    own_count = job_config.get("webhook_retry_count")
+    if own_count is not None:
+        count = max(0, int(own_count))
+    own_delay = job_config.get("webhook_retry_delay")
+    if own_delay is not None:
+        delay = max(10, min(300, int(own_delay)))
+    return count, delay
+
+
 def _preview_retry_deadline(config: dict, now: datetime) -> datetime:
     """Return the saved retry deadline so a restart does not renew the backoff.
 
@@ -1567,37 +1592,9 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     is_retry = job_config.get("is_retry", False)
                     retry_attempt = int(job_config.get("retry_attempt", 0))
                     max_retries = int(job_config.get("max_retries", 0))
-                    # Webhook jobs inject ``webhook_retry_count`` into their
-                    # config at creation time; scheduled scans, manual
-                    # reruns, and recently-added scans don't. Pre-2026-05-13
-                    # the per-file retry queue handled PENDING_REGISTRATION
-                    # for ALL job types regardless of config — it was a
-                    # separate mechanism. Post-refactor everything routes
-                    # through the per-job retry path, so we must apply the
-                    # same "implicit" retry budget here: fall back to the
-                    # global setting when the job config doesn't carry one.
-                    # A user who has explicitly set webhook_retry_count=0
-                    # in settings still gets 0 retries everywhere.
-                    _cfg_retry_count = job_config.get("webhook_retry_count")
-                    if _cfg_retry_count is None:
-                        from ...processing.retry_queue import DEFAULT_RETRY_COUNT
+                    from ..settings_manager import get_settings_manager
 
-                        try:
-                            from ..settings_manager import get_settings_manager as _gsm
-
-                            _cfg_retry_count = _gsm().get("webhook_retry_count", DEFAULT_RETRY_COUNT)
-                        except Exception:
-                            _cfg_retry_count = DEFAULT_RETRY_COUNT
-                    retry_count = max(0, int(_cfg_retry_count))
-                    _cfg_retry_delay = job_config.get("webhook_retry_delay")
-                    if _cfg_retry_delay is None:
-                        try:
-                            from ..settings_manager import get_settings_manager as _gsm2
-
-                            _cfg_retry_delay = _gsm2().get("webhook_retry_delay", 30)
-                        except Exception:
-                            _cfg_retry_delay = 30
-                    retry_delay_sec = max(10, min(300, int(_cfg_retry_delay)))
+                    retry_count, retry_delay_sec = _job_retry_budget(job_config, get_settings_manager())
                     effective_max = max_retries or retry_count
 
                     # Collect every path that needs a retry — across all three
