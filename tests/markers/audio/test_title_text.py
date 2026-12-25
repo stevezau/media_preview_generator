@@ -43,8 +43,11 @@ class TestReadOpening:
             assert detect_boxes(np.zeros((2, 360, 640), dtype=np.uint8)) == [(), ()]
             if gpu in fail_on:
                 raise frames.GpuDecodeError("no NVDEC")
+            return [(4.0, 0, 0.0, ()), (4.5, 1, 0.0, ())]
 
         monkeypatch.setattr(frames, "decode_rows", decode_rows)
+        if not isinstance(frames.container_start_s, MagicMock):
+            monkeypatch.setattr(frames, "container_start_s", MagicMock(return_value=0.007))
         self.pool = MagicMock()
         self.pool.read_text.side_effect = lambda planes, **_how: [["Top Gear"]] * len(planes)
         monkeypatch.setattr(textdet_helper, "get_textdet_pool", lambda: self.pool)
@@ -52,8 +55,9 @@ class TestReadOpening:
         return words, calls
 
     def test_the_opening_and_2_s_past_it_are_read_twice_a_second(self, monkeypatch):
-        words, (call,) = self._read(monkeypatch, gpu="NVIDIA", gpu_device_path="cuda:0", ffmpeg_threads=3)
-        assert words == [["Top Gear"]] * 2
+        read, (call,) = self._read(monkeypatch, gpu="NVIDIA", gpu_device_path="cuda:0", ffmpeg_threads=3)
+        assert read == ([["Top Gear"]] * 2, [4.0, 4.5])  # the frames' own times: this video starts 4 s late
+        assert call["start_time_s"] == 0.007
         assert (call["path"], call["ffmpeg"], call["start_s"], call["length_s"]) == (PATH, "/ff", 0.0, 16.5)
         assert (call["fps"], call["scale"], call["keyframes_only"]) == (2, 2, False)
         assert (call["gpu"], call["gpu_device_path"], call["ffmpeg_threads"]) == ("NVIDIA", "cuda:0", 3)
@@ -64,7 +68,7 @@ class TestReadOpening:
 
     def test_a_failed_gpu_decode_is_read_again_on_the_cpu(self, monkeypatch):
         told = []
-        words, calls = self._read(
+        read, calls = self._read(
             monkeypatch, ("NVIDIA",), gpu="NVIDIA", gpu_device_path="cuda:0", ffmpeg_threads=3,
             fallback_callback=told.append,
         )  # fmt: skip
@@ -72,7 +76,7 @@ class TestReadOpening:
             ("NVIDIA", "cuda:0", 3),
             (None, None, None),
         ]
-        assert words == [["Top Gear"]] * 2  # not the failed decode's frames as well
+        assert read.words == [["Top Gear"]] * 2  # not the failed decode's frames as well
         assert len(told) == 1 and "no NVDEC" in told[0]
 
     @pytest.mark.parametrize("gpu_worker", [True, False])
@@ -98,27 +102,26 @@ class TestReadOpening:
         assert [level for level, _message in logged] == ["WARNING", "DEBUG"]
         assert "NVIDIA cuda:0" in logged[0][1] and "no NVDEC" in logged[0][1]
 
-    def test_the_worker_row_counts_from_the_containers_first_timestamp(self, monkeypatch):
-        # A recording can start at 30000 s: counted from 0.0 the row would read 100 % at the first report.
+    def test_times_count_from_the_containers_first_timestamp(self, monkeypatch):
+        # A recording can start at 30000 s: counted from 0.0 its frames would be 30000 s out.
         probe = MagicMock(return_value=30000.0)
         monkeypatch.setattr(frames, "container_start_s", probe)
-        _words, (call,) = self._read(monkeypatch, gpu=None, gpu_device_path=None, progress_callback=MagicMock())
+        _read, (call,) = self._read(monkeypatch, gpu=None, gpu_device_path=None)
         assert call["start_time_s"] == 30000.0
         assert probe.call_args.args == (PATH, "/ff")
 
-    def test_a_start_time_that_cant_be_read_costs_only_the_rows_progress(self, monkeypatch):
+    def test_a_start_time_that_cant_be_read_leaves_the_frames_counted(self, monkeypatch):
         monkeypatch.setattr(frames, "container_start_s", MagicMock(side_effect=frames.FrameDecodeError("no probe")))
-        words, (call,) = self._read(monkeypatch, gpu=None, gpu_device_path=None, progress_callback=MagicMock())
-        assert words == [["Top Gear"]] * 2 and call["start_time_s"] == 0.0
-
-    def test_without_a_worker_row_the_file_isnt_probed(self, monkeypatch):
-        probe = MagicMock(side_effect=AssertionError)
-        monkeypatch.setattr(frames, "container_start_s", probe)
-        _words, (call,) = self._read(monkeypatch, gpu=None, gpu_device_path=None)
-        assert call["start_time_s"] == 0.0
+        read, (call,) = self._read(monkeypatch, gpu=None, gpu_device_path=None)
+        assert read == ([["Top Gear"]] * 2, None) and call["start_time_s"] == 0.0
 
 
 class TestNameShownAt:
+    def test_a_frames_own_time_is_used_when_the_read_gave_it(self):
+        words = [[], ["Top Gear"]]
+        assert title_text.name_shown_at(words, PATH, start_s=2.0).alone == [2.5]
+        assert title_text.name_shown_at(words, PATH, start_s=2.0, times=[4.0, 4.5]).alone == [4.5]
+
     @pytest.mark.parametrize(
         ("words", "shown"),
         [
@@ -469,7 +472,8 @@ class TestTheDetector:
         monkeypatch.setattr(other, "read_opening", MagicMock(side_effect=AssertionError))
         monkeypatch.setattr(
             reader, "read_opening",
-            lambda path, end_s, **how: asked.append((end_s, how["start_s"], how["ffmpeg"])) or [[], ["Top Gear"]],
+            lambda path, end_s, **how: asked.append((end_s, how["start_s"], how["ffmpeg"]))
+            or title_text.FramesRead([[], ["Top Gear"]]),
         )  # fmt: skip
         with placed_on(Placement("n1", "NAS")) if on_node else contextlib.nullcontext():
             shown = title_text.look_for_name(
@@ -494,7 +498,10 @@ class TestTheDetector:
     def test_a_remote_worker_reads_on_its_node(self, store, episodes, monkeypatch):
         asked = []
         monkeypatch.setattr(
-            remote_ops, "read_opening", lambda path, end_s, **how: asked.append((path, how["gpu_worker"])) or [["Top Gear"]]
+            remote_ops,
+            "read_opening",
+            lambda path, end_s, **how: asked.append((path, how["gpu_worker"]))
+            or title_text.FramesRead([["Top Gear"]]),
         )  # fmt: skip
         monkeypatch.setattr(remote_ops, "compute_fingerprint", lambda path, *_a, **_k: _points(14.0)(path))
         rec = self._stored(store, episodes)

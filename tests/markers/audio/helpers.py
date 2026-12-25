@@ -127,7 +127,7 @@ class Audio:
     def _read_opening(self, path, end_s, **kwargs):
         self.read.append((path, end_s, kwargs))
         length_s = end_s + season.title_text.PAST_END_S - kwargs.get("start_s", 0.0)
-        return self.words(path)[: round(length_s * season.title_text.FPS) + 1]
+        return season.title_text.FramesRead(self.words(path)[: round(length_s * season.title_text.FPS) + 1])
 
     def compute(self, path, duration_ms, *, ffmpeg, cancel_check=None, retime=None, pause_check=None,
                 ffmpeg_threads=None, progress=None, span_s=None):  # fmt: skip

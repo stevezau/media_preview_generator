@@ -398,7 +398,8 @@ def _counted_credits_task(*, on_cpu_worker: bool) -> Iterator[None]:
 
 
 def intro_title_text(ctx: TaskContext, node_path: str, params: dict) -> dict:
-    """``read_opening`` on the task's device with this node's own text-detection pool: the words on each frame."""
+    """``read_opening`` on the task's device with this node's own text-detection pool: the words on each frame, and
+    each frame's time."""
     from ...markers.audio import title_text
     from ...markers.credits import frames
     from ...markers.credits.textdet_helper import (
@@ -413,7 +414,7 @@ def intro_title_text(ctx: TaskContext, node_path: str, params: dict) -> dict:
     gpu_worker = bool(params.get("gpu_worker"))
     with _counted_credits_task(on_cpu_worker=not gpu_worker):
         try:
-            words = title_text.read_opening(
+            read = title_text.read_opening(
                 node_path,
                 float(params["end_s"]),
                 ffmpeg=ffmpeg_binary(),
@@ -434,7 +435,7 @@ def intro_title_text(ctx: TaskContext, node_path: str, params: dict) -> dict:
             TextDetUnavailableError,
         ) as exc:
             raise _op_error(ctx, exc) from exc
-    return {"words": words}
+    return {"words": read.words, "times": read.times}
 
 
 def credits_find(ctx: TaskContext, node_path: str, params: dict) -> dict:
