@@ -1166,9 +1166,9 @@ class TestGenerateImages:
             # Track only the img*.jpg pattern calls
             if "img*.jpg" in pattern:
                 img_call_count["count"] += 1
-                if img_call_count["count"] == 1:
-                    return []  # after initial attempts
-                if img_call_count["count"] == 2:
+                if img_call_count["count"] <= 2:
+                    return []  # the failed fast pass, then the failed full decode
+                if img_call_count["count"] == 3:
                     return [img1]  # after DV-safe attempt
                 # rename stage: provide actual image filename
                 return [img1]
@@ -1328,9 +1328,9 @@ class TestGenerateImages:
         def glob_side_effect(pattern):
             if "img*.jpg" in pattern:
                 img_call_count["count"] += 1
-                if img_call_count["count"] == 1:
+                if img_call_count["count"] <= 2:
                     return []
-                if img_call_count["count"] == 2:
+                if img_call_count["count"] == 3:
                     return [img1]
                 return [img1]
             if pattern.endswith("*.jpg"):
@@ -2135,6 +2135,29 @@ class TestProactiveDVSkip:
         assert "hwupload" in vf
         assert "zscale" not in vf
 
+    @pytest.mark.parametrize(
+        "vulkan",
+        [
+            VulkanProbeResult(device=None, is_software=False),
+            VulkanProbeResult(device="llvmpipe", is_software=True),
+            VulkanProbeResult(device=None, is_software=False, failure="gave no answer"),
+        ],
+        ids=["no-vulkan", "software-vulkan", "unfinished-check"],
+    )
+    def test_intel_opencl_needs_no_vulkan(self, temp_dir, mock_config, vulkan):
+        """The Intel path is VAAPI decode and tonemap_opencl: it opens no Vulkan device."""
+        args = self._run_generate(
+            "Dolby Vision",
+            "/test/dv_profile5.mkv",
+            temp_dir,
+            mock_config,
+            gpu="INTEL",
+            gpu_device_path="/dev/dri/renderD128",
+            vulkan_device_info=vulkan,
+        )
+
+        assert "tonemap_opencl" in args[args.index("-vf") + 1]
+
     def test_generate_images_dv_profile5_cpu_skips_hwaccel(
         self,
         temp_dir,
@@ -2544,14 +2567,14 @@ class TestDV5NvidiaTonemapCuda:
             f"Using {tone_mapper} tone mapping."
         ]
 
-    @pytest.mark.parametrize(
-        ("gpu", "device"), [("INTEL", "/dev/dri/renderD128"), ("AMD", "/dev/dri/renderD129")], ids=["intel", "amd"]
-    )
-    def test_other_gpus_still_warn_without_vulkan_when_ffmpeg_has_tonemap_cuda(
-        self, temp_dir, mock_config, gpu, device
-    ):
+    def test_an_amd_gpu_still_warns_without_vulkan_when_ffmpeg_has_tonemap_cuda(self, temp_dir, mock_config):
         _, runs, messages, _ = self._run(
-            temp_dir, mock_config, gpu=gpu, device=device, vulkan=self._NO_VULKAN, tonemap_cuda=True
+            temp_dir,
+            mock_config,
+            gpu="AMD",
+            device="/dev/dri/renderD129",
+            vulkan=self._NO_VULKAN,
+            tonemap_cuda=True,
         )
 
         assert "-init_hw_device" not in runs[0][0]
@@ -2692,6 +2715,46 @@ class TestDV5NvidiaTonemapCuda:
             )
             for m in messages
         )
+
+    def test_a_failed_opencl_run_without_hardware_vulkan_skips_libplacebo(self, temp_dir, mock_config):
+        """libplacebo on a software rasteriser exits 0 with green thumbnails."""
+        _, runs, messages, _ = self._run(
+            temp_dir,
+            mock_config,
+            gpu="INTEL",
+            device="/dev/dri/renderD128",
+            vulkan=VulkanProbeResult(device="llvmpipe", is_software=True),
+            tonemap_cuda=False,
+            returncodes=(1, 0),
+        )
+
+        filters = [self._after(args, "-vf") for args, _ in runs]
+        assert filters[0] == self._vf(DV5_PATH_INTEL_OPENCL)
+        assert len(filters) == 2
+        assert "libplacebo" not in filters[1]
+        assert any(m.startswith("WARNING - OpenCL tone mapping error for /test/dv5.mkv") for m in messages)
+
+    @pytest.mark.parametrize(
+        ("stderr", "names_the_conflict"),
+        [("Failed to get number of OpenCL platforms: -1001.\n", False), ("No matching devices found.\n", True)],
+        ids=["other-error", "no-opencl-device"],
+    )
+    def test_the_software_retry_says_what_the_gpu_run_said(self, temp_dir, mock_config, stderr, names_the_conflict):
+        _, _, messages, _ = self._run(
+            temp_dir,
+            mock_config,
+            gpu="INTEL",
+            device="/dev/dri/renderD128",
+            vulkan=self._HW_VULKAN,
+            tonemap_cuda=False,
+            returncodes=(1, 0),
+            stderr_by_run=(stderr, ""),
+        )
+
+        (warning,) = [m for m in messages if "Using the CPU with software tone mapping" in m]
+        assert "(OpenCL) failed" in warning
+        assert ("container runtime" in warning) is names_the_conflict
+        assert names_the_conflict or stderr.strip() in warning
 
     def test_videotoolbox_chain_tone_maps_on_the_gpu_then_scales_on_the_cpu(self):
         """This chain, run on an M2 Max on a 4K Profile 5 sample, exited 0 with each of the six tone-mapping
@@ -2942,9 +3005,9 @@ class TestZscaleErrorRetry:
         def glob_side_effect(pattern):
             if "img*.jpg" in pattern:
                 img_call_count["count"] += 1
-                if img_call_count["count"] == 1:
-                    return []  # initial count: no images
-                if img_call_count["count"] == 2:
+                if img_call_count["count"] <= 2:
+                    return []  # the failed fast pass, then the failed full decode
+                if img_call_count["count"] == 3:
                     return [img1]  # after DV-safe retry
                 return [img1]
             if pattern.endswith("*.jpg"):

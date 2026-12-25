@@ -87,6 +87,7 @@ from .filter_chain import (
     build_hdr10_zscale_chain,
 )
 from .hdr_detection import (
+    detect_dolby_vision_rpu_error,
     is_dolby_vision,
     track_dynamic_range,
 )
@@ -1769,7 +1770,7 @@ def _warn_if_frame_count_disagrees_with_duration(
             return
         logger.warning(
             "Preview thumbnails for '{}' span {:.0f} min but the video runs {:.0f} min "
-            "({} thumbnails x {}s). Plex scrubbing would be out of sync. "
+            "({} thumbnails x {}s). Scrubbing would be out of sync. "
             "Please report it with this log line. Frames folder: {}",
             os.path.basename(video_file),
             image_count * interval / 60,
@@ -2447,13 +2448,14 @@ def generate_images(
             #  - HW decode: NVDEC, VAAPI (Intel, AMD) and VideoToolbox are
             #    used; QSV/D3D11VA stay on software decode.  See
             #    the vendor gate below and _run_ffmpeg in ffmpeg_runner.
-            #  - Vulkan MUST be hardware.  libplacebo on a software
-            #    rasterizer (llvmpipe/lavapipe) produces a green
+            #  - libplacebo's Vulkan MUST be hardware: on a software
+            #    rasterizer (llvmpipe/lavapipe) it produces a green
             #    overlay on DV5 output.  Probe the Vulkan state
             #    first and drop to the DV-safe filter when software,
-            #    unless NVIDIA can use tonemap_cuda, which needs no
-            #    Vulkan (Docker Desktop's WSL2 has only Mesa Dozen,
-            #    whose hwupload can't take p010 frames).
+            #    unless the path opens no Vulkan device: NVIDIA's
+            #    tonemap_cuda (Docker Desktop's WSL2 has only Mesa Dozen,
+            #    whose hwupload can't take p010 frames), Intel's OpenCL
+            #    and Apple's VideoToolbox.
             #  - Apple uses tonemap_videotoolbox only: the jellyfin-ffmpeg
             #    install-worker.sh brings has no libplacebo, so an FFmpeg
             #    without the filter fails the file and says how to fix it.
@@ -2482,7 +2484,11 @@ def generate_images(
                 vk_device = vulkan_info.device
                 dv5_vulkan_is_hardware = not vulkan_info.is_software and vk_device is not None
             use_cuda_dv5_path = dv5_uses_cuda(gpu)
-            if not dv5_vulkan_is_hardware and not use_cuda_dv5_path and not use_videotoolbox_dv5_path:
+            use_intel_opencl_dv5_path = (
+                gpu == "INTEL" and gpu_device_path is not None and gpu_device_path.startswith("/dev/dri/")
+            )
+            needs_vulkan = not (use_cuda_dv5_path or use_videotoolbox_dv5_path or use_intel_opencl_dv5_path)
+            if needs_vulkan and not dv5_vulkan_is_hardware:
                 # A node has no dashboard: the fix is for its own container, so it is said here.
                 how_to_fix = (
                     (dv5_no_vulkan_fix() or "The dashboard's Nodes page says why this node's GPU can't use Vulkan.")
@@ -2547,8 +2553,7 @@ def generate_images(
                     path_kind = DV5_PATH_NVIDIA_CUDA
                 elif use_videotoolbox_dv5_path:
                     path_kind = DV5_PATH_APPLE_VIDEOTOOLBOX
-                elif gpu == "INTEL" and gpu_device_path is not None and gpu_device_path.startswith("/dev/dri/"):
-                    use_intel_opencl_dv5_path = True
+                elif use_intel_opencl_dv5_path:
                     path_kind = DV5_PATH_INTEL_OPENCL
                 else:
                     use_vaapi_dv5_path = bool(
@@ -2865,13 +2870,16 @@ def generate_images(
     )
     # Nor after the stall watchdog: the mount is stuck and a rerun would wait out another full timeout.
     stalled = STALL_WATCHDOG_LINE in stderr_lines
-    if rc != 0 and use_skip_initial and not cant_decode and not stalled:
+    if rc != 0 and use_skip_initial and not cant_decode and not stalled and not is_shutting_down():
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
         did_retry = True
         logger.warning(
-            "Fast keyframe-only decode produced no thumbnails for {}. Retrying with a full decode (slower). This is automatic. No action needed.",
+            "The fast keyframe-only decode of {} stopped with exit code {} after {} thumbnail(s). Retrying with a "
+            "full decode (slower). This is automatic. No action needed.",
             video_file,
+            rc,
+            len(glob.glob(os.path.join(glob.escape(output_folder), "img*.jpg"))),
         )
         # Clean up any partial files from first attempt (no need to rename if we're retrying)
         _clean_output_images(output_folder)
@@ -2947,6 +2955,7 @@ def generate_images(
         and not input_unreadable
         and use_cuda_dv5_path
         and dv5_vulkan_is_hardware
+        and not is_shutting_down()
     ):
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
@@ -2977,22 +2986,10 @@ def generate_images(
             stderr_lines_all.extend(stderr_lines)
         image_count = _count_usable_frames(rc, stderr_lines)
 
-    # Hardware DV5 path unavailable — retry with software decode + libplacebo.
-    #
-    # Two known scenarios trigger this:
-    #   * Intel iGPU/dGPU under NVIDIA Container Runtime (before the
-    #     init-dri-by-path s6 fixup lands on the host): NEO enumerates
-    #     GPUs via /dev/dri/by-path/, which the NVIDIA runtime only
-    #     populates for the NVIDIA cards it manages.  tonemap_opencl
-    #     then fails with "No matching devices found" (CL -19).
-    #   * AMD Radeon / Intel Arc DG2 via Mesa ANV: VAAPI→Vulkan DMA-BUF
-    #     import succeeds but libplacebo's vkCreateImage returns
-    #     VK_ERROR_OUT_OF_DEVICE_MEMORY (see libplacebo!117, mpv#8702)
-    #     — generic format/modifier-not-supported, not real OOM.
-    #
-    # Software decode + libplacebo still produces correct DV tonemapping
-    # at ~5-10× (CPU-bound HEVC) — preferable to falling through to the
-    # DV-safe fps+scale chain (~1.7× and a green and purple tint).
+    # The Intel OpenCL or AMD VAAPI→Vulkan run failed: retry with software decode + libplacebo, which tone-maps
+    # Dolby Vision correctly at CPU decode speed, where the DV-safe chain below gives a green and purple tint. Under the
+    # NVIDIA Container Runtime an Intel GPU can be invisible to OpenCL ("No matching devices found"): NEO enumerates GPUs
+    # through /dev/dri/by-path/, which that runtime fills for NVIDIA cards only.
     did_sw_libplacebo_retry = False
     if (
         rc != 0
@@ -3001,22 +2998,21 @@ def generate_images(
         and not no_decoder
         and not input_unreadable
         and (use_vaapi_dv5_path or use_intel_opencl_dv5_path)
+        and dv5_vulkan_is_hardware
+        and not is_shutting_down()
     ):
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
         did_sw_libplacebo_retry = True
-        if use_intel_opencl_dv5_path:
-            hw_name = "Intel OpenCL"
-            reason = "Intel OpenCL failed to start, usually a container runtime or ICD conflict"
-        else:
-            hw_name = "VAAPI+Vulkan"
-            reason = "VAAPI→Vulkan libplacebo interop upstream bug (Mesa ANV / amdvlk on some driver+GPU combos)"
+        cause = _extract_ffmpeg_error_summary(stderr_lines) or f"exit code {rc}"
+        if any("No matching devices found" in line for line in stderr_lines):
+            cause += " (OpenCL found no GPU, usually a conflict between the container runtime and the GPU driver)"
         logger.warning(
-            "Hardware Dolby Vision ({}) failed for {}: {}. Using the CPU with software tone mapping, "
+            "Dolby Vision tone mapping on the GPU ({}) failed for {}: {}. Using the CPU with software tone mapping, "
             "which is slower. If this happens for every Dolby Vision file, check the GPU drivers.",
-            hw_name,
+            "OpenCL" if use_intel_opencl_dv5_path else "VAAPI and Vulkan",
             video_file,
-            reason,
+            cause,
         )
         stderr_excerpt = "\n".join(stderr_lines_all[-5:]) if stderr_lines_all else "No stderr output"
         logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", stderr_excerpt)
@@ -3041,13 +3037,17 @@ def generate_images(
         image_count = _count_usable_frames(rc, stderr_lines)
 
     did_dv_safe_retry = False
+    # What the CPU's last tier failed on, for the one line that reports a failed file.
+    failed_tier_reason = None
+    failed_on_disk = None
 
     # Dolby Vision / HDR colorspace errors can abort FFmpeg when the
     # zscale/tonemap or libplacebo filter chain encounters unsupported
     # transfer characteristics or RPU parsing failures.
     # On both CPU and GPU, retry once with a DV-safe filter chain that
     # avoids zscale/tonemap/libplacebo entirely.
-    if rc != 0 and image_count == 0 and not partial_discarded and not no_decoder and not input_unreadable:
+    retryable = rc != 0 and image_count == 0 and not partial_discarded and not no_decoder and not input_unreadable
+    if retryable and not is_shutting_down():
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
         diag_label = classify_dv_safe_retry_reason(
@@ -3058,6 +3058,8 @@ def generate_images(
                 if use_cuda_dv5_path and not did_cuda_libplacebo_retry
                 else "VideoToolbox"
                 if path_kind == DV5_PATH_APPLE_VIDEOTOOLBOX
+                else "OpenCL"
+                if use_intel_opencl_dv5_path and not did_sw_libplacebo_retry
                 else "libplacebo"
             ),
         )
@@ -3113,26 +3115,10 @@ def generate_images(
                         f"{diag_label} in GPU context for {video_file}",
                         kind=cut_off[0] if cut_off else FALLBACK_HWACCEL,
                     )
-                elif disk is not None:
-                    # The simpler chain's own run was stopped by the disk, not the file: no remux helps.
-                    logger.error(
-                        "{} for {}, and the retry with simpler filters failed too: {}. The file is tried "
-                        "again in a later job. If this keeps happening, check {}.",
-                        diag_label,
-                        video_file,
-                        disk[1],
-                        _io_error_places() if disk[0] == FALLBACK_IO_ERROR else "the disk or network share it is on",
-                    )
                 else:
-                    # Already on CPU: no further fallback available without remuxing/bitstream filtering.
-                    logger.error(
-                        "{} for {}: the GPU and the CPU both failed, even with simpler filters. "
-                        "The file is skipped. " + JOB_CONTINUES + " Try a newer FFmpeg, or remux the file "
-                        "with `ffmpeg -i input -map 0 -c copy -bsf:v hevc_metadata=remove_dovi=1 output` to "
-                        "strip the Dolby Vision data.",
-                        diag_label,
-                        video_file,
-                    )
+                    # Already on CPU: nothing further to try. The closing line below says so.
+                    failed_on_disk = disk
+                    failed_tier_reason = diag_label
 
     # Check for codec errors or crash signals after every prior retry tier
     # has had a chance: skip-frame retry, libplacebo retry (NVIDIA's after
@@ -3171,16 +3157,6 @@ def generate_images(
             # The worker catches this and reruns the file with gpu=None.
             raise CodecNotSupportedError(
                 f"GPU processing failed ({fallback_reason}) for {video_file} (exit code {rc})", kind=fallback_kind
-            )
-
-    if rc != 0 and image_count == 0 and gpu is None and not no_decoder:
-        if _detect_codec_error(rc, stderr_lines):
-            logger.warning(
-                "{} failed on the CPU too (exit code {}). It is skipped. The file is probably damaged "
-                "or uses a codec this FFmpeg can't read. Try playing it in a media player. "
-                "If it plays, FFmpeg may need an upgrade. " + JOB_CONTINUES,
-                video_file,
-                rc,
             )
 
     if image_count > 0 and gpu is not None and _thumbnails_lost_their_colour(output_folder):
@@ -3269,13 +3245,40 @@ def generate_images(
             if error_summary:
                 reason = f"{reason}: {error_summary}"
             if not no_decoder:
+                if failed_on_disk is not None:
+                    # The simpler chain's run was stopped by the disk, not the file.
+                    places = (
+                        _io_error_places()
+                        if failed_on_disk[0] == FALLBACK_IO_ERROR
+                        else "the disk or network share it is on"
+                    )
+                    advice = (
+                        f"The last run was stopped by the disk ({failed_on_disk[1]}). If this keeps happening, check "
+                        f"{places}. The file is tried again in a later job."
+                    )
+                else:
+                    advice = (
+                        "The file may be damaged or use a codec this FFmpeg can't read. Try playing it in a media "
+                        f"player (if it plays, FFmpeg may need an upgrade), then {debug_logging_hint()} to see "
+                        "FFmpeg's own output. The file is skipped."
+                    )
+                    # A file with an HDR10 or HLG base layer keeps its colors without the Dolby Vision data (HEVC
+                    # NAL types 62 and 63). A Profile 5 file has no other color information, so it gets no such advice.
+                    if (
+                        path_kind == "hdr10_zscale"
+                        and is_dolby_vision(hdr_fmt)
+                        and detect_dolby_vision_rpu_error(stderr_lines_all)
+                    ):
+                        advice += (
+                            " Removing the Dolby Vision data may help an HEVC file: `ffmpeg -i input -map 0 -c copy "
+                            "-bsf:v filter_units=remove_types=62-63 output`."
+                        )
                 logger.error(
-                    "FFmpeg produced no preview frames for {}: {}. The file may be damaged or use a codec "
-                    "this FFmpeg can't read. Try playing it in a media player, then {} to see FFmpeg's "
-                    "own output. The file is skipped. " + JOB_CONTINUES,
+                    "FFmpeg produced no preview frames for {}: {}{}. {} " + JOB_CONTINUES,
                     video_file,
                     reason,
-                    debug_logging_hint(),
+                    f" ({failed_tier_reason})" if failed_tier_reason else "",
+                    advice,
                 )
             record_failure(video_file, rc, reason, worker_type=worker_ctx)
 
@@ -3362,6 +3365,22 @@ class BifConfig(Protocol):
     server_display_name: str | None
 
 
+@contextlib.contextmanager
+def _reading_thumbnails(path: str, images_path: str) -> Iterator[None]:
+    """Say once why a thumbnail, or their folder, can't be read; the error still reaches the caller."""
+    try:
+        yield
+    except PermissionError as e:
+        logger.error(
+            "Can't read {}: permission denied ({}). Check that the user running this app can read {} (in Docker, "
+            "check PUID/PGID). The file is skipped. " + JOB_CONTINUES,
+            path,
+            e,
+            images_path,
+        )
+        raise
+
+
 def generate_bif(
     bif_filename: str,
     images_path: str,
@@ -3386,17 +3405,8 @@ def generate_bif(
     magic = [0x89, 0x42, 0x49, 0x46, 0x0D, 0x0A, 0x1A, 0x0A]
     version = 0
 
-    try:
+    with _reading_thumbnails(images_path, images_path):
         images = [img for img in os.listdir(images_path) if os.path.splitext(img)[1] == ".jpg"]
-    except PermissionError as e:
-        logger.error(
-            "Can't read the temporary thumbnails folder {}: permission denied ({}). "
-            "Check that the user running this app can read it (in Docker, check PUID/PGID). The file is skipped. "
-            + JOB_CONTINUES,
-            images_path,
-            e,
-        )
-        raise
     images.sort()
     if not images:
         # A preview with no thumbnails is worse than the old one: Plex and Emby take it as done.
@@ -3413,16 +3423,16 @@ def generate_bif(
     try:
         # Exclusive creation retains normal 0666/umask permissions.
         f = open(tmp_filename, "xb")
-    except PermissionError as e:
-        logger.error(
-            "Can't write the preview file {}: permission denied ({}). "
-            "The user running this app needs write access to {}. In Docker, check that the "
-            "Plex config volume is mounted read-write and PUID/PGID match the folder's owner. "
-            "The file is skipped. " + JOB_CONTINUES,
-            bif_filename,
-            e,
-            os.path.dirname(bif_filename),
-        )
+    except OSError as e:
+        if e.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            logger.error(
+                "Can't write the preview file {} ({}). The user running this app needs write access to {}. In "
+                "Docker, check that it is mounted read-write and PUID/PGID match the folder's owner. "
+                "The file is skipped. " + JOB_CONTINUES,
+                bif_filename,
+                e.strerror or e,
+                os.path.dirname(bif_filename),
+            )
         raise
 
     try:
@@ -3439,18 +3449,9 @@ def generate_bif(
 
             # Get the length of each image
             for image in images:
-                try:
-                    statinfo = os.stat(os.path.join(images_path, image))
-                except PermissionError as e:
-                    logger.error(
-                        "Can't read a thumbnail file {}: permission denied ({}). "
-                        "Check that the user running this app can read {} (in Docker, check PUID/PGID). "
-                        "The file is skipped. " + JOB_CONTINUES,
-                        os.path.join(images_path, image),
-                        e,
-                        images_path,
-                    )
-                    raise
+                path = os.path.join(images_path, image)
+                with _reading_thumbnails(path, images_path):
+                    statinfo = os.stat(path)
                 f.write(struct.pack("<I", timestamp))
                 f.write(struct.pack("<I", image_index))
                 timestamp += 1
@@ -3461,19 +3462,9 @@ def generate_bif(
 
             # Now copy the images
             for image in images:
-                try:
-                    with open(os.path.join(images_path, image), "rb") as img_file:
-                        data = img_file.read()
-                except PermissionError as e:
-                    logger.error(
-                        "Can't read a thumbnail file {}: permission denied ({}). "
-                        "Check that the user running this app can read {} (in Docker, check PUID/PGID). "
-                        "The file is skipped. " + JOB_CONTINUES,
-                        os.path.join(images_path, image),
-                        e,
-                        images_path,
-                    )
-                    raise
+                path = os.path.join(images_path, image)
+                with _reading_thumbnails(path, images_path), open(path, "rb") as img_file:
+                    data = img_file.read()
                 f.write(data)
             f.flush()
             try:
