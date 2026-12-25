@@ -14,9 +14,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.config import normalize_path_mappings
 from media_preview_generator.job_kinds import JOB_KINDS
+from media_preview_generator.jobs import admission
 from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
@@ -3393,19 +3393,13 @@ class TestReprocessJob:
     @pytest.fixture(autouse=True)
     def _no_job_left_in_flight(self):
         """A runner with its thread mocked out never takes its job off the in-flight list."""
-        from media_preview_generator.markers import job_runner as marker_runner
-        from media_preview_generator.web.routes import job_runner as preview_runner
-
-        runners = (preview_runner, marker_runner, audio_runner)
-        before = [set(runner._inflight_jobs) for runner in runners]
+        before = set(admission._inflight_jobs)
         yield
-        for runner, jobs in zip(runners, before, strict=True):
-            runner._inflight_jobs.intersection_update(jobs)
+        admission._inflight_jobs.intersection_update(before)
 
     @pytest.mark.parametrize("kind", JOB_KINDS)
     @pytest.mark.parametrize("outcome", ["completed", "exhausted"])
     def test_explicit_head_rerun_dispatches_new_job_while_generic_resume_skips_head(self, client, kind, outcome):
-        from media_preview_generator.markers import job_runner as marker_runner
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.routes import job_runner as preview_runner
         from media_preview_generator.web.settings_manager import get_settings_manager
@@ -3426,13 +3420,10 @@ class TestReprocessJob:
         child = jm.create_job(kind=kind, config={"is_retry": True, "parent_job_id": head.id})
         assert jm.request_pause(child.id)
         with (
-            patch.object(preview_runner, "threading") as previews,
-            patch.object(marker_runner, "threading") as markers,
-            patch.object(audio_runner, "threading") as audio,
+            patch.object(admission, "threading") as threads,
         ):
             preview_runner.resume_running_and_drain_pending()
-            for runner in (previews, markers, audio):
-                runner.Thread.assert_not_called()
+            threads.Thread.assert_not_called()
             jm.complete_job(child.id)
             jm.upsert_retry_chain_job(**chain, outcome=outcome)
             response = client.post(f"/api/jobs/{head.id}/reprocess", headers=_api_headers())
@@ -3443,15 +3434,9 @@ class TestReprocessJob:
             assert new_job.kind == kind
             assert new_job.config["file_paths"] == ["/test/original.mkv"]
             assert "is_retry_chain" not in new_job.config
-            expected = {"previews": previews, "intro_credits": markers, "loudness": audio, "voice": audio}[kind]
-            expected.Thread.assert_called_once()
-            expected.Thread.return_value.start.assert_called_once()
-            for runner in (previews, markers, audio):
-                if runner is not expected:
-                    runner.Thread.assert_not_called()
-            # Loudness and voice share one runner; only the thread's name tells them apart.
-            if kind != "previews":
-                assert expected.Thread.call_args.kwargs["name"] == f"run_job_{kind}_{new_id}"
+            threads.Thread.assert_called_once()
+            assert threads.Thread.call_args.kwargs["name"] == f"run_job_{kind}_{new_id}"
+            threads.Thread.return_value.start.assert_called_once()
 
     def test_reprocess_completed_job(self, client):
         """Re-run of a chain that gave up keeps the files and drops every key of the retry chain."""

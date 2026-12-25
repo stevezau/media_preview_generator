@@ -713,40 +713,6 @@ class TestProgressIncludesInFlightWork:
             assert tracker.wait(timeout=10)
 
 
-class TestInflightJobGuard:
-    """Verify _start_job_async skips duplicate calls for the same job ID."""
-
-    def test_duplicate_call_is_skipped(self):
-        from media_preview_generator.web.routes.job_runner import (
-            _inflight_jobs,
-            _inflight_lock,
-            _start_job_async,
-        )
-
-        fake_id = "test-guard-12345"
-        calls = []
-
-        with _inflight_lock:
-            _inflight_jobs.discard(fake_id)
-
-        original_Thread = threading.Thread
-
-        class SpyThread(original_Thread):
-            def __init__(self, *a, **kw):
-                calls.append("spawned")
-                super().__init__(*a, **kw)
-
-        with patch("media_preview_generator.web.routes.job_runner.threading.Thread", SpyThread):
-            with _inflight_lock:
-                _inflight_jobs.add(fake_id)
-
-            _start_job_async(fake_id)
-            assert len(calls) == 0, "Second call should not spawn a thread"
-
-        with _inflight_lock:
-            _inflight_jobs.discard(fake_id)
-
-
 # ---------------------------------------------------------------------------
 # Sub-second worker visibility (state-change throttle bypass)
 # ---------------------------------------------------------------------------

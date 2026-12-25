@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.jobs import admission
 from media_preview_generator.loudness import job as loudness_runner
 from media_preview_generator.markers import job_runner as marker_runner
 from media_preview_generator.web.jobs import JobManager
@@ -27,9 +28,8 @@ def manager(tmp_path, monkeypatch):
     )
     monkeypatch.setattr("media_preview_generator.web.webhooks.ensure_pending_webhook", lambda _: False)
     yield jm
-    for runner in (job_runner, marker_runner, audio_runner):
-        for job in jm.get_all_jobs():
-            runner._inflight_jobs.discard(job.id)
+    for job in jm.get_all_jobs():
+        admission._inflight_jobs.discard(job.id)
     jm.close()
 
 
@@ -59,11 +59,11 @@ def test_global_resume_starts_ordinary_and_unheld_child_but_never_summary(manage
     with patch.object(job_runner.threading, "Thread") as thread:
         job_runner.resume_running_and_drain_pending()
     # ``Thread`` is mocked, so no runner has run to take its job id out of the in-flight set again.
-    started = {job.id for job in manager.get_all_jobs()} & job_runner._inflight_jobs
+    started = {job.id for job in manager.get_all_jobs()} & admission._inflight_jobs
     assert started == {ordinary.id, child.id}
     assert thread.call_count == 2
-    assert head.id not in job_runner._inflight_jobs
-    assert held_child.id not in job_runner._inflight_jobs
+    assert head.id not in admission._inflight_jobs
+    assert held_child.id not in admission._inflight_jobs
     assert manager.is_pause_requested(held_child.id)
     assert head.config == before
     assert "parked_checkpoint" not in head.config

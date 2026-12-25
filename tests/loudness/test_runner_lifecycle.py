@@ -11,6 +11,7 @@ import pytest
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.audio_jobs.kind import FAILED, FILE_NOT_FOUND, server_row
 from media_preview_generator.job_kinds import ItemOutcome
+from media_preview_generator.jobs import admission
 from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.loudness import job
 from media_preview_generator.markers.job_runner import FILES_SEALED
@@ -170,7 +171,7 @@ def test_a_start_from_an_older_config_snapshot_keeps_files_that_joined_since(lif
     snapshot = {**entry.config, "force_fire_now": True}
     lifecycle.manager.merge_job_config(entry.id, {"file_paths": ["/m/a.mkv", "/m/b.mkv"], FILES_SEALED: True})
     snapshot[FILES_SEALED] = False
-    monkeypatch.setattr(audio_runner, "_inflight_jobs", {entry.id})  # merge only: no thread
+    monkeypatch.setattr(admission, "_inflight_jobs", {entry.id})  # merge only: no thread
     merge = lifecycle.manager.merge_job_config
     locked: list[bool] = []
     monkeypatch.setattr(
@@ -194,7 +195,7 @@ def test_a_start_of_a_finished_job_runs_nothing(lifecycle: Lifecycle, monkeypatc
     thread = MagicMock()
     monkeypatch.setattr(audio_runner.threading, "Thread", thread)
     claimed: set[str] = set()
-    monkeypatch.setattr(audio_runner, "_inflight_jobs", claimed)
+    monkeypatch.setattr(admission, "_inflight_jobs", claimed)
 
     audio_runner.start_kind_job_async(entry.id, job.LOUDNESS_KIND)
 

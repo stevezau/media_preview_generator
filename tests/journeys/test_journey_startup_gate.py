@@ -29,6 +29,8 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.jobs import admission
+
 # tests/test_preview_retry_deadline.py imports ``app`` and ``_reset_singletons`` from this file. It sits outside this
 # folder, so neither may depend on a fixture of the journeys conftest.
 from .conftest import build_journey_app, make_plex_config_folder
@@ -42,14 +44,13 @@ pytestmark = pytest.mark.journey
 def _job_gate():
     """Give each test a job gate with no per-kind limit, and clear the process-wide in-flight job ids after it."""
     import media_preview_generator.web.job_gate as gate_mod
-    import media_preview_generator.web.routes.job_runner as jr_mod
 
     gate_mod.reset_job_gate()
     # Kind-aware admission has separate real-runner and contention coverage.
     gate_mod._gate = gate_mod.JobGate(kind_capacity_provider=None)
     yield
-    with jr_mod._inflight_lock:
-        jr_mod._inflight_jobs.clear()
+    with admission._inflight_lock:
+        admission._inflight_jobs.clear()
     gate_mod.reset_job_gate()
 
 
@@ -78,7 +79,7 @@ def app(tmp_path, monkeypatch):
 
 
 def _job_threads() -> list[threading.Thread]:
-    return [t for t in threading.enumerate() if t.name.endswith("(run_job)") and t.is_alive()]
+    return [t for t in threading.enumerate() if t.name.startswith("run_job_") and t.is_alive()]
 
 
 @contextmanager

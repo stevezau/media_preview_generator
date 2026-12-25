@@ -21,6 +21,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.jobs import admission
+
 SCAN = "media_preview_generator.jobs.orchestrator._run_recently_added_multi_server"
 EPISODE = "/data/tv/Show/Season 01/Show - S01E01.mkv"
 
@@ -33,12 +35,11 @@ MODULE_APP_AUTH_TOKEN = "test-token-12345678"
 @pytest.fixture(autouse=True)
 def _reset_singletons():
     import media_preview_generator.web.job_gate as gate_mod
-    import media_preview_generator.web.routes.job_runner as jr_mod
 
     def reset():
         gate_mod.reset_job_gate()
-        with jr_mod._inflight_lock:
-            jr_mod._inflight_jobs.clear()
+        with admission._inflight_lock:
+            admission._inflight_jobs.clear()
 
     reset()
     yield

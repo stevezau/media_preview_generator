@@ -13,6 +13,7 @@ import pytest
 
 from media_preview_generator import shutdown
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, ItemOutcome, KindHandlers
+from media_preview_generator.jobs import admission
 from media_preview_generator.jobs.dispatcher import reset_dispatcher
 from media_preview_generator.markers import job_runner, pipeline, triggers
 from media_preview_generator.markers.pipeline import PipelineContext
@@ -904,7 +905,7 @@ class TestRealJobThread:
         # The job is marked completed before its thread's teardown gives the slot back.
         assert wait_for(lambda: gate.snapshot()[0] == 0), "the finished job kept its slot"
         assert sorted(r["file"] for r in jm.get_file_results(job.id)) == ["/m/a.mkv", "/m/c.mkv", "/m/slow.mkv"]
-        assert wait_for(lambda: job.id not in job_runner._inflight_jobs)
+        assert wait_for(lambda: job.id not in admission._inflight_jobs)
 
 
 class TestCreditTextOnTheWorkers:

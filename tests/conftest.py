@@ -753,7 +753,7 @@ def _sync_start_job_async(request, monkeypatch):
     surviving threads pile up in a single xdist worker and stall progress
     for ~10 minutes before the last batch drains.
 
-    Replacing ``threading.Thread`` (only inside the ``job_runner`` module)
+    Replacing ``threading.Thread`` (in the modules that start runners)
     with a synchronous shim means ``run_job`` runs to completion *before*
     the route handler returns. Patches on ``run_processing`` /
     ``load_config`` / etc. are still in effect, coverage of ``run_job`` /
@@ -762,7 +762,7 @@ def _sync_start_job_async(request, monkeypatch):
     Tests that genuinely need asynchronous dispatch (e.g.
     ``test_routes.py::TestJobConfigPathMappings`` which asserts that
     ``run_processing`` is invoked on a separate thread within 2 s, or
-    ``test_job_dispatcher.py::TestInflightJobGuard`` which spies on
+    a test that spies on
     ``threading.Thread`` directly) opt out with
     ``@pytest.mark.real_job_async``.
     """
@@ -771,6 +771,7 @@ def _sync_start_job_async(request, monkeypatch):
 
     import threading as _real_threading
 
+    from media_preview_generator.jobs import admission
     from media_preview_generator.markers import job_runner as markers_job_runner
     from media_preview_generator.web.routes import job_runner
 
@@ -805,6 +806,16 @@ def _sync_start_job_async(request, monkeypatch):
 
     for module in (job_runner, markers_job_runner):
         monkeypatch.setattr(module, "threading", _ThreadingShim())
+
+    # ``start_job_thread`` starts every kind's runner: previews and Intro & Credits run inline, the rest keep threads.
+    def _start_runner(*args, name="", **kwargs):
+        inline = name.startswith(("run_job_previews_", "run_job_intro_credits_"))
+        return (_SyncThread if inline else _real_threading.Thread)(*args, name=name, **kwargs)
+
+    class _AdmissionThreading(_ThreadingShim):
+        Thread = staticmethod(_start_runner)
+
+    monkeypatch.setattr(admission, "threading", _AdmissionThreading())
 
 
 # ---------------------------------------------------------------------------

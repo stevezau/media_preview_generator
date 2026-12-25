@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.jobs import admission
 from media_preview_generator.jobs.parking import JobParked
 from media_preview_generator.markers import job_runner, triggers
 from media_preview_generator.markers.models import MarkerType
@@ -515,7 +516,7 @@ class TestAnEndedJobIsNotRun:
         job = world.job(["/m/a.mkv"])
         getattr(world.jm, end)(job.id)
         thread = MagicMock()
-        monkeypatch.setattr(job_runner, "threading", SimpleNamespace(Thread=thread))
+        monkeypatch.setattr(admission, "threading", SimpleNamespace(Thread=thread))
         START_JOB(job.id)
         thread.assert_not_called()
 
