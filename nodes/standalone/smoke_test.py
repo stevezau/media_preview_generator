@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -72,56 +73,63 @@ def _make_plex_folder(root: str) -> str:
 
 def main(exe: str) -> int:
     root = tempfile.mkdtemp(prefix="plexdbnode-")
-    plex = _make_plex_folder(root)
-    db = os.path.join(plex, "Plug-in Support", "Databases", "com.plexapp.plugins.library.db")
-    node_dir = os.path.join(root, "node")
-    port = _free_port()
-    key = secrets.token_urlsafe(24)
-    env = {**os.environ, "NODE_KEY": key, "PLEX_CONFIG_DIR": plex}
-    node = subprocess.Popen([exe, "--port", str(port), "--config-dir", node_dir], env=env)
-    base = f"http://127.0.0.1:{port}"
     try:
-        deadline = time.monotonic() + 90
-        status, health = 0, {}
-        while time.monotonic() < deadline and node.poll() is None:
-            try:
-                status, health = _call(f"{base}/v1/health")
-                break
-            except (urllib.error.URLError, ConnectionError, TimeoutError):
-                time.sleep(0.5)
-        _check(status == 200 and health.get("ok") is True, f"GET /v1/health answers ({status})")
-        _check("plex_db" in (health.get("node") or {}).get("roles", []), "the node says it has the Plex database role")
-
-        status, _ = _call(f"{base}/v1/ping")
-        _check(status == 401, f"GET /v1/ping without the key is refused ({status})")
-        status, ping = _call(f"{base}/v1/ping", key=key)
-        _check(status == 200 and ping.get("ok") is True, f"GET /v1/ping with the key answers ({status})")
-        _check((ping.get("result") or {}).get("db_present") is True, "it sees Plex's database")
-
-        holder = subprocess.Popen([sys.executable, "-c", HOLDER, db], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        plex = _make_plex_folder(root)
+        db = os.path.join(plex, "Plug-in Support", "Databases", "com.plexapp.plugins.library.db")
+        node_dir = os.path.join(root, "node")
+        port = _free_port()
+        key = secrets.token_urlsafe(24)
+        env = {**os.environ, "NODE_KEY": key, "PLEX_CONFIG_DIR": plex}
+        node = subprocess.Popen([exe, "--port", str(port), "--config-dir", node_dir], env=env)
+        base = f"http://127.0.0.1:{port}"
         try:
-            _check(holder.stdout.readline().strip() == b"ready", "another process holds the database open")
-            status, held = _call(f"{base}/v1/checks/file", key=key, body={})
-            report = (held.get("result") or {}).get("report") or {}
-            _check(status == 200, f"POST /v1/checks/file answers ({status})")
-            _check(report.get("details", {}).get("lock_holder") is True, "the node sees it held open")
+            deadline = time.monotonic() + 90
+            status, health = 0, {}
+            while time.monotonic() < deadline and node.poll() is None:
+                try:
+                    status, health = _call(f"{base}/v1/health")
+                    break
+                except (urllib.error.URLError, ConnectionError, TimeoutError):
+                    time.sleep(0.5)
+            _check(status == 200 and health.get("ok") is True, f"GET /v1/health answers ({status})")
             _check(
-                report.get("state") == "ready", f"the file checks pass ({report.get('state')}: {report.get('message')})"
+                "plex_db" in (health.get("node") or {}).get("roles", []), "the node says it has the Plex database role"
             )
+
+            status, _ = _call(f"{base}/v1/ping")
+            _check(status == 401, f"GET /v1/ping without the key is refused ({status})")
+            status, ping = _call(f"{base}/v1/ping", key=key)
+            _check(status == 200 and ping.get("ok") is True, f"GET /v1/ping with the key answers ({status})")
+            _check((ping.get("result") or {}).get("db_present") is True, "it sees Plex's database")
+
+            holder = subprocess.Popen([sys.executable, "-c", HOLDER, db], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            try:
+                _check(holder.stdout.readline().strip() == b"ready", "another process holds the database open")
+                status, held = _call(f"{base}/v1/checks/file", key=key, body={})
+                report = (held.get("result") or {}).get("report") or {}
+                _check(status == 200, f"POST /v1/checks/file answers ({status})")
+                _check(report.get("details", {}).get("lock_holder") is True, "the node sees it held open")
+                _check(
+                    report.get("state") == "ready",
+                    f"the file checks pass ({report.get('state')}: {report.get('message')})",
+                )
+            finally:
+                holder.stdin.close()
+                holder.wait(timeout=10)
+            status, free = _call(f"{base}/v1/checks/file", key=key, body={})
+            report = (free.get("result") or {}).get("report") or {}
+            _check(report.get("details", {}).get("lock_holder") is False, "and sees nobody holding it once it closed")
         finally:
-            holder.stdin.close()
-            holder.wait(timeout=10)
-        status, free = _call(f"{base}/v1/checks/file", key=key, body={})
-        report = (free.get("result") or {}).get("report") or {}
-        _check(report.get("details", {}).get("lock_holder") is False, "and sees nobody holding it once it closed")
+            node.kill()
+            node.wait(timeout=10)
+            log = os.path.join(node_dir, "logs", "node.log")
+            if os.path.exists(log):
+                print("--- node.log ---")
+                with open(log, encoding="utf-8", errors="replace") as fh:
+                    print(fh.read().replace(key, "****"))
     finally:
-        node.kill()
-        node.wait(timeout=10)
-        log = os.path.join(node_dir, "logs", "node.log")
-        if os.path.exists(log):
-            print("--- node.log ---")
-            with open(log, encoding="utf-8", errors="replace") as fh:
-                print(fh.read().replace(key, "****"))
+        # ignore_errors: on Windows a just-killed process can still hold one of the files.
+        shutil.rmtree(root, ignore_errors=True)
     return 0
 
 
