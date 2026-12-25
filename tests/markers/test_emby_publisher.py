@@ -66,7 +66,9 @@ def _post_ticks(markers):
 
 def _ready_server():
     server = create_autospec(EmbyServer, instance=True)
-    server.get_bridge_info.return_value = {"installed": True, "version": "1.0.0.0", "features": ["markers"]}
+    info = {"installed": True, "version": "1.0.0.0", "features": ["markers"]}
+    server.get_bridge_info.return_value = info
+    server.get_bridge_info_cached.return_value = info
     server.get_bridge_markers_access.return_value = "ok"
     server.bridge_catalog_listed.return_value = False
     return server
@@ -487,6 +489,52 @@ class TestWrite:
         with pytest.raises(PublishError) as caught:
             _write(emby, [INTRO])
         assert caught.value.state is Capability.UNREACHABLE
+
+    @pytest.mark.parametrize(
+        "delete_outcome",
+        [
+            pytest.param({"side_effect": requests.ConnectionError("refused")}, id="delete-transport-error"),
+            pytest.param({"side_effect": None, "return_value": MagicMock(status_code=500)}, id="delete-http-500"),
+        ],
+    )
+    def test_failed_cleanup_still_reports_the_verification_failure(self, emby, delete_outcome):
+        emby.show_nothing = True
+        emby.server.delete_emby_markers.configure_mock(**delete_outcome)
+        with pytest.raises(PublishError, match="chapters don't show") as caught:
+            _write(emby, [INTRO])
+        assert caught.value.state is None
+        emby.server.delete_emby_markers.assert_called_once_with("42")
+
+    @pytest.mark.parametrize(
+        ("delete_outcome", "error", "state"),
+        [
+            pytest.param(
+                {"return_value": MagicMock(status_code=404, **{"json.side_effect": ValueError})},
+                PublishError,
+                Capability.NEEDS_PLUGIN,
+                id="404-route",
+            ),
+            pytest.param(
+                {"return_value": MagicMock(status_code=200, **{"json.return_value": {"Found": False}})},
+                ItemNotFoundError,
+                None,
+                id="item-not-found",
+            ),
+            pytest.param({"return_value": MagicMock(status_code=503)}, PublishError, Capability.UNREACHABLE, id="503"),
+            pytest.param(
+                {"side_effect": requests.ConnectionError("refused")},
+                PublishError,
+                Capability.UNREACHABLE,
+                id="transport-error",
+            ),
+        ],
+    )
+    def test_a_failed_delete_of_an_empty_set_is_an_error(self, emby, delete_outcome, error, state):
+        emby.server.delete_emby_markers.configure_mock(**{"side_effect": None, **delete_outcome})
+        with pytest.raises(error) as caught:
+            _write(emby, [], previous=[INTRO])
+        assert type(caught.value) is error and caught.value.state is state
+        assert emby.publisher.last_write_changed is False
 
 
 class TestKeepEmbys:

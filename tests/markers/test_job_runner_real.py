@@ -70,8 +70,8 @@ def _outcome(jm, job_id):
     return {k: v for k, v in (jm.get_job(job_id).progress.outcome or {}).items() if v}
 
 
-class TestRetryThroughThePipeline:
-    """Files a server hasn't indexed yet: the real pipeline marks them, the job queues a retry, the retry publishes."""
+class _JobsThroughThePipeline:
+    """One episode on a fake server, and helpers to run its job and retries on the real runner and pipeline."""
 
     @pytest.fixture
     def setup(self, engine, tmp_path, monkeypatch):
@@ -145,6 +145,10 @@ class TestRetryThroughThePipeline:
         due = datetime.fromisoformat(retry.config["retry_not_before"])
         monkeypatch.setattr(job_runner, "_utcnow", lambda: due + timedelta(seconds=1))
         job_runner.run_intro_credits_job(retry.id)
+
+
+class TestRetryThroughThePipeline(_JobsThroughThePipeline):
+    """Files a server hasn't indexed yet: the real pipeline marks them, the job queues a retry, the retry publishes."""
 
     @staticmethod
     def _assert_chain_head_waits_for(jm, head_id, retry, attempt, count=3):
@@ -571,20 +575,8 @@ class TestRetryThroughThePipeline:
         self._assert_only_the_episode_was_checked(engine, job, setup.path, extras, publishers["jf-1"], server)
 
 
-class TestCheckServersThroughThePipeline(TestRetryThroughThePipeline):
+class TestCheckServersThroughThePipeline(_JobsThroughThePipeline):
     """Check servers on the real runner and pipeline: only a server that dropped our markers is written again."""
-
-    # The retry tests aren't run again under this class.
-    test_file_the_server_adds_later_is_published_by_the_retry_in_the_jobs_own_row = None
-    test_files_that_settled_keep_their_results_while_the_waiting_one_retries = None
-    test_a_file_the_server_never_adds_fails_the_row_when_retries_run_out_as_a_preview_chain_does = None
-    test_an_old_top_level_retry_job_still_runs = None
-    test_a_retry_revived_after_a_restart_with_its_file_done_ends_the_chain = None
-    test_a_file_the_first_run_couldnt_find_counts_in_decided_by_once_the_retry_decides_it = None
-    test_retry_for_one_server_does_not_write_the_server_that_already_has_the_markers = None
-    test_a_failed_server_on_the_file_still_retries_the_server_that_hasnt_indexed_it = None
-    test_a_folder_job_skips_its_extras_and_queues_no_retry_for_them = None
-    test_a_library_job_skips_the_extras_the_listing_returns = None
 
     def _check_servers(self, engine, setup, monkeypatch, publishers):
         from media_preview_generator.markers import reconcile
@@ -720,7 +712,7 @@ class TestCheckServersThroughThePipeline(TestRetryThroughThePipeline):
         assert publishers["jf-1"].write.call_count == 1
 
 
-class TestGoneFromDiskThroughThePipeline:
+class TestGoneFromDiskThroughThePipeline(_JobsThroughThePipeline):
     """A file missing from disk, on the real runner and pipeline, as previews treat it (``source_replaced_reason``).
 
     Sonarr replaced a file with a new release. The preview job counted the
@@ -728,11 +720,6 @@ class TestGoneFromDiskThroughThePipeline:
     and an ERROR. A file a newer one replaced in its folder now ends "Gone from disk" with no retry and the job green;
     one with no replacement keeps today's retry (a webhook's file may still be copying) or today's "not found" (a scan).
     """
-
-    setup = TestRetryThroughThePipeline.setup
-    _run_pipeline = TestRetryThroughThePipeline._run_pipeline
-    _retries = TestRetryThroughThePipeline._retries
-    _run_retry = TestRetryThroughThePipeline._run_retry
 
     STALE_NAME = "Rick and Morty (2013) - S01E01 - Pilot-CAKES.mkv"
 
@@ -1086,9 +1073,9 @@ class TestCreditTextOnTheWorkers:
             )
             reading.append(f"{episode} · Reading credit text on the CPU…")
         start = messages.index(f"{episode}: checking credits")
-        assert messages[start : start + 3 + len(reading)] == [
+        # Chapters is off here, so the file's lines go from its start straight to the worker.
+        assert messages[start : start + 2 + len(reading)] == [
             f"{episode}: checking credits",
-            f"{episode} · Checking chapters… none (asked now)",
             f"{worker} picked up: {episode}, checking credits",
             *reading,
         ]

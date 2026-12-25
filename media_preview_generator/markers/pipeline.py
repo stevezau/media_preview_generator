@@ -21,6 +21,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from enum import Enum
 from typing import Any, cast
 
 from loguru import logger
@@ -97,10 +98,11 @@ from .decide import (
     unusable_server_marker,
     without_audio_openings,
 )
-from .external_ids import ServerIdentity, ids_from_path, is_extra, is_season_folder, merge_ids, server_identity
+from .external_ids import ServerIdentity, ids_from_path, is_extra, merge_ids, server_identity, show_folder
 from .job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
+    SOURCE_LABELS,
     TIME_RANGE_DASH,
     RunNotes,
     ServerResult,
@@ -171,7 +173,14 @@ from .outcomes import (
     with_sentence,
 )
 from .ownership import marker_matches, owning_servers
-from .probe import IMPLAUSIBLE_LENGTH_MS, ProbeError, ffprobe_path_for, probe_media
+from .probe import (
+    IMPLAUSIBLE_LENGTH_MS,
+    ProbeError,
+    ProbeStalledError,
+    ProbeTimeoutError,
+    ffprobe_path_for,
+    probe_media,
+)
 from .publishers.base import (
     LEGACY_NEXT_RUN,
     NEXT_RUN,
@@ -203,8 +212,8 @@ from .source_counts import DecidedByTally, decided_groups
 from .sources import introdb, skipdb, theintrodb
 from .sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from .sources.introdb import IntroDbClient
-from .sources.online import LookupResult, is_budget_exhausted
-from .sources.ratelimit import PRIORITY_LOW, after_reset, capped_waits, get_limiter
+from .sources.online import DAILY_LIMIT_CODE, LookupResult, is_budget_exhausted
+from .sources.ratelimit import PRIORITY_LOW, Acquire, after_reset, capped_waits, get_limiter
 from .sources.server_markers import (
     PLEX_CHECKED_SINCE,
     READER_VERSION,
@@ -237,7 +246,6 @@ NO_DATA_RETRY_SPREAD_DAYS = 14
 SERIES_NO_ENTRY_MISSES = 3
 SERIES_NO_ENTRY_PAUSE = timedelta(days=7)
 _SERIES_PAUSED_SOURCES = frozenset({Source.THEINTRODB})
-# Types still worth another source's answer once a file's run ends.
 # Servers detect their own markers on a schedule (Plex overnight), so "none there" is asked again a day later.
 EMPTY_SERVER_MARKERS_RETRY = timedelta(days=1)
 # Check servers asks a server again for a decided file it had no markers for once the answer is this old, a step further
@@ -252,7 +260,7 @@ OLD_RULE_SHIPPED_AT = datetime(2026, 12, 12, 23, 24, 38, tzinfo=UTC)
 # How long a job reuses what it read of a season (its folders' listing, its files' stored facts) for the season's next
 # episodes: a file added or replaced on disk meanwhile is seen at most this late.
 SEASON_CACHE_TTL_S = 60.0
-_ONLINE_LABELS = {Source.THEINTRODB: "TheIntroDB", Source.INTRODB: "IntroDB", Source.SKIPDB: "SkipDB"}
+_ONLINE_LABELS = {source: SOURCE_LABELS[source] for source in ONLINE_SOURCES}
 PARSER_VERSIONS = {
     Source.THEINTRODB: theintrodb.PARSER_VERSION,
     Source.INTRODB: introdb.PARSER_VERSION,
@@ -285,6 +293,10 @@ OURS_SHOWN_DETAIL = "This server shows our markers now; what an older version re
 # type kept as Plex's own that can hold a marker of ours (``MarkerStore.published_to_item``). The reader skips it too.
 OURS_ON_ITEM_DETAIL = "This server's item may show our markers now; what an older version read from it isn't used"
 _CANCELLED = "cancelled by user"
+# Outcomes of a file nothing was checked for: its job log line says which (``_log_closing``).
+_NOTHING_CHECKED = frozenset(
+    o.value for o in (FileOutcome.FILE_NOT_FOUND, FileOutcome.NO_OWNERS, FileOutcome.SOURCE_GONE)
+)
 # A ready Plex whose Plex Pass didn't answer (usually restarting): files within this long share the answer instead of
 # each running the whole check (lock probe, Plex's HTTP connect with its retries, schema and library scans).
 PLEX_PASS_UNKNOWN_TTL_S = 5.0
@@ -314,6 +326,7 @@ PUBLISH_DEADLINE_MESSAGE = "Couldn't publish to this server in time; the next In
 # it puts the user's marker there (the file's publish basis no longer matches, so it is written again).
 PUBLISH_BUSY_MESSAGE = "Intro & Credits is running for this file; the next job publishes your marker"
 SERVER_MARKERS_OFF = "Intro & Credits is off for this server"
+ITEM_WAIT_CANCELLED = "Stopped waiting to publish this item: the job was cancelled"
 
 LocalDetector = Callable[..., "list[Candidate] | DetectorAnswer"]
 
@@ -361,15 +374,15 @@ class LocalDetectorSpec:
         source: The source whose place in the user's order the detector runs at.
         types: Marker types it can decide.
         detect: ``detect(file, *, ctx, gpu, gpu_device_path, phase_callback, cancel_check, pause_check, ffmpeg_threads,
-            fallback_callback, gpu_worker, progress_callback)``: a list of candidates, or a ``DetectorAnswer`` whose signature is stored as
-            the answer's basis (``detector_runs``); raises ``DetectorUnavailableError`` when it can't answer this time.
-            On a worker, ``pause_check`` is ``PipelineContext.freeze_check``, ``ffmpeg_threads`` the GPU worker's own
-            (None on a CPU worker), ``fallback_callback`` shows a CPU fallback inside the detector on the worker's row,
-            and ``gpu_worker`` says whether a GPU worker runs it (its CPU rerun after a failed GPU decode included,
-            where ``gpu`` is None); on the checking thread the first three are None and ``gpu_worker`` False.
-            ``progress_callback`` is the worker's row progress ``(percent, done_s, total_s, speed, remaining_s)``, which
-            each FFmpeg run of the detector reports its own step through (:class:`.progress.StepProgress`); None on the
-            checking thread.
+            fallback_callback, gpu_worker, progress_callback)``: a list of candidates, or a ``DetectorAnswer`` whose
+            signature is stored as the answer's basis (``detector_runs``); raises ``DetectorUnavailableError`` when it
+            can't answer this time. On a worker, ``pause_check`` is ``PipelineContext.freeze_check``, ``ffmpeg_threads``
+            the GPU worker's own (None on a CPU worker), ``fallback_callback`` shows a CPU fallback inside the detector
+            on the worker's row, and ``gpu_worker`` says whether a GPU worker runs it (its CPU rerun after a failed GPU
+            decode included, where ``gpu`` is None); on the checking thread the first three are None and ``gpu_worker``
+            False. ``progress_callback`` is the worker's row progress ``(percent, done_s, total_s, speed,
+            remaining_s)``, which each FFmpeg run of the detector reports its own step through
+            (:class:`.progress.StepProgress`); None on the checking thread.
         stores: Sources its candidates are stored under, each candidate under its own ``source``; empty = ``source``.
         version: Stored with its answer; an answer from another version is asked again, even for decided types.
         version_of: ``version_of(file, ctx)``: the version for this file when it depends on the file or the settings
@@ -422,6 +435,18 @@ class LocalDetectorSpec:
         """The version a stored answer for ``rec`` must have to count."""
         return self.version if self.version_of is None else self.version_of(rec, ctx)
 
+    def has_failed(self, rec: FileRecord, ctx: PipelineContext) -> bool:
+        """``failed_here``, False for a detector without it."""
+        return self.failed_here is not None and self.failed_here(rec, ctx)
+
+    def is_due(self, rec: FileRecord, ctx: PipelineContext) -> bool:
+        """``due``, False for a detector without it."""
+        return self.due is not None and self.due(rec, ctx)
+
+    def has_compared(self, rec: FileRecord, ctx: PipelineContext) -> bool:
+        """``compared``, True for a detector without it."""
+        return self.compared is None or self.compared(rec, ctx)
+
     @property
     def stored_sources(self) -> frozenset[Source]:
         """The sources this detector's answers are stored under."""
@@ -455,8 +480,8 @@ class PipelineContext:
         priority: Returns the job's current priority (users can change it while the job runs), passed to the
             online sources' limiters.
         ffprobe: ffprobe binary.
-        redo_older: Read again the answers of the detectors that read the file itself (credit text, season audio) that an
-            earlier version of the code made. A run without it (and without ``force``) keeps them, except when the
+        redo_older: Read again the answers of the detectors that read the file itself (credit text, season audio) that
+            an earlier version of the code made. A run without it (and without ``force``) keeps them, except when the
             user's own setting changed (``_answer_counts_as_current``).
         force: Re-detect: read chapters, every online source and the markers on servers we never published to again,
             and run every local detector, without stopping early. Publishing still skips servers that already show
@@ -735,13 +760,22 @@ _FILE_RUN_HOLDERS: dict[str, Callable[[], bool]] = {}
 _FILE_RUN_HOLDERS_GUARD = threading.Lock()
 
 
-def _holder_frozen(path: str) -> bool:
-    """Whether the run holding ``path``'s lock is frozen: it keeps the file until its job resumes."""
+def _holder_frozen(path: str, logged: set[str]) -> bool:
+    """Whether the run holding ``path``'s lock is frozen: it keeps the file until its job resumes.
+
+    Args:
+        path: The file.
+        logged: The errors of its freeze check this wait has logged, added to in place: a waiter asks twice a second.
+    """
     with _FILE_RUN_HOLDERS_GUARD:
         frozen = _FILE_RUN_HOLDERS.get(path)
     try:
         return bool(frozen is not None and frozen())
-    except Exception:  # noqa: BLE001 - another job's check failing must not end this job's run
+    except Exception as exc:  # noqa: BLE001 - another job's check failing must not end this job's run
+        error = type(exc).__name__
+        if error not in logged:
+            logged.add(error)
+            logger.debug("Couldn't tell whether the job running {} is paused: {!r}", os.path.basename(path), exc)
         return False
 
 
@@ -847,6 +881,11 @@ class _FileChangedError(Exception):
     """The file on disk no longer has the identity that was analysed."""
 
 
+class _ItemBusyError(Exception):
+    """The wait for another publish of the same server item was given up: the job was cancelled, or it ran past the
+    publish's database wait."""
+
+
 class _ItemServers:
     """The owning servers of one file, asked for item ids, external ids and markers at most once each."""
 
@@ -929,10 +968,9 @@ class _ItemServers:
         """
         return self._title if self._asked_ids else None
 
-    def title_asks(self, owners: Iterable[_Owning] | None = None) -> list[Callable[..., object]]:
-        """Per publishing owner (``owners``; every owning server when not given) whose item id for the file this run
-        already knows (a hint, or looked up for another step), a call for its external ids answer; a server whose
-        id isn't known yet isn't asked for it.
+    def title_asks(self, owners: Iterable[_Owning]) -> list[Callable[..., object]]:
+        """Per publishing owner whose item id for the file this run already knows (a hint, or looked up for another
+        step), a call for its external ids answer; a server whose id isn't known yet isn't asked for it.
 
         The id is never searched for here: ``resolve_remote_path_to_item_id`` writes ``self._item_ids`` with no
         lock, so calling it from the title lookup while the file's own thread might be doing the same for the same
@@ -941,7 +979,7 @@ class _ItemServers:
         is not worth that: without an id already at hand, it's simply named by its file name.
         """
         asks: list[Callable[..., object]] = []
-        for owner in owners if owners is not None else self.owning:
+        for owner in owners:
             item_id = self._item_ids.get(owner.config.id) or self._hints.get(owner.config.id)
             if item_id:
                 asks.append(lambda server=owner.server, item_id=str(item_id): server.get_external_ids(item_id))
@@ -1369,8 +1407,9 @@ def _readable_end_ms(rec: FileRecord, ctx: PipelineContext) -> int | None:
 
 
 def _log_fitted(rec: FileRecord, fitted: FittedCandidates, end_ms: int, ctx: PipelineContext) -> None:
-    """Say, once a file a job, what a cut-short file's end did to its candidates: a warning for a credits marker skipped and
-    another for one shortened (both when one of each happened), and a debug line, every time, for a preview marker."""
+    """Say, once a file a job, what a cut-short file's end did to its candidates: a warning for a credits marker skipped
+    and another for one shortened (both when one of each happened), and a debug line, every time, for a preview
+    marker."""
     credits_dropped = [c for c in fitted.dropped if c.type is MarkerType.CREDITS]
     credits_trimmed = [c for c in fitted.trimmed if c.type is MarkerType.CREDITS]
     texts = []
@@ -1406,10 +1445,10 @@ def _decide(
 
     An intro after 35% of the file comes last, on two separate proofs (:func:`_with_a_late_intro`).
 
-    Titles that count for the show's name on screen (``Candidate.shows_name``) give an intro where nothing else does: too
-    few of the season's episodes share them for the sound to outweigh what the other answers decide. Where they don't
-    give one either, the show's other episodes can (:func:`_decide_by_other_episodes`). What sources that contradict each
-    other have in common comes after every other step.
+    Titles that count for the show's name on screen (``Candidate.shows_name``) give an intro where nothing else does:
+    too few of the season's episodes share them for the sound to outweigh what the other answers decide. Where they
+    don't give one either, the show's other episodes can (:func:`_decide_by_other_episodes`). What sources that
+    contradict each other have in common comes after every other step.
 
     Args:
         ctx: The job's context.
@@ -1505,12 +1544,13 @@ def _decide_early(
     types: frozenset[MarkerType],
     intro_chapter_limit: int | None,
 ) -> dict[MarkerType, TypeDecision]:
-    """:func:`_decide` by the rules that take an intro only in the first 35% of the file, which a card read after it says
-    nothing about."""
+    """:func:`_decide` by the rules that take an intro only in the first 35% of the file, which a card read after it
+    says nothing about."""
     stored = ctx.store.get_evidence(rec.id)
     late_card = late_titles_named(ctx, rec, stored)
     evidence = [c for c in stored if c is not late_card]
     others = [c for c in evidence if not _told_by_the_name(c, rec)]
+    heard_to = None
     if len(others) < len(evidence):
         heard_to = _ends_heard_first(ctx, rec, evidence)
         decisions = _decide_by(ctx, rec, types, others, intro_chapter_limit, heard_to_ms=heard_to)
@@ -1520,7 +1560,7 @@ def _decide_early(
     decisions = _decide_by(ctx, rec, types, evidence, intro_chapter_limit)
     if MarkerType.INTRO not in types or decisions[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
         return decisions
-    if len(others) < len(evidence):
+    if heard_to is not None:  # else the first decision here asked the same; an empty tuple is an answer
         heard = _decide_by(ctx, rec, types, others, intro_chapter_limit)
         if heard[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
             return heard
@@ -1573,13 +1613,15 @@ def _decide_over_other_listings(
 ) -> dict[MarkerType, TypeDecision] | None:
     """:func:`_decide` without the intros listed online, where season audio heard the titles elsewhere: people also list
     the recap or a scene, and no two sources agree on one here. The titles show the show's name; or neither they nor
-    what is listed do, or a server has the same titles, and enough other episodes play them after a scene. None for a short opening (a promo names the
-    show too), where an answer that isn't online contradicts them, or with an intro chapter: one that doesn't decide
-    is contradicted by listings that agree."""
+    what is listed do, or a server has the same titles, and enough other episodes play them after a scene. None for a
+    short opening (a promo names the show too), where an answer that isn't online contradicts them, or with an intro
+    chapter: one that doesn't decide is contradicted by listings that agree."""
     order = _decision_order(ctx.settings)
     enabled = [c for c in evidence if c.source.value in order]
     duration_ms = rec.duration_ms or 0
     online = [c for c in enabled if c.type is MarkerType.INTRO and c.source in ONLINE_SOURCES]
+    if not online:
+        return None  # nothing to leave out: the answers here already left the intro undecided
     on_a_server = _heard_where_a_server_has_it(enabled, duration_ms)
     if any(c.type is MarkerType.INTRO and c.source is Source.CHAPTERS for c in enabled) or not any(
         c.source is Source.SEASON_AUDIO
@@ -1681,8 +1723,8 @@ def _decide_by(
     for credit text while ``ctx.credits_text`` is UNKNOWN.
     ``intro_chapter_limit`` is the season's limit on an intro chapter deciding alone (``season_intro_chapter_limit``).
     With ``heard_to_ms``, a listed opening the season's other episodes play (``listed_opening_heard``) only counts when
-    their sound ends at one of these. With ``settle_intro``, an intro that agreeing sources leave contradicted is settled
-    (``decide``), but not by such an opening: it can be the logos before the chapter (Alien: Earth).
+    their sound ends at one of these. With ``settle_intro``, an intro that agreeing sources leave contradicted is
+    settled (``decide``), but not by such an opening: it can be the logos before the chapter (Alien: Earth).
     """
     order = _decision_order(ctx.settings)
     # A lock always wins: the editor only ever writes a lock the user asked for, and dropping it here
@@ -1772,10 +1814,7 @@ def _may_still_answer(ctx: PipelineContext, rec: FileRecord, source: Source) -> 
     """
     if _answered_at_this_version(ctx, rec, source):
         return False
-    return not any(
-        source in spec.stored_sources and spec.failed_here is not None and spec.failed_here(rec, ctx)
-        for spec in ctx.local_detectors
-    )
+    return not any(source in spec.stored_sources and spec.has_failed(rec, ctx) for spec in ctx.local_detectors)
 
 
 def _answered_at_this_version(ctx: PipelineContext, rec: FileRecord, source: Source) -> bool:
@@ -1887,8 +1926,8 @@ def _read_now(ctx: PipelineContext, rec: FileRecord, mtype: MarkerType) -> list[
         for spec in ctx.local_detectors
         if mtype in spec.types
         and _answered_at_this_version(ctx, rec, spec.source)
-        and (spec.compared is None or spec.compared(rec, ctx))
-        and (spec.due is None or not spec.due(rec, ctx))
+        and spec.has_compared(rec, ctx)
+        and not spec.is_due(rec, ctx)
     ]
 
 
@@ -1907,9 +1946,9 @@ def _keep_published_before_rule_change(
     only stored again (a forced run, a parser's new version) is no news. A locked type is always decided (``decide``),
     and a marker carried over from a replaced file rests on no source, so neither is ever kept here. The local detectors
     of the type whose stored answer is today's verdict on the file (``_read_now``: at their version now, with something
-    to compare it with, not due) go with it (``read_by``): a lone online answer isn't kept once one of them read the file without an answer agreeing
-    with it. Season audio with no other episode to match finds nothing whatever the file holds, so it doesn't count.
-    A recap today's intro took the place of isn't kept: it would lie over that intro.
+    to compare it with, not due) go with it (``read_by``): a lone online answer isn't kept once one of them read the
+    file without an answer agreeing with it. Season audio with no other episode to match finds nothing whatever the file
+    holds, so it doesn't count. A recap today's intro took the place of isn't kept: it would lie over that intro.
     """
     undecided = [
         t
@@ -2057,7 +2096,8 @@ def _all_decided(decisions: dict[MarkerType, TypeDecision], types: frozenset[Mar
 def _only_confirming_chapters(decisions: dict[MarkerType, TypeDecision], types: frozenset[MarkerType]) -> bool:
     """Every type is decided and some only by chapters, so the search goes on only to let sources contradict them.
 
-    A type that :func:`_needs_another_source` isn't: TheIntroDB is asked for it on its usual schedule, like every online source.
+    A type that :func:`_needs_another_source` isn't: TheIntroDB is asked for it on its usual schedule, like every online
+    source.
     """
     return (
         all(decisions[t].status is DecisionStatus.DECIDED for t in types)
@@ -2099,7 +2139,7 @@ def _detector_due(ctx: PipelineContext, rec: FileRecord, spec: LocalDetectorSpec
     """Whether a detector's stored answer is missing, from another version, or out of date by its own ``due``."""
     if not all(_answer_counts_as_current(ctx, rec, spec, source) for source in spec.stored_sources):
         return True
-    return bool(spec.due and spec.due(rec, ctx))
+    return spec.is_due(rec, ctx)
 
 
 def _rests_on_detector(
@@ -2156,12 +2196,12 @@ def _detector_pending(
                 or (spec.checks_chapters and any(_decided_by_chapters_alone(decisions[t]) for t in wanted))
             )
             # The decision stands without the answer: a file the detector failed on isn't read again for it.
-            and not (spec.failed_here is not None and spec.failed_here(rec, ctx))
+            and not spec.has_failed(rec, ctx)
         )
         or (
             spec.listing_unheard is not None
             and any(rests_on_an_intro_chapter(decisions[t]) for t in wanted)
-            and not (spec.failed_here is not None and spec.failed_here(rec, ctx))
+            and not spec.has_failed(rec, ctx)
             and spec.listing_unheard(rec, ctx)
         )
     )
@@ -2209,7 +2249,7 @@ def _reads_every_answer(
     return (
         spec.reads_every_answer
         and any(not any(marker.locked for marker in decisions[t].markers) for t in spec.types & types)
-        and not (spec.failed_here is not None and spec.failed_here(rec, ctx))
+        and not spec.has_failed(rec, ctx)
     )
 
 
@@ -2217,7 +2257,8 @@ def _only_checks(
     spec: LocalDetectorSpec, decisions: dict[MarkerType, TypeDecision], types: frozenset[MarkerType]
 ) -> bool:
     """Whether a detector that reads every answer (``reads_every_answer``) reads this file only to check it: each of its
-    types is decided by other sources, not by its own answer, by chapters alone (it moves their start) or by the user."""
+    types is decided by other sources, not by its own answer, by chapters alone (it moves their start) or by the
+    user."""
     wanted = spec.types & types
     return bool(wanted) and all(
         decisions[t].status is DecisionStatus.DECIDED
@@ -2351,17 +2392,21 @@ def budget_exhausted_warnings(ctx: PipelineContext) -> list[str]:
     Returns:
         User-facing warnings (empty when every source answered), e.g. "TheIntroDB's daily lookup limit was reached: 39
         files were checked without it. Run Find markers again manually or with a schedule after it resets at
-        2026-12-11 14:32 UTC (or add a TheIntroDB API key for a higher limit)." or "TheIntroDB rejected the API key
-        (HTTP 401): 39 files were checked without it. Check the TheIntroDB API key in Settings → Intro & Credits."
+        2026-12-11 14:32 UTC (or add a TheIntroDB API key for a higher limit)." (the key only where none is saved) or
+        "TheIntroDB rejected the API key (HTTP 401): 39 files were checked without it. Check the TheIntroDB API key in
+        Settings → Intro & Credits."
     """
     with ctx._budget_lock:
         exhausted = dict(ctx._budget_exhausted)
         refused = dict(ctx._key_refused)
+    theintrodb_setting = ctx.settings.source(Source.THEINTRODB.value)
+    key_saved = theintrodb_setting is not None and bool(theintrodb_setting.api_key)
     warnings = []
     for source in sorted(exhausted, key=lambda s: _ONLINE_LABELS[s]):
         label = _ONLINE_LABELS[source]
         when = after_reset(get_limiter(source.value).resets_at())
-        key_hint = " (or add a TheIntroDB API key for a higher limit)" if source is Source.THEINTRODB else ""
+        can_add_key = source is Source.THEINTRODB and not key_saved
+        key_hint = " (or add a TheIntroDB API key for a higher limit)" if can_add_key else ""
         warnings.append(
             f"{label}'s daily lookup limit was reached: {_files_were(exhausted[source])} checked without it. "
             f"Run Find markers again manually or with a schedule {when}{key_hint}."
@@ -2382,7 +2427,7 @@ def _lookup(
     ids: MediaIds,
     rec: FileRecord,
     ctx: PipelineContext,
-    cancel_check,
+    cancel_check: Callable[[], bool] | None,
     *,
     max_wait_s: float | None = None,
     identity: ServerIdentity | None = None,
@@ -2422,7 +2467,7 @@ def _lookup(
                 ids, duration_ms=rec.duration_ms, priority=ctx.priority(), cancel_check=cancel_check, **extra
             )
     except Exception as exc:
-        logger.warning("{} lookup failed for {}: {}", _ONLINE_LABELS[source], rec.canonical_path, type(exc).__name__)
+        logger.warning("{} lookup failed for {}: {!r}", _ONLINE_LABELS[source], rec.canonical_path, exc)
         return None
     if not isinstance(result, LookupResult):
         logger.debug("{} lookup for {}: {}", _ONLINE_LABELS[source], rec.canonical_path, result)
@@ -2432,6 +2477,10 @@ def _lookup(
             rec.id, source, list(result.candidates), detail=result.detail, version=PARSER_VERSIONS[source]
         )
         return result
+    if result.status == "unavailable" and result.code == DAILY_LIMIT_CODE:
+        # The source says so before its limiter does: this file is counted with the ones refused after it.
+        get_limiter(source.value).mark_exhausted()
+        result = replace(result, detail=f"{_ONLINE_LABELS[source]} {Acquire.BUDGET_EXHAUSTED.value}")
     # unavailable / not_applicable: nothing is stored, so the next run asks again. A refused TheIntroDB key is logged
     # by its client, once per client (a job builds its own clients).
     if is_budget_exhausted(result.detail):
@@ -2439,13 +2488,6 @@ def _lookup(
     else:
         logger.debug("{} lookup for {}: {}", _ONLINE_LABELS[source], rec.canonical_path, result)
     return result
-
-
-def _show_folder(path: str) -> str:
-    """The folder of an episode's show: its season folder's parent, or its own folder when episodes sit straight in the
-    show folder."""
-    folder = os.path.dirname(path)
-    return os.path.dirname(folder) if is_season_folder(os.path.basename(folder)) else folder
 
 
 def _series_lookups_paused_until(ctx: PipelineContext, source: Source, ids: MediaIds, path: str) -> datetime | None:
@@ -2460,7 +2502,7 @@ def _series_lookups_paused_until(ctx: PipelineContext, source: Source, ids: Medi
     if key is None or ctx.force:
         return None
     return ctx.store.series_lookups_paused_until(
-        source, key, pause=SERIES_NO_ENTRY_PAUSE, show_folder=_show_folder(path)
+        source, key, pause=SERIES_NO_ENTRY_PAUSE, show_folder=show_folder(path)
     )
 
 
@@ -2480,7 +2522,7 @@ def _note_series_answer(
         found=result.status == "ok",
         misses=SERIES_NO_ENTRY_MISSES,
         pause=SERIES_NO_ENTRY_PAUSE,
-        show_folder=_show_folder(path),
+        show_folder=show_folder(path),
     )
     if until is not None:
         logger.info(
@@ -2504,7 +2546,7 @@ def _importer_plugin(ctx: PipelineContext, owner: _Owning) -> tuple[bool, str | 
             try:
                 names = owner.server.get_plugin_names()
             except Exception as exc:
-                logger.debug("Plugin list on {} failed: {}", owner.config.name, type(exc).__name__)
+                logger.debug("Plugin list on {} failed: {!r}", owner.config.name, exc)
                 names = None
             ctx._importers[sid] = None if names is None else (importer_plugin(names) or "")
         found = ctx._importers[sid]
@@ -2777,7 +2819,7 @@ def _plex_types_not_made_for_file(
                 ctx._stale_unanswerable.add(cfg.id)
             return stale
         except Exception as exc:
-            logger.debug("Couldn't ask {} which markers are stale: {}", cfg.name, type(exc).__name__)
+            logger.debug("Couldn't ask {} which markers are stale: {!r}", cfg.name, exc)
             return None
 
     return servers.stale_types(owner, read)
@@ -2841,7 +2883,7 @@ def _kept_own_applies(ctx: PipelineContext, cfg: ServerConfig, rec: FileRecord, 
     try:
         keeps = _live_markers_settings(ctx, cfg).keeps_server_markers
     except Exception as exc:
-        logger.warning("Couldn't read the saved settings of {}: {}", cfg.name, type(exc).__name__)
+        logger.warning("Couldn't read the saved settings of {}: {!r}", cfg.name, exc)
         return False
     return keeps and store.get_publish_state(rec.id, cfg.id) is not None
 
@@ -2881,7 +2923,7 @@ def _kept_by_every_destination(
         if not all(_live_markers_settings(ctx, owner.config).keeps_server_markers for owner in owners):
             return frozenset()
     except Exception as exc:
-        logger.warning("Couldn't read the saved server settings for {}: {}", rec.canonical_path, type(exc).__name__)
+        logger.warning("Couldn't read the saved server settings for {}: {!r}", rec.canonical_path, exc)
         return frozenset()
     for owner in owners:
         candidates &= _own_types_now(ctx, rec, servers, owner, stale_counts=stale_counts)
@@ -3034,10 +3076,11 @@ def identity_changed(rec: FileRecord) -> bool:
 def _one_version_shows_other_times(cfg: ServerConfig, item_row: ItemPublishStateRow, wanted: list[Marker]) -> bool:
     """Whether a one-version Plex item holds times of ours other than decided for a type both have.
 
-    Only another version can make a Plex item keep times other than the calling file's
-    (``publishers.base.agreed_across_versions``). Until 2026-09-25 a one-version item kept its earlier times too when a
-    decision moved by under ``VERSION_AGREEMENT_MS``; the decision hasn't changed since, so its publish basis still
-    matches and only this sends it again.
+    A one-version item holds other times when Plex's own length of a cut-short file cut a marker short
+    (``publishers.plex_db``): sending it again is what restores the full marker once Plex measures the file again. So
+    does an item written before 2026-09-25, which kept its earlier times when a decision moved by under
+    ``VERSION_AGREEMENT_MS``. Neither changes the decision, so the publish basis still matches and only this sends it
+    again.
     """
     if cfg.type is not ServerType.PLEX or item_row.item_files is None or len(item_row.item_files) != 1:
         return False
@@ -3073,7 +3116,7 @@ def _consent_problem(ctx: PipelineContext, cfg: ServerConfig, path: str) -> str 
     if not live.enabled:
         return "This server is turned off on the Servers page"
     if not load_server(live.markers, live.type.value).enabled:
-        return "Intro & Credits is off for this server"
+        return SERVER_MARKERS_OFF
     if live.exclude_paths and is_path_excluded(path, live.exclude_paths):
         return "This file is excluded on this server"
     if not marker_matches(path, [live]):
@@ -3098,7 +3141,7 @@ def _shown_on_server(
         return publisher.shows(item_id, ours, kept_types=kept_types, item_files=item_files)
     except Exception as exc:
         # A transient read problem mustn't fail or rewrite a file whose records say it is up to date.
-        logger.debug("Couldn't read back the markers on {} for item {}: {}", cfg.name, item_id, type(exc).__name__)
+        logger.debug("Couldn't read back the markers on {} for item {}: {!r}", cfg.name, item_id, exc)
         return None
 
 
@@ -3117,6 +3160,45 @@ def _busy_wording(ctx: PipelineContext, message: str, path: str) -> str:
     return message.replace(NEXT_RUN, RETRY_SOON).replace(LEGACY_NEXT_RUN, RETRY_SOON)
 
 
+def _record_not_written(
+    store: MarkerStore,
+    rec: FileRecord,
+    cfg: ServerConfig,
+    status: ServerStatus,
+    message: str,
+    *,
+    name: str = "",
+    item_id: str | None = None,
+    reason_code: str | None = None,
+) -> dict:
+    """Record that a file's markers weren't sent to a server this time, so the next run sends them.
+
+    Args:
+        store: markers.db.
+        rec: The file.
+        cfg: The server.
+        status: The row's status.
+        message: Why nothing was sent.
+        name: The publisher's name, when one was built.
+        item_id: The server's item, when known; else the file keeps the one it was last on.
+        reason_code: The row's reason code.
+
+    Returns:
+        The server's row.
+    """
+    last = store.get_publish_state(rec.id, cfg.id)
+    store.clear_publish_basis(rec.id, cfg.id)
+    store.set_publish_state(
+        rec.id,
+        cfg.id,
+        item_id=item_id or (last.item_id if last else None),
+        markers=None,
+        status=STATE_BY_STATUS[status],
+        message=message,
+    )
+    return _row(cfg, name, status, message, rec.canonical_path, reason_code=reason_code)
+
+
 def _publish_to(
     owner: _Owning,
     rec: FileRecord,
@@ -3128,199 +3210,332 @@ def _publish_to(
     kept_own: frozenset[MarkerType] = frozenset(),
     brief_db_wait: bool = False,
     notes: RunNotes | None = None,
+    cancellable: bool = False,
 ) -> dict:
-    # kept_own: types left undecided while every server keeps its own and shows one. The row's wording names them, and
-    # the file is recorded on its item even with nothing to send; what is sent is exactly what an undecided type sends.
-    # brief_db_wait: a worker whose job retries a busy write waits for Plex's database only
-    # ``plex_db.WORKER_BUSY_TIMEOUT_S`` (the retry comes a few minutes later), also for another thread's check of it.
-    # notes: so the job log's "Sent to" line can say "our last sent" (see the ``sent_before`` assignment below) --
-    # None: unknown, the manual "publish now" path logs nothing.
-    cfg = owner.config
-    path = rec.canonical_path
-    db_timeout_s = ctx.db_timeout_s
-    if db_timeout_s is None and brief_db_wait:
-        db_timeout_s = WORKER_BUSY_TIMEOUT_S
-    store = ctx.store
-    if store.is_use_ours(rec.id):
-        # A lock already beats "Keep Plex's" / "Keep Emby's" in every publisher, so the file's markers go out as locked
-        # copies. The stored ones stay unlocked: this is a choice about sending, not a user's edit.
-        # Only the publisher is sent them: what is recorded of the send (below) keeps the markers' real lock state.
-        locked_types = frozenset(mtype for mtype, spans in markers.items() if any(m.locked for m in spans))
-        markers = {mtype: tuple(replace(m, locked=True) for m in spans) for mtype, spans in markers.items()}
-    else:
-        locked_types = None
-    last = store.get_publish_state(rec.id, cfg.id)
+    """Send a file's decided markers to one server and record the result (``_ServerPublish``).
 
-    def _finish(
-        status: ServerStatus,
-        message: str,
+    Args:
+        owner: The server and its client.
+        rec: The file.
+        markers: The file's stored markers by type.
+        servers: The file's item ids on its servers.
+        ctx: The job's context.
+        phase: Told what the run is doing.
+        kept_own: Types left undecided while every server keeps its own and shows one. The row's wording names them,
+            and the file is recorded on its item even with nothing to send; what is sent is exactly what an undecided
+            type sends.
+        brief_db_wait: A worker whose job retries a busy write waits for Plex's database only
+            ``plex_db.WORKER_BUSY_TIMEOUT_S`` (the retry comes a few minutes later), also for another thread's check of
+            it.
+        notes: So the job log's "Sent to" line can say "our last sent" (``RunNotes.sent_before``); None: unknown, the
+            manual "publish now" path logs nothing.
+        cancellable: The caller's job can be cancelled (``cancellable_waits``), which ends the wait for the item's
+            lock.
+
+    Returns:
+        The server's row.
+
+    Raises:
+        _FileChangedError: The file changed on disk before it was written.
+    """
+    return _ServerPublish(
+        owner,
+        rec,
+        markers,
+        servers,
+        ctx,
+        phase,
+        kept_own=kept_own,
+        brief_db_wait=brief_db_wait,
+        notes=notes,
+        cancellable=cancellable,
+    ).run()
+
+
+class _ServerPublish:
+    """One file's publish to one server (``_publish_to`` documents the arguments): check the server takes markers, find
+    the item, and under the item's lock decide whether it needs a write, write and record."""
+
+    # Set by ``_check_server``, ``run`` and ``_read_records``.
+    publisher: MarkerPublisher
+    item_id: str
+    wanted: list[Marker]
+    decided_hash: str
+    basis: tuple[str, int] | None
+    own_previous: list[Marker] | None
+    attempted_item: str
+    # The types locked for this send only ("use ours"); None when the send keeps their real lock state.
+    locked_types: frozenset[MarkerType] | None
+
+    def __init__(
+        self,
+        owner: _Owning,
+        rec: FileRecord,
+        markers: dict[MarkerType, tuple[Marker, ...]],
+        servers: _ItemServers,
+        ctx: PipelineContext,
+        phase: Callable[[str], None],
         *,
-        name: str,
-        item_id: str | None = None,
-        published=None,
-        reason_code: str | None = None,
-        kept_types: frozenset[MarkerType] = frozenset(),
-    ) -> dict:
-        # Rows that don't know the item keep the last one, so the Inspector still shows where our markers went.
-        store.set_publish_state(
-            rec.id,
-            cfg.id,
-            item_id=item_id or (last.item_id if last else None),
-            markers=published,
-            status=STATE_BY_STATUS[status],
-            message=message,
-        )
-        return _row(cfg, name, status, message, path, reason_code=reason_code, kept_types=kept_types)
+        kept_own: frozenset[MarkerType],
+        brief_db_wait: bool,
+        notes: RunNotes | None,
+        cancellable: bool,
+    ) -> None:
+        self.owner = owner
+        self.rec = rec
+        self.servers = servers
+        self.ctx = ctx
+        self.phase = phase
+        self.kept_own = kept_own
+        self.brief_db_wait = brief_db_wait
+        self.notes = notes
+        self.cancellable = cancellable
+        self.cfg = cfg = owner.config
+        self.path = rec.canonical_path
+        self.vendor = cfg.type.value.capitalize()
+        self.db_timeout_s = ctx.db_timeout_s
+        if self.db_timeout_s is None and brief_db_wait:
+            self.db_timeout_s = WORKER_BUSY_TIMEOUT_S
+        self.store = store = ctx.store
+        if store.is_use_ours(rec.id):
+            # A lock already beats "Keep Plex's" / "Keep Emby's" in every publisher, so the file's markers go out as
+            # locked copies. The stored ones stay unlocked: this is a choice about sending, not a user's edit.
+            # Only the publisher is sent them: what is recorded of the send keeps the markers' real lock state.
+            self.locked_types = frozenset(mtype for mtype, spans in markers.items() if any(m.locked for m in spans))
+            markers = {mtype: tuple(replace(m, locked=True) for m in spans) for mtype, spans in markers.items()}
+        else:
+            self.locked_types = None
+        self.markers = markers
+        self.publisher_name = ""  # until ``_check_server`` builds the publisher
+        self.last = store.get_publish_state(rec.id, cfg.id)
+
+    def run(self) -> dict:
+        refused = self._check_server()
+        if refused is not None:
+            return refused
+        item_id = self.servers.item_id(self.owner)
+        if not item_id:
+            message = "Not in this server's library yet"
+            return self._not_written(ServerStatus.WAITING, message, reason_code=NOT_IN_LIBRARY)
+        self.item_id = item_id
+        self._read_records()
+        return self._under_item_lock()
 
     def _not_written(
-        status: ServerStatus, message: str, *, name: str, item_id: str | None = None, reason_code: str | None = None
+        self, status: ServerStatus, message: str, *, item_id: str | None = None, reason_code: str | None = None
     ) -> dict:
-        store.clear_publish_basis(rec.id, cfg.id)
-        return _finish(status, message, name=name, item_id=item_id, reason_code=reason_code)
-
-    publisher = publisher_for(
-        owner.server,
-        cfg,
-        sibling_markers=lambda p: markers_for_path(store, p),
-        item_record=lambda other: item_record_for(store, cfg.id, other),
-        settings_provider=lambda: _live_markers_settings(ctx, cfg),
-        ui_details=False,  # Plex's own detection settings are for the Edit dialog: one more Plex request per check
-        db_timeout_s=db_timeout_s,
-    )
-    if publisher is None:
-        return _not_written(ServerStatus.SKIPPED, "Not supported for this server type yet", name="")
-    # Another thread's check of the same Plex server can itself wait minutes for its busy database.
-    capability_wait_s = db_timeout_s if brief_db_wait and cfg.type is ServerType.PLEX else None
-    try:
-        report = _cached_capability(ctx, cfg, publisher, wait_s=capability_wait_s)
-    except Exception as exc:
-        logger.warning("Couldn't check whether {} can receive markers: {}", cfg.name, type(exc).__name__)
-        message = f"Couldn't check this server: {type(exc).__name__}"
-        return _not_written(ServerStatus.FAILED, message, name=publisher.name)
-    if report is None:
-        if wait_cancelled():
-            return _not_written(ServerStatus.FAILED, WAIT_CANCELLED, name=publisher.name)
-        message = _busy_wording(
-            ctx, f"Another Intro & Credits task is still checking this Plex server; {NEXT_RUN}", path
+        return _record_not_written(
+            self.store,
+            self.rec,
+            self.cfg,
+            status,
+            message,
+            name=self.publisher_name,
+            item_id=item_id,
+            reason_code=reason_code,
         )
-        return _not_written(ServerStatus.FAILED, message, name=publisher.name, reason_code=PLEX_DB_BUSY)
-    if report.details.get("db_busy"):
-        # The check gave up on a busy database: the file fails as a busy write does, and the job retries it.
-        return _not_written(
-            ServerStatus.FAILED,
-            _busy_wording(ctx, report.message, path),
-            name=publisher.name,
-            reason_code=PLEX_DB_BUSY,
-        )
-    if not report.ready:
-        return _not_written(ServerStatus.SKIPPED, report.message or report.state.value, name=publisher.name)
-    if _plex_pass_unknown(report):
-        # Plex serves no markers without a Pass. Usually Plex is restarting: a file a few seconds later
-        # asks again and the job retries this one.
-        return _not_written(
-            ServerStatus.WAITING,
-            "Can't reach Plex to confirm Plex Pass",
-            name=publisher.name,
-            reason_code=PLEX_PASS_UNKNOWN,
-        )
-    item_id = servers.item_id(owner)
-    if not item_id:
-        message = "Not in this server's library yet"
-        return _not_written(ServerStatus.WAITING, message, name=publisher.name, reason_code=NOT_IN_LIBRARY)
-    if notes is not None:
-        # A row's own ``markers`` field is trustworthy as what the server was last sent whenever it's non-empty (a
-        # WAITING row can still store ``published=ours``; a FAILED row keeps the last WRITTEN set, per ``_finish``
-        # below: "rows that don't know the item keep the last one") or when the status really is ``written`` (which
-        # can itself carry an empty tuple -- markers we deliberately cleared, still a known answer). A merge or
-        # split can move the file to a different item since that row was stored, whose markers we've never sent.
-        known = last is not None and last.item_id == item_id and (last.status == "written" or last.markers)
-        notes.sent_before[cfg.id] = tuple(last.markers) if last is not None and known else None
 
-    wanted = publisher.project([m for spans in markers.values() for m in spans])
-    decided_hash = MarkerStore.markers_hash(wanted)
-    basis = store.get_publish_basis(rec.id, cfg.id)
-    # After a merge or split the file's part still carries what it published on its old item.
-    moved = last is not None and last.item_id is not None and last.item_id != item_id and bool(last.markers)
-    own_previous = list(last.markers) if last is not None and moved else None
-    # Until the write lands, the old item is where this file's markers are: a failed attempt keeps pointing there
-    # so the next run offers them again.
-    attempted_item = last.item_id if last is not None and moved else item_id
+    def _check_server(self) -> dict | None:
+        """Build the publisher and check the server can take markers now.
 
-    def _unchanged(item_version: int) -> bool:
+        Returns:
+            None to go on, else the server's row saying why nothing was sent.
+        """
+        ctx, cfg, path, store = self.ctx, self.cfg, self.path, self.store
+        owner, brief_db_wait, db_timeout_s = self.owner, self.brief_db_wait, self.db_timeout_s
+        publisher = publisher_for(
+            owner.server,
+            cfg,
+            sibling_markers=lambda p: markers_for_path(store, p),
+            item_record=lambda other: item_record_for(store, cfg.id, other),
+            settings_provider=lambda: _live_markers_settings(ctx, cfg),
+            ui_details=False,  # Plex's own detection settings are for the Edit dialog: one more Plex request per check
+            db_timeout_s=db_timeout_s,
+        )
+        if publisher is None:
+            return self._not_written(ServerStatus.SKIPPED, "Not supported for this server type yet")
+        self.publisher, self.publisher_name = publisher, publisher.name
+        # Another thread's check of the same Plex server can itself wait minutes for its busy database.
+        capability_wait_s = db_timeout_s if brief_db_wait and cfg.type is ServerType.PLEX else None
+        try:
+            report = _cached_capability(ctx, cfg, publisher, wait_s=capability_wait_s)
+        except Exception as exc:
+            logger.warning("Couldn't check whether {} can receive markers: {!r}", cfg.name, exc)
+            message = f"Couldn't check this server: {type(exc).__name__}"
+            return self._not_written(ServerStatus.FAILED, message)
+        if report is None:
+            if wait_cancelled():
+                return self._not_written(ServerStatus.FAILED, WAIT_CANCELLED)
+            message = _busy_wording(
+                ctx, f"Another Intro & Credits task is still checking this Plex server; {NEXT_RUN}", path
+            )
+            return self._not_written(ServerStatus.FAILED, message, reason_code=PLEX_DB_BUSY)
+        if report.details.get("db_busy"):
+            # The check gave up on a busy database: the file fails as a busy write does, and the job retries it.
+            return self._not_written(
+                ServerStatus.FAILED,
+                _busy_wording(ctx, report.message, path),
+                reason_code=PLEX_DB_BUSY,
+            )
+        if not report.ready:
+            return self._not_written(ServerStatus.SKIPPED, report.message or report.state.value)
+        if _plex_pass_unknown(report):
+            # Plex serves no markers without a Pass. Usually Plex is restarting: a file a few seconds later
+            # asks again and the job retries this one.
+            return self._not_written(
+                ServerStatus.WAITING,
+                "Can't reach Plex to confirm Plex Pass",
+                reason_code=PLEX_PASS_UNKNOWN,
+            )
+        return None
+
+    def _read_records(self) -> None:
+        """What is sent, what this file last sent here and the item that sending it is recorded against."""
+        cfg, rec, last, item_id, publisher = self.cfg, self.rec, self.last, self.item_id, self.publisher
+        if self.notes is not None:
+            # A row's own ``markers`` field is trustworthy as what the server was last sent whenever it's non-empty (a
+            # WAITING row can still store ``published=ours``; a FAILED row keeps the last WRITTEN set, per
+            # ``_record_not_written``: "rows that don't know the item keep the last one") or when the status really is
+            # ``written`` (which can itself carry an empty tuple -- markers we deliberately cleared, still a known
+            # answer). A merge or split can move the file to a different item since that row was stored, whose markers
+            # we've never sent.
+            known = last is not None and last.item_id == item_id and (last.status == "written" or last.markers)
+            self.notes.sent_before[cfg.id] = tuple(last.markers) if last is not None and known else None
+
+        self.wanted = publisher.project([m for spans in self.markers.values() for m in spans])
+        self.decided_hash = MarkerStore.markers_hash(self.wanted)
+        self.basis = self.store.get_publish_basis(rec.id, cfg.id)
+        # After a merge or split the file's part still carries what it published on its old item.
+        moved = last is not None and last.item_id is not None and last.item_id != item_id and bool(last.markers)
+        self.own_previous = list(last.markers) if last is not None and moved else None
+        # Until the write lands, the old item is where this file's markers are: a failed attempt keeps pointing there
+        # so the next run offers them again.
+        self.attempted_item = (last.item_id if last is not None and moved else None) or item_id
+
+    def _unchanged(self, item_version: int) -> bool:
         # Neither this file's decided set nor the item changed since this file last published there: another
         # version's publish (or failure) on the same Plex item changes the item row's version, and this file's own
         # failed attempts clear its basis.
         return (
-            last is not None
-            and last.item_id == item_id
-            and last.status == "written"
-            and basis == (decided_hash, item_version)
+            self.last is not None
+            and self.last.item_id == self.item_id
+            and self.last.status == "written"
+            and self.basis == (self.decided_hash, item_version)
         )
 
-    vendor = cfg.type.value.capitalize()
-
-    def _shown_differently(ours: list[Marker]) -> str:
+    def _shown_differently(self, ours: list[Marker]) -> str:
         # How the server shows some of ours other than decided (Emby: credits that end before the file does).
-        return publisher.projection_note(ours, duration_ms=rec.duration_ms)
+        return self.publisher.projection_note(ours, duration_ms=self.rec.duration_ms)
 
-    def _up_to_date(kept_types: frozenset[MarkerType]) -> dict:
-        message = with_kept_note("", kept_note(kept_types, wanted, vendor, not_decided=kept_own)) or "Up to date"
-        message = with_kept_note(message, _shown_differently([m for m in wanted if m.type not in kept_types]))
-        return _row(cfg, publisher.name, ServerStatus.UP_TO_DATE, message, path, kept_types=kept_types)
+    def _up_to_date(self, kept_types: frozenset[MarkerType]) -> dict:
+        kept = kept_note(kept_types, self.wanted, self.vendor, not_decided=self.kept_own)
+        message = with_kept_note("", kept) or "Up to date"
+        shown = self._shown_differently([m for m in self.wanted if m.type not in kept_types])
+        message = with_kept_note(message, shown)
+        return _row(self.cfg, self.publisher.name, ServerStatus.UP_TO_DATE, message, self.path, kept_types=kept_types)
 
-    # Held from reading what is ours on the item until the result is recorded (lock order: see _KeyedLocks).
-    with _ITEM_LOCKS.hold((cfg.id, item_id)):
+    def _under_item_lock(self) -> dict:
+        """Hold the item's lock from reading what is ours on it until the result is recorded (lock order: see
+        ``KeyedLocks``)."""
+        ctx, cfg = self.ctx, self.cfg
+        # The holder writes under this lock and may sit out its own database wait there, so waiting for it is bounded
+        # like that wait. A worker's brief wait ends it for Plex only: just a busy Plex write is retried by the job.
+        item_wait_s = self.db_timeout_s if cfg.type is ServerType.PLEX else ctx.db_timeout_s
+        give_up_at = None if item_wait_s is None else time.monotonic() + item_wait_s
+
+        def _stop_waiting() -> None:
+            if wait_cancelled() or (give_up_at is not None and time.monotonic() >= give_up_at):
+                raise _ItemBusyError
+
+        # Nothing ends the wait of a run that can't be cancelled and has no database bound.
+        while_waiting = _stop_waiting if self.cancellable or give_up_at is not None else None
+        try:
+            with _ITEM_LOCKS.hold((cfg.id, self.item_id), while_waiting=while_waiting):
+                return self._publish_item()
+        except _ItemBusyError:
+            if wait_cancelled():
+                return self._not_written(ServerStatus.FAILED, ITEM_WAIT_CANCELLED)
+            message = f"Another Intro & Credits task is still publishing this item; {NEXT_RUN}"
+            busy = None
+            if cfg.type is ServerType.PLEX:
+                message, busy = _busy_wording(ctx, message, self.path), PLEX_DB_BUSY
+            return self._not_written(ServerStatus.FAILED, message, item_id=self.attempted_item, reason_code=busy)
+
+    def _publish_item(self) -> dict:
+        ctx, cfg, path = self.ctx, self.cfg, self.path
         # The job's registry is a snapshot: switching Intro & Credits (or the server, or a library) off must stop
         # a running or paused job's very next write.
         try:
             refused = _consent_problem(ctx, cfg, path)
         except Exception as exc:
-            logger.warning("Couldn't read the saved settings of {}: {}", cfg.name, type(exc).__name__)
+            logger.warning("Couldn't read the saved settings of {}: {!r}", cfg.name, exc)
             ctx._capabilities.pop(cfg.id, None)
             message = f"Couldn't read this server's saved settings ({type(exc).__name__})"
-            return _not_written(ServerStatus.FAILED, message, name=publisher.name)
+            return self._not_written(ServerStatus.FAILED, message)
         if refused:
             ctx._capabilities.pop(cfg.id, None)
-            return _not_written(ServerStatus.SKIPPED, refused, name=publisher.name)
-        item_row = store.get_item_publish_state(cfg.id, item_id)
+            return self._not_written(ServerStatus.SKIPPED, refused)
+        item_row = self.store.get_item_publish_state(cfg.id, self.item_id)
         # A forced re-detect and a waiting row always look at the item again: a version may have been added (never
         # decided) or removed without this file's decision or the item row changing.
-        if not ctx.force and item_row is not None and _unchanged(item_row.version):
-            # Our records can't see the server: its own detection, or a rescan of the file, can drop or replace ours.
-            # Whether a type is kept as the server's own (Keep Plex's) is the publisher's call, so any difference
-            # goes through its write; so does a kept type once the server is set to restore ours.
-            if not item_row.markers and not item_row.kept_types:
-                return _up_to_date(item_row.kept_types)  # nothing of ours there to look for
-            if item_row.markers and item_row.item_files is None and cfg.type is ServerType.PLEX:
-                # Recorded before this app kept a Plex item's versions, so a version added since can't be seen: one
-                # write records them (it changes nothing, and takes no write lock, while the item is as recorded).
-                reason = "the item's versions aren't recorded yet"
-            elif _one_version_shows_other_times(cfg, item_row, wanted):
-                reason = "it shows other times than decided"
-            else:
-                shown = _shown_on_server(
-                    publisher, cfg, item_id, list(item_row.markers), item_row.kept_types, item_row.item_files
-                )
-                if shown is None:
-                    return {**_up_to_date(item_row.kept_types), READ_BACK_FAILED: True}
-                # A kept type goes back to ours once the server is set to use ours — and once the user locks it, since
-                # a marker the user adjusted or locked wins over "Keep Plex's" / "Keep Emby's".
-                # A lock alone doesn't change the decided times, so without this the unchanged test above would leave
-                # the server showing its own markers for a type the user just took over.
-                # The other episodes of a multi-episode file have their own kept types, and only this file runs.
-                kept = item_row.kept_types | publisher.sibling_kept_types(item_id)
-                released = bool(kept) and (
-                    not _live_markers_settings(ctx, cfg).keeps_server_markers
-                    or bool(kept & {m.type for m in wanted if m.locked})
-                )
-                if shown is Shown.OURS and not released:
-                    return _up_to_date(item_row.kept_types)
-                reason = {
-                    Shown.OURS: "set to restore this app's markers",
-                    Shown.VERSIONS_CHANGED: "the item's versions changed since last run",
-                    Shown.GONE: "the server no longer has this item",
-                }.get(shown, f"markers {shown.value} since last run")
-            logger.info("{} item {}: {}; publishing again", cfg.name, item_id, reason)
+        if not ctx.force and item_row is not None and self._unchanged(item_row.version):
+            reason = self._why_send_again(item_row)
+            if isinstance(reason, dict):
+                return reason
+            logger.info("{} item {}: {}; publishing again", cfg.name, self.item_id, reason)
+        return self._send(item_row)
+
+    def _why_send_again(self, item_row: ItemPublishStateRow) -> str | dict:
+        """Read back an item whose records say it is up to date.
+
+        Returns:
+            Why it is written again, else the up-to-date row.
+        """
+        ctx, cfg, publisher, item_id, wanted = self.ctx, self.cfg, self.publisher, self.item_id, self.wanted
+        # Our records can't see the server: its own detection, or a rescan of the file, can drop or replace ours.
+        # Whether a type is kept as the server's own (Keep Plex's) is the publisher's call, so any difference
+        # goes through its write; so does a kept type once the server is set to restore ours.
+        reason: str
+        if not item_row.markers and not item_row.kept_types:
+            return self._up_to_date(item_row.kept_types)  # nothing of ours there to look for
+        if item_row.markers and item_row.item_files is None and cfg.type is ServerType.PLEX:
+            # Recorded before this app kept a Plex item's versions, so a version added since can't be seen: one
+            # write records them (it changes nothing, and takes no write lock, while the item is as recorded).
+            reason = "the item's versions aren't recorded yet"
+        elif _one_version_shows_other_times(cfg, item_row, wanted):
+            reason = "it shows other times than decided"
+        else:
+            shown = _shown_on_server(
+                publisher, cfg, item_id, list(item_row.markers), item_row.kept_types, item_row.item_files
+            )
+            if shown is None:
+                return {**self._up_to_date(item_row.kept_types), READ_BACK_FAILED: True}
+            # A kept type goes back to ours once the server is set to use ours — and once the user locks it, since
+            # a marker the user adjusted or locked wins over "Keep Plex's" / "Keep Emby's".
+            # A lock alone doesn't change the decided times, so without this the unchanged test above would leave
+            # the server showing its own markers for a type the user just took over.
+            # The other episodes of a multi-episode file have their own kept types, and only this file runs.
+            kept = item_row.kept_types | publisher.sibling_kept_types(item_id)
+            released = bool(kept) and (
+                not _live_markers_settings(ctx, cfg).keeps_server_markers
+                or bool(kept & {m.type for m in wanted if m.locked})
+            )
+            if shown is Shown.OURS and not released:
+                return self._up_to_date(item_row.kept_types)
+            reasons = {
+                Shown.OURS: "set to restore this app's markers",
+                Shown.VERSIONS_CHANGED: "the item's versions changed since last run",
+                Shown.GONE: "the server no longer has this item",
+            }
+            reason = reasons.get(shown, f"markers {shown.value} since last run")
+        return reason
+
+    def _send(self, item_row: ItemPublishStateRow | None) -> dict:
+        """Write the item (when there is anything to send or record) and record the result."""
+        ctx, cfg, rec, path, store = self.ctx, self.cfg, self.rec, self.path, self.store
+        publisher, item_id, wanted, markers = self.publisher, self.item_id, self.wanted, self.markers
+        own_previous, kept_own, phase = self.own_previous, self.kept_own, self.phase
+        attempted_item = self.attempted_item
         previous = _previous_on_item(item_row, publisher)
         # A kept type is released by the write alone: Emby's plugin still stores ours for it out of sight, and a Plex
         # record left holding one would be read back as drift on every Check servers run. Plex sends nothing then.
@@ -3350,10 +3565,9 @@ def _publish_to(
                 key=lambda m: (m.start_ms, m.type.value),
             )
         except ItemNotFoundError as exc:
-            return _not_written(
+            return self._not_written(
                 ServerStatus.WAITING,
                 str(exc),
-                name=publisher.name,
                 item_id=attempted_item,
                 reason_code=NOT_IN_LIBRARY,
             )
@@ -3367,19 +3581,23 @@ def _publish_to(
             # only then does the row say so.
             busy = PLEX_DB_BUSY if isinstance(exc, DatabaseBusyError) else None
             message = _busy_wording(ctx, str(exc), path) if busy else str(exc)
-            return _not_written(
-                ServerStatus.FAILED, message, name=publisher.name, item_id=attempted_item, reason_code=busy
-            )
+            return self._not_written(ServerStatus.FAILED, message, item_id=attempted_item, reason_code=busy)
         except Exception as exc:
             logger.exception("Publishing markers to {} failed for {}", cfg.name, path)
             store.set_item_publish_state(cfg.id, item_id, None, "failed")
             message = f"{type(exc).__name__}: {exc}"
-            return _not_written(ServerStatus.FAILED, message, name=publisher.name, item_id=attempted_item)
+            return self._not_written(ServerStatus.FAILED, message, item_id=attempted_item)
 
-        if locked_types is not None:
+        return self._record(item_row, ours, nothing_to_send=nothing_to_send)
+
+    def _record(self, item_row: ItemPublishStateRow | None, ours: list[Marker], *, nothing_to_send: bool) -> dict:
+        """Record a write that went through, and build its row."""
+        cfg, rec, store, publisher = self.cfg, self.rec, self.store, self.publisher
+        item_id, wanted, vendor = self.item_id, self.wanted, self.vendor
+        if self.locked_types is not None:
             # The use-ours locking was for this send only: recorded as locked, the copies would read back as the user's
             # lock (``previous``, and the removal of a server's own row of that type).
-            ours = [m if m.type in locked_types else replace(m, locked=False) for m in ours]
+            ours = [m if m.type in self.locked_types else replace(m, locked=False) for m in ours]
         changed = publisher.last_write_changed
         kept = publisher.last_kept_types
         replaced_own = publisher.last_replaced_own_types
@@ -3401,32 +3619,39 @@ def _publish_to(
                     kept_types=other_kept,
                     item_files=publisher.last_item_files,
                 )
-        if not changed and _unchanged(version):
-            return _up_to_date(kept)  # a forced run whose write changed nothing
-        store.set_publish_basis(rec.id, cfg.id, decided_hash=decided_hash, item_version=version)
-        note = with_kept_note(kept_note(kept, wanted, vendor, not_decided=kept_own), _shown_differently(ours))
-        # Ours replaced markers the server keeps: the user's lock, or the server's markers were made for an earlier file.
+        if not changed and self._unchanged(version):
+            return self._up_to_date(kept)  # a forced run whose write changed nothing
+        store.set_publish_basis(rec.id, cfg.id, decided_hash=self.decided_hash, item_version=version)
+        note = with_kept_note(kept_note(kept, wanted, vendor, not_decided=self.kept_own), self._shown_differently(ours))
+        # Ours replaced markers the server keeps: the user's lock, or the server's markers were made for an earlier
+        # file.
         override = with_sentence(
-            replaced_own_note(replaced_own, vendor), replaced_stale_note(publisher.last_replaced_stale_types, vendor)
+            replaced_own_note(replaced_own, vendor),
+            replaced_stale_note(publisher.last_replaced_stale_types, vendor),
         )
-
-        def _says_override(row: dict) -> dict:
-            # The user's lock took the server's own markers off it although the server keeps its own: the row names
-            # the types so the Inspector and the editor can say which servers that happened on.
-            if not replaced_own:
-                return row
-            return {**row, REPLACED_OWN: [t.value for t in MarkerType if t in replaced_own]}
 
         if ours:
             message = f"{len(ours)} marker(s)"
         else:
             message = "Cleared this app's markers from this server" if changed or not note else ""
         message = with_sentence(with_kept_note(message, note), override)
-        written = _finish(
-            ServerStatus.WRITTEN, message, name=publisher.name, item_id=item_id, published=ours, kept_types=kept
+        store.set_publish_state(
+            rec.id,
+            cfg.id,
+            item_id=item_id,
+            markers=ours,
+            status=STATE_BY_STATUS[ServerStatus.WRITTEN],
+            message=message,
         )
+        written = _row(cfg, publisher.name, ServerStatus.WRITTEN, message, self.path, kept_types=kept)
         # Recorded either way, but only a write that changed the server says so: it already showed this.
-        return _says_override(written) if changed else _up_to_date(kept)
+        if not changed:
+            return self._up_to_date(kept)
+        # The user's lock took the server's own markers off it although the server keeps its own: the row names the
+        # types so the Inspector and the editor can say which servers that happened on.
+        if replaced_own:
+            written[REPLACED_OWN] = [t.value for t in MarkerType if t in replaced_own]
+        return written
 
 
 class FileNotAnalysedError(Exception):
@@ -3456,7 +3681,8 @@ def publish_now(
 
     The bound has two halves. Each of a server's own calls is capped by its ``ServerConfig.timeout`` (HTTP), which the
     caller shortens for this path, or by ``PUBLISH_NOW_DB_WAIT_S`` (Plex's database locks) — **per call**, so a Plex
-    leg that checks the server and then writes can spend that wait several times over. On top of that, ``deadline_s``
+    leg that checks the server and then writes can spend that wait several times over (a wait for another publish of
+    the same server item is bounded by ``PUBLISH_NOW_DB_WAIT_S`` too). On top of that, ``deadline_s``
     is a start gate: a server the fan-out hasn't started by then isn't started at all, its row says so and its publish
     basis is cleared, so the next run publishes it. So N slow servers can't multiply, and one server already under way
     runs to a small multiple of the shortened wait instead of a small multiple of ``plex_db.BUSY_TIMEOUT_S``.
@@ -3508,20 +3734,6 @@ def publish_now(
     kept_own = frozenset(mtype for mtype, d in decisions.items() if is_kept_own(d.status, d.reason))
     stop_at = clock() + deadline_s
 
-    def _later(cfg: ServerConfig, message: str, status: ServerStatus = ServerStatus.FAILED) -> dict:
-        """Record a server this request didn't publish to, so the next run does."""
-        last = store.get_publish_state(rec.id, cfg.id)
-        store.clear_publish_basis(rec.id, cfg.id)
-        store.set_publish_state(
-            rec.id,
-            cfg.id,
-            item_id=last.item_id if last else None,
-            markers=None,
-            status=STATE_BY_STATUS[status],
-            message=message,
-        )
-        return _row(cfg, "", status, message, canonical_path)
-
     rows = []
     # A job already running this file decided from the evidence as it was before the save, so letting the two publish
     # at once could leave the user's edit on markers.db and the old answer on the servers. Waiting for the whole run
@@ -3533,15 +3745,15 @@ def publish_now(
                 try:
                     refused = _consent_problem(ctx, cfg, canonical_path)
                 except Exception as exc:
-                    logger.warning("Couldn't read the saved settings of {}: {}", cfg.name, type(exc).__name__)
+                    logger.warning("Couldn't read the saved settings of {}: {!r}", cfg.name, exc)
                     refused = f"Couldn't read this server's saved settings ({type(exc).__name__})"
                 rows.append(_row(cfg, "", ServerStatus.SKIPPED, refused or SERVER_MARKERS_OFF, canonical_path))
                 continue
             if not taken:
-                rows.append(_later(cfg, PUBLISH_BUSY_MESSAGE, ServerStatus.WAITING))
+                rows.append(_record_not_written(store, rec, cfg, ServerStatus.WAITING, PUBLISH_BUSY_MESSAGE))
                 continue
             if clock() >= stop_at:
-                rows.append(_later(cfg, PUBLISH_DEADLINE_MESSAGE))
+                rows.append(_record_not_written(store, rec, cfg, ServerStatus.FAILED, PUBLISH_DEADLINE_MESSAGE))
                 continue
             try:
                 # Only a server that still keeps its own and took the last run's rows: one switched to Use ours or
@@ -3549,10 +3761,12 @@ def publish_now(
                 left = kept_own if _kept_own_applies(ctx, cfg, rec, store) else frozenset()
                 rows.append(_publish_to(owner, rec, markers, servers, ctx, _no_phase, kept_own=left))
             except _FileChangedError:
-                rows.append(_later(cfg, "The file changed while it was being published"))
+                message = "The file changed while it was being published"
+                rows.append(_record_not_written(store, rec, cfg, ServerStatus.FAILED, message))
             except Exception as exc:
                 logger.exception("Publishing the user's markers to {} failed for {}", cfg.name, canonical_path)
-                rows.append(_later(cfg, f"{type(exc).__name__}: {exc}"))
+                message = f"{type(exc).__name__}: {exc}"
+                rows.append(_record_not_written(store, rec, cfg, ServerStatus.FAILED, message))
     return rows
 
 
@@ -3592,7 +3806,7 @@ def _not_on_disk(path: str, ctx: PipelineContext) -> ItemOutcome:
     replaced = source_replaced_reason(path, ctx.registry)
     if replaced is None:
         return ItemOutcome(FileOutcome.FILE_NOT_FOUND.value, "File not found on disk")
-    # The app log's account; the job's log gets the file's one line (``_log_gone``).
+    # The app log's account; the job's log gets the file's one line (``_log_closing``).
     logger.bind(**{JOB_LOG_SKIP: True}).info(
         "Source file {} is no longer on disk and a newer file took its place ({}); skipping without a retry. "
         "The newer file gets its own Intro & Credits run from its own webhook or the next scan.",
@@ -3602,12 +3816,12 @@ def _not_on_disk(path: str, ctx: PipelineContext) -> ItemOutcome:
     return ItemOutcome(FileOutcome.SOURCE_GONE.value, replaced)
 
 
-def _built_line(build: Callable[[], str]) -> str | None:
+def _built_line(build: Callable[[], str | None]) -> str | None:
     """``build()``, or None (logged at debug) when building it raised."""
     try:
         return build()
     except Exception as exc:
-        logger.debug("Couldn't write a job log line: {}", type(exc).__name__)
+        logger.debug("Couldn't write a job log line: {!r}", exc)
         return None
 
 
@@ -3617,7 +3831,8 @@ def _node_label(gpu: str | None, gpu_device_path: str | None) -> str:
 
     try:
         return placement_label(None if gpu is None else (gpu, gpu_device_path or ""))
-    except Exception:  # a log line's wording must never stop the read
+    except Exception as exc:  # a log line's wording must never stop the read
+        logger.debug("Couldn't name the node for a job log line: {!r}", exc)
         return ""
 
 
@@ -3649,9 +3864,9 @@ def _flush_held(notes: RunNotes, *, go_live: bool = True) -> None:
 
 
 def _log_live(build: Callable[..., str], level: str = "INFO", *, notes: RunNotes | None = None) -> None:
-    """Log one line as the file's work happens: live, or held until the file reads something (``_emit``). Never raises: a bug building it (an unexpected shape in a
-    step's own data) mustn't fail the file or hold up another owner's write -- the same guard ``_log_file`` gives
-    the file's last lines, for every line logged before them.
+    """Log one line as the file's work happens: live, or held until the file reads something (``_emit``). Never raises:
+    a bug building it (an unexpected shape in a step's own data) mustn't fail the file or hold up another owner's write
+    -- the same guard ``_log_file`` gives the file's last lines, for every line logged before them.
 
     Args:
         build: Builds the line's text; logged only when it doesn't raise.
@@ -3691,7 +3906,8 @@ def _queue_shares(
     servers: _ItemServers,
     title: str,
 ) -> None:
-    """Queue the file's confident markers for TheIntroDB when sharing is on; a failure never changes the file's outcome."""
+    """Queue the file's confident markers for TheIntroDB when sharing is on; a failure never changes the file's
+    outcome."""
     shared = share.sharing_key(ctx.settings)
     if shared is None:
         return
@@ -3713,469 +3929,576 @@ def _queue_shares(
             ref_is_free=answered is not None and share.identity_is_definite(answered),
         )
     except Exception as exc:
-        logger.warning("Couldn't queue {} for sharing with TheIntroDB: {}", rec.canonical_path, type(exc).__name__)
+        logger.warning("Couldn't queue {} for sharing with TheIntroDB: {!r}", rec.canonical_path, exc)
 
 
-def _attempt(
-    item: ProcessableItem,
-    ctx: PipelineContext,
-    *,
-    local: bool,
-    gpu: str | None,
-    gpu_device_path: str | None,
-    phase: Callable[[str], None],
-    cancel_check: Callable[[], bool] | None,
-    pause_check: Callable[[], bool] | None,
-    skipped: dict[Source, str],
-    notes: RunNotes,
-    ffmpeg_threads: int | None = None,
-    fallback_callback: Callable[[str], None] | None = None,
-    gpu_worker: bool = False,
-    progress_callback: Callable[..., None] | None = None,
-) -> ItemOutcome | None:
-    """One run of a file; ``skipped`` (updated in place) holds the sources it was checked without for the whole job's
-    reason, carried over from the file's earlier stages (``_run`` counts them once the file has its outcome), and
-    ``notes`` (updated in place) what the file's stages did with each source, for its job log lines."""
-    path = item.canonical_path
+class _Turns(Enum):
+    """How the sources' turns ended."""
 
-    def cancelled() -> bool:
-        return bool(cancel_check and cancel_check())
+    TAKEN = "taken"
+    CANCELLED = "cancelled"
+    NEEDS_WORKER = "needs_worker"
 
-    owning = _owning_servers(item, ctx)
-    owners = _publishing_owners(item, ctx, owning)
-    if isinstance(owners, ItemOutcome):
-        return owners
-    try:
-        st = os.stat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        # Held under the file's run lock; the row is read before its disk is checked.
-        if mark_if_missing(ctx.store, ctx.store.get_file(path), list(ctx.registry.configs())):
-            ctx.note_missing()
-        return _not_on_disk(path, ctx)
-    except OSError as exc:
-        return ItemOutcome(FileOutcome.FAILED.value, f"Couldn't read the file: {type(exc).__name__}")
-    if not stat.S_ISREG(st.st_mode):
-        return ItemOutcome(FileOutcome.FILE_NOT_FOUND.value, "File not found on disk")
 
-    refresh_probe = _refreshing(ctx, path, Source.CHAPTERS)
-    existing = ctx.store.get_file(path) or adopt_moved(ctx.store, path, st.st_size, st.st_mtime_ns)
-    if existing is not None and existing.missing_since is not None:
-        ctx.store.clear_missing(existing.id)  # on disk again, even if this run stops before storing it
-    unchanged = existing is not None and (existing.size, existing.mtime_ns) == (st.st_size, st.st_mtime_ns)
-    unchanged_rec = cast(FileRecord, existing)  # only read while ``unchanged``, which implies a stored row
-    if path not in ctx._answers_before:
-        ctx._answers_before[path] = (
-            frozenset(_answer_key(r) for r in ctx.store.evidence_rows(unchanged_rec.id)) if unchanged else frozenset()
-        )
-        ctx._replaced_at_start[path] = existing is not None and not unchanged
-    probe = None
-    stale_rules = unchanged and ctx.store.evidence_version(unchanged_rec.id, Source.CHAPTERS) != CHAPTER_RULES_VERSION
-    # A stored length that looks wrong is measured once per file as it is (one ffprobe, no decode): one over 12 h (an
-    # older build took a subtitle track's garbage length as the file's), or one measured again by the first rule, which
-    # replaced a truncated film's real length with its video's end. Whatever the answer, it isn't asked again.
-    remeasure_stamp = ctx.store.duration_remeasure_stamp(unchanged_rec.id) if unchanged else None
-    # Measured by the first rule (a v1 stamp), or probed while it ran and never stamped: its length may be a video's
-    # end under a truncated film's real one, and the credit text answer made against it is wrong. Repaired once, with
-    # the answer forgotten when the length comes back different.
-    repairing = unchanged and (
-        (remeasure_stamp is not None and remeasure_stamp < DURATION_REMEASURE_VERSION)
-        or (remeasure_stamp is None and _probed_while_old_rule_ran(ctx.store, unchanged_rec.id))
-    )
-    needs_remeasure = unchanged and (
-        repairing or (remeasure_stamp is None and (unchanged_rec.duration_ms or 0) > IMPLAUSIBLE_LENGTH_MS)
-    )
-    must_probe = refresh_probe or not unchanged or not unchanged_rec.duration_ms or stale_rules
-    if must_probe or needs_remeasure:
-        phase("Reading chapters…")
-        try:
-            probe = probe_media(path, ffprobe=ctx.ffprobe)
-        except ProbeError as exc:
-            if not os.path.exists(path):
-                return _not_on_disk(path, ctx)
-            if must_probe:
-                return ItemOutcome(FileOutcome.FAILED.value, f"Couldn't read the file: {exc}")
-            logger.debug("Couldn't measure {} again; its stored length stands: {}", os.path.basename(path), exc)
-            if needs_remeasure and not repairing:
-                # A v1-stamped file keeps its wrong length and answers until a probe works: asked again next run.
-                ctx.store.mark_duration_remeasured(unchanged_rec.id)
-    if cancelled():
+class _FileRun:
+    """One run of a file through one stage: identify and probe it, give each enabled source its turn, then decide,
+    publish and report (``run``). A checking stage that needs a worker stops part way and returns None."""
+
+    # Set by ``_identify``.
+    servers: _ItemServers
+    path_ids: MediaIds
+    ids: MediaIds
+    lookups_allowed: bool
+    types: frozenset[MarkerType]
+    title: str
+    rec: FileRecord
+    # Set by ``_take_turns``, and kept current as sources answer.
+    intro_limit: int | None
+    decisions: dict[MarkerType, TypeDecision]
+
+    def __init__(
+        self,
+        item: ProcessableItem,
+        ctx: PipelineContext,
+        *,
+        local: bool,
+        gpu: str | None,
+        gpu_device_path: str | None,
+        phase: Callable[[str], None],
+        cancel_check: Callable[[], bool] | None,
+        pause_check: Callable[[], bool] | None,
+        skipped: dict[Source, str],
+        notes: RunNotes,
+        ffmpeg_threads: int | None = None,
+        fallback_callback: Callable[[str], None] | None = None,
+        gpu_worker: bool = False,
+        progress_callback: Callable[..., None] | None = None,
+    ) -> None:
+        """``skipped`` (updated in place) holds the sources the file was checked without for the whole job's reason,
+        carried over from its earlier stages (``_run`` counts them once the file has its outcome), and ``notes``
+        (updated in place) what the file's stages did with each source, for its job log lines."""
+        self.item = item
+        self.path = item.canonical_path
+        self.ctx = ctx
+        self.local = local
+        self.gpu = gpu
+        self.gpu_device_path = gpu_device_path
+        self.phase = phase
+        self.cancel_check = cancel_check
+        self.pause_check = pause_check
+        self.skipped = skipped
+        self.notes = notes
+        self.ffmpeg_threads = ffmpeg_threads
+        self.fallback_callback = fallback_callback
+        self.gpu_worker = gpu_worker
+        self.progress_callback = progress_callback
+        self.owning: list[_Owning] = []
+        self.owners: list[_Owning] = []
+        # The file's row as it was before this run, and whether the file is still the one it describes.
+        self.existing: FileRecord | None = None
+        self.unchanged = False
+        self.lookup_ids: MediaIds | None = None
+        # Types every server the markers go to keeps its own of and shows now: an answer of ours would never be shown,
+        # so no local detector reads the file for them. Asked once a detector would run or a type ends undecided, at
+        # most once per run.
+        self.kept_everywhere: frozenset[MarkerType] | None = None
+        # A source skipped as "not needed (already decided)", with the types it was skipped for: a later step can take
+        # away the evidence they were decided with (an older reader's Plex answer dropped, markers Plex now says were
+        # made for an earlier file), so each is asked once more at the end of this run while one of them is no longer
+        # decided.
+        self.skipped_decided: dict[Source, frozenset[MarkerType]] = {}
+        # The types of a read that only waits on a file already decided (``reads_every_answer``): after the remaining
+        # sources, the file is published now if they are all still decided, and goes on to a worker for the read.
+        self.deferred_types: frozenset[MarkerType] = frozenset()
+        # The servers' markers are read ahead of the credit text when they come after it in the order (the reader
+        # checks their credits sections, ``credits.detector.server_credits_sections_ms``); their own turn reports this
+        # read.
+        self.servers_read = False
+
+    def run(self) -> ItemOutcome | None:
+        """Run the stage.
+
+        Returns:
+            The file's outcome, or None when a worker has to go on with it.
+
+        Raises:
+            _FileChangedError: The file changed on disk while it was analysed.
+        """
+        ctx = self.ctx
+        self.owning = _owning_servers(self.item, ctx)
+        owners = _publishing_owners(self.item, ctx, self.owning)
+        if isinstance(owners, ItemOutcome):
+            return owners
+        self.owners = owners
+        stopped = self._identify()
+        if stopped is not None:
+            return stopped
+        if not self.rec.duration_ms:
+            return ItemOutcome(FileOutcome.FAILED.value, NO_DURATION_MESSAGE)
+        turns = self._take_turns()
+        if turns is _Turns.NEEDS_WORKER:
+            return None
+        if (
+            turns is _Turns.CANCELLED or self._cancelled()
+        ):  # a detector stopped part way decides nothing: the file is left for the next run
+            return self._cancelled_outcome()
+        if self.deferred_types:
+            self._note_title()  # the worker's pickup line names the file
+            # A later source (a server's own markers) can take away the evidence the types were decided with: then
+            # nothing is published before the read, as it was before.
+            later = _decide(ctx, self.rec, self.types, self.intro_limit)
+            if all(later[t].status is DecisionStatus.DECIDED for t in self.deferred_types):
+                return _publish_before_reading(self._settle, ctx, self.notes, self.title, self.types)
+            return None
+        settled = self._settle()
+        if isinstance(settled, ItemOutcome):
+            return settled
+        return self._finish(*settled)
+
+    def _cancelled(self) -> bool:
+        return bool(self.cancel_check and self.cancel_check())
+
+    def _cancelled_outcome(self) -> ItemOutcome:
         return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
 
-    servers = _ItemServers(item, owning, cancel_check)
-    known_kind = ctx.store.get_server_kind(unchanged_rec.id) if unchanged else None
-    path_ids = ids_from_path(path)
-    ids, lookups_allowed, confirmed_kind = _resolve_kind(path_ids, servers, known_kind)
-    types = _enabled_types(ctx.settings, ids)
-    notes.types, notes.is_episode = types, ids.is_episode
-    title = _note_title(ctx, notes, item, ids, servers, owners)
-    if not notes.worker and not notes.start_logged:
-        # A worker's own pickup line already named this (``log_pickup``); the checking thread names itself here,
-        # live, rather than waiting for the file to finish.
-        notes.start_logged = True
-        _log_live(lambda: file_start_line(title, types, is_episode=ids.is_episode), notes=notes)
-    if needs_remeasure and probe is not None and probe.duration_ms and probe.duration_ms != unchanged_rec.duration_ms:
-        # Before the new length is stored: a stop between the two leaves the stamp, so the next run forgets again.
-        ctx.store.forget_length_answers(unchanged_rec.id)  # read against the old length: asked again
-    rec = ctx.store.upsert_file(
-        FileIdentity(path, st.st_size, st.st_mtime_ns),
-        duration_ms=probe.duration_ms if probe else None,
-        season_key=os.path.dirname(path) if ids.is_episode else None,
-        is_movie=ids.kind == "movie",
-        original_title=item.original_title or servers.answered_original_title(),
-    )
-    if probe is not None:
-        ctx.store.mark_duration_remeasured(rec.id)  # last: once the length and its answers are settled
-    if confirmed_kind is not None:
-        ctx.store.set_server_kind(rec.id, confirmed_kind)
-    if probe is not None:
-        ctx.store.set_frame_rate(rec.id, probe.frame_rate, identity=(rec.size, rec.mtime_ns))
-        # The episode-only chapter names read the kind from the PATH, not the resolved kind: the path is
-        # part of the file's identity, so stored candidates can never disagree with it, while a resolved
-        # kind can change under a cache that only re-reads on CHAPTER_RULES_VERSION. Measured cost of the
-        # stricter input: none.
-        ctx.store.replace_evidence(
-            rec.id,
-            Source.CHAPTERS,
-            chapter_candidates(probe, is_episode=path_ids.is_episode),
-            version=CHAPTER_RULES_VERSION,
-        )
-        notes.answered(Source.CHAPTERS)
-        _log_source(
-            notes,
-            (Source.CHAPTERS, ""),
-            lambda: titled(
-                title, source_line(Source.CHAPTERS, make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, {}, frozenset()))
-            ),
-        )  # fmt: skip
-    elif ctx.settings.source_enabled(Source.CHAPTERS.value):
-        # Not reread this run (the file's unchanged): its line still comes from what's already stored, same as
-        # every other reused source, rather than being left out of the file's block (``_log_source`` skips it when
-        # an earlier stage of this same run -- the checking thread -- already logged it: no second line for that).
-        _log_source(
-            notes,
-            (Source.CHAPTERS, ""),
-            lambda: titled(
-                title, source_line(Source.CHAPTERS, make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, {}, frozenset()))
-            ),
-        )  # fmt: skip
-    _mark_refreshed(ctx, path, Source.CHAPTERS)
-    if not rec.duration_ms:
-        return ItemOutcome(FileOutcome.FAILED.value, NO_DURATION_MESSAGE)
-    # Season step for chapters: an intro chapter far longer than the season's others needs a second source.
-    # Siblings are compared before any detector can hand this file to a worker.
-    intro_limit = None
-    if MarkerType.INTRO in types and ctx.settings.source_enabled(Source.CHAPTERS.value):
-        phase("Comparing the season's intro chapters…")
-        intro_limit = season_intro_chapter_limit(ctx, path)
-    # A normal run stops asking once stored answers decide everything beyond chapters alone (answers from an older
-    # parser, reader or detector version are still asked again; ``_detector_pending`` says when a detector runs); a
-    # forced run asks every source and runs every detector once, so no stale answer is left behind. A server never
-    # asked for this file is still read once everything is decided: its own markers can shorten decided credits.
-    # Once we publish to a server its markers are never read again, but for Jellyfin's when the file is redone.
-    gather_all = ctx.force
-    decisions = _decide(ctx, rec, types, intro_limit)
-    lookup_ids: MediaIds | None = None
-    # Types every server the markers go to keeps its own of and shows now: an answer of ours would never be shown, so
-    # no local detector reads the file for them. Asked once a detector would run or a type ends undecided, at most once
-    # per run.
-    kept_everywhere: frozenset[MarkerType] | None = None
-    # A source skipped as "not needed (already decided)", with the types it was skipped for: a later step can take away
-    # the evidence they were decided with (an older reader's Plex answer dropped, markers Plex now says were made for an
-    # earlier file), so each is asked once more at the end of this run while one of them is no longer decided.
-    skipped_decided: dict[Source, frozenset[MarkerType]] = {}
-    # The types of a read that only waits on a file already decided (``reads_every_answer``): after the remaining
-    # sources, the file is published now if they are all still decided, and goes on to a worker for the read.
-    deferred_types: frozenset[MarkerType] = frozenset()
+    def _note_title(self) -> str:
+        return _note_title(self.ctx, self.notes, self.item, self.ids, self.servers, self.owners)
 
-    def sources_in_order() -> Iterator[Source]:
-        yield from (Source(source_id) for source_id in ctx.settings.ordered_enabled_sources())
-        for skipped_source, skipped_for in list(skipped_decided.items()):
-            if not _all_decided(decisions, skipped_for):
-                notes.not_asked.pop(skipped_source, None)
+    def _identify(self) -> ItemOutcome | None:
+        """Find the file on disk, probe it when needed and store what it is (``rec``, ``ids``, ``types``).
+
+        Returns:
+            None to go on, else the outcome that ends the run here.
+        """
+        ctx, path, notes = self.ctx, self.path, self.notes
+        try:
+            st = os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            # Held under the file's run lock; the row is read before its disk is checked.
+            if mark_if_missing(ctx.store, ctx.store.get_file(path), list(ctx.registry.configs())):
+                ctx.note_missing()
+            return _not_on_disk(path, ctx)
+        except OSError as exc:
+            return ItemOutcome(FileOutcome.FAILED.value, f"Couldn't read the file: {type(exc).__name__}")
+        if not stat.S_ISREG(st.st_mode):
+            return ItemOutcome(FileOutcome.FILE_NOT_FOUND.value, "File not found on disk")
+
+        refresh_probe = _refreshing(ctx, path, Source.CHAPTERS)
+        existing = ctx.store.get_file(path) or adopt_moved(ctx.store, path, st.st_size, st.st_mtime_ns)
+        if existing is not None and existing.missing_since is not None:
+            ctx.store.clear_missing(existing.id)  # on disk again, even if this run stops before storing it
+        unchanged = existing is not None and (existing.size, existing.mtime_ns) == (st.st_size, st.st_mtime_ns)
+        self.existing, self.unchanged = existing, unchanged
+        unchanged_rec = cast(FileRecord, existing)  # only read while ``unchanged``, which implies a stored row
+        if path not in ctx._answers_before:
+            ctx._answers_before[path] = (
+                frozenset(_answer_key(r) for r in ctx.store.evidence_rows(unchanged_rec.id))
+                if unchanged
+                else frozenset()
+            )
+            ctx._replaced_at_start[path] = existing is not None and not unchanged
+        probe = None
+        stale_rules = (
+            unchanged and ctx.store.evidence_version(unchanged_rec.id, Source.CHAPTERS) != CHAPTER_RULES_VERSION
+        )
+        # A stored length that looks wrong is measured once per file as it is (one ffprobe, no decode): one over 12 h
+        # (an older build took a subtitle track's garbage length as the file's), or one measured again by the first
+        # rule, which replaced a truncated film's real length with its video's end. Whatever the answer, it isn't
+        # asked again.
+        remeasure_stamp = ctx.store.duration_remeasure_stamp(unchanged_rec.id) if unchanged else None
+        # Measured by the first rule (a v1 stamp), or probed while it ran and never stamped: its length may be a
+        # video's end under a truncated film's real one, and the credit text answer made against it is wrong. Repaired
+        # once, with the answer forgotten when the length comes back different.
+        repairing = unchanged and (
+            (remeasure_stamp is not None and remeasure_stamp < DURATION_REMEASURE_VERSION)
+            or (remeasure_stamp is None and _probed_while_old_rule_ran(ctx.store, unchanged_rec.id))
+        )
+        needs_remeasure = unchanged and (
+            repairing or (remeasure_stamp is None and (unchanged_rec.duration_ms or 0) > IMPLAUSIBLE_LENGTH_MS)
+        )
+        must_probe = refresh_probe or not unchanged or not unchanged_rec.duration_ms or stale_rules
+        if must_probe or needs_remeasure:
+            self.phase("Reading chapters…")
+            try:
+                probe = probe_media(path, ffprobe=ctx.ffprobe)
+            except ProbeError as exc:
+                if not os.path.exists(path):
+                    return _not_on_disk(path, ctx)
+                if must_probe:
+                    return ItemOutcome(FileOutcome.FAILED.value, f"Couldn't read the file: {exc}")
+                logger.debug("Couldn't measure {} again; its stored length stands: {}", os.path.basename(path), exc)
+                # A stalled or timed-out ffprobe (a stuck mount) never looked at the length, so it isn't stamped.
+                looked = not isinstance(exc, ProbeStalledError | ProbeTimeoutError)
+                if needs_remeasure and not repairing and looked:
+                    # A v1-stamped file keeps its wrong length and answers until a probe works: asked again next run.
+                    ctx.store.mark_duration_remeasured(unchanged_rec.id)
+        if self._cancelled():
+            return self._cancelled_outcome()
+
+        self.servers = servers = _ItemServers(self.item, self.owning, self.cancel_check)
+        known_kind = ctx.store.get_server_kind(unchanged_rec.id) if unchanged else None
+        self.path_ids = path_ids = ids_from_path(path)
+        self.ids, self.lookups_allowed, confirmed_kind = _resolve_kind(path_ids, servers, known_kind)
+        ids = self.ids
+        self.types = types = _enabled_types(ctx.settings, ids)
+        notes.types, notes.is_episode = types, ids.is_episode
+        self.title = title = self._note_title()
+        if not notes.worker and not notes.start_logged:
+            # A worker's own pickup line already named this (``log_pickup``); the checking thread names itself here,
+            # live, rather than waiting for the file to finish.
+            notes.start_logged = True
+            _log_live(lambda: file_start_line(title, types, is_episode=ids.is_episode), notes=notes)
+        new_length = probe.duration_ms if probe is not None else None
+        if needs_remeasure and new_length and new_length != unchanged_rec.duration_ms:
+            # Before the new length is stored: a stop between the two leaves the stamp, so the next run forgets again.
+            ctx.store.forget_length_answers(unchanged_rec.id)  # read against the old length: asked again
+        self.rec = rec = ctx.store.upsert_file(
+            FileIdentity(path, st.st_size, st.st_mtime_ns),
+            duration_ms=new_length,
+            season_key=os.path.dirname(path) if ids.is_episode else None,
+            is_movie=ids.kind == "movie",
+            original_title=self.item.original_title or servers.answered_original_title(),
+        )
+        if probe is not None:
+            ctx.store.mark_duration_remeasured(rec.id)  # last: once the length and its answers are settled
+        if confirmed_kind is not None:
+            ctx.store.set_server_kind(rec.id, confirmed_kind)
+        if probe is not None:
+            ctx.store.set_frame_rate(rec.id, probe.frame_rate, identity=(rec.size, rec.mtime_ns))
+            # The episode-only chapter names read the kind from the PATH, not the resolved kind: the path is
+            # part of the file's identity, so stored candidates can never disagree with it, while a resolved
+            # kind can change under a cache that only re-reads on CHAPTER_RULES_VERSION. Measured cost of the
+            # stricter input: none.
+            ctx.store.replace_evidence(
+                rec.id,
+                Source.CHAPTERS,
+                chapter_candidates(probe, is_episode=path_ids.is_episode),
+                version=CHAPTER_RULES_VERSION,
+            )
+            notes.answered(Source.CHAPTERS)
+        # Read this run or saved, the line comes from what is stored.
+        self._log_source_line(Source.CHAPTERS, {}, frozenset())
+        _mark_refreshed(ctx, path, Source.CHAPTERS)
+        return None
+
+    def _source_view(self, decided: dict[MarkerType, TypeDecision], for_types: frozenset[MarkerType]) -> Any:
+        rows = self.ctx.store.evidence_rows(self.rec.id)
+        return make_source_view(rows, self.notes, self.skipped, decided, for_types)
+
+    def _log_source_line(
+        self, source: Source, decided: dict[MarkerType, TypeDecision], for_types: frozenset[MarkerType]
+    ) -> None:
+        # A source that is off is never shown, nor an episode-only one for a film.
+        hidden = source in EPISODE_ONLY_SOURCES and not self.notes.is_episode
+        if self.ctx.settings.source_enabled(source.value) and not hidden:
+            _log_source(
+                self.notes,
+                (source, ""),
+                lambda: titled(self.title, source_line(source, self._source_view(decided, for_types))),
+            )
+
+    def _sources_in_order(self) -> Iterator[Source]:
+        yield from (Source(source_id) for source_id in self.ctx.settings.ordered_enabled_sources())
+        for skipped_source, skipped_for in list(self.skipped_decided.items()):
+            if not _all_decided(self.decisions, skipped_for):
+                self.notes.not_asked.pop(skipped_source, None)
                 # It's being asked for real this time (a later step took away the evidence it was "already decided"
                 # with): its "not needed" line from earlier in this same run mustn't hold back the answer it gets.
-                notes.logged_sources.discard((skipped_source, ""))
+                self.notes.logged_sources.discard((skipped_source, ""))
                 yield skipped_source
 
-    # The servers' markers, read ahead of the credit text when they come after it in the order (the reader checks their
-    # credits sections, ``credits.detector.server_credits_sections_ms``); their own turn reports this read.
-    servers_read = False
+    def _take_turns(self) -> _Turns:
+        """Give each source its turn, deciding again after each.
 
-    def read_servers() -> None:
-        phase("Reading markers already on servers…")
-        first_read_only = not gather_all and _all_decided(decisions, types)
-        servers_refresh = _refreshing(ctx, path, Source.SERVER_MARKERS)
-        asked, dropped = _read_server_markers(
-            ctx, rec, servers, servers_refresh, first_read_only=first_read_only, notes=notes
-        )
-        for server_id in asked:
-            notes.answered(Source.SERVER_MARKERS, server_id)
-        for server_id in dropped:
-            notes.dropped_evidence(Source.SERVER_MARKERS, server_id)
+        Returns:
+            How they ended: all taken, or cut short by a cancel or by a read that needs a worker.
+        """
+        ctx, path = self.ctx, self.path
+        # Season step for chapters: an intro chapter far longer than the season's others needs a second source.
+        # Siblings are compared before any detector can hand this file to a worker.
+        self.intro_limit = None
+        if MarkerType.INTRO in self.types and ctx.settings.source_enabled(Source.CHAPTERS.value):
+            self.phase("Comparing the season's intro chapters…")
+            self.intro_limit = season_intro_chapter_limit(ctx, path)
+        # A normal run stops asking once stored answers decide everything beyond chapters alone (answers from an older
+        # parser, reader or detector version are still asked again; ``_detector_pending`` says when a detector runs); a
+        # forced run asks every source and runs every detector once, so no stale answer is left behind. A server never
+        # asked for this file is still read once everything is decided: its own markers can shorten decided credits.
+        # Once we publish to a server its markers are never read again, but for Jellyfin's when the file is redone.
+        self.decisions = _decide(ctx, self.rec, self.types, self.intro_limit)
 
-    for source in sources_in_order():
-        read_deferred = False
-        refresh = _refreshing(ctx, path, source)
-        if (
-            not gather_all
-            and source is not Source.SERVER_MARKERS
-            and _all_decided(decisions, types)
-            and not _stale_evidence(ctx, rec, source)
-            and not _decided_with_a_due_answer(ctx, rec, source, decisions, types)
-        ):
-            notes.not_asked[source] = ALREADY_DECIDED
-            skipped_decided[source] = types
-            if source is not Source.CHAPTERS and not (source in EPISODE_ONLY_SOURCES and not notes.is_episode):
-                _log_source(
-                    notes,
-                    (source, ""),
-                    lambda s=source, d=decisions, t=types: titled(
-                        title, source_line(s, make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, d, t))
-                    ),
-                )  # fmt: skip
-            continue
-        if cancelled():
-            return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
-        pending: list = []
-        if source in _ONLINE_LABELS:
-            client = ctx.clients.get(source.value)
-            if (
-                source is Source.THEINTRODB
-                and not gather_all
-                and ctx.priority() >= PRIORITY_LOW
-                and _only_confirming_chapters(decisions, types)
-            ):
-                # the only daily-budgeted source is kept for files it could still decide
-                notes.not_asked[source] = "not asked (daily lookups kept for files it could still decide)"
-                if not (source in EPISODE_ONLY_SOURCES and not notes.is_episode):
-                    _log_source(
-                        notes,
-                        (source, ""),
-                        lambda s=source, d=decisions, t=types: titled(
-                            title,
-                            source_line(s, make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, d, t)),
-                        ),
-                    )
+        for source in self._sources_in_order():
+            refresh = _refreshing(ctx, path, source)
+            ran, read_deferred = False, False
+            if self._not_needed(source):
+                self.notes.not_asked[source] = ALREADY_DECIDED
+                self.skipped_decided[source] = self.types
+                if source is not Source.CHAPTERS:  # logged by ``_identify``
+                    self._log_source_line(source, self.decisions, self.types)
                 continue
-            if not lookups_allowed:
-                notes.not_asked[source] = "not asked (no server confirmed whether it's a movie or an episode)"
-            elif client is None:
-                notes.not_asked[source] = "not asked (not set up)"
-            elif local and source in notes.unanswered:
-                # An earlier stage or attempt of this file's run asked it and got no answer to store (unavailable,
-                # blocked, paused for the show): asked again, it would hold this worker for the same answer. Its note
-                # stays, and the next job that runs the file asks.
-                pass
-            elif _needs_lookup(ctx, rec, source, refresh):
-                lookup_ids = lookup_ids or _lookup_ids(ids, servers)
-                paused_until = _series_lookups_paused_until(ctx, source, lookup_ids, path)
-                if paused_until is not None:
-                    # Shown in place of any older saved answer: this run didn't ask.
-                    notes.unanswered[source] = (
-                        f"skipped (no data for this show; asked again after {paused_until:%Y-%m-%d})"
-                    )
-                else:
-                    phase(f"Looking up {_ONLINE_LABELS[source]}…")
-                    if source is Source.THEINTRODB and lookup_ids.is_episode:
-                        servers.server_ids()  # one cached request; the order rule needs the server's answer
-                    result = _lookup(
-                        client,
-                        source,
-                        lookup_ids,
-                        rec,
-                        ctx,
-                        cancel_check,
-                        max_wait_s=WORKER_LOOKUP_WAIT_S if local else None,
-                        identity=servers.answered_identity(),
-                    )
-                    _note_series_answer(ctx, source, lookup_ids, path, result)
-                    refusal = _job_wide_refusal(source, result)
-                    if refusal is not None:
-                        skipped[source] = refusal
-                    elif result is not None and result.status in _STORED_LOOKUPS:
-                        skipped.pop(source, None)  # an earlier stage's refusal no longer holds (the budget reset)
-                        notes.answered(source)
-                    else:
-                        notes.unanswered[source] = _unstored_lookup(source, result)
-        elif source is Source.SERVER_MARKERS:
-            if not servers_read:
-                read_servers()
-                servers_read = True
-        else:
-            if (
-                source is Source.CREDITS_TEXT
-                and not servers_read
-                and ctx.settings.source_enabled(Source.SERVER_MARKERS.value)
-            ):
-                read_servers()
-                servers_read = True
-            here = [spec for spec in ctx.local_detectors if spec.source is source]
-            pending = [spec for spec in here if _detector_pending(ctx, rec, spec, decisions, types, refresh=refresh)]
-            # Shown only when the file has no saved answer from this source.
-            if not here:
-                notes.not_asked[source] = "not available here"
-            elif not any(spec.types & types for spec in here):
-                notes.not_asked[source] = "doesn't apply to this file"
-            elif not pending:
-                notes.not_asked[source] = ALREADY_DECIDED
-                if not gather_all:
-                    answerable = frozenset(t for spec in here for t in spec.types & types)
-                    skipped_decided[source] = frozenset(t for t in answerable if _decided_beyond_chapters(decisions[t]))
-            if pending and kept_everywhere is None:
-                kept_everywhere = _kept_by_every_destination(ctx, rec, servers, owners, types)
-            if pending and kept_everywhere:
-                reading = [
-                    spec
-                    for spec in pending
-                    if _detector_pending(ctx, rec, spec, decisions, types - kept_everywhere, refresh=refresh)
-                ]
-                if len(reading) < len(pending):
-                    kept_names = " and ".join(t.value for t in MarkerType if t in kept_everywhere)
-                    logger.debug(
-                        "Not reading {} at {}: every server keeps its own {}",
-                        os.path.basename(path),
-                        source.value,
-                        kept_names,
-                    )
-                    notes.not_asked[source] = f"not read (every server keeps its own {kept_names})"
-                pending = reading
-            if not local and any(_needs_worker(ctx, rec, spec) for spec in pending):
-                if not gather_all and _only_readers_of_decided(pending, decisions, types):
+            if self._cancelled():
+                return _Turns.CANCELLED
+            if source in _ONLINE_LABELS:
+                if self._kept_for_undecided_files(source):
+                    continue
+                self._ask_online(source, refresh)
+            elif source is Source.SERVER_MARKERS:
+                self._read_servers()
+            else:
+                if source is Source.CREDITS_TEXT and ctx.settings.source_enabled(Source.SERVER_MARKERS.value):
+                    self._read_servers()
+                pending = self._pending_detectors(source, refresh)
+                if not self.local and any(_needs_worker(ctx, self.rec, spec) for spec in pending):
+                    if ctx.force or not _only_readers_of_decided(pending, self.decisions, self.types):
+                        self._note_title()  # the worker's pickup line names the file
+                        return _Turns.NEEDS_WORKER  # sources already refreshed stay marked; the worker does the rest
                     # Nothing waits on the read: the decided answer is published after the remaining sources, and the
                     # worker's read corrects it only if it finds something else.
                     read_deferred = True
-                    deferred_types |= frozenset(t for spec in pending for t in spec.types & types)
+                    self.deferred_types |= frozenset(t for spec in pending for t in spec.types & self.types)
                     pending = []
-                else:
-                    _note_title(ctx, notes, item, ids, servers, owners)  # the worker's pickup line names the file
-                    return None  # sources already refreshed stay marked; the worker refreshes the rest
-            for spec in pending:
-                fell_back: list[str] = []
-                phases: list[str] = []
-                on_gpu = gpu is not None
-                device = worker_device(notes.worker) if on_gpu else ""
-                node = _node_label(gpu, gpu_device_path)
-                # A detector is about to read the file, which can take a while: log from here on, live.
-                _flush_held(notes)
+                for spec in pending:
+                    self._run_local_detector(source, spec)
+                ran = bool(pending)
+                if ran:
+                    ctx.run_memo(path).clear()  # what the detectors' hooks read before they ran is out of date now
+                    # Its Reading/result lines already said this: a later stage's "already decided" render of the
+                    # same source (``_log_source`` below) doesn't repeat it.
+                    self.notes.logged_sources.add((source, ""))
+            _mark_refreshed(ctx, path, source)
+            if not ctx.force:
+                self.decisions = _decide(ctx, self.rec, self.types, self.intro_limit)
+            self._log_turn(source, ran=ran, read_deferred=read_deferred)
+        return _Turns.TAKEN
+
+    def _not_needed(self, source: Source) -> bool:
+        """Whether a source's turn passes unasked because stored answers already decide everything."""
+        return (
+            not self.ctx.force
+            and source is not Source.SERVER_MARKERS
+            and _all_decided(self.decisions, self.types)
+            and not _stale_evidence(self.ctx, self.rec, source)
+            and not _decided_with_a_due_answer(self.ctx, self.rec, source, self.decisions, self.types)
+        )
+
+    def _kept_for_undecided_files(self, source: Source) -> bool:
+        """Whether the only daily-budgeted source is kept for files it could still decide (said in the job log)."""
+        if not (
+            source is Source.THEINTRODB
+            and not self.ctx.force
+            and self.ctx.priority() >= PRIORITY_LOW
+            and _only_confirming_chapters(self.decisions, self.types)
+        ):
+            return False
+        self.notes.not_asked[source] = "not asked (daily lookups kept for files it could still decide)"
+        self._log_source_line(source, self.decisions, self.types)
+        return True
+
+    def _ask_online(self, source: Source, refresh: bool) -> None:
+        ctx, notes = self.ctx, self.notes
+        client = ctx.clients.get(source.value)
+        if not self.lookups_allowed:
+            notes.not_asked[source] = "not asked (no server confirmed whether it's a movie or an episode)"
+        elif client is None:
+            notes.not_asked[source] = "not asked (not set up)"
+        elif self.local and source in notes.unanswered:
+            # An earlier stage or attempt of this file's run asked it and got no answer to store (unavailable,
+            # blocked, paused for the show): asked again, it would hold this worker for the same answer. Its note
+            # stays, and the next job that runs the file asks.
+            pass
+        elif _needs_lookup(ctx, self.rec, source, refresh):
+            self.lookup_ids = lookup_ids = self.lookup_ids or _lookup_ids(self.ids, self.servers)
+            paused_until = _series_lookups_paused_until(ctx, source, lookup_ids, self.path)
+            if paused_until is not None:
+                # Shown in place of any older saved answer: this run didn't ask.
+                notes.unanswered[source] = f"skipped (no data for this show; asked again after {paused_until:%Y-%m-%d})"
+                return
+            self.phase(f"Looking up {_ONLINE_LABELS[source]}…")
+            if source is Source.THEINTRODB and lookup_ids.is_episode:
+                self.servers.server_ids()  # one cached request; the order rule needs the server's answer
+            result = _lookup(
+                client,
+                source,
+                lookup_ids,
+                self.rec,
+                ctx,
+                self.cancel_check,
+                max_wait_s=WORKER_LOOKUP_WAIT_S if self.local else None,
+                identity=self.servers.answered_identity(),
+            )
+            _note_series_answer(ctx, source, lookup_ids, self.path, result)
+            refusal = _job_wide_refusal(source, result)
+            if refusal is not None:
+                self.skipped[source] = refusal
+            elif result is not None and result.status in _STORED_LOOKUPS:
+                self.skipped.pop(source, None)  # an earlier stage's refusal no longer holds (the budget reset)
+                notes.answered(source)
+            else:
+                notes.unanswered[source] = _unstored_lookup(source, result)
+
+    def _read_servers(self) -> None:
+        """Read the owning servers' own markers, once per run."""
+        if self.servers_read:
+            return
+        self.servers_read = True
+        self.phase("Reading markers already on servers…")
+        first_read_only = not self.ctx.force and _all_decided(self.decisions, self.types)
+        servers_refresh = _refreshing(self.ctx, self.path, Source.SERVER_MARKERS)
+        asked, dropped = _read_server_markers(
+            self.ctx, self.rec, self.servers, servers_refresh, first_read_only=first_read_only, notes=self.notes
+        )
+        for server_id in asked:
+            self.notes.answered(Source.SERVER_MARKERS, server_id)
+        for server_id in dropped:
+            self.notes.dropped_evidence(Source.SERVER_MARKERS, server_id)
+
+    def _pending_detectors(self, source: Source, refresh: bool) -> list:
+        """The source's detectors that have to read the file, noting why when none does."""
+        ctx, rec, notes, types = self.ctx, self.rec, self.notes, self.types
+        here = [spec for spec in ctx.local_detectors if spec.source is source]
+        pending = [spec for spec in here if _detector_pending(ctx, rec, spec, self.decisions, types, refresh=refresh)]
+        # Shown only when the file has no saved answer from this source.
+        if not here:
+            notes.not_asked[source] = "not available here"
+        elif not any(spec.types & types for spec in here):
+            notes.not_asked[source] = "doesn't apply to this file"
+        elif not pending:
+            notes.not_asked[source] = ALREADY_DECIDED
+            if not ctx.force:
+                answerable = frozenset(t for spec in here for t in spec.types & types)
+                self.skipped_decided[source] = frozenset(
+                    t for t in answerable if _decided_beyond_chapters(self.decisions[t])
+                )
+        if pending and self.kept_everywhere is None:
+            self.kept_everywhere = _kept_by_every_destination(ctx, rec, self.servers, self.owners, types)
+        kept_everywhere = self.kept_everywhere
+        if pending and kept_everywhere:
+            reading = [
+                spec
+                for spec in pending
+                if _detector_pending(ctx, rec, spec, self.decisions, types - kept_everywhere, refresh=refresh)
+            ]
+            if len(reading) < len(pending):
+                kept_names = " and ".join(t.value for t in MarkerType if t in kept_everywhere)
+                logger.debug(
+                    "Not reading {} at {}: every server keeps its own {}",
+                    os.path.basename(self.path),
+                    source.value,
+                    kept_names,
+                )
+                notes.not_asked[source] = f"not read (every server keeps its own {kept_names})"
+            pending = reading
+        return pending
+
+    def _run_local_detector(self, source: Source, spec: LocalDetectorSpec) -> None:
+        ctx, rec, notes, title = self.ctx, self.rec, self.notes, self.title
+        fell_back: list[str] = []
+        phases: list[str] = []
+        on_gpu = self.gpu is not None
+        device = worker_device(notes.worker) if on_gpu else ""
+        node = _node_label(self.gpu, self.gpu_device_path)
+        # A detector is about to read the file, which can take a while: log from here on, live.
+        _flush_held(notes)
+        _log_live(
+            lambda: titled(title, reading_line(source, on_gpu=on_gpu, device=device, node=node)),
+            notes=notes,
+        )
+        read_started = ctx.monotonic()
+        try:
+            unanswered = _run_detector(
+                ctx,
+                rec,
+                spec,
+                gpu=self.gpu,
+                gpu_device_path=self.gpu_device_path,
+                phase=cast(Callable[[str], None], _noting(phases, self.phase)),
+                cancel_check=self.cancel_check,
+                pause_check=self.pause_check,
+                ffmpeg_threads=self.ffmpeg_threads,
+                fallback_callback=_noting(fell_back, self.fallback_callback),
+                gpu_worker=self.gpu_worker,
+                progress_callback=self.progress_callback,
+            )
+        except Exception as exc:
+            # The worker reruns the file on the CPU and names the reason; what ffmpeg itself said on the GPU
+            # is lost with this run unless it is logged here.
+            said = gpu_failure_lines(exc)
+            if said:
                 _log_live(
-                    lambda s=source, g=on_gpu, d=device, n=node: titled(
-                        title, reading_line(s, on_gpu=g, device=d, node=n)
-                    ),
+                    lambda e=exc: titled(title, gpu_failure_line(source, str(e), said)),
+                    "WARNING",
                     notes=notes,
                 )
-                read_started = ctx.monotonic()
-                try:
-                    unanswered = _run_detector(
-                        ctx,
-                        rec,
-                        spec,
-                        gpu=gpu,
-                        gpu_device_path=gpu_device_path,
-                        phase=cast(Callable[[str], None], _noting(phases, phase)),
-                        cancel_check=cancel_check,
-                        pause_check=pause_check,
-                        ffmpeg_threads=ffmpeg_threads,
-                        fallback_callback=_noting(fell_back, fallback_callback),
-                        gpu_worker=gpu_worker,
-                        progress_callback=progress_callback,
-                    )
-                except Exception as exc:
-                    # The worker reruns the file on the CPU and names the reason; what ffmpeg itself said on the GPU
-                    # is lost with this run unless it is logged here.
-                    said = gpu_failure_lines(exc)
-                    if said:
-                        _log_live(
-                            lambda s=source, e=exc, lines=said: titled(title, gpu_failure_line(s, str(e), lines)),
-                            "WARNING",
-                            notes=notes,
-                        )
-                    raise
-                if unanswered is not None and unanswered.timed_out and spec.check_gave_up is not None:
-                    if _only_checks(spec, decisions, types):
-                        ctx.store.set_detector_failure(rec.id, spec.source, spec.check_gave_up(rec, ctx))
-                if unanswered is None:
-                    notes.read_failed.pop(spec.source, None)
-                    for stored in spec.stored_sources:
-                        notes.answered(stored)
-                else:
-                    reason = str(unanswered) or type(unanswered).__name__
-                    notes.unanswered[spec.source] = _detector_unanswered(reason)
-                    if unanswered.this_file:
-                        notes.read_failed[spec.source] = reason
-                seconds = ctx.monotonic() - read_started
-                fallback = fell_back[0] if fell_back else ""
-                gpu_read_nothing = CPU_RECHECK_PHASE in phases
+            raise
+        if unanswered is not None and unanswered.timed_out and spec.check_gave_up is not None:
+            if _only_checks(spec, self.decisions, self.types):
+                ctx.store.set_detector_failure(rec.id, spec.source, spec.check_gave_up(rec, ctx))
+        if unanswered is None:
+            notes.read_failed.pop(spec.source, None)
+            for stored in spec.stored_sources:
+                notes.answered(stored)
+        else:
+            reason = str(unanswered) or type(unanswered).__name__
+            notes.unanswered[spec.source] = _detector_unanswered(reason)
+            if unanswered.this_file:
+                notes.read_failed[spec.source] = reason
+        seconds = ctx.monotonic() - read_started
 
-                def _read_result_line(s=source, sec=seconds, fb=fallback, gn=gpu_read_nothing):
-                    evidence_now = ctx.store.evidence_rows(rec.id)
-                    own_rows = [r for r in evidence_now if r.source is s and r.origin == ""]
-                    return titled(
-                        title,
-                        read_result_line(
-                            s,
-                            notes.unanswered.get(s),
-                            own_rows,
-                            chapter_names(evidence_now),
-                            seconds=sec,
-                            fallback=fb,
-                            gpu_read_nothing=gn,
-                        ),  # fmt: skip
-                    )
+        def _result_line() -> str:
+            evidence_now = ctx.store.evidence_rows(rec.id)
+            own_rows = [r for r in evidence_now if r.source is source and r.origin == ""]
+            return titled(
+                title,
+                read_result_line(
+                    source,
+                    notes.unanswered.get(source),
+                    own_rows,
+                    chapter_names(evidence_now),
+                    seconds=seconds,
+                    fallback=fell_back[0] if fell_back else "",
+                    gpu_read_nothing=CPU_RECHECK_PHASE in phases,
+                ),
+            )
 
-                _log_live(_read_result_line, notes=notes)
-            if pending:
-                ctx.run_memo(path).clear()  # what the detectors' hooks read before they ran is out of date now
-                # Its Reading/result lines already said this: a later stage's "already decided" render of the same
-                # source (``_log_source`` below) doesn't repeat it.
-                notes.logged_sources.add((source, ""))
-        _mark_refreshed(ctx, path, source)
-        if not gather_all:
-            decisions = _decide(ctx, rec, types, intro_limit)
-        hidden = source in EPISODE_ONLY_SOURCES and not notes.is_episode
+        _log_live(_result_line, notes=notes)
+
+    def _log_turn(self, source: Source, *, ran: bool, read_deferred: bool) -> None:
+        """The job log's line for a source that just had its turn (``ran``: a detector's own lines already said it)."""
+        notes, title = self.notes, self.title
         if source is Source.SERVER_MARKERS:
-            for owner in owning:
+            for owner in self.owning:
                 cfg = owner.config
                 _log_source(
                     notes,
                     (Source.SERVER_MARKERS, cfg.id),
-                    lambda i=cfg.id, n=cfg.name, d=decisions, t=types: titled(
+                    lambda i=cfg.id, n=cfg.name: titled(
                         title,
-                        server_source_line(
-                            i, n, make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, d, t), _UNUSED_SERVER_MARKERS
-                        ),
+                        server_source_line(i, n, self._source_view(self.decisions, self.types), _UNUSED_SERVER_MARKERS),
                     ),
-                )  # fmt: skip
-        elif source is not Source.CHAPTERS and not hidden and not pending and not read_deferred:
-            _log_source(
-                notes,
-                (source, ""),
-                lambda s=source, d=decisions, t=types: titled(
-                    title, source_line(s, make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, d, t))
-                ),
-            )  # fmt: skip
-        elif source is Source.SEASON_AUDIO and pending and not hidden:
-
-            def _season_extra(d=decisions, t=types):
-                view = make_source_view(ctx.store.evidence_rows(rec.id), notes, skipped, d, t)
-                return last_seasons_audio_line(view) or None
-
-            extra = _built_line(_season_extra)
+                )
+        elif source is not Source.CHAPTERS and not ran and not read_deferred:
+            self._log_source_line(source, self.decisions, self.types)
+        elif source is Source.SEASON_AUDIO and ran and notes.is_episode:
+            extra = _built_line(lambda: last_seasons_audio_line(self._source_view(self.decisions, self.types)) or None)
             if extra:
                 _emit(notes, titled(title, extra))
 
-    def settle() -> tuple[dict[MarkerType, TypeDecision], list[dict], str] | ItemOutcome:
+    def _settle(self) -> tuple[dict[MarkerType, TypeDecision], list[dict], str] | ItemOutcome:
         """Decide the file from what is stored now, store the decisions and publish them to every owner.
 
         Returns:
             The decisions, each owner's row and the failure of a read of the file itself ("" when none); the
             cancelled outcome when the job was cancelled before a write.
         """
-        decisions = _decide(ctx, rec, types, intro_limit)
-        # A type that ends undecided while every server keeps its own and shows one is nothing for the user to review: the
-        # servers' own markers stay whatever it would decide. That holds whether the file was skipped for it or an answer
-        # stored earlier left it undecided. A decided type stays decided (the publisher's own kept note names it).
-        # Plex's marker made for an earlier file counts as the server's own here, though not before detection: the file was
-        # read for its type, and with nothing of ours decided for it, Plex's marker is still the closest there is.
+        ctx, path, rec, notes, title = self.ctx, self.path, self.rec, self.notes, self.title
+        servers, owners, types = self.servers, self.owners, self.types
+        decisions = _decide(ctx, rec, types, self.intro_limit)
+        # A type that ends undecided while every server keeps its own and shows one is nothing for the user to review:
+        # the servers' own markers stay whatever it would decide. That holds whether the file was skipped for it or an
+        # answer stored earlier left it undecided. A decided type stays decided (the publisher's own kept note names
+        # it). Plex's marker made for an earlier file counts as the server's own here, though not before detection: the
+        # file was read for its type, and with nothing of ours decided for it, Plex's marker is still the closest there
+        # is.
         undecided = frozenset(t for t in types if decisions[t].status is not DecisionStatus.DECIDED)
         kept_own = (
             undecided & _kept_by_every_destination(ctx, rec, servers, owners, undecided, stale_counts=True)
@@ -4196,36 +4519,38 @@ def _attempt(
         if changed:
             ctx.store.save_decisions(rec.id, decisions, settings_fingerprint=fingerprint)
         if ctx.store.version_rerun(rec.id, DECIDE_RULES) != DECIDE_RULES_VERSION:
-            # Decided under today's rules: only a start after they change lists it to be decided again (``markers.versions``).
+            # Decided under today's rules: only a start after they change lists it to be decided again
+            # (``markers.versions``).
             ctx.store.record_version_reruns([(rec.canonical_path, DECIDE_RULES, DECIDE_RULES_VERSION)])
-        if ctx.store.get_intro_chapter_limit(rec.id) != (True, intro_limit):
-            ctx.store.set_intro_chapter_limit(rec.id, intro_limit)
+        if ctx.store.get_intro_chapter_limit(rec.id) != (True, self.intro_limit):
+            ctx.store.set_intro_chapter_limit(rec.id, self.intro_limit)
         markers = ctx.store.get_markers(rec.id)
         _queue_shares(ctx, rec, markers, servers, title)
         read_failure = _read_failure(notes)
         if identity_changed(rec):
             raise _FileChangedError(path)
-        replaced = ctx._replaced_at_start.get(path, existing is not None and not unchanged)
+        replaced = ctx._replaced_at_start.get(path, self.existing is not None and not self.unchanged)
         rows = []
-        # A worker holds a GPU or CPU worker previews need: when this job retries a write Plex's busy database refused, it
-        # waits for that database only briefly (the checking stage, holding no worker, waits as long as a job may).
-        brief_db_wait = local and ctx.may_promise_busy_retry(path)
+        # A worker holds a GPU or CPU worker previews need: when this job retries a write Plex's busy database refused,
+        # it waits for that database only briefly (the checking stage, holding no worker, waits as long as a job may).
+        brief_db_wait = self.local and ctx.may_promise_busy_retry(path)
         for owner in owners:
             # Per-server publish state already tolerates a partial fan-out; a busy Plex DB can hold a write for 120 s
             # (``plex_db.WORKER_BUSY_TIMEOUT_S`` with brief_db_wait).
-            if cancelled():
-                return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
-            with cancellable_waits(cancel_check):  # a cancelled job stops waiting for a busy database
+            if self._cancelled():
+                return self._cancelled_outcome()
+            with cancellable_waits(self.cancel_check):  # a cancelled job stops waiting for a busy database
                 row = _publish_to(
                     owner,
                     rec,
                     markers,
                     servers,
                     ctx,
-                    phase,
+                    self.phase,
                     kept_own=kept_own,
                     brief_db_wait=brief_db_wait,
                     notes=notes,
+                    cancellable=self.cancel_check is not None,
                 )
             if replaced and row["status"] in (ServerStatus.WRITTEN.value, ServerStatus.UP_TO_DATE.value):
                 row[VERIFY_LATER] = True
@@ -4240,47 +4565,40 @@ def _attempt(
             )
         return decisions, rows, read_failure
 
-    if cancelled():  # a detector stopped part way decides nothing: the file is left as it was for the next run
-        return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
-    if deferred_types:
-        _note_title(ctx, notes, item, ids, servers, owners)  # the worker's pickup line names the file
-        # A later source (a server's own markers) can take away the evidence the types were decided with: then nothing
-        # is published before the read, as it was before.
-        later = _decide(ctx, rec, types, intro_limit)
-        if all(later[t].status is DecisionStatus.DECIDED for t in deferred_types):
-            return _publish_before_reading(settle, ctx, notes, title, types)
-        return None
-    settled = settle()
-    if isinstance(settled, ItemOutcome):
-        return settled
-    decisions, rows, read_failure = settled
-    if (
-        notes.published_first
-        and (Source.CREDITS_TEXT, "") in notes.asked
-        and Source.CREDITS_TEXT not in notes.unanswered
-    ):
-        # The read's own result line is above; this one says what it did to what was sent before it.
-        updated = any(r["status"] == ServerStatus.WRITTEN.value and r["server_id"] in notes.sent_early for r in rows)
-        sections = len(decisions[MarkerType.CREDITS].markers) if MarkerType.CREDITS in decisions else 0
-        _log_live(lambda: titled(title, read_corrected_line(updated=updated, sections=sections)), notes=notes)
-    rows = _keep_early_sends(notes, rows, decisions)
-    waiting_to_retry = any(
-        r["status"] == ServerStatus.WAITING.value and r.get("reason_code") in RETRY_REASON_CODES for r in rows
-    )
-    outcome = file_outcome({r["status"] for r in rows}, waiting_to_retry=waiting_to_retry)
-    if outcome is not FileOutcome.FAILED:
-        ctx.decided_by.add(decided_groups(decisions))
-    try:
-        _log_file(ctx, rows, notes, outcome=outcome, title=title)
-    except Exception as exc:
-        # The file is done: a problem describing it mustn't fail it.
-        logger.warning("Couldn't write the job log lines for {}: {}", path, type(exc).__name__)
-    labels = tuple(sorted(_ONLINE_LABELS[source] for source, answer in skipped.items() if is_budget_exhausted(answer)))
-    summary = _summary(decisions, types, labels)
-    if read_failure:
-        # A failed file leads with why; a file whose other type was written keeps its result and adds the failure.
-        summary = f"{read_failure}; {summary}" if outcome is FileOutcome.FAILED else f"{summary}; {read_failure}"
-    return ItemOutcome(outcome.value, summary, rows)
+    def _finish(self, decisions: dict[MarkerType, TypeDecision], rows: list[dict], read_failure: str) -> ItemOutcome:
+        """The file's outcome from what was published, with its last job log lines."""
+        ctx, notes, title, types = self.ctx, self.notes, self.title, self.types
+        if (
+            notes.published_first
+            and (Source.CREDITS_TEXT, "") in notes.asked
+            and Source.CREDITS_TEXT not in notes.unanswered
+        ):
+            # The read's own result line is above; this one says what it did to what was sent before it.
+            updated = any(
+                r["status"] == ServerStatus.WRITTEN.value and r["server_id"] in notes.sent_early for r in rows
+            )
+            sections = len(decisions[MarkerType.CREDITS].markers) if MarkerType.CREDITS in decisions else 0
+            _log_live(lambda: titled(title, read_corrected_line(updated=updated, sections=sections)), notes=notes)
+        rows = _keep_early_sends(notes, rows, decisions)
+        waiting_to_retry = any(
+            r["status"] == ServerStatus.WAITING.value and r.get("reason_code") in RETRY_REASON_CODES for r in rows
+        )
+        outcome = file_outcome({r["status"] for r in rows}, waiting_to_retry=waiting_to_retry)
+        if outcome is not FileOutcome.FAILED:
+            ctx.decided_by.add(decided_groups(decisions))
+        try:
+            _log_file(ctx, rows, notes, outcome=outcome, title=title)
+        except Exception as exc:
+            # The file is done: a problem describing it mustn't fail it.
+            logger.warning("Couldn't write the job log lines for {}: {!r}", self.path, exc)
+        labels = tuple(
+            sorted(_ONLINE_LABELS[source] for source, answer in self.skipped.items() if is_budget_exhausted(answer))
+        )
+        summary = _summary(decisions, types, labels)
+        if read_failure:
+            # A failed file leads with why; a file whose other type was written keeps its result and adds the failure.
+            summary = f"{read_failure}; {summary}" if outcome is FileOutcome.FAILED else f"{summary}; {read_failure}"
+        return ItemOutcome(outcome.value, summary, rows)
 
 
 # Plain words for a server's stored markers answer that says they weren't used.
@@ -4292,11 +4610,19 @@ _UNUSED_SERVER_MARKERS = {
 }
 
 
+# A limiter refusal's ``detail`` ends in its ``Acquire`` value; the job log says it in words.
+_LIMITER_REFUSAL_WORDS = {
+    Acquire.BLOCKED.value: "no request allowed yet",
+    Acquire.CANCELLED.value: "the job was cancelled",
+}
+
+
 def _unstored_lookup(source: Source, result: LookupResult | None) -> str:
     """What the job log says about an online lookup whose answer wasn't stored (the next run asks again)."""
     if result is None:
         return "lookup failed"
     detail = result.detail.removeprefix(f"{_ONLINE_LABELS[source]} ")
+    detail = _LIMITER_REFUSAL_WORDS.get(detail, detail)
     if result.status == "not_applicable":
         return f"not asked ({detail})" if detail else "not asked"
     return f"unavailable ({detail})" if detail else "unavailable"
@@ -4415,7 +4741,7 @@ def _note_title(
         else:
             title = display_name(path)
     except Exception as exc:
-        logger.debug("Couldn't name {} for the job log: {}", path, type(exc).__name__)
+        logger.debug("Couldn't name {} for the job log: {!r}", path, exc)
         title = display_name(path)
     notes.title = _claim_title(ctx, title, path)
     return notes.title
@@ -4628,17 +4954,31 @@ def _log_failure(ctx: PipelineContext, path: str, notes: RunNotes, message: str)
             write_line(titled(title, done_line(seconds, failed=True)), "WARNING")
         notes.logged = True
     except Exception as exc:
-        logger.warning("Couldn't write the job log lines for {}: {}", path, type(exc).__name__)
+        logger.warning("Couldn't write the job log lines for {}: {!r}", path, exc)
 
 
-def _log_gone(path: str, notes: RunNotes, message: str) -> None:
-    """Log the one line of a file a newer file replaced (``_not_on_disk``). Never raises."""
+def _log_closing(ctx: PipelineContext, path: str, notes: RunNotes, message: str) -> None:
+    """Log the line that ends a file nothing was checked for (not on disk, no server has it, an extra), after whatever
+    the run held: the worker's "completed" line when a worker ran the stage. Never raises."""
     try:
         _flush_held(notes)
-        write_line(f"{notes.title or display_name(path)}: {message}")
+        title = notes.title or display_name(path)
+        if notes.worker:
+            write_line(
+                worker_completed_line(
+                    notes.worker,
+                    title,
+                    _stage_seconds(ctx, notes),
+                    status="skipped",
+                    reason=message,
+                    cpu_rerun=notes.cpu_rerun,
+                )
+            )
+        else:
+            write_line(f"{title}: {message}")
         notes.logged = True
     except Exception as exc:
-        logger.warning("Couldn't write the job log line for {}: {}", path, type(exc).__name__)
+        logger.warning("Couldn't write the job log line for {}: {!r}", path, exc)
 
 
 def log_pickup(item: ProcessableItem, worker: str, *, ctx: PipelineContext) -> None:
@@ -4697,12 +5037,14 @@ def _run(
     if is_extra(item.canonical_path):
         # No source describes a trailer or featurette and no server lists one as an item, so checking it would only
         # wait (and queue retries) for an item that never comes. Folder jobs and library listings both contain them.
+        _log_closing(ctx, item.canonical_path, RunNotes(), EXTRAS_NOT_CHECKED)
         return ItemOutcome(FileOutcome.SKIPPED.value, EXTRAS_NOT_CHECKED)
     path = item.canonical_path
     # A worker waiting for another job's run of the file gives it back with a retry (taken as it gives it back) after
     # WORKER_FILE_WAIT_S, or at once while its own job is paused or frozen or the holder is frozen; with no retry left
     # it waits on, for the next run, until the holder is frozen or WORKER_FILE_WAIT_NO_RETRY_S. A cancel ends any wait.
     retried = False
+    freeze_check_errors: set[str] = set()
 
     def stop_waiting(waited_s: float) -> bool:
         nonlocal retried
@@ -4710,7 +5052,7 @@ def _run(
             return True
         if not local:
             return False  # the check stage never waits (its ``wait_s`` is 0) and never takes a retry promise
-        holder_frozen = _holder_frozen(path)
+        holder_frozen = _holder_frozen(path, freeze_check_errors)
         paused = bool(job_paused and job_paused()) or bool(pause_check and pause_check())
         if (waited_s >= WORKER_FILE_WAIT_S or paused or holder_frozen) and ctx.promise_busy_retry(path):
             retried = True
@@ -4753,7 +5095,7 @@ def _run(
                         cpu_rerun=local and gpu_worker and gpu is None,
                     )
                     try:
-                        outcome = _attempt(
+                        outcome = _FileRun(
                             item,
                             ctx,
                             local=local,
@@ -4768,7 +5110,7 @@ def _run(
                             fallback_callback=fallback_callback,
                             gpu_worker=gpu_worker,
                             progress_callback=progress_callback,
-                        )
+                        ).run()
                     except BaseException:
                         # A rerun goes on from here: the retry below after the file changed, or the worker's CPU rerun
                         # after a GPU error; a forced run doesn't ask the sources it already asked again.
@@ -4783,9 +5125,7 @@ def _run(
                         return None
                     if outcome.outcome_key == FileOutcome.FAILED.value and outcome.message == _CANCELLED:
                         outcome = _early_outcome(notes) or outcome
-                    ctx._refreshed.pop(path, None)
-                    ctx._answers_before.pop(path, None)
-                    ctx._replaced_at_start.pop(path, None)
+                    _forget_run(ctx, path)
                     _count_skipped(ctx, skipped)
                     if (
                         not notes.logged
@@ -4793,8 +5133,8 @@ def _run(
                         and outcome.message != _CANCELLED
                     ):
                         _log_failure(ctx, path, notes, outcome.message)
-                    elif not notes.logged and outcome.outcome_key == FileOutcome.SOURCE_GONE.value:
-                        _log_gone(path, notes, outcome.message)
+                    elif not notes.logged and outcome.outcome_key in _NOTHING_CHECKED:
+                        _log_closing(ctx, path, notes, outcome.message)
                     elif not notes.logged:
                         _flush_held(notes)  # e.g. a cancelled file: its lines so far are still the job's record
                     return outcome

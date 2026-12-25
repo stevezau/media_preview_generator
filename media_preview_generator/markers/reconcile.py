@@ -78,6 +78,13 @@ class Drift:
     files: tuple[str, ...]
 
 
+def _checked_servers(registry: Any) -> dict[str, ServerConfig]:
+    """The servers Check servers reads and writes (enabled, with Intro & Credits on), by id."""
+    return {
+        cfg.id: cfg for cfg in registry.configs() if cfg.enabled and load_server(cfg.markers, cfg.type.value).enabled
+    }
+
+
 def find_drift(
     *,
     registry: Any,
@@ -104,12 +111,10 @@ def find_drift(
     """
     drifts: list[Drift] = []
     warnings: list[str] = []
-    for cfg in registry.configs():
+    for cfg in _checked_servers(registry).values():
         if cancel_check and cancel_check():
             break
         settings = load_server(cfg.markers, cfg.type.value)
-        if not cfg.enabled or not settings.enabled:
-            continue
         rows = store.published_items(cfg.id)
         if not rows:
             continue
@@ -132,7 +137,7 @@ def find_drift(
         answers: dict[str, Shown | None] = {}
         live: dict[str, tuple[str, ...]] = {}
         sibling_kept: dict[str, frozenset[MarkerType]] = {}
-        stopped = False
+        stopped = failed = False
         try:
             report = capability(cfg, publisher) if capability is not None else publisher.capability()
             if not report.ready:
@@ -164,16 +169,15 @@ def find_drift(
                 if progress_callback is not None:
                     progress_callback(first + len(batch), len(rows), f"Checking {name}…")
         except Exception as exc:
-            # Only the exception's type: a message can carry the server's URL or credentials.
-            logger.warning("Check servers couldn't check {}: {}", name, type(exc).__name__)
-            warnings.append(f"Couldn't check {name}")
-            continue
+            logger.warning("Check servers couldn't check {}: {!r}", name, exc)
+            failed = True  # what was read before this batch is still looked at
         found, unreadable = _drifted(
             store, cfg, rows, answers, live, sibling_kept, release_kept=not settings.keeps_server_markers
         )
         drifts.extend(found)
         if stopped:
             logger.warning("Check servers stopped reading {}: {} reads in a row failed", name, UNREADABLE_IN_A_ROW)
+        if stopped or failed:
             warnings.append(f"Couldn't check {name}")
         elif unreadable:
             warnings.append(f"Couldn't read what {unreadable} item(s) show on {name}")
@@ -291,9 +295,7 @@ def files_of_failed_items(
     """
     if limit <= 0:
         return {}
-    configs = {
-        cfg.id: cfg for cfg in registry.configs() if cfg.enabled and load_server(cfg.markers, cfg.type.value).enabled
-    }
+    configs = _checked_servers(registry)
     items_by_path: dict[str, set[tuple[str, str]]] = {}
     no_file_runs: list[tuple[str, str]] = []
     for server_id, item_id in store.failed_items_due(list(configs), now=now or _utcnow(), after=RECHECK_AFTER):
@@ -328,9 +330,7 @@ def files_of_undelivered_locks(*, registry: Any, store: MarkerStore, limit: int)
     """
     if limit <= 0:
         return []
-    configs = {
-        cfg.id: cfg for cfg in registry.configs() if cfg.enabled and load_server(cfg.markers, cfg.type.value).enabled
-    }
+    configs = _checked_servers(registry)
     runnable = (
         path
         for path, server_id in store.files_with_undelivered_locks(list(configs))
@@ -465,13 +465,12 @@ class CheckServersListing:
             for server_id, item_id in self.drifted.get(path, ()):
                 if server_id != row.get("server_id"):
                     continue
+                name = _server_name(registry, server_id)
                 if _confirmed_missing(registry, server_id, item_id):
-                    logger.info("{} no longer has item {}", server_id, item_id)
+                    logger.info("{} no longer has item {}", name, item_id)
                     gone.add((server_id, item_id))
                 else:
-                    logger.info(
-                        "{} didn't confirm item {} is gone; Check servers reads it back again", server_id, item_id
-                    )
+                    logger.info("{} didn't confirm item {} is gone; Check servers reads it back again", name, item_id)
         return gone
 
 
@@ -493,6 +492,12 @@ def _pairs_from_config(stored: object) -> dict[str, frozenset[tuple[str, str]]] 
     return pairs
 
 
+def _server_name(registry: Any, server_id: str) -> str:
+    """The server's name for a log line; its id when the server is gone or has no name."""
+    cfg = registry.get_config(server_id)
+    return (cfg.name if cfg is not None else "") or server_id
+
+
 def _confirmed_missing(registry: Any, server_id: str, item_id: str) -> bool:
     """Whether the server itself says the item doesn't exist (a failed lookup isn't that)."""
     cfg, server = registry.get_config(server_id), registry.get(server_id)
@@ -502,7 +507,7 @@ def _confirmed_missing(registry: Any, server_id: str, item_id: str) -> bool:
         publisher = publisher_for(server, cfg, ui_details=False)
         return publisher is not None and publisher.item_missing(item_id) is True
     except Exception as exc:
-        logger.debug("Couldn't ask {} whether item {} exists: {}", server_id, item_id, type(exc).__name__)
+        logger.debug("Couldn't ask {} whether item {} exists: {!r}", cfg.name or server_id, item_id, exc)
         return False
 
 

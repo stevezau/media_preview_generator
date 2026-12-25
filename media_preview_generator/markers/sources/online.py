@@ -12,13 +12,16 @@ from typing import Any, cast
 import requests
 from loguru import logger
 
-from ..models import Candidate, MarkerType
+from ..models import Candidate, MarkerType, Source
 from .ratelimit import Acquire, SourceLimiter
 
 REQUEST_TIMEOUT_S = 15
-# The OpenAPI patterns of IntroDB.app and TheIntroDB require 7+ digits; a shorter id would only buy a 400.
+# IMDb title ids have at least 7 digits; IntroDB.app and SkipDB answer a malformed id with a 400. TheIntroDB also
+# refuses more than 8, so theintrodb.py has its own pattern.
 _IMDB_RE = re.compile(r"tt\d{7,}")
 _INVALID_JSON = object()
+# The ``code`` of a 429 that says the account's daily lookups are used up, not that requests came too fast.
+DAILY_LIMIT_CODE = "usage_limit_exceeded"
 _session: requests.Session | None = None
 _session_lock = threading.Lock()
 
@@ -288,6 +291,37 @@ def _rejection(label: str, resp: requests.Response) -> str:
             if isinstance(value, str) and value.strip():
                 return " ".join(value.split())[:120]
     return f"{label} HTTP {resp.status_code}"
+
+
+def spans_from(
+    segments: Mapping[str, Any],
+    keys: tuple[tuple[str, MarkerType], ...],
+    source: Source,
+    accept: Callable[[dict[str, Any]], bool] | None = None,
+) -> list[Candidate]:
+    """The candidates of an answer that holds one ``{start_ms, end_ms, confidence}`` object per segment key.
+
+    A row missing either end, or ending at or before its start (a 0/0 "confirmed none" too), is dropped.
+
+    Args:
+        segments: The answer's object, keyed by the source's segment names.
+        keys: ``(segment name, marker type)`` for each segment the source has.
+        source: The source the candidates come from.
+        accept: Whether a row is used at all; None uses every row.
+
+    Returns:
+        The candidates, in the order of ``keys``.
+    """
+    candidates = []
+    for key, mtype in keys:
+        seg = segments.get(key)
+        if not isinstance(seg, dict) or (accept is not None and not accept(seg)):
+            continue
+        start, end = ms_value(seg.get("start_ms")), ms_value(seg.get("end_ms"))
+        if start is None or end is None or end <= start:
+            continue
+        candidates.append(Candidate(mtype, start, end, source, confidence_value(seg.get("confidence"))))
+    return candidates
 
 
 def result_from(

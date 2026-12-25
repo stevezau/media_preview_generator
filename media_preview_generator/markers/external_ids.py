@@ -15,9 +15,9 @@ from .models import MediaIds
 # "{tmdb-tt0114709}") instead of silently accepting a malformed id.
 # "[-=]" also accepts Emby-style "[tmdbid=862]".
 _ID_RE = re.compile(r"[\{\[](tmdb|tvdb|imdb)(?:id)?[-=]((?:tt)?\d+)[\}\]]", re.IGNORECASE)
-# Season/episode width widened to 4 digits for daily/absolute numbering conventions
-# (e.g. "S2005E01", "S2024E13"); still anchored so a bare digit run never spills over.
-_SXXEYY_RE = re.compile(r"(?<![a-z0-9])s(\d{1,4})e(\d{1,4})(?![0-9])", re.IGNORECASE)
+# The SxxEyy of a file name, title or search: the season is group 1, the episode group 2. Both take up to 4 digits for
+# year seasons and long-running shows ("S2024E13"); anchored so a bare digit run never spills over.
+EPISODE_CODE_RE = re.compile(r"(?<![a-z0-9])s(\d{1,4})e(\d{1,4})(?![0-9])", re.IGNORECASE)
 # Non-English season-folder words: Spanish/Portuguese "Temporada", Italian "Stagione", Dutch "Seizoen",
 # Polish "Sezon", Swedish "Säsong", Danish "Sæson" (accent optional -- some filesystems/muxers drop it),
 # Finnish "Kausi". A bare "S01"-style folder (no word at all) is also a season folder.
@@ -30,9 +30,9 @@ _SEASON_DIR_RE = re.compile(
 _TRAILING_NUMBER_RE = re.compile(r"(\d{1,4})$")
 # Which id names a show folder's show when its name carries several (``show_key``).
 _SHOW_ID_ORDER = ("tvdb", "tmdb", "imdb")
-# Daily/talk-show dated episodes ("Show - 2024-01-15.mkv"): no SxxEyy to parse, and the
-# filename shape itself (not a movie convention) rules out guessing "movie" from a nearby id.
-_DATE_EPISODE_RE = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
+# The full air date of a daily or talk show's episode ("Show - 2024-01-15.mkv", "Show.2024.01.15.mkv"): year, month and
+# day are groups 1 to 3. Only a real month and day, so a version or build number isn't one; a bare year never matches.
+AIR_DATE_RE = re.compile(r"(?<!\d)(\d{4})[-._](0[1-9]|1[0-2])[-._](0[1-9]|[12]\d|3[01])(?!\d)")
 # Plex "extra" suffixes (immediately before the extension) and an extras-folder name as the
 # immediate PARENT folder never get ids — they're not the primary feature file the online
 # sources describe, and Sonarr/Radarr never carry markers for them either. Only the parent is
@@ -111,6 +111,31 @@ def season_folder_number(name: str) -> int | None:
         return None
     digits = _TRAILING_NUMBER_RE.search(name)
     return int(digits.group(1)) if digits else 0
+
+
+def season_label(season: int) -> str:
+    """What a season is called on a page and in a job's name.
+
+    Args:
+        season: The season number.
+
+    Returns:
+        ``Season 2``, or ``Specials`` for season 0.
+    """
+    return "Specials" if season == 0 else f"Season {season}"
+
+
+def show_folder(canonical_path: str) -> str:
+    """The folder of an episode's show.
+
+    Args:
+        canonical_path: The episode's path (``/`` separators).
+
+    Returns:
+        Its season folder's parent, or its own folder when episodes sit straight in the show folder.
+    """
+    folder = os.path.dirname(canonical_path)
+    return os.path.dirname(folder) if is_season_folder(os.path.basename(folder)) else folder
 
 
 def show_key(name: str) -> tuple[str, str]:
@@ -230,20 +255,14 @@ def ids_from_path(canonical_path: str) -> MediaIds:
     if _is_extra(stem, folders):
         return MediaIds()
 
-    m = _SXXEYY_RE.search(stem)
+    m = EPISODE_CODE_RE.search(stem)
     if m:
         season, episode = int(m.group(1)), int(m.group(2))
-        show_folder: str | None = None
-        if folders:
-            if is_season_folder(folders[-1]):
-                show_folder = folders[-2] if len(folders) >= 2 else None
-            else:
-                show_folder = folders[-1]
-        found = _ids_in(show_folder) if show_folder else {}
+        found = _ids_in(os.path.basename(show_folder("/".join(parts))))
         return MediaIds("episode", found.get("tmdb"), found.get("imdb"), found.get("tvdb"), season, episode)
 
-    if _DATE_EPISODE_RE.search(stem):
-        return MediaIds()
+    if AIR_DATE_RE.search(stem):
+        return MediaIds()  # a film isn't named by a full date: never guess "movie" from a nearby id
 
     found = _ids_in(filename)
     if folders:
@@ -332,7 +351,7 @@ _MULTI_EPISODE_RE = re.compile(
 def is_multi_episode_file(canonical_path: str) -> bool:
     """Whether the file name holds more than one episode."""
     stem = os.path.splitext(os.path.basename(canonical_path))[0]
-    if len(_SXXEYY_RE.findall(stem)) > 1:
+    if len(EPISODE_CODE_RE.findall(stem)) > 1:
         return True
     return any(m.group(2) is None or int(m.group(2)) > int(m.group(1)) for m in _MULTI_EPISODE_RE.finditer(stem))
 

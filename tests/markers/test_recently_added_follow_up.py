@@ -48,18 +48,23 @@ def run(env, monkeypatch):
     return SimpleNamespace(go=go)
 
 
-@pytest.mark.parametrize(("source", "later"), [("recently_added", False), ("sonarr", True)])
+@pytest.mark.parametrize("source", ["recently_added", "sonarr"])
 @pytest.mark.parametrize(
-    ("outcome", "rows"),
+    ("outcome", "rows", "retry_attempt", "verify"),
     [
-        ("skipped_file_not_found", []),
-        ("markers_published", [_row("markers_written", "2 marker(s)", verify_later=True)]),
+        ("skipped_file_not_found", [], 1, None),
+        ("markers_published", [_row("markers_written", "2 marker(s)", verify_later=True)], None, True),
     ],
     ids=["missing-from-disk", "replaced"],
 )
-def test_a_listed_file_gets_no_retry_for_missing_and_no_verify(run, source, later, outcome, rows):
+def test_a_listed_file_gets_no_retry_for_missing_and_no_verify(run, source, outcome, rows, retry_attempt, verify):
     create = run.go(source, outcome, rows)
-    assert create.called is later
+    if source == "recently_added":
+        create.assert_not_called()
+        return
+    (call,) = create.call_args_list
+    assert (call.kwargs.get("retry_attempt"), call.kwargs.get("verify")) == (retry_attempt, verify)
+    assert (call.kwargs["file_paths"], call.kwargs["source"]) == (["/m/a.mkv"], "sonarr")
 
 
 def test_a_file_a_server_hasnt_indexed_yet_still_gets_its_retry(run):
@@ -104,26 +109,30 @@ class TestListingAndSentFollowUpsStayApart:
         return jm.create_job(library_name="waiting", kind="intro_credits", config=config)
 
     @pytest.mark.parametrize(
-        ("waiting_source", "source", "episode", "new_job"),
+        ("waiting_source", "source", "episode", "expected"),
         [
-            ("recently_added", "sonarr", 1, True),  # not covered: it would lose its retries
-            ("recently_added", "sonarr", 2, True),  # doesn't join
-            ("sonarr", "recently_added", 1, False),  # covered
-            ("sonarr", "recently_added", 2, True),  # doesn't join: the listing's file would get sent-file retries
-            ("recently_added", "recently_added", 2, False),  # joins
-            ("sonarr", "plex", 2, False),  # joins, as before
+            ("recently_added", "sonarr", 1, "new"),  # not covered: it would lose its retries
+            ("recently_added", "sonarr", 2, "new"),  # doesn't join
+            ("sonarr", "recently_added", 1, "covered"),
+            ("sonarr", "recently_added", 2, "new"),  # doesn't join: the listing's file would get sent-file retries
+            ("recently_added", "recently_added", 2, "joined"),
+            ("sonarr", "plex", 2, "joined"),  # as before
         ],
     )
-    def test_cover_and_join(self, jm, waiting_source, source, episode, new_job):
+    def test_cover_and_join(self, jm, waiting_source, source, episode, expected):
         path = self.E1 if episode == 1 else self.E2
         waiting = self._waiting(jm, waiting_source)
         out = triggers.submit_webhook_follow_up(preview_job_id="prev-2", paths=[path], source=source)
         new = [j for j in jm.get_all_jobs() if j.id != waiting.id]
-        if new_job:
+        waiting_paths = jm.get_job(waiting.id).config["file_paths"]
+        if expected == "new":
             (job,) = new
             assert out == job.id
             assert job.config["source"] == source and job.config["file_paths"] == [path]
-            assert jm.get_job(waiting.id).config["file_paths"] == [self.E1]
+            assert waiting_paths == [self.E1]
+        elif expected == "covered":
+            assert new == [] and out is None
+            assert waiting_paths == [self.E1]
         else:
-            assert new == []
-            assert out in (None, waiting.id)
+            assert new == [] and out == waiting.id
+            assert waiting_paths == [self.E1, self.E2]
