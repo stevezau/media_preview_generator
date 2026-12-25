@@ -26,7 +26,7 @@ from media_preview_generator.web.app import (
     validate_timezone_setting,
 )
 from media_preview_generator.web.jobs import Job, JobStatus
-from tests.test_plex_webhook_account_calls import FakeAccount
+from tests.helpers.plex_tv import FakeAccount
 
 _REAL_PREWARM = _app_module._prewarm_caches
 
