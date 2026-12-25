@@ -20,12 +20,10 @@ from .paths import (  # noqa: F401
     get_path_mapping_pairs,
     is_path_excluded,
     legacy_settings_to_path_mappings,
-    local_path_to_webhook_aliases,
     media_mount_issues,
     normalize_exclude_paths,
     normalize_path_mappings,
     path_to_canonical_local,
-    plex_path_to_local,
     split_library_selectors,
 )
 from .validation import (  # noqa: F401

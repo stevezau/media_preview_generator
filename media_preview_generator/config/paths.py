@@ -466,45 +466,6 @@ def expand_path_mapping_candidates(path: str, path_mappings: list[dict[str, Any]
     return candidates
 
 
-def plex_path_to_local(path: str, path_mappings: list[dict[str, Any]]) -> str:
-    """Map a Plex-reported path to local path (for file access)."""
-    return path_to_canonical_local(path, path_mappings)
-
-
-def local_path_to_webhook_aliases(path: str, path_mappings: list[dict[str, Any]]) -> list[str]:
-    """Return webhook-style paths that could refer to the same file as the given local path.
-
-    Used when matching webhook payloads (e.g. /data/...) to Plex items whose
-    location is a specific disk (e.g. /disk1/...). For each mapping where
-    path starts with local_prefix and webhook_prefixes is set, returns path with
-    local_prefix replaced by that webhook prefix.
-
-    Args:
-        path: Local path (e.g. /disk1/Movies/foo.mkv).
-        path_mappings: List from normalize_path_mappings().
-
-    Returns:
-        List of paths in webhook form (e.g. [/data/Movies/foo.mkv]).
-
-    """
-    if not path or not path_mappings:
-        return []
-    path = unicodedata.normalize("NFC", (path or "").strip().replace("\\", "/"))
-    out = []
-    for m in path_mappings:
-        local_prefix = _normalize_prefix(m.get("local_prefix") or "")
-        if not local_prefix or not _path_matches_prefix(path, local_prefix):
-            continue
-        for wp in m.get("webhook_prefixes") or []:
-            wp = _normalize_prefix(wp)
-            if not wp or wp == local_prefix:
-                continue
-            rest = path[len(local_prefix) :].lstrip("/")
-            alias = f"{wp.rstrip('/')}/{rest}" if rest else (wp or "/")
-            out.append(alias)
-    return out
-
-
 def _is_library_id_value(value: str) -> bool:
     """Return True when a library selector value looks like a vendor library ID.
 

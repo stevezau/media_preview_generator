@@ -17,7 +17,7 @@ import requests
 from media_preview_generator import plex_client, utils
 from media_preview_generator.config.paths import (
     expand_path_mapping_candidates,
-    plex_path_to_local,
+    path_to_canonical_local,
 )
 from media_preview_generator.plex_client import (
     VIDEO_EXTENSIONS,
@@ -812,7 +812,7 @@ class TestPathMappingProduction:
     The previous ``TestPathMapping`` class only exercised ``str.replace`` —
     it never invoked any project code, and one case actively bug-locked the
     wrong behaviour (``/database`` -> ``/mediabase``). These tests pin the
-    contract of the production helpers (``plex_path_to_local``,
+    contract of the production helpers (``path_to_canonical_local``,
     ``expand_path_mapping_candidates``).
     """
 
@@ -824,12 +824,12 @@ class TestPathMappingProduction:
             "webhook_prefixes": list(webhook_prefixes or []),
         }
 
-    def test_plex_path_to_local_basic_mapping(self):
+    def test_path_to_canonical_local_basic_mapping(self):
         """Standard Plex prefix -> local prefix substitution."""
         mappings = [self._row("/data", "/media")]
-        assert plex_path_to_local("/data/Movies/x.mkv", mappings) == "/media/Movies/x.mkv"
+        assert path_to_canonical_local("/data/Movies/x.mkv", mappings) == "/media/Movies/x.mkv"
 
-    def test_plex_path_to_local_partial_prefix_avoidance(self):
+    def test_path_to_canonical_local_partial_prefix_avoidance(self):
         """``/database`` must NOT be mapped by a ``/data`` rule.
 
         Pins the production fix to the bug-locking case the deleted
@@ -837,33 +837,33 @@ class TestPathMappingProduction:
         ``_path_matches_prefix`` regresses to a substring check this fails.
         """
         mappings = [self._row("/data", "/media")]
-        assert plex_path_to_local("/database/x.mkv", mappings) == "/database/x.mkv"
+        assert path_to_canonical_local("/database/x.mkv", mappings) == "/database/x.mkv"
 
-    def test_plex_path_to_local_trailing_slash_equivalence(self):
+    def test_path_to_canonical_local_trailing_slash_equivalence(self):
         """``/data`` and ``/data/`` in the prefix produce the same output."""
         without_slash = [self._row("/data", "/media")]
         with_slash = [self._row("/data/", "/media/")]
-        assert plex_path_to_local("/data/Movies/x.mkv", without_slash) == "/media/Movies/x.mkv"
-        assert plex_path_to_local("/data/Movies/x.mkv", with_slash) == "/media/Movies/x.mkv"
-        assert plex_path_to_local("/data/Movies/x.mkv", without_slash) == plex_path_to_local(
+        assert path_to_canonical_local("/data/Movies/x.mkv", without_slash) == "/media/Movies/x.mkv"
+        assert path_to_canonical_local("/data/Movies/x.mkv", with_slash) == "/media/Movies/x.mkv"
+        assert path_to_canonical_local("/data/Movies/x.mkv", without_slash) == path_to_canonical_local(
             "/data/Movies/x.mkv", with_slash
         )
 
-    def test_plex_path_to_local_no_mappings_returns_input(self):
+    def test_path_to_canonical_local_no_mappings_returns_input(self):
         """Empty mapping list returns the path unchanged."""
-        assert plex_path_to_local("/anywhere/x.mkv", []) == "/anywhere/x.mkv"
+        assert path_to_canonical_local("/anywhere/x.mkv", []) == "/anywhere/x.mkv"
 
-    def test_plex_path_to_local_nested_paths_preserved(self):
+    def test_path_to_canonical_local_nested_paths_preserved(self):
         """Deeply nested suffix is preserved verbatim after the prefix swap."""
         mappings = [self._row("/mnt/user/media", "/media")]
-        actual = plex_path_to_local("/mnt/user/media/tv/show/Episode.mkv", mappings)
+        actual = path_to_canonical_local("/mnt/user/media/tv/show/Episode.mkv", mappings)
         assert actual == "/media/tv/show/Episode.mkv"
 
-    def test_plex_path_to_local_case_sensitivity_preserved(self):
+    def test_path_to_canonical_local_case_sensitivity_preserved(self):
         """Linux semantics: case mismatch means no mapping is applied."""
         mappings = [self._row("/data", "/media")]
         # ``/Data`` differs from ``/data`` by case — no mapping should fire.
-        assert plex_path_to_local("/Data/x.mkv", mappings) == "/Data/x.mkv"
+        assert path_to_canonical_local("/Data/x.mkv", mappings) == "/Data/x.mkv"
 
     def test_expand_path_mapping_candidates_bidirectional_fanout(self):
         """A mapping row fans out a path into both Plex and local equivalents.

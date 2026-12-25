@@ -19,11 +19,9 @@ from media_preview_generator.config import (
     get_path_mapping_pairs,
     is_path_excluded,
     load_config,
-    local_path_to_webhook_aliases,
     normalize_exclude_paths,
     normalize_path_mappings,
     path_to_canonical_local,
-    plex_path_to_local,
     split_library_selectors,
     thread_totals_from_ui_settings,
     validate_processing_thread_totals,
@@ -488,7 +486,7 @@ class TestIsPathExcluded:
 
 
 class TestPathToCanonicalLocal:
-    """Test path_to_canonical_local and plex_path_to_local."""
+    """Test path_to_canonical_local."""
 
     def test_plex_to_local_single(self):
         """Plex path is mapped to local."""
@@ -500,7 +498,6 @@ class TestPathToCanonicalLocal:
             }
         ]
         assert path_to_canonical_local("/data/Movies/foo.mkv", mappings) == "/mnt/data/Movies/foo.mkv"
-        assert plex_path_to_local("/data/Movies/foo.mkv", mappings) == "/mnt/data/Movies/foo.mkv"
 
     def test_webhook_to_local(self):
         """Webhook path (webhook_prefixes) maps to same local as plex."""
@@ -639,60 +636,6 @@ class TestPathToCanonicalLocal:
         assert path_to_canonical_local("/mnt/Movies/foo.mkv", [row]) == "/data/Movies/foo.mkv"
         # No cell maps /stale: the "both" row's legacy value is shadowed by remote_prefix.
         assert path_to_canonical_local("/stale/Movies/foo.mkv", [row]) == "/stale/Movies/foo.mkv"
-
-
-class TestLocalPathToWebhookAliases:
-    """Test local_path_to_webhook_aliases (for webhook matching when Plex and app see same disks)."""
-
-    def test_returns_webhook_form_for_matching_row(self):
-        """Local path under a row with webhook_prefixes returns that alias."""
-        mappings = [
-            {
-                "plex_prefix": "/disk1",
-                "local_prefix": "/disk1",
-                "webhook_prefixes": ["/data"],
-            }
-        ]
-        assert local_path_to_webhook_aliases("/disk1/Movies/foo.mkv", mappings) == ["/data/Movies/foo.mkv"]
-
-    def test_returns_empty_when_no_webhook_prefix(self):
-        """Row without webhook_prefixes adds no alias."""
-        mappings = [
-            {
-                "plex_prefix": "/data",
-                "local_prefix": "/mnt/data",
-                "webhook_prefixes": [],
-            }
-        ]
-        assert local_path_to_webhook_aliases("/mnt/data/Movies/foo.mkv", mappings) == []
-
-    def test_returns_empty_for_empty_mappings(self):
-        assert local_path_to_webhook_aliases("/data/foo.mkv", []) == []
-
-    def test_multiple_webhook_prefixes_returns_multiple_aliases(self):
-        """Row with multiple webhook_prefixes returns one alias per prefix."""
-        mappings = [
-            {
-                "plex_prefix": "/disk1",
-                "local_prefix": "/disk1",
-                "webhook_prefixes": ["/data", "/merged"],
-            }
-        ]
-        result = local_path_to_webhook_aliases("/disk1/Movies/foo.mkv", mappings)
-        assert set(result) == {"/data/Movies/foo.mkv", "/merged/Movies/foo.mkv"}
-
-    def test_skips_webhook_prefix_same_as_local_prefix(self):
-        """When webhook_prefix equals local_prefix, that alias is skipped (no self-alias)."""
-        mappings = [
-            {
-                "plex_prefix": "/data",
-                "local_prefix": "/data",
-                "webhook_prefixes": ["/data"],
-            }
-        ]
-        # Implementation skips wp == local_prefix
-        result = local_path_to_webhook_aliases("/data/Movies/foo.mkv", mappings)
-        assert result == []
 
 
 class TestDeriveLegacyPlexView:
