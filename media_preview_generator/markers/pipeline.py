@@ -2779,7 +2779,7 @@ def _plex_types_not_made_for_file(
     """The types whose markers Plex shows for this file were made for an earlier file at its path.
 
     Plex keeps an item's markers when its file is replaced, and only its database can tell (the HTTP API has no
-    timestamps), so the publisher reads it (``types_not_made_for_file``), locally or through the Plex marker agent,
+    timestamps), so the publisher reads it (``types_not_made_for_file``), locally or through the Plex database node,
     briefly and stopping when the job is cancelled. Asked once per run for the file.
 
     Returns:

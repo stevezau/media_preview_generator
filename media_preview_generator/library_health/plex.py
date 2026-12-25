@@ -1,7 +1,7 @@
 """Plex counters: previews, chapter thumbnails, loudness and intro/credits per library.
 
 Reads Plex's own database read-only (one connection, a handful of queries) so a 100k-file library takes seconds. Without
-database access (Plex marker agent, or no config folder) it falls back to Plex's API, which only knows previews.
+database access (no Plex database node and no config folder) it falls back to Plex's API, which only knows previews.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ ACCESS_API_ONLY = "No access to Plex's database"
 NEEDS_DATABASE = "Needs access to Plex's database"
 
 _DB_WAIT_S = 30.0
-# The Plex helper build that first runs these counts on Plex's machine; named in the "update the helper" message.
+# The Plex database node version that first runs these counts on Plex's machine; named in the "update the node" message.
 LIBRARY_HEALTH_AGENT_VERSION = "1.2.0"
 # The node build whose counts first include a Photo library's videos; named in the "update the node" message.
 PHOTO_LIBRARY_AGENT_VERSION = "1.3.2"
@@ -107,7 +107,7 @@ class _PlexRows:
 
 
 def _open_db(cfg: ServerConfig) -> LocalPlexDb | RemotePlexDb | None:
-    """This server's Plex database: the local file, or its Plex database node (the Plex helper) when one is set up.
+    """This server's Plex database: the local file, or its Plex database node when one is set up.
 
     None without a Plex config folder: the previews and chapter counts read Plex's bundles there, whichever side runs
     the database queries.
