@@ -27,11 +27,11 @@
     function _ensureModalMarkup() {
         if (document.getElementById(MODAL_ID)) return;
         const html = `
-            <div class="modal fade" id="${MODAL_ID}" tabindex="-1" aria-hidden="true">
+            <div class="modal fade" id="${MODAL_ID}" tabindex="-1" aria-hidden="true" aria-labelledby="folderPickerTitle">
                 <div class="modal-dialog modal-dialog-centered modal-lg">
                     <div class="modal-content">
                         <div class="modal-header">
-                            <h5 class="modal-title"><i class="bi bi-folder2-open me-2"></i>Pick a folder</h5>
+                            <h5 class="modal-title" id="folderPickerTitle"><i class="bi bi-folder2-open me-2"></i>Pick a folder</h5>
                             <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                         </div>
                         <div class="modal-body">

@@ -526,7 +526,7 @@ function updateScheduleList() {
         html += `
             <tr>
                 <td class="sched-name"><div class="sched-name-text"><span class="sched-title">${escapeHtml(schedule.name)}</span>${overlapBadge}${typeBadge}</div></td>
-                <td><span class="sched-main">${escapeHtml(schedule.library_name) || 'All Libraries'}</span>${_serverBadge(schedule)}${filesLabel}</td>
+                <td><span class="sched-main">${escapeHtml(schedule.library_name) || 'All libraries'}</span>${_serverBadge(schedule)}${filesLabel}</td>
                 <td><span class="sched-main">${escapeHtml(scheduleInWords(schedule.trigger_type, schedule.trigger_value))}</span>${stopBadge}</td>
                 <td><span class="badge ${schedPriBadge} priority-badge" title="${escapeHtml(schedPriTitle)}">${schedPriLabel}</span></td>
                 <td>${nextRun}</td>
