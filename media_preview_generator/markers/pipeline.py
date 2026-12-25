@@ -1373,7 +1373,7 @@ def _frame_rate(
     (``Candidate.stale``) isn't one: decide drops it before reading any clock. Season audio reads the rate it needs
     itself."""
     if file_clock_may_matter((c for c in evidence if c.source.value in order and not c.stale), rec.duration_ms or 0):
-        return frame_rate_of(ctx, rec, probe=probe_media)
+        return frame_rate_of(ctx, rec)
     return ctx.store.get_frame_rate(rec.id)[1]
 
 

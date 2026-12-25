@@ -76,7 +76,7 @@ from ..external_ids import FolderNames, ids_from_path, is_extra, same_show_names
 from ..freeze import Freeze
 from ..missing import adopt_moved, library_folders
 from ..models import ONLINE_SOURCES, Candidate, FileIdentity, Marker, MarkerType, Source
-from ..probe import MediaProbe, ProbeError, ProbeStalledError, probe_media
+from ..probe import ProbeError, ProbeStalledError, probe_media
 from ..progress import StepProgress, WorkerProgress
 from ..season_cache import SeasonCache, SeasonResults
 from ..sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
@@ -3172,9 +3172,7 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
     return not card and any(_read_of(wanted, before) is None for wanted in _beside_shared_pictures(ctx, rec))
 
 
-def frame_rate_of(
-    ctx: PipelineContext, rec: FileRecord, *, probe: Callable[..., MediaProbe] | None = None
-) -> float | None:
+def frame_rate_of(ctx: PipelineContext, rec: FileRecord) -> float | None:
     """A file's video frame rate: the stored one, or, for a file stored before frame rates were read, one read now.
 
     A read that fails is remembered with the file's identity (the season members' probe failures) and not tried again
@@ -3185,7 +3183,6 @@ def frame_rate_of(
     Args:
         ctx: The job's context.
         rec: The file (its identity matches the disk: callers checked).
-        probe: The ffprobe reader (the caller's module's ``probe_media``); :func:`probe_media` by default.
 
     Returns:
         The rate, or None when the file has none or it couldn't be read.
@@ -3197,7 +3194,7 @@ def frame_rate_of(
     if _probe_failed_lately(ctx, identity):
         return None
     try:
-        probed = (probe if probe is not None else probe_media)(rec.canonical_path, ffprobe=ctx.ffprobe)
+        probed = probe_media(rec.canonical_path, ffprobe=ctx.ffprobe)
     except ProbeStalledError as exc:
         logger.debug("Frame rate of {} unread for now: {}", os.path.basename(rec.canonical_path), exc)
         return None

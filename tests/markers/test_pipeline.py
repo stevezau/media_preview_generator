@@ -6194,7 +6194,7 @@ class TestFrameRateIgnoresStaleServerMarkers:
         ]
         with patch.object(pipeline, "frame_rate_of", return_value=25.0) as read_rate:
             rate = pipeline._frame_rate(ctx, rec, evidence, self.ORDER)
-        assert read_rate.call_args_list == ([call(ctx, rec, probe=pipeline.probe_media)] if read else [])
+        assert read_rate.call_args_list == ([call(ctx, rec)] if read else [])
         assert rate == (25.0 if read else None)
 
 
