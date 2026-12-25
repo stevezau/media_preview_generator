@@ -273,7 +273,6 @@ def test_quiet_hours_has_one_editor_and_schedules_links_to_it(authed_page: Page,
     [
         ("active", True, "Mon 23:00 to 07:00 next day"),
         ("off_hours", True, "Outside hours"),
-        ("draining", True, "Outside hours"),
         ("hardware_unavailable", True, "Hardware unavailable"),
         ("disabled", False, "Disabled"),
     ],
@@ -293,7 +292,7 @@ def test_worker_wait_states_remain_distinct(
     expect(row.get_by_role("img", name="Mon 23:00 to 07:00 next day")).to_be_visible()
     if state != "active":
         expect(row).to_contain_text(expected)
-    if state in ("off_hours", "draining"):
+    if state == "off_hours":
         expect(row).to_contain_text("Next")
         expect(row).to_contain_text("Australia/Sydney")
         expect(row.locator('[data-group-indicator="configured"]')).to_have_attribute(

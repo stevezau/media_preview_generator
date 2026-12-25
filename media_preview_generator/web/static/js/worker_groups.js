@@ -50,9 +50,6 @@
     // differ, so only the members are kept.
     function normalize(data) {
         for (const group of data.groups || []) {
-            if (!Array.isArray(group.members)) {
-                group.members = [{ id: 'm1', resource: group.resource, device: group.device ?? null, count: group.count, job_types: group.job_types || [] }];
-            }
             for (const key of ['resource', 'device', 'count', 'job_types']) delete group[key];
         }
         return data;
@@ -223,12 +220,11 @@
             disabled: 'Disabled', hardware_unavailable: 'Hardware unavailable', node_unavailable: 'Node unavailable',
             active: 'Within group hours', off_hours: 'Outside hours', draining: 'Finishing current files',
         };
-        const nextOpening = group.enabled && group.availability.mode === 'scheduled'
-            && ['off_hours', 'draining'].includes(row.state)
+        const nextOpening = group.enabled && group.availability.mode === 'scheduled' && row.state === 'off_hours'
             && Date.parse(row.next_available_at) > Date.now() ? row.next_available_at : null;
         return {
             ...row, next_available_at: nextOpening, available: row.available ?? 0, busy: row.busy ?? 0, finishing: row.finishing ?? 0,
-            label: !group.enabled ? 'Disabled' : row.state === 'draining' && nextOpening ? 'Outside hours' : labels[row.state] || 'Configured',
+            label: !group.enabled ? 'Disabled' : labels[row.state] || 'Configured',
         };
     }
 
