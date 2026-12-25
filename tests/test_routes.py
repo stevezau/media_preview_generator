@@ -4469,7 +4469,7 @@ class TestFetchLibrariesViaHTTP:
 
     @patch("requests.get")
     def test_fetch_libraries_lists_every_type_previews_are_made_for(self, mock_get):
-        from media_preview_generator.web.routes import _fetch_libraries_via_http
+        from media_preview_generator.web.routes.api_libraries import _fetch_libraries_via_http
 
         mock_response = MagicMock()
         mock_response.json.return_value = {
@@ -4496,7 +4496,7 @@ class TestFetchLibrariesViaHTTP:
 
     @patch("requests.get")
     def test_fetch_libraries_can_disable_ssl_verification(self, mock_get):
-        from media_preview_generator.web.routes import _fetch_libraries_via_http
+        from media_preview_generator.web.routes.api_libraries import _fetch_libraries_via_http
 
         mock_response = MagicMock()
         mock_response.json.return_value = {"MediaContainer": {"Directory": []}}
@@ -6014,11 +6014,10 @@ class TestPerServerPlexWebhook:
 
         seen = {}
 
-        def fake_register(token, url, auth_token=None, *, server_id=None, previous="", keep=()):
+        def fake_register(token, url, auth_token=None, *, previous="", keep=()):
             seen["token"] = token
             seen["url"] = url
             seen["auth_token"] = auth_token
-            seen["server_id"] = server_id
             return [url]
 
         monkeypatch.setattr(pwh, "register", fake_register)
@@ -6038,13 +6037,6 @@ class TestPerServerPlexWebhook:
         assert seen["token"] == "TOKEN-B"
         # Path rebuilt to /api/webhooks/server/<id>; host preserved.
         assert seen["url"] == "https://b.example/api/webhooks/server/plex-b"
-        # ``server_id`` kwarg dropped: the path encodes it. Passing it
-        # would put a redundant ``&server_id=`` on the URL plex.tv stores.
-        assert seen["server_id"] is None, (
-            "server_id kwarg must NOT be passed to pwh.register — the per-server URL "
-            "path already encodes it; query-param duplication is dead weight."
-        )
-
         # Persisted URL matches what was registered on plex.tv (self-heal
         # to the per-server form). plex-a's untouched stored URL is the
         # legacy form because we only registered plex-b.
@@ -6068,7 +6060,7 @@ class TestPerServerPlexWebhook:
 
         seen = {}
 
-        def fake_register(token, url, auth_token=None, *, server_id=None, previous="", keep=()):
+        def fake_register(token, url, auth_token=None, *, previous="", keep=()):
             seen["url"] = url
             return [url]
 
@@ -6095,7 +6087,7 @@ class TestPerServerPlexWebhook:
 
         seen = {}
 
-        def fake_register(token, url, auth_token=None, *, server_id=None, previous="", keep=()):
+        def fake_register(token, url, auth_token=None, *, previous="", keep=()):
             seen["url"] = url
             return [url]
 

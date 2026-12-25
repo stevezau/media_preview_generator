@@ -259,8 +259,6 @@ def plex_webhook_register():
     public_url = _rebuild_path_preserving_host(source_url, registered_server_id)
 
     try:
-        # No ``server_id=`` query: ``/api/webhooks/server/<id>`` routes by the URL, and the payload's ``Server.uuid``
-        # is only compared to ignore events from another Plex server.
         pwh.register(
             token,
             public_url,

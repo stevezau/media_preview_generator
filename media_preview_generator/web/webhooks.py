@@ -209,10 +209,8 @@ def _authenticate_webhook(f):
         settings = get_settings_manager()
         webhook_secret = settings.get("webhook_secret", "")
 
-        # The inbound URL may carry ?server_id=<id> for routing (Plex Direct
-        # registrations embed it so the dispatcher knows which configured
-        # Plex sent the event). Auth itself uses only the global webhook
-        # secret, then falls back to the API auth token.
+        # A ``?server_id=<id>`` on the inbound URL only picks the server the event is routed to. Auth itself uses only
+        # the global webhook secret, then falls back to the API auth token.
         for _method, token in candidates:
             if webhook_secret and tokens_match(token, webhook_secret):
                 return f(*args, **kwargs)

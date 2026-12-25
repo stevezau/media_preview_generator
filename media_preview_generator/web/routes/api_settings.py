@@ -759,9 +759,6 @@ def _reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
                 if not listed_in_plex(token, public_url, keep=keep):
                     logger.info("Plex webhook for {!r} isn't registered on plex.tv; leaving it unregistered", name)
                     continue
-                # No ``server_id=`` kwarg — the per-server path already
-                # encodes it; appending it as a query would land a
-                # redundant ``&server_id=`` on the URL plex.tv stores.
                 pwh.register(token, public_url, auth_token=new_auth, keep=keep)
                 reregistered.append(str(name))
                 logger.info("Plex webhook re-registered for {!r} after secret rotation", name)
