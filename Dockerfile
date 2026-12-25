@@ -32,6 +32,7 @@ RUN chmod +x /tmp/ffmpeg-loudness/build.sh && \
 # verified by sha256 (scripts/fetch_textdet_model.py). A stage of its own, so an edit to the fetch script never
 # invalidates the dependency wheel cache (Layer A), and BuildKit fetches it while the wheels build.
 FROM toolchain AS model
+COPY scripts/model_fetch.py /tmp/model_fetch.py
 COPY scripts/fetch_textdet_model.py /tmp/fetch_textdet_model.py
 RUN python3 /tmp/fetch_textdet_model.py --out /models
 
@@ -39,6 +40,7 @@ RUN python3 /tmp/fetch_textdet_model.py --out /models
 # by sha256 (scripts/fetch_voice_model.py). A stage of its own, like `model`, so neither fetch script invalidates the
 # other's cache or the dependency wheels.
 FROM toolchain AS voice-model
+COPY scripts/model_fetch.py /tmp/model_fetch.py
 COPY scripts/fetch_voice_model.py /tmp/fetch_voice_model.py
 RUN python3 /tmp/fetch_voice_model.py --out /models
 

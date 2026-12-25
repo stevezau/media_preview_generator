@@ -75,6 +75,12 @@ TOOLING_TESTS = {
     ".claude/hooks/review_paths.py": ["tests/test_review_paths.py"],
     "scripts/fetch_textdet_model.py": ["tests/test_dockerfile_textdet_model.py", f"{NODE_TESTS}/test_macos_models.py"],
     "scripts/fetch_voice_model.py": ["tests/test_dockerfile_voice_model.py", f"{NODE_TESTS}/test_macos_models.py"],
+    "scripts/model_fetch.py": [
+        "tests/test_model_fetch.py",
+        "tests/test_dockerfile_textdet_model.py",
+        "tests/test_dockerfile_voice_model.py",
+        f"{NODE_TESTS}/test_macos_models.py",
+    ],
     "scripts/generate_llms_full.py": ["tests/test_llms_full.py"],
     "scripts/issue_context.py": ["tests/test_issue_bot.py"],
     "scripts/plex_db_node_fixture.py": [f"{NODE_TESTS}/test_plex_db_image_fixture.py"],
