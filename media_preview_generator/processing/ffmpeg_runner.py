@@ -40,6 +40,28 @@ from ..utils import (
     working_folder_hint,
 )
 from .exit_signals import signal_name
+from .ffmpeg_exits import (
+    FFMPEG_STALL_TIMEOUT_SEC,
+    FOLDER_WRITE_TEXT,
+    GPU_CANT_DECODE_LINE,
+    GPU_CANT_DECODE_VERDICT,
+    NO_DECODER_PHRASE,
+    STALL_WATCHDOG_LINE,
+    STRIP_H264_SEI_BSF,
+    CancellationError,
+    FfmpegStartError,
+    crash_signal,
+    diagnose_ffmpeg_exit_code,
+    folder_write_errno,
+    folder_write_fix,
+    gpu_lacks_the_decoder,
+    h264_side_data_twice,
+    hwaccel_in,
+    io_cut_off,
+    is_signal_killed,
+    without_metadata_tags,
+)
+from .ffmpeg_output import clean_output_images, parse_ffmpeg_progress_line, save_ffmpeg_failure_log
 from .filter_chain import (
     DV5_PATH_APPLE_VIDEOTOOLBOX,
     DV5_PATH_INTEL_OPENCL,
@@ -51,10 +73,6 @@ from .hwaccel import hwaccel_decode_args
 
 if TYPE_CHECKING:
     from ..config import Config
-
-# Added to the stderr lines a run returns when the stall watchdog stopped it: the exit code (-9) alone reads like an OOM
-# kill, and the retry cascade words its CPU hand-off by the real cause (``generator.gpu_hand_off``).
-STALL_WATCHDOG_LINE = "[media_preview_generator] FFmpeg stopped making progress and was stopped by the stall watchdog"
 ACTIVE_TIMEOUT_LINE = "[media_preview_generator] FFmpeg exceeded its active attempt time limit"
 PROCESS_EXIT_PENDING_LINE = "[media_preview_generator] FFmpeg did not exit after termination; cleanup is pending"
 DIAGNOSTIC_LIMIT_LINE = "[media_preview_generator] FFmpeg exceeded the chapter diagnostic output limit"
@@ -107,15 +125,6 @@ def has_hevc_parameter_failure(lines: list[str]) -> bool:
     """
     return {"missing", "pps", "nalu"}.issubset({hevc_parameter_error_kind(line) for line in lines})
 
-
-# Added to the stderr lines of a GPU run stopped at the decoder's own verdict that it can't decode the file on this
-# GPU; the retry cascade hands the file to the CPU as an unsupported codec (``generator.gpu_hand_off``).
-GPU_CANT_DECODE_LINE = "[media_preview_generator] The GPU can't decode this video's codec; the GPU run was stopped"
-
-# Printed by FFmpeg decoders that have no software path (its AV1 decoder for GPUs) when the GPU can't decode the file:
-# once per packet to the end of the file, with no frame ever written. Not the generic "hwaccel initialisation returned
-# error": decoders with a software path print that and carry on, or FFmpeg ends the run itself.
-GPU_CANT_DECODE_VERDICT = "Your platform doesn't support hardware accelerated"
 
 _PROGRESS_FRAME_RE = re.compile(r"^frame=\s*(\d+)")
 
@@ -229,8 +238,6 @@ class _ManagedFfmpeg:
         Raises:
             CancellationError: ``cancel_check`` returned True; the process has been stopped.
         """
-        from .generator import CancellationError
-
         # A node's temp folder can be swept away under a running task; FFmpeg's log must not fail the file for it.
         os.makedirs(scratch_dir(), exist_ok=True)
         self._log_path = os.path.join(
@@ -276,8 +283,6 @@ class _ManagedFfmpeg:
 
     def _follow(self, on_line: Callable[[str], str | None]) -> None:
         """Poll the running process until it exits or is stopped."""
-        from .generator import CancellationError
-
         proc = self._proc
         assert proc is not None
         self._last_progress = time.monotonic()
@@ -501,7 +506,7 @@ def create_ffmpeg_runner(
     another ``-hwaccel`` than the worker's GPU (the software Dolby Vision tier has none), and the CPU hand-off judges
     a run by the decoder it asked for.
 
-    ``turn`` is the filters that show the stream as FFmpeg shows it (:func:`generator.display_turn`). FFmpeg turns
+    ``turn`` is the filters that show the stream as FFmpeg shows it (:func:`media_details.display_turn`). FFmpeg turns
     and mirrors frames in memory by itself but not frames that stay on the GPU, so the GPU scale paths turn them after
     download.
 
@@ -517,28 +522,6 @@ def create_ffmpeg_runner(
     limit or by the stall watchdog too. All are off for previews, whose stderr the retry cascade reads whole.
     ``output_folder_info`` names the folder in the message for a refused write; the working folder when None.
     """
-    # Imported here: generator imports this module, so an import at the top would be circular.
-    from .generator import (
-        FFMPEG_STALL_TIMEOUT_SEC,
-        FOLDER_WRITE_TEXT,
-        NO_DECODER_PHRASE,
-        STRIP_H264_SEI_BSF,
-        FfmpegStartError,
-        clean_output_images,
-        crash_signal,
-        diagnose_ffmpeg_exit_code,
-        folder_write_errno,
-        folder_write_fix,
-        gpu_lacks_the_decoder,
-        h264_side_data_twice,
-        hwaccel_in,
-        io_cut_off,
-        is_signal_killed,
-        parse_ffmpeg_progress_line,
-        save_ffmpeg_failure_log,
-        without_metadata_tags,
-    )
-
     # Set once FFmpeg refused the video for carrying its 3D layout twice (``h264_side_data_twice``).
     read_without_sei = False
 

@@ -212,7 +212,7 @@ def generate(
             ),
         ):
             for name, value in (patches or {}).items():
-                extra.enter_context(patch(f"media_preview_generator.processing.generator.{name}", return_value=value))
+                extra.enter_context(patch(f"{generator.__name__}.{name}", return_value=value))
             mediainfo.parse.return_value = MagicMock(video_tracks=[track])
             try:
                 result = generate_images(
@@ -1595,7 +1595,7 @@ class TestDV5NvidiaTonemapCuda:
             tonemap_videotoolbox=tonemap_videotoolbox,
             runs=runs,
             cancel_after_runs=1 if cancel_after_first_run else None,
-            patches={"_thumbnails_lost_their_colour": False, "display_turn": turn, **(generator_patches or {})},
+            patches={"thumbnails_lost_their_colour": False, "display_turn": turn, **(generator_patches or {})},
         )
         result = ran.result if isinstance(ran.result, Exception) else ran.result[0]
         calls = list(zip(ran.commands, ran.popen_kwargs, strict=True))
@@ -2017,7 +2017,7 @@ class TestDV5NvidiaTonemapCuda:
     @pytest.mark.parametrize(
         "generator_patches",
         [
-            {"_was_interrupted": True},
+            {"was_interrupted": True},
             {"video_has_no_decoder": True},
             {"video_input_unreadable": True},
         ],

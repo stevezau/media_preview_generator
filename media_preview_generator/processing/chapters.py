@@ -41,26 +41,26 @@ from ..servers.plex_chapters import (
 )
 from ..utils import atomic_write_bytes
 from .chapter_recovery import CHAPTER_IMAGE_WIDTH, inspect_seek_index, recover_bif_frame
+from .ffmpeg_exits import (
+    FOLDER_PERMISSION_ERRNOS,
+    FOLDER_WRITE_ERRNOS,
+    FOLDER_WRITE_TEXT,
+    STALL_WATCHDOG_LINE,
+    CancellationError,
+    folder_write_errno,
+    folder_write_fix,
+)
 from .ffmpeg_runner import (
     ACTIVE_TIMEOUT_LINE,
     DIAGNOSTIC_LIMIT_LINE,
-    STALL_WATCHDOG_LINE,
     OutputFolder,
     create_ffmpeg_runner,
     has_hevc_parameter_failure,
     is_matroska_corruption_line,
 )
 from .filter_chain import build_hdr10_zscale_chain
-from .generator import (
-    FOLDER_PERMISSION_ERRNOS,
-    FOLDER_WRITE_ERRNOS,
-    FOLDER_WRITE_TEXT,
-    CancellationError,
-    folder_write_errno,
-    folder_write_fix,
-    read_media_info,
-)
 from .hdr_detection import track_dynamic_range
+from .media_details import read_media_info
 
 if TYPE_CHECKING:
     from ..config import Config

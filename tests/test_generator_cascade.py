@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from media_preview_generator.processing import generator
+from media_preview_generator.processing import ffmpeg_exits, generator
 from tests.helpers import ffmpeg_runs
 from tests.helpers.ffmpeg_runs import NO_DECODER_EXIT, NO_DECODER_STDERR, UNKNOWN_AUDIO_CODEC
 
@@ -69,6 +69,7 @@ class TestAGpuFailureWithNoKnownCause:
 
     def test_not_while_the_app_is_stopping(self, ffmpeg_run, monkeypatch):
         monkeypatch.setattr(generator, "is_shutting_down", lambda: True)
+        monkeypatch.setattr(ffmpeg_exits, "is_shutting_down", lambda: True)
 
         outcome = ffmpeg_run([(UNNAMED_EXIT, 0, "Conversion failed!")], gpu="NVIDIA")
 

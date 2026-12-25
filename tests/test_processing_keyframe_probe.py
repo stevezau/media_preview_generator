@@ -1313,7 +1313,10 @@ def test_fast_pass_that_comes_up_short_is_redone_when_the_runtime_is_unknown(tmp
     duration_s, interval = 120, 5
     video = _make_moving_video(tmp_path / "intra_refresh.mkv", duration_s, "intra-refresh=1:keyint=48")
 
-    with patch("media_preview_generator.processing.generator._video_duration_seconds", return_value=None):
+    with (
+        patch("media_preview_generator.processing.generator._video_duration_seconds", return_value=None),
+        patch("media_preview_generator.processing.keyframes.video_duration_seconds", return_value=None),
+    ):
         success, image_count, *_ = generate_images(
             video, str(tmp_path / "frames"), None, None, _real_generate_config(tmp_path, interval)
         )
