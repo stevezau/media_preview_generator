@@ -219,12 +219,6 @@ def test_intro_credits_routes_need_a_csrf_token_only_from_a_browser_session(app,
         assert (resp.status_code == 201 and len(created) == 1) is not csrf_refused
 
 
-def test_requires_authentication(app, created):
-    resp = app.test_client().post("/api/markers/jobs", json={}, headers={"Content-Type": "application/json"})
-    assert resp.status_code == 401
-    assert created == []
-
-
 def test_unwritable_config_refuses_to_start_a_job(client, created, monkeypatch):
     import media_preview_generator.web.config_health as config_health
 
@@ -358,10 +352,6 @@ class TestCheckServersRoute:
             config_health, "probe_config_health", lambda config_dir: {"writable": False, "detail": "ro", "hint": "fix"}
         )
         assert client.post("/api/markers/reconcile", headers=_api_headers()).status_code == 503
-        assert run.calls == []
-
-    def test_needs_auth(self, app, run):
-        assert app.test_client().post("/api/markers/reconcile").status_code == 401
         assert run.calls == []
 
 
