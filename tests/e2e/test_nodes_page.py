@@ -27,7 +27,7 @@ from ._helpers import (
     expect_modal_shown,
     watch_modal_shown,
 )
-from ._mocks import capture_evidence
+from ._mocks import save_evidence
 from .conftest import accept_app_confirm
 
 APP_VERSION = "5.2.0"
@@ -835,7 +835,7 @@ class TestAddNode:
                 ]
             }
         ]
-        capture_evidence(modal.locator(".modal-content"), "nodes-add-step2-failed-library.png")
+        save_evidence(modal.locator(".modal-content"), "nodes-add-step2-failed-library.png")
 
         with page.expect_response(lambda r: r.url.endswith("/test-access")):
             card.locator(".nd-use").click()

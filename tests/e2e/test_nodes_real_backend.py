@@ -26,7 +26,7 @@ from playwright.sync_api import BrowserContext, Locator, Page, expect
 from werkzeug.serving import make_server
 
 from ._helpers import _switch_tab, expect_modal_shown, watch_modal_shown
-from ._mocks import capture_evidence
+from ._mocks import save_evidence
 from .conftest import _capture_session_cookie, accept_app_confirm, reset_shared_backend
 
 NODE_KEY = "e2e-node-key-0123456789"
@@ -237,14 +237,14 @@ def test_a_worker_node_end_to_end(real_page: Page, real_app: str, node_url: str,
     expect(card).to_contain_text(f"Folders the node does see under {media['nas']}:")
     expect(card.locator(".pill")).to_have_text(["Movies", "TV Shows"])
     expect(card.locator(".nd-diff")).to_have_text(f"{media['nas']} → {media['nas'] / 'Movies'}")
-    capture_evidence(modal.locator(".modal-content"), "real-add-step2-failed.png")
+    save_evidence(modal.locator(".modal-content"), "real-add-step2-failed.png")
 
     with page.expect_response(lambda r: r.url.endswith("/test-access")):
         card.locator(".nd-use").click()
     expect(rows.nth(0).locator(".nd-node")).to_have_value(str(media["nas"] / "Movies"))
     expect(rows.nth(0).locator(".nd-chip-slot")).to_have_text("✓ Movies 2/2")
     expect(editor.locator(".nd-map-results")).to_contain_text("The node sees every library, same files.")
-    capture_evidence(modal.locator(".modal-content"), "real-add-step2-fixed.png")
+    save_evidence(modal.locator(".modal-content"), "real-add-step2-fixed.png")
 
     page.locator("#addNodeFinish").click()
     expect(modal).to_be_hidden(timeout=10000)
@@ -257,7 +257,7 @@ def test_a_worker_node_end_to_end(real_page: Page, real_app: str, node_url: str,
     expect(row.locator(".nd-chips")).to_contain_text("NVIDIA RTX 4000 (fake)")
     expect(row.locator(".nd-chips")).to_contain_text("idle")
     expect(row.locator(".nd-status")).to_contain_text("seen")
-    capture_evidence(page.locator(".nodes-page"), "real-nodes-page.png")
+    save_evidence(page.locator(".nodes-page"), "real-nodes-page.png")
 
     # The node dialog: Overview.
     watch_modal_shown(page, "nodeModal")
@@ -290,7 +290,7 @@ def test_a_worker_node_end_to_end(real_page: Page, real_app: str, node_url: str,
     expect(good).to_contain_text("Home · Movies: the node sees its files")
     expect(good).to_contain_text("NVIDIA RTX 4000 (fake) works")
     expect(page.locator('.readiness-bucket[data-tier="critical"]')).to_have_count(0)
-    capture_evidence(page.locator("#nodeModal .modal-content"), "real-node-health.png")
+    save_evidence(page.locator("#nodeModal .modal-content"), "real-node-health.png")
 
     # Log: the node's own lines, as time, level, message.
     _node_tab(page, "log")
@@ -404,7 +404,7 @@ def test_plex_database_nodes_are_added_and_offered_to_the_plex_server(
     expect(probe).to_contain_text(str(tmp_path / "Plex Media Server"))
     expect(page.locator("#addNodeName")).to_have_value(PLEX_DB_NODE_NAME)
     expect(page.locator("#addNodeNext")).to_have_text("Add node")
-    capture_evidence(modal.locator(".modal-content"), "real-add-plex-db-node.png")
+    save_evidence(modal.locator(".modal-content"), "real-add-plex-db-node.png")
     page.locator("#addNodeNext").click()
     expect(modal).to_be_hidden(timeout=10000)
 

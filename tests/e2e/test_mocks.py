@@ -264,6 +264,8 @@ def test_full_backup_restore_mock_answers_with_the_keys_of_the_real_route(
 def test_every_shared_mock_has_a_contract() -> None:
     # A lambda in the list wraps a mock that is also listed by name.
     covered = {contract.install.__name__ for contract in CONTRACTS} | {"mock_full_backup_restore"}
+    # Its caller gives the URL and the answer, so there is no one route to compare it with.
+    covered.add("capture_posts")
     mocks = {
         name for name, _ in inspect.getmembers(_mocks, inspect.isfunction) if name.startswith(("mock_", "capture_"))
     }

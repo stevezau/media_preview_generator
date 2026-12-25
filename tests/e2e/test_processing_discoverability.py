@@ -17,7 +17,7 @@ from ._helpers import (
     _switch_tab,
     _vendor_server,
 )
-from ._mocks import capture_evidence
+from ._mocks import save_evidence
 
 
 def _fits(page: Page) -> None:
@@ -60,7 +60,7 @@ def test_processing_keeps_capabilities_and_saves_independent_choices(
         expect(page.locator("#loudnessEnabled")).to_be_in_viewport()
         page.locator("#editServerModal .modal-body").evaluate("el => el.scrollTop = 0")
         _fits(page)
-        capture_evidence(page.locator("#editServerModal .modal-content"), f"server-processing-{width}.png")
+        save_evidence(page.locator("#editServerModal .modal-content"), f"server-processing-{width}.png")
     else:
         expect(page.locator("#processingChapters")).to_be_hidden()
         expect(page.locator("#edit-tab-loudness")).to_be_hidden()
@@ -121,7 +121,7 @@ def test_expanded_results_keep_counts_issues_and_current_activity(dashboard: Cal
     expect(details.locator(".job-result-item")).to_have_count(10)
     expect(details.get_by_role("button", name="Open logs and files")).to_be_visible()
     _fits(page)
-    capture_evidence(details.locator("xpath=ancestor::table"), f"job-results-{width}.png")
+    save_evidence(details.locator("xpath=ancestor::table"), f"job-results-{width}.png")
     button.click()
     expect(details).to_be_hidden()
     expect(button).to_have_attribute("aria-expanded", "false")

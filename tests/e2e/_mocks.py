@@ -33,7 +33,7 @@ from playwright.sync_api import Locator, Page, Route
 from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
 
 
-def capture_evidence(locator: Locator, filename: str) -> None:
+def save_evidence(locator: Locator, filename: str) -> None:
     """Save a picture of ``locator`` when ``MPG_UX_EVIDENCE_DIR`` asks for them, for a person to check."""
     folder = os.environ.get("MPG_UX_EVIDENCE_DIR")
     if not folder:
