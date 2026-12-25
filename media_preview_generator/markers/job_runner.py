@@ -101,6 +101,9 @@ VERIFY_DELAY_FACTOR = 3
 FILES_SEALED = "files_sealed"
 # A webhook's job's config key: episodes of the same season that later webhooks report join it until it seals its files.
 WEBHOOK_FILES = "webhook_files"
+# A retry's config key: per path it lists, the path the chain head's Files-panel row has that file under. The retry
+# may find the file on another disk, and its row then replaces that one.
+RETRY_HEAD_PATHS = "retry_head_paths"
 # Serialises webhook episodes joining a waiting follow-up with its runner reading them.
 FOLLOW_UP_LOCK = threading.Lock()
 # Config keys updated by webhook joins or the runner's file seal.
@@ -454,6 +457,8 @@ def _queue_retry(
                     file for path, file in (counted or {}).items() if sender_paths.get(path, path) in listed
                 ]
                 jm.merge_job_config(retry.id, {CHAIN_BASELINE: results.without(again_counted).to_baseline()})
+            head_paths = {sent: path for path in waiting_paths if (sent := sender_paths.get(path, path)) in listed}
+            jm.merge_job_config(retry.id, {RETRY_HEAD_PATHS: head_paths})
         # Started outside the slot: starting takes the job gate's lock, and the gate calls back into the manager.
         if not start_created_job(jm, retry.id, start_intro_credits_job_async):
             jm.add_log(job.id, f"WARNING - {len(paths)} file(s) {reason}; their retry couldn't be started, so {again}")
@@ -1579,6 +1584,8 @@ def _file_result_callback(
     gone_items: dict[str, set[tuple]],
     ended_as: dict[str, str],
     cancel_check: Callable[[], bool],
+    head_paths: dict[str, str],
+    sender_paths: dict[str, str],
 ) -> Callable:
     """Build the callback that records each finished file: its Files-panel row and what the job must come back to.
 
@@ -1596,6 +1603,8 @@ def _file_result_callback(
         gone_items: Items a server confirmed gone, by file (filled in).
         ended_as: The outcome of each file waiting for a retry (filled in).
         cancel_check: True once the job is cancelled.
+        head_paths: A retry's ``RETRY_HEAD_PATHS``.
+        sender_paths: The path each local path was given as (``build_items``).
 
     Returns:
         The ``on_file_result`` callback.
@@ -1622,8 +1631,13 @@ def _file_result_callback(
         # A result that comes in after a cancel (the file stopped part way) leaves its checks due.
         if listing is not None and not cancel_check():
             listing.count_checked(ctx.store, file_path)
+        # A retry's row replaces the one the chain head has, so the panel's per-outcome limit must not drop it.
+        on_head: dict[str, Any] = {}
+        if chain_head:
+            earlier = head_paths.get(sender_paths.get(file_path, file_path))
+            on_head = {"uncapped": True, **({"replaces": earlier} if earlier and earlier != file_path else {})}
         jm.record_file_result(
-            chain_head or job_id, file_path, outcome, reason, worker, servers=servers, server_messages=True
+            chain_head or job_id, file_path, outcome, reason, worker, servers=servers, server_messages=True, **on_head
         )
         # The pipeline counted the file before handing its result here (``PipelineContext.decided_by``).
         jm.set_marker_sources(job_id, ctx.decided_by.snapshot())
@@ -1826,6 +1840,8 @@ def _run_job(
             gone_items=gone_items,
             ended_as=ended_as,
             cancel_check=cancel_check,
+            head_paths=cfg.get(RETRY_HEAD_PATHS) or {},
+            sender_paths=sender_paths,
         ),
         job_id=job_id,
     )
