@@ -1131,9 +1131,8 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
         ``keeps_plex`` / ``keeps_emby`` (the server shows its own markers of a decided type and is set to keep them;
         ``plan_reason`` names the kept types, also on other plans, and on Emby says when decided credits end before the
         file does), ``not_enabled``, ``nothing_to_publish``, or ``unknown`` (the server's markers couldn't be read, or
-        its row
-        failed: then ``error`` says why), with ``plan_reason``, and ``version_count`` (a Plex item's versions, which
-        share one marker set; None for other servers or when it couldn't be read).
+        its row failed: then ``error`` says why), with ``plan_reason``, and ``version_count`` (a Plex item's versions,
+        which share one marker set; None for other servers or when it couldn't be read).
     """
     rec = store.get_file(canonical_path)
     decisions = store.get_decisions(rec.id) if rec else {}
