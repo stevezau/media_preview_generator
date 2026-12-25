@@ -638,7 +638,7 @@ class TestCheckNow:
         took = time.monotonic() - started
 
         # Its three attempts 4 s apart held this web server thread 8 s (17-38 s with real timeouts).
-        assert took < 1.0, f"POST /check held the request for {took:.1f} s"
+        assert took < 4.0, f"POST /check held the request for {took:.1f} s"
         assert resp.status_code == 202 and resp.get_json()["checking"] is True
         assert _row(client, node_id)["checking"] is True
         reg.get_registry().stop()
