@@ -86,7 +86,6 @@ def native(app, media, film, monkeypatch):
     monkeypatch.setattr(PlexServer, "resolve_remote_path_to_item_id", resolver)
     query = Mock(return_value=data)
     monkeypatch.setattr(PlexServer, "connect", lambda self: SimpleNamespace(query=query))
-    monkeypatch.setattr(lookups, "_silent", {})
     return SimpleNamespace(cfg=cfg, data=data, item=item, part=part, audio=audio, query=query, resolver=resolver)
 
 
@@ -297,7 +296,6 @@ def test_a_plex_that_gives_no_answer_says_why(tmp_path, monkeypatch, trouble, no
     movie = tmp_path / "movie.mkv"
     movie.write_bytes(b"x")
     cfg = ServerConfig(id="plex-1", name="Plex", type=ServerType.PLEX, enabled=True, url="http://plex", auth={})
-    monkeypatch.setattr(lookups, "_silent", {})
     release = threading.Event()
     server = Mock()
     if trouble == "resting":
@@ -327,7 +325,6 @@ def test_several_slow_plex_servers_share_one_deadline(tmp_path, monkeypatch):
         server = Mock()
         server.resolve_remote_path_to_item_id.return_value = ""
         owners.append((cfg, server, []))
-    monkeypatch.setattr(lookups, "_silent", {})
     waited = fake_lookups(monkeypatch, [0.2, None])
 
     rows = file_loudness(str(movie), owners, [], timeout_s=0.5)
