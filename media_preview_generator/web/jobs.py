@@ -1866,17 +1866,83 @@ class JobManager:
             for job in self._interrupted_jobs:
                 if job.kind != kind or job.status is not JobStatus.PENDING:
                     continue
-                job.status = JobStatus.FAILED
-                job.error = "Interrupted by a restart and not resumed"
-                job.completed_at = datetime.now(UTC).isoformat()
-                job.paused = False
-                self._persist_job(job)
-                self._emit_event("job_failed", job.to_dict())
+                self._mark_failed(job, "Interrupted by a restart and not resumed")
                 failed.append(job)
         for job in failed:
-            self.add_log(job.id, "WARNING - Interrupted by a restart and not resumed")
+            self.add_log(job.id, f"WARNING - {job.error}")
             logger.info("Marked interrupted job {} ({}) failed: it was not resumed", job.id[:8], job.library_name)
         return failed
+
+    def _mark_failed(self, job: Job, error: str) -> None:
+        """Move an interrupted job to FAILED, save it and announce it. Caller must hold _lock."""
+        job.status = JobStatus.FAILED
+        job.error = error
+        job.completed_at = datetime.now(UTC).isoformat()
+        job.paused = False
+        self._persist_job(job)
+        self._emit_event("job_failed", job.to_dict())
+
+    def settle_interrupted_retry_chains(self, max_age: timedelta) -> tuple[int, list[Job]]:
+        """Fail the retry chains that nothing drives any more after a restart. Takes the chains once per boot.
+
+        A chain's visible row stays pending while one of its retry jobs (``is_retry`` with this chain as
+        ``parent_job_id``) waits or runs. A row with no such job would stay pending forever, and one whose retries
+        began more than ``max_age`` ago is too old to resume, unless a capacity or pause wait restored on this boot
+        still holds it.
+
+        Call after the restart's requeue: a retry that was running when the app stopped is loaded as failed, and only
+        the requeue makes it pending again.
+
+        Args:
+            max_age: How long ago a chain may have started and still be resumed. Time the app was stopped doesn't
+                count.
+
+        Returns:
+            How many chains have a retry that will resume them, and the chains marked failed.
+        """
+        chains = self.consume_interrupted_retry_chains()
+        restored_chain_ids = self.consume_restored_capacity_chain_ids()
+        age_now = self.age_reference_now()
+        resumed = 0
+        failed: list[Job] = []
+        for chain in chains:
+            # Completing, cancelling and starting a retry share this lock, so the retries read here and the chain's new
+            # state belong together.
+            with self._lock:
+                # A retry restored earlier in this boot may have finished the chain already.
+                if chain.status not in (JobStatus.PENDING, JobStatus.RUNNING):
+                    continue
+                living = any(
+                    (job.config or {}).get("is_retry")
+                    and job.config.get("parent_job_id") == chain.id
+                    and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
+                    for job in self.get_all_jobs()
+                )
+                started = _parse_utc(chain.config.get("retry_started_at") or chain.created_at) or age_now
+                # Matched on the chain, not on the retry that was restored: that one may have queued its successor.
+                if age_now - started > max_age and not (living and chain.id in restored_chain_ids):
+                    error = (
+                        "Chain resume: skipped: chain has been pending for >24h. "
+                        "Re-trigger the source webhook if you still want these files processed."
+                    )
+                elif living:
+                    resumed += 1
+                    continue
+                else:
+                    error = (
+                        "Retry chain interrupted by restart: no pending child Job survived. "
+                        "Re-trigger the source webhook (or use the Reprocess action) to "
+                        "resume processing of the remaining files."
+                    )
+                self._mark_failed(chain, error)
+            failed.append(chain)
+        for chain in failed:
+            self.add_log(chain.id, f"WARNING - {chain.error}")
+        return resumed, failed
+
+    def original_job_times(self) -> dict[str, str]:
+        """Each saved job's creation time by id; empty when the jobs database isn't open."""
+        return self._storage.original_job_times() if self._storage is not None else {}
 
     def interrupted_retry_chains(self) -> list[Job]:
         """Return chain Jobs that were in PENDING/RUNNING at load time.

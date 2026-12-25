@@ -323,7 +323,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                         jm.get_all_jobs(),
                         registry,
                         server_pin(cfg),
-                        event_times=jm._storage.original_job_times() if jm._storage is not None else {},
+                        event_times=jm.original_job_times(),
                     ),
                 )
 
