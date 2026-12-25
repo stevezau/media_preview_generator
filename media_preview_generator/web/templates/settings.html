@@ -968,7 +968,7 @@
 </template>
 <template id="infoRetryPolicyTpl">
     <p>Retry defaults for every job.</p>
-    <p>A file the server can't find (still indexing, or a temporary API error) is retried this many times, with this delay, before the job is marked failed.</p>
+    <p>A file the server can't find (still indexing, or a temporary API error) is retried this many times, with this delay. When the retries run out, the job completes with warnings, or is marked failed if none of its files succeeded.</p>
 </template>
 <template id="infoRetryDelayTpl">
     <p>Every wait is multiplied by this value ÷ 30. Values under 15 s act as 15 s.</p>
