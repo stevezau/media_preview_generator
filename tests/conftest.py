@@ -162,6 +162,8 @@ def _reset_process_state():
       went unchecked (both logged once) and its scheduled-jobs settings; and the Inspector's servers resting after a
       timeout.
     - The Vulkan probe's answer, so one test's fake device isn't the next one's.
+    - A ``settings.json`` saved in the per-process config folder by a test that set no folder of its own: the next
+      test's first settings read would load it, and log that it did.
     - The text-detection pool's CPU limit source: a node's credits op sizes the pool by its own tasks, the app's tests
       by the settings. Looked up, not imported: most tests never load text detection.
     """
@@ -186,6 +188,8 @@ def _reset_process_state():
         jellyfin._full_refresh_sent_at.clear()
         plex_db._ready_file_checks.clear()
         plex_db._schema_read_ok_at.clear()
+        # Unlinked by name, without looking first: a test's stand-in for os.stat can still be in place here.
+        Path(_TEST_CONFIG_DIR, "settings.json").unlink(missing_ok=True)
 
     reset()
     yield
@@ -742,6 +746,8 @@ def _shut_down_dispatchers(monkeypatch):
     ``_reset_shared_dispatcher`` only knows the singleton; a test that builds its own and fails before
     ``shutdown()`` would leave the loop thread running for the rest of the xdist worker.
     """
+    import threading
+
     from media_preview_generator.jobs import dispatcher as dispatcher_mod
 
     created = []
@@ -754,7 +760,9 @@ def _shut_down_dispatchers(monkeypatch):
     monkeypatch.setattr(dispatcher_mod.JobDispatcher, "__init__", recording_init)
     yield
     for dispatcher in created:
-        if dispatcher._dispatch_thread is not None and dispatcher._dispatch_thread.is_alive():
+        # A test of the start-up itself leaves a stand-in thread here, which there is nothing to stop.
+        thread = dispatcher._dispatch_thread
+        if isinstance(thread, threading.Thread) and thread.is_alive():
             dispatcher.shutdown()
 
 

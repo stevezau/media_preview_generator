@@ -17,6 +17,7 @@ pytestmark = pytest.mark.tooling
 
 # The second test runs right after the first in the same process, so what it sees is what the resets left.
 PROBE = """
+import os
 import threading
 import time
 
@@ -30,6 +31,7 @@ from media_preview_generator.web import jobs, notifications, scheduler, settings
 from media_preview_generator.web.routes import _helpers
 
 left_behind = {}
+DEFAULT_CONFIG_DIR = os.environ["CONFIG_DIR"]
 TABLES = [
     plex_client._plex_outages,
     plex_client._unchecked_certificate_warned,
@@ -77,12 +79,15 @@ def test_first_leaves_everything_behind(tmp_path, monkeypatch):
             table.add("left")
         else:
             table.append("left")
+    with open(os.path.join(DEFAULT_CONFIG_DIR, "settings.json"), "w", encoding="utf-8") as saved:
+        saved.write("{}")
     assert all(TABLES) and all(singletons())
 
 
 def test_second_finds_nothing_of_it():
     assert [len(table) for table in TABLES] == [0] * len(TABLES)
     assert singletons() == [None] * len(singletons())
+    assert not os.path.exists(os.path.join(DEFAULT_CONFIG_DIR, "settings.json"))
     assert left_behind["scheduler"].scheduler.running is False
     left_behind["timer"].join(5)
     assert not left_behind["timer"].is_alive()
