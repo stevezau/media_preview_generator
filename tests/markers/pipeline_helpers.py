@@ -11,7 +11,7 @@ import pytest
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.decide import FileLimits
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
-from media_preview_generator.markers.pipeline import PipelineContext, check_item, process_item
+from media_preview_generator.markers.pipeline import DetectorAnswer, PipelineContext, check_item, process_item
 from media_preview_generator.markers.probe import Chapter, MediaProbe
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources.online import LookupResult
@@ -105,6 +105,11 @@ END_CREDITS_CH = Marker(T.CREDITS, 1_000_000, DUR, ("chapters",))
 TIDB_INTRO = Candidate(T.INTRO, 127_894, 156_824, Source.THEINTRODB)
 TIDB_CREDITS = Candidate(T.CREDITS, 1_296_000, 1_320_000, Source.THEINTRODB)
 INTRO_ONLY = {"sources": [{"id": "theintrodb", "enabled": True}], "detect": {"intro": True, "credits": False}}
+
+
+def detector_answer(*candidates: Candidate) -> DetectorAnswer:
+    """A fake detector's answer. Its signature is stored as the answer's basis, as a real detector's is."""
+    return DetectorAnswer(candidates, "fake")
 
 
 def _clients(theintrodb=NO_DATA, introdb=NO_DATA, skipdb=NO_DATA):

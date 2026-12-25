@@ -15,7 +15,7 @@ from media_preview_generator.markers.pipeline import LocalDetectorSpec
 from media_preview_generator.servers.base import ServerType
 from tests.markers.conftest import api_headers as _api_headers
 from tests.markers.fakes import editor_server, ready_publisher
-from tests.markers.pipeline_helpers import DUR, _ctx, _registry, _run
+from tests.markers.pipeline_helpers import DUR, _ctx, _registry, _run, detector_answer
 
 T = MarkerType
 STEP = 1_000
@@ -41,7 +41,7 @@ def _text_spec(window_s: int = 0) -> LocalDetectorSpec:
     return LocalDetectorSpec(
         Source.CREDITS_TEXT,
         frozenset({T.CREDITS}),
-        MagicMock(return_value=[TEXT_CREDITS]),
+        MagicMock(return_value=detector_answer(TEXT_CREDITS)),
         version=CURRENT,
         version_of=lambda rec, ctx: CURRENT + window_s * STEP,
         version_step=STEP,

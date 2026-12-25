@@ -19,12 +19,13 @@ from media_preview_generator.markers.decide import (
 )
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
+from media_preview_generator.markers.pipeline import DetectorAnswer
 from media_preview_generator.markers.probe import Chapter, MediaProbe
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.store import PreviousDecision
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import SettableClock, ready_publisher
-from tests.markers.pipeline_helpers import _clients, _ctx, _registry, _run
+from tests.markers.pipeline_helpers import _clients, _ctx, _registry, _run, detector_answer
 
 T = MarkerType
 DUR = 1_417_088  # S01E12: the replaced file and the new one are the same length
@@ -566,7 +567,7 @@ class TestContentDetectorsReadingTheNewFile:
                 answer = answer(rec, **kwargs)
             if isinstance(answer, BaseException):
                 raise answer
-            return answer
+            return answer if isinstance(answer, DetectorAnswer) else detector_answer(*answer)
 
         stores = frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS}) if mtype is T.INTRO else frozenset()
         return LocalDetectorSpec(source, frozenset({mtype}), detect, stores=stores, version=version,
@@ -639,8 +640,6 @@ class TestContentDetectorsReadingTheNewFile:
         # Like season audio's own hooks, ``due`` reads a season view the run keeps in its memo, made before the
         # detector ran (the follow-ups ask it first). The read stores a new signature; the memo is dropped after a
         # detector ran, so the view is made again and the answer isn't due: it counts, and the older marker goes.
-        from media_preview_generator.markers.pipeline import DetectorAnswer
-
         state = {"season": "before"}
 
         def view(rec, ctx):

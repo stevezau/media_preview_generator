@@ -36,6 +36,7 @@ from tests.markers.pipeline_helpers import (
     _probe,
     _registry,
     _run,
+    detector_answer,
 )
 
 # pipeline_helpers fixtures, shared by name (an import of them reads as unused to the linter).
@@ -58,7 +59,7 @@ def _pubs():
 class TestStoredAnswers:
     def test_answer_is_stored_under_each_source_with_the_detector_version(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[AUDIO_INTRO, TEXT_CREDITS])
+        detector = MagicMock(return_value=detector_answer(AUDIO_INTRO, TEXT_CREDITS))
         spec = _spec(detector, stores=frozenset({Source.SEASON_AUDIO, Source.CREDITS_TEXT}), version=4)
         _run(_ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
         rec = store.get_file(media)
@@ -68,7 +69,9 @@ class TestStoredAnswers:
 
     def test_empty_answer_records_nothing_there_for_every_stored_source(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        spec = _spec(MagicMock(return_value=[]), stores=frozenset({Source.SEASON_AUDIO, Source.CREDITS_TEXT}))
+        spec = _spec(
+            MagicMock(return_value=detector_answer()), stores=frozenset({Source.SEASON_AUDIO, Source.CREDITS_TEXT})
+        )
         _run(_ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
         rec = store.get_file(media)
         rows = {(r.source, r.type) for r in store.evidence_rows(rec.id)}
@@ -77,7 +80,7 @@ class TestStoredAnswers:
     def test_a_current_answer_is_not_asked_again_while_the_type_stays_undecided(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         # The previous season's hint alone: it never decides, so the intro stays undecided.
-        detector = MagicMock(return_value=[HINT_INTRO])
+        detector = MagicMock(return_value=detector_answer(HINT_INTRO))
         spec = _spec(detector, stores=frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS}))
         ctx = _ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY)
         first, _ = _run(ctx, media, _pubs(), stage="process")
@@ -90,7 +93,7 @@ class TestStoredAnswers:
 
     def test_candidates_for_a_source_it_does_not_store_are_dropped(self, store, media, loguru_caplog):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[AUDIO_INTRO, TEXT_CREDITS])
+        detector = MagicMock(return_value=detector_answer(AUDIO_INTRO, TEXT_CREDITS))
         _run(_ctx(store, reg, detectors=(_spec(detector),), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
         rec = store.get_file(media)
         assert store.get_evidence(rec.id) == [AUDIO_INTRO]
@@ -100,7 +103,7 @@ class TestStoredAnswers:
 
     def test_stores_replaces_its_own_source_instead_of_adding_to_it(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[AUDIO_INTRO, TEXT_CREDITS])
+        detector = MagicMock(return_value=detector_answer(AUDIO_INTRO, TEXT_CREDITS))
         spec = _spec(detector, stores=frozenset({Source.CREDITS_TEXT}))
         assert spec.stored_sources == frozenset({Source.CREDITS_TEXT})
         ctx = _ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY)
@@ -114,7 +117,7 @@ class TestStoredAnswers:
 
     def test_an_answer_stored_under_only_some_of_its_sources_is_asked_again(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[AUDIO_INTRO])
+        detector = MagicMock(return_value=detector_answer(AUDIO_INTRO))
         spec = _spec(detector, stores=frozenset({Source.SEASON_AUDIO, Source.CREDITS_TEXT}))
         ctx = _ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY)
         _run(ctx, media, _pubs(), stage="process")
@@ -126,7 +129,7 @@ class TestStoredAnswers:
 
     def test_a_new_detector_version_is_held_until_a_redo(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[AUDIO_INTRO])
+        detector = MagicMock(return_value=detector_answer(AUDIO_INTRO))
         _run(_ctx(store, reg, detectors=(_spec(detector),), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
         spec2 = _spec(detector, version=2)
         _run(_ctx(store, reg, detectors=(spec2,), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
@@ -137,7 +140,7 @@ class TestStoredAnswers:
 
     def test_a_redo_runs_a_new_detector_version_for_a_type_it_helped_decide(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[AUDIO_INTRO])
+        detector = MagicMock(return_value=detector_answer(AUDIO_INTRO))
         clients = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
 
         def ctx_for(version):
@@ -162,7 +165,7 @@ class TestStoredAnswers:
 
     def test_a_type_decided_without_the_detector_does_not_run_it(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[])
+        detector = MagicMock(return_value=detector_answer())
         due = MagicMock(return_value=True)
         intro_by_two = _clients(
             theintrodb=LookupResult("ok", (TIDB_INTRO,)),
@@ -187,7 +190,7 @@ class TestStoredAnswers:
             "sources": [{"id": source, "enabled": True} for source in ("season_audio", "introdb", "skipdb")],
             "detect": {"intro": True, "credits": False},
         }
-        detector = MagicMock(return_value=[AUDIO_INTRO])
+        detector = MagicMock(return_value=detector_answer(AUDIO_INTRO))
         ctx = _ctx(
             store, _registry(media, ServerType.PLEX), detectors=(_spec(detector),), settings_raw=raw, clients=clients
         )
@@ -207,7 +210,7 @@ class TestStoredAnswers:
             "sources": [{"id": source, "enabled": True} for source in ("season_audio", "skipdb", "theintrodb")],
             "detect": {"intro": True, "credits": False},
         }
-        detectors = (_spec(MagicMock(return_value=[named])),)
+        detectors = (_spec(MagicMock(return_value=detector_answer(named))),)
         ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=detectors, settings_raw=raw, clients=clients)
         _run(ctx, media, _pubs(), stage="process")
         decision = store.get_decisions(store.get_file(media).id)[T.INTRO]
@@ -240,7 +243,7 @@ class TestStoredAnswers:
             "detect": {"intro": True, "credits": False},
         }
         named = Candidate(T.INTRO, 48_000, 66_000, Source.SEASON_AUDIO, 0.375, "3/8", shows_name=True)
-        detectors = (_spec(MagicMock(return_value=[named])),)
+        detectors = (_spec(MagicMock(return_value=detector_answer(named))),)
         ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=detectors, settings_raw=raw, clients=clients)
         _run(ctx, media, _pubs(), stage="process")
         rec = store.get_file(media)
@@ -255,7 +258,7 @@ class TestStoredAnswers:
         self, store, media, answer, due
     ):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[answer])
+        detector = MagicMock(return_value=detector_answer(answer))
         is_due = MagicMock(return_value=False)
         clients = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
         spec = _spec(detector, stores=frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS}), due=is_due)
@@ -274,7 +277,11 @@ class TestStoredAnswers:
 
     def test_a_part_disagreeing_sources_share_runs_a_due_detector_again(self, store, media):
         """The marker credits only the other sources, and the detector can still give the whole of it."""
-        reg, detector, is_due = _registry(media, ServerType.PLEX), MagicMock(return_value=[]), MagicMock()
+        reg, detector, is_due = (
+            _registry(media, ServerType.PLEX),
+            MagicMock(return_value=detector_answer()),
+            MagicMock(),
+        )
         is_due.return_value = False
         spans = {"theintrodb": [(120_000, 180_000)], "introdb": [(132_000, 195_000)]}
         spans["skipdb"] = [*spans["theintrodb"], *spans["introdb"]]
@@ -298,7 +305,7 @@ class TestStoredAnswers:
 
     def test_a_locked_marker_crediting_the_detector_does_not_run_it(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[AUDIO_INTRO])
+        detector = MagicMock(return_value=detector_answer(AUDIO_INTRO))
         ctx = _ctx(store, reg, detectors=(_spec(detector, due=lambda _r, _c: True),), settings_raw=INTRO_ONLY)
         _run(ctx, media, _pubs(), stage="process")
         store.lock_marker(store.get_file(media).id, (Marker(T.INTRO, 126_000, 158_000, ("season_audio",)),))
@@ -307,7 +314,7 @@ class TestStoredAnswers:
 
     def test_due_hook_runs_it_again_and_gets_the_record_and_context(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[AUDIO_INTRO])
+        detector = MagicMock(return_value=detector_answer(AUDIO_INTRO))
         due = MagicMock(return_value=True)
         ctx = _ctx(store, reg, detectors=(_spec(detector, due=due),), settings_raw=INTRO_ONLY)
         _run(ctx, media, _pubs(), stage="process")
@@ -318,7 +325,9 @@ class TestStoredAnswers:
 
     def test_a_failed_read_of_the_file_fails_it_and_it_is_asked_next_run(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(side_effect=[DetectorUnavailableError("ffmpeg exited 1", this_file=True), [AUDIO_INTRO]])
+        detector = MagicMock(
+            side_effect=[DetectorUnavailableError("ffmpeg exited 1", this_file=True), detector_answer(AUDIO_INTRO)]
+        )
         ctx = _ctx(store, reg, detectors=(_spec(detector),), settings_raw=INTRO_ONLY)
         out, _ = _run(ctx, media, _pubs(), stage="process")
         rec = store.get_file(media)
@@ -339,7 +348,7 @@ class TestStoredAnswers:
     @pytest.mark.parametrize("why", ["no ffmpeg with chromaprint", "Season 02 can't be read"])
     def test_a_detector_stopped_by_something_else_leaves_the_file_at_nothing_found(self, store, media, why):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(side_effect=[DetectorUnavailableError(why), [AUDIO_INTRO]])
+        detector = MagicMock(side_effect=[DetectorUnavailableError(why), detector_answer(AUDIO_INTRO)])
         ctx = _ctx(store, reg, detectors=(_spec(detector),), settings_raw=INTRO_ONLY)
         out, _ = _run(ctx, media, _pubs(), stage="process")
         rec = store.get_file(media)
@@ -353,7 +362,9 @@ class TestStoredAnswers:
     def test_a_failed_read_beside_a_written_type_keeps_the_file_written(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         audio = _spec(MagicMock(side_effect=DetectorUnavailableError("fingerprint failed", this_file=True)))
-        text = LocalDetectorSpec(Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(return_value=[TEXT_CREDITS]))
+        text = LocalDetectorSpec(
+            Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(return_value=detector_answer(TEXT_CREDITS))
+        )
         both = {"sources": [{"id": "theintrodb", "enabled": True}], "detect": {"intro": True, "credits": True}}
         ctx = _ctx(store, reg, detectors=(audio, text), settings_raw=both)
         out, _ = _run(ctx, media, _pubs(), stage="process")
@@ -367,7 +378,7 @@ class TestStoredAnswers:
 class TestWhereItRuns:
     def test_detector_that_needs_no_worker_runs_on_the_checking_thread(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[AUDIO_INTRO])
+        detector = MagicMock(return_value=detector_answer(AUDIO_INTRO))
         needs = MagicMock(return_value=False)
         cancel = MagicMock(return_value=False)
         ctx = _ctx(store, reg, detectors=(_spec(detector, needs_worker=needs),), settings_raw=INTRO_ONLY)
@@ -383,14 +394,14 @@ class TestWhereItRuns:
     @pytest.mark.parametrize("needs_worker", [None, lambda _r, _c: True], ids=["unset", "says-yes"])
     def test_detector_that_needs_a_worker_defers_the_check(self, store, media, needs_worker):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[AUDIO_INTRO])
+        detector = MagicMock(return_value=detector_answer(AUDIO_INTRO))
         ctx = _ctx(store, reg, detectors=(_spec(detector, needs_worker=needs_worker),), settings_raw=INTRO_ONLY)
         assert _run(ctx, media, _pubs())[0] is None
         detector.assert_not_called()
 
     def test_check_defers_when_any_pending_detector_needs_a_worker(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        inline, worker = MagicMock(return_value=[]), MagicMock(return_value=[])
+        inline, worker = MagicMock(return_value=detector_answer()), MagicMock(return_value=detector_answer())
         specs = (
             _spec(inline, needs_worker=lambda _r, _c: False),
             _spec(worker, stores=frozenset({Source.CREDITS_TEXT})),
@@ -408,7 +419,7 @@ class TestWhatTheWorkerHandsTheDetector:
 
     def test_the_freeze_check_the_threads_and_the_fallback_flag_reach_the_detector(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[AUDIO_INTRO])
+        detector = MagicMock(return_value=detector_answer(AUDIO_INTRO))
         ctx = _ctx(store, reg, detectors=(_spec(detector),), settings_raw=INTRO_ONLY)
         ctx.freeze_check = MagicMock(return_value=False)
         flag = MagicMock()
@@ -423,7 +434,7 @@ class TestWhatTheWorkerHandsTheDetector:
 
     def test_a_cpu_worker_hands_no_thread_cap(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[AUDIO_INTRO])
+        detector = MagicMock(return_value=detector_answer(AUDIO_INTRO))
         ctx = _ctx(store, reg, detectors=(_spec(detector),), settings_raw=INTRO_ONLY)
         _run(ctx, media, _pubs(), stage="process", gpu=None, gpu_device_path=None, ffmpeg_threads=None)
         kwargs = detector.call_args.kwargs
@@ -435,7 +446,7 @@ class TestWhatTheWorkerHandsTheDetector:
         # frozen checks would hold the kind's whole share of checking threads from every other job until the next
         # start.
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[AUDIO_INTRO])
+        detector = MagicMock(return_value=detector_answer(AUDIO_INTRO))
         ctx = _ctx(store, reg, detectors=(_spec(detector, needs_worker=lambda _r, _c: False),), settings_raw=INTRO_ONLY)
         ctx.freeze_check = MagicMock(return_value=True)  # the job's schedule's stop time has passed
         out, _ = _run(ctx, media, _pubs())
@@ -449,7 +460,7 @@ class TestWhatTheWorkerHandsTheDetector:
     def test_a_cancel_ends_the_wait_for_another_jobs_run_of_the_file(self, store, media):
         # Another job's run holds the file; one frozen by its schedule's stop time holds it until the next start.
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[AUDIO_INTRO])
+        detector = MagicMock(return_value=detector_answer(AUDIO_INTRO))
         ctx = _ctx(store, reg, detectors=(_spec(detector),), settings_raw=INTRO_ONLY)
         holding, release, cancelled, let_go = (threading.Event() for _ in range(4))
 
@@ -481,7 +492,7 @@ class TestForcedRefresh:
         reg.configs_by_id["jellyfin-1"] = server_config(
             "jellyfin-1", ServerType.JELLYFIN, root=root, markers={"enabled": False, "library_ids": None}
         )
-        detector = MagicMock(return_value=[])
+        detector = MagicMock(return_value=detector_answer())
         spec = _spec(detector)
         _run(_ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
         reads = reg.get("jellyfin-1").get_media_segments
@@ -494,7 +505,7 @@ class TestForcedRefresh:
 
     def test_forced_check_that_fails_before_storing_chapters_reads_them_again_on_the_worker(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        spec = _spec(MagicMock(return_value=[]))
+        spec = _spec(MagicMock(return_value=detector_answer()))
         _run(_ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
         forced = _ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY, force=True)
         with patch.object(store, "upsert_file", side_effect=RuntimeError("database is locked")):
@@ -506,7 +517,9 @@ class TestForcedRefresh:
     def test_forced_run_with_chapters_turned_off_does_not_probe_again_on_the_worker(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         raw = {**INTRO_ONLY, "sources": [{"id": "chapters", "enabled": False}, {"id": "theintrodb", "enabled": True}]}
-        forced = _ctx(store, reg, detectors=(_spec(MagicMock(return_value=[])),), settings_raw=raw, force=True)
+        forced = _ctx(
+            store, reg, detectors=(_spec(MagicMock(return_value=detector_answer())),), settings_raw=raw, force=True
+        )
         assert "chapters" not in forced.settings.ordered_enabled_sources()
         first, probe = _run(forced, media, _pubs())
         assert first is None and probe.call_count == 1
@@ -515,7 +528,7 @@ class TestForcedRefresh:
 
     def test_forced_run_does_not_run_a_detector_the_checking_thread_ran_again_on_the_worker(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        inline, worker = MagicMock(return_value=[AUDIO_INTRO]), MagicMock(return_value=[])
+        inline, worker = MagicMock(return_value=detector_answer(AUDIO_INTRO)), MagicMock(return_value=detector_answer())
         specs = (
             _spec(inline, needs_worker=lambda _r, _c: False),
             LocalDetectorSpec(Source.CREDITS_TEXT, frozenset({T.CREDITS}), worker),
@@ -529,7 +542,7 @@ class TestForcedRefresh:
 
     def test_forced_worker_stage_runs_an_inline_detector_again_when_its_answer_turned_due(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        inline, worker = MagicMock(return_value=[AUDIO_INTRO]), MagicMock(return_value=[])
+        inline, worker = MagicMock(return_value=detector_answer(AUDIO_INTRO)), MagicMock(return_value=detector_answer())
         specs = (
             _spec(inline, needs_worker=lambda _r, _c: False, due=lambda _r, _c: True),
             LocalDetectorSpec(Source.CREDITS_TEXT, frozenset({T.CREDITS}), worker),
@@ -545,7 +558,13 @@ class TestForcedRefresh:
         # A library-wide forced job must not keep an entry for every file it ran; a handed-off file keeps its own
         # until the worker stage has used it.
         reg = _registry(media, ServerType.PLEX)
-        forced = _ctx(store, reg, detectors=(_spec(MagicMock(return_value=[])),), settings_raw=INTRO_ONLY, force=True)
+        forced = _ctx(
+            store,
+            reg,
+            detectors=(_spec(MagicMock(return_value=detector_answer())),),
+            settings_raw=INTRO_ONLY,
+            force=True,
+        )
         assert _run(forced, media, _pubs())[0] is None
         # Refreshed up to season audio, where it was handed to a worker.
         assert forced._refreshed == {media: {Source.CHAPTERS, Source.THEINTRODB, Source.INTRODB, Source.SKIPDB}}
@@ -561,7 +580,7 @@ class TestForcedRefresh:
 
     def test_forced_run_runs_a_detector_whose_answer_is_current(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[])
+        detector = MagicMock(return_value=detector_answer())
         spec = _spec(detector, due=lambda _r, _c: False)
         _run(_ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
         forced = _ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY, force=True)
@@ -601,7 +620,7 @@ class TestAnotherJobsRunOfTheFile:
         def blocking_detector(rec, **kwargs):
             entered.set()
             release.wait(20)
-            return [AUDIO_INTRO]
+            return detector_answer(AUDIO_INTRO)
 
         def hold(*, frozen: bool = False, freeze_check=None) -> None:
             holder = _ctx(store, reg, detectors=(_spec(blocking_detector),), settings_raw=INTRO_ONLY)
@@ -638,7 +657,10 @@ class TestAnotherJobsRunOfTheFile:
 
     def _waiter(self, store, scene, *, retries: bool, cap: int = 500):
         waiter = _ctx(
-            store, scene.reg, detectors=(_spec(MagicMock(return_value=[AUDIO_INTRO])),), settings_raw=INTRO_ONLY
+            store,
+            scene.reg,
+            detectors=(_spec(MagicMock(return_value=detector_answer(AUDIO_INTRO))),),
+            settings_raw=INTRO_ONLY,
         )
         waiter.busy_writes_retried = retries
         waiter.retry_file_cap = cap
@@ -778,7 +800,9 @@ class TestSeasonAudioChecksAnIntroChapter:
         return out, store.get_decisions(rec.id)[T.INTRO], next(iter(store.get_markers(rec.id).get(T.INTRO, ())), None)
 
     def test_season_audio_agreeing_with_the_online_answer_overrules_the_chapter(self, store, media):
-        detect = MagicMock(return_value=[Candidate(T.INTRO, 126_900, 145_600, Source.SEASON_AUDIO, 1.0, "5/6")])
+        detect = MagicMock(
+            return_value=detector_answer(Candidate(T.INTRO, 126_900, 145_600, Source.SEASON_AUDIO, 1.0, "5/6"))
+        )
         out, decision, marker = self._run(store, media, detect)
         assert out.outcome_key == FileOutcome.PUBLISHED.value
         assert decision.status is DecisionStatus.DECIDED
@@ -801,7 +825,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         # Issue #629: IntroDB and SkipDB end the intro 13 s after the chapter does. Season audio is asked in the same
         # run and settles it; without its answer only the part the chapter and they share is published.
         found = [Candidate(T.INTRO, *audio, Source.SEASON_AUDIO, 1.0, "7/9")] if audio else []
-        detect = MagicMock(return_value=found)
+        detect = MagicMock(return_value=detector_answer(*found))
         out, decision, marker = self._run(
             store,
             media,
@@ -825,7 +849,9 @@ class TestSeasonAudioChecksAnIntroChapter:
             Chapter(122_363, 202_238, "Intro"),
             Chapter(202_238, None, "Chapter 3"),
         )
-        detect = MagicMock(return_value=[Candidate(T.INTRO, 10_526, 89_165, Source.SEASON_AUDIO, 1.0, "8/9")])
+        detect = MagicMock(
+            return_value=detector_answer(Candidate(T.INTRO, 10_526, 89_165, Source.SEASON_AUDIO, 1.0, "8/9"))
+        )
         ctx = _ctx(
             store,
             _registry(media, ServerType.JELLYFIN),
@@ -862,7 +888,7 @@ class TestSeasonAudioChecksAnIntroChapter:
             if answer == "fails":
                 ctx.store.set_detector_failure(file.id, Source.SEASON_AUDIO, "fingerprint failed")
                 raise DetectorUnavailableError("fingerprint failed")
-            return []
+            return detector_answer()
 
         out, decision, marker = self._run(store, media, detect)
         assert decision.status is DecisionStatus.DECIDED
@@ -886,7 +912,7 @@ class TestContradictionsAreSettledLast:
         ctx = _ctx(
             store,
             _registry(media, ServerType.PLEX),
-            detectors=(_spec(MagicMock(return_value=[])),),
+            detectors=(_spec(MagicMock(return_value=detector_answer())),),
             settings_raw={
                 "sources": [{"id": source, "enabled": True} for source in self.ORDER],
                 "detect": {"intro": True, "credits": False},

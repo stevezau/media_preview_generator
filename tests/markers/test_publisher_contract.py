@@ -33,7 +33,7 @@ from media_preview_generator.servers.base import ServerType
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.plex import PlexServer
 from tests.markers.fakes import FakeRegistry, server_config
-from tests.markers.pipeline_helpers import CHAPTERS_BOTH, DUR, _ctx
+from tests.markers.pipeline_helpers import CHAPTERS_BOTH, DUR, _ctx, detector_answer
 from tests.markers.test_plex_db_publisher import PLEX_VERSION, _make_db, _rows, _writes
 from tests.markers.test_plex_db_publisher import _served as _plex_served
 
@@ -1403,7 +1403,9 @@ def _native_credits(item: PlexItem) -> None:
 
 def _credit_text() -> tuple[MagicMock, tuple]:
     """A credit text detector answering 0.7 s after Plex's credits start (they agree), and its registration."""
-    text = MagicMock(return_value=[Candidate(MarkerType.CREDITS, TEXT_CREDITS_SHOWN[1], None, Source.CREDITS_TEXT)])
+    text = MagicMock(
+        return_value=detector_answer(Candidate(MarkerType.CREDITS, TEXT_CREDITS_SHOWN[1], None, Source.CREDITS_TEXT))
+    )
     return text, (pipeline.LocalDetectorSpec(Source.CREDITS_TEXT, frozenset({MarkerType.CREDITS}), text),)
 
 
@@ -2136,7 +2138,7 @@ def _season_audio(version: int, *candidates: Candidate) -> pipeline.LocalDetecto
     return pipeline.LocalDetectorSpec(
         Source.SEASON_AUDIO,
         frozenset({T.INTRO}),
-        MagicMock(return_value=list(candidates)),
+        MagicMock(return_value=detector_answer(*candidates)),
         stores=frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS}),
         version=version,
     )

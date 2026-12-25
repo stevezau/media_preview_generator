@@ -28,7 +28,16 @@ from media_preview_generator.markers.sources.server_markers import PLEX_CHECKED_
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
 from tests.markers.fakes import ready_publisher, server_config
-from tests.markers.pipeline_helpers import DUR, EPISODE_LIMITS, _clients, _ctx, _media_root, _registry, _run
+from tests.markers.pipeline_helpers import (
+    DUR,
+    EPISODE_LIMITS,
+    _clients,
+    _ctx,
+    _media_root,
+    _registry,
+    _run,
+    detector_answer,
+)
 
 # pipeline_helpers fixtures, shared by name (an import of them reads as unused to the linter).
 media = pipeline_helpers.media
@@ -74,8 +83,8 @@ class _Detectors:
     """Season audio (intros) and credit text (credits), each a mock that reads the file when called."""
 
     def __init__(self, version=1):
-        self.intro = MagicMock(return_value=[AUDIO_INTRO])
-        self.credits = MagicMock(return_value=[TEXT_CREDITS])
+        self.intro = MagicMock(return_value=detector_answer(AUDIO_INTRO))
+        self.credits = MagicMock(return_value=detector_answer(TEXT_CREDITS))
         self.specs = (
             LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), self.intro, version=version),
             LocalDetectorSpec(Source.CREDITS_TEXT, frozenset({T.CREDITS}), self.credits, version=version),
@@ -151,8 +160,8 @@ def _published_with_plexs_intro(store, media, *, reg=None, setting="restore", st
     ``others`` are further publishers, for the servers ``reg`` has beside Plex."""
     reg = reg or _plex(media, setting, rows=(PLEX_INTRO,))
     detectors = _Detectors()
-    detectors.intro.return_value = []
-    detectors.credits.return_value = []
+    detectors.intro.return_value = detector_answer()
+    detectors.credits.return_value = detector_answer()
     plex = ready_publisher()
     plex.types_not_made_for_file.return_value = stale
     _job(store, reg, media, detectors, {"plex-1": plex, **(others or {})}, introdb=True)
@@ -365,7 +374,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         # Close is better than nothing: detection ran and found nothing, so Plex's marker stays, kept rather than undecided.
         reg = _plex(movie)
         detectors = _Detectors()
-        detectors.credits.return_value = []
+        detectors.credits.return_value = detector_answer()
         plex = ready_publisher()
         plex.types_not_made_for_file.return_value = frozenset({T.CREDITS})
 
@@ -392,7 +401,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         # Plex may analyse the new file any day: a stale answer is asked again like an unusable one, a fresh one isn't.
         reg = _plex(movie, "restore")
         detectors = _Detectors()
-        detectors.credits.return_value = []
+        detectors.credits.return_value = detector_answer()
         plex = ready_publisher()
         plex.types_not_made_for_file.return_value = stale
         _job(store, reg, movie, detectors, {"plex-1": plex})
@@ -767,7 +776,7 @@ class TestADetectorSkippedForEvidenceALaterStepDrops:
         reg = _plex(media, setting)
         detectors = _Detectors()
         if not intro_decided:
-            detectors.intro.return_value = []
+            detectors.intro.return_value = detector_answer()
         plex = ready_publisher()
         succeed = plex.write.side_effect
 
@@ -899,7 +908,7 @@ class TestADetectorSkippedForEvidenceALaterStepDrops:
         }
         reg = _plex(media, "restore")
         detectors = _Detectors()
-        detectors.credits.return_value = []
+        detectors.credits.return_value = detector_answer()
         plex = ready_publisher()
         skipdb = _clients(skipdb=LookupResult("ok", (skipdb_credits,)))["skipdb"]
         ctx = _ctx(store, reg, settings_raw=settings, clients={"skipdb": skipdb}, detectors=detectors.specs)

@@ -84,6 +84,7 @@ from tests.markers.pipeline_helpers import (
     _rows,
     _run,
     _state,
+    detector_answer,
 )
 from tests.markers.test_external_ids import EXTRA_SUFFIXES, EXTRAS_FOLDERS
 
@@ -1146,7 +1147,9 @@ class TestEvidenceAndDecisions:
         plex = ready_publisher()
         clients = _clients()
         audio = Candidate(T.INTRO, 126_000, 157_000, Source.SEASON_AUDIO, 1.0, "3/3")
-        spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), MagicMock(return_value=[audio]))
+        spec = LocalDetectorSpec(
+            Source.SEASON_AUDIO, frozenset({T.INTRO}), MagicMock(return_value=detector_answer(audio))
+        )
         first = datetime.now(UTC)  # the store stamps answers with the real clock
 
         def run(when):
@@ -1730,7 +1733,7 @@ class TestJobWideRefusalsAcrossStages:
     @staticmethod
     def _job(store, media, refused, *, force):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[])
+        detector = MagicMock(return_value=detector_answer())
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), detector)
         if force:  # an earlier normal run stored TheIntroDB's answer, so a forced worker stage doesn't ask it again
             answered = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
@@ -1769,7 +1772,10 @@ class TestJobWideRefusalsAcrossStages:
     @pytest.mark.parametrize("force", [False, True], ids=["normal", "forced"])
     def test_a_file_rerun_on_the_cpu_after_a_gpu_error(self, store, media, refused, force):
         ctx, client, detector = self._job(store, media, refused, force=force)
-        detector.side_effect = [CodecNotSupportedError("the GPU read no frames in that part of the file"), []]
+        detector.side_effect = [
+            CodecNotSupportedError("the GPU read no frames in that part of the file"),
+            detector_answer(),
+        ]
         assert _run(ctx, media, {"plex-1": ready_publisher()})[0] is None
         with pytest.raises(CodecNotSupportedError):
             _run(ctx, media, {"plex-1": ready_publisher()}, stage="process", gpu="NVIDIA", gpu_device_path="cuda:0")
@@ -4261,7 +4267,7 @@ class TestReadBackVerify:
         reg = _registry(media, ServerType.JELLYFIN)
         jf = ready_publisher("jellyfin_bridge")
         spec = pipeline.LocalDetectorSpec(
-            Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(return_value=[]), checks_chapters=True
+            Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(return_value=detector_answer()), checks_chapters=True
         )
         _run(
             _ctx(store, reg, detectors=(spec,)), media, {"jellyfin-1": jf}, probe=_probe(CHAPTERS_BOTH), stage="process"
@@ -4418,7 +4424,9 @@ class TestSeasonOpenings:
 
     def _decided(self, store, media, sources=None, found=16_000):
         self._store(store, media, season_audio=found)
-        audio = pipeline.LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), lambda rec, **kwargs: [])
+        audio = pipeline.LocalDetectorSpec(
+            Source.SEASON_AUDIO, frozenset({T.INTRO}), lambda rec, **kwargs: detector_answer()
+        )
         reg = _registry(media, ServerType.PLEX)
         ctx = _ctx(store, reg, settings_raw=sources or self.SOURCES, detectors=(audio,))
         return pipeline._decide(ctx, store.get_file(media), frozenset({T.INTRO}))[T.INTRO]
@@ -4583,7 +4591,7 @@ class TestShortOpeningPublishedBeforeTheyNeededConfirming:
         audio = pipeline.LocalDetectorSpec(
             Source.SEASON_AUDIO,
             frozenset({T.INTRO}),
-            lambda rec, **kwargs: [self.AUDIO],
+            lambda rec, **kwargs: detector_answer(self.AUDIO),
             stores=frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS}),
             needs_worker=lambda file, ctx: False,
             compared=lambda file, ctx: True,
@@ -4612,7 +4620,7 @@ class TestShortOpeningPublishedBeforeTheyNeededConfirming:
         store.replace_evidence(rec.id, Source.CHAPTERS, [Candidate(T.INTRO, 60_000, 90_000, Source.CHAPTERS)])
         store.replace_evidence(rec.id, Source.SEASON_AUDIO, [self.AUDIO], version=2)
         audio = pipeline.LocalDetectorSpec(
-            Source.SEASON_AUDIO, frozenset({T.INTRO}), lambda rec, **kwargs: [self.AUDIO], version=2
+            Source.SEASON_AUDIO, frozenset({T.INTRO}), lambda rec, **kwargs: detector_answer(self.AUDIO), version=2
         )
         ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=(audio,))
         store.record_version_reruns([(media, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
@@ -4736,7 +4744,7 @@ class TestDecideRulesVersion:
 
         def season_audio(file, **kwargs):
             reads.append(file.canonical_path)
-            return [Candidate(T.INTRO, s, e, Source.SEASON_AUDIO) for s, e in audio]
+            return detector_answer(*(Candidate(T.INTRO, s, e, Source.SEASON_AUDIO) for s, e in audio))
 
         spec = pipeline.LocalDetectorSpec(
             source=Source.SEASON_AUDIO,
@@ -4786,7 +4794,7 @@ class TestDecideRulesVersion:
             answer = answers.pop(0)
             if isinstance(answer, BaseException):
                 raise answer
-            return answer
+            return detector_answer(*answer)
 
         spec = pipeline.LocalDetectorSpec(
             source=Source.SEASON_AUDIO,
@@ -4991,7 +4999,7 @@ class TestDecideRulesVersion:
 class TestStages:
     def test_check_defers_to_worker_when_a_local_detector_can_help(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[])
+        detector = MagicMock(return_value=detector_answer())
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), detector)
         plex = ready_publisher()
         ctx = _ctx(store, reg, detectors=(spec,))
@@ -5002,7 +5010,7 @@ class TestStages:
 
     def test_check_does_not_defer_when_the_detector_types_are_decided(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), MagicMock(return_value=[]))
+        spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), MagicMock(return_value=detector_answer()))
         raw = {"sources": [{"id": "theintrodb", "enabled": True}], "detect": {"credits": False}}
         out, _ = _run(
             _ctx(store, reg, detectors=(spec,), settings_raw=raw),
@@ -5014,7 +5022,7 @@ class TestStages:
 
     def test_detector_for_a_disabled_source_is_ignored(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[])
+        detector = MagicMock(return_value=detector_answer())
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), detector)
         raw = {"sources": [{"id": "season_audio", "enabled": False}]}
         out, _ = _run(_ctx(store, reg, detectors=(spec,), settings_raw=raw), media, {"plex-1": ready_publisher()})
@@ -5023,7 +5031,7 @@ class TestStages:
     def test_process_forwards_worker_gpu_and_callbacks_to_detectors_and_lookups(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         detected = [Candidate(T.INTRO, 126_000, 158_000, Source.SEASON_AUDIO)]
-        detector = MagicMock(return_value=detected)
+        detector = MagicMock(return_value=detector_answer(*detected))
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), detector)
         clients = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
         ctx = _ctx(store, reg, detectors=(spec,), clients=clients, settings_raw=INTRO_ONLY)
@@ -5062,7 +5070,7 @@ class TestStages:
 
     def test_forced_evidence_is_refreshed_once_across_check_and_worker(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), MagicMock(return_value=[]))
+        spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), MagicMock(return_value=detector_answer()))
         clients = _clients()
         ctx = _ctx(store, reg, detectors=(spec,), clients=clients, force=True)
         pubs = {"plex-1": ready_publisher()}
@@ -5177,7 +5185,7 @@ class TestStages:
         path = str(folder / "Toy Story (1995).mkv")
         open(path, "wb").close()
         reg = _registry(path, ServerType.PLEX)
-        detector = MagicMock(return_value=[])
+        detector = MagicMock(return_value=detector_answer())
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), detector)
         out, _ = _run(_ctx(store, reg, detectors=(spec,)), path, {"plex-1": ready_publisher()})
         assert out is not None and out.outcome_key == FileOutcome.NO_MARKERS.value
@@ -5322,7 +5330,7 @@ class TestForce:
 
     def test_forced_run_hands_detector_sources_to_the_worker_even_when_decided(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        detector = MagicMock(return_value=[])
+        detector = MagicMock(return_value=detector_answer())
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), detector)
         clients = _clients()
         ctx = _ctx(store, reg, detectors=(spec,), clients=clients, force=True)
@@ -5606,7 +5614,7 @@ class TestWorkerStageWaits:
     def test_the_worker_doesnt_ask_again_a_source_the_checking_stage_just_asked(self, store, media, check_answer):
         reg = _registry(media, ServerType.PLEX)
         client, caps = self._recording_client(check_answer)
-        detector = MagicMock(return_value=[])
+        detector = MagicMock(return_value=detector_answer())
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), detector)
         ctx = _ctx(store, reg, clients={"theintrodb": client}, detectors=(spec,), settings_raw=INTRO_ONLY)
         pubs = {"plex-1": ready_publisher()}

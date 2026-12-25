@@ -87,6 +87,7 @@ from tests.markers.pipeline_helpers import (
     _probe,
     _registry,
     _run,
+    detector_answer,
 )
 
 # pipeline_helpers fixtures, shared by name (an import of them reads as unused to the linter).
@@ -181,7 +182,7 @@ def _credit_text(found=(TEXT_CREDITS,), *, on_worker=False):
     return LocalDetectorSpec(
         Source.CREDITS_TEXT,
         frozenset({T.CREDITS}),
-        MagicMock(return_value=list(found)),
+        MagicMock(return_value=detector_answer(*found)),
         needs_worker=None if on_worker else (lambda rec, ctx: False),
     )
 
@@ -248,13 +249,13 @@ def _accused_job(store, reg, clock):
         Source.SEASON_AUDIO,
         frozenset({T.INTRO}),
         # 8 of the episode's 9 partners share its theme: 9 of the 10 episodes compared have it.
-        MagicMock(return_value=[Candidate(T.INTRO, 41_000, 72_000, Source.SEASON_AUDIO, origin="8/9")]),
+        MagicMock(return_value=detector_answer(Candidate(T.INTRO, 41_000, 72_000, Source.SEASON_AUDIO, origin="8/9"))),
         needs_worker=lambda rec, ctx: False,
     )
 
     def read_credit_text(*args, **kwargs):
         clock.advance(13)
-        return [Candidate(T.CREDITS, 2_508_000, None, Source.CREDITS_TEXT)]
+        return detector_answer(Candidate(T.CREDITS, 2_508_000, None, Source.CREDITS_TEXT))
 
     credit_text = LocalDetectorSpec(
         Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(side_effect=read_credit_text)
@@ -288,7 +289,7 @@ class TestApprovedLayouts:
         def read_credit_text(*args, **kwargs):
             clock.advance(9)
             hint = chapter_hint(7_211_000, moves=True)
-            return [Candidate(T.CREDITS, 7_172_000, None, Source.CREDITS_TEXT, origin=hint)]
+            return detector_answer(Candidate(T.CREDITS, 7_172_000, None, Source.CREDITS_TEXT, origin=hint))
 
         credit_text = LocalDetectorSpec(
             Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(side_effect=read_credit_text), checks_chapters=True
@@ -653,7 +654,7 @@ class TestFileBlocks:
 
         def detect(*args, **kwargs):
             clock.advance(7)
-            return [TEXT_CREDITS]
+            return detector_answer(TEXT_CREDITS)
 
         ctx.local_detectors[0].detect.side_effect = detect
         handed_on, _ = _run(ctx, media, {"plex-1": ready_publisher()}, probe_effect=probe)
@@ -674,7 +675,7 @@ class TestFileBlocks:
             clock.advance(4 if gpu else 6)
             if gpu:
                 raise CodecNotSupportedError("hevc")
-            return [TEXT_CREDITS]
+            return detector_answer(TEXT_CREDITS)
 
         ctx.local_detectors[0].detect.side_effect = detect
         worker = "GPU Worker 1 (NVIDIA TITAN RTX)"
@@ -709,7 +710,7 @@ class TestFileBlocks:
 
         def detect(*args, gpu=None, **kwargs):
             if not gpu:
-                return [TEXT_CREDITS]
+                return detector_answer(TEXT_CREDITS)
             try:
                 raise frames.GpuDecodeError(reason, stderr_tail=self.FFMPEG_SAID)
             except frames.GpuDecodeError as exc:  # as ``detector.detect_credits_text`` raises it
@@ -770,7 +771,7 @@ class TestFileBlocks:
             fallback_callback(
                 "The GPU read no frames in the end of a.mkv, but the CPU did; its credits were read on the CPU"
             )
-            return [TEXT_CREDITS]
+            return detector_answer(TEXT_CREDITS)
 
         ctx.local_detectors[0].detect.side_effect = detect
         shown = []
@@ -790,7 +791,7 @@ class TestFileBlocks:
         def detect(*args, fallback_callback=None, **kwargs):
             fallback_callback("Credits read on the CPU: the GPU ran out of memory")
             ctx.monotonic.advance(20)
-            return [TEXT_CREDITS]
+            return detector_answer(TEXT_CREDITS)
 
         ctx.local_detectors[0].detect.side_effect = detect
         shown = []
