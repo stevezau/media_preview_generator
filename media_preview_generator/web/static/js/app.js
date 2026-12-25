@@ -532,6 +532,17 @@ function connectSocket() {
         else loadJobsSoon();
     });
 
+    // Another tab deleting or clearing jobs.
+    socket.on('job_deleted', function() {
+        loadJobs();
+        loadJobStats();
+    });
+
+    socket.on('jobs_cleared', function() {
+        loadJobs();
+        loadJobStats();
+    });
+
     socket.on('job_started', function(job) {
         loadJobs();
         loadJobStats();
