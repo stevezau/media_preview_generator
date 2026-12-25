@@ -78,7 +78,7 @@ def test_final_frame_retry_is_bounded_and_keeps_runner_controls(extraction, empt
     cancel = MagicMock(return_value=False)
     pause = MagicMock(return_value=False)
     extract(10002, cancel_check=cancel, pause_check=pause, ffmpeg_threads_override=3)
-    assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == [10002, 9002]
+    assert [call.kwargs["frame_args"].start_ms for call in factory.call_args_list] == [10002, 9002]
     for call in factory.call_args_list:
         assert call.kwargs["cancel_check"] is cancel
         assert call.kwargs["pause_check"] is pause
@@ -92,15 +92,15 @@ def test_endpoint_retry_reaches_video_ending_before_container_duration(extractio
     last_frame_ms = 5457410
 
     def runner_for_seek(**options):
-        if options["chapter_start_ms"] > last_frame_ms:
+        if options["frame_args"].start_ms > last_frame_ms:
             return lambda **kwargs: (234, 0, "", ["No filtered frames for output stream"])
         return success
 
     factory.side_effect = runner_for_seek
     extract(5458240)
-    assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == [5458240, 5457240]
+    assert [call.kwargs["frame_args"].start_ms for call in factory.call_args_list] == [5458240, 5457240]
     assert factory.call_args.kwargs["base_scale"] == "scale=w=1280:h=-2"
-    assert factory.call_args.kwargs["chapter_output"] == str(output)
+    assert factory.call_args.kwargs["frame_args"].output == str(output)
 
 
 @pytest.mark.parametrize(
@@ -112,7 +112,7 @@ def test_endpoint_retry_stays_within_one_second_before_chapter(extraction, durat
     track.duration = duration
     factory.side_effect = [lambda **kwargs: (234, 0, "", ["No filtered frames"]), success]
     extract(start)
-    seeks = [call.kwargs["chapter_start_ms"] for call in factory.call_args_list]
+    seeks = [call.kwargs["frame_args"].start_ms for call in factory.call_args_list]
     assert seeks == [start, expected]
     assert 0 < start - seeks[-1] <= 1000
 
@@ -124,7 +124,7 @@ def test_endpoint_retry_does_not_repeat_zero_timestamp(extraction):
     # Not "after the last video frame": the video has no frame at all.
     with pytest.raises(RuntimeError, match="FFmpeg exit 234"):
         extract(0)
-    assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == [0]
+    assert [call.kwargs["frame_args"].start_ms for call in factory.call_args_list] == [0]
 
 
 @pytest.mark.parametrize("duration", [None, "unknown", float("nan"), float("inf"), 0, -10, 999])
@@ -136,7 +136,7 @@ def test_no_endpoint_retry_without_safe_video_duration(extraction, duration):
     expected_message = "outside the current video's duration" if duration == 999 else "FFmpeg exit 234"
     with pytest.raises(expected_error, match=expected_message):
         extract()
-    assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == [10000]
+    assert [call.kwargs["frame_args"].start_ms for call in factory.call_args_list] == [10000]
 
 
 @pytest.mark.parametrize(
@@ -155,7 +155,7 @@ def test_no_retry_for_truncation_early_seek_or_other_filter_failure(extraction, 
     expected_message = "outside the current video's duration" if start == 12000 else "FFmpeg exit 234"
     with pytest.raises(expected_error, match=expected_message) as error:
         extract(start)
-    assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == [start]
+    assert [call.kwargs["frame_args"].start_ms for call in factory.call_args_list] == [start]
     if "File ended prematurely" in stderr:
         assert "source ended prematurely" in str(error.value)
 
@@ -204,7 +204,7 @@ def test_final_chapter_after_last_video_frame_is_past_end(extraction, video_dura
     factory.return_value = lambda **kwargs: (234, 0, "", ["No filtered frames"])
     with pytest.raises(chapters.ChapterPastEndError, match="after the last video frame"):
         extract(start, container_duration=container_duration)
-    assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == seeks
+    assert [call.kwargs["frame_args"].start_ms for call in factory.call_args_list] == seeks
 
 
 @pytest.mark.parametrize(
@@ -225,7 +225,7 @@ def test_no_frame_near_a_container_only_end_is_past_the_last_frame(extraction, s
     with pytest.raises(expected, match=message):
         extract(start, container_duration="6706520")
     # Only the container has a duration, so there is no second seek.
-    assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == [start]
+    assert [call.kwargs["frame_args"].start_ms for call in factory.call_args_list] == [start]
 
 
 # What FFmpeg prints when a seek lands past the last frame and the JPEG encoder never gets one to open with.
@@ -244,13 +244,13 @@ def test_final_chapter_1_3s_before_mediainfo_end_falls_back_to_a_real_frame(extr
     last_frame_ms = 2541497
 
     def runner_for_seek(**options):
-        if options["chapter_start_ms"] > last_frame_ms:
+        if options["frame_args"].start_ms > last_frame_ms:
             return lambda **kwargs: (234, 0, "", _NOTHING_WRITTEN)
         return success
 
     factory.side_effect = runner_for_seek
     extract(2541620)
-    assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == [2541620, 2540620]
+    assert [call.kwargs["frame_args"].start_ms for call in factory.call_args_list] == [2541620, 2540620]
 
 
 def test_nothing_written_after_the_retry_either_is_past_the_last_frame(extraction):
@@ -259,7 +259,7 @@ def test_nothing_written_after_the_retry_either_is_past_the_last_frame(extractio
     factory.return_value = lambda **kwargs: (234, 0, "", _NOTHING_WRITTEN)
     with pytest.raises(chapters.ChapterPastEndError, match="after the last video frame"):
         extract(8500)
-    assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == [8500, 7500]
+    assert [call.kwargs["frame_args"].start_ms for call in factory.call_args_list] == [8500, 7500]
 
 
 def test_nothing_written_more_than_two_seconds_before_the_end_stays_a_failure(extraction):
@@ -267,7 +267,7 @@ def test_nothing_written_more_than_two_seconds_before_the_end_stays_a_failure(ex
     factory.return_value = lambda **kwargs: (234, 0, "", _NOTHING_WRITTEN)
     with pytest.raises(RuntimeError, match="FFmpeg exit 234"):
         extract(7999)
-    assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == [7999]
+    assert [call.kwargs["frame_args"].start_ms for call in factory.call_args_list] == [7999]
 
 
 def test_nothing_written_mid_file_is_still_a_failure(extraction):

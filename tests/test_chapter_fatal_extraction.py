@@ -54,9 +54,9 @@ def test_fatal_source_stop_preserves_completed_images_and_resume_skips_them(extr
 
     def factory(**options):
         def run(**_kwargs):
-            if options["chapter_start_ms"] == 1000:
+            if options["frame_args"].start_ms == 1000:
                 return -9, 0, "", stderr
-            Image.new("RGB", (1280, 720)).save(options["chapter_output"], "JPEG")
+            Image.new("RGB", (1280, 720)).save(options["frame_args"].output, "JPEG")
             return 0, 0, "", []
 
         return run
@@ -67,14 +67,14 @@ def test_fatal_source_stop_preserves_completed_images_and_resume_skips_them(extr
     result = chapters.publish_chapters(plan, config, chapter_progress_callback=progress.append)
     assert (result.status, result.completed, result.total, result.retryable) == ("failed", 1, 3, retryable)
     assert "remaining chapter attempts stopped" in result.message
-    assert [c.kwargs["chapter_start_ms"] for c in runner.call_args_list] == [0, 1000]
+    assert [c.kwargs["frame_args"].start_ms for c in runner.call_args_list] == [0, 1000]
     assert progress[-1] == {"stage": "failed", "processed": 2, "total": 3, "ready": 1, "failed": 1}
     register.assert_not_called()
     assert set(chapters._fresh_images(plan)) == {"1"}
     ready_bytes = (plan.folder / "chapter1.jpg").read_bytes()
     runner.reset_mock()
     chapters.publish_chapters(plan, config)
-    assert [c.kwargs["chapter_start_ms"] for c in runner.call_args_list] == [1000]
+    assert [c.kwargs["frame_args"].start_ms for c in runner.call_args_list] == [1000]
     assert (plan.folder / "chapter1.jpg").read_bytes() == ready_bytes
     assert not (plan.folder / "chapter3.jpg").exists()
 
@@ -98,9 +98,9 @@ def test_individual_frame_failure_does_not_abort_other_chapters(extraction, monk
 
     def factory(**options):
         def run(**_kwargs):
-            if options["chapter_start_ms"] == 1000:
+            if options["frame_args"].start_ms == 1000:
                 return returncode, 0, "", stderr
-            Image.new("RGB", (1280, 720)).save(options["chapter_output"], "JPEG")
+            Image.new("RGB", (1280, 720)).save(options["frame_args"].output, "JPEG")
             return 0, 0, "", []
 
         return run
@@ -150,9 +150,9 @@ def test_hevc_failure_stops_source_but_explicit_retry_rechecks_missing_chapters(
 
     def factory(**options):
         def run(**_kwargs):
-            if options["chapter_start_ms"]:
+            if options["frame_args"].start_ms:
                 return -9, 0, "", [*HEVC_PARAMETER_FAILURE, chapters.DIAGNOSTIC_LIMIT_LINE]
-            Image.new("RGB", (1280, 720)).save(options["chapter_output"], "JPEG")
+            Image.new("RGB", (1280, 720)).save(options["frame_args"].output, "JPEG")
             return 0, 0, "", []
 
         return run
@@ -162,12 +162,12 @@ def test_hevc_failure_stops_source_but_explicit_retry_rechecks_missing_chapters(
     first = chapters.publish_chapters(plan, config)
     assert (first.status, first.completed, first.total, first.retryable) == ("failed", 1, 3, False)
     assert "HEVC video parameters" in first.message
-    assert [call.kwargs["chapter_start_ms"] for call in runner.call_args_list] == [0, 1000]
+    assert [call.kwargs["frame_args"].start_ms for call in runner.call_args_list] == [0, 1000]
     ready = (plan.folder / "chapter1.jpg").read_bytes()
     runner.reset_mock()
     second = chapters.publish_chapters(plan, config)
     assert not second.retryable and second.completed == 1
-    assert [call.kwargs["chapter_start_ms"] for call in runner.call_args_list] == [1000]
+    assert [call.kwargs["frame_args"].start_ms for call in runner.call_args_list] == [1000]
     assert (plan.folder / "chapter1.jpg").read_bytes() == ready
     register.assert_not_called()
 
@@ -197,8 +197,8 @@ def test_confirmed_empty_seek_beyond_duration_has_nonretryable_timestamp_error(e
 
     assert not chapters.chapter_failure(caught.value).retryable
     assert runner.call_count == 1
-    assert runner.call_args.kwargs["chapter_start_ms"] == 75000
-    assert runner.call_args.kwargs["chapter_output"] == str(plan.folder / "frame.jpg")
+    assert runner.call_args.kwargs["frame_args"].start_ms == 75000
+    assert runner.call_args.kwargs["frame_args"].output == str(plan.folder / "frame.jpg")
 
 
 @pytest.mark.parametrize("duration", [5679279, "5679279"])
@@ -215,7 +215,7 @@ def test_container_duration_diagnoses_missing_video_duration_without_guessing_fr
         )
 
     assert not chapters.chapter_failure(caught.value).retryable
-    assert [call.kwargs["chapter_start_ms"] for call in runner.call_args_list] == [5753160]
+    assert [call.kwargs["frame_args"].start_ms for call in runner.call_args_list] == [5753160]
 
 
 @pytest.mark.parametrize("duration", [None, "malformed", float("nan"), float("inf"), 0, -1])
@@ -232,7 +232,7 @@ def test_unknown_container_duration_reports_missing_frame_without_temporary_path
     assert "outside" not in str(caught.value)
     assert str(plan.folder) not in str(caught.value)
     assert not chapters.chapter_failure(caught.value).retryable
-    assert [call.kwargs["chapter_start_ms"] for call in runner.call_args_list] == [75000]
+    assert [call.kwargs["frame_args"].start_ms for call in runner.call_args_list] == [75000]
 
 
 def test_container_duration_does_not_enable_video_endpoint_fallback(extraction, monkeypatch):
@@ -245,7 +245,7 @@ def test_container_duration_does_not_enable_video_endpoint_fallback(extraction, 
     with pytest.raises(chapters.ChapterPastEndError, match="after the last video frame"):
         chapters.extract_chapter_frame(plan.canonical_path, 10000, plan.folder / "frame.jpg", config, media_info=media)
 
-    assert [call.kwargs["chapter_start_ms"] for call in runner.call_args_list] == [10000]
+    assert [call.kwargs["frame_args"].start_ms for call in runner.call_args_list] == [10000]
 
 
 def test_successful_frame_is_rejected_when_demuxer_proves_corruption(extraction, monkeypatch):

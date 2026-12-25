@@ -103,8 +103,7 @@ def managed_process(tmp_path, monkeypatch):
         base_scale="scale=w=1280:h=-2",
         fps_filter="null",
         hdr10_zscale_chain="",
-        chapter_start_ms=4000,
-        chapter_output=str(tmp_path / "frame.jpg"),
+        frame_args=chapters.ChapterFrameArgs(4000, str(tmp_path / "frame.jpg")),
         **_CHAPTER_LIMITS,
     )
     return clock, state, process, kwargs
@@ -325,7 +324,8 @@ def test_chapter_seek_past_last_frame_is_not_reported_as_a_crash(
     managed_process, monkeypatch, loguru_caplog, chapter_start_ms, stderr, quiet
 ):
     _clock, state, process, kwargs = managed_process
-    kwargs["chapter_start_ms"] = chapter_start_ms
+    output = kwargs["frame_args"].output
+    kwargs["frame_args"] = None if chapter_start_ms is None else chapters.ChapterFrameArgs(chapter_start_ms, output)
     state.output = lambda: ""
     saved = []
     monkeypatch.setattr(generator, "save_ffmpeg_failure_log", lambda *args, **_kw: saved.append(args))
@@ -360,7 +360,7 @@ def short_stall(managed_process, monkeypatch):
     """A preview run (no chapter limits) with a 5 s stall limit on the fake clock."""
     clock, state, process, kwargs = managed_process
     monkeypatch.setattr(generator, "FFMPEG_STALL_TIMEOUT_SEC", 5)
-    kwargs.update(_PREVIEW_LIMITS, chapter_start_ms=None, chapter_output=None)
+    kwargs.update(_PREVIEW_LIMITS, frame_args=None)
     state.finished_after = 100  # 25 s of polls: several stall limits
     return clock, state, process, kwargs
 

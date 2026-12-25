@@ -264,7 +264,7 @@ def test_one_failed_seek_switches_remaining_chapters_to_safe_recovery(bound_bif,
     config = SimpleNamespace(ffmpeg_path=None, ffmpeg_threads=2, tonemap_algorithm="hable")
     result = chapters.publish_chapters(plan, config)
     assert (result.status, result.completed, result.total) == ("ready", 3, 3)
-    assert runner.call_args.kwargs["chapter_start_ms"] == 0
+    assert runner.call_args.kwargs["frame_args"].start_ms == 0
     assert runner.call_args.kwargs["active_timeout_s"] == 300
     runner.assert_called_once()
     expected_cause = "decoder_compatibility" if decoder_failure else "seek_timeout"
@@ -351,12 +351,12 @@ class TestTheAttemptAfterARecovery:
             seeks = []
 
             def factory(**options):
-                seeks.append(options["chapter_start_ms"])
+                seeks.append(options["frame_args"].start_ms)
 
                 def run(**_kwargs):
                     if diagnostics:
                         return -9, 0, "", diagnostics
-                    Image.new("RGB", (1280, 720)).save(options["chapter_output"], "JPEG")
+                    Image.new("RGB", (1280, 720)).save(options["frame_args"].output, "JPEG")
                     return 0, 0, "", []
 
                 return run

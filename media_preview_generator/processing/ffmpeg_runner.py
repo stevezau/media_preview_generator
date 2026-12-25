@@ -23,7 +23,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Protocol
 
 from loguru import logger
 
@@ -470,6 +470,20 @@ class _ManagedFfmpeg:
             threading.Thread(target=proc.wait, name=f"ffmpeg-reap-{proc.pid}", daemon=True).start()
 
 
+class FrameArgs(Protocol):
+    """The arguments of a run that writes one frame from one point of the video, in place of the thumbnail sequence."""
+
+    @property
+    def start_ms(self) -> int:
+        """Where the frame is read."""
+
+    def seek_args(self) -> list[str]:
+        """The arguments before ``-i``."""
+
+    def output_args(self, threads: int) -> list[str]:
+        """The arguments after the filter chain, the output file last. ``threads`` is the run's thread cap."""
+
+
 def create_ffmpeg_runner(
     *,
     video_file: str,
@@ -486,8 +500,7 @@ def create_ffmpeg_runner(
     base_scale: str,
     fps_filter: str,
     hdr10_zscale_chain: str,
-    chapter_start_ms: int | None = None,
-    chapter_output: str | None = None,
+    frame_args: FrameArgs | None = None,
     active_timeout_s: float | None = None,
     stderr_limit_bytes: int | None = None,
     line_limit_chars: int | None = None,
@@ -520,6 +533,7 @@ def create_ffmpeg_runner(
     prints more than that and keeps only the end of its stderr, plus the lines that decide its verdict.
     ``line_limit_chars`` cuts longer lines. ``save_stopped_run_log`` writes the failure log for a run stopped at a
     limit or by the stall watchdog too. All are off for previews, whose stderr the retry cascade reads whole.
+    ``frame_args`` makes each run grab that one frame; its thread cap holds on the CPU too.
     ``output_folder_info`` names the folder in the message for a refused write; the working folder when None.
     """
     # Set once FFmpeg refused the video for carrying its 3D layout twice (``h264_side_data_twice``).
@@ -646,7 +660,7 @@ def create_ffmpeg_runner(
         effective_ffmpeg_threads = (
             ffmpeg_threads_override if ffmpeg_threads_override is not None else config.ffmpeg_threads
         )
-        if (gpu is not None or chapter_start_ms is not None) and effective_ffmpeg_threads > 0:
+        if (gpu is not None or frame_args is not None) and effective_ffmpeg_threads > 0:
             args += [
                 "-threads",
                 str(effective_ffmpeg_threads),
@@ -820,10 +834,8 @@ def create_ffmpeg_runner(
             # The first video stream, the one ``h264_side_data_twice`` read the codec of. FFmpeg maps the largest one,
             # so a file with two real video streams of different codecs could be left as it was and fail again.
             args += ["-bsf:V:0", STRIP_H264_SEI_BSF]
-        # Chapter grabs reuse the managed process lifecycle but seek directly
-        # and stop after one frame rather than decoding an interval sequence.
-        if chapter_start_ms is not None:
-            args += ["-ss", f"{chapter_start_ms / 1000:.3f}"]
+        if frame_args is not None:
+            args += frame_args.seek_args()
         # Add input file and output options
         args += [
             "-i",
@@ -836,9 +848,10 @@ def create_ffmpeg_runner(
             "-vf",
             effective_vf,
         ]
-        if chapter_start_ms is not None:
-            args += ["-map", "0:V:0", "-frames:v", "1", "-threads:v", str(max(1, effective_ffmpeg_threads))]
-        args += [chapter_output or f"{output_folder}/img-%06d.jpg"]
+        if frame_args is not None:
+            args += frame_args.output_args(effective_ffmpeg_threads)
+        else:
+            args += [f"{output_folder}/img-%06d.jpg"]
         if last_command is not None:
             last_command[:] = args
 
@@ -953,16 +966,16 @@ def create_ffmpeg_runner(
             folder_info = output_folder_info
         # A chapter seek past the last video frame fails to open the encoder ("No filtered frames"). That is
         # not a crash: the chapter caller retries just before the end or reports the chapter itself.
-        chapter_without_frame = (
-            chapter_start_ms is not None
+        frame_missing = (
+            frame_args is not None
             and returncode != 0
             and any("No filtered frames" in line for line in ffmpeg_output_lines)
             and not any("File ended prematurely" in line for line in ffmpeg_output_lines)
         )
-        if chapter_without_frame and not stalled:
+        if frame_args is not None and frame_missing and not stalled:
             logger.info(
                 "No video frame at {:.3f}s in {} (exit code {}); the chapter step handles it.",
-                cast(int, chapter_start_ms) / 1000,
+                frame_args.start_ms / 1000,
                 video_file,
                 returncode,
             )
@@ -993,7 +1006,7 @@ def create_ffmpeg_runner(
             and not gpu_cant_decode
             and not gpu_lacks_decoder
             and not side_data_twice
-            and not chapter_without_frame
+            and not frame_missing
         ):
             exit_diagnosis = diagnose_ffmpeg_exit_code(returncode, ffmpeg_output_lines, output_folder)
             no_decoder = exit_diagnosis == "no_decoder"
@@ -1131,7 +1144,7 @@ def create_ffmpeg_runner(
 
         if side_data_twice:
             read_without_sei = True
-            if chapter_output is None:
+            if frame_args is None:
                 clean_output_images(output_folder)
             return _run_ffmpeg(
                 use_skip,

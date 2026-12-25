@@ -757,6 +757,20 @@ def _past_end_error(start_ms: int, source_duration_ms: float) -> ChapterPastEndE
     )
 
 
+@dataclass(frozen=True)
+class ChapterFrameArgs:
+    """FFmpeg's arguments for one chapter's image: seek to ``start_ms``, write one frame to ``output``."""
+
+    start_ms: int
+    output: str
+
+    def seek_args(self) -> list[str]:
+        return ["-ss", f"{self.start_ms / 1000:.3f}"]
+
+    def output_args(self, threads: int) -> list[str]:
+        return ["-map", "0:V:0", "-frames:v", "1", "-threads:v", str(max(1, threads)), self.output]
+
+
 def extract_chapter_frame(
     video_path: str,
     start_ms: int,
@@ -832,14 +846,13 @@ def extract_chapter_frame(
         base_scale=scale,
         fps_filter="null",
         hdr10_zscale_chain=tonemap,
-        chapter_output=str(output),
         active_timeout_s=_SEEK_TIME_LIMIT_S,
         stderr_limit_bytes=_SEEK_STDERR_LIMIT_BYTES,
         line_limit_chars=_SEEK_LINE_LIMIT_CHARS,
         save_stopped_run_log=True,
         output_folder_info=OutputFolder("the Plex config folder", lost="This chapter has no new image."),
     )
-    rc, _, _, stderr = runner_from(chapter_start_ms=start_ms)(use_skip=False)
+    rc, _, _, stderr = runner_from(frame_args=ChapterFrameArgs(start_ms, str(output)))(use_skip=False)
     _check_fatal_extraction(rc, stderr, start_ms)
     _check_folder_write(rc, stderr, output.parent)
     stderr_text = "\n".join(stderr).lower()
@@ -868,7 +881,7 @@ def extract_chapter_frame(
         if fallback_ms < start_ms:
             if cancel_check and cancel_check():
                 raise CancellationError("Chapter extraction cancelled")
-            rc, _, _, stderr = runner_from(chapter_start_ms=fallback_ms)(use_skip=False)
+            rc, _, _, stderr = runner_from(frame_args=ChapterFrameArgs(fallback_ms, str(output)))(use_skip=False)
             _check_fatal_extraction(rc, stderr, fallback_ms)
             _check_folder_write(rc, stderr, output.parent)
             stderr_text = "\n".join(stderr).lower()
