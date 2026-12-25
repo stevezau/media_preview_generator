@@ -514,19 +514,28 @@ def _row(
     return check
 
 
-def _section(checks: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Wrap Intro & Credits rows in their section; None when there is nothing to say."""
-    if not checks:
-        return None
+def _envelope(
+    checks: list[dict[str, Any]],
+    *,
+    section_id: str = SECTION_ID,
+    title: str = SECTION_TITLE,
+    docs_anchor: str = DOCS_ANCHOR,
+) -> dict[str, Any]:
+    """A section around its rows: ``ok`` when every row is, ``critical`` when a critical row fails."""
     failing_critical = any(c["ok"] is False and c["severity"] == CRITICAL for c in checks)
     return {
-        "id": SECTION_ID,
-        "title": SECTION_TITLE,
-        "docs_anchor": DOCS_ANCHOR,
+        "id": section_id,
+        "title": title,
+        "docs_anchor": docs_anchor,
         "ok": all(c["ok"] for c in checks),
         "severity": CRITICAL if failing_critical else RECOMMENDED,
         "checks": checks,
     }
+
+
+def _section(checks: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Wrap Intro & Credits rows in their section; None when there is nothing to say."""
+    return _envelope(checks) if checks else None
 
 
 def off_section() -> dict[str, Any]:
@@ -549,14 +558,7 @@ def off_section() -> dict[str, Any]:
         ),
         reason=OFF_REASON,
     )
-    return {
-        "id": SECTION_ID,
-        "title": SECTION_TITLE,
-        "docs_anchor": DOCS_ANCHOR,
-        "ok": True,
-        "severity": RECOMMENDED,
-        "checks": [row],
-    }
+    return _envelope([row])
 
 
 def agent_check(facts: MarkerFacts) -> dict[str, Any] | None:
@@ -1015,14 +1017,6 @@ def emby_plugin_section(facts: MarkerFacts, *, catalog_listed: bool | None = Non
     outdated = outdated_plugin_check(facts, vendor="emby", offer_update=can_install)
     if outdated is not None:
         checks.append(outdated)
-    failing_critical = any(c["ok"] is False and c["severity"] == CRITICAL for c in checks)
-    return {
-        "id": PLUGIN_SECTION_ID,
-        # The subheading the approved pack draws over these rows. Not the plugin's name: that is the first
-        # row's label, and the card would print it twice.
-        "title": "Plugin",
-        "docs_anchor": PLUGIN_DOCS_ANCHOR,
-        "ok": all(c["ok"] for c in checks),
-        "severity": CRITICAL if failing_critical else RECOMMENDED,
-        "checks": checks,
-    }
+    # The subheading the approved pack draws over these rows. Not the plugin's name: that is the first row's label,
+    # and the card would print it twice.
+    return _envelope(checks, section_id=PLUGIN_SECTION_ID, title="Plugin", docs_anchor=PLUGIN_DOCS_ANCHOR)
