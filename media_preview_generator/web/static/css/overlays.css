@@ -324,6 +324,13 @@ body.modal-open .toast-container { top: calc(var(--navbar-h) + 8px); bottom: aut
     .ov-tbar-search { flex-basis: 100%; width: 100%; }
 }
 
+/* ---- dropdown menus ---- */
+.dropdown-menu { --bs-dropdown-bg: var(--panel-2); --bs-dropdown-link-hover-bg: var(--inset); }
+html[data-bs-theme="dark"] .dropdown-menu { --bs-dropdown-border-color: rgba(255, 255, 255, 0.1); }
+html[data-bs-theme="dark"] .dropdown-menu .form-check-label { color: var(--bs-body-color); }
+.dropdown-item.active, .dropdown-item:active { background-color: var(--accent-soft) !important; color: var(--accent-text) !important; font-weight: 600; }
+.dropdown-item:hover, .dropdown-item:focus { background-color: var(--surface-2); color: var(--bs-body-color); }
+
 /* ---- navbar menus ---- */
 .navbar .dropdown-menu { background: var(--panel-2); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4); padding: 6px; }
 .navbar .dropdown-header { padding: 8px 10px 4px; color: var(--faint); font-size: 11px; font-weight: 600; }
@@ -344,11 +351,23 @@ body.modal-open .toast-container { top: calc(var(--navbar-h) + 8px); bottom: aut
 .navbar .nav-hover-menu > .nav-link.dropdown-toggle { cursor: pointer; }
 
 /* ---- notifications ---- */
-.notification-bell-wrapper .dropdown-menu.notification-dropdown { width: 380px; max-width: calc(100vw - 24px); padding: 0; }
+.notification-bell-wrapper { position: relative; }
+.notification-bell-wrapper .dropdown-menu.notification-dropdown { width: 380px; max-width: calc(100vw - 24px); max-height: 70vh; overflow-y: auto; margin-top: 0.4rem; padding: 0; border-radius: var(--radius-ctl); box-shadow: var(--shadow-2); }
 .notification-bell-wrapper .dropdown-menu.notification-dropdown:has(#notificationEmpty:not(.d-none)) { width: 320px; }
 .notification-head { padding: 12px 14px !important; }
+.notification-bell-wrapper .notification-head { background: var(--inset); }
+.notification-bell-wrapper .notification-head strong { text-transform: uppercase; letter-spacing: 0.08em; font-size: 11px; font-weight: 700; color: var(--bs-secondary-color); }
 .notification-count { padding: 0 8px; border-radius: 999px; background: var(--inset); color: var(--muted); font-size: 12px; font-weight: 600; }
-.notification-head #notificationResetBtn { font-size: 12px; }
+.notification-head #notificationResetBtn { color: var(--accent-text) !important; font-size: 12px; font-weight: 500; }
+.notification-head #notificationResetBtn:hover { text-decoration: underline !important; }
+.notification-bell-wrapper #notificationEmpty { padding: 2.25rem 1rem !important; color: var(--bs-secondary-color); }
+.notification-bell-wrapper .notification-entry { transition: background-color 0.15s ease; }
+.notification-bell-wrapper .notification-entry:hover { background-color: var(--bs-tertiary-bg); }
+.notification-bell-wrapper .notification-list .notification-entry:last-child { border-bottom: 0 !important; }
+.notification-bell-wrapper .notification-title { font-size: 14px; font-weight: 600; }
+.notification-bell-wrapper .notification-details code { word-break: break-word; }
+/* The sanitizer strips style="cursor:pointer" from a notification's HTML, so the cursor comes from here. */
+.notification-bell-wrapper .notification-details summary { cursor: pointer; }
 .notification-bell-wrapper .ov-nt { --tone: var(--run); --tone-soft: var(--run-soft); margin: 8px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--tone) 28%, transparent); border-radius: 10px; background: var(--tone-soft); }
 .notification-bell-wrapper .ov-nt-warning { --tone: var(--warn); --tone-soft: var(--warn-soft); }
 .notification-bell-wrapper .ov-nt-error { --tone: var(--bad); --tone-soft: var(--bad-soft); }
@@ -385,7 +404,6 @@ body.modal-open .toast-container { top: calc(var(--navbar-h) + 8px); bottom: aut
     .offcanvas-foot .nav-link { justify-content: center; min-height: 44px; border: 1px solid var(--line); }
     .offcanvas-foot form > #navLogoutBtn { width: 100%; }
 }
-.notification-bell-wrapper .dropdown-menu.notification-dropdown strong.notification-title { text-transform: none; letter-spacing: 0; font-size: 14px; font-weight: 600; color: var(--bs-body-color); }
 @media (max-width: 639.98px) {
     #logsModal .modal-footer .ov-sp { display: none; }
     #logsModal .job-details-facts > div:last-child:nth-child(odd) { grid-column: 1 / -1; }

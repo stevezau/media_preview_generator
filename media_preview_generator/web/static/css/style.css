@@ -417,11 +417,12 @@ a:focus-visible {
 nav.navbar.sticky-top {
     border-bottom: 1px solid var(--line) !important;
 }
+/* Both fills are opaque: the page scrolls under the pinned bar. */
 html[data-bs-theme="dark"] nav.navbar.sticky-top {
-    background-color: rgb(15, 15, 26) !important;
+    background-color: var(--plex-dark) !important;
 }
 html[data-bs-theme="light"] nav.navbar.sticky-top {
-    background-color: rgb(244, 246, 248);
+    background-color: #f4f6f8;
 }
 nav.navbar.sticky-top::after {
     content: "";
@@ -517,16 +518,17 @@ html[data-bs-theme="light"] .card {
     transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
 }
 
-html[data-bs-theme="dark"] .card-header,
-html[data-bs-theme="light"] .card-header {
+html[data-bs-theme] .card-header {
     background: transparent;
     border-bottom: 1px solid var(--line);
     padding: 0.85rem 1.1rem;
     font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 0;
-    text-transform: none;
+    font-weight: 500;
     color: var(--bs-secondary-color);
+}
+html[data-bs-theme="dark"] .card-header {
+    background: rgba(0, 0, 0, 0.2);
+    border-bottom-color: rgba(255, 255, 255, 0.1);
 }
 
 .card-header .bi {
@@ -755,17 +757,6 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
 
 body {
     min-height: 100vh;
-}
-
-/* The navbar flips with the page theme. Dark mode keeps the deep Plex
-   background; light mode uses Bootstrap's tertiary body surface for a
-   clean header bar. Brand mark stays Plex-orange in both themes. */
-html[data-bs-theme="dark"] .navbar {
-    background-color: var(--plex-dark) !important;
-}
-
-html[data-bs-theme="light"] .navbar {
-    background-color: var(--bs-tertiary-bg);
 }
 
 .navbar-brand {
@@ -1005,84 +996,6 @@ a:focus-visible > .sponsor-cup {
     background: var(--accent);
 }
 
-/* Notification bell dropdown in the top-right navbar. */
-.notification-bell-wrapper {
-    position: relative;
-}
-
-.notification-bell-wrapper .dropdown-menu.notification-dropdown {
-    width: 28rem;
-    max-width: 95vw;
-    max-height: 70vh;
-    overflow-y: auto;
-    border-radius: var(--radius-ctl);
-    box-shadow: var(--shadow-2);
-    margin-top: 0.4rem;
-}
-
-/* Polished header — uppercase tracked label, brand-orange "Reset" link
- * so it reads as a real action, not a faded utility. */
-.notification-bell-wrapper .dropdown-menu.notification-dropdown > .d-flex {
-    background: var(--inset);
-}
-.notification-bell-wrapper .dropdown-menu.notification-dropdown strong {
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    font-size: 0.72rem;
-    font-weight: 700;
-    color: var(--bs-secondary-color);
-}
-.notification-bell-wrapper #notificationResetBtn {
-    color: var(--accent-text) !important;
-    font-weight: 500;
-    font-size: 0.8rem;
-}
-.notification-bell-wrapper #notificationResetBtn:hover {
-    color: var(--accent-text) !important;
-    text-decoration: underline !important;
-}
-
-/* Empty state — lift the muted "No notifications." line so the dropdown
- * doesn't feel barren when there's nothing to show. */
-.notification-bell-wrapper #notificationEmpty {
-    padding: 2.25rem 1rem !important;
-    color: var(--bs-secondary-color);
-}
-
-.notification-bell-wrapper .notification-entry {
-    transition: background-color 0.15s ease;
-}
-
-.notification-bell-wrapper .notification-entry:hover {
-    background-color: var(--bs-tertiary-bg);
-}
-
-.notification-bell-wrapper .notification-entry .notification-details code {
-    word-break: break-word;
-}
-
-/* The notification card's "What changed" disclosure uses a <summary> tag.
-   Inline style="cursor:pointer;" gets stripped by sanitizeNotificationHtml
-   (no `style` attribute on the allow-list), so wire the cursor hint via a
-   class that *does* survive sanitization. */
-.notification-bell-wrapper .notification-details summary {
-    cursor: pointer;
-}
-
-.notification-bell-wrapper .notification-list .notification-entry:last-child {
-    border-bottom: 0 !important;
-}
-
-html[data-bs-theme="dark"] .card-header {
-    background-color: rgba(0, 0, 0, 0.2);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-    font-weight: 500;
-}
-
-html[data-bs-theme="light"] .card-header {
-    font-weight: 500;
-}
-
 /* Progress bars */
 .progress {
     height: 1.5rem;
@@ -1190,34 +1103,6 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
  * like an inline accordion instead of a popover detached from the row.
  * ────────────────────────────────────────────────────────────────────── */
 @media (max-width: 1199.98px) {
-    /* The navbar uses ``backdrop-filter: saturate(1.8) blur(14px)``
-     * for the frosted-glass look on desktop, but ``backdrop-filter``
-     * establishes a fixed-positioning containing block — meaning any
-     * ``position: fixed`` child (like our offcanvas drawer) gets
-     * clipped to the navbar's height instead of spanning the
-     * full viewport. Strip the filter on mobile so the offcanvas
-     * slides over the whole screen as it should. The visual loss is
-     * minimal because the drawer covers the navbar anyway. Without the
-     * blur the page scrolling under the pinned navbar would show through
-     * its translucent background, so it goes opaque here. */
-    nav.navbar.sticky-top {
-        backdrop-filter: none;
-        -webkit-backdrop-filter: none;
-    }
-    html[data-bs-theme="dark"] nav.navbar.sticky-top {
-        background-color: rgb(15, 15, 26) !important;
-    }
-    html[data-bs-theme="light"] nav.navbar.sticky-top {
-        background-color: #f4f6f8;
-    }
-
-    /* One row: only the brand and the hamburger are in flow here (the menu is the fixed drawer),
-     * so the brand shrinks and ellipsizes rather than pushing the hamburger onto a second row
-     * of a pinned bar. */
-    nav.navbar > .page-shell {
-        flex-wrap: nowrap;
-    }
-
     /* Hamburger toggle — opens the offcanvas drawer. Single ≡ glyph;
      * the ✕ close button lives inside the drawer header (where it has
      * room and reads as a proper dismiss). Tint the toggler in the
@@ -1349,7 +1234,6 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
     /* Tighter card padding on phones so the cards don't waste a third
        of the visible area on chrome. */
     .card-body { padding: 0.85rem; }
-    .card-header { padding: 0.7rem 0.9rem; }
 
     /* Page header collapses to a single column when the action group
        wraps below the title. */
@@ -1390,33 +1274,6 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
 .log-line-hidden { display: none; }
 .log-nav-btn { padding: 0.15rem 0.35rem; line-height: 1; font-size: 0.8rem; }
 .log-nav-btn:hover { opacity: 1 !important; }
-
-/* Dropdown menus (dark theme only — light mode uses Bootstrap defaults) */
-html[data-bs-theme="dark"] .dropdown-menu {
-    background-color: var(--panel-2);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-/* Dropdown items — Bootstrap defaults the .active state to bright blue
- * (#0d6efd) with white text, which spikes against the calm light theme
- * and clashes with brand orange. Use the same orange-tint pattern as
- * .nav-link.active for consistency: soft orange bg + brand orange text.
- * Dark mode keeps the same pattern (same vars). */
-.dropdown-item.active,
-.dropdown-item:active {
-    background-color: var(--accent-soft) !important;
-    color: var(--accent-text) !important;
-    font-weight: 600;
-}
-.dropdown-item:hover,
-.dropdown-item:focus {
-    background-color: var(--surface-2);
-    color: var(--bs-body-color);
-}
-
-html[data-bs-theme="dark"] .dropdown-menu .form-check-label {
-    color: var(--bs-body-color);
-}
 
 /* ──────────────────────────────────────────────────────────────────────
  * Jobs table — compact row layout with breathing space at the
@@ -1689,20 +1546,6 @@ html[data-bs-theme="light"] #notificationBellBadge {
     box-shadow: 0 0 0 2px #fff;
 }
 
-/* Shared dropdown surface: Tools, Help and Notifications menus match. */
-.navbar .dropdown-menu {
-    border: 1px solid var(--line);
-    border-radius: var(--radius-ctl);
-}
-.navbar .dropdown-item:hover,
-.navbar .dropdown-item:focus-visible {
-    background-color: var(--inset);
-}
-.navbar .dropdown-item.active {
-    background-color: var(--accent-soft);
-    color: var(--accent-text);
-}
-
 main {
     padding-bottom: 2rem;
 }
@@ -1796,7 +1639,6 @@ html[data-bs-theme="dark"] .badge.bg-danger { background-color: var(--bad-soft) 
 html[data-bs-theme="dark"] .badge.bg-secondary { background-color: var(--inset) !important; color: var(--muted) !important; }
 
 /* Menus, offcanvas, modals and tooltips are one navy family one step above the card. */
-.dropdown-menu { --bs-dropdown-bg: var(--panel-2); --bs-dropdown-link-hover-bg: var(--inset); }
 .offcanvas { --bs-offcanvas-bg: var(--panel-2); }
 html[data-bs-theme="dark"] .table > thead > tr > th,
 html[data-bs-theme="dark"] .table thead th { background-color: var(--inset); }
@@ -1825,7 +1667,6 @@ html[data-bs-theme="light"] .tooltip-inner { border-color: transparent; }
 
 /* Light theme glare and hairlines */
 html[data-bs-theme="light"] .table { --bs-table-border-color: var(--line); }
-html[data-bs-theme="light"] .card-header { border-bottom-color: var(--line); }
 
 /* Dashboard bars draw no stripes, so the stripe keyframe would only burn an infinite animation. The indeterminate
  * worker bar keeps its own slide. */
