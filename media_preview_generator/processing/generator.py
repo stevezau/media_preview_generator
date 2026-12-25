@@ -47,14 +47,13 @@ from typing import Any, NamedTuple, Protocol
 
 from loguru import logger
 
-from .. import utils
+from .. import bounded_process, utils
 from ..config import Config
 from ..display_rotation import display_matrix, rotation_filter
 from ..markers.probe import (
     FFPROBE_REAPER,
     ProbeError,
     ffprobe_path_for,
-    kill_and_collect,
     last_video_time_s,
 )
 from ..media_length import is_cut_short
@@ -1619,8 +1618,7 @@ def _ffprobe_output(
 ) -> str | None:
     """What ffprobe prints about a file, or None when it can't say; never held up much past ``timeout_s``.
 
-    ffprobe stuck in a read on a stalled mount can't be killed until that read returns, and ``subprocess.run`` waits
-    for it without a limit. Such a one is left to a reaper thread, so the worker goes on. Unlike the calls in
+    One stuck in a read on a stalled mount is left to a reaper thread (:func:`~media_preview_generator.bounded_process.run_bounded`). Unlike the calls in
     ``markers.probe`` this starts one however many are stuck: their caller can put a file off, but a preview made
     without its answer lies on its side or has the wrong colors.
 
@@ -1635,35 +1633,27 @@ def _ffprobe_output(
         Its standard output, or None when it is missing, failed or timed out.
     """
     # Every caller has an answer for "ffprobe can't say", so no failure to start or read it may fail the file.
-    cant_run = "{}: ffprobe could not run for '{}': {}: {}"
     try:
-        proc = subprocess.Popen(
+        result = bounded_process.run_bounded(
             [ffprobe_path_for(ffmpeg_path), "-v", "error", *args, video_file],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            timeout=timeout_s,
+            reaper_name=FFPROBE_REAPER,
+            what=f"ffprobe reading {os.path.basename(video_file)}",
             text=True,
             encoding="utf-8",
             errors="replace",
         )
-    except Exception as exc:
-        logger.debug(cant_run, what_for, video_file, type(exc).__name__, exc)
-        return None
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
-        kill_and_collect(proc, what=f"ffprobe reading {os.path.basename(video_file)}", reaper_name=FFPROBE_REAPER)
         logger.debug("{}: ffprobe timed out after {}s for '{}'", what_for, timeout_s, video_file)
         return None
     except Exception as exc:
-        proc.kill()
-        logger.debug(cant_run, what_for, video_file, type(exc).__name__, exc)
+        logger.debug("{}: ffprobe could not run for '{}': {}: {}", what_for, video_file, type(exc).__name__, exc)
         return None
-    if proc.returncode != 0:
-        logger.debug(
-            "{}: ffprobe exited {} for '{}': {}", what_for, proc.returncode, video_file, (stderr or "").strip()[:200]
-        )
+    if result.returncode != 0:
+        said = (result.stderr or "").strip()[:200]
+        logger.debug("{}: ffprobe exited {} for '{}': {}", what_for, result.returncode, video_file, said)
         return None
-    return stdout
+    return result.stdout
 
 
 def _probe_video_end_seconds(

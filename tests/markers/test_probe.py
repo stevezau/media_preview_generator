@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator import bounded_process
 from media_preview_generator.markers import probe
 from media_preview_generator.markers.probe import (
     IMPLAUSIBLE_LENGTH_MS,
@@ -383,7 +384,7 @@ def test_a_timeout_kills_ffprobe_and_is_a_probe_timeout():
             probe_media("/m/a.mkv", ffprobe="ffprobe")
     proc.kill.assert_called_once_with()
     # Collected with a bounded wait, never subprocess.run's unbounded one.
-    assert proc.communicate.call_args.kwargs == {"timeout": probe.KILL_WAIT_S}
+    assert proc.communicate.call_args.kwargs == {"timeout": bounded_process.KILL_WAIT_S}
 
 
 def test_a_byte_that_isnt_utf_8_in_ffprobes_message_is_still_a_probe_error(tmp_path):
@@ -399,7 +400,7 @@ def test_a_byte_that_isnt_utf_8_in_ffprobes_message_is_still_a_probe_error(tmp_p
 def test_a_stalled_ffprobe_never_holds_its_caller(tmp_path, monkeypatch, holds_output):
     # A read stalled on a hard network mount leaves ffprobe unkillable and its pipes open for as long as the stall
     # lasts; here a process in a session of its own keeps them open after ffprobe is killed, the same shape.
-    monkeypatch.setattr(probe, "KILL_WAIT_S", 0.2)
+    monkeypatch.setattr(bounded_process, "KILL_WAIT_S", 0.2)
     pid_file = tmp_path / "holder.pid"
     holder = f'setsid sleep 60 &\necho $! > "{pid_file}"\n' if holds_output else ""
     script = tmp_path / "ffprobe"
@@ -565,7 +566,7 @@ class _Proc:
 def test_a_process_that_exits_when_killed_is_collected_here(loguru_caplog):
     proc = _Proc(released=True)
     assert kill_and_collect(proc, what="ffprobe reading a.mkv", reaper_name="test-reaper") is True
-    assert proc.killed and proc.waits == [probe.KILL_WAIT_S]
+    assert proc.killed and proc.waits == [bounded_process.KILL_WAIT_S]
     assert probe.stuck_processes("test-reaper") == 0  # never counted: nothing was handed on
     assert "still holds its output" not in loguru_caplog.text
 
@@ -595,7 +596,7 @@ def test_a_reaper_that_cant_start_leaves_nothing_counted(loguru_caplog, monkeypa
     def no_thread(*args, **kwargs):
         raise RuntimeError("can't start new thread")
 
-    monkeypatch.setattr(probe.threading.Thread, "start", no_thread)
+    monkeypatch.setattr(bounded_process.threading.Thread, "start", no_thread)
     proc = _Proc(released=False)
     assert kill_and_collect(proc, what="ffprobe reading a.mkv", reaper_name="test-reaper", wait_s=0.05) is False
     assert probe.stuck_processes("test-reaper") == 0
@@ -605,7 +606,7 @@ def test_a_reaper_that_cant_start_leaves_nothing_counted(loguru_caplog, monkeypa
 def test_two_stuck_ffprobes_keep_a_third_from_starting(monkeypatch):
     # A mount that answers stat but not reads: each timed-out ffprobe hands its caller back and stays stuck. Without a
     # limit every caller (a check thread per file, a season member, a worker's start-time probe) would leave another.
-    monkeypatch.setattr(probe, "KILL_WAIT_S", 0.05)
+    monkeypatch.setattr(bounded_process, "KILL_WAIT_S", 0.05)
     started: list[_Proc] = []
 
     def popen(*args, **kwargs):
@@ -734,15 +735,15 @@ class TestVideoPackets:
             with pytest.raises(ProbeTimeoutError, match=r"^ffprobe didn't answer within 30 s "):
                 video_packets("/m/a.mkv", ffprobe="ffprobe", packets=24, timeout_s=30.0)
         proc.kill.assert_called_once_with()
-        assert proc.communicate.call_args.kwargs == {"timeout": probe.KILL_WAIT_S}
+        assert proc.communicate.call_args.kwargs == {"timeout": bounded_process.KILL_WAIT_S}
 
     def test_none_is_started_while_earlier_ffprobes_are_stuck(self, monkeypatch):
         # The same cap as the duration probe's: they share the count of ffprobes left stuck on a stalled mount.
-        monkeypatch.setitem(probe._stuck, probe.FFPROBE_REAPER, probe.MAX_STUCK_FFPROBES)
+        monkeypatch.setitem(bounded_process._stuck, probe.FFPROBE_REAPER, probe.MAX_STUCK_FFPROBES)
         with patch(RUN) as run:
             with pytest.raises(ProbeStalledError, match="Not reading /m/a.mkv: 2 earlier ffprobes are still stuck"):
                 video_packets("/m/a.mkv", ffprobe="ffprobe", packets=24)
-            monkeypatch.setitem(probe._stuck, probe.FFPROBE_REAPER, 0)
+            monkeypatch.setitem(bounded_process._stuck, probe.FFPROBE_REAPER, 0)
         run.assert_not_called()
 
 

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 from loguru import logger
 
-from .. import utils
+from .. import bounded_process, utils
 from ..utils import is_node_mode, scratch_dir
 from .enumeration import _NVIDIA_CONTROL_NODE, _is_wsl2
 from .ffmpeg_capabilities import (
@@ -440,9 +440,8 @@ def _run_vulkan_probe(
         f" with env overrides {env_overrides}" if env_overrides else "",
     )
     try:
-        result = subprocess.run(
+        result = bounded_process.run_bounded(
             cmd,
-            capture_output=True,
             text=True,
             # The loader's trace holds file and driver names in any encoding.
             encoding="utf-8",

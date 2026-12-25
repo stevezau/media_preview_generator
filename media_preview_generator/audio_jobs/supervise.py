@@ -16,8 +16,8 @@ from typing import IO
 
 from loguru import logger
 
+from ..bounded_process import count_stuck, kill_and_collect, stuck_processes
 from ..markers.freeze import Freeze
-from ..markers.probe import _count_stuck, kill_and_collect, stuck_processes
 from ..utils import dies_with_caller, niced
 
 MIN_TIMEOUT_S = 600.0
@@ -105,7 +105,12 @@ def run(
     run_args, preexec = dies_with_caller(niced(args, nice_level))
     try:
         proc = subprocess.Popen(
-            run_args, stdout=stdout, stderr=subprocess.PIPE, start_new_session=True, preexec_fn=preexec
+            run_args,
+            stdin=subprocess.DEVNULL,  # FFmpeg reads keys from it, and a stray "q" ends the run early
+            stdout=stdout,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            preexec_fn=preexec,
         )
     except OSError as exc:
         raise analysis.failed(f"{analysis.start_failure} {name}: {exc.strerror or type(exc).__name__}") from exc
@@ -165,16 +170,16 @@ def _join(threads: list[threading.Thread], wait_s: float) -> bool:
 def _reap_without_reading(proc: subprocess.Popen, what: str, reaper: str) -> None:
     """Collect a killed process in the background with ``wait()``: the readers already own its pipes."""
     logger.warning("{} still holds its output after being stopped; leaving it to finish on its own", what)
-    _count_stuck(reaper, 1)
+    count_stuck(reaper, 1)
 
     def reap() -> None:
         try:
             proc.wait()
         finally:
-            _count_stuck(reaper, -1)
+            count_stuck(reaper, -1)
 
     try:
         threading.Thread(target=reap, daemon=True, name=reaper).start()
     except RuntimeError as exc:
-        _count_stuck(reaper, -1)
+        count_stuck(reaper, -1)
         logger.warning("Couldn't start a thread to collect {}: {}", what, exc)

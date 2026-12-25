@@ -13,6 +13,7 @@ import subprocess
 
 from loguru import logger
 
+from .. import bounded_process
 from ..utils import gpu_settings_hint
 from .pci import drm_pci_bus_id
 from .vaapi_probe import _format_driver_label
@@ -79,9 +80,8 @@ def _get_apple_gpu_name() -> str:
 
     """
     try:
-        result = subprocess.run(
+        result = bounded_process.run_bounded(
             ["system_profiler", "SPDisplaysDataType"],
-            capture_output=True,
             text=True,
             timeout=5,
         )
@@ -241,9 +241,8 @@ def _enumerate_nvidia_gpus_via_smi() -> list[dict[str, str]]:
 
     """
     try:
-        result = subprocess.run(
+        result = bounded_process.run_bounded(
             ["nvidia-smi", "--query-gpu=index,name,uuid", "--format=csv,noheader"],
-            capture_output=True,
             text=True,
             timeout=5,
         )
@@ -314,7 +313,7 @@ def _detect_gpu_type_from_lspci() -> str:
 
     """
     try:
-        result = subprocess.run(["lspci"], capture_output=True, text=True, timeout=5)
+        result = bounded_process.run_bounded(["lspci"], text=True, timeout=5)
         if result.returncode != 0:
             logger.debug("lspci command failed with return code: {}", result.returncode)
             if result.stderr:
@@ -429,7 +428,7 @@ def _parse_lspci_gpu_name(gpu_type: str) -> str:
     """
     vendor_name = _LSPCI_VENDOR_NAMES.get(gpu_type)
     try:
-        result = subprocess.run(["lspci"], capture_output=True, text=True, timeout=5)
+        result = bounded_process.run_bounded(["lspci"], text=True, timeout=5)
         if vendor_name and result.returncode == 0:
             for line in result.stdout.splitlines():
                 device = _lspci_device(line)
@@ -460,7 +459,7 @@ def _get_lspci_device_name_for_pci_address(pci_address: str) -> str | None:
 
     try:
         # Use -s to query exactly one device. This prevents incorrect names when multiple GPUs exist.
-        result = subprocess.run(["lspci", "-s", pci_address], capture_output=True, text=True, timeout=5)
+        result = bounded_process.run_bounded(["lspci", "-s", pci_address], text=True, timeout=5)
         if result.returncode != 0 or not result.stdout.strip():
             return None
 
@@ -488,9 +487,8 @@ def get_gpu_name(gpu_type: str, gpu_device: str) -> str:
     try:
         if gpu_type == "NVIDIA":
             # Use nvidia-smi to get GPU name
-            result = subprocess.run(
+            result = bounded_process.run_bounded(
                 ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader,nounits"],
-                capture_output=True,
                 text=True,
                 timeout=5,
             )

@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from loguru import logger
 
+from media_preview_generator import bounded_process
 from media_preview_generator.gpu import ffmpeg_capabilities
 from media_preview_generator.gpu.ffmpeg_capabilities import (
     _reset_tonemap_cuda_dovi_cache,
@@ -67,7 +68,7 @@ class TestFFmpegHasTonemapCudaDovi:
     def test_answer_when_ffmpeg_prints(self, returncode: int, stdout: str | None, expected: bool) -> None:
         with (
             patch.object(ffmpeg_capabilities, "ffmpeg_binary", return_value="/usr/lib/jellyfin-ffmpeg/ffmpeg"),
-            patch.object(ffmpeg_capabilities.subprocess, "run") as run,
+            patch.object(bounded_process, "run_bounded") as run,
         ):
             run.return_value = MagicMock(returncode=returncode, stdout=stdout)
             assert ffmpeg_has_tonemap_cuda_dovi() is expected
@@ -81,7 +82,7 @@ class TestFFmpegHasTonemapCudaDovi:
         ids=["missing", "timeout", "oserror"],
     )
     def test_not_available_and_warned_when_ffmpeg_cant_run(self, error: Exception, logs) -> None:
-        with patch.object(ffmpeg_capabilities.subprocess, "run", side_effect=error):
+        with patch.object(bounded_process, "run_bounded", side_effect=error):
             assert ffmpeg_has_tonemap_cuda_dovi() is False
 
         warnings = [m for level, m in logs if level == "WARNING"]
@@ -89,7 +90,7 @@ class TestFFmpegHasTonemapCudaDovi:
         assert warnings[0].startswith("Couldn't check whether FFmpeg has CUDA tone mapping for Dolby Vision")
 
     def test_not_available_and_warned_when_ffmpeg_exits_nonzero(self, logs) -> None:
-        with patch.object(ffmpeg_capabilities.subprocess, "run") as run:
+        with patch.object(bounded_process, "run_bounded") as run:
             run.return_value = MagicMock(returncode=1, stdout=JELLYFIN_HELP)
             assert ffmpeg_has_tonemap_cuda_dovi() is False
 
@@ -97,7 +98,7 @@ class TestFFmpegHasTonemapCudaDovi:
 
     @pytest.mark.parametrize("stdout", [JELLYFIN_HELP, UNKNOWN_FILTER], ids=["present", "absent"])
     def test_probes_once_when_called_again(self, stdout: str) -> None:
-        with patch.object(ffmpeg_capabilities.subprocess, "run") as run:
+        with patch.object(bounded_process, "run_bounded") as run:
             run.return_value = MagicMock(returncode=0, stdout=stdout)
             answers = {ffmpeg_has_tonemap_cuda_dovi() for _ in range(3)}
 
@@ -114,7 +115,7 @@ class TestFFmpegHasTonemapCudaDovi:
         ids=["missing", "timeout", "nonzero_exit"],
     )
     def test_failed_probe_is_not_cached_and_a_later_answer_is(self, failure: dict) -> None:
-        with patch.object(ffmpeg_capabilities.subprocess, "run", **failure) as run:
+        with patch.object(bounded_process, "run_bounded", **failure) as run:
             assert ffmpeg_has_tonemap_cuda_dovi() is False
             assert ffmpeg_has_tonemap_cuda_dovi() is False
             assert run.call_count == 2
@@ -145,7 +146,7 @@ class TestFFmpegHasTonemapVideotoolboxDovi:
     def test_asks_ffmpeg_about_the_videotoolbox_filter(self, stdout: str, expected: bool) -> None:
         with (
             patch.object(ffmpeg_capabilities, "ffmpeg_binary", return_value="/opt/ffmpeg/ffmpeg"),
-            patch.object(ffmpeg_capabilities.subprocess, "run") as run,
+            patch.object(bounded_process, "run_bounded") as run,
         ):
             run.return_value = MagicMock(returncode=0, stdout=stdout)
             assert ffmpeg_has_tonemap_videotoolbox_dovi() is expected
@@ -155,7 +156,7 @@ class TestFFmpegHasTonemapVideotoolboxDovi:
         assert run.call_args.args[0] == ["/opt/ffmpeg/ffmpeg", "-hide_banner", "-h", "filter=tonemap_videotoolbox"]
 
     def test_failed_probe_warns_and_is_asked_again(self, logs) -> None:
-        with patch.object(ffmpeg_capabilities.subprocess, "run", side_effect=FileNotFoundError("ffmpeg")) as run:
+        with patch.object(bounded_process, "run_bounded", side_effect=FileNotFoundError("ffmpeg")) as run:
             assert ffmpeg_has_tonemap_videotoolbox_dovi() is False
             run.side_effect = None
             run.return_value = MagicMock(returncode=0, stdout=VIDEOTOOLBOX_HELP)
@@ -171,7 +172,7 @@ class TestFFmpegHasTonemapVideotoolboxDovi:
         def help_text(argv: list[str], **_: object) -> MagicMock:
             return MagicMock(returncode=0, stdout=VIDEOTOOLBOX_HELP if argv[-1].endswith("videotoolbox") else "")
 
-        with patch.object(ffmpeg_capabilities.subprocess, "run", side_effect=help_text) as run:
+        with patch.object(bounded_process, "run_bounded", side_effect=help_text) as run:
             assert ffmpeg_has_tonemap_videotoolbox_dovi() is True
             assert ffmpeg_has_tonemap_cuda_dovi() is False
             assert ffmpeg_has_tonemap_videotoolbox_dovi() is True
@@ -198,7 +199,7 @@ def test_callers_arriving_together_wait_for_one_probe(probe, help_text: str) -> 
         together.wait(5)
         answers.append(probe())
 
-    with patch.object(ffmpeg_capabilities.subprocess, "run", side_effect=slow_ffmpeg) as run:
+    with patch.object(bounded_process, "run_bounded", side_effect=slow_ffmpeg) as run:
         threads = [threading.Thread(target=ask) for _ in range(callers)]
         for thread in threads:
             thread.start()
@@ -240,7 +241,7 @@ class TestLogNvidiaDv5Path:
         ids=["cuda", "libplacebo"],
     )
     def test_logs_the_path_once_when_an_nvidia_gpu_exists(self, stdout, says, logs) -> None:
-        with patch.object(ffmpeg_capabilities.subprocess, "run", return_value=MagicMock(returncode=0, stdout=stdout)):
+        with patch.object(bounded_process, "run_bounded", return_value=MagicMock(returncode=0, stdout=stdout)):
             log_nvidia_dv5_path([self.INTEL, self.NVIDIA])
             log_nvidia_dv5_path([self.NVIDIA])
 
@@ -249,13 +250,13 @@ class TestLogNvidiaDv5Path:
         assert says in info[0]
 
     def test_says_nothing_and_probes_nothing_without_nvidia(self, logs) -> None:
-        with patch.object(ffmpeg_capabilities.subprocess, "run") as run:
+        with patch.object(bounded_process, "run_bounded") as run:
             log_nvidia_dv5_path([self.INTEL])
         run.assert_not_called()
         assert self._info(logs) == []
 
     def test_logs_again_after_a_probe_that_couldnt_answer(self, logs) -> None:
-        with patch.object(ffmpeg_capabilities.subprocess, "run", side_effect=FileNotFoundError("ffmpeg")) as run:
+        with patch.object(bounded_process, "run_bounded", side_effect=FileNotFoundError("ffmpeg")) as run:
             log_nvidia_dv5_path([self.NVIDIA])
             run.side_effect = None
             run.return_value = MagicMock(returncode=0, stdout=JELLYFIN_HELP)
@@ -282,7 +283,7 @@ class TestAskingFfmpegItsVersion:
     )
     def test_reads_the_version_without_warning(self, monkeypatch, loguru_caplog, line, version):
         monkeypatch.setattr(
-            ffmpeg_capabilities.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, line + "\n", "")
+            bounded_process, "run_bounded", lambda *a, **k: subprocess.CompletedProcess([], 0, line + "\n", "")
         )
 
         assert ffmpeg_capabilities._get_ffmpeg_version() == version
@@ -301,7 +302,7 @@ class TestAskingFfmpegItsVersion:
                 raise answer
             return answer
 
-        monkeypatch.setattr(ffmpeg_capabilities.subprocess, "run", run)
+        monkeypatch.setattr(bounded_process, "run_bounded", run)
 
         assert ffmpeg_capabilities._check_ffmpeg_version() is True
         (warning,) = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]

@@ -14,6 +14,7 @@ import subprocess
 
 from loguru import logger
 
+from .. import bounded_process
 from ..utils import gpu_details_hint, gpu_settings_hint, is_macos
 from .enumeration import (
     _NVIDIA_CONTROL_NODE,
@@ -229,7 +230,7 @@ def _test_hwaccel_functionality(
         ]
 
         logger.debug("Testing {} functionality: {}", hwaccel, " ".join(cmd))
-        result = subprocess.run(cmd, capture_output=True, timeout=20)
+        result = bounded_process.run_bounded(cmd, timeout=20)
 
         # FFmpeg returns 0 for success, 141 for SIGPIPE (which is OK for our test)
         if result.returncode in [0, 141]:

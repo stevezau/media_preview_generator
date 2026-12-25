@@ -149,7 +149,7 @@ class TestProbeLogs:
 
         with (
             patch("media_preview_generator.gpu.vulkan_probe._is_hwaccel_available", return_value=True),
-            patch("media_preview_generator.gpu.vulkan_probe.subprocess.run", side_effect=error),
+            patch("media_preview_generator.bounded_process.run_bounded", side_effect=error),
         ):
             get_vulkan_device_info()
 
@@ -320,7 +320,7 @@ def _all_strategies_failed_line(caplog: pytest.LogCaptureFixture) -> str:
     no_device = MagicMock(returncode=0, stderr="[Vulkan Loader] No ICDs found\n")
     with (
         patch("media_preview_generator.gpu.vulkan_probe._is_hwaccel_available", return_value=True),
-        patch("media_preview_generator.gpu.vulkan_probe.subprocess.run", return_value=no_device),
+        patch("media_preview_generator.bounded_process.run_bounded", return_value=no_device),
         patch("media_preview_generator.gpu.vulkan_probe._find_nvidia_icd_json", return_value=None),
         patch("media_preview_generator.gpu.vulkan_probe._find_nvidia_egl_vendor_json", return_value=None),
         patch("media_preview_generator.gpu.vulkan_probe._find_libegl_nvidia", return_value=None),

@@ -33,6 +33,25 @@ def _running(pid: int) -> bool:
         return False
 
 
+def test_ffmpeg_doesnt_read_the_apps_terminal(tmp_path):
+    """FFmpeg takes a ``q`` on stdin as a request to stop."""
+    script = tmp_path / "ffmpeg"
+    script.write_text(f"#!/bin/sh\nreadlink /proc/self/fd/0 > {tmp_path}/stdin\nexit 1\n")
+    script.chmod(0o755)
+    saved = os.dup(0)
+    read_end, write_end = os.pipe()  # the test runner's own stdin may already be /dev/null
+    try:
+        os.dup2(read_end, 0)
+        with pytest.raises(analyze.LoudnessError):
+            analyze.run(str(script), "/m/a.mkv", 1, duration_ms=None, nice_level=0)
+    finally:
+        os.dup2(saved, 0)
+        for fd in (saved, read_end, write_end):
+            os.close(fd)
+
+    assert (tmp_path / "stdin").read_text().strip() == "/dev/null"
+
+
 def test_a_cancel_kills_ffmpegs_whole_process_group(monkeypatch, tmp_path):
     body = f"sleep 30 >/dev/null 2>&1 &\necho $! > {tmp_path}/pid\nmv {tmp_path}/pid {tmp_path}/child\nexec sleep 30"
 
