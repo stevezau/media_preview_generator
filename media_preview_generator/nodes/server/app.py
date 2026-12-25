@@ -22,9 +22,9 @@ from .. import protocol
 from ..protocol import OpFn
 from . import access, identity, nodelog, tasks
 
-# Task specs and access checks are a path, a few mapping rows and small params: kilobytes. Anything larger is
-# refused before it is parsed.
-MAX_BODY_BYTES = 2 * 1024 * 1024
+# The app's largest requests are tens of KB (a Test access batch with its mapping rows, a film's chapter rows).
+# waitress (``wsgi``) and Flask both refuse a larger body before anything is parsed.
+MAX_REQUEST_BODY_BYTES = 512 * 1024
 ACCESS_CHECK_MAX_FILES = 200
 LOG_DEFAULT_LINES = 200
 # How much of a protocol header that isn't this node's the refusal repeats back.
@@ -63,7 +63,7 @@ class NodeServerState:
             self.worker_info.stop()
 
 
-def _env_from_files(environ: MutableMapping[str, str] | None = None) -> None:
+def env_from_files(environ: MutableMapping[str, str] | None = None) -> None:
     """Set each ``FILE__<NAME>`` variable's ``<NAME>`` to the contents of the file it names (a Docker secret).
 
     The main image's s6 init would do this, but the image keeps the container's own environment (``S6_KEEP_ENV``), so
@@ -193,7 +193,7 @@ def create_node_app(
             node.json, the worker role without a temp folder it can make, or the Plex database role without
             ``PLEX_CONFIG_DIR``.
     """
-    _env_from_files()
+    env_from_files()
     chosen_roles = _resolve_roles(roles)
     worker = protocol.ROLE_WORKER in chosen_roles
     # Each role's needs are settled before the identity, so a node that can't start hasn't spent the one-time notice of
@@ -214,7 +214,7 @@ def create_node_app(
 
     # static_folder=None: a node serves its API only; Flask's default would add /static/<path:filename>.
     app = Flask(__name__, static_folder=None)
-    app.config["MAX_CONTENT_LENGTH"] = MAX_BODY_BYTES
+    app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BODY_BYTES
     app.json.sort_keys = False  # type: ignore[attr-defined]  # DefaultJSONProvider has it; the base class does not
 
     log_buffer = nodelog.install()

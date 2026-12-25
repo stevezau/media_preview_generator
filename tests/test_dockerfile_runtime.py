@@ -188,12 +188,12 @@ _PORT_SETTINGS = ("FILE__NODE_PORT", "NODE_PORT", "FILE__AGENT_PORT", "AGENT_POR
 def _node_listens_on(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> int | None:
     """The port the node's own server picks with ``env``: its FILE__ files first, then its port settings."""
     from media_preview_generator.nodes.server import wsgi
-    from media_preview_generator.nodes.server.app import _env_from_files
+    from media_preview_generator.nodes.server.app import env_from_files
 
     for name in _NODE_ADDRESS_SETTINGS:
         monkeypatch.delenv(name, raising=False)
     node_env = dict(env)
-    _env_from_files(node_env)
+    env_from_files(node_env)
     for name, value in node_env.items():
         monkeypatch.setenv(name, value)
     return wsgi._port(wsgi._parse([]).port)
