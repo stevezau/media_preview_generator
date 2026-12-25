@@ -425,6 +425,7 @@ class TestEveryPossibleReplyFollowsTheWritingRules:
         assert not [s for s in sentences if "—" in s or "–" in s]
 
 
+@pytest.mark.docs
 class TestDocsPages:
     def test_the_fixed_page_list_matches_the_docs_folder(self):
         found = set()

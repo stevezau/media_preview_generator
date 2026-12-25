@@ -10,7 +10,7 @@ import pytest
 from tests.docs_toolchain import DOCS_DIR, run_bundle
 from tests.test_docs_site import site  # noqa: F401
 
-pytestmark = pytest.mark.tooling
+pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 
 
 def _analytics_state(root: Path) -> dict[str, bool]:

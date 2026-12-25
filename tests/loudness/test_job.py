@@ -216,6 +216,7 @@ def test_an_extras_refusal_from_a_plex_database_node_keeps_its_type():
     assert type(error) is NotAnalysedError and (error.plex_type, str(error)) == (PLEX_TYPE_EXTRA, str(sent))
 
 
+@pytest.mark.docs
 def test_every_outcome_a_job_records_is_in_the_references_table():
     # A script keyed on docs/reference.md's "File outcomes" table needs a meaning for every value a job can record.
     reference = Path(job.__file__).resolve().parents[2] / "docs" / "reference.md"

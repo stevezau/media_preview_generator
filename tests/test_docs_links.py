@@ -21,7 +21,7 @@ from scripts.generate_llms_full import published_sources
 # `site` requests it; the per-line noqa silences the "redefinition" warning.
 from tests.test_docs_site import site  # noqa: F401
 
-pytestmark = pytest.mark.tooling
+pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 
 REPO = Path(__file__).resolve().parent.parent
 DOCS = REPO / "docs"

@@ -112,6 +112,7 @@ class TestNodeWorkflows:
         assert [f for f in node_module_files() if not _watched(f, filters)] == []
 
 
+@pytest.mark.docs
 class TestDocsWorkflows:
     def test_docs_check_watches_only_pushes_ci_skips(self) -> None:
         # ci.yml runs the docs tests (typecheck + tooling) on every other push to dev; docs-check covering those too

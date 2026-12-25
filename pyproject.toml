@@ -141,6 +141,7 @@ python_functions = ["test_*"]
 tmp_path_retention_count = 1
 markers = [
     "integration: marks tests as integration tests",
+    "docs: reads docs/ or a top-level Markdown file; docs-check.yml runs these (-m docs) on the pushes ci.yml skips",
     "real_plex_server: tests that require a live Plex server (opt out of the global Plex mock)",
     "real_gpu_detection: tests that require real GPU detection (opt out of the global GPU mock)",
     "gpu: marks tests that require GPU hardware",

@@ -300,6 +300,7 @@ def test_replaced_source_keeps_its_native_item_mark_and_streams(db, tmp_path):  
     conn.close()
 
 
+@pytest.mark.docs
 def test_the_documented_command_uses_the_interpreter_the_images_ship():
     """The app image (Alpine, linuxserver/ffmpeg) has ``python3`` and no ``python``: ``docker exec ... python`` fails
     with "executable file not found" exactly when someone needs to undo."""

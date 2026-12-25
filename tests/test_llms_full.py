@@ -30,7 +30,7 @@ from scripts.generate_llms_full import (
 # named `site` requests the fixture; the per-line noqa silences the "redefinition" warning.
 from tests.test_docs_site import build_output, site  # noqa: F401
 
-pytestmark = [pytest.mark.tooling, pytest.mark.timeout(900)]
+pytestmark = [pytest.mark.tooling, pytest.mark.docs, pytest.mark.timeout(900)]
 
 COMMITTED = DOCS_DIR / OUTPUT_NAME
 ROOT = site_root(load_config(DOCS_DIR))

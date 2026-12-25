@@ -1659,6 +1659,7 @@ class TestRemovedDuringAGroupSave:
         assert [n["id"] for n in _sm().nodes] == [node_id]
 
 
+@pytest.mark.docs
 class TestTheReference:
     """docs/reference.md is what a script follows: it must describe the routes and the stored shape as they are."""
 

@@ -580,6 +580,7 @@ class TestTemplateIdentity:
 
         assert WORKING_TREE_TEMPLATE[0]["guid"] == plugin_guid == JellyfinServer.PLUGIN_GUID
 
+    @pytest.mark.docs
     def test_manifest_url_is_the_custom_domain_in_the_site_the_workflow_and_the_app(self) -> None:
         # The release notes' and job summary's links, and the URL the app registers on real Jellyfin servers.
         manifest = "https://mediapreviewgenerator.dev/jellyfin-plugin/manifest.json"
