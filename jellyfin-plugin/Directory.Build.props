@@ -1,0 +1,19 @@
+<Project>
+
+  <!-- What the plugin and its tests share per Jellyfin ABI. Pick one with `-p:JellyfinAbi=12.0` (default 10.11). -->
+  <PropertyGroup>
+    <JellyfinAbi Condition="'$(JellyfinAbi)' == ''">10.11</JellyfinAbi>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(JellyfinAbi)' == '10.11'">
+    <TargetFramework>net9.0</TargetFramework>
+    <SkiaSharpVersion>2.88.9</SkiaSharpVersion>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(JellyfinAbi)' == '12.0'">
+    <TargetFramework>net10.0</TargetFramework>
+    <!-- Jellyfin 12.0 ships SkiaSharp 3.119.4 (see jellyfin.deps.json in its container). -->
+    <SkiaSharpVersion>3.119.4</SkiaSharpVersion>
+  </PropertyGroup>
+
+</Project>

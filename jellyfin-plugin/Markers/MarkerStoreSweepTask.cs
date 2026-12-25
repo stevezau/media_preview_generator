@@ -13,7 +13,7 @@ namespace Jellyfin.Plugin.MediaPreviewBridge.Markers;
 /// <summary>
 /// Deletes stored markers of items Jellyfin no longer has. <see cref="MarkerCleanupService"/> handles single removals,
 /// but Jellyfin 10.11 reports only the folder when a whole show or season folder is removed, so its episodes' store
-/// files would stay behind.
+/// files would stay behind. Also deletes the temp files of saves that never finished.
 /// </summary>
 public sealed class MarkerStoreSweepTask : IScheduledTask
 {
@@ -60,6 +60,8 @@ public sealed class MarkerStoreSweepTask : IScheduledTask
     /// <inheritdoc />
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
+        DeleteUnfinishedFiles();
+
         var skipReason = SkipReason();
         for (var waited = TimeSpan.Zero; skipReason is not null && waited < MaxWait; waited += PollInterval)
         {
@@ -89,7 +91,7 @@ public sealed class MarkerStoreSweepTask : IScheduledTask
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // Type name only, no paths; the next run tries again.
-                _logger.LogWarning("Media Preview Bridge: couldn't remove the stored markers of {ItemId} ({Error})", ids[i], ex.Message);
+                _logger.LogWarning("Media Preview Bridge: couldn't remove the stored markers of {ItemId} ({Error})", ids[i], ex.GetType().Name);
             }
 
             progress.Report(100.0 * (i + 1) / ids.Count);
@@ -100,6 +102,24 @@ public sealed class MarkerStoreSweepTask : IScheduledTask
             ids.Count,
             removed);
         progress.Report(100);
+    }
+
+    /// <summary>Needs no library lookup, so it runs even when the rest of the clean-up has to be skipped.</summary>
+    private void DeleteUnfinishedFiles()
+    {
+        try
+        {
+            var removed = MarkerStore.DeleteTempFiles();
+            if (removed > 0)
+            {
+                _logger.LogInformation("Media Preview Bridge: removed {Removed} unfinished marker file(s)", removed);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Type name only, no paths; the next run tries again.
+            _logger.LogWarning("Media Preview Bridge: couldn't remove unfinished marker files ({Error})", ex.GetType().Name);
+        }
     }
 
     /// <summary>
