@@ -23,6 +23,7 @@ from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.jobs import JobManager
 from media_preview_generator.web.routes import job_runner as preview_runner
 from media_preview_generator.web.settings_manager import reset_settings_manager
+from tests.markers.audio.season_helpers import episode_files
 from tests.markers.fakes import (
     CREDIT_TEXT_START_S,
     EDITOR_DURATION_MS,
@@ -203,19 +204,12 @@ def engine(tmp_path, monkeypatch):
 
 @pytest.fixture
 def show(tmp_path):
-    """``show(season, episodes)``: that many episode files of one show on disk, their paths."""
-    root = tmp_path / "media" / "tv" / "Show (2020) {tvdb-1}"
+    """``show(season, episodes)``: that many episode files of one show on disk, their paths. Adding an episode later
+    leaves the ones already there untouched."""
 
     def make(season_no: int, episodes: int) -> list[str]:
-        folder = root / f"Season {season_no:02d}"
-        folder.mkdir(parents=True, exist_ok=True)
-        paths = []
-        for e in range(1, episodes + 1):
-            p = folder / f"Show (2020) - S{season_no:02d}E{e:02d}.mkv"
-            if not p.exists():  # adding an episode later must not touch the ones already there
-                p.write_bytes(b"x" * (100 + e))
-            paths.append(str(p))
-        return paths
+        names = (f"S{season_no:02d}E{e:02d}" for e in range(1, episodes + 1))
+        return episode_files(tmp_path, "Show (2020)", *names)
 
     return make
 
