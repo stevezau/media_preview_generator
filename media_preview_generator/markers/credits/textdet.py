@@ -265,7 +265,7 @@ def cpu_session(
 
 
 def webgpu_devices() -> list:
-    """The WebGPU plugin EP's devices (``OrtEpDevice``), or [] when the plugin isn't installed (arm64)."""
+    """The WebGPU plugin EP's devices (``OrtEpDevice``), or [] when the plugin isn't installed (arm64 Linux)."""
     global _webgpu_registered
     try:
         import onnxruntime_ep_webgpu as webgpu_ep
@@ -290,7 +290,8 @@ def webgpu_session(
     """A session of a model on one WebGPU EP device.
 
     ``device`` selects the execution provider, not the GPU: Dawn runs on the adapter the process's Vulkan environment
-    leaves it (``MESA_VK_DEVICE_SELECT`` and the ICD overrides), which the caller sets before this process starts.
+    leaves it (``MESA_VK_DEVICE_SELECT`` and the ICD overrides), which the caller sets before this process starts. On a
+    Mac it runs on Metal, on the one GPU there is.
 
     Args:
         model_path: The model file.

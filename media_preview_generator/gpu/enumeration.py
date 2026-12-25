@@ -38,8 +38,10 @@ DRIVER_VENDOR_MAP = {
 }
 
 
-# The GPU types that can run Vulkan here, and so read credits text on the GPU through WebGPU.
-WEBGPU_VENDORS = frozenset({"NVIDIA", "INTEL", "AMD"})
+# The GPU types that read credits text on the GPU: WebGPU reaches them through Vulkan, or through Metal on a Mac, which
+# has no Vulkan to check first.
+VULKAN_WEBGPU_VENDORS = frozenset({"NVIDIA", "INTEL", "AMD"})
+METAL_WEBGPU_VENDORS = frozenset({"APPLE"})
 
 
 def is_wsl2() -> bool:

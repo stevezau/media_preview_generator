@@ -17,6 +17,7 @@ from loguru import logger
 from ..config import Config
 from ..job_kinds import CPU_ONLY_KINDS, ItemOutcome, normalize_outcome
 from ..markers.credits.textdet_helper import (
+    CREDITS_GPU_UNSUPPORTED,
     CREDITS_KEPT_ON_CPU_PREFIX,
     CREDITS_ON_CPU_PREFIX,
     CREDITS_VULKAN_UNKNOWN,
@@ -948,7 +949,7 @@ class Worker:
         """
         if any(lacks in reason for lacks in GPU_LACKS_FORMAT_REASONS):
             self.gpu_lacked_format = True
-        elif not reason.startswith((CREDITS_KEPT_ON_CPU_PREFIX, CREDITS_VULKAN_UNKNOWN)):
+        elif not reason.startswith((CREDITS_KEPT_ON_CPU_PREFIX, CREDITS_VULKAN_UNKNOWN, CREDITS_GPU_UNSUPPORTED)):
             self.gpu_blame_reason = reason
 
     def _record_gpu_file(self, *, gpu_decoded: bool, cancelled: bool) -> None:

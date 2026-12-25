@@ -1,8 +1,8 @@
 # Worker node for macOS
 
-Docker on a Mac can't use the GPU. A worker node installed natively gets GPU decoding. Use it for previews,
-Intro & Credits, loudness analysis and voice activity on a Mac with Apple silicon while the app runs anywhere. It keeps the Mac awake
-while it runs.
+Docker on a Mac can't use the GPU. A worker node installed natively decodes video and reads credit text on the GPU.
+Use it for previews, Intro & Credits, loudness analysis and voice activity on a Mac with Apple silicon while the app
+runs anywhere. It keeps the Mac awake while it runs.
 
 ## What you need
 

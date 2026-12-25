@@ -22,7 +22,7 @@ from typing import Any
 from loguru import logger
 
 from . import vulkan_probe
-from .enumeration import WEBGPU_VENDORS, is_wsl2
+from .enumeration import VULKAN_WEBGPU_VENDORS, is_wsl2
 from .vulkan_probe import (
     NVIDIA_GRAPHICS_FILES_DOCS,
     NVIDIA_WSL2_DOCS,
@@ -465,7 +465,7 @@ def check_gpus(
     checks: list[VulkanCheck | None] = []
     for gpu in gpus:
         vendor = gpu.get("type")
-        if vendor not in WEBGPU_VENDORS:
+        if vendor not in VULKAN_WEBGPU_VENDORS:
             checks.append(None)
         elif not ffmpeg_has_vulkan:
             checks.append(
@@ -558,7 +558,7 @@ def startup_warning(gpu: dict[str, Any], check: VulkanCheck) -> str:
     from .vulkan_probe import dv5_needs_vulkan
 
     effects = []
-    if gpu.get("type") in WEBGPU_VENDORS:
+    if gpu.get("type") in VULKAN_WEBGPU_VENDORS:
         effects.append("credits text is read on the CPU (just as accurate, slower)")
     if dv5_uses_cuda(gpu.get("type")):
         effects.append(

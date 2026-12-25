@@ -134,12 +134,12 @@ def _vulkan_card_body(failures: list[tuple[dict[str, Any], Any]]) -> str:
     """The bell card's body: what this means, why, what to do (plain text escaped; NVIDIA keeps its detailed HTML)."""
     from markupsafe import escape
 
-    from ..gpu.enumeration import WEBGPU_VENDORS
+    from ..gpu.enumeration import VULKAN_WEBGPU_VENDORS
     from .routes.api_vulkan import diagnose_vulkan_environment, nvidia_body_html
 
     several = len(failures) > 1
     effects = []
-    if any(gpu.get("type") in WEBGPU_VENDORS for gpu, _ in failures):
+    if any(gpu.get("type") in VULKAN_WEBGPU_VENDORS for gpu, _ in failures):
         effects.append("Credits text is read on the CPU: just as accurate, slower.")
     from ..gpu.vulkan_probe import dv5_needs_vulkan
 
