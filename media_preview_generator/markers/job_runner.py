@@ -764,6 +764,7 @@ def build_items(
     libraries: Callable[[ServerConfig], list] = marker_libraries,
     label: str = "Intro & Credits",
     sort_by: str | None = None,
+    finished: Collection[str] = (),
 ) -> tuple[list[ProcessableItem], list[str], dict[str, str]]:
     """Files for a job: explicit paths (webhook, manual, Inspector) or library enumeration.
 
@@ -777,6 +778,7 @@ def build_items(
         label: The feature's name, for warnings and the enumeration banner.
         sort_by: Start new job's Processing Order: ``newest``/``oldest`` (date added, within each library) or
             ``random``; anything else keeps the season-folder order.
+        finished: Local paths a retry's chain has already finished with; none of them is listed again.
 
     Returns:
         Items in ``sort_by`` order, else sorted by season folder then path (a season's episodes run together), warnings
@@ -806,6 +808,8 @@ def build_items(
             if not forms:
                 warnings.append(f"{PATH_OUTSIDE_MEDIA_ROOT} Not processed: {raw}")
             for index, (form, sender_hints) in enumerate(forms):
+                if form in finished:
+                    continue
                 known = by_path.get(form)
                 if known is not None:
                     # Two senders (Sonarr and Plex, say) reported one file: one item, with each server's id either
@@ -1651,8 +1655,14 @@ def _list_files(
                 state.listing_on_job = True
         items, warnings, sender_paths = listing.items, listing.warnings, {}
     else:
+        # A retry lists a file as it was sent, which expands to every local path of it again. Those the chain has a
+        # row for and isn't waiting on were run and counted already.
+        finished: set[str] = set()
+        if head_paths := cfg.get(RETRY_HEAD_PATHS):
+            rows = jm.get_file_results(cfg["parent_job_id"])
+            finished = {str(row.get("file")) for row in rows} - set(head_paths.values())
         items, warnings, sender_paths = build_items(
-            cfg, registry=registry, cancel_check=cancel_check, progress_callback=progress_callback
+            cfg, registry=registry, cancel_check=cancel_check, progress_callback=progress_callback, finished=finished
         )
         state.cfg = _with_merged_sender_hints(cfg, items, sender_paths)
     return items, warnings, sender_paths, listing
