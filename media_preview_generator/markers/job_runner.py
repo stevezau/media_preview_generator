@@ -99,7 +99,8 @@ MIN_VERIFY_DELAY_S = 600
 VERIFY_DELAY_FACTOR = 3
 # A follow-up's config key once its runner has read its files: nothing joins it after that.
 FILES_SEALED = "files_sealed"
-# A webhook's job's config key: episodes of the same season that later webhooks report join it until it seals its files.
+# A webhook's job's config key: files that later webhooks report join it until it seals its files. Those are the files
+# of the same sender and pin, and episodes of a season it already covers (with the same pin).
 WEBHOOK_FILES = "webhook_files"
 # A retry's config key: per path it lists, the path the chain head's Files-panel row has that file under. The retry
 # may find the file on another disk, and its row then replaces that one.
@@ -893,8 +894,9 @@ def hold_pause_from_before_restart(job_id: str, cancel_check: Callable[[], bool]
     return not cancel_check()
 
 
-# Outcomes a restart can't change. Waiting, skipped, file-not-found and failed files run again: the server may have
-# indexed the item meanwhile, a plugin may have been installed, a stale mount often comes back with the restart.
+# Outcomes a restart can't change. Waiting, skipped, file-not-found, gone-from-disk and failed files run again: the
+# server may have indexed the item meanwhile, a plugin may have been installed, a stale mount often comes back with the
+# restart.
 _SETTLED_OUTCOMES = frozenset(
     {
         FileOutcome.PUBLISHED.value,
