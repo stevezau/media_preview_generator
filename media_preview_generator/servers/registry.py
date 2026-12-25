@@ -59,7 +59,7 @@ def server_config_from_dict(data: dict[str, Any]) -> ServerConfig:
         UnsupportedServerTypeError: The entry's ``type`` isn't a server type this app knows.
     """
     libs: list[Library] = []
-    for raw in _list(data.get("libraries")):
+    for raw in _list_value(data.get("libraries")):
         if not isinstance(raw, dict):
             continue
         try:
@@ -106,26 +106,18 @@ def server_config_from_dict(data: dict[str, Any]) -> ServerConfig:
         name=str(data.get("name") or ""),
         enabled=bool(data.get("enabled", True)),
         url=str(data.get("url") or ""),
-        auth=_object(data.get("auth")),
+        auth=_dict_value(data.get("auth")),
         verify_ssl=parse_bool(data.get("verify_ssl", True), True),
         timeout=timeout,
         libraries=libs,
-        path_mappings=_list(data.get("path_mappings")),
-        exclude_paths=_list(data.get("exclude_paths")),
-        output=_object(data.get("output")),
+        path_mappings=_list_value(data.get("path_mappings")),
+        exclude_paths=_list_value(data.get("exclude_paths")),
+        output=_dict_value(data.get("output")),
         server_identity=server_identity,
-        markers=_object(data.get("markers")),
-        loudness=_object(data.get("loudness")),
-        voice=_object(data.get("voice")),
+        markers=_dict_value(data.get("markers")),
+        loudness=_dict_value(data.get("loudness")),
+        voice=_dict_value(data.get("voice")),
     )
-
-
-def _object(value: Any) -> dict[str, Any]:
-    return dict(value) if isinstance(value, dict) else {}
-
-
-def _list(value: Any) -> list[Any]:
-    return list(value) if isinstance(value, list) else []
 
 
 def saved_server_configs(entries: object) -> list[ServerConfig]:
@@ -139,7 +131,7 @@ def saved_server_configs(entries: object) -> list[ServerConfig]:
         The configs, in settings order, disabled servers included.
     """
     configs: list[ServerConfig] = []
-    for entry in _list(entries):
+    for entry in _list_value(entries):
         if not isinstance(entry, dict):
             continue
         try:

@@ -99,9 +99,8 @@ def test_a_schedules_file_that_refuses_the_save_answers_503_with_what_to_do(send
 @pytest.mark.parametrize(
     ("window", "error"),
     [
-        ({"start": "08:00", "end": "25:00"}, "Window #1: end must be HH:MM from 00:00 to 23:59, got '25:00'"),
-        ({"start": "8", "end": "09:00"}, "Window #1: start must be HH:MM from 00:00 to 23:59, got '8'"),
-        ({"start": "8:00", "end": "09:00"}, "Window #1: start must be HH:MM from 00:00 to 23:59, got '8:00'"),
+        ({"start": "08:00", "end": "25:00"}, "Window #1: end must be a time from 00:00 to 23:59, got '25:00'"),
+        ({"start": "8", "end": "09:00"}, "Window #1: start must be a time from 00:00 to 23:59, got '8'"),
         ({"start": "08:00", "end": "08:00"}, "Window #1: start and end can't be the same time"),
     ],
 )

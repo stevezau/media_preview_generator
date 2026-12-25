@@ -444,6 +444,7 @@ class TestStopTimeWarnings:
             paused=True,
             parent_schedule_id=sid,
             library_name="TV",
+            config={},
         )
         _fake_jobs(monkeypatch, [held])
         warnings: list[str] = []

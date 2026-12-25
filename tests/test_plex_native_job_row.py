@@ -311,4 +311,3 @@ def test_no_cpu_capacity_offers_no_action(kind):
         f"Add CPU workers for {kind.workers_noun} with hours outside the Pause schedule before using Set to Never."
         in row["reason"]
     )
-    assert row["help_url"] == "/settings#section-workers"

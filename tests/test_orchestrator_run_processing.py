@@ -1232,6 +1232,7 @@ class TestJobDispatcherPath:
             cpu_threads=1,
             scan_workers=0,
             regenerate_thumbnails=False,
+            library_ids_by_server=None,
             server_id_filter=None,
             working_tmp_folder=str(tmp_path),
         )
