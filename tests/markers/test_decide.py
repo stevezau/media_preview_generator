@@ -2074,8 +2074,9 @@ class TestShortOpeningAtTheFileStart:
         [
             ((intro(S.INTRODB, 0, 18_000), intro(S.SKIPDB, 0, 18_000)), (0, 18_000)),
             ((intro(S.THEINTRODB, 500, 18_000), intro(S.SKIPDB, 500, 18_000)), (500, 18_000)),
-            ((intro(S.INTRODB, 0, 18_000), intro(S.SKIPDB, 0, 18_001)), None),
-            ((intro(S.INTRODB, 0, 18_000), intro(S.SKIPDB, 1, 18_000)), None),
+            ((intro(S.INTRODB, 0, 18_042), intro(S.SKIPDB, 60, 18_000)), (60, 18_000)),  # rounded on the way
+            ((intro(S.INTRODB, 0, 18_000), intro(S.SKIPDB, 0, 18_061)), None),
+            ((intro(S.INTRODB, 0, 18_000), intro(S.SKIPDB, 61, 18_000)), None),
             ((intro(S.INTRODB, 0, 18_000), intro(S.THEINTRODB, 0, 18_000)), None),
             ((intro(S.INTRODB, 0, 9_000), intro(S.SKIPDB, 0, 9_000)), None),
             ((intro(S.INTRODB, 0, 20_000), intro(S.SKIPDB, 0, 20_000)), None),
@@ -2085,8 +2086,9 @@ class TestShortOpeningAtTheFileStart:
         ids=[
             "introdb",
             "theintrodb",
-            "end-1ms-off",
-            "start-1ms-off",
+            "60ms-off",
+            "end-61ms-off",
+            "start-61ms-off",
             "no-skipdb",
             "under-10s",
             "20s",

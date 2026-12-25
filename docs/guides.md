@@ -1281,7 +1281,7 @@ Season audio compares an episode with the other episodes of its season.
     seconds later than this episode does.
   - Season audio finds no intro, IntroDB or TheIntroDB lists an opening of 10 to 25 seconds for this episode, and two
     other episodes of the season play most of the same sound. The intro ends where that sound does.
-- When SkipDB lists such an opening with exactly the same times as IntroDB or TheIntroDB, one copied the other. If at
+- When SkipDB lists such an opening with the same times as IntroDB or TheIntroDB (within 60 ms), one copied the other. If at
   least three other episodes of the season can be compared and none has that sound, the episode gets no intro.
 - Title music can run on into the show. If an opening that starts in the first 30 seconds ends on a different picture in
   each episode, the intro can end at the last picture most of them share, within 8 seconds of where the music stops.

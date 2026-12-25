@@ -360,10 +360,12 @@ END_TITLE_BEFORE_CREDITS_MS = 120_000
 LATE_INTRO_PAST_CREDITS_MS = 5_000
 # An intro whose every answer is refused only for starting after 35% of the file, and nothing else proves it.
 LATE_NEEDS_PROOF_REASON = f"an intro after {LATEST_INTRO_START_PERCENT}% of the file needs a second proof"
-# Two answers of different groups whose starts and ends are both this close are one proof: one database copied the
-# other (Watchmen S01E09: IntroDB, SkipDB and Plex's marker are the same wrong scene).
-# The limit sits in a clear gap: in a copy of one library's markers.db, 774 pairs were under 50 ms apart and 27 from 50
-# to 100 ms.
+# Two answers whose starts and ends are both this close are one answer copied, for a late intro and for a short opening
+# (:func:`_copied_times`; Watchmen S01E09: IntroDB, SkipDB and Plex's marker are the same wrong scene). The limit sits
+# in a clear gap: in a copy of one library's markers.db, 774 IntroDB and SkipDB intro pairs were under 50 ms apart and
+# 27 from 50 to 100 ms. An intro in the first ``LATEST_INTRO_START_PERCENT`` of the file that two databases agree on is
+# not asked: there such pairs agree with season audio, chapters and Plex's markers about as often as separate answers
+# do, and 302 published intros rested on one alone.
 COPIED_TIMES_MS = 60
 # How many other episodes must play titles after a scene to outweigh a listing when neither shows the show's name: a
 # name in script letters or drawn as a logo can't be read (The Cook of Castamar, ONE PIECE).
@@ -645,11 +647,17 @@ def listed_opening_ends_ms(candidates: Iterable[Candidate], duration_ms: int) ->
     return tuple(resolve_end_ms(c, duration_ms) for c in _agreeing_with_a_listed_opening(found, duration_ms) or listed)
 
 
+def _copied_times(first: Candidate, second: Candidate, duration_ms: int) -> bool:
+    """Whether two answers have one answer's times (``COPIED_TIMES_MS``)."""
+    ends_apart = resolve_end_ms(first, duration_ms) - resolve_end_ms(second, duration_ms)
+    return abs(first.start_ms - second.start_ms) <= COPIED_TIMES_MS and abs(ends_apart) <= COPIED_TIMES_MS
+
+
 def copied_opening(candidates: Iterable[Candidate], duration_ms: int) -> tuple[int, int] | None:
-    """The short opening SkipDB lists with the very same times as IntroDB or TheIntroDB, season audio finding none.
+    """The short opening SkipDB lists with the same times as IntroDB or TheIntroDB, season audio finding none.
 
     People who time an opening on their own differ by some tenths of a second, so one database copied the other and the
-    two are one answer.
+    two are one answer (:func:`_copied_times`).
 
     Args:
         candidates: The file's stored answers.
@@ -661,8 +669,10 @@ def copied_opening(candidates: Iterable[Candidate], duration_ms: int) -> tuple[i
     found = [c for c in openings(candidates, duration_ms) if is_short_opening(c, duration_ms)]
     if any(c.source is Source.SEASON_AUDIO for c in found):
         return None
-    listed = {(c.start_ms, c.end_ms) for c in found if c.source in _TIMED_ON_ANY_RELEASE}
-    same = (c for c in found if c.source is Source.SKIPDB and (c.start_ms, c.end_ms) in listed)
+    listed = [c for c in found if c.source in _TIMED_ON_ANY_RELEASE]
+    same = (
+        c for c in found if c.source is Source.SKIPDB and any(_copied_times(c, other, duration_ms) for other in listed)
+    )
     return next(((c.start_ms, resolve_end_ms(c, duration_ms)) for c in same), None)
 
 
@@ -3059,17 +3069,11 @@ def _heard_late_intro(
 def _paired_late_intro(pool: list[Candidate], late: list[Candidate], ctx: DecisionContext) -> TypeDecision | None:
     """The intro two separate sources agree on, one of them after 35% of the file. Nothing when two such groups of
     agreeing answers conflict."""
-    d = ctx.duration_ms
-
-    def copied(a: Candidate, b: Candidate) -> bool:
-        ends_apart = resolve_end_ms(a, d) - resolve_end_ms(b, d)
-        return abs(a.start_ms - b.start_ms) <= COPIED_TIMES_MS and abs(ends_apart) <= COPIED_TIMES_MS
-
     cliques = [
         clique
         for clique in _agreeing_cliques(pool, MarkerType.INTRO, ctx)
         if any(any(c is other for other in late) for c in clique)
-        and any(_group(a) != _group(b) and not copied(a, b) for a, b in combinations(clique, 2))
+        and any(_group(a) != _group(b) and not _copied_times(a, b, ctx.duration_ms) for a, b in combinations(clique, 2))
     ]
     if not cliques:
         return None
