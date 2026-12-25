@@ -1510,7 +1510,7 @@ async function renderGpuFromFetch(gpuPromise) {
         document.getElementById('gpuDetecting').classList.add('d-none');
         document.getElementById('gpuConfigList').innerHTML =
             '<div class="hint-line hint-bad"><i class="bi bi-x-circle" aria-hidden="true"></i>' +
-            "<span>Couldn't detect GPUs. Check the Logs page, then use Rescan GPUs.</span></div>";
+            `<span>Couldn't detect GPUs: ${escapeHtml(error.message)} Check the Logs page, then use Rescan GPUs.</span></div>`;
     }
 }
 
@@ -1527,7 +1527,6 @@ async function rescanGPUs() {
         if (data.gpus && data.gpus.length > 0) {
             renderGpuConfigPanel(data.gpus, collectGpuConfig());
             renderGpuCheckUnfinished(data.gpu_check_unfinished);
-            window.WorkerGroups.refreshHardware();
             const ok = data.gpus.filter(g => g.status !== 'failed').length;
             const failed = data.gpus.filter(g => g.status === 'failed').length;
             const msg = data.gpu_check_unfinished ? data.gpu_check_unfinished : failed > 0
@@ -1537,6 +1536,7 @@ async function rescanGPUs() {
         } else {
             showToast('GPU rescan', data.gpu_check_unfinished || 'No GPUs detected', 'warning');
         }
+        window.WorkerGroups.refreshHardware();
     } catch (error) {
         showFailure('rescan GPUs', error);
     }
