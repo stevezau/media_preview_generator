@@ -702,7 +702,9 @@ class TestANodeWithoutASystemTempFolder:
         monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-system-temp"))  # what gettempdir() answers
         return node_temp
 
-    def test_ffmpegs_log_is_written_to_the_nodes_temp_folder(self, read_only_node, monkeypatch):
+    @pytest.fixture
+    def run_ffmpeg(self, read_only_node, monkeypatch):
+        """Run the preview FFmpeg runner with FFmpeg faked; returns the log files it opened."""
         from types import SimpleNamespace
         from unittest.mock import MagicMock
 
@@ -738,7 +740,21 @@ class TestANodeWithoutASystemTempFolder:
         monkeypatch.setattr(ffmpeg_runner.time, "sleep", lambda _s: None)
         monkeypatch.setattr(ffmpeg_runner, "dies_with_caller", lambda args: (args, None))  # no setpriv lookup
 
-        runner(use_skip=False)
+        def run() -> list[str]:
+            runner(use_skip=False)
+            return logs
+
+        return run
+
+    def test_ffmpegs_log_is_written_to_the_nodes_temp_folder(self, read_only_node, run_ffmpeg):
+        logs = run_ffmpeg()
+
+        assert len(logs) == 1 and os.path.dirname(logs[0]) == str(read_only_node)
+
+    def test_a_node_temp_folder_removed_under_it_does_not_fail_the_file(self, read_only_node, run_ffmpeg):
+        read_only_node.rmdir()
+
+        logs = run_ffmpeg()
 
         assert len(logs) == 1 and os.path.dirname(logs[0]) == str(read_only_node)
 
