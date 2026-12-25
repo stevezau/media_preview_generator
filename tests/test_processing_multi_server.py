@@ -3281,7 +3281,6 @@ class TestReplacedWhileASidecarIsWritten:
                     registry=registry,
                     config=mock_config_for_processing,
                     item_id_by_server={"srv-1": "0123456789abcdef0123456789abcdef"},
-                    use_frame_cache=False,
                 )
 
         first = run()

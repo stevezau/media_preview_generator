@@ -26,7 +26,6 @@ can decide how to surface partial failures.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import shutil
@@ -87,7 +86,6 @@ from .generator import (
     CodecNotSupportedError,
     WorkingFolderError,
     _clean_output_images,
-    _cleanup_temp_directory,
     generate_images,
     gpu_fallback_announcement,
     working_folder_failure,
@@ -292,17 +290,6 @@ def _adapter_for_server(
         adapter_name,
     )
     return None
-
-
-def _tmp_path_for(canonical_path: str, working_tmp_folder: str) -> str:
-    """Return a deterministic per-file tmp directory.
-
-    Hashing the canonical path keeps the directory short and unique
-    even when path lengths exceed filesystem limits, and lets the
-    frame cache key off the same hash.
-    """
-    digest = hashlib.sha256(canonical_path.encode("utf-8")).hexdigest()[:16]
-    return os.path.join(working_tmp_folder, f"frames-{digest}")
 
 
 def _is_bulk_scan(source: str | None, config) -> bool:
@@ -1685,7 +1672,6 @@ def _process_canonical_path_previews(
     cancel_check=None,
     pause_check=None,
     regenerate: bool = False,
-    use_frame_cache: bool = True,
     server_id_filter: str | Collection[str] | None = None,
     phase_callback=None,
     deleted_paths: list[str] | None = None,
@@ -2089,11 +2075,10 @@ def _process_canonical_path_previews(
             message="Previews are missing or out of date",
         )
 
-    # Frame cache: when enabled, the second+ webhook for the same file
+    # Frame cache: the second+ webhook for the same file
     # within the cache TTL skips FFmpeg entirely. ``regenerate=True`` skips
     # the cache *read* (it must re-extract) but still shares the same
-    # deterministic ``frames-<hash>/`` slot and re-populates it afterwards —
-    # only ``use_frame_cache=False`` gets an ad-hoc tmp dir.
+    # deterministic ``frames-<hash>/`` slot and re-populates it afterwards.
     #
     # Anchor the cache at ``tmp_folder`` (stable across jobs), NOT at
     # ``working_tmp_folder`` (a per-job subdir created by job_runner).
@@ -2111,14 +2096,12 @@ def _process_canonical_path_previews(
     cache = get_frame_cache(base_dir=os.path.join(_cache_root, "frame_cache"))
     extraction_key = _frame_extraction_key(config)
     cache_hit: bool = False
-    cleanup_path: str | None = None
-    generation_lock = None
     # The extraction and a sibling BIF's unpack empty the cache slot first. Until frames are stored again, an entry left
     # from before (a regenerate skips the lookup) describes frames that are gone, and frames written since have no
     # entry, so a run that stops short drops the entry and the slot folder.
     slot_emptied = False
 
-    # Acquire the per-path lock first (when caching is on) so the
+    # Acquire the per-path lock first so the
     # subsequent cache.get / frame_dir_for / os.makedirs can't raise
     # without releasing it — every non-trivial step lives in the try
     # below whose finally always releases.
@@ -2129,14 +2112,13 @@ def _process_canonical_path_previews(
     # run's frames); without the lock a concurrent non-regenerate dispatch
     # for the same path could be cache-HITting the very same directory and
     # reading those JPGs to build its BIF, and we'd delete them mid-read.
-    if use_frame_cache:
-        generation_lock = cache.generation_lock(canonical_path)
-        while not generation_lock.acquire(timeout=0.5):
-            if cancel_check and cancel_check():
-                raise CancellationError("Cancelled while waiting for another job on the same file")
+    generation_lock = cache.generation_lock(canonical_path)
+    while not generation_lock.acquire(timeout=0.5):
+        if cancel_check and cancel_check():
+            raise CancellationError("Cancelled while waiting for another job on the same file")
 
     try:
-        if generation_lock is not None and not regenerate:
+        if not regenerate:
             # Per-path lock so simultaneous webhook fires for the same
             # canonical path serialise. The first thread generates; the
             # rest wait, then re-check the cache and hit it.
@@ -2156,7 +2138,7 @@ def _process_canonical_path_previews(
                     frame_count,
                 )
 
-        if not cache_hit and use_frame_cache and not regenerate and len(reuse_sources) > 1:
+        if not cache_hit and not regenerate and len(reuse_sources) > 1:
             _phase("Looking for another server's preview to reuse…")
             # Cross-server BIF reuse: if another publisher (typically
             # Plex) already has a fresh BIF for this canonical_path,
@@ -2206,12 +2188,7 @@ def _process_canonical_path_previews(
         took_slow_path = False
         cut_short_s: float | None = None
         if not cache_hit:
-            # Generate into the cache slot (if cache enabled) or an ad-hoc tmp.
-            if use_frame_cache:
-                tmp_path = str(cache.frame_dir_for(canonical_path))
-            else:
-                tmp_path = _tmp_path_for(canonical_path, config.working_tmp_folder)
-                cleanup_path = tmp_path  # only ad-hoc tmps get auto-cleaned
+            tmp_path = str(cache.frame_dir_for(canonical_path))
             os.makedirs(tmp_path, exist_ok=True)
             _phase("Extracting frames with FFmpeg…")
             logger.info("Extracting frames for {}", canonical_path)
@@ -2232,7 +2209,7 @@ def _process_canonical_path_previews(
             )
             # A remote worker's frames come from its node; everything around them stays here.
             extract = remote_ops.generate_images if executor.current_placement() else generate_images
-            slot_emptied = use_frame_cache
+            slot_emptied = True
 
             def _note_slow_path() -> None:
                 nonlocal took_slow_path
@@ -2364,7 +2341,7 @@ def _process_canonical_path_previews(
         # have an entry. Regenerate re-populates the slot too — that's
         # intended: it just re-extracted into the (now emptied) shared dir,
         # so the entry it writes describes exactly the frames on disk.
-        if not cache_hit and use_frame_cache:
+        if not cache_hit:
             cache.put(
                 canonical_path,
                 frame_dir=Path(tmp_path),
@@ -2478,17 +2455,13 @@ def _process_canonical_path_previews(
             cut_short_s=cut_short_s,
         )
     finally:
-        # Only clean up tmp dirs that are *not* in the cache. Cache
-        # entries persist for TTL so subsequent webhooks hit them.
-        if cleanup_path is not None:
-            _cleanup_temp_directory(cleanup_path)
+        # Cache entries persist for their TTL so subsequent webhooks hit them.
         if slot_emptied:
             cache.invalidate(canonical_path)
         # Release the generation lock so waiting concurrent dispatchers
         # for the same canonical path can wake up and hit the now-
         # populated cache.
-        if generation_lock is not None:
-            generation_lock.release()
+        generation_lock.release()
 
 
 def process_canonical_path(
@@ -2504,7 +2477,6 @@ def process_canonical_path(
     cancel_check=None,
     pause_check=None,
     regenerate: bool = False,
-    use_frame_cache: bool = True,
     server_id_filter: str | Collection[str] | None = None,
     phase_callback=None,
     chapter_progress_callback=None,
@@ -2527,7 +2499,6 @@ def process_canonical_path(
         cancel_check=cancel_check,
         pause_check=pause_check,
         regenerate=regenerate,
-        use_frame_cache=use_frame_cache,
         server_id_filter=server_id_filter,
         phase_callback=phase_callback,
         deleted_paths=deleted_paths,

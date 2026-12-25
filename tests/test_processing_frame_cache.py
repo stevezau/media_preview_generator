@@ -769,53 +769,6 @@ class TestDispatcherIntegration:
         assert not slot.exists()
         assert not list(media.parent.glob("*.bif")), "a cancelled run publishes nothing"
 
-    def test_use_frame_cache_false_uses_adhoc_tmp(self, mock_config, tmp_path):
-        media = tmp_path / "movies" / "Test.mkv"
-        _seed_canonical_file(media)
-
-        registry = ServerRegistry.from_settings(
-            [
-                {
-                    "id": "emby-1",
-                    "type": "emby",
-                    "name": "Emby",
-                    "enabled": True,
-                    "url": "http://emby:8096",
-                    "auth": {},
-                    "libraries": [
-                        {
-                            "id": "1",
-                            "name": "Movies",
-                            "remote_paths": [str(tmp_path / "movies")],
-                            "enabled": True,
-                        }
-                    ],
-                    "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
-                }
-            ],
-        )
-
-        def fake_generate_images(video_file, output_folder, *args, **kwargs):
-            _populate_real_jpgs(Path(output_folder), count=3)
-            return (True, 3, "h264", 1.0, 30.0, None)
-
-        with patch(
-            "media_preview_generator.processing.multi_server.generate_images",
-            side_effect=fake_generate_images,
-        ):
-            process_canonical_path(
-                canonical_path=str(media),
-                registry=registry,
-                config=mock_config,
-                use_frame_cache=False,
-            )
-
-        # Cache directory was never populated.
-        cache = get_frame_cache()
-        assert len(cache) == 0
-        # The single publisher succeeded.
-        assert (tmp_path / "movies" / "Test-320-10.bif").exists()
-
     @staticmethod
     def _emby_registry(media_root: Path, interval: int) -> ServerRegistry:
         return ServerRegistry.from_settings(
