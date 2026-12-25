@@ -1594,7 +1594,7 @@ The app runs two daily jobs of its own. They have their own card below your sche
 - **Library Health check** counts what every library still needs, by default at 03:00. Afterwards it starts a
   low-priority catch-up job for each Plex library with 500 files or fewer still to do. The 500-file limit is fixed.
   Catch-up jobs show **Library Health** as their source in the jobs list. You can change its time, turn the
-  daily check off, and turn the catch-up jobs off. **Check now** on the Library Health page works even when the daily
+  daily check off, and turn the catch-up jobs off. **Check again** on the Library Health page works even when the daily
   check is off.
 - **Check servers** puts back markers a server lost, by default at 04:30. It sits idle while Intro & Credits is off for
   every server, and waits while processing is paused. **Run now** works even when it is off. See
@@ -1905,7 +1905,7 @@ thumbnails, loudness, voice activity or Intro & Credits. There is one card per s
   (previews, loudness, voice activity or Intro & Credits) for exactly those files. Past 1,000 files, the job covers the whole library.
   Chapters starts preview jobs for exactly those files, and existing previews are skipped.
 
-Checking only reads. It never changes your servers or files. **Check now** runs it, and it runs every night at 03:00. After
+Checking only reads. It never changes your servers or files. **Check again** runs it, and it runs every night at 03:00. After
 the nightly check, a Plex library with up to 500 files still missing previews or chapter thumbnails gets one low-priority
 job for exactly those files (for example, chapter thumbnails Plex dropped when it re-read an upgraded file). A library with
 more is left to your own scan or schedule.

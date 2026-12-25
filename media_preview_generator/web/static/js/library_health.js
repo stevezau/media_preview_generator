@@ -86,7 +86,7 @@
         let html = `<button type="button" class="btn btn-primary" data-action="check"${running ? ' disabled' : ''}>`
             + (running
                 ? '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>Checking…'
-                : '<i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Check now')
+                : '<i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Check again')
             + '</button>';
         const checked = servers().filter(function (s) { return s.checked_at; });
         if (checked.length) {
@@ -300,7 +300,7 @@
             const running = !!state.data.running;
             setHtml('lhServers', `<div class="lh-empty"><h2>Not checked yet</h2>
                 <p>Run a check to count what's done and what's left in each library.</p>
-                <button type="button" class="btn btn-primary" data-action="check"${running ? ' disabled' : ''}>Check now</button></div>`);
+                <button type="button" class="btn btn-primary" data-action="check"${running ? ' disabled' : ''}>Check again</button></div>`);
         } else {
             setHtml('lhServers', list.map(renderServer).join(''));
         }
@@ -546,7 +546,7 @@
             // An empty file_paths list means "every enabled library" to the job endpoints, so never send one.
             if (!byLibrary && !paths.length) {
                 if (sameOpening(dialog, opening)) resetFilesFooter();
-                showToast('Nothing to start', 'Nothing left to do. Run Check now to refresh.', 'warning');
+                showToast('Nothing to start', 'Nothing left to do. Run Check again to refresh.', 'warning');
                 refresh();
                 return;
             }

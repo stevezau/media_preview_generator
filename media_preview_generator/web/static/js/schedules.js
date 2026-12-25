@@ -888,7 +888,7 @@ async function toggleBuiltinJob(jobId, enabled) {
 }
 
 const _BUILTIN_OFF_HINTS = {
-    library_health: 'Off: counts stay from the last run until you press Check now.',
+    library_health: 'Off: counts stay from the last run until you press Check again.',
     check_servers: 'Off: markers a server drops stay missing until you run Check servers yourself.',
 };
 

@@ -166,7 +166,7 @@ def start_chapters_job():
         return jsonify({"error": "Chapter thumbnails are off for this server"}), 400
     files = [(f.path, f.item_id) for f in default_store().todo_for(server_id, library_id, Feature.CHAPTERS)]
     if not files:
-        return jsonify({"error": "Nothing left to do here: run Check now."}), 400
+        return jsonify({"error": "Nothing left to do here: run Check again."}), 400
     library_name = next((lib.name for lib in cfg.libraries if lib.id == library_id), library_id)
     start_files_job(cfg, files, f"Chapter thumbnails for {library_name}")
     return jsonify({"started": True, "files": len(files)}), 202
