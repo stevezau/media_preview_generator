@@ -876,7 +876,7 @@ class TestEmbyTab:
         link = authed_page.locator("#markersStatusBlock a.markers-manual-install")
         expect(link).to_have_text("Install by hand", timeout=5000)
         expect(link).to_have_attribute(
-            "href", re.compile(r"docs/guides\.md#emby-the-media-preview-bridge-for-emby-plugin$")
+            "href", re.compile(r"mediapreviewgenerator\.dev/guides/#emby-the-media-preview-bridge-for-emby-plugin$")
         )
         expect(authed_page.locator("#markersInstallPluginBtn")).to_have_count(0)
 
@@ -913,7 +913,7 @@ class TestEmbyTab:
         link = result.locator("a.markers-manual-install")
         expect(link).to_have_text("Install by hand")
         expect(link).to_have_attribute(
-            "href", re.compile(r"docs/guides\.md#emby-the-media-preview-bridge-for-emby-plugin$")
+            "href", re.compile(r"mediapreviewgenerator\.dev/guides/#emby-the-media-preview-bridge-for-emby-plugin$")
         )
 
     def test_install_that_fails_partway_shows_the_error_without_a_manual_link(
