@@ -47,7 +47,6 @@
 .history-table tbody tr.wh-row:hover > td { background: var(--inset); }
 .history-table tr.faded > td:not(.wh-title-cell) { opacity: .7; }
 .wh-time { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.wh-faint { color: var(--faint); }
 .wh-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .wh-title.has-files { cursor: pointer; }
 .wh-exp-slot { flex: none; width: 24px; height: 24px; }

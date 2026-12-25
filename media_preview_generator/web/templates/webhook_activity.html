@@ -99,8 +99,6 @@
 // Webhook activity history viewer. Relocated verbatim from the Automation
 // page's Triggers tab; relies on the global helpers from app.js (apiGet,
 // apiDelete, escapeHtml, showToast, appConfirm).
-// Events before this date predate per-event server attribution.
-const HISTORY_SERVER_FIELD_SINCE = new Date('2026-04-29').getTime();
 let allHistoryEvents = [];
 let filteredHistoryEvents = [];
 let historyPage = 1;
@@ -128,14 +126,13 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 
 function historyServerKey(evt) {
-    return evt.server_id || evt.server_name || (evt.server_type ? evt.server_type :
-        (new Date(evt.timestamp).getTime() < HISTORY_SERVER_FIELD_SINCE ? '__unknown' : '__all'));
+    return evt.server_id || evt.server_name || evt.server_type || '__unknown';
 }
 
 function populateHistoryFilters() {
     [['historySource', evt => evt.source, evt => historySourceInfo(evt.source)[0]],
      ['historyStatus', evt => evt.status, evt => evt.status.replaceAll('_', ' ')],
-     ['historyServer', historyServerKey, evt => historyServerName(evt) || (historyServerKey(evt) === '__unknown' ? 'Server not recorded' : 'All servers')]
+     ['historyServer', historyServerKey, evt => historyServerName(evt) || 'Not recorded']
     ].forEach(([id, key, label]) => {
         const select = document.getElementById(id);
         const value = select.value;
@@ -306,24 +303,10 @@ function renderHistoryPage() {
         const titleCell = '<div class="wh-title' + (hasFiles ? ' has-files' : '') + '"' + (hasFiles ? ' onclick="toggleHistoryFiles(' + idx + ')"' : '') + '>' +
             '<span class="wh-exp-slot">' + expander + '</span><span class="wh-name">' + escapeHtml(evt.title || '-') + '</span></div>';
 
-        // Per-server cell. Three states:
-        //   * server_name/server_type set → neutral pill with the name
-        //   * pre-existing entry from before the column existed → "—"
-        //     with a tooltip explaining
-        //   * deliberately fan-out webhook (no server_id query param) →
-        //     "All" with a tooltip
+        // A server named after its own source ("Plex" on a Plex event) repeats the source chip.
         const serverName = historyServerName(evt);
-        let serverCell;
-        if (serverName) {
-            // A server named after its own source ("Plex" on a Plex event) repeats the source chip.
-            serverCell = serverName.toLowerCase() === sourceName.toLowerCase() ? '' : '<span class="pill">' + escapeHtml(serverName) + '</span>';
-        } else if (evt.timestamp && new Date(evt.timestamp).getTime() < HISTORY_SERVER_FIELD_SINCE) {
-            // Entries from before per-server attribution existed: em-dash rather than the misleading "All".
-            serverCell = '<span class="wh-faint" title="Older webhook: the server was not recorded.">—</span>';
-        } else {
-            // Fan-out webhook (no ?server_id=): "All" is the default, so the cell stays empty.
-            serverCell = '';
-        }
+        const serverCell = serverName && serverName.toLowerCase() !== sourceName.toLowerCase()
+            ? '<span class="pill">' + escapeHtml(serverName) + '</span>' : '';
 
         // Each file logs a Queued row and then a Triggered row; fading the Queued one stops the pair reading as
         // a duplicate.
