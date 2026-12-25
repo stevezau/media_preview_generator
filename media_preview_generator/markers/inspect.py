@@ -25,8 +25,10 @@ from .audio.season import season_group, season_size, season_videos
 from .decide import (
     CHAPTER_OVER_STORY_DETAIL,
     EOF_CLAMP_MS,
+    SAME_EDGE_MS,
     DecisionStatus,
     marker_agreement,
+    resolve_end_ms,
     shortened_by,
 )
 from .external_ids import ids_from_path, season_label
@@ -1172,7 +1174,8 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
         }
     if rec:
         shown = {t: markers.get(t, ()) for t, d in decisions.items() if d.status is DecisionStatus.DECIDED}
-        payload["evidence"] = [_evidence_dict(r, shown, rec.duration_ms) for r in store.evidence_rows(rec.id)]
+        recorded = _recorded_outcomes(store.get_decisions(rec.id))
+        payload["evidence"] = [_evidence_dict(r, shown, rec.duration_ms, recorded) for r in store.evidence_rows(rec.id)]
         payload["sharing"] = _sharing(store, rec, stored_markers)
     for cfg, server, matches in owners:
         try:
@@ -1201,26 +1204,51 @@ def _verdict(answer: Candidate, markers: tuple[Marker, ...], duration_ms: int | 
         duration_ms: The file's length.
 
     Returns:
-        ``kind`` (``used``: its source is behind that section; ``agrees``; ``differs``), ``gap_ms`` between the checked
-        edges and ``section`` (the index in the type's markers); None when nothing is decided for the type, or the
-        file's length isn't known.
+        ``kind`` (``used``: its source is behind that section, with the ``edges`` it shares with it; ``agrees``;
+        ``differs``), ``gap_ms`` between the checked edges and ``section`` (the index in the type's markers); None when
+        nothing is decided for the type, or the file's length isn't known.
     """
     if not markers or duration_ms is None:
         return None
     compared = [marker_agreement(answer, marker, duration_ms) for marker in markers]
     section = min(range(len(markers)), key=lambda i: compared[i][1])
     agrees, gap = compared[section]
-    used = answer.source.value in markers[section].decided_by
-    return {"kind": "used" if used else "agrees" if agrees else "differs", "gap_ms": gap, "section": section}
+    marker = markers[section]
+    if answer.source.value not in marker.decided_by:
+        return {"kind": "agrees" if agrees else "differs", "gap_ms": gap, "section": section}
+    ends = (("start", answer.start_ms, marker.start_ms), ("end", resolve_end_ms(answer, duration_ms), marker.end_ms))
+    edges = [edge for edge, mine, theirs in ends if abs(mine - theirs) <= SAME_EDGE_MS]
+    return {"kind": "used", "gap_ms": gap, "section": section, "edges": edges}
 
 
-def _evidence_dict(row: EvidenceRow, decided: dict[MarkerType, tuple[Marker, ...]], duration_ms: int | None) -> dict:
+def _recorded_outcomes(decisions: dict[MarkerType, DecisionRow]) -> dict[tuple, dict]:
+    """What the last check made of each answer (``decide.answer_outcomes``), by the answer."""
+    return {
+        (answer["source"], answer["origin"], mtype, answer["start_ms"], answer["end_ms"]): answer
+        for mtype, row in decisions.items()
+        for answer in row.answers
+    }
+
+
+def _evidence_dict(
+    row: EvidenceRow,
+    decided: dict[MarkerType, tuple[Marker, ...]],
+    duration_ms: int | None,
+    recorded: dict[tuple, dict] | None = None,
+) -> dict:
     """One evidence row for the Inspector; a credits chapter found on story is an answer without times."""
     on_story = row.type is not None and row.found_nothing
     verdict = None
     if row.type is not None and row.start_ms is not None and not on_story:
-        answer = Candidate(row.type, row.start_ms, row.end_ms, row.source)
-        verdict = _verdict(answer, decided.get(row.type, ()), duration_ms)
+        markers = decided.get(row.type, ())
+        key = (row.source.value, row.label or row.origin, row.type, row.start_ms, row.end_ms)
+        verdict = (recorded or {}).get(key)
+        # One compared with a section the page doesn't show (the type is left to the servers now) says nothing.
+        if verdict is not None and verdict["kind"] != "set_aside" and verdict["section"] >= len(markers):
+            verdict = None
+        elif verdict is None:
+            # Stored since the last check, or checked before the outcome was recorded.
+            verdict = _verdict(Candidate(row.type, row.start_ms, row.end_ms, row.source), markers, duration_ms)
     return {
         "source": row.source.value,
         "origin": row.origin,

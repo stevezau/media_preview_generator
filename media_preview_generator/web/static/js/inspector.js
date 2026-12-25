@@ -3326,31 +3326,30 @@
     }
 
     // What the decision did with one answer, in the one wording the "How it was decided" card and the Suggestions list
-    // share. The server says whether it was used, agrees or differs (the row's ``verdict``).
-    function verdictText(row, dur) {
+    // share. The server says what it did and why (the row's ``verdict``); this only words it.
+    function verdictText(row) {
         const verdict = row.verdict;
         if (!verdict) return 'Not used';
+        if (verdict.kind === 'set_aside') return `Not used: ${verdict.why}`;
         const m = spans(row.type)[verdict.section];
         if (verdict.kind === 'used') {
             if (row.type !== 'credits') return `Used for the ${TYPE_WORDS[row.type]}`;
-            const start = Math.abs(m.start_ms - row.start_ms) <= SAME_EDGE_MS;
-            const end = row.end_ms === null || row.end_ms === undefined ? toEnd(m, dur) : Math.abs(segmentEnd(m, dur) - row.end_ms) <= SAME_EDGE_MS;
+            const start = verdict.edges.indexOf('start') !== -1;
+            const end = verdict.edges.indexOf('end') !== -1;
             if (start && end) return 'Used for the credits start and end';
             return start ? 'Used for the credits start' : end ? 'Used for the credits end' : 'Used for the credits';
         }
         if (verdict.kind === 'differs') return `${Math.round(verdict.gap_ms / 1000)} s from the decision, so not used`;
         // "the season audio", "the chapters", but "SkipDB" for a database and "your times" for the user's own.
         const who = (m.decided_by || []).map(function (s) {
-            const info = SOURCES[s] || [s];
-            if (info[2]) return info[2];
-            return /DB$/.test(info[0]) ? info[0] : `the ${info[0].toLowerCase()}`;
+            const info = sourceInfo(s);
+            return info.article ? `the ${info.inline}` : info.inline;
         });
         return `Agrees with ${joinWith(who, 'and') || 'the decision'}, so ${who.length === 1 ? 'that answer is' : 'those answers are'} kept`;
     }
 
     // The stored evidence of one marker type that carries times, in the order of the "How it was decided" card.
     function suggestions(type) {
-        const dur = duration();
         const rows = ((state.item && state.item.evidence) || []).filter(function (r) {
             return r.type === type && r.start_ms !== null && r.start_ms !== undefined;
         });
@@ -3366,7 +3365,7 @@
                 start: r.start_ms,
                 end: open ? null : r.end_ms,
                 times: `${clock(r.start_ms)} → ${open ? 'end of file' : clock(r.end_ms)}`,
-                status: r.stale ? 'Not used' : verdictText(r, dur),
+                status: r.stale ? 'Not used' : verdictText(r),
                 earlier: r.stale,
             };
         });
@@ -3445,7 +3444,7 @@
         return `${label} ${clock(row.start_ms)}-${clock(segmentEnd(row, dur))}`;
     }
 
-    function evidenceNote(row, dur) {
+    function evidenceNote(row) {
         if (row.type === null || row.type === undefined) {
             const asked = row.fetched_at ? `Asked ${when(row.fetched_at)}` : '';
             return { icon: 'none', text: [row.detail, asked].filter(Boolean).join(' · ') };
@@ -3458,8 +3457,8 @@
         }
         if (row.detail) extra.push(row.detail);
         const kind = row.verdict && row.verdict.kind;
-        const icon = kind === 'differs' ? 'warn' : kind ? 'used' : 'none';
-        return { icon: icon, text: extra.concat([verdictText(row, dur)]).join(' · ') };
+        const icon = kind === 'differs' ? 'warn' : kind === 'used' || kind === 'agrees' ? 'used' : 'none';
+        return { icon: icon, text: extra.concat([verdictText(row)]).join(' · ') };
     }
 
     function evidenceRow(source, iconKind, iconName, name, explains, found, note) {
@@ -3571,7 +3570,7 @@
         });
         sorted.forEach(function (row) {
             const info = sourceInfo(row.source);
-            const note = evidenceNote(row, dur);
+            const note = evidenceNote(row);
             let name = info.name;
             let explains = info.about;
             const own = row.source === 'server_markers' || row.source === 'server_markers_imported';

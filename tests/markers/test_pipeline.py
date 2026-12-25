@@ -951,6 +951,16 @@ ONLINE_ALONE_REASON = "only TheIntroDB has the {}; an online answer needs a chec
 
 
 class TestEvidenceAndDecisions:
+    def test_what_the_decision_made_of_each_answer_is_stored_with_it(self, store, media):
+        ctx = _ctx(store, _registry(media, ServerType.PLEX))
+
+        _run(ctx, media, {"plex-1": ready_publisher()}, probe=_probe(CHAPTERS_BOTH))
+
+        rows = store.get_decisions(store.get_file(media).id)
+        assert [(a["source"], a["kind"], a["edges"]) for a in rows[MarkerType.INTRO].answers] == [
+            ("chapters", "used", ["start", "end"])
+        ]
+
     def test_chapters_decide_both_and_the_other_sources_are_still_asked(self, store, media):
         reg = _registry(media, ServerType.PLEX, ServerType.JELLYFIN)
         plex, jf = ready_publisher(), ready_publisher("jellyfin_bridge", ("intro", "credits", "recap", "preview"))

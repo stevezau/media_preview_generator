@@ -1484,6 +1484,24 @@ class TestGoneItemsAndDriftTurns:
             store.close()
 
 
+def test_a_just_unlocked_type_leaves_the_replaced_files_marker_to_be_carried(store):
+    """Its "the next job decides this" placeholder is no decision of "no marker"."""
+
+    def file(size):
+        return store.upsert_file(_ident(size=size), duration_ms=1_000_000, season_key=None, is_movie=False)
+
+    rec = file(100)
+    store.save_decisions(rec.id, {T.INTRO: _decided(T.INTRO, 1_000, 30_000)}, settings_fingerprint="f")
+    file(200)
+    lock_marker(store, rec.id, (Marker(T.INTRO, 2_000, 31_000, ("user",), locked=True),))
+    store.unlock_markers(rec.id, [T.INTRO])
+
+    assert store.previous_decisions_of(rec.id) == []
+    file(300)
+
+    assert [(d.type, d.spans) for d in store.replaced_in_place(rec.id)] == [(T.INTRO, ((1_000, 30_000),))]
+
+
 class TestUseOurs:
     """The per-file choice to send this app's markers whatever the server's setting is."""
 

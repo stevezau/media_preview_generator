@@ -89,6 +89,7 @@ from .decide import (
     FileLimits,
     FittedCandidates,
     TypeDecision,
+    answer_outcomes,
     decide,
     episode_parts,
     file_clock_may_matter,
@@ -1578,6 +1579,24 @@ def _file_context(
         frame_rate=_frame_rate(ctx, rec, evidence, order),
         credits_scan_window_ms=credits_scan_window_ms,
         episode_parts=episode_parts(rec.canonical_path) if is_episode else 1,
+    )
+
+
+def _answer_outcomes(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    types: frozenset[MarkerType],
+    decisions: dict[MarkerType, TypeDecision],
+    intro_chapter_limit: int | None,
+) -> dict[MarkerType, list[dict]]:
+    """What the decisions made of every stored answer, for the file page (``decide.answer_outcomes``)."""
+    evidence, order = ctx.store.get_evidence(rec.id), _decision_order(ctx.settings)
+    return answer_outcomes(
+        evidence,
+        _file_context(ctx, rec, types, order, evidence, intro_chapter_limit),
+        decisions,
+        unavailable=frozenset(_unavailable_sources(ctx)),
+        readable_end_ms=_readable_end_ms(rec, ctx),
     )
 
 
@@ -4565,6 +4584,7 @@ class _FileRun:
         changed = _decisions_changed(ctx.store, rec.id, decisions, fingerprint)
         if changed:
             ctx.store.save_decisions(rec.id, decisions, settings_fingerprint=fingerprint)
+        ctx.store.save_answers(rec.id, _answer_outcomes(ctx, rec, types, decisions, self.intro_limit))
         if ctx.store.version_rerun(rec.id, DECIDE_RULES) != DECIDE_RULES_VERSION:
             # Decided under today's rules: only a start after they change lists it to be decided again
             # (``markers.versions``).

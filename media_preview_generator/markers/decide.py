@@ -83,6 +83,7 @@ from .models import (
     SEASON_AUDIO_SOURCES,
     SERVER_SOURCES,
     SOURCE_LABELS,
+    STALE_SERVER_MARKERS_DETAIL,
     Candidate,
     Marker,
     MarkerType,
@@ -124,6 +125,8 @@ CREDITS_START_TOLERANCE_MS = 10_000
 # An end this near the file's end is the file's end: a source's idea of the file's length can be a little off. A
 # convention, not measured.
 EOF_CLAMP_MS = 2_000
+# How close an answer's edge is to a decided one to count as the same edge (:func:`answer_outcomes`).
+SAME_EDGE_MS = 2_000
 # The shortest marker worth a skip button. A convention, not measured.
 MIN_SEGMENT_MS = 3_000
 # The longest an intro or recap can be: a longer one is a mislabelled chapter, such as a film's whole opening. A
@@ -3043,3 +3046,124 @@ def _credits_start_ms(
         ),
         default=None,
     )
+
+
+def answer_key(candidate: Candidate) -> tuple[str, str, str, int, int | None]:
+    """What tells one stored answer from another, for :func:`answer_outcomes`."""
+    return (candidate.source.value, candidate.origin, candidate.type.value, candidate.start_ms, candidate.end_ms)
+
+
+def answer_outcomes(
+    candidates: Sequence[Candidate],
+    ctx: DecisionContext,
+    decisions: Mapping[MarkerType, TypeDecision],
+    *,
+    unavailable: frozenset[str] = frozenset(),
+    readable_end_ms: int | None = None,
+) -> dict[MarkerType, list[dict]]:
+    """What the decisions made of every stored answer, for the file page to show. It decides nothing: an answer is left
+    out here by the same functions that leave it out of :func:`decide`.
+
+    Args:
+        candidates: Every stored answer of the file, those of sources turned off included.
+        ctx: The file's context (``source_order`` names the sources turned on).
+        decisions: The decisions as they are stored.
+        unavailable: Sources whose stored answers this job couldn't produce again.
+        readable_end_ms: Where a cut-short file can be read to.
+
+    Returns:
+        Per type, one record per answer: its identity (``source``, ``origin``, ``start_ms``, ``end_ms``) and ``kind``:
+        ``used`` (behind a decided section; ``edges`` names the ones it shares), ``agrees`` or ``differs`` (``gap_ms``
+        between the checked edges; ``section`` is the decided section compared with) or ``set_aside`` (``why``).
+    """
+    fitted = {answer_key(c): fit_to_readable_end([c], readable_end_ms).candidates for c in candidates}
+    out: dict[MarkerType, list[dict]] = {}
+    for mtype, decision in decisions.items():
+        of_type = [c for c in candidates if c.type is mtype]
+        markers = decision.markers if decision.status is DecisionStatus.DECIDED else ()
+        type_ctx = replace(ctx, intro_anywhere=any(starts_late(m.start_ms, ctx.duration_ms) for m in markers))
+        weighed = [
+            fit for c in of_type if not c.stale and c.source.value in ctx.source_order for fit in fitted[answer_key(c)]
+        ]
+        read = _without_another_releases_intro(_on_file_clock(weighed, type_ctx), type_ctx)
+        if mtype is MarkerType.CREDITS:
+            read += _confirmed_early_credits(weighed, type_ctx)
+        out[mtype] = [
+            {
+                "source": c.source.value,
+                "origin": c.origin,
+                "start_ms": c.start_ms,
+                "end_ms": c.end_ms,
+                **_outcome(c, of_type, fitted[answer_key(c)], read, decision, markers, type_ctx, unavailable),
+            }
+            for c in of_type
+        ]
+    return out
+
+
+def _outcome(
+    candidate: Candidate,
+    of_type: list[Candidate],
+    fitted: list[Candidate],
+    read: list[Candidate],
+    decision: TypeDecision,
+    markers: tuple[Marker, ...],
+    ctx: DecisionContext,
+    unavailable: frozenset[str],
+) -> dict:
+    """One answer's ``kind`` and what goes with it (:func:`answer_outcomes`)."""
+
+    def set_aside(why: str) -> dict:
+        return {"kind": "set_aside", "why": why}
+
+    kind, source = candidate.type.value, candidate.source
+    if candidate.stale:
+        return set_aside(STALE_SERVER_MARKERS_DETAIL)
+    if source.value not in ctx.source_order:
+        return set_aside("this source is turned off")
+    if decision.status is DecisionStatus.DISABLED:
+        return set_aside(decision.reason)
+    if decision.is_locked:
+        return set_aside(f"you set the {kind} yourself")
+    if not fitted:
+        return set_aside("it starts past where the file can be read")
+    # As the rules read it: the answer itself, or its times moved to this file's speed.
+    as_read = next(
+        (r for r in read if r == fitted[0]),
+        next((r for r in read if (r.source, r.origin) == (source, candidate.origin) and r not in of_type), None),
+    )
+    # A decision never rests on them; an undecided type did weigh them.
+    if markers and source.value in unavailable:
+        return set_aside("this job couldn't run this check again, so its stored answer doesn't count")
+    servers = shortened_by(decision.reason) or ()
+    if markers and source is Source.SERVER_MARKERS and candidate.origin in servers:
+        return {"kind": "used", "gap_ms": 0, "section": 0, "edges": ["start"]}
+    compared = [marker_agreement(as_read or fitted[0], m, ctx.duration_ms) for m in markers]
+    section = min(range(len(markers)), key=lambda i: compared[i][1]) if markers else 0
+    if markers:
+        marker, (agrees, gap) = markers[section], compared[section]
+        alone = sum(c.source is source for c in of_type) == 1
+        if source.value in marker.decided_by and (alone or agrees):
+            used = as_read or fitted[0]
+            edges = [
+                edge
+                for edge, mine, theirs in (
+                    ("start", used.start_ms, marker.start_ms),
+                    ("end", resolve_end_ms(used, ctx.duration_ms), marker.end_ms),
+                )
+                if abs(mine - theirs) <= SAME_EDGE_MS
+            ]
+            return {"kind": "used", "gap_ms": gap, "section": section, "edges": edges}
+    if source is Source.CHAPTERS and candidate.start_ms in _story_chapters(of_type):
+        return set_aside(CHAPTER_OVER_STORY_REASON)
+    if as_read is None:
+        problem = sanity_problem(fitted[0], ctx)
+        return set_aside(problem or "it times the intro on a release with more or less before it")
+    if not markers:
+        return set_aside(decision.reason)
+    agrees, gap = compared[section]
+    if agrees:
+        return {"kind": "agrees", "gap_ms": gap, "section": section}
+    if decision.reason.startswith(HEARD_OVER_LISTED_REASON) and source in ONLINE_SOURCES:
+        return set_aside(HEARD_OVER_LISTED_REASON)
+    return {"kind": "differs", "gap_ms": gap, "section": section}
