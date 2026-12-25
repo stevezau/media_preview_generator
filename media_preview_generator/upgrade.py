@@ -75,15 +75,21 @@ class _StepUnfinished(Exception):
 # A step runs before the app is up, so a value edited by hand into the wrong
 # type must never raise: the app would not start at all.
 # -------------------------------------------------------------------------
+def _whole_number(value: Any) -> int | None:
+    """``value`` as a whole number, or None when it isn't a number."""
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
 def _int_setting(value: Any, default: int, low: int | None = None, high: int | None = None) -> int:
     """``value`` as a whole number inside ``low``-``high``, or ``default`` when it isn't a number."""
-    if isinstance(value, bool):
+    number = _whole_number(value)
+    if number is None:
         number = default
-    else:
-        try:
-            number = int(value)
-        except (ValueError, TypeError, OverflowError):
-            number = default
     if low is not None:
         number = max(number, low)
     if high is not None:
@@ -1882,7 +1888,11 @@ def _migrate_to_v21(sm) -> list[str]:
         detected = [gpu for gpu in detected or [] if gpu.get("status") != "failed"]
         gpu_config = _list(stored.get("gpu_config"))
         # More than the cap would fail the group validation and stop the app from starting.
-        saved_cpu = _int_setting(stored.get("cpu_threads"), 1)
+        raw_cpu = stored.get("cpu_threads", 1)
+        saved_cpu = _whole_number(raw_cpu)
+        if saved_cpu is None:
+            logger.warning("The saved CPU worker count is {!r}, not a number. Using 1 instead.", raw_cpu)
+            saved_cpu = 1
         cpu_threads = _clamp_seeded("cpu_threads", saved_cpu, "The saved CPU worker count")
         groups = groups_from_legacy({**stored, "cpu_threads": cpu_threads, "gpu_config": gpu_config}, detected)
         configured = {str(e["device"]) for e in gpu_config if isinstance(e, dict) and e.get("device")}

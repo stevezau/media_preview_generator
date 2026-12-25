@@ -4210,7 +4210,7 @@ class TestWrongTypedSettings:
         assert sm.get("_schema_version") == _CURRENT_SCHEMA_VERSION
 
 
-class TestWorkerGroupUpgradeAboveTheWorkerCap:
+class TestWorkerGroupUpgradeSavedCpuCount:
     @pytest.mark.parametrize("saved", [65, 80])
     def test_more_saved_cpu_workers_than_the_cap_become_one_full_group_and_a_warning(
         self, settings_manager, warnings_logged, saved
@@ -4225,6 +4225,20 @@ class TestWorkerGroupUpgradeAboveTheWorkerCap:
         members = [m for group in settings_manager.get("worker_groups") for m in group["members"]]
         assert [(m["resource"], m["count"]) for m in members] == [("cpu", 64)]
         assert f"The saved CPU worker count is {saved}, outside 0-64. Saved 64 instead." in warnings_logged
+
+    @pytest.mark.parametrize("saved", ["four", None])
+    def test_a_saved_cpu_count_that_is_not_a_number_becomes_one_worker_and_a_warning(
+        self, settings_manager, warnings_logged, saved
+    ):
+        from media_preview_generator.upgrade import run_migrations
+
+        settings_manager.apply_changes({"_env_migrated": True, "_schema_version": 20, "cpu_threads": saved})
+
+        run_migrations(settings_manager)
+
+        members = [m for group in settings_manager.get("worker_groups") for m in group["members"]]
+        assert [(m["resource"], m["count"]) for m in members] == [("cpu", 1)]
+        assert f"The saved CPU worker count is {saved!r}, not a number. Using 1 instead." in warnings_logged
 
 
 class TestCpuFallbackFold:
