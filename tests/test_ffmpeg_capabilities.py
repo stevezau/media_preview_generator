@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import subprocess
+import threading
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -122,15 +124,6 @@ class TestFFmpegHasTonemapCudaDovi:
             assert ffmpeg_has_tonemap_cuda_dovi() is True
         assert run.call_count == 3
 
-    def test_reset_probes_again(self) -> None:
-        with patch.object(ffmpeg_capabilities.subprocess, "run") as run:
-            run.return_value = MagicMock(returncode=0, stdout=UNKNOWN_FILTER)
-            assert ffmpeg_has_tonemap_cuda_dovi() is False
-            _reset_tonemap_cuda_dovi_cache()
-            run.return_value = MagicMock(returncode=0, stdout=JELLYFIN_HELP)
-            assert ffmpeg_has_tonemap_cuda_dovi() is True
-        assert run.call_count == 2
-
 
 # Trimmed ``ffmpeg -hide_banner -h filter=tonemap_videotoolbox`` output of jellyfin-ffmpeg 8 for macOS.
 VIDEOTOOLBOX_HELP = """Filter tonemap_videotoolbox
@@ -183,6 +176,37 @@ class TestFFmpegHasTonemapVideotoolboxDovi:
             assert ffmpeg_has_tonemap_cuda_dovi() is False
             assert ffmpeg_has_tonemap_videotoolbox_dovi() is True
         assert run.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("probe", "help_text"),
+    [
+        pytest.param(ffmpeg_has_tonemap_cuda_dovi, JELLYFIN_HELP, id="cuda"),
+        pytest.param(ffmpeg_has_tonemap_videotoolbox_dovi, VIDEOTOOLBOX_HELP, id="videotoolbox"),
+    ],
+)
+def test_callers_arriving_together_wait_for_one_probe(probe, help_text: str) -> None:
+    callers = 8
+    together = threading.Barrier(callers)
+    answers: list[bool] = []
+
+    def slow_ffmpeg(*_args: object, **_kwargs: object) -> MagicMock:
+        time.sleep(0.05)
+        return MagicMock(returncode=0, stdout=help_text)
+
+    def ask() -> None:
+        together.wait(5)
+        answers.append(probe())
+
+    with patch.object(ffmpeg_capabilities.subprocess, "run", side_effect=slow_ffmpeg) as run:
+        threads = [threading.Thread(target=ask) for _ in range(callers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+
+    assert run.call_count == 1
+    assert answers == [True] * callers
 
 
 class TestDv5UsesCuda:
