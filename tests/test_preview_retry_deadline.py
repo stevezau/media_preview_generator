@@ -56,7 +56,7 @@ def test_real_preview_runner_waits_only_remaining_time_and_persists_deadline(
     monkeypatch,
     saved,
     expected_sleeps,
-    expected_wait,  # noqa: F811
+    expected_wait,
 ):
     manager = get_job_manager()
     entry = manager.create_job(
