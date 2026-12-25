@@ -558,6 +558,112 @@ class TestJobModalLiveUpdates:
         page.evaluate("() => loadProcessingState()")
         assert len(log_requests) == asked
 
+    def test_retry_now_leaves_the_dialog_without_waiting_for_the_poll(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        chain = {"is_retry_chain": True, "retry_attempt": 1, "retry_max_attempts": 5}
+        waiting = _job(
+            "chain-1",
+            status="pending",
+            completed_at=None,
+            config=chain,
+            progress={"retry_eta": "2999-01-01T00:00:00+00:00"},
+        )
+        queue = {"jobs": [waiting]}
+
+        def retry_now(route: Route) -> None:
+            queue["jobs"] = [_job("chain-1", status="running", completed_at=None, config=chain)]
+            _fulfill_json(route, {})
+
+        page.route("**/api/jobs/*/logs**", lambda r: _fulfill_json(r, {"logs": [], "total_lines": 0}))
+        page.route("**/api/jobs/chain-1/attempts**", lambda r: _fulfill_json(r, {"attempts": []}))
+        page.route("**/api/jobs/chain-1/retry-now", retry_now)
+        _serve_jobs(page, queue)
+        page.reload()
+        open_job_from_row(page, "chain-1")
+        button = page.locator("#opActionRetryNow")
+        expect(button).to_be_visible()
+
+        button.click()
+
+        # Less than the dialog's 5 s poll.
+        expect(button).to_be_hidden(timeout=3000)
+
+    def test_a_job_that_fails_to_load_leaves_no_tab_for_the_next_one(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        page.route("**/api/jobs/*/logs**", lambda r: _fulfill_json(r, {"logs": [], "total_lines": 0}))
+        page.route("**/api/jobs/gone", lambda r: _fulfill_json(r, {"error": "Job not found"}, status=404))
+        show_queue(page, [_job("job-A")])
+
+        page.evaluate("() => openJobDetails('gone', 'files', 'requested')")
+        expect(page.locator("#toastTitle")).to_have_text("Couldn't load this job")
+        open_job_from_row(page, "job-A")
+
+        expect(page.locator("#logsTab")).to_have_class(re.compile(r"\bactive\b"))
+        expect(page.locator("#filesTab")).not_to_have_class(re.compile(r"\bactive\b"))
+
+    def test_polling_a_removed_log_adds_no_lines(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        cleared = {
+            "logs": ["Log file was cleared due to log retention policy."],
+            "total_lines": 1,
+            "log_cleared_by_retention": True,
+        }
+        page.route("**/api/jobs/*/logs**", lambda r: _fulfill_json(r, cleared))
+        show_queue(page, [_job("job-A", status="running", completed_at=None)])
+        open_job_from_row(page, "job-A")
+        content = page.locator("#logsContent")
+        expect(content).to_have_text("Logs for this job were removed by log retention.")
+
+        page.evaluate("async () => { await pollNewLogs(); await pollNewLogs(); }")
+
+        expect(content).to_have_text("Logs for this job were removed by log retention.")
+
+    def test_a_failed_load_earlier_says_so(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        lines = self._log_lines(600)
+        failing = [False]
+        page.route(
+            "**/api/jobs/*/logs**",
+            lambda r: (
+                _fulfill_json(r, {"error": "Disk read failed"}, status=500)
+                if failing[0]
+                else self._answer_logs(r, lines)
+            ),
+        )
+        show_queue(page, [_job("job-A")])
+        open_job_from_row(page, "job-A")
+        expect(page.locator("#logsContent .log-line")).to_have_count(500)
+
+        failing[0] = True
+        page.locator("#logsLoadEarlierBtn").click()
+
+        expect(page.locator("#toastTitle")).to_have_text("Couldn't load earlier logs")
+        expect(page.locator("#toastBody")).to_contain_text("Disk read failed")
+
+    def test_a_log_search_marks_the_text_and_clears_again(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        # The apostrophe is escaped to &#39; in the page, which a search for 39 must not match.
+        lines = ["[09:00:00] INFO - Couldn't read 39 files"]
+        page.route("**/api/jobs/*/logs**", lambda r: self._answer_logs(r, lines))
+        show_queue(page, [_job("job-A")])
+        open_job_from_row(page, "job-A")
+        shown = page.locator("#logsContent .log-line")
+        marks = page.locator("#logsContent mark")
+        expect(shown).to_have_count(1)
+        search = page.locator("#logsSearchInput")
+
+        search.fill("39")
+        expect(marks).to_have_text(["39"])
+        expect(shown).to_have_text(lines)
+
+        lines.append("[09:00:01] INFO - 39 more")
+        page.evaluate("() => pollNewLogs()")
+        expect(marks).to_have_text(["39", "39"])
+
+        search.fill("")
+        expect(marks).to_have_count(0)
+        expect(shown).to_have_text(lines)
+
     def test_a_late_attempts_answer_leaves_the_next_job_alone(self, dashboard_page: Page) -> None:
         page = dashboard_page
         held: list[Route] = []
