@@ -49,7 +49,7 @@ from ..config.paths import expand_path_mapping_candidates
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..logging_config import per_file_logger
-from ..markers.external_ids import ids_from_path, is_extra
+from ..markers.external_ids import AIR_DATE_RE, ids_from_path, is_extra
 from ..markers.fs import gone_from_disk
 from ..markers.job_log import clock
 from ..markers.missing import disk_roots, library_folders
@@ -1037,10 +1037,6 @@ def _probe_sibling_mounts(canonical_path: str, registry) -> tuple[str | None, li
     return None, tried
 
 
-# A full air date; a bare year or a partial date never matches. Valid month/day only, so a build number doesn't pass.
-_AIR_DATE_RE = re.compile(r"(?<!\d)(\d{4})[-._](0[1-9]|1[0-2])[-._](0[1-9]|[12]\d|3[01])(?!\d)")
-
-
 def _entry_mtime(entry: os.DirEntry) -> float:
     try:
         return entry.stat().st_mtime
@@ -1063,7 +1059,7 @@ def _in_movie_library(canonical_path: str, configs: list[ServerConfig]) -> bool:
 
 def _air_date(file_name: str) -> tuple[str, str, str] | None:
     """The (year, month, day) of the first full YYYY-MM-DD date in a file name (``.`` and ``_`` also split it)."""
-    match = _AIR_DATE_RE.search(file_name)
+    match = AIR_DATE_RE.search(file_name)
     return match.groups() if match else None  # type: ignore[return-value]
 
 
@@ -1073,7 +1069,7 @@ def _date_title(file_name: str) -> str:
     Quality tags start at the first ``[``; without any, a trailing ``-GROUP`` is dropped.
     """
     stem = os.path.splitext(file_name)[0]
-    match = _AIR_DATE_RE.search(stem)
+    match = AIR_DATE_RE.search(stem)
     if match is None:
         return ""
     rest = stem[match.end() :]
@@ -1134,7 +1130,7 @@ def _show_title_key(file_name: str) -> str:
     ``""`` when the name has neither.
     """
     stem = os.path.splitext(file_name)[0]
-    marker = _EPISODE_TOKEN_RE.search(stem) or _AIR_DATE_RE.search(stem)
+    marker = _EPISODE_TOKEN_RE.search(stem) or AIR_DATE_RE.search(stem)
     head = stem[: marker.start()] if marker else ""
     return re.sub(r"[\W_]+", "", _name_key(head))
 
