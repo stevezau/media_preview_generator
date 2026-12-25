@@ -2273,7 +2273,6 @@ class TestDisabledServerGates:
         response = client.post(
             "/api/servers/jf-paused/trickplay-fix-all",
             headers=auth_headers,
-            json={"install_plugin": True},
         )
         self._assert_disabled_envelope(response)
         assert probe_spy.calls == []

@@ -61,7 +61,6 @@ OPTIONAL_BODY_ROUTES = [
     ("POST", "/api/jobs/clear"),
     ("POST", "/api/workers/add"),
     ("POST", "/api/workers/remove"),
-    ("POST", "/api/servers/jf/trickplay-fix-all"),
     ("POST", "/api/servers/jf/health-check/apply"),
     ("POST", "/api/nodes/n1/test-access"),
     ("POST", "/api/plex/libraries"),
@@ -139,7 +138,6 @@ def test_missing_body_means_the_defaults_when_the_body_is_optional(client, metho
     job = MagicMock(to_dict=lambda: {"id": "job-1"})
     server = MagicMock()
     server.apply_recommended_settings.return_value = {}
-    server.trickplay_fix_all.return_value = {"ok": True}
     with (
         patch("media_preview_generator.web.routes.api_servers._instantiate_for_probe", return_value=server),
         patch("media_preview_generator.web.routes.api_nodes.run_test_access", return_value={"libraries": []}),

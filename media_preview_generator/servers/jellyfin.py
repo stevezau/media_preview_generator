@@ -2105,19 +2105,18 @@ class JellyfinServer(EmbyishHealthClient):
                 }
         return sched_check
 
-    def trickplay_fix_all(self, *, install_plugin: bool = True) -> dict[str, Any]:
-        """Auto-fix every readiness issue in one call.
+    def trickplay_fix_all(self) -> dict[str, Any]:
+        """Auto-fix every readiness setting in one call.
 
         Steps (each produces a row in the returned ``steps`` list):
 
-        1. ``install_plugin()`` — only if ``install_plugin=True`` AND the
-           plugin isn't already installed. This is the only step that
-           restarts Jellyfin, so opt-in by the user.
-        2. ``apply_recommended_settings()`` — plugin-aware flag fixes.
-        3. ``sync_trickplay_options()`` — server-wide geometry sync.
+        1. ``apply_recommended_settings()``: plugin-aware flag fixes.
+        2. ``sync_trickplay_options()``: server-wide geometry sync.
 
-        Mirrors the existing ``install_plugin`` step-list shape so the
-        UI's progress component can render both flows identically.
+        It never installs the plugin: that restarts Jellyfin, and the library settings to write depend on the plugin
+        being live, so ``install_plugin()`` is its own call.
+
+        Mirrors the ``install_plugin`` step-list shape so one progress component can render both.
         """
         result: dict[str, Any] = {"steps": [], "ok": True, "error": ""}
 
@@ -2130,32 +2129,9 @@ class JellyfinServer(EmbyishHealthClient):
 
         plugin_state = self.check_plugin_installed()
         if plugin_state.get("unknown"):
-            # Installing and the recommended settings both depend on the answer.
+            # The recommended settings depend on the answer.
             _record("check_plugin", False, f"Jellyfin didn't answer: {plugin_state.get('error')}")
             return result
-
-        if install_plugin:
-            if plugin_state.get("installed"):
-                _record("install_plugin", True, "already installed")
-            else:
-                try:
-                    install_outcome = self.install_plugin()
-                except Exception as exc:
-                    _record("install_plugin", False, redact_secrets(str(exc)))
-                    return result
-                if install_outcome.get("ok"):
-                    _record(
-                        "install_plugin",
-                        True,
-                        "queued: poll plugin status after restart (~30s)",
-                    )
-                else:
-                    _record(
-                        "install_plugin",
-                        False,
-                        install_outcome.get("error") or "install failed",
-                    )
-                    return result
 
         settings_outcome = self.apply_recommended_settings()
         if "_global" in settings_outcome:

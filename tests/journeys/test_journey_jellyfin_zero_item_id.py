@@ -475,10 +475,10 @@ class TestTrickplayReadiness:
 
 
 class TestTrickplayFixAll:
-    """The auto-fix endpoint sequences install → apply_settings → sync_geometry."""
+    """The auto-fix endpoint sequences apply_settings → sync_geometry."""
 
     def test_sequences_steps_in_order(self, jellyfin_server_stub):
-        """``install_plugin=True`` with the plugin absent: install, then the library settings, then the tile geometry."""
+        """With the plugin absent: the library settings, then the tile geometry, and no install or restart."""
         sent: list[tuple[str, str, object]] = []
         library_options = {
             "EnableTrickplayImageExtraction": False,
@@ -493,8 +493,6 @@ class TestTrickplayFixAll:
             resp = MagicMock(status_code=200, raise_for_status=MagicMock())
             if url == "/MediaPreviewBridge/Ping":
                 resp.status_code = 404
-            elif url == "/Repositories":
-                resp.json = MagicMock(return_value=[])
             elif url == "/Library/VirtualFolders":
                 resp.json = MagicMock(
                     return_value=[{"Name": "M", "ItemId": "1", "LibraryOptions": dict(library_options)}]
@@ -504,20 +502,15 @@ class TestTrickplayFixAll:
             return resp
 
         with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            result = jellyfin_server_stub.trickplay_fix_all(install_plugin=True)
+            result = jellyfin_server_stub.trickplay_fix_all()
 
         assert result["ok"] is True, result
         assert [(step["step"], step["ok"]) for step in result["steps"]] == [
-            ("install_plugin", True),
             ("apply_recommended_settings", True),
             ("sync_trickplay_options", True),
         ], result
         assert [(method, url) for method, url, _body in sent] == [
             ("GET", "/MediaPreviewBridge/Ping"),
-            ("GET", "/Repositories"),
-            ("POST", "/Repositories"),
-            ("POST", "/Packages/Installed/Media%20Preview%20Bridge"),
-            ("POST", "/System/Restart"),
             ("GET", "/Library/VirtualFolders"),
             ("POST", "/Library/VirtualFolders/LibraryOptions"),
             ("GET", "/System/Configuration"),
@@ -544,7 +537,7 @@ class TestTrickplayFixAll:
         to True on every library — breaking the user's Mode A setup.
 
         Live-observed bug: fix-all on a plugin-installed server with
-        install_plugin=False corrupted all libraries' scan-extraction flag.
+        no install step corrupted all libraries' scan-extraction flag.
 
         Fix: always probe plugin Ping at the start of fix_all so the
         cache is warm before apply_recommended_settings reads it.
@@ -593,7 +586,7 @@ class TestTrickplayFixAll:
         jellyfin_server_stub._media_preview_bridge_installed = None
 
         with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            result = jellyfin_server_stub.trickplay_fix_all(install_plugin=False)
+            result = jellyfin_server_stub.trickplay_fix_all()
 
         assert result["ok"] is True
         # Cache MUST be warm now — proves the probe ran.
