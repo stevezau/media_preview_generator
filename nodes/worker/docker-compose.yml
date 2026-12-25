@@ -1,4 +1,4 @@
-# A worker node: another machine that lends the app its GPU (or CPU) for previews, loudness and Intro & Credits.
+# A worker node: another machine that lends the app its GPU (or CPU) for previews, loudness, voice activity and Intro & Credits.
 #
 # It is the app's own image started with MODE=node. It only reads your media and sends results back; the app does
 # every write. Mount the media read-only. If you mount it at the same path as in the app's container, the mappings

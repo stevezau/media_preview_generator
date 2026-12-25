@@ -1,7 +1,8 @@
 # Plex database node for Windows
 
 A small program that runs beside Plex Media Server on Windows. It lets Media Preview Generator, running on another
-machine, write into Plex's database: Intro & Credits markers, chapter thumbnails, loudness and Library Health counts.
+machine, write into Plex's database: Intro & Credits markers, chapter thumbnails, loudness,
+voice activity (node 1.3.0 or newer) and Library Health counts.
 
 ## Do you need it?
 
