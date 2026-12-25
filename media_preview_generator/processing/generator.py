@@ -517,7 +517,7 @@ def clear_failures() -> None:
 #
 # Dispatch reads the active ``job_id`` from ``_failure_job_id_var``, the same ContextVar ``failure_scope`` uses. Every
 # call site of ``_notify_file_result`` runs inside ``failure_scope(job_id)`` (worker.py:_process_item for generation,
-# dispatcher.py:_run_check for the checking stage). The ``""`` bucket is for unit tests that call it outside a scope.
+# dispatcher.py:_run_check for the checking stage). Outside a scope there is no job, so nothing is recorded.
 # ---------------------------------------------------------------------------
 
 _file_result_callback_lock = threading.Lock()
@@ -526,7 +526,7 @@ _file_result_callbacks: dict[str, Callable[..., Any]] = {}
 _file_result_warned_jobs: set[str] = set()
 
 
-def set_file_result_callback(callback, *, job_id: str | None = None) -> None:
+def set_file_result_callback(callback, *, job_id: str) -> None:
     """Register / clear the per-file result callback for a job.
 
     The callback signature is: ``callback(file_path, outcome_str, reason,
@@ -534,18 +534,14 @@ def set_file_result_callback(callback, *, job_id: str | None = None) -> None:
 
     Args:
         callback: Callable to register, or None to clear.
-        job_id: Job identifier the callback belongs to. Defaults to the
-            ``failure_scope`` currently active on this thread; when neither
-            is set, the callback goes into the ``""`` bucket (used by
-            scope-less unit tests of ``_notify_file_result``).
+        job_id: Job identifier the callback belongs to.
     """
-    key = job_id if job_id is not None else (_failure_job_id_var.get() or "")
     with _file_result_callback_lock:
-        _file_result_warned_jobs.discard(key)
+        _file_result_warned_jobs.discard(job_id)
         if callback is None:
-            _file_result_callbacks.pop(key, None)
+            _file_result_callbacks.pop(job_id, None)
         else:
-            _file_result_callbacks[key] = callback
+            _file_result_callbacks[job_id] = callback
 
 
 def _notify_file_result(
@@ -558,14 +554,7 @@ def _notify_file_result(
     """Invoke the per-job file-result callback for the active scope.
 
     Looks up the callback for the thread's current ``failure_scope`` job.
-    Scope-less calls (unit tests exercising ``_notify_file_result``
-    directly) read from the ``""`` bucket. Runs nothing when no
-    callback is registered.
-
-    Scoped callers never fall back to ``""`` — that fallback would
-    re-introduce the clobber bug (two concurrent jobs both reading one
-    shared slot). Each job must register its own callback with an
-    explicit ``job_id``.
+    Runs nothing outside a scope or when that job registered no callback.
 
     ``servers`` carries per-publisher attribution for this file (one entry
     per (server, adapter) the file fanned out to). The Jobs UI uses it to
@@ -577,7 +566,9 @@ def _notify_file_result(
         # FFmpeg dies with the app on a stop; the file is redone when the job is revived on the next start.
         logger.info("Not recording {} as failed: the app is shutting down", file_path)
         return
-    key = _failure_job_id_var.get() or ""
+    key = _failure_job_id_var.get()
+    if key is None:
+        return
     with _file_result_callback_lock:
         cb = _file_result_callbacks.get(key)
     if cb is not None:
