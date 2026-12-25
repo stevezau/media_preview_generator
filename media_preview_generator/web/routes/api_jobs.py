@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 from flask import Response, jsonify, request, session
 from loguru import logger
 
-from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KINDS
+from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KINDS
 from ...results_versions.registry import redo_scope
 from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config
 from ..auth import (
@@ -350,17 +350,11 @@ def _filter_jobs_by_query(
         scopes = {}
     if path_cache is None:
         path_cache = {}
-    kind_labels = {
-        "previews": "Video previews",
-        "intro_credits": "Intro & Credits",
-        "loudness": "Plex loudness",
-        "voice": "Plex voice activity",
-    }
     matched = []
     for job in jobs:
         cfg = job.config or {}
         labels = [job.id, job.library_name, job.server_name, job.server_type, job.kind]
-        labels.extend((kind_labels.get(job.kind, ""), _SOURCE_LABELS.get(cast(str, cfg.get("source")), "")))
+        labels.extend((JOB_KIND_LABELS.get(job.kind, ""), _SOURCE_LABELS.get(cast(str, cfg.get("source")), "")))
         labels.extend(job_library_names(job, configs))
         if job.id not in scopes:
             scopes[job.id] = job_library_scope(job, configs, path_cache)

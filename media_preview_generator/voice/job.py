@@ -33,7 +33,7 @@ from ..audio_jobs.kind import (
     settle,
 )
 from ..audio_jobs.runner import audio_handlers, create_kind_job, run_kind_job, start_kind_job_async
-from ..job_kinds import JOB_KIND_VOICE, ItemOutcome, KindHandlers
+from ..job_kinds import JOB_KIND_LABELS, JOB_KIND_VOICE, ItemOutcome, KindHandlers
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..loudness.job import loudness_nice_level
@@ -64,7 +64,7 @@ from .tracks import AudioTrack, choose_track, fallback_tracks
 SPEED_WINDOW_S = 10.0
 SPEED_MIN_SPAN_S = 2.0
 
-LABEL = "Plex voice activity"
+LABEL = JOB_KIND_LABELS[JOB_KIND_VOICE]
 WRITTEN = "voice_written"
 UP_TO_DATE = "voice_up_to_date"
 NO_OWNERS = "voice_no_owners"

@@ -34,7 +34,7 @@ from ..audio_jobs.runner import (
     run_kind_job,
     start_kind_job_async,
 )
-from ..job_kinds import JOB_KIND_LOUDNESS, ItemOutcome, KindHandlers
+from ..job_kinds import JOB_KIND_LABELS, JOB_KIND_LOUDNESS, ItemOutcome, KindHandlers
 from ..jobs.worker import JOB_LOG_SKIP
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
@@ -71,7 +71,7 @@ from .plex_db import (
 from .resume import CompletionLedger
 from .settings import library_chosen, load_server_loudness, loudness_libraries
 
-LABEL = "Plex loudness"
+LABEL = JOB_KIND_LABELS[JOB_KIND_LOUDNESS]
 WRITTEN = "loudness_written"
 UP_TO_DATE = "loudness_up_to_date"
 NO_OWNERS = "loudness_no_owners"

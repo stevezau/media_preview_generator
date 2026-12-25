@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from loguru import logger
 
-from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
+from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
 from ..processing.types import ProcessableItem
 from ..results_versions.registry import REDO_MARKER
 from ..scan_filters import pick_filter_config
@@ -324,7 +324,7 @@ def _join(jm, job: Job, paths: list[str], hints: dict[str, dict[str, str]] | Non
     cfg["webhook_item_id_hints"] = joined_hints
     if not jm.update_job_config_if_pending(job.id, cfg):
         return False
-    jm.update_job_library_name(job.id, _files_name("Intro & Credits", len(cfg["file_paths"])))
+    jm.update_job_library_name(job.id, _files_name(JOB_KIND_LABELS[JOB_KIND_INTRO_CREDITS], len(cfg["file_paths"])))
     return True
 
 
@@ -407,7 +407,7 @@ def submit_webhook_follow_up(
         preview = jm.get_job(preview_job_id) if preview_job_id else None
         hints = {p: h for p, h in (item_id_hints or {}).items() if p in rest}
         job = create_intro_credits_job(
-            library_name=_follow_up_name("Intro & Credits", rest, paths, preview),
+            library_name=_follow_up_name(JOB_KIND_LABELS[JOB_KIND_INTRO_CREDITS], rest, paths, preview),
             priority=_follow_up_priority(preview),
             source=source,
             file_paths=rest,
@@ -532,7 +532,7 @@ def _audio_kind(kind: str) -> SimpleNamespace:
 
         return SimpleNamespace(
             kind=kind,
-            label="Plex voice activity",
+            label=JOB_KIND_LABELS[JOB_KIND_VOICE],
             lock=WEBHOOK_JOIN_LOCK,
             create=create_voice_job,
             enabled_anywhere=voice_enabled_anywhere,
@@ -544,7 +544,7 @@ def _audio_kind(kind: str) -> SimpleNamespace:
 
     return SimpleNamespace(
         kind=kind,
-        label="Plex loudness",
+        label=JOB_KIND_LABELS[JOB_KIND_LOUDNESS],
         lock=WEBHOOK_JOIN_LOCK,
         create=create_loudness_job,
         enabled_anywhere=loudness_enabled_anywhere,
