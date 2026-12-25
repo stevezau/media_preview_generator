@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _USER_FACING_NOTES
+from tests.bell import silence_bell_sources
 
 _ONE_GPU = [("nvidia", "/dev/nvidia0", {"name": "RTX 4090"})]
 
@@ -2937,7 +2938,7 @@ class TestMigrationNoticeBackupAndDismissal:
         assert not Path(f"{sm.settings_file}.pre-v13.bak").exists()
 
     @pytest.mark.parametrize("kind", ["version_move", "retry_boot"])
-    def test_a_new_notice_shows_even_when_the_card_was_dismissed_permanently_before(self, tmp_path, kind):
+    def test_a_new_notice_shows_even_when_the_card_was_dismissed_permanently_before(self, tmp_path, monkeypatch, kind):
         from media_preview_generator.upgrade import _migrate_schema
         from media_preview_generator.web import notifications as notif
 
@@ -2947,12 +2948,8 @@ class TestMigrationNoticeBackupAndDismissal:
         _migrate_schema(sm)
 
         assert sm.dismissed_notifications == [notif.TIMEZONE_MISCONFIGURED_ID]
-        with (
-            patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=sm),
-            patch.object(notif, "_build_vulkan_software_fallback_notification", return_value=None),
-            patch.object(notif, "_build_timezone_misconfigured_notification", return_value=None),
-            patch.object(notif, "_build_deprecated_image_notification", return_value=None),
-        ):
+        silence_bell_sources(monkeypatch, "_build_schema_migration_notification")
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=sm):
             active = notif.build_active_notifications(dismissed_permanent=sm.dismissed_notifications)
         assert [card["id"] for card in active] == [notif.SCHEMA_MIGRATION_ID]
         assert f"<code>{sm.get('_pending_migration_notice')['backup']}</code>" in active[0]["body_html"]
