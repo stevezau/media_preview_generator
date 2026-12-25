@@ -62,7 +62,7 @@ class TestJellyfinResolveOnePathContract:
 
 
 class TestJellyfinTrickplayRegistrationContract:
-    """Contract pin: ``trigger_refresh`` calls the plugin's
+    """Contract pin: ``register_preview`` calls the plugin's
     ``POST /MediaPreviewBridge/Trickplay/{itemId}`` with ``width`` and
     ``intervalMs`` query params reflecting the trickplay adapter's
     configured values. The cassette records the EXACT request shape
@@ -72,6 +72,7 @@ class TestJellyfinTrickplayRegistrationContract:
     def test_plugin_call_uses_adapter_width_and_interval(self, jellyfin_under_test, vcr):
         # Fake item_id: the plugin answers 404, then the refresh falls back. The cassette's first
         # request carries width/intervalMs/saveWithMedia, so replaying it proves the query shape.
+        jellyfin_under_test.register_preview("MPG_FAKE_ITEM_ID_99999")
         jellyfin_under_test._trigger_item_refresh("MPG_FAKE_ITEM_ID_99999")
         assert vcr.play_count
 

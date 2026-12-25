@@ -763,9 +763,11 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
             {"server_id": "emby-1", "library_id": "e1"},
         ]
         run_calls: list[str] = []
+        awaiting: list[frozenset] = []
 
         def fake_run_processing(config, selected_gpus, **kwargs):
             run_calls.append(kwargs.get("job_id"))
+            awaiting.append(config.awaiting_registration)
             jm = get_job_manager()
             target = (jm.get_job(kwargs.get("job_id")).config or {}).get("parent_job_id") or kwargs.get("job_id")
             status = "published_pending_registration" if len(run_calls) == 1 else "published"
@@ -808,6 +810,8 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
         retry_config = retry_children[0].config or {}
         assert retry_config.get("libraries") == pairs
         assert "server_id" not in retry_config
+        # The retry is told which of its files still have a preview to register.
+        assert awaiting == [frozenset(), frozenset({"/data/tv/Show S01E01.mkv"})]
 
     def test_only_success_status_does_not_trigger_retry(self, app, tmp_path):
         """Negative case: a row whose publishers all reported

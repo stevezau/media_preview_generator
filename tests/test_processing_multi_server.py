@@ -3240,6 +3240,7 @@ class TestReplacedWhileASidecarIsWritten:
         server = registry.get("srv-1")
         monkeypatch.setattr(server, "trigger_refresh", MagicMock())
         monkeypatch.setattr(server, "refresh_if_file_changed", MagicMock())
+        monkeypatch.setattr(server, "register_preview", MagicMock(return_value=True))
         adapter_class = EmbyBifAdapter if server_type is ServerType.EMBY else JellyfinTrickplayAdapter
         real_publish = adapter_class.publish
         replaced = []
@@ -3542,7 +3543,6 @@ class TestPlexBundleNeedsNoNote:
         (output,) = adapter.compute_output_paths(bundle, None, None)
         server = MagicMock()
         server.type = ServerType.EMBY
-        server.silent_lately.return_value = False
 
         result = _publish_one(server, adapter, bundle, "e1", skip_if_exists=False)
 

@@ -160,6 +160,8 @@ class Config:
     # The same retry, for a file that failed on some servers only: per path, the servers it failed on. Only their
     # previews are made again; the others keep theirs.
     regenerate_only_on: dict[str, frozenset[str]] | None = None
+    # Files a retry lists whose preview a server hasn't registered yet: they keep waiting until it has.
+    awaiting_registration: frozenset[str] = frozenset()
     # The features (results_versions.registry.REDO_SCOPE_KEYS) whose results an earlier version made that this job
     # redoes, and when previews' version was last bumped (epoch seconds; a Plex bundle older than it, bar clock skew, is
     # older).

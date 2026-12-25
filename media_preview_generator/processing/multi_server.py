@@ -657,7 +657,11 @@ def _make_item_id_resolver(canonical_path: str, phase_callback=None, lookup_erro
     """
     cache: dict[str, str | None] = {}
 
-    def resolve(server: MediaServer, hint: str | None) -> str | None:
+    def resolve(server: MediaServer, hint: str | None, *, ask_again: bool = False) -> str | None:
+        # A lookup that failed may have been skipped for another file's unanswered request.
+        if ask_again and lookup_errors is not None and lookup_errors.pop(server.id, None) is not None:
+            cache.pop(server.id, None)
+            server.forget_silence()
         if server.id in cache:
             return cache[server.id]
         if hint:
@@ -1380,6 +1384,7 @@ def _already_current_result(
     canonical_path: str,
     deleted_paths: list[str] | None,
     lookup_error: str | None = None,
+    awaiting_registration: bool = False,
 ) -> PublisherResult:
     """The row of a server whose preview is on disk and current, telling the server only what it still needs.
 
@@ -1395,20 +1400,27 @@ def _already_current_result(
         canonical_path: The source file.
         deleted_paths: Files an upgrade webhook reports as deleted.
         lookup_error: Why the server couldn't be asked for the file, when it couldn't.
+        awaiting_registration: This is a retry of a preview the server hasn't registered yet.
 
     Returns:
-        ``PUBLISHED_PENDING_REGISTRATION`` when the server still has to index the file (so it is retried), else
-        ``SKIPPED_OUTPUT_EXISTS``.
+        ``PUBLISHED_PENDING_REGISTRATION`` when the server still has to index the file, or a retry couldn't register
+        it (so it is retried), else ``SKIPPED_OUTPUT_EXISTS``.
     """
-    # Only a plugin known to be there, on a server that answers: with Jellyfin down, every current file of a scan
-    # would wait and be retried.
-    needs_registration = server.looks_up_item_id(if_unanswered=False)
+    # For a scan: only a plugin known to be there, on a server that answers, or with Jellyfin down every current file
+    # would wait and be retried. A file already waiting keeps waiting until the server says it has it.
+    needs_registration = server.looks_up_item_id(if_unanswered=awaiting_registration)
+    registered = not needs_registration or (item_id is not None and server.register_preview(item_id))
     refresh_requested = False
     if server.type is ServerType.PLEX or needs_registration or deleted_paths:
         refresh_requested = _refresh_after_publish(server, item_id, canonical_path, deleted_paths)
-    if item_id is None and needs_registration:
+    if needs_registration and (item_id is None or (awaiting_registration and not registered)):
         status = PublisherStatus.PUBLISHED_PENDING_REGISTRATION
-        why = f"couldn't be asked for the file ({lookup_error})" if lookup_error else "hasn't indexed the file yet"
+        if lookup_error and item_id is None:
+            why = f"couldn't be asked for the file ({lookup_error})"
+        elif item_id is None:
+            why = "hasn't indexed the file yet"
+        else:
+            why = "didn't answer when asked to add it"
         message = f"{server.name} already has this preview but {why}. It will be retried."
     else:
         status = PublisherStatus.SKIPPED_OUTPUT_EXISTS
@@ -1435,6 +1447,7 @@ def _publish_one(
     frame_source: str = "extracted",
     deleted_paths: list[str] | None = None,
     lookup_error: str | None = None,
+    awaiting_registration: bool = False,
 ) -> PublisherResult:
     """Run one publisher; convert *expected* failures into a :class:`PublisherResult`.
 
@@ -1519,7 +1532,14 @@ def _publish_one(
     # the journal existed); a note that doesn't match falls through to publish.
     if skip_if_exists and output_paths and _outputs_fresh(adapter, output_paths, bundle.canonical_path):
         return _already_current_result(
-            server, adapter, item_id, output_paths, bundle.canonical_path, deleted_paths, lookup_error
+            server,
+            adapter,
+            item_id,
+            output_paths,
+            bundle.canonical_path,
+            deleted_paths,
+            lookup_error,
+            awaiting_registration,
         )
 
     if item_id is not None:
@@ -1572,19 +1592,15 @@ def _publish_one(
                 server.name,
             )
 
+    # First, so that nothing else sent about the file can stand in its way.
+    registered = item_id is not None and server.register_preview(item_id)
     refresh_requested = _refresh_after_publish(server, item_id, bundle.canonical_path, deleted_paths, new_output=True)
 
-    # When the server activates trickplay via per-item API but we
-    # didn't have an item_id at publish time, the plugin-bridge /
-    # /Items/{id}/Refresh calls were skipped — tiles are on disk but
-    # the server's library DB doesn't know about them yet. Mark as
-    # PENDING_REGISTRATION so the dispatcher schedules a retry that
-    # picks the freshly-indexed item id and fires the registration.
-    unanswered = server.silent_lately()
-    if (item_id is None or unanswered) and server.looks_up_item_id():
+    # Tiles are on disk but the server doesn't know about them: a retry looks the file up again and registers it.
+    if not registered and server.looks_up_item_id():
         if lookup_error and item_id is None:
             message = f"Preview saved. Couldn't ask {server.name} for the file ({lookup_error}), so it will be added on a retry"
-        elif unanswered:
+        elif item_id is not None:
             message = f"Preview saved. {server.name} didn't answer, so it will be added on a retry"
         else:
             message = f"Preview saved, waiting for {server.name} to index the file so it can be added (will retry)"
@@ -1934,6 +1950,12 @@ def _process_canonical_path_previews(
         if phase_callback:
             phase_callback(text)
 
+    # A retry of a preview that waits to be registered: another file's unanswered request mustn't cost it this attempt.
+    awaiting_registration = canonical_path in config.awaiting_registration
+    if awaiting_registration:
+        for server, _adapter, _hint in publishers:
+            server.forget_silence()
+
     # Servers whose preview an earlier version made, when this job redoes older previews. Only these are rewritten:
     # another server's current preview (and its ``.meta``) stays as it is.
     redo_previews = "previews" in getattr(config, "redo_older", ())
@@ -2012,7 +2034,14 @@ def _process_canonical_path_previews(
             for server, adapter, item_id, paths in fresh_checks:
                 results.append(
                     _already_current_result(
-                        server, adapter, item_id, paths, canonical_path, deleted_paths, lookup_errors.get(server.id)
+                        server,
+                        adapter,
+                        item_id,
+                        paths,
+                        canonical_path,
+                        deleted_paths,
+                        lookup_errors.get(server.id),
+                        awaiting_registration,
                     )
                 )
             # An upgrade webhook with deletedFiles[] can arrive for a file whose new outputs are
@@ -2357,7 +2386,7 @@ def _process_canonical_path_previews(
             if _source_changed():
                 return _source_changed_result(results, publishers[index:])
             _phase(f"Publishing to {server.name}…")
-            item_id = resolve_item_id(server, item_id_hint)
+            item_id = resolve_item_id(server, item_id_hint, ask_again=True)
             outcome = _publish_one(
                 server,
                 adapter,
@@ -2367,6 +2396,7 @@ def _process_canonical_path_previews(
                 frame_source=upstream_frame_source,
                 deleted_paths=deleted_paths,
                 lookup_error=lookup_errors.get(server.id),
+                awaiting_registration=awaiting_registration,
             )
             # One line per server, naming the file, so "which server got it?" can be read off the log.
             log_fn = logger.info

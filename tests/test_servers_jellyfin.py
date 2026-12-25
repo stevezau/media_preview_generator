@@ -772,6 +772,7 @@ class TestTriggerRefresh:
         refresh_resp.raise_for_status.return_value = None
 
         with patch.object(JellyfinServer, "_request", side_effect=[plugin_resp, refresh_resp]) as req:
+            jelly.register_preview("42")
             jelly.trigger_refresh(item_id="42", remote_path=None)
 
             assert req.call_count == 2
@@ -785,6 +786,7 @@ class TestTriggerRefresh:
         refresh_resp.raise_for_status.return_value = None
 
         with patch.object(JellyfinServer, "_request", side_effect=[plugin_resp, refresh_resp]) as req:
+            jelly.register_preview("../System/Restart?x=")
             jelly.trigger_refresh(item_id="../System/Restart?x=", remote_path=None)
 
         assert [c.args for c in req.call_args_list] == [
@@ -805,11 +807,9 @@ class TestTriggerRefresh:
         set_frame_interval(5)
 
         plugin_resp = MagicMock(status_code=204, text="")
-        refresh_resp = MagicMock()
-        refresh_resp.raise_for_status.return_value = None
 
-        with patch.object(JellyfinServer, "_request", side_effect=[plugin_resp, refresh_resp]) as req:
-            custom_jelly.trigger_refresh(item_id="42", remote_path=None)
+        with patch.object(JellyfinServer, "_request", return_value=plugin_resp) as req:
+            custom_jelly.register_preview("42")
 
         # The plugin call's params must reflect the adapter's actual
         # configured values (width=480, interval=5s → 5000 ms), not the defaults.
@@ -835,11 +835,9 @@ class TestTriggerRefresh:
         off_jelly._config.output = {"adapter": "jellyfin_trickplay", "save_with_media": False, "width": 320}
 
         plugin_resp = MagicMock(status_code=204, text="")
-        refresh_resp = MagicMock()
-        refresh_resp.raise_for_status.return_value = None
 
-        with patch.object(JellyfinServer, "_request", side_effect=[plugin_resp, refresh_resp]) as req:
-            off_jelly.trigger_refresh(item_id="42", remote_path=None)
+        with patch.object(JellyfinServer, "_request", return_value=plugin_resp) as req:
+            off_jelly.register_preview("42")
 
         params = req.call_args_list[0].kwargs.get("params") or {}
         assert params.get("saveWithMedia") == "false", (
@@ -858,11 +856,9 @@ class TestTriggerRefresh:
         bare_jelly._config.output = {}  # no width / frame_interval
 
         plugin_resp = MagicMock(status_code=204, text="")
-        refresh_resp = MagicMock()
-        refresh_resp.raise_for_status.return_value = None
 
-        with patch.object(JellyfinServer, "_request", side_effect=[plugin_resp, refresh_resp]) as req:
-            bare_jelly.trigger_refresh(item_id="42", remote_path=None)
+        with patch.object(JellyfinServer, "_request", return_value=plugin_resp) as req:
+            bare_jelly.register_preview("42")
 
         params = req.call_args_list[0].kwargs.get("params") or {}
         assert params.get("width") == 320
@@ -877,6 +873,7 @@ class TestTriggerRefresh:
         refresh_resp.raise_for_status.return_value = None
 
         with patch.object(JellyfinServer, "_request", side_effect=[plugin_resp, refresh_resp]) as req:
+            assert jelly.register_preview("42") is True
             jelly.trigger_refresh(item_id="42", remote_path=None)
 
             assert req.call_count == 2
@@ -1032,12 +1029,10 @@ class TestTriggerRefresh:
             assert req.call_args_list[1].args == ("POST", "/Library/Refresh")
 
     def test_falls_back_to_library_refresh_when_per_item_fails(self, jelly):
-        # Plugin call + per-item refresh both raise → full library
-        # refresh fires as last-resort best-effort.
-        plugin_exc = RuntimeError("plugin 404")
+        # The per-item refresh raises → full library refresh fires as last-resort best-effort.
         refresh_exc = RuntimeError("refresh 404")
         library_resp = MagicMock(raise_for_status=MagicMock(return_value=None))
-        responses = [plugin_exc, refresh_exc, library_resp]
+        responses = [refresh_exc, library_resp]
 
         def side_effect(*args, **kwargs):
             value = responses.pop(0)
@@ -1048,10 +1043,7 @@ class TestTriggerRefresh:
         with patch.object(JellyfinServer, "_request", side_effect=side_effect) as req:
             jelly.trigger_refresh(item_id="42", remote_path=None)
 
-            assert req.call_count == 3
-            assert req.call_args_list[0].args == ("POST", "/MediaPreviewBridge/Trickplay/42")
-            assert req.call_args_list[1].args == ("POST", "/Items/42/Refresh")
-            assert req.call_args_list[2].args == ("POST", "/Library/Refresh")
+            assert [c.args for c in req.call_args_list] == [("POST", "/Items/42/Refresh"), ("POST", "/Library/Refresh")]
 
 
 class TestRefreshIfFileChanged:
@@ -3094,3 +3086,16 @@ def test_get_external_ids_reports_episode_tvdb_display_order_and_multi_episode(
         expected_multi,
         "275274",
     )
+
+
+def test_silence_forgotten_by_another_thread_mid_read_doesnt_break_the_reader():
+    """``forget_silence`` is called by any worker, on the server object all workers share."""
+    server = JellyfinServer(_jelly_config())
+    server._remember_no_answer("Timeout: slow")
+
+    def forget_while_reading():
+        server.forget_silence()
+        return 0.0
+
+    with patch("media_preview_generator.servers.jellyfin._monotonic", side_effect=forget_while_reading):
+        assert server._silent_lately() == "Timeout: slow"

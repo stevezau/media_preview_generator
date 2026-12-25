@@ -119,6 +119,7 @@ RETRY_STATE_CONFIG_KEYS: tuple[str, ...] = (
     "file_counts_from_retry",
     "regenerated_paths",
     "regenerate_only_on",
+    "awaiting_registration",
     "files_sealed",
     "force_fire_now",
     "slot_wait_since",

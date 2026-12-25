@@ -252,6 +252,9 @@ def _apply_job_config(config, job, config_overrides: dict | None, settings) -> N
         elif key == "regenerated_paths":
             if isinstance(value, list | tuple):
                 config.regenerated_paths = frozenset(str(path) for path in value if path) or None
+        elif key == "awaiting_registration":
+            if isinstance(value, list | tuple):
+                config.awaiting_registration = frozenset(str(path) for path in value if path)
         elif key == "regenerate_only_on":
             if isinstance(value, dict):
                 config.regenerate_only_on = {
@@ -1688,6 +1691,8 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                     # All three go through one job-level retry, so a dispatch stays one row however many files wait.
                     not_found_on_disk: list[str] = []
                     pending_registration_paths: list[str] = []
+                    # Of those, the files whose preview a server has saved and not registered.
+                    unregistered_paths: list[str] = []
 
                     # Chapters distinguish the attempt's outcome from retry eligibility. Older publisher rows
                     # retain their status-based policy through the same helper used by the attempts API.
@@ -1742,6 +1747,8 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                             pending_servers = [s for s in servers if publisher_needs_retry(s)]
                             if pending_servers:
                                 pending_registration_paths.append(file_path)
+                                if any(s.get("status") == "published_pending_registration" for s in pending_servers):
+                                    unregistered_paths.append(file_path)
                                 for _server in pending_servers:
                                     _name = _server.get("name") or "?"
                                     pending_by_server[_name] = pending_by_server.get(_name, 0) + 1
@@ -1880,6 +1887,8 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                         for key in ("force_generate", "regenerate_thumbnails", "webhook_deleted_paths", "redo_older"):
                             if job_config.get(key):
                                 retry_async_config[key] = job_config[key]
+                        if unregistered_paths:
+                            retry_async_config["awaiting_registration"] = unregistered_paths
                         if asks_to_regenerate(retry_async_config):
                             if waiting_only:
                                 retry_async_config["regenerated_paths"] = waiting_only
