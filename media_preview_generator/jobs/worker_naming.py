@@ -1,21 +1,6 @@
-"""Shared worker-row labelling so every code path agrees on the same shape.
+"""Worker row labels, so the Workers panel reads the same while a job runs and while nothing does.
 
-Two independent code paths build the rows the dashboard's Workers panel
-renders:
-
-1. :class:`media_preview_generator.jobs.worker.WorkerPool` — the live worker
-   snapshots for every active job (webhooks, single-Plex scans, and the
-   multi-server scans that now feed the shared :class:`~media_preview_generator.jobs.dispatcher.JobDispatcher`).
-2. :func:`media_preview_generator.web.routes.api_jobs._build_idle_workers_from_config`
-   — synthesised idle entries returned by ``GET /api/jobs/workers`` when no
-   job is currently active.
-
-Without a shared helper, each path drifted into its own label format and
-the panel visibly changed shape between mid-job and idle states (the user
-saw "GPU Worker 1 (NVIDIA TITAN RTX)" while a job ran, then
-"NVIDIA TITAN RTX #1" the moment the job ended). This module is the single
-source of truth so the panel reads identically regardless of which path
-populated the row.
+``JobDispatcher._build_worker_statuses`` builds the live rows and ``web.routes.api_jobs`` the idle ones.
 """
 
 from __future__ import annotations
@@ -30,7 +15,7 @@ import re
 _BRACKETED = re.compile(r"\[([^\]]+)\]")
 
 
-def friendly_device_label(gpu_info: object, gpu_device: str | None, gpu_type: str | None) -> str:
+def friendly_device_label(gpu_info: dict, gpu_device: str | None, gpu_type: str | None) -> str:
     """Compact human-readable name for a GPU device.
 
     Examples::
@@ -42,10 +27,7 @@ def friendly_device_label(gpu_info: object, gpu_device: str | None, gpu_type: st
 
     Falls back to the device path, then the type, then ``"GPU"``.
     """
-    if isinstance(gpu_info, dict):
-        name = (gpu_info.get("name") or "").strip()
-    else:
-        name = (getattr(gpu_info, "name", "") or "").strip()
+    name = (gpu_info.get("name") or "").strip()
     if not name:
         return gpu_device or (gpu_type or "GPU")
 
@@ -63,16 +45,16 @@ def friendly_device_label(gpu_info: object, gpu_device: str | None, gpu_type: st
 
 
 def gpu_worker_label(seq: int, device_label: str) -> str:
-    """Stable per-job label for a GPU worker row.
+    """Label for a GPU worker row.
 
-    ``seq`` is the per-job GPU-worker counter (1..N), not a global identifier.
+    ``seq`` numbers the GPU workers of one machine across the pool (1..N); it is not a worker id.
     Format ``"GPU Worker {n} ({device_name})"`` — kept stable so users don't see the labels shift around.
     """
     return f"GPU Worker {int(seq)} ({device_label})"
 
 
 def cpu_worker_label(seq: int) -> str:
-    """Stable per-job label for a CPU worker row."""
+    """Label for a CPU worker row, numbered like :func:`gpu_worker_label`."""
     return f"CPU Worker {int(seq)}"
 
 

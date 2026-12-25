@@ -1,11 +1,4 @@
-"""Cross-path consistency for worker row labels.
-
-Three independent paths produce rows for the dashboard's Workers panel
-and they used to drift into different label formats — visible to the
-user as the panel shape flipping between mid-job and idle states.
-This module locks the contract: every path delegates to
-``jobs/worker_naming.py``.
-"""
+"""Worker row labels: every place that draws the Workers panel builds them with ``jobs.worker_naming``."""
 
 from __future__ import annotations
 
@@ -38,12 +31,6 @@ class TestFriendlyDeviceLabel:
 
     def test_missing_everything_falls_back_to_GPU(self):
         assert friendly_device_label({}, None, None) == "GPU"
-
-    def test_simple_namespace_input_works(self):
-        from types import SimpleNamespace
-
-        info = SimpleNamespace(name="NVIDIA GeForce RTX 4090")
-        assert friendly_device_label(info, "cuda:0", "NVIDIA") == "NVIDIA GeForce RTX 4090"
 
 
 class TestWorkerLabels:
