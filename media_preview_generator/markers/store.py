@@ -15,7 +15,6 @@ import os
 import re
 import sqlite3
 import threading
-import urllib.parse
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -25,6 +24,7 @@ from typing import Any, NamedTuple, cast
 
 from loguru import logger
 
+from ..sqlite_maintenance import add_missing_columns, open_readonly
 from .decide import (
     KNOWN_PICTURES_REASON,
     KNOWN_TITLES_REASON,
@@ -524,8 +524,7 @@ def _upgrade_copy(db_path: str) -> str | None:
     for path in glob.glob(glob.escape(db_path) + backup_suffix("*")):
         try:
             # immutable: a copy nothing writes is read without creating -wal or -shm files beside it.
-            uri = f"file:{urllib.parse.quote(os.path.abspath(path))}?mode=ro&immutable=1"
-            conn = sqlite3.connect(uri, uri=True)
+            conn = open_readonly(path, immutable=True)
             conn.row_factory = sqlite3.Row
             try:
                 version = MarkerStore._schema_version(conn)
@@ -968,9 +967,7 @@ class MarkerStore:
         """Add the ``_ADDED_COLUMNS`` a database made before them doesn't have, and what depends on them."""
         added: set[tuple[str, str]] = set()
         for table, column, declaration in _ADDED_COLUMNS:
-            if column not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
-                added.add((table, column))
+            added.update((table, name) for name in add_missing_columns(conn, table, {column: declaration}))
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_theintrodb_shares_tidb "
             "ON theintrodb_shares(tidb_tvdb, tidb_season, tidb_episode)"

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import os
 import shutil
 import subprocess
@@ -312,27 +311,6 @@ def test_missing_ffmpeg_is_an_item_analysis_error(monkeypatch):
     monkeypatch.setattr(analyze.subprocess, "Popen", MagicMock(side_effect=FileNotFoundError(2, "No such file")))
     with pytest.raises(analyze.LoudnessError, match="Could not start ffmpeg"):
         analyze.run("missing-ffmpeg", "/m/a.mkv", 1, duration_ms=1000)
-
-
-def test_progress_blocks_report_seconds_and_speed_and_na_speed_is_none():
-    seen = []
-    stream = io.BytesIO(
-        b"out_time_us=2000000\nspeed=1.4x\nprogress=continue\n"
-        b"out_time_ms=5500000\nspeed=N/A\nprogress=continue\n"
-        b"out_time_us=N/A\nspeed=2.0x\nprogress=continue\n"
-        b"out_time_us=9000000\nspeed= 3.0x\nprogress=end\n"
-    )
-    analyze.read_progress(stream, lambda seconds, speed: seen.append((seconds, speed)))
-    assert seen == [(2.0, 1.4), (5.5, None), (9.0, 3.0)]  # the N/A time block reports nothing
-
-
-def test_a_failing_progress_callback_does_not_stop_the_drain():
-    def boom(seconds, speed):
-        raise RuntimeError("x")
-
-    stream = io.BytesIO(b"out_time_us=1\nprogress=continue\nout_time_us=2\nprogress=end\n")
-    analyze.read_progress(stream, boom)
-    assert stream.read() == b""
 
 
 def test_run_reports_progress_and_drains_stdout_more_than_a_pipe_holds(tmp_path):

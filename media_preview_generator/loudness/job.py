@@ -23,6 +23,7 @@ from ..audio_jobs.kind import (
     SOURCE_GONE,
     AudioJobKind,
     PlexAudioContext,
+    feature_owners,
     not_on_disk,
     read_source,
     server_row,
@@ -40,7 +41,6 @@ from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..markers.external_ids import is_extra
 from ..markers.job_log import display_name, write_line
-from ..markers.ownership import owning_servers
 from ..markers.publishers.base import Capability, DatabaseBusyError, PublishError, cancellable_waits
 from ..markers.publishers.plex_db import BUSY_TIMEOUT_S, LocalPlexDb
 from ..markers.publishers.plex_remote import saved_server_node_id
@@ -60,6 +60,7 @@ from .plex_db import (
     NotAnalysedError,
     SourceChangedError,
     SourceFingerprint,
+    WrittenUnconfirmed,
     decode_extra_data,
     has_silent_loudness,
     mark_item,
@@ -69,7 +70,7 @@ from .plex_db import (
     write_stream,
 )
 from .resume import CompletionLedger
-from .settings import library_chosen, load_server_loudness, loudness_libraries
+from .settings import load_server_loudness, loudness_libraries
 
 LABEL = "Plex loudness"
 WRITTEN = "loudness_written"
@@ -81,7 +82,7 @@ WAITING = "loudness_waiting"
 # A trailer or other extra, as Plex lists it (``plex_db.PLEX_TYPE_EXTRA``), or by its path (``external_ids.is_extra``)
 # when Plex doesn't list the file: Plex reads no loudness for one, as markers check none.
 SKIPPED = "loudness_skipped"
-EXTRAS_NOT_ANALYSED = "Extras aren't analysed for loudness"
+EXTRAS_NOT_ANALYSED = "Extras aren't analyzed for loudness"
 OUTCOME_KEYS = (
     WRITTEN,
     UP_TO_DATE,
@@ -186,7 +187,7 @@ class LoudnessContext(PlexAudioContext):
             return
         key = (stream.part_hash, stream.index, stream.codec)
         if (measured.LEGACY_SERVER, *key) in self.measured_records():
-            if measured.record(cfg.id, *key, results_registry.LOUDNESS_VERSION, fingerprint=measured.NEVER_MATCHES):
+            if measured.record(cfg.id, *key, fingerprint=measured.NEVER_MATCHES):
                 self.note_measured(cfg, stream, measured.NEVER_MATCHES)
             return
         measured.forget(cfg.id, [key])
@@ -213,19 +214,8 @@ def loudness_nice_level() -> int:
 
 
 def owners(canonical_path: str, registry, server_id: str | None = None) -> list[ServerConfig]:
-    """The enabled Plex servers with loudness on for a library holding the file (exclude rules applied), only
-    ``server_id`` when given."""
-    found = []
-    for cfg, _server, matches in owning_servers(canonical_path, registry):
-        if not cfg.enabled or cfg.type is not ServerType.PLEX or server_id not in (None, cfg.id):
-            continue
-        settings = load_server_loudness(cfg)
-        if not settings.enabled:
-            continue
-        kinds = {lib.id: lib.kind for lib in cfg.libraries}
-        if any(library_chosen(settings, library_id=m.library_id, kind=kinds.get(m.library_id)) for m in matches):
-            found.append(cfg)
-    return found
+    """The Plex servers loudness goes to for the file (``feature_owners``)."""
+    return feature_owners(canonical_path, registry, server_id, load_server_loudness)
 
 
 def _verify_source(
@@ -417,7 +407,7 @@ def check_item(item: ProcessableItem, *, ctx: LoudnessContext) -> ItemOutcome | 
             rows.append(server_row(cfg, UP_TO_DATE))
     outcome = settle(rows, LOUDNESS_KIND)
     if outcome.outcome_key == SKIPPED:
-        write_line(f"{display_name(path)}: extras aren't analyzed for loudness")
+        write_line(f"{display_name(path)}: {EXTRAS_NOT_ANALYSED}")
     return outcome
 
 
@@ -594,6 +584,9 @@ class _ServerRun:
                     ),
                 ),
             )
+        except analyze.LoudnessStalled as exc:
+            self.waiting.append(str(exc))
+            return None
         except (analyze.LoudnessCancelled, analyze.LoudnessTimeout) as exc:
             self.errors.append(f"streams {[index for index, _same in group]}: {exc}")
             return None
@@ -645,7 +638,7 @@ class _ServerRun:
                     self.progress_callback(n / len(self.ordered) * 100, duration_s, duration_s, None, 0.0)
                 except Exception as exc:  # a display error must not lose a finished measurement
                     logger.warning("Loudness progress callback failed: {}", exc)
-        except (DatabaseBusyError, SourceChangedError) as exc:
+        except (DatabaseBusyError, SourceChangedError, analyze.LoudnessStalled) as exc:
             self.waiting.append(f"{label}: {exc}")
             return False
         except analyze.LoudnessCantMeasure as exc:
@@ -686,22 +679,28 @@ class _ServerRun:
         try:
             with cancellable_waits(self.cancel_check):
                 for stream in same:
-                    if write_stream(
-                        self.db,
-                        stream.id,
-                        fields,
-                        deadline=time.monotonic() + BUSY_TIMEOUT_S,
-                        expected=stream,
-                        source=source,
-                        cancel_check=self.cancel_check,
-                        replace_silent=has_silent_loudness(stream.extra_data),
-                        # What the row held when the redo was decided, which was the app's own (``_redo_older_stream``).
-                        replace_own=measured.fingerprint(decode_extra_data(stream.extra_data)[0])
-                        if stream.id in self.redo
-                        else None,
-                    ):
-                        self.written += 1
+                    try:
+                        if write_stream(
+                            self.db,
+                            stream.id,
+                            fields,
+                            deadline=time.monotonic() + BUSY_TIMEOUT_S,
+                            expected=stream,
+                            source=source,
+                            cancel_check=self.cancel_check,
+                            replace_silent=has_silent_loudness(stream.extra_data),
+                            # What the row held when the redo was decided, which was the app's own (``_redo_older_stream``).
+                            replace_own=measured.fingerprint(decode_extra_data(stream.extra_data)[0])
+                            if stream.id in self.redo
+                            else None,
+                        ):
+                            self.written += 1
+                            written.append(stream)
+                    except WrittenUnconfirmed:
+                        # Committed in Plex, so it is the app's to record; the caller reports the problem.
                         written.append(stream)
+                        unredone.discard(stream.id)
+                        raise
                     unredone.discard(stream.id)
         finally:
             # The copies share a record. While one still holds the old values, the record has to keep naming them, or
@@ -717,7 +716,6 @@ class _ServerRun:
                 stream.part_hash,
                 stream.index,
                 stream.codec,
-                results_registry.LOUDNESS_VERSION,
                 fingerprint=fingerprint,
             ):
                 self.ctx.note_measured(self.cfg, stream, fingerprint)

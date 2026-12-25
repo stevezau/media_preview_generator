@@ -20,4 +20,4 @@ def test_no_helper_starts_while_earlier_ones_are_stuck(monkeypatch, stuck, start
         analyze.run("ffmpeg", "/m/a.mkv", 1, 10)
 
     assert popen.called is started
-    assert isinstance(raised.value, analyze.VoiceTimeout) is not started
+    assert isinstance(raised.value, analyze.VoiceStalled) is not started

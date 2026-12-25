@@ -17,15 +17,13 @@ from typing import IO
 from loguru import logger
 
 from ..markers.freeze import Freeze
-from ..markers.probe import kill_and_collect, reap_in_background, stuck_processes
+from ..markers.probe import kill_and_collect, reap_in_background, refuse_if_stalled, stuck_processes
 from ..utils import dies_with_caller, niced
 
 MIN_TIMEOUT_S = 600.0
 MAX_TIMEOUT_S = 4 * 3600.0
 POLL_S = 0.5
 KILL_WAIT_S = 5.0
-# Killed processes still stuck reading (a stalled mount) before no new one is started, as for ffprobe.
-MAX_STUCK = 2
 
 
 @dataclass(frozen=True)
@@ -40,6 +38,8 @@ class Analysis:
     failed: type[Exception]
     cancelled: type[Exception]
     timed_out: type[Exception]
+    # A ``timed_out`` that is also a ``probe.StalledMountError``: the file wasn't looked at.
+    stalled: type[Exception]
 
 
 def timeout_for(duration_ms: int | None) -> float:
@@ -83,8 +83,8 @@ def run(
         The exit code, and whether every reader reached the end of its pipe. When one didn't, the pipes are left open.
 
     Raises:
-        Exception: ``analysis.cancelled`` when the job was cancelled, ``analysis.timed_out`` past ``timeout_s`` or
-            when ``MAX_STUCK`` earlier processes are still stuck, ``analysis.failed`` when it couldn't start.
+        Exception: ``analysis.cancelled`` when the job was cancelled, ``analysis.timed_out`` past ``timeout_s``,
+            ``analysis.stalled`` when earlier processes are still stuck, ``analysis.failed`` when it couldn't start.
     """
     freeze = Freeze.of(pause_check)
 
@@ -95,12 +95,7 @@ def run(
     stop_if_cancelled()
     freeze.hold(cancel_check=cancel_check, name=name)
     stop_if_cancelled()
-    stuck = stuck_processes(analysis.reaper)
-    if stuck >= MAX_STUCK:
-        # A timeout, so it isn't recorded against the file, and a node relays it as the same error.
-        raise analysis.timed_out(
-            f"Not analyzing {name}: {stuck} earlier {analysis.plural} are still stuck reading their files"
-        )
+    refuse_if_stalled(stuck_processes(analysis.reaper), f"Not analyzing {name}", analysis.plural, analysis.stalled)
     # Its own session, so a pause or a kill reaches the whole group and never the app's. It dies with this process.
     run_args, preexec = dies_with_caller(niced(args, nice_level))
     try:

@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 from xml.etree.ElementTree import Element
 
 import pytest
+import requests
 
 from media_preview_generator.loudness import guard
 from media_preview_generator.loudness.guard import create_loudness_db, loudness_capability
@@ -157,11 +158,11 @@ def test_identity_is_checked_again_after_an_earlier_success(guarded):
 
 def test_connection_errors_do_not_expose_tokens(guarded):
     db, _, server = guarded
-    server._connect.side_effect = RuntimeError("http://plex/?X-Plex-Token=secret-token")
+    server._connect.side_effect = requests.ConnectionError("http://plex/?X-Plex-Token=secret-token")
     with pytest.raises(PublishError, match="Cannot verify") as caught:
         with db._database(read_only=True, deadline=1e12):
             pass
-    assert "secret-token" not in str(caught.value)
+    assert str(caught.value) == "Cannot verify the connected Plex server identity: Plex didn't answer (ConnectionError)"
 
 
 def test_non_wal_database_is_refused(guarded, monkeypatch):
@@ -351,7 +352,7 @@ def test_readback_connection_failure_is_retryable_and_does_not_leak_tokens(serve
     def query(path):
         if path == "/identity":
             return identity
-        raise RuntimeError("http://plex/?X-Plex-Token=secret-token")
+        raise requests.ConnectionError("http://plex/?X-Plex-Token=secret-token")
 
     server._connect.return_value.query.side_effect = query
     with pytest.raises(PublishError) as caught:

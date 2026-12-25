@@ -5,7 +5,7 @@ description: Instead of waiting on Plex's Generating loudness data task, measure
   and store it in Plex for Normalize Loudness.
 ---
 
-Plex's **Normalize Loudness** needs each audio track analysed first. Plex does that itself in the background, shown as **Generating loudness data**. This app runs the same kind of analysis (FFmpeg's) on its CPU worker groups instead, alongside previews and Intro & Credits, and stores the measurements where Plex keeps them. Plex then treats the completed tracks as analysed.
+Plex's **Normalize Loudness** needs each audio track analyzed first. Plex does that itself in the background, shown as **Generating loudness data**. This app runs the same kind of analysis (FFmpeg's) on its CPU worker groups instead, alongside previews and Intro & Credits, and stores the measurements where Plex keeps them. Plex then treats the completed tracks as analyzed.
 
 ## Turning it on
 
@@ -38,24 +38,24 @@ Open a file in **Tools → Inspector**. Its **Loudness** section shows the measu
 
 The Inspector tells missing measurements, incomplete results and an unreachable server apart. It only reads, and never changes metadata or starts a job. The job banner names **Plex loudness** separately from Previews and Intro & Credits.
 
-Plex keeps analysing on its own schedule too. The app keeps complete Plex measurements it finds before it writes, and once an item is marked complete, Plex's regular analysis skips it.
+Plex keeps analyzing on its own schedule too. The app keeps complete Plex measurements it finds before it writes, and once an item is marked complete, Plex's regular analysis skips it.
 
 Setup Health checks whether Plex also analyses loudness in the libraries this app measures, because there Plex repeats this app's work on the Plex machine's CPU. The check passes when Plex's server-wide **Analyze audio tracks for loudness** is **Never**, or when **Enable Loudness Analysis** is off in each library this app measures (in Plex, the library's **Edit → Advanced** settings).
 
 The fix depends on what else Plex serves:
 
-- If Plex has other libraries (music, or movie and TV libraries this app doesn't measure), **Turn off in this app's libraries** turns off Enable Loudness Analysis in only those libraries. Plex keeps analysing the others, so music loudness leveling and smart transitions keep working.
+- If Plex has other libraries (music, or movie and TV libraries this app doesn't measure), **Turn off in this app's libraries** turns off Enable Loudness Analysis in only those libraries. Plex keeps analyzing the others, so music loudness leveling and smart transitions keep working.
 - If this app measures every movie and TV library and there is no music library, **Set to Never** changes Plex's server-wide schedule.
 
 Either fix asks for confirmation. It is available when this app has video libraries selected, its writer is ready and a CPU device has usable loudness hours. Neither turns on this app's analysis, changes its library selection or erases measurements, and Plex keeps using this app's measurements for playback leveling with its own analysis off. Busy workers don't block the fix. Missing or unusable CPU hours do. **Fix all** leaves it out, and installing or upgrading the app never changes this Plex setting.
 
 ## What it measures
 
-For every audio track Plex has no loudness for yet, the app runs FFmpeg's `loudnorm` filter (target -16 LUFS, true peak -1 dBTP, loudness range 9 LU, the settings Plex Media Server 1.43.4 uses) over the whole track and stores the results in Plex under the names Plex uses. The source media is never rewritten, and the rest of the track's data is kept. Once every audio track of a movie or episode has loudness, the app also marks the item as analysed, as Plex does, so Plex doesn't analyse it again.
+For every audio track Plex has no loudness for yet, the app runs FFmpeg's `loudnorm` filter (target -16 LUFS, true peak -1 dBTP, loudness range 9 LU, the settings Plex Media Server 1.43.4 uses) over the whole track and stores the results in Plex under the names Plex uses. The source media is never rewritten, and the rest of the track's data is kept. Once every audio track of a movie or episode has loudness, the app also marks the item as analyzed, as Plex does, so Plex doesn't analyze it again.
 
 FFmpeg decodes audio differently from Plex, so a measurement can differ slightly from the one Plex would make, most of all for Dolby Digital Plus (EAC3) tracks.
 
-Skipped without error: tracks Plex or an earlier job already analysed, and tracks FFmpeg can't decode (for example AV3A "Audio Vivid") and tracks whose audio format changes partway through for too long to measure, which Library Health doesn't count as to do. Existing partial or unrecognised loudness data is kept, and the track reports a failure that advises running Plex's own analysis.
+Skipped without error: tracks Plex or an earlier job already analyzed, and tracks FFmpeg can't decode (for example AV3A "Audio Vivid") and tracks whose audio format changes partway through for too long to measure, which Library Health doesn't count as to do. Existing partial or unrecognised loudness data is kept, and the track reports a failure that advises running Plex's own analysis.
 
 ## Undoing it
 

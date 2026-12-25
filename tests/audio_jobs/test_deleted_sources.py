@@ -1,9 +1,7 @@
 """Only explicit deletion evidence retires an absent source from loudness retries."""
 
 # ruff: noqa: F811 - imported fixture
-import sqlite3
 from pathlib import Path
-from unittest.mock import Mock
 
 import pytest
 
@@ -21,12 +19,10 @@ def start_sender(env, path):
     return parent
 
 
-def event_time(env, entry, timestamp):
-    """Seed immutable event time independently of display-time mutations."""
+def event_time(entry, timestamp):
+    """Seed when the sender's event happened."""
     entry.created_at = timestamp
     entry.started_at = timestamp
-    with env.manager._storage._lock:
-        env.manager._storage._conn.execute("UPDATE jobs SET created_at = ? WHERE id = ?", (timestamp, entry.id))
 
 
 def deletion(env, paths, *, source="sonarr", server_id="plex"):
@@ -125,7 +121,7 @@ def test_reimported_absent_path_keeps_retry_instead_of_using_stale_deletion(life
     path = lifecycle.add_file("reused-name.mkv")
     Path(path).unlink()
     old = deletion(lifecycle, [path])
-    event_time(lifecycle, old, "2026-10-05T01:00:00+00:00")
+    event_time(old, "2026-10-05T01:00:00+00:00")
     if notice == "same-event":
         old.config["webhook_paths"] = [path]
     else:
@@ -133,7 +129,6 @@ def test_reimported_absent_path_keeps_retry_instead_of_using_stale_deletion(life
             kind="previews", config={"source": "sonarr", "server_id": "plex", "webhook_paths": [path]}
         )
         event_time(
-            lifecycle,
             incoming,
             {
                 "newer-import": "2026-10-05T02:00:00+00:00",
@@ -158,12 +153,12 @@ def test_newer_import_under_the_senders_own_path_keeps_the_retry(lifecycle):
         {"remote_prefix": "/plex", "local_prefix": str(lifecycle.media), "webhook_prefixes": ["/sender"]}
     ]
     old = deletion(lifecycle, [path])
-    event_time(lifecycle, old, "2026-10-05T01:00:00+00:00")
+    event_time(old, "2026-10-05T01:00:00+00:00")
     incoming = lifecycle.manager.create_job(
         kind="previews",
         config={"source": "sonarr", "server_id": "plex", "webhook_paths": ["/sender/reused-name.mkv"]},
     )
-    event_time(lifecycle, incoming, "2026-10-05T02:00:00+00:00")
+    event_time(incoming, "2026-10-05T02:00:00+00:00")
 
     parent = start_sender(lifecycle, path)
 
@@ -182,7 +177,7 @@ def test_unknown_deletion_order_cannot_retire_a_missing_source(lifecycle, timest
     from media_preview_generator.audio_jobs.deleted_sources import confirmed_deleted_paths
 
     registry = audio_runner._build_multi_server_registry()
-    assert confirmed_deleted_paths([old], registry, "plex", event_times={old.id: timestamp}) == frozenset()
+    assert confirmed_deleted_paths([old], registry, "plex") == frozenset()
 
 
 @pytest.mark.parametrize("other_server", [False, True])
@@ -193,9 +188,9 @@ def test_newer_deletion_still_retires_old_import_without_cross_server_interferen
         kind="previews",
         config={"source": "sonarr", "server_id": "other" if other_server else "plex", "webhook_paths": [path]},
     )
-    event_time(lifecycle, incoming, "2026-10-05T03:00:00+00:00" if other_server else "2026-10-05T00:00:00+00:00")
+    event_time(incoming, "2026-10-05T03:00:00+00:00" if other_server else "2026-10-05T00:00:00+00:00")
     old = deletion(lifecycle, [path])
-    event_time(lifecycle, old, "2026-10-05T01:00:00+00:00")
+    event_time(old, "2026-10-05T01:00:00+00:00")
     parent = start_sender(lifecycle, path)
     assert parent.status is JobStatus.COMPLETED
     assert parent.progress.outcome[job.SOURCE_GONE] == 1
@@ -208,13 +203,13 @@ def test_preview_retry_creation_time_is_not_a_new_import(lifecycle):
     original = lifecycle.manager.create_job(
         kind="previews", config={"source": "sonarr", "server_id": "plex", "webhook_paths": [path]}
     )
-    event_time(lifecycle, original, "2026-10-05T00:00:00+00:00")
+    event_time(original, "2026-10-05T00:00:00+00:00")
     removed = deletion(lifecycle, [path])
-    event_time(lifecycle, removed, "2026-10-05T01:00:00+00:00")
+    event_time(removed, "2026-10-05T01:00:00+00:00")
     later_retry = lifecycle.manager.create_job(
         kind="previews", config={**original.config, "is_retry": True, "parent_job_id": original.id}
     )
-    event_time(lifecycle, later_retry, "2026-10-05T02:00:00+00:00")
+    event_time(later_retry, "2026-10-05T02:00:00+00:00")
     parent = start_sender(lifecycle, path)
     assert parent.status is JobStatus.COMPLETED
     assert parent.progress.outcome[job.SOURCE_GONE] == 1
@@ -225,11 +220,11 @@ def test_retry_head_chain_update_keeps_original_event_order(lifecycle, head_noti
     path = lifecycle.add_file("reimported-head.mkv")
     Path(path).unlink()
     removed = deletion(lifecycle, [path])
-    event_time(lifecycle, removed, "2026-10-05T01:00:00+00:00")
+    event_time(removed, "2026-10-05T01:00:00+00:00")
     incoming = lifecycle.manager.create_job(
         kind="previews", config={"source": "sonarr", "server_id": "plex", "webhook_paths": [path]}
     )
-    event_time(lifecycle, incoming, "2026-10-05T02:00:00+00:00")
+    event_time(incoming, "2026-10-05T02:00:00+00:00")
     head = removed if head_notice == "delete" else incoming
     original = head.created_at
     lifecycle.manager.upsert_retry_chain_job(
@@ -243,7 +238,6 @@ def test_retry_head_chain_update_keeps_original_event_order(lifecycle, head_noti
         originating_job_id=head.id,
     )
     assert head.created_at == original
-    assert lifecycle.manager._storage.original_job_times()[head.id] == original
     assert head.config["is_retry"] and head.config["is_retry_chain"]
     parent = start_sender(lifecycle, path)
     assert parent.status is JobStatus.PENDING
@@ -257,43 +251,10 @@ def test_fired_batch_without_fire_metadata_uses_safe_import_upper_bound(lifecycl
     incoming = lifecycle.manager.create_job(
         kind="previews", config={"source": "sonarr", "server_id": "plex", "webhook_paths": [path]}
     )
-    event_time(lifecycle, incoming, "2026-10-05T00:00:00+00:00")
+    event_time(incoming, "2026-10-05T00:00:00+00:00")
     incoming.started_at = started
     removed = deletion(lifecycle, [path])
-    event_time(lifecycle, removed, "2026-10-05T01:00:00+00:00")
+    event_time(removed, "2026-10-05T01:00:00+00:00")
     parent = start_sender(lifecycle, path)
     assert parent.status is JobStatus.PENDING
     assert parent.progress.outcome[job.FILE_NOT_FOUND] == 1
-
-
-def test_missing_immutable_event_evidence_keeps_missing_source_retry(lifecycle, monkeypatch):
-    path = lifecycle.add_file("no-event-evidence.mkv")
-    Path(path).unlink()
-    deletion(lifecycle, [path])
-    reader = Mock(return_value={})
-    monkeypatch.setattr(lifecycle.manager._storage, "original_job_times", reader)
-    parent = start_sender(lifecycle, path)
-    assert parent.status is JobStatus.PENDING
-    assert parent.progress.outcome[job.FILE_NOT_FOUND] == 1
-    reader.assert_called_once_with()
-
-
-def test_event_time_storage_error_fails_closed(lifecycle, monkeypatch):
-    connection = Mock()
-    connection.execute.side_effect = sqlite3.OperationalError("unavailable")
-    with monkeypatch.context() as patch:
-        patch.setattr(lifecycle.manager._storage, "_conn", connection)
-        assert lifecycle.manager._storage.original_job_times() == {}
-    connection.execute.assert_called_once()
-
-
-def test_memory_only_manager_keeps_missing_source_retry(lifecycle, monkeypatch):
-    path = lifecycle.add_file("memory-only.mkv")
-    Path(path).unlink()
-    deletion(lifecycle, [path])
-    with monkeypatch.context() as patch:
-        patch.setattr(lifecycle.manager, "_storage", None)
-        parent = start_sender(lifecycle, path)
-    assert parent.status is JobStatus.PENDING
-    assert parent.progress.outcome[job.FILE_NOT_FOUND] == 1
-    assert len(lifecycle.children(parent)) == 1

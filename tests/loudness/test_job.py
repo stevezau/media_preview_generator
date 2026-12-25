@@ -19,6 +19,7 @@ from media_preview_generator.loudness import job
 from media_preview_generator.markers.publishers.base import CapabilityReport
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.processing.types import ProcessableItem
+from media_preview_generator.results_versions import registry
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
 from .test_plex_db import FIELDS, db  # noqa: F401 - the fixture
@@ -121,10 +122,10 @@ def test_a_trailer_or_other_extra_is_skipped_not_a_failed_music_file(ctx, db, me
     with patch.object(job, "write_line") as write_line:
         outcome = job.check_item(_item(str(local)), ctx=ctx)
 
-    assert (outcome.outcome_key, outcome.message) == (job.SKIPPED, "Extras aren't analysed for loudness")
+    assert (outcome.outcome_key, outcome.message) == (job.SKIPPED, "Extras aren't analyzed for loudness")
     assert [(row["server_id"], row["status"]) for row in outcome.publisher_rows] == [("plex1", job.SKIPPED)]
     # The job log names each file as it happens: a skipped extra wrote no line at all.
-    write_line.assert_called_once_with(f"{job.display_name(str(local))}: extras aren't analyzed for loudness")
+    write_line.assert_called_once_with(f"{job.display_name(str(local))}: {job.EXTRAS_NOT_ANALYSED}")
     assert job.SKIPPED in job.OUTCOME_KEYS
     # Neither a success nor a failure: a job of nothing else completes without an error or a warning.
     assert audio_runner._completion({job.SKIPPED: 2}, [], job.LOUDNESS_KIND) == (0, None)
@@ -439,9 +440,9 @@ def test_a_pinned_job_leaves_other_servers_alone():
     other = MagicMock(id="plex2", enabled=True, type=job.ServerType.PLEX, libraries=[])
     match = [MagicMock(library_id="4")]
     with (
-        patch.object(job, "owning_servers", return_value=[(plex, None, match), (other, None, match)]),
+        patch.object(audio_kind, "owning_servers", return_value=[(plex, None, match), (other, None, match)]),
         patch.object(job, "load_server_loudness", return_value=MagicMock(enabled=True)),
-        patch.object(job, "library_chosen", return_value=True),
+        patch.object(audio_kind, "library_chosen", return_value=True),
     ):
         assert [c.id for c in job.owners("/m/a.mkv", None)] == ["plex1", "plex2"]
         assert [c.id for c in job.owners("/m/a.mkv", None, "plex2")] == ["plex2"]
@@ -572,7 +573,7 @@ def test_an_item_that_cant_be_marked_fails_the_file(ctx, db, media):  # noqa: F8
 def test_a_server_with_loudness_off_owns_nothing():
     plex = MagicMock(id="plex1", enabled=True, type=job.ServerType.PLEX, libraries=[])
     with (
-        patch.object(job, "owning_servers", return_value=[(plex, None, [MagicMock(library_id="4")])]),
+        patch.object(audio_kind, "owning_servers", return_value=[(plex, None, [MagicMock(library_id="4")])]),
         patch.object(job, "load_server_loudness", return_value=MagicMock(enabled=False)),
     ):
         assert job.owners("/m/a.mkv", None) == []
@@ -866,6 +867,40 @@ def test_worker_does_not_retry_cancelled_or_timed_out_batches(ctx, db, media, er
     run.assert_not_called()
     assert outcome.outcome_key == job.FAILED
     assert not any(json.loads(value or "{}").get("ln:loudness") for value in _streams(db).values())
+
+
+def test_a_committed_write_that_cant_be_confirmed_is_still_recorded(ctx, db, media):  # noqa: F811
+    real_write = job.write_stream
+
+    def write_then_fail_to_confirm(*args, **kwargs):
+        real_write(*args, **kwargs)
+        raise job.WrittenUnconfirmed("Loudness was saved, but reading it back to confirm failed: disk I/O error")
+
+    with _batch_gives(), patch.object(job, "write_stream", side_effect=write_then_fail_to_confirm):
+        outcome = job.process_item(_item(media), ctx=ctx)
+
+    assert outcome.outcome_key == job.FAILED
+    assert "reading it back to confirm failed" in outcome.message
+    recorded = {(server, index): version for (server, _hash, index, _codec), (version, _) in
+                job.measured.read_records().items()}  # fmt: skip
+    assert recorded == {("plex1", 1): registry.LOUDNESS_VERSION, ("plex1", 2): registry.LOUDNESS_VERSION}
+
+
+@pytest.mark.parametrize("stalled_at", ["batch", "single track"])
+def test_a_stalled_mount_leaves_the_file_waiting(ctx, db, media, stalled_at):  # noqa: F811
+    stalled = job.analyze.LoudnessStalled("Not analyzing it: 2 earlier ffmpegs are still stuck reading their files")
+    batch = stalled if stalled_at == "batch" else job.analyze.LoudnessError("batch failed")
+    with (
+        patch.object(job.analyze, "run_many", side_effect=batch),
+        patch.object(job.analyze, "run", side_effect=stalled) as run,
+        patch.object(job, "record_failure") as record_failure,
+    ):
+        outcome = job.process_item(_item(media), ctx=ctx)
+
+    assert run.call_count == (0 if stalled_at == "batch" else 1)
+    assert outcome.outcome_key == job.WAITING
+    assert "still stuck reading their files" in outcome.message
+    record_failure.assert_not_called()
 
 
 def test_worker_does_not_retry_an_ordinary_batch_error_if_cancelled_during_failure(ctx, db, media):  # noqa: F811

@@ -499,11 +499,6 @@ _UNDO_RECORD_PLACES = pytest.mark.parametrize(
 class TestTheUndoRecordSurvivesAnUpdate:
     """The node keeps the undo record in ``CONFIG_DIR``; inside a container that folder has to be a mount of its own."""
 
-    @pytest.fixture(autouse=True)
-    def no_container_marker(self, tmp_path, monkeypatch):
-        """Whatever box the tests run on, no Docker or Podman marker file: the mount table alone decides here."""
-        monkeypatch.setattr(plex_db_role, "_CONTAINER_MARKERS", (str(tmp_path / "no-such-marker"),))
-
     @pytest.mark.parametrize(
         ("root_fs", "marker", "refused"),
         [

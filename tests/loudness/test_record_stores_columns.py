@@ -6,11 +6,12 @@ import sqlite3
 
 import pytest
 
-from media_preview_generator.loudness import measured, silent, undecodable
+from media_preview_generator.loudness import silent, undecodable
 from media_preview_generator.voice import written
+from tests.loudness.conftest import record_at
 
 STORES = {
-    "measured_streams_by_server": lambda path: measured.record("plex1", "h1", 1, "aac", 1, path, fingerprint="f"),
+    "measured_streams_by_server": lambda path: record_at(1, "plex1", "h1", 1, "aac", path, fingerprint="f"),
     "silent_streams": lambda path: silent.record("h1", 1, "aac", path),
     "undecodable_streams": lambda path: undecodable.record("h1", 1, "aac", "no decoder", "ffmpeg 8", path),
     "written_by_server": lambda path: written.record("plex1", "h1", "a" * 64, path),

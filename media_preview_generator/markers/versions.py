@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import os
 import sqlite3
-import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from ..sqlite_maintenance import open_readonly
 from .audio.season import SEASON_AUDIO_ANSWER_VERSION
 from .credits.detector import _WINDOW_VERSION_STEP, CREDITS_TEXT_VERSION
 from .models import SERVER_SOURCES, MarkerType, Source
@@ -139,7 +139,7 @@ def _files_with_older_answers(db_path: str, answers: list[AnswerVersion]) -> set
     by_source = {source.value: answer for answer in answers for source in answer.sources}
     marks = ",".join("?" for _ in by_source)
     try:
-        conn = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(db_path))}?mode=ro", uri=True, timeout=5)
+        conn = open_readonly(db_path)
         try:
             rows = conn.execute(
                 "SELECT v.file_id, f.canonical_path, v.source, v.version "

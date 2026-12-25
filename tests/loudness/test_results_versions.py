@@ -11,6 +11,7 @@ from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job, measured, plex_db
 from media_preview_generator.loudness.plex_db import PublishError, decode_extra_data
 from media_preview_generator.results_versions import registry
+from tests.loudness.conftest import record_at
 from tests.retry_slot_fakes import NoLiveRetryJobManager
 
 from .test_job import _streams, ctx, media  # noqa: F401 - fixtures
@@ -31,14 +32,20 @@ def _fingerprint_of_row(db, stream_id):  # noqa: F811
     return measured.fingerprint(decode_extra_data(_streams(db)[stream_id])[0])
 
 
+def _versions(path=None):
+    """The recorded results version of each stream, or None when the store can't be read."""
+    records = measured.read_records(path)
+    return None if records is None else {key: version for key, (version, _fingerprint) in records.items()}
+
+
 def test_record_and_count_older(tmp_path):
     store = str(tmp_path / "loudness.db")
-    measured.record("plex1", "h1", 1, "aac", 1, path=store, fingerprint="f")
-    measured.record("plex1", "h1", 2, "aac", 1, path=store, fingerprint="f")
-    measured.record("plex1", "h2", 1, "aac", 2, path=store, fingerprint="f")
-    measured.record("plex1", "h3", 1, "aac", 1, path=store)  # no fingerprint: no redo can reach it
+    record_at(1, "plex1", "h1", 1, "aac", path=store, fingerprint="f")
+    record_at(1, "plex1", "h1", 2, "aac", path=store, fingerprint="f")
+    record_at(2, "plex1", "h2", 1, "aac", path=store, fingerprint="f")
+    record_at(1, "plex1", "h3", 1, "aac", path=store)  # no fingerprint: no redo can reach it
     assert measured.count_older(2, store) == 2
-    assert measured.read_versions(store) == {
+    assert _versions(store) == {
         ("plex1", "h1", 1, "aac"): 1,
         ("plex1", "h1", 2, "aac"): 1,
         ("plex1", "h2", 1, "aac"): 2,
@@ -47,14 +54,14 @@ def test_record_and_count_older(tmp_path):
     garbage = tmp_path / "garbage.db"
     garbage.write_bytes(b"not a database" * 100)
     assert measured.count_older(2, str(garbage)) is None
-    assert measured.read_versions(str(garbage)) is None
-    assert measured.record("plex1", "", 1, "aac", 1, path=store) is False
+    assert _versions(str(garbage)) is None
+    assert record_at(1, "plex1", "", 1, "aac", path=store) is False
 
 
 def test_normal_job_does_not_remeasure_recorded_older_stream(ctx, db, media, monkeypatch):  # noqa: F811
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
-    measured.record("plex1", part_hash, 1, "aac", 1, fingerprint=_fingerprint_of_row(db, 11))
+    record_at(1, "plex1", part_hash, 1, "aac", fingerprint=_fingerprint_of_row(db, 11))
     monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
     assert _needed(ctx, media) == []
 
@@ -62,8 +69,8 @@ def test_normal_job_does_not_remeasure_recorded_older_stream(ctx, db, media, mon
 def test_redo_older_remeasures_only_recorded_older(ctx, db, media, monkeypatch):  # noqa: F811
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
-    measured.record("plex1", part_hash, 1, "aac", 1, fingerprint=_fingerprint_of_row(db, 11))  # older
-    measured.record("plex1", part_hash, 2, "aac", 2, fingerprint=_fingerprint_of_row(db, 12))  # current
+    record_at(1, "plex1", part_hash, 1, "aac", fingerprint=_fingerprint_of_row(db, 11))  # older
+    record_at(2, "plex1", part_hash, 2, "aac", fingerprint=_fingerprint_of_row(db, 12))  # current
     monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
     ctx.redo_older = True
     assert _needed(ctx, media) == [1]
@@ -77,7 +84,7 @@ def test_redo_older_remeasures_only_recorded_older(ctx, db, media, monkeypatch):
 def test_redo_older_writes_replace_stored_and_records_current_version(ctx, db, media, monkeypatch):  # noqa: F811
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
-    measured.record("plex1", part_hash, 1, "aac", 1, fingerprint=_fingerprint_of_row(db, 11))
+    record_at(1, "plex1", part_hash, 1, "aac", fingerprint=_fingerprint_of_row(db, 11))
     monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
     ctx.redo_older = True
     db.verify_streams = MagicMock()
@@ -86,7 +93,7 @@ def test_redo_older_writes_replace_stored_and_records_current_version(ctx, db, m
 
     assert outcome.outcome_key == job.WRITTEN, outcome.message
     assert decode_extra_data(_streams(db)[11])[0]["ln:loudness"] == MEASURED["ln:loudness"]
-    assert measured.read_versions()[("plex1", part_hash, 1, "aac")] == 2
+    assert _versions()[("plex1", part_hash, 1, "aac")] == 2
     ctx._measured = None  # the next job
     assert _needed(ctx, media) == []
 
@@ -106,7 +113,7 @@ def test_what_the_app_writes_is_recorded_with_its_version_and_fingerprint(ctx, d
 def test_a_row_plex_measures_again_during_a_redo_is_left_alone(ctx, db, media, monkeypatch):  # noqa: F811
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
-    measured.record("plex1", part_hash, 1, "aac", 1, fingerprint=_fingerprint_of_row(db, 11))
+    record_at(1, "plex1", part_hash, 1, "aac", fingerprint=_fingerprint_of_row(db, 11))
     monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
     ctx.redo_older = True
     db.verify_streams = MagicMock()
@@ -223,7 +230,7 @@ def test_api_accepts_redo_older(client, monkeypatch):
 def test_a_stream_plex_measured_again_is_plexs_and_its_record_is_dropped(ctx, db, media, monkeypatch):  # noqa: F811
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
-    measured.record("plex1", part_hash, 1, "aac", 1, fingerprint=_fingerprint_of_row(db, 11))
+    record_at(1, "plex1", part_hash, 1, "aac", fingerprint=_fingerprint_of_row(db, 11))
     plex_db.write_stream(
         db, 11, {**FIELDS, "ln:loudness": "-19.5"}, deadline=1e12, replace_own=_fingerprint_of_row(db, 11)
     )
@@ -231,7 +238,7 @@ def test_a_stream_plex_measured_again_is_plexs_and_its_record_is_dropped(ctx, db
     ctx.redo_older = True
 
     assert _needed(ctx, media) == []
-    assert ("plex1", part_hash, 1, "aac") not in measured.read_versions()
+    assert ("plex1", part_hash, 1, "aac") not in _versions()
 
 
 def test_an_older_record_of_a_stream_no_decoder_reads_is_dropped(ctx, db, media, monkeypatch):  # noqa: F811
@@ -239,14 +246,14 @@ def test_an_older_record_of_a_stream_no_decoder_reads_is_dropped(ctx, db, media,
 
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
-    measured.record("plex1", part_hash, 1, "aac", 1, fingerprint=_fingerprint_of_row(db, 11))
+    record_at(1, "plex1", part_hash, 1, "aac", fingerprint=_fingerprint_of_row(db, 11))
     monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
     ctx.redo_older = True
     db.verify_streams = MagicMock()
 
     _run_with(db, ctx, media, run_many=AssertionError("one stream"), run=analyze.LoudnessNoDecoder("no decoder"))
 
-    assert ("plex1", part_hash, 1, "aac") not in measured.read_versions()
+    assert ("plex1", part_hash, 1, "aac") not in _versions()
 
 
 def test_a_clean_loudness_redo_forgets_the_records_no_redo_can_reach(tmp_path, monkeypatch):
@@ -254,11 +261,11 @@ def test_a_clean_loudness_redo_forgets_the_records_no_redo_can_reach(tmp_path, m
 
     store = str(tmp_path / "loudness.db")
     monkeypatch.setattr(measured, "db_path", lambda: store)
-    measured.record("plex1", "gone", 1, "aac", 0, fingerprint="f")
-    measured.record("plex1", "kept", 1, "aac", registry.LOUDNESS_VERSION, fingerprint="f")
+    record_at(0, "plex1", "gone", 1, "aac", fingerprint="f")
+    record_at(registry.LOUDNESS_VERSION, "plex1", "kept", 1, "aac", fingerprint="f")
     jm = audio_runner.get_job_manager()
     redo = jm.create_job(library_name="Redo", config={actions.REDO_MARKER: "loudness"})
 
     jm.complete_job(redo.id)
 
-    assert list(measured.read_versions()) == [("plex1", "kept", 1, "aac")]
+    assert list(_versions()) == [("plex1", "kept", 1, "aac")]

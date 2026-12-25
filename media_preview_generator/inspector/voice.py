@@ -14,7 +14,7 @@ from ..markers.publishers.base import PublishError
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch
 from ..voice import written
-from ..voice.guard import create_voice_db, read_blob_part_ids, read_voice_parts
+from ..voice.guard import create_voice_db
 from ..voice.plex_db import VoicePart, mark_done
 from ..voice.settings import voice_matches
 from ..voice.tracks import choose_track
@@ -79,8 +79,8 @@ def _server_voice(
     try:
         db = create_voice_db(cfg, server)
         deadline = time.monotonic() + _DB_WAIT_S
-        voice_parts = read_voice_parts(db, [part.get("file") or "" for _media, part in found.parts], deadline=deadline)
-        blobs = read_blob_part_ids(db, deadline=deadline)
+        voice_parts = db.read_parts([part.get("file") or "" for _media, part in found.parts], deadline=deadline)
+        blobs = db.blob_part_ids(deadline=deadline)
         records = written.read_records()
         database = {str(part.part_id): _database_facts(cfg.id, part, blobs, records) for part in voice_parts}
     except PublishError as exc:

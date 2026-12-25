@@ -9,16 +9,22 @@ from __future__ import annotations
 
 import base64
 import sqlite3
-import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, cast
-from xml.etree import ElementTree
+from typing import TYPE_CHECKING, Any
 
-from ..loudness.guard import LoudnessPlexDb, RemoteNodeDb, flag, plex_identity, recent
+from ..loudness.guard import (
+    LoudnessPlexDb,
+    RemoteNodeDb,
+    ask_plex,
+    audio_capability,
+    configured_plex_folder,
+    create_audio_db,
+    flag,
+    plex_identity,
+)
 from ..markers.publishers.base import Capability, CapabilityReport, PublishError
 from ..markers.publishers.plex_db import (
-    BUSY_TIMEOUT_S,
     LocalPlexDb,
     plex_blobs_db_path,
     publish_error_from_sqlite,
@@ -38,7 +44,6 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from ..loudness.plex_db import SourceFingerprint
-    from ..markers.publishers.plex_remote import RemotePlexDb
     from ..servers.base import ServerConfig
 
 # The Plex database node version that first ran voice activity.
@@ -72,13 +77,8 @@ class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
         super().__init__(folder, label=label, identity=identity, mountinfo_path=mountinfo_path)
         self.blobs = LocalPlexDb(lambda: plex_blobs_db_path(folder), label=label, mountinfo_path=mountinfo_path)
 
-    def check_schema_for_read(self, conn: sqlite3.Connection) -> None:
-        """``check_schema`` for a read, skipped when it passed a moment ago (``loudness.guard.TRUST_S``)."""
-        if recent(self._schema_proven_at):
-            return
-        self._schema_proven_at = None
+    def _check_tables(self, conn: sqlite3.Connection) -> None:
         check_schema(conn)
-        self._schema_proven_at = time.monotonic()
 
     def _prove_identity(self) -> None:
         self._identity(trust_recent=False)
@@ -118,13 +118,7 @@ class GuardedVoiceDb(VoicePlexDb):
     """:class:`VoicePlexDb` for a configured Plex server on this machine."""
 
     def __init__(self, cfg: ServerConfig, server: Any) -> None:
-        from ..servers.base import ServerType
-
-        if cfg.type is not ServerType.PLEX:
-            raise PublishError("Voice activity requires a Plex server", state=Capability.MISCONFIGURED)
-        folder = str((cfg.output or {}).get("plex_config_folder") or "").strip()
-        if not folder:
-            raise PublishError("Set the local Plex config folder for voice activity", state=Capability.MISCONFIGURED)
+        folder = configured_plex_folder(cfg, self.FEATURE_NAME)
         self.server = server
         super().__init__(folder, label=cfg.name, identity=lambda: plex_identity(server))
 
@@ -138,37 +132,16 @@ class GuardedVoiceDb(VoicePlexDb):
         _verify_parts(self.server, parts)
 
 
-def _ask_plex(server: Any, key: str) -> Any:
-    """Plex's answer to a metadata request.
-
-    Only what a call to Plex can really raise counts as no answer, so a mistake in this app reaches the job's error
-    handler. The exception's text stays out of the message: it can hold the token.
-
-    Raises:
-        PublishError: UNREACHABLE when Plex gave no usable answer.
-    """
-    # Imported here: the Plex database node imports this module and ships without plexapi.
-    from plexapi.exceptions import PlexApiException
-
-    try:
-        answer = server._connect().query(key)
-    except (OSError, PlexApiException, ElementTree.ParseError) as exc:  # requests' errors are OSErrors
-        raise _not_answered(type(exc).__name__) from exc
-    if answer is None:  # plexapi's answer to an empty body
-        raise _not_answered("empty answer")
-    return answer
-
-
 def _not_answered(why: str) -> PublishError:
     return PublishError(
-        f"Couldn't confirm the voice activity in Plex: Plex didn't answer ({why}). It is checked again on the next job.",
+        f"Couldn't confirm the voice activity in Plex: {why}. It is checked again on the next job.",
         state=Capability.UNREACHABLE,
     )
 
 
 def _verify_parts(server: Any, parts: Sequence[VoicePart]) -> None:
     for part in parts:
-        metadata = _ask_plex(server, f"/library/metadata/{part.metadata_item_id}")
+        metadata = ask_plex(server, f"/library/metadata/{part.metadata_item_id}", _not_answered)
         shown = [
             media.get("hasVoiceActivity") == "1"
             for media in metadata.findall(".//Media")
@@ -255,79 +228,20 @@ class RemoteVoiceDb(RemoteNodeDb):
         _verify_parts(self.server, parts)
 
 
-def read_blob_part_ids(db: GuardedVoiceDb | RemoteVoiceDb, *, deadline: float) -> frozenset[int]:
-    """The ids of the parts with a voice activity blob, from a local database or through the node."""
-    return db.blob_part_ids(deadline=deadline)
-
-
-def read_voice_parts(db: GuardedVoiceDb | RemoteVoiceDb, plex_paths: list[str], *, deadline: float) -> list[VoicePart]:
-    """``plex_db.read_parts`` on a local database or through the node."""
-    return db.read_parts(plex_paths, deadline=deadline)
-
-
-def write_voice_part(
-    db: GuardedVoiceDb | RemoteVoiceDb,
-    part_id: int,
-    blob: bytes,
-    *,
-    deadline: float,
-    expected: VoicePart,
-    source: SourceFingerprint | None = None,
-    cancel_check: Callable[[], bool] | None = None,
-    replace_own: str | None = None,
-) -> bool:
-    """``plex_db.write_part`` on a local database or through the node."""
-    return db.write_part(
-        part_id,
-        blob,
-        deadline=deadline,
-        expected=expected,
-        source=source,
-        cancel_check=cancel_check,
-        replace_own=replace_own,
-    )
-
-
 def create_voice_db(
     cfg: ServerConfig, server: Any, *, live_node_id: Callable[[], str | None] | None = None
 ) -> GuardedVoiceDb | RemoteVoiceDb:
-    """The server's voice activity database: through its Plex database node when one is set up, else the guarded
-    local files.
-
-    Args:
-        cfg: The server's config.
-        server: The live Plex client.
-        live_node_id: A job's: the node the saved server uses now (``plex_remote.node_refusal``).
-    """
-    from ..markers.publishers.plex_db import PlexMarkerPublisher
-    from ..markers.publishers.plex_remote import NO_NODE_REFUSAL, plex_database
-    from ..markers.settings import load_server
-    from ..servers.base import ServerType
-
-    if cfg.type is not ServerType.PLEX:
-        raise PublishError("Voice activity requires a Plex server", state=Capability.MISCONFIGURED)
-    settings = load_server(cfg.markers, "plex")
-    if settings.agent_enabled:
-        db = plex_database(
-            settings,
-            path_provider=lambda: PlexMarkerPublisher.db_path_for(cfg),
-            label=cfg.name or "",
-            live_node_id=live_node_id,
-        )
-        return RemoteVoiceDb(server, cast("RemotePlexDb", db), server_name=cfg.name or "")
-    plex = (cfg.markers or {}).get("plex") or {}
-    agent = plex.get("agent") if isinstance(plex, dict) else None
-    if isinstance(agent, dict) and agent.get("enabled"):
-        # Switched on in a block that doesn't load (no node chosen): never fall back to a local folder the user
-        # meant not to use.
-        raise PublishError(NO_NODE_REFUSAL.message, state=Capability.MISCONFIGURED)
-    return GuardedVoiceDb(cfg, server)
+    """The server's voice activity database (``loudness.guard.create_audio_db``)."""
+    return create_audio_db(
+        cfg,
+        server,
+        feature_name=GuardedVoiceDb.FEATURE_NAME,
+        local=GuardedVoiceDb,
+        remote=RemoteVoiceDb,
+        live_node_id=live_node_id,
+    )
 
 
 def voice_capability(server: Any, cfg: ServerConfig) -> CapabilityReport:
     """Check the voice activity backend without changing Plex."""
-    try:
-        db = create_voice_db(cfg, server)
-    except PublishError as exc:
-        return CapabilityReport(exc.state or Capability.UNREACHABLE, str(exc))
-    return db.capability(deadline=time.monotonic() + BUSY_TIMEOUT_S)
+    return audio_capability(create_voice_db, server, cfg)

@@ -14,12 +14,14 @@ from loguru import logger
 from ..job_kinds import ItemOutcome, KindHandlers
 from ..jobs.worker import JOB_LOG_SKIP
 from ..loudness.plex_db import SourceChangedError, SourceFingerprint
+from ..loudness.settings import ServerAudioSettings, library_chosen
 from ..markers.job_log import display_name, write_line
 from ..markers.outcomes import FileOutcome
+from ..markers.ownership import owning_servers
 from ..markers.publishers.base import Capability
 from ..markers.publishers.plex_db import BUSY_TIMEOUT_S
 from ..processing.multi_server import source_replaced_reason
-from ..servers.base import ServerConfig
+from ..servers.base import ServerConfig, ServerType
 
 FILE_NOT_FOUND = FileOutcome.FILE_NOT_FOUND.value
 SOURCE_GONE = FileOutcome.SOURCE_GONE.value
@@ -158,6 +160,34 @@ class PlexAudioContext:
                 else:
                     self._ready[cfg.id] = known
             return db, known[0]
+
+
+def feature_owners(
+    canonical_path: str,
+    registry: Any,
+    server_id: str | None,
+    load_settings: Callable[[ServerConfig], ServerAudioSettings],
+) -> list[ServerConfig]:
+    """The enabled Plex servers with a feature on for a library holding the file (exclude rules applied), only
+    ``server_id`` when given. A server whose client couldn't be built is no owner (``owning_servers``).
+
+    Args:
+        canonical_path: The file, as this app sees it.
+        registry: The server registry.
+        server_id: The job's pin, or None for every server.
+        load_settings: The feature's ``load_server_*``.
+    """
+    found = []
+    for cfg, _server, matches in owning_servers(canonical_path, registry):
+        if not cfg.enabled or cfg.type is not ServerType.PLEX or server_id not in (None, cfg.id):
+            continue
+        settings = load_settings(cfg)
+        if not settings.enabled:
+            continue
+        kinds = {lib.id: lib.kind for lib in cfg.libraries}
+        if any(library_chosen(settings, library_id=m.library_id, kind=kinds.get(m.library_id)) for m in matches):
+            found.append(cfg)
+    return found
 
 
 def server_row(cfg: ServerConfig, status: str, message: str = "", *, retryable: bool = False) -> dict:

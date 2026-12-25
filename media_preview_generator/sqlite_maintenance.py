@@ -1,10 +1,50 @@
-"""Keep SQLite files from growing without bound: incremental auto-vacuum and WAL truncation."""
+"""What several SQLite files share: a read-only open, adding the columns an older file lacks, and keeping the file
+from growing without bound (incremental auto-vacuum and WAL truncation)."""
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import urllib.parse
+from collections.abc import Mapping
 
 from loguru import logger
+
+READ_TIMEOUT_S = 5.0
+
+
+def open_readonly(path: str, *, immutable: bool = False) -> sqlite3.Connection:
+    """Open a database so that nothing can write to it or upgrade a lock on it.
+
+    Args:
+        path: The database file; a missing one isn't created.
+        immutable: Only for a file nothing writes: no lock is taken and no ``-wal`` or ``-shm`` file is made beside it.
+
+    Raises:
+        sqlite3.Error: The file can't be opened.
+    """
+    uri = f"file:{urllib.parse.quote(os.path.abspath(path))}?mode=ro{'&immutable=1' if immutable else ''}"
+    return sqlite3.connect(uri, uri=True, timeout=READ_TIMEOUT_S)
+
+
+def add_missing_columns(conn: sqlite3.Connection, table: str, columns: Mapping[str, str]) -> frozenset[str]:
+    """Give a table made by an older release the columns it lacks.
+
+    Table, column and declaration are constants of the caller, never user data.
+
+    Args:
+        conn: An open connection; the caller owns any transaction.
+        table: The table.
+        columns: Column name to its declaration (``TEXT NOT NULL DEFAULT ''``).
+
+    Returns:
+        The names of the columns added.
+    """
+    present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}  # noqa: S608
+    missing = {name: declaration for name, declaration in columns.items() if name not in present}
+    for name, declaration in missing.items():
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
+    return frozenset(missing)
 
 
 def ensure_incremental_autovacuum(conn: sqlite3.Connection, label: str) -> None:

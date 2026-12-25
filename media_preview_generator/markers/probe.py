@@ -30,8 +30,9 @@ KILL_WAIT_S = 5.0
 FFPROBE_REAPER = "ffprobe-reaper"
 # ffmpeg's wording when it has no decoder for the audio stream it read (ffmpeg 7+, then older builds).
 NO_DECODER_HINTS = ("no decoder found for", "not found for input stream")
-# ffprobes left stuck on their files (after timing out) before no new one is started.
-MAX_STUCK_FFPROBES = 2
+# Killed processes of one kind (ffprobe, fingerprint ffmpeg, audio analysis) left stuck on their files before no new one
+# of that kind is started.
+MAX_STUCK_PROCESSES = 2
 # A container length over this is taken as wrong (a subtitle track left with a garbage length: 23 h, 27 h, 49 days),
 # and the video's own end stands in for it. Real files run to about 10 h, and below this a length is the file's: a
 # truncated film looks exactly like a polluted one except that its container length is still the film's real runtime
@@ -54,8 +55,13 @@ class ProbeTimeoutError(ProbeError):
     """ffprobe didn't finish within its time limit (most likely a stalled mount)."""
 
 
-class ProbeStalledError(ProbeError):
-    """``MAX_STUCK_FFPROBES`` earlier ffprobes are still stuck reading their files, so none is started: not this
+class StalledMountError(Exception):
+    """A process wasn't started because ``MAX_STUCK_PROCESSES`` earlier ones are still stuck reading their files, on
+    what is most likely the same stalled mount. Every such error is also one of its step's own errors."""
+
+
+class ProbeStalledError(ProbeError, StalledMountError):
+    """``MAX_STUCK_PROCESSES`` earlier ffprobes are still stuck reading their files, so none is started: not this
     file's fault, and nothing should be recorded against it."""
 
 
@@ -96,6 +102,22 @@ def stuck_processes(reaper_name: str) -> int:
 def _count_stuck(reaper_name: str, step: int) -> None:
     with _stuck_lock:
         _stuck[reaper_name] = _stuck.get(reaper_name, 0) + step
+
+
+def refuse_if_stalled(stuck: int, refusal: str, processes: str, error: type[Exception]) -> None:
+    """Refuse to start another process while too many earlier ones are still stuck.
+
+    Args:
+        stuck: ``stuck_processes`` of the process's reaper.
+        refusal: What is not being done, for the message (``Not reading /media/a.mkv``).
+        processes: What the stuck ones are, in the plural.
+        error: The step's ``StalledMountError`` subclass to raise.
+
+    Raises:
+        StalledMountError: ``error``, when ``stuck`` has reached ``MAX_STUCK_PROCESSES``.
+    """
+    if stuck >= MAX_STUCK_PROCESSES:
+        raise error(f"{refusal}: {stuck} earlier {processes} are still stuck reading their files")
 
 
 def kill_and_collect(
@@ -215,7 +237,7 @@ def probe_media(path: str, *, ffprobe: str, timeout_s: float = 60.0) -> MediaPro
         reports none; recordings carry a large one, which credits frame times are read against).
 
     Raises:
-        ProbeStalledError: ``MAX_STUCK_FFPROBES`` earlier ffprobes are still stuck; none is started.
+        ProbeStalledError: ``MAX_STUCK_PROCESSES`` earlier ffprobes are still stuck; none is started.
         ProbeTimeoutError: ffprobe ran past ``timeout_s``.
         ProbeError: ffprobe missing, failed or returned invalid JSON.
     """
@@ -404,7 +426,7 @@ def audio_streams(path: str, *, ffprobe: str, timeout_s: float = 60.0) -> list[A
         The audio streams; empty for a file without one.
 
     Raises:
-        ProbeStalledError: ``MAX_STUCK_FFPROBES`` earlier ffprobes are still stuck; none is started.
+        ProbeStalledError: ``MAX_STUCK_PROCESSES`` earlier ffprobes are still stuck; none is started.
         ProbeTimeoutError: ffprobe ran past ``timeout_s``.
         ProbeError: ffprobe missing, failed or returned something other than its JSON.
     """
@@ -445,7 +467,7 @@ def stream_starts(path: str, *, ffprobe: str, timeout_s: float = 60.0) -> Stream
         Both start times, and the picture.
 
     Raises:
-        ProbeStalledError: ``MAX_STUCK_FFPROBES`` earlier ffprobes are still stuck; none is started.
+        ProbeStalledError: ``MAX_STUCK_PROCESSES`` earlier ffprobes are still stuck; none is started.
         ProbeTimeoutError: ffprobe ran past ``timeout_s``.
         ProbeError: ffprobe missing, failed or returned something other than its JSON.
     """
@@ -539,7 +561,7 @@ def video_packets(path: str, *, ffprobe: str, packets: int, timeout_s: float = 6
         has no video.
 
     Raises:
-        ProbeStalledError: ``MAX_STUCK_FFPROBES`` earlier ffprobes are still stuck; none is started.
+        ProbeStalledError: ``MAX_STUCK_PROCESSES`` earlier ffprobes are still stuck; none is started.
         ProbeTimeoutError: ffprobe ran past ``timeout_s``.
         ProbeError: ffprobe missing, failed or returned something other than its JSON packet and stream lists.
     """
@@ -585,7 +607,7 @@ def last_video_time_s(
         Seconds from the start of the file; None when no packet with a time was read.
 
     Raises:
-        ProbeStalledError: ``MAX_STUCK_FFPROBES`` earlier ffprobes are still stuck; none is started.
+        ProbeStalledError: ``MAX_STUCK_PROCESSES`` earlier ffprobes are still stuck; none is started.
         ProbeTimeoutError: ffprobe ran past ``timeout_s``.
         ProbeError: ffprobe missing, failed or returned something other than its JSON packet list.
     """
@@ -610,7 +632,7 @@ def _ffprobe_json(cmd: list[str], path: str, timeout_s: float) -> dict[str, Any]
     """Run ffprobe (:func:`_run_ffprobe`) and read its JSON object.
 
     Raises:
-        ProbeStalledError: ``MAX_STUCK_FFPROBES`` earlier ffprobes are still stuck; none is started.
+        ProbeStalledError: ``MAX_STUCK_PROCESSES`` earlier ffprobes are still stuck; none is started.
         ProbeTimeoutError: ffprobe ran past ``timeout_s``.
         ProbeError: ffprobe missing, failed or returned something other than a JSON object.
     """
@@ -628,13 +650,11 @@ def _run_ffprobe(cmd: list[str], path: str, timeout_s: float) -> str:
     """Run ffprobe with a hard timeout and a bounded kill; its stdout.
 
     Raises:
-        ProbeStalledError: ``MAX_STUCK_FFPROBES`` earlier ffprobes are still stuck; none is started.
+        ProbeStalledError: ``MAX_STUCK_PROCESSES`` earlier ffprobes are still stuck; none is started.
         ProbeTimeoutError: ffprobe ran past ``timeout_s``.
         ProbeError: ffprobe missing or exited non-zero.
     """
-    stuck = stuck_processes(FFPROBE_REAPER)
-    if stuck >= MAX_STUCK_FFPROBES:
-        raise ProbeStalledError(f"Not reading {path}: {stuck} earlier ffprobes are still stuck reading their files")
+    refuse_if_stalled(stuck_processes(FFPROBE_REAPER), f"Not reading {path}", "ffprobes", ProbeStalledError)
     try:
         # ffprobe's messages quote names and tags as the file has them, which needn't be UTF-8.
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")

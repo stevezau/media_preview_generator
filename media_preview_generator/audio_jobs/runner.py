@@ -315,12 +315,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                     server_id=server_pin(cfg),
                     trust_server_hash=trusts_server_hash(cfg),
                     redo_older=bool(cfg.get("redo_older")),
-                    deleted_paths=confirmed_deleted_paths(
-                        jm.get_all_jobs(),
-                        registry,
-                        server_pin(cfg),
-                        event_times=jm._storage.original_job_times() if jm._storage is not None else {},
-                    ),
+                    deleted_paths=confirmed_deleted_paths(jm.get_all_jobs(), registry, server_pin(cfg)),
                 )
 
                 capacity_lock = threading.Lock()

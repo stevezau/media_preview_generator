@@ -33,9 +33,11 @@ from ..probe import (
     ProbeError,
     ProbeStalledError,
     ProbeTimeoutError,
+    StalledMountError,
     audio_streams,
     ffprobe_path_for,
     kill_and_collect,
+    refuse_if_stalled,
     stuck_processes,
 )
 from ..progress import StepFactory, StepProgress, read_progress
@@ -55,8 +57,6 @@ RETIME_BASE_RATE = 48_000
 MIN_RETIME, MAX_RETIME = 0.5, 2.0
 MAX_WINDOW_S = 900.0
 WINDOW_FRACTION = 0.35
-# Killed fingerprint ffmpegs still stuck reading their files (a stalled mount) at which no new one starts.
-STALLED_LIMIT = 2
 # Fingerprinted files one cache sweep looks for on disk (about 28 KiB of markers.db each once gone): a 100k-episode
 # library is gone through every 50 sweeps, at a few seconds of file stats each on a network mount.
 MAX_SWEEP_CHECKS = 2_000
@@ -127,8 +127,8 @@ class FingerprintStartError(FingerprintError):
     replaced). Not the file's fault: nothing is recorded against it, and nothing else should be."""
 
 
-class FingerprintStalledError(FingerprintStartError):
-    """``STALLED_LIMIT`` earlier fingerprint ffmpegs are still stuck reading their files (a stalled mount), so no new
+class FingerprintStalledError(FingerprintStartError, StalledMountError):
+    """``MAX_STUCK_PROCESSES`` earlier fingerprint ffmpegs are still stuck reading their files (a stalled mount), so no new
     one is started."""
 
 
@@ -327,7 +327,7 @@ def compute_fingerprint(
     Raises:
         FingerprintError: ffmpeg failed, timed out or the job was cancelled.
         FingerprintStartError: This machine couldn't start ffmpeg.
-        FingerprintStalledError: A pause before the start outlasted a mount stall (``STALLED_LIMIT`` ffmpegs stuck), or
+        FingerprintStalledError: A pause before the start outlasted a mount stall (``MAX_STUCK_PROCESSES`` ffmpegs stuck), or
             a retry on another audio stream found the mount stalled (ffmpegs or ffprobes stuck).
     """
     name = os.path.basename(path)
@@ -534,11 +534,7 @@ def stalled_ffmpegs() -> int:
 
 
 def _raise_if_stalled(name: str) -> None:
-    stalled = stalled_ffmpegs()
-    if stalled >= STALLED_LIMIT:
-        raise FingerprintStalledError(
-            f"Not fingerprinting {name}: {stalled} earlier fingerprint ffmpegs are still stuck reading their files"
-        )
+    refuse_if_stalled(stalled_ffmpegs(), f"Not fingerprinting {name}", "fingerprint ffmpegs", FingerprintStalledError)
 
 
 def points_of(stored: StoredFingerprint) -> np.ndarray:
@@ -629,7 +625,7 @@ def ensure_fingerprint(
 
     Raises:
         FingerprintStartError: This machine couldn't start ffmpeg.
-        FingerprintStalledError: ``STALLED_LIMIT`` earlier ffmpegs are still stuck reading their files; none is started.
+        FingerprintStalledError: ``MAX_STUCK_PROCESSES`` earlier ffmpegs are still stuck reading their files; none is started.
         FingerprintBusyError: Another job's run of the file held it past ``LOCK_WAIT_S``.
         FingerprintError: The file has no known duration, ffmpeg failed, or the job was cancelled.
         FingerprintSkippedError: ``skip`` said not to run ffmpeg.

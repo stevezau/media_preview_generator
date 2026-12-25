@@ -29,6 +29,11 @@ def test_padding_words_are_flagged(tmp_path: Path) -> None:
     assert _check(tmp_path, "page.md", "It works out of the box.\n") == ["1: padding word 'out of the box'"]
 
 
+def test_the_british_spelling_of_analyze_is_flagged(tmp_path: Path) -> None:
+    text = "Plex analysed it.\nTwo analyses ran.\nAnalyze it.\n"
+    assert _check(tmp_path, "page.md", text) == ["1: 'analysed' is spelled with a z (analyze)"]
+
+
 def test_markdown_code_is_ignored(tmp_path: Path) -> None:
     text = "Run `a — b` here.\n\n```\nx — y\n```\n"
     assert _check(tmp_path, "page.md", text) == []

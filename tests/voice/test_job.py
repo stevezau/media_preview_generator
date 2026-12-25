@@ -464,6 +464,12 @@ def test_a_failure_that_isnt_the_files_records_nothing(env, error):
     assert env.failures == []
 
 
+def test_a_stalled_mount_leaves_the_file_waiting(env):
+    env.run_error[2] = analyze.VoiceStalled("Not analyzing it: 2 earlier helpers are still stuck reading their files")
+    assert env.process().outcome_key == job.WAITING
+    assert env.failures == []
+
+
 def test_a_file_that_changes_while_plex_confirms_the_write_is_retried(env):
     env.plex.db.verify_parts.side_effect = lambda parts: env.path.write_bytes(b"replaced" * 50)
     outcome = env.process()

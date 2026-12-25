@@ -18,7 +18,7 @@ from ..audio_jobs.supervise import MIN_TIMEOUT_S as MIN_TIMEOUT_S
 from ..audio_jobs.supervise import POLL_S as _POLL_S
 from ..audio_jobs.supervise import timeout_for as timeout_for
 from ..markers.freeze import Freeze
-from ..markers.probe import NO_DECODER_HINTS
+from ..markers.probe import NO_DECODER_HINTS, StalledMountError
 
 REAPER = "voice-reaper"
 _ERROR_TAIL = 300
@@ -44,7 +44,11 @@ class VoiceCancelled(VoiceError):
 
 
 class VoiceTimeout(VoiceError):
-    """The helper ran past its time limit, or wasn't started because earlier ones are still stuck."""
+    """The helper ran past its time limit, or wasn't started (``VoiceStalled``)."""
+
+
+class VoiceStalled(VoiceTimeout, StalledMountError):
+    """No helper was started: earlier ones are still stuck reading their files."""
 
 
 _ANALYSIS = supervise.Analysis(
@@ -56,6 +60,7 @@ _ANALYSIS = supervise.Analysis(
     failed=VoiceError,
     cancelled=VoiceCancelled,
     timed_out=VoiceTimeout,
+    stalled=VoiceStalled,
 )
 
 
@@ -124,7 +129,8 @@ def run(
 
     Raises:
         VoiceCancelled: The job was cancelled.
-        VoiceTimeout: The helper exceeded ``timeout_s``, or ``supervise.MAX_STUCK`` earlier ones are still stuck.
+        VoiceTimeout: The helper exceeded ``timeout_s``.
+        VoiceStalled: Earlier helpers are still stuck reading their files.
         VoiceUnanalysable: ffmpeg failed on the file, or its audio stops far short of it.
         VoiceError: The helper or ffmpeg couldn't run, the model is unusable, or the output was unreadable.
     """

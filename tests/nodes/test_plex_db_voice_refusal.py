@@ -53,7 +53,7 @@ def _part() -> VoicePart:
 
 
 def _write(db) -> None:
-    voice_guard.write_voice_part(db, 1, make_blob(), deadline=time.monotonic() + 5, expected=_part())
+    db.write_part(1, make_blob(), deadline=time.monotonic() + 5, expected=_part())
 
 
 @pytest.fixture

@@ -1,0 +1,21 @@
+name: Install jellyfin-ffmpeg8 (the FFmpeg the image ships)
+description: >-
+  Installs the Dockerfile's pinned jellyfin-ffmpeg8 and puts it first on PATH. Ubuntu's FFmpeg 6.1 lacks options
+  the app relies on (per-stream -bsf:v:0 for keyframe reads) and resamples differently. Needs an Ubuntu 24.04
+  (noble) runner, the only Ubuntu the noble package installs on, and a checkout (the version comes from the
+  Dockerfile).
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --retry-connrefused \
+          https://repo.jellyfin.org/jellyfin_team.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/jellyfin.gpg
+        printf 'Types: deb\nURIs: https://repo.jellyfin.org/ubuntu\nSuites: noble\nComponents: main\nArchitectures: amd64\nSigned-By: /usr/share/keyrings/jellyfin.gpg\n' \
+          | sudo tee /etc/apt/sources.list.d/jellyfin.sources >/dev/null
+        sudo apt-get update
+        version=$(sed -n 's/^ARG JELLYFIN_FFMPEG_VERSION=//p' Dockerfile)
+        [[ -n "$version" ]] || { echo "::error::no JELLYFIN_FFMPEG_VERSION in the Dockerfile"; exit 1; }
+        sudo apt-get install -y --no-install-recommends "jellyfin-ffmpeg8=${version}-noble"
+        echo /usr/lib/jellyfin-ffmpeg >> "$GITHUB_PATH"
+        /usr/lib/jellyfin-ffmpeg/ffmpeg -version | head -1

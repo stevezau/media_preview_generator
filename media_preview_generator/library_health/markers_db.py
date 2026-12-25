@@ -5,10 +5,10 @@ from __future__ import annotations
 import os
 import sqlite3
 import unicodedata
-import urllib.parse
 
 from loguru import logger
 
+from ..sqlite_maintenance import open_readonly
 from .models import Feature
 
 _NOTHING_FOUND_SQL = (
@@ -52,8 +52,8 @@ def nothing_found(db_path: str) -> dict[str, set[Feature]]:
         return {}
     found: dict[str, set[Feature]] = {}
     try:
-        # mode=ro so the health check can never write to or lock-upgrade the live markers database
-        conn = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(db_path))}?mode=ro", uri=True, timeout=5)
+        # Read-only, so the health check can never write to or lock-upgrade the live markers database.
+        conn = open_readonly(db_path)
         try:
             for path, kind in conn.execute(_NOTHING_FOUND_SQL):
                 found.setdefault(path_key(path), set()).add(Feature(kind))

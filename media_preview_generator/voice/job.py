@@ -27,6 +27,7 @@ from ..audio_jobs.kind import (
     SOURCE_GONE,
     AudioJobKind,
     PlexAudioContext,
+    feature_owners,
     not_on_disk,
     read_source,
     server_row,
@@ -44,10 +45,8 @@ from ..loudness.plex_db import (
     SourceChangedError,
     SourceFingerprint,
 )
-from ..loudness.settings import library_chosen
 from ..markers.external_ids import is_extra
 from ..markers.job_log import display_name, titled, write_line
-from ..markers.ownership import owning_servers
 from ..markers.publishers.base import Capability, DatabaseBusyError, PublishError, cancellable_waits
 from ..markers.publishers.plex_db import BUSY_TIMEOUT_S
 from ..markers.publishers.plex_remote import saved_server_node_id
@@ -60,7 +59,7 @@ from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import apply_inverse_path_mappings
 from . import analyze, written
 from . import blob as voice_blob
-from .guard import create_voice_db, read_blob_part_ids, read_voice_parts, write_voice_part
+from .guard import create_voice_db
 from .plex_db import VoicePart, WrittenUnconfirmed, mark_done, mark_newer
 from .settings import load_server_voice, voice_libraries
 from .tracks import AudioTrack, choose_track, fallback_tracks
@@ -137,7 +136,7 @@ class VoiceContext(PlexAudioContext):
             if known is not None and time.monotonic() - known[1] < RECHECK_S:
                 return known[0]
             deadline = time.monotonic() + BUSY_TIMEOUT_S
-            ids = read_blob_part_ids(db, deadline=deadline)
+            ids = db.blob_part_ids(deadline=deadline)
             self._blob_ids[cfg.id] = (ids, time.monotonic())
             return ids
 
@@ -198,19 +197,8 @@ class VoiceContext(PlexAudioContext):
 
 
 def owners(canonical_path: str, registry, server_id: str | None = None) -> list[ServerConfig]:
-    """The enabled Plex servers with voice activity on for a library holding the file (exclude rules applied), only
-    ``server_id`` when given."""
-    found = []
-    for cfg, _server, matches in owning_servers(canonical_path, registry):
-        if not cfg.enabled or cfg.type is not ServerType.PLEX or server_id not in (None, cfg.id):
-            continue
-        settings = load_server_voice(cfg)
-        if not settings.enabled:
-            continue
-        kinds = {lib.id: lib.kind for lib in cfg.libraries}
-        if any(library_chosen(settings, library_id=m.library_id, kind=kinds.get(m.library_id)) for m in matches):
-            found.append(cfg)
-    return found
+    """The Plex servers voice activity goes to for the file (``feature_owners``)."""
+    return feature_owners(canonical_path, registry, server_id, load_server_voice)
 
 
 def _needs_work(ctx: VoiceContext, cfg: ServerConfig, part: VoicePart, with_blob: frozenset[int]) -> bool:
@@ -237,7 +225,7 @@ def _lookup(ctx: VoiceContext, cfg: ServerConfig, path: str) -> tuple[dict | Non
             return server_row(cfg, status, why), []
         plex_paths = apply_inverse_path_mappings(path, cfg.path_mappings or [])
         deadline = time.monotonic() + BUSY_TIMEOUT_S
-        parts = read_voice_parts(db, plex_paths, deadline=deadline)
+        parts = db.read_parts(plex_paths, deadline=deadline)
         if not parts:
             if is_extra(path):
                 return server_row(cfg, SKIPPED, EXTRAS_NOT_ANALYSED), []
@@ -470,8 +458,7 @@ class _FileRun:
                     bits = self.speech_map(part, cfg.name)
                     blob = voice_blob.encode(bits)
                     with cancellable_waits(self.cancel_check):
-                        did_write = write_voice_part(
-                            db,
+                        did_write = db.write_part(
                             part.part_id,
                             blob,
                             deadline=time.monotonic() + BUSY_TIMEOUT_S,
@@ -493,7 +480,7 @@ class _FileRun:
                     wrote.append((part, blob))
                     ctx.note_blob(cfg, part.part_id)
                     errors.append(str(exc))
-                except (DatabaseBusyError, SourceChangedError) as exc:
+                except (DatabaseBusyError, SourceChangedError, analyze.VoiceStalled) as exc:
                     waiting.append(str(exc))
                     break
                 except (analyze.VoiceCancelled, analyze.VoiceTimeout) as exc:

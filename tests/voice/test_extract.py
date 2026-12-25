@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from media_preview_generator.voice import extract
+from tests.voice.conftest import skip_without_prerequisite
 
 FILTER = "aresample=async=1:ochl='mono':rematrix_maxval=0.000000dB:first_pts=0:min_hard_comp=0.01:osr=8000"
 
@@ -72,7 +73,7 @@ def test_s24le_rejects_partial_sample():
 def test_s24_pipe_matches_flac_round_trip(tmp_path):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        pytest.skip("ffmpeg not installed")
+        skip_without_prerequisite("ffmpeg not installed")
     clip = tmp_path / "clip.mkv"
     subprocess.run(
         [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3:sample_rate=48000"]

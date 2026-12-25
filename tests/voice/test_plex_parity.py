@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from media_preview_generator.voice import analyze, detector
+from tests.voice.conftest import skip_without_prerequisite
 
 pytestmark = pytest.mark.integration
 
@@ -34,10 +35,10 @@ def _plex_bits() -> list[bool]:
 def ffmpeg() -> str:
     path = detector.model_path()
     if not os.path.isfile(path):
-        pytest.skip(f"no voice activity model at {path}")
+        skip_without_prerequisite(f"no voice activity model at {path}")
     found = shutil.which("ffmpeg")
     if not found:
-        pytest.skip("ffmpeg not installed")
+        skip_without_prerequisite("ffmpeg not installed")
     return found
 
 

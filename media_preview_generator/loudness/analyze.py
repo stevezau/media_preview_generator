@@ -20,7 +20,7 @@ from ..audio_jobs.supervise import MIN_TIMEOUT_S as MIN_TIMEOUT_S
 from ..audio_jobs.supervise import POLL_S as _POLL_S
 from ..audio_jobs.supervise import timeout_for as timeout_for
 from ..markers.freeze import Freeze
-from ..markers.probe import NO_DECODER_HINTS
+from ..markers.probe import NO_DECODER_HINTS, StalledMountError
 from ..markers.progress import read_progress
 
 # The filter Plex Media Server 1.43 runs for each audio stream (``Plex Transcoder -i FILE -map 0:N -af ... -f null -``).
@@ -92,7 +92,11 @@ class LoudnessCancelled(LoudnessError):
 
 
 class LoudnessTimeout(LoudnessError):
-    """ffmpeg exceeded its unpaused analysis time limit, or wasn't started because earlier ones are still stuck."""
+    """ffmpeg exceeded its unpaused analysis time limit, or wasn't started (``LoudnessStalled``)."""
+
+
+class LoudnessStalled(LoudnessTimeout, StalledMountError):
+    """No ffmpeg was started: earlier ones are still stuck reading their files."""
 
 
 _ANALYSIS = supervise.Analysis(
@@ -104,6 +108,7 @@ _ANALYSIS = supervise.Analysis(
     failed=LoudnessError,
     cancelled=LoudnessCancelled,
     timed_out=LoudnessTimeout,
+    stalled=LoudnessStalled,
 )
 
 
@@ -315,7 +320,8 @@ def _run_command(
 
     Raises:
         LoudnessCancelled: The job was cancelled.
-        LoudnessTimeout: ffmpeg exceeded ``timeout_s``, or ``supervise.MAX_STUCK`` earlier ones are still stuck.
+        LoudnessTimeout: ffmpeg exceeded ``timeout_s``.
+        LoudnessStalled: Earlier ffmpegs are still stuck reading their files.
         LoudnessNoDecoder: ffmpeg has no decoder for the stream.
         LoudnessFormatChanged: the audio format changed mid-stream, which ``-reinit_filter 0`` refuses.
         LoudnessUnmeasurable: ffmpeg exited non-zero on the file (``file_fault.ffmpeg_failed_on_file``).

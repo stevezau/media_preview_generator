@@ -1,11 +1,13 @@
 """Regression checks found while auditing production loudness backlogs."""
 
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from xml.etree.ElementTree import Element
 
 import pytest
 
-from media_preview_generator.loudness import job
+from media_preview_generator.loudness import job, resume
 from media_preview_generator.web.jobs import JobStatus
 
 from .conftest import Lifecycle
@@ -72,6 +74,9 @@ def test_restart_rechecks_a_finished_path_replaced_before_resume(crash_keeps_led
     lifecycle.corrupt.add((unfinished, 1))
     parent = lifecycle.start([path, unfinished])
     assert parent.progress.outcome[job.WRITTEN] == 1
+    # The re-run below has something to distrust only while the ledger holds the finished path.
+    with closing(sqlite3.connect(resume._path(lifecycle.manager.config_dir, parent.id))) as conn:
+        assert (path,) in conn.execute("SELECT path FROM completions").fetchall()
     lifecycle.corrupt.clear()
     lifecycle.media.joinpath("replaced.mkv").write_bytes(b"a new source Plex has not indexed")
     parent.status = JobStatus.PENDING

@@ -23,7 +23,7 @@
         intro: 'Counts intros from the server\'s own detection and from this app. "To do" means nobody has looked yet. Striped: looked, and there is no intro.',
         credits: 'Counts credits from the server\'s own detection and from this app. "To do" means nobody has looked yet. Striped: looked, and there are no credits.',
     };
-    const DONE_TEXT = { previews: 'All made', chapters: 'All made', loudness: 'All measured', voice: 'All analysed', intro: 'All checked', credits: 'All checked' };
+    const DONE_TEXT = { previews: 'All made', chapters: 'All made', loudness: 'All measured', voice: 'All analyzed', intro: 'All checked', credits: 'All checked' };
     // [for one file, for any other count]
     const HAVE_TEXT = { intro: ['has an intro', 'have an intro'], credits: ['has credits', 'have credits'] };
     const NONE_TEXT = { intro: 'looked, no intro', credits: 'looked, no credits' };

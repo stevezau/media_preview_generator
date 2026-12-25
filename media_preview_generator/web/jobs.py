@@ -27,7 +27,7 @@ from loguru import logger
 
 from ..job_kinds import JOB_KIND_PREVIEWS, JOB_KIND_VOICE, LEDGER_KINDS, parse_job_kind
 from ..shutdown import is_shutting_down
-from ..sqlite_maintenance import ensure_incremental_autovacuum, reclaim_space
+from ..sqlite_maintenance import add_missing_columns, ensure_incremental_autovacuum, reclaim_space
 from ..utils import redact_secrets
 from .job_gate import format_wait_message
 
@@ -608,10 +608,7 @@ class JobStorage:
             sqlite3.Error: The database couldn't be changed (locked, full or read-only).
         """
         with self._lock:
-            present = {row["name"] for row in self._conn.execute("PRAGMA table_info(jobs)")}
-            for name, definition in self._ADDED_COLUMNS.items():
-                if name not in present:
-                    self._conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+            add_missing_columns(self._conn, "jobs", self._ADDED_COLUMNS)
             self._conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_parent_schedule_id ON jobs(parent_schedule_id)")
 
     def upsert(self, job: "Job") -> None:
@@ -699,23 +696,6 @@ class JobStorage:
                     self.db_path,
                 )
         return jobs
-
-    def original_job_times(self) -> dict[str, str]:
-        """Read each job's creation time without loading its full config.
-
-        ``created_at`` never changes after a job is created. The loudness job
-        (``audio_jobs/deleted_sources.py``) needs only these times to decide which missing
-        sources are confirmed deletions, so reading ``id, created_at`` straight
-        from storage avoids deserialising every job's config. On a read error
-        this returns ``{}`` so missing evidence never becomes a confirmed deletion.
-        """
-        try:
-            with self._lock:
-                rows = self._conn.execute("SELECT id, created_at FROM jobs").fetchall()
-            return {row["id"]: row["created_at"] for row in rows}
-        except sqlite3.Error:
-            logger.warning("Could not read original job times; missing sources will keep retrying")
-            return {}
 
     def row_count(self) -> int:
         with self._lock:

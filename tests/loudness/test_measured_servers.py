@@ -12,6 +12,7 @@ import pytest
 
 from media_preview_generator.loudness import analyze, job, measured, plex_db
 from media_preview_generator.results_versions import registry
+from tests.loudness.conftest import record_at
 
 from .test_job import _streams, ctx, media  # noqa: F401 - fixtures
 from .test_plex_db import FIELDS, FILE, db  # noqa: F401 - the fixture
@@ -81,7 +82,7 @@ def test_migration_runs_once_and_does_not_resurrect_forgotten_rows(store):
 def test_old_release_can_still_read_and_write_old_table(store):
     _old_store(store)
     measured.read_records(store)
-    measured.record("plex1", "h9", 1, "aac", 1, store, fingerprint="f")
+    record_at(1, "plex1", "h9", 1, "aac", store, fingerprint="f")
     with closing(sqlite3.connect(store)) as conn:
         assert conn.execute(
             "SELECT part_hash, results_version, fingerprint FROM measured_streams ORDER BY 1"
@@ -97,7 +98,7 @@ def test_old_release_can_still_read_and_write_old_table(store):
 
 
 def test_a_fresh_install_has_no_old_table(store):
-    measured.record("plex1", "h1", 1, "aac", 1, store, fingerprint="f")
+    record_at(1, "plex1", "h1", 1, "aac", store, fingerprint="f")
     with closing(sqlite3.connect(store)) as conn:
         names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert "measured_streams" not in names and "measured_streams_by_server" in names
@@ -147,8 +148,8 @@ def test_the_loser_of_a_creation_race_does_not_copy_again(store, monkeypatch):
 
 
 def test_record_for_server_b_does_not_overwrite_server_a(store):
-    measured.record("plex1", "h1", 1, "aac", 1, store, fingerprint="fp-a")
-    measured.record("plex2", "h1", 1, "aac", 2, store, fingerprint="fp-b")
+    record_at(1, "plex1", "h1", 1, "aac", store, fingerprint="fp-a")
+    record_at(2, "plex2", "h1", 1, "aac", store, fingerprint="fp-b")
     assert measured.read_records(store) == {
         ("plex1", "h1", 1, "aac"): (1, "fp-a"),
         ("plex2", "h1", 1, "aac"): (2, "fp-b"),
@@ -157,8 +158,8 @@ def test_record_for_server_b_does_not_overwrite_server_a(store):
 
 def test_forget_for_a_leaves_b_and_legacy(store):
     _old_store(store)
-    measured.record("plex1", "h1", 1, "aac", 1, store, fingerprint="fp-a")
-    measured.record("plex2", "h1", 1, "aac", 1, store, fingerprint="fp-b")
+    record_at(1, "plex1", "h1", 1, "aac", store, fingerprint="fp-a")
+    record_at(1, "plex2", "h1", 1, "aac", store, fingerprint="fp-b")
     measured.forget("plex1", [("h1", 1, "aac")], store)
     records = measured.read_records(store)
     assert ("plex1", "h1", 1, "aac") not in records
@@ -176,18 +177,18 @@ def test_lookup_prefers_own_then_legacy():
 
 def test_count_older_counts_the_table_with_a_fingerprint_and_leaves_out_sentinels(store):
     _old_store(store)  # legacy: h1/1 (v1, fp), h1/2 (v1, no fp), h2/1 (v2)
-    measured.record("plex1", "h5", 1, "aac", 1, store, fingerprint="f")
-    measured.record("plex1", "h6", 1, "aac", 1, store)  # no fingerprint
-    measured.record("plex2", "h1", 1, "aac", 1, store, fingerprint=measured.NEVER_MATCHES)
+    record_at(1, "plex1", "h5", 1, "aac", store, fingerprint="f")
+    record_at(1, "plex1", "h6", 1, "aac", store)  # no fingerprint
+    record_at(1, "plex2", "h1", 1, "aac", store, fingerprint=measured.NEVER_MATCHES)
     assert measured.count_older(2, store) == 2  # legacy h1/1 and plex1 h5/1
 
 
 def test_forget_older_drops_every_row_below_the_version_including_legacy(store, monkeypatch):
     _old_store(store)
     monkeypatch.setattr(measured, "db_path", lambda: store)
-    measured.record("plex1", "older", 1, "aac", 1, fingerprint="f")
-    measured.record("plex1", "gone", 1, "aac", 0, fingerprint="f")
-    measured.record("plex1", "kept", 1, "aac", 2, fingerprint="f")
+    record_at(1, "plex1", "older", 1, "aac", fingerprint="f")
+    record_at(0, "plex1", "gone", 1, "aac", fingerprint="f")
+    record_at(2, "plex1", "kept", 1, "aac", fingerprint="f")
     measured.forget_older(2, store)
     assert sorted(h for _s, h, _i, _c in measured.read_records(store)) == ["h2", "kept"]
 
@@ -204,7 +205,7 @@ def _other_server(ctx, db, media):  # noqa: F811
 
 def test_redo_older_legacy_hit_redoes_when_fingerprint_matches(ctx, db, media, monkeypatch):  # noqa: F811
     _plex_analysed_item(db)
-    measured.record("", _part_hash(db), 1, "aac", 1, fingerprint=_fingerprint_of_row(db, 11))
+    record_at(1, "", _part_hash(db), 1, "aac", fingerprint=_fingerprint_of_row(db, 11))
     monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
     ctx.redo_older = True
     assert _needed(ctx, media) == [1]
@@ -213,7 +214,7 @@ def test_redo_older_legacy_hit_redoes_when_fingerprint_matches(ctx, db, media, m
 def test_redo_older_legacy_mismatch_returns_false_and_keeps_legacy_row(ctx, db, media, monkeypatch):  # noqa: F811
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
-    measured.record("", part_hash, 1, "aac", 1, fingerprint="written-by-another-server")
+    record_at(1, "", part_hash, 1, "aac", fingerprint="written-by-another-server")
     monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
     ctx.redo_older = True
     before = _streams(db)
@@ -232,7 +233,7 @@ def test_redo_older_legacy_mismatch_returns_false_and_keeps_legacy_row(ctx, db, 
 def test_a_refused_legacy_row_is_left_alone_on_later_redos_and_not_counted(ctx, db, media, monkeypatch):  # noqa: F811
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
-    measured.record("", part_hash, 1, "aac", 1, fingerprint="other")
+    record_at(1, "", part_hash, 1, "aac", fingerprint="other")
     monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
     ctx.redo_older = True
     assert _needed(ctx, media) == []
@@ -245,7 +246,7 @@ def test_a_refused_legacy_row_is_left_alone_on_later_redos_and_not_counted(ctx, 
 def test_a_mismatch_on_the_servers_own_row_drops_it_without_a_legacy_row(ctx, db, media, monkeypatch):  # noqa: F811
     _plex_analysed_item(db)
     part_hash = _part_hash(db)
-    measured.record("plex1", part_hash, 1, "aac", 1, fingerprint="stale")
+    record_at(1, "plex1", part_hash, 1, "aac", fingerprint="stale")
     monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
     ctx.redo_older = True
     assert _needed(ctx, media) == []
@@ -257,10 +258,10 @@ def test_two_servers_redo_independently(ctx, db, media, monkeypatch):  # noqa: F
     part_hash = _part_hash(db)
     fp = _fingerprint_of_row(db, 11)
     cfg_a, cfg_b = _other_server(ctx, db, media)
-    measured.record("plex1", part_hash, 1, "aac", 1, fingerprint=fp)
-    measured.record("plex2", part_hash, 1, "aac", 1, fingerprint=fp)
+    record_at(1, "plex1", part_hash, 1, "aac", fingerprint=fp)
+    record_at(1, "plex2", part_hash, 1, "aac", fingerprint=fp)
     monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
-    measured.record("plex1", part_hash, 1, "aac", 2, fingerprint=fp)  # server A redone first
+    record_at(2, "plex1", part_hash, 1, "aac", fingerprint=fp)  # server A redone first
     ctx.redo_older = True
     stream = _stream_of(db)
 
@@ -297,7 +298,7 @@ def test_a_recorded_stream_is_redone_on_a_local_database_but_never_on_a_node(ctx
     monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
     ctx.redo_older = True
     target = MagicMock(spec=job.RemoteLoudnessDb) if remote else db
-    measured.record("", stream.part_hash, 1, "aac", 1, fingerprint=_fingerprint_of_row(db, 11))
+    record_at(1, "", stream.part_hash, 1, "aac", fingerprint=_fingerprint_of_row(db, 11))
     ctx._measured = None
     assert job._redo_older_stream(ctx, cfg, target, stream) is (not remote)  # a node can't replace stored loudness
 
@@ -306,7 +307,7 @@ def test_an_undecodable_stream_keeps_its_legacy_row_and_gets_the_sentinel_row(ct
     _three_streams(db)
     db.verify_streams = MagicMock()
     part_hash = _part_hash(db)
-    measured.record("", part_hash, 1, "av3a", 1, fingerprint="written-by-another-server")
+    record_at(1, "", part_hash, 1, "av3a", fingerprint="written-by-another-server")
 
     _run_with(
         db,
