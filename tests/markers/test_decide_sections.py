@@ -212,7 +212,7 @@ class TestRuleSevenAndSections:
 
 class TestAnswersWithoutWords:
     def test_credit_text_without_words_is_a_start_not_a_section(self):
-        # Today's reader names no words: its start never moves an agreed chapter, and nothing becomes a section.
+        # A reader answer that proved no words: its start never moves an agreed chapter, and nothing becomes a section.
         candidates = [credits(S.CHAPTERS, 7700.0), credits(S.SKIPDB, 7702.0), text(7584.7, None, "")]
 
         decision = decide(candidates, ctx(), {})[T.CREDITS]

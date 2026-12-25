@@ -1397,7 +1397,7 @@ class TestSeasonAudioBesidePlexsOwnIntro:
         assert [m for m in plex.write.call_args.args[1] if m.type is T.INTRO] == [self.AUDIO_ONLY]
 
     def test_a_disagreeing_plex_intro_leaves_the_intro_undecided(self, store, media):
-        # An intro disagreement writes nothing so Plex's own intro stays as it is.
+        # A server has its own intro, so not even the shared part is written: Plex's own intro stays as it is.
         plex = ready_publisher()
         late_end = {**PLEX_INTRO, "end_ms": 170_000}
         _job(store, _plex(media, setting="restore", rows=(late_end,)), media, _Detectors(), {"plex-1": plex})
