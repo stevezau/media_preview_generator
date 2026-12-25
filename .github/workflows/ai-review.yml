@@ -7,8 +7,8 @@ name: AI review
 # scripts/ai_review.py imports it), each as a separate model call, and passes only when every expected
 # reviewer returned a valid result with no high-severity finding. safety-review runs on opus when a changed path is
 # in review_paths.OPUS_SAFETY_PATHS.
-# A diff over SLICE_BYTES (scripts/ai_review.py) is cut into slices, one review job per reviewer and slice, four at a
-# time; every one of them has to return a valid result. A diff that needs more than MAX_REVIEW_JOBS fails without a
+# A diff over SLICE_BYTES (scripts/ai_review.py) is cut into slices, one file over that into several, with one review
+# job per reviewer and slice, four at a time; every job has to succeed and return a valid result. A diff that needs more than MAX_REVIEW_JOBS fails without a
 # review, and the owner reads it and overrides.
 # A release pull request (dev into main, from this repository) gets architecture-review alone and is exempt from the
 # gate-files rule below: those changes already passed this check on dev.
@@ -28,8 +28,8 @@ name: AI review
 # there (`python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py"`, which reads the path rules from
 # gate/.claude/hooks, the agent prompts from gate/.claude/agents and the CLI from the gate/tools/issue-bot
 # lockfile). The pull request head is checked out beside it in pr/, only to be read and diffed. So a pull request
-# can't swap the gate's scripts, prompts or CLI. A release is the one exception (GATE_SHA below): it takes gate/ from
-# its own head, dev. This file always comes from the head, so with main's gate/ a gate file that dev had moved since
+# can't swap the gate's scripts, prompts or CLI. A release is the one exception (the `gate` step of select): it takes
+# gate/ from its own head, dev. This file always comes from the head, so with main's gate/ a gate file that dev had moved since
 # the last release was missing and the check failed. dev's gate files already passed this check on their way in.
 #
 # What the head checkout can't do: right after it, every symlink in pr/ is deleted (a tracked symlink could point at
@@ -73,14 +73,6 @@ on:
 
 permissions: {}
 
-env:
-  # The commit gate/ is checked out from. The condition is `release` in select() (scripts/ai_review.py).
-  GATE_SHA: >-
-    ${{ contains(fromJSON('["main", "master"]'), github.event.pull_request.base.ref)
-    && github.event.pull_request.head.ref == 'dev'
-    && github.event.pull_request.head.repo.full_name == github.repository
-    && github.event.pull_request.head.sha || github.event.pull_request.base.sha }}
-
 concurrency:
   group: ai-review-${{ github.event.pull_request.number }}
   # An unrelated label added mid-review queues behind the running review instead of cancelling it. A labeled run
@@ -96,6 +88,7 @@ jobs:
     permissions:
       contents: read
     outputs:
+      gate_sha: ${{ steps.gate.outputs.sha }}
       reviewers: ${{ steps.select.outputs.reviewers }}
       mode: ${{ steps.select.outputs.mode }}
       gate_files: ${{ steps.select.outputs.gate_files }}
@@ -107,6 +100,23 @@ jobs:
           allowed-endpoints: >-
             api.github.com:443
             github.com:443
+      # The commit gate/ is checked out from. Bash, because a GitHub expression compares without regard to case and a
+      # branch named `Dev` would bring its own gate. The condition is `release` in select() (scripts/ai_review.py).
+      - id: gate
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          sha=$BASE_SHA
+          if [[ ($BASE_REF == "main" || $BASE_REF == "master") && $HEAD_REF == "dev" && $HEAD_REPO == "$REPO" ]]; then
+            sha=$HEAD_SHA
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -115,7 +125,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ env.GATE_SHA }}
+          ref: ${{ steps.gate.outputs.sha }}
           path: gate
           persist-credentials: false
       - name: Remove symlinks from the pull request checkout
@@ -204,7 +214,8 @@ jobs:
         if: steps.secret.outputs.present == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ env.GATE_SHA }}
+          # Empty when select failed, and an empty ref checks out the pull request's merge commit.
+          ref: ${{ needs.select.outputs.gate_sha || github.event.pull_request.base.sha }}
           path: gate
           persist-credentials: false
       - id: remove-symlinks
@@ -234,12 +245,13 @@ jobs:
         env:
           REVIEWER: ${{ matrix.reviewer }}
           SLICE: ${{ matrix.slice }}
+          SLICES: ${{ matrix.slices }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" prompt --agent "$REVIEWER" --slice "$SLICE" \
+          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" prompt --agent "$REVIEWER" --slice "$SLICE" --slices "$SLICES" \
             --base "$BASE" --head "$HEAD" --base-ref "$BASE_REF" --pr "$PR" --out "$RUNNER_TEMP/ai-review" >> "$GITHUB_OUTPUT"
       - id: review
         name: Review (Read, Grep and Glob only)
@@ -330,7 +342,7 @@ jobs:
       # Only the gate commit's copy of the script is needed here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ env.GATE_SHA }}
+          ref: ${{ needs.select.outputs.gate_sha || github.event.pull_request.base.sha }}
           path: gate
           persist-credentials: false
           sparse-checkout: scripts/ai_review.py
@@ -345,6 +357,9 @@ jobs:
       - id: aggregate
         env:
           SELECT_RESULT: ${{ needs.select.result }}
+          # A review job fails only when it could not do its work (the review and verify steps always exit 0). "Re-run
+          # failed jobs" keeps the result of the jobs that passed earlier.
+          REVIEW_RESULT: ${{ needs.review.result }}
           REVIEWERS: ${{ needs.select.outputs.reviewers }}
           MODE: ${{ needs.select.outputs.mode }}
           GATE_FILES: ${{ needs.select.outputs.gate_files }}
@@ -379,7 +394,7 @@ jobs:
           exit 1
 
   comment:
-    needs: ai-review
+    needs: [select, ai-review]
     # Skipped for Dependabot because that run's token is read-only, not for lack of a secret.
     if: >-
       !cancelled() && github.event.pull_request.draft == false &&
@@ -403,7 +418,7 @@ jobs:
       # Only the gate commit's copy of the script is needed here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ env.GATE_SHA }}
+          ref: ${{ needs.select.outputs.gate_sha || github.event.pull_request.base.sha }}
           path: gate
           persist-credentials: false
           sparse-checkout: scripts/ai_review.py

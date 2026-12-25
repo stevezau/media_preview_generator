@@ -29,6 +29,12 @@ def git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
 
 
+@pytest.fixture(autouse=True)
+def review_jobs_succeeded(monkeypatch):
+    """What the workflow hands `aggregate` in an ordinary run."""
+    monkeypatch.setenv("REVIEW_RESULT", "success")
+
+
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch) -> Path:
     root = tmp_path / "repo"
@@ -67,7 +73,22 @@ def commit_bytes(repo: Path, files: dict[str, bytes]) -> tuple[str, str]:
 
 
 def prompt_args(out: Path, base: str, head: str, agent: str = "code-review", pr: str = "7", *extra: str):
-    argv = ["prompt", "--agent", agent, "--base", base, "--head", head, "--pr", pr, "--out", str(out), *extra]
+    argv = [
+        "prompt",
+        "--agent",
+        agent,
+        "--base",
+        base,
+        "--head",
+        head,
+        "--pr",
+        pr,
+        "--out",
+        str(out),
+        "--slices",
+        "1",
+        *extra,
+    ]
     return ai_review.parser().parse_args(argv)
 
 
@@ -1178,6 +1199,15 @@ class TestVerify:
 
         assert f'--disallowedTools "{ai_review.DENY_RULES}"' in step["run"]
 
+    def test_the_verifier_is_told_the_diff_may_be_one_slice(self, tmp_path, monkeypatch):
+        cli = FakeCli()
+
+        self.verify(tmp_path, monkeypatch, [HIGH], cli)
+
+        text = " ".join(cli.calls[0][1].split())
+        assert "may hold one slice" in text
+        assert "claim about another file, check that file in the checkout before you reject it" in text
+
 
 class TestVerifyStep:
     def test_the_verify_step_runs_after_review_and_before_the_upload_with_the_base_copy(self):
@@ -1204,25 +1234,81 @@ class TestVerifyStep:
         assert review["timeout-minutes"] + verify_minutes < job["timeout-minutes"]
 
 
+BASE_SHA, HEAD_SHA = "b" * 40, "h" * 40
+# (base branch, head branch, head repository, is it a release)
+EVENTS = [
+    ("main", "dev", "o/r", True),
+    ("master", "dev", "o/r", True),
+    ("main", "Dev", "o/r", False),
+    ("main", "dev", "stranger/r", False),
+    ("main", "dev", "O/R", False),
+    ("main", "feature", "o/r", False),
+    ("dev", "dev", "o/r", False),
+    ("MAIN", "dev", "o/r", False),
+]
+
+
+def gate_step() -> dict:
+    return next(step for step in steps_of("select") if step.get("id") == "gate")
+
+
 class TestReleaseGate:
-    def test_the_workflow_takes_the_gate_from_dev_under_the_same_condition_as_select(self):
-        expression = workflow()["env"]["GATE_SHA"]
+    @pytest.mark.parametrize(("base_ref", "head_ref", "head_repo", "release"), EVENTS)
+    def test_the_workflow_and_select_agree_on_what_a_release_is(
+        self, repo, tmp_path, capsys, base_ref, head_ref, head_repo, release
+    ):
+        output = tmp_path / "output"
+        env = {
+            "PATH": os.environ["PATH"],
+            "GITHUB_OUTPUT": str(output),
+            "BASE_REF": base_ref,
+            "HEAD_REF": head_ref,
+            "HEAD_REPO": head_repo,
+            "REPO": "o/r",
+            "BASE_SHA": BASE_SHA,
+            "HEAD_SHA": HEAD_SHA,
+        }
+        subprocess.run(["bash", "-c", gate_step()["run"]], env=env, check=True)
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
+        event = event_file(tmp_path, head_ref=head_ref, head_repo=head_repo)
+        picked = select(capsys, base, head, event, base_ref=base_ref)
 
-        bases = json.loads(re.search(r"fromJSON\('(\[.*?\])'\)", expression).group(1))
-        assert set(bases) == ai_review.RELEASE_BASES
-        assert f"github.event.pull_request.head.ref == '{ai_review.RELEASE_HEAD}'" in expression
-        assert "github.event.pull_request.head.repo.full_name == github.repository" in expression
-        assert "&& github.event.pull_request.head.sha || github.event.pull_request.base.sha" in expression
+        assert output.read_text() == f"sha={HEAD_SHA if release else BASE_SHA}\n"
+        assert (picked["reviewers"] == jobs("architecture-review")) is release
 
-    def test_every_gate_checkout_uses_that_commit(self):
-        refs = [
-            step["with"]["ref"]
-            for job in workflow()["jobs"].values()
+    def test_the_step_takes_its_values_from_the_event_through_the_environment(self):
+        step = gate_step()
+
+        assert step["env"] == {
+            "BASE_REF": "${{ github.event.pull_request.base.ref }}",
+            "HEAD_REF": "${{ github.event.pull_request.head.ref }}",
+            "HEAD_REPO": "${{ github.event.pull_request.head.repo.full_name }}",
+            "REPO": "${{ github.repository }}",
+            "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+            "HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
+        }
+        assert "${{" not in step["run"]
+
+    def test_every_gate_checkout_uses_that_commit_and_never_an_empty_ref(self):
+        refs = {
+            name: step["with"]["ref"]
+            for name, job in workflow()["jobs"].items()
             for step in job["steps"]
             if str(step.get("uses", "")).startswith("actions/checkout") and step["with"].get("path") == "gate"
-        ]
+        }
+        # An empty ref would check out the pull request's merge commit, so a failed select falls back to the base.
+        passed_on = "${{ needs.select.outputs.gate_sha || github.event.pull_request.base.sha }}"
 
-        assert refs == ["${{ env.GATE_SHA }}"] * 4
+        assert refs == {
+            "select": "${{ steps.gate.outputs.sha }}",
+            "review": passed_on,
+            "ai-review": passed_on,
+            "comment": passed_on,
+        }
+        assert workflow()["jobs"]["select"]["outputs"]["gate_sha"] == "${{ steps.gate.outputs.sha }}"
+        for name in ("review", "ai-review", "comment"):
+            needs = workflow()["jobs"][name]["needs"]
+            assert "select" in ([needs] if isinstance(needs, str) else needs)
 
     def test_the_check_names_the_step_that_stopped_the_reviewer_and_still_fails(self, tmp_path, capsys):
         (tmp_path / "results").mkdir()
@@ -1368,6 +1454,51 @@ class TestWorkflow:
         assert download["with"]["merge-multiple"] is True
 
 
+class TestReviewJobResult:
+    """A review job that died without uploading leaves the older attempt's pass as the newest file."""
+
+    @pytest.mark.parametrize(
+        ("reviewers", "result", "code"),
+        [
+            (("code-review",), "success", 0),
+            (("code-review",), "failure", 1),
+            (("code-review",), "cancelled", 1),
+            (("code-review",), "skipped", 1),
+            (("code-review",), "", 1),
+            ((), "skipped", 0),
+            ((), "failure", 1),
+        ],
+    )
+    def test_the_check_needs_the_review_jobs_to_have_succeeded(
+        self, tmp_path, capsys, monkeypatch, reviewers, result, code
+    ):
+        for reviewer in reviewers:
+            write_result(tmp_path / "results", reviewer)
+        monkeypatch.setenv("REVIEW_RESULT", result)
+
+        assert TestAggregate().run(tmp_path, capsys, reviewers=reviewers)[0] == code
+        summary = (tmp_path / "summary.md").read_text()
+        assert ("review jobs did not all succeed" in summary) == bool(code)
+
+    def test_the_override_does_not_need_review_jobs(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setenv("REVIEW_RESULT", "skipped")
+
+        assert TestAggregate().run(tmp_path, capsys, mode="override")[0] == 0
+
+    def test_the_workflow_hands_over_the_review_jobs_result(self):
+        step = next(s for s in steps_of("ai-review") if s.get("id") == "aggregate")
+
+        assert step["env"]["REVIEW_RESULT"] == "${{ needs.review.result }}"
+        # Not a flag: a pull request into dev runs dev's older script, which would refuse it and block the override.
+        assert "--review-result" not in step["run"]
+
+    def test_findings_do_not_fail_the_review_job(self):
+        for name in ("Review", "Verify"):
+            step = next(s for s in steps_of("review") if s.get("name", "").startswith(name))
+
+            assert step["run"].rstrip().endswith("exit 0")
+
+
 class TestNewestComment:
     def run(self, tmp_path, capsys):
         args = ai_review.parser().parse_args(["newest-comment", "--dir", str(tmp_path)])
@@ -1422,7 +1553,7 @@ class TestGateFromACopy:
         out = tmp_path / "out"
         subprocess.run(
             [sys.executable, "-I", script, "prompt", "--agent", "code-review", "--base", base, "--head", head]
-            + ["--pr", "1", "--out", str(out)],
+            + ["--slices", "1", "--pr", "1", "--out", str(out)],
             cwd=repo,
             check=True,
             capture_output=True,
@@ -1539,20 +1670,14 @@ class TestSlices:
             sections[4],
         ]
 
-    def test_a_file_over_the_cap_gets_a_slice_of_its_own(self, monkeypatch):
-        small, big = file_section("a.py", 1), file_section("b.py", 500)
-        monkeypatch.setattr(ai_review, "SLICE_BYTES", 200)
-
-        assert ai_review.split_patch(small + big + small) == [small, big, small]
-
     def test_a_file_that_changes_type_stays_in_one_slice(self, monkeypatch):
         twice = file_section("a", 30) * 2
-        monkeypatch.setattr(ai_review, "SLICE_BYTES", 100)
+        monkeypatch.setattr(ai_review, "SLICE_BYTES", len(twice))
 
-        assert ai_review.split_patch(twice) == [twice]
+        assert ai_review.split_patch(file_section("0", 30) + twice) == [file_section("0", 30), twice]
 
     def test_select_and_prompt_give_one_job_and_one_patch_per_slice(self, repo, tmp_path, capsys, monkeypatch):
-        monkeypatch.setattr(ai_review, "SLICE_BYTES", 200)
+        monkeypatch.setattr(ai_review, "SLICE_BYTES", 600)
         files = {f"{PKG}__config__{name}.py": "X = 1\n" * 40 for name in ("a", "b")}
         base, head = commit_files(repo, **files)
 
@@ -1565,8 +1690,8 @@ class TestSlices:
         for number, name, other in ((1, "a", "b"), (2, "b", "a")):
             out = tmp_path / f"out{number}"
             args = ai_review.parser().parse_args(
-                ["prompt", "--agent", "code-review", "--slice", str(number), "--base", base, "--head", head]
-                + ["--pr", "7", "--out", str(out)]
+                ["prompt", "--agent", "code-review", "--slice", str(number), "--slices", "2", "--base", base]
+                + ["--head", head, "--pr", "7", "--out", str(out)]
             )
             assert ai_review.prompt(args) == 0
             patch = (out / "diff.patch").read_text()
@@ -1574,13 +1699,21 @@ class TestSlices:
             assert len((out / "files.txt").read_text().split()) == 2
             assert f"slice {number} of 2" in (out / "prompt.txt").read_text()
 
-    @pytest.mark.parametrize(("most", "mode"), [(2, "review"), (1, "too-large")])
-    def test_a_diff_that_needs_too_many_jobs_is_not_reviewed(self, repo, tmp_path, capsys, monkeypatch, most, mode):
-        monkeypatch.setattr(ai_review, "SLICE_BYTES", 200)
+    @pytest.mark.parametrize(("most", "mode"), [(4, "review"), (3, "too-large")])
+    def test_the_job_limit_counts_reviewers_times_slices(self, repo, tmp_path, capsys, monkeypatch, most, mode):
+        monkeypatch.setattr(ai_review, "SLICE_BYTES", 700)
         monkeypatch.setattr(ai_review, "MAX_REVIEW_JOBS", most)
-        base, head = commit_files(repo, **{f"{PKG}__config__{name}.py": "X = 1\n" * 40 for name in ("a", "b")})
+        base, head = commit_files(repo, **{f"{PKG}__output__{name}.py": "X = 1\n" * 60 for name in ("a", "b")})
 
-        assert select(capsys, base, head, event_file(tmp_path))["mode"] == mode
+        result = select(capsys, base, head, event_file(tmp_path))
+
+        assert [(job["reviewer"], job["slice"]) for job in result["reviewers"]] == [
+            ("code-review", 1),
+            ("code-review", 2),
+            ("safety-review", 1),
+            ("safety-review", 2),
+        ]
+        assert result["mode"] == mode
 
     def test_the_owner_can_override_a_diff_that_is_too_large(self, repo, tmp_path, capsys, monkeypatch):
         monkeypatch.setattr(ai_review, "MAX_REVIEW_JOBS", 0)
@@ -1593,26 +1726,106 @@ class TestSlices:
     def test_a_slice_the_diff_does_not_have_is_refused(self, repo, tmp_path, number):
         base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
         args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "code-review", "--slice", str(number), "--base", base, "--head", head]
-            + ["--pr", "7", "--out", str(tmp_path / "out")]
+            ["prompt", "--agent", "code-review", "--slice", str(number), "--slices", "1", "--base", base]
+            + ["--head", head, "--pr", "7", "--out", str(tmp_path / "out")]
         )
 
         with pytest.raises(SystemExit):
             ai_review.prompt(args)
 
-    @pytest.mark.parametrize("path", ["docs/llms-full.txt", "docs/Gemfile.lock", "tools/issue-bot/package-lock.json"])
-    def test_generated_files_and_lockfiles_are_listed_but_left_out_of_the_patch(self, repo, tmp_path, path):
-        base, head = commit_files(repo, **{path.replace("/", "__"): "GENERATED\n", "README.md": "words\n"})
+    def test_the_docs_dump_is_listed_and_named_but_left_out_of_the_patch(self, repo, tmp_path):
+        base, head = commit_files(repo, **{"docs__llms-full.txt": "GENERATED\n", "README.md": "words\n"})
         out = tmp_path / "out"
-        args = ai_review.parser().parse_args(
-            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "7", "--out", str(out)]
-        )
 
-        ai_review.prompt(args)
+        ai_review.prompt(prompt_args(out, base, head))
 
         assert "GENERATED" not in (out / "diff.patch").read_text()
         assert "words" in (out / "diff.patch").read_text()
-        assert path in (out / "files.txt").read_text().split()
+        assert "docs/llms-full.txt" in (out / "files.txt").read_text().split()
+        assert 'Left out of the patch: "docs/llms-full.txt"' in (out / "prompt.txt").read_text()
+
+    def test_a_binary_left_out_of_the_patch_is_named_in_the_prompt(self, repo, tmp_path):
+        base, head = commit_bytes(repo, {"docs/shot.png": b"\x89PNG\x00\x01", "a.md": b"words\n"})
+        out = tmp_path / "out"
+
+        ai_review.prompt(prompt_args(out, base, head))
+
+        assert 'Left out of the patch: "docs/shot.png"' in (out / "prompt.txt").read_text()
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "docs/Gemfile.lock",
+            "tools/issue-bot/package-lock.json",
+            "plugin/packages.lock.json",
+            "requirements.lock.txt",
+            "node/worker-env.lock",
+            "other/llms-full.txt",
+        ],
+    )
+    def test_a_lockfile_is_in_the_patch(self, repo, tmp_path, path):
+        base, head = commit_files(repo, **{path.replace("/", "__"): "swapped-package\n"})
+        out = tmp_path / "out"
+
+        ai_review.prompt(prompt_args(out, base, head))
+
+        assert "swapped-package" in (out / "diff.patch").read_text()
+        assert "Left out of the patch" not in (out / "prompt.txt").read_text()
+
+    # item 1
+    @staticmethod
+    def rebuilt(pieces: list[str]) -> str:
+        """The pieces of one file put back together: every later piece loses its header and the note."""
+        header = pieces[0][: pieces[0].index("\n@@ ") + 1]
+        text = pieces[0]
+        for piece in pieces[1:]:
+            assert piece.startswith(header + "ai-review: this file goes on from the previous slice, at about line ")
+            text += piece[len(header) :].partition("\n")[2]
+        return text
+
+    @pytest.mark.parametrize("change", ["new file", "rewrite"])
+    def test_one_file_over_the_cap_is_cut_between_lines_and_loses_nothing(self, repo, monkeypatch, change):
+        old = "".join(f"old {n}\n" for n in range(300))
+        if change == "rewrite":
+            commit_files(repo, **{"big.py": old})
+        base, head = commit_files(repo, **{"big.py": "".join(f"new {n}\n" for n in range(300))})
+        whole = ai_review.diff(base, head, "--text")
+        monkeypatch.setattr(ai_review, "SLICE_BYTES", 600)
+
+        pieces = ai_review.review_slices(base, head)
+
+        assert len(pieces) > 3
+        assert all(len(piece.encode()) <= 600 and piece.endswith("\n") for piece in pieces)
+        assert self.rebuilt(pieces) == whole
+        # The line number in each note is the new file's line the piece starts on.
+        for piece in pieces[1:]:
+            number = int(re.search(r"at about line (\d+) of the new file", piece).group(1))
+            added = re.search(r"(?m)^\+new (\d+)$", piece)
+            if added:
+                body = piece.split("of the new file.\n", 1)[1]
+                before = body[: body.index(added.group(0))].splitlines()
+                unnumbered = sum(line.startswith(("-", "@@")) for line in before)
+                assert number + len(before) - unnumbered == int(added.group(1)) + 1
+
+    def test_a_single_line_over_the_cap_is_kept_whole(self, monkeypatch):
+        header = "diff --git a/a b/a\n--- a/a\n+++ b/a\n"
+        long = "+" + "x" * 500 + "\n"
+        monkeypatch.setattr(ai_review, "SLICE_BYTES", 100)
+
+        pieces = ai_review.split_patch(header + "@@ -0,0 +1,2 @@\n" + long + long)
+
+        assert sum(piece.count(long) for piece in pieces) == 2
+        assert all(piece.startswith(header) and piece.count(long) <= 1 for piece in pieces)
+
+    def test_a_slice_count_other_than_selects_is_refused(self, repo, tmp_path):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "code-review", "--slice", "1", "--slices", "2", "--base", base, "--head", head]
+            + ["--pr", "7", "--out", str(tmp_path / "out")]
+        )
+
+        with pytest.raises(SystemExit, match="select counted 2 slices"):
+            ai_review.prompt(args)
 
     @pytest.mark.parametrize(("missing", "code"), [(None, 0), (2, 1)])
     def test_every_slice_needs_its_own_valid_result(self, tmp_path, capsys, missing, code):
@@ -1652,7 +1865,9 @@ class TestSlices:
 
         assert review["strategy"]["matrix"] == {"include": "${{ fromJSON(needs.select.outputs.reviewers) }}"}
         assert review["strategy"]["max-parallel"] == 4
-        assert '--slice "$SLICE"' in runs
+        assert '--slice "$SLICE" --slices "$SLICES"' in runs
+        prompt_step = next(step for step in steps_of("review") if step.get("id") == "prompt")
+        assert prompt_step["env"]["SLICES"] == "${{ matrix.slices }}"
         for step in steps_of("review"):
             if "$SLICE" in step.get("run", ""):
                 assert step["env"]["SLICE"] == "${{ matrix.slice }}"
