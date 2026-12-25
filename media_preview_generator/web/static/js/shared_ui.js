@@ -1,4 +1,4 @@
-// What pages share: the request helper (also used by worker groups), and for Servers and Nodes the ⓘ button and the Setup Health buckets and rows.
+// What pages share: the request helper (also used by worker groups), and for Servers and Nodes server type names, the ⓘ button and the Setup Health buckets and rows.
 // Loaded in <head>, before any page script; escapeHtml (app.js) is only needed once something renders. Each page adds its own badge text, action buttons and notes to a row.
 
 (function () {
@@ -25,6 +25,17 @@
         try { data = await r.json(); } catch (_) { /* non-JSON */ }
         if (r.status === 401 && method === 'GET') window.location.href = '/login';
         return { ok: r.ok, status: r.status, data };
+    }
+
+    const SERVER_TYPE_NAMES = { plex: 'Plex', emby: 'Emby', jellyfin: 'Jellyfin' };
+
+    function isServerType(type) {
+        return Object.hasOwn(SERVER_TYPE_NAMES, String(type || '').toLowerCase());
+    }
+
+    // A server type as it is written on screen. An unknown type comes back as given, no type as ''.
+    function serverTypeName(type) {
+        return isServerType(type) ? SERVER_TYPE_NAMES[String(type).toLowerCase()] : String(type || '');
     }
 
     function infoIcon(title) {
@@ -183,5 +194,7 @@
     window.MPGShared = window.MPGShared || {};
     window.MPGShared.requestJson = requestJson;
     window.MPGShared.infoIcon = infoIcon;
+    window.MPGShared.isServerType = isServerType;
+    window.MPGShared.serverTypeName = serverTypeName;
     window.MPGShared.health = { splitChecks, appendBuckets, checkRow, formatValue };
 })();

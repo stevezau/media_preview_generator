@@ -10,7 +10,7 @@
     const $$ = (sel, el) => Array.from((el || document).querySelectorAll(sel));
 
     const api = window.MPGShared.requestJson;
-    const { health } = window.MPGShared;
+    const { health, isServerType, serverTypeName } = window.MPGShared;
 
     // The reason a failed api() call gives, for showFailure(); empty when the app gave none.
     function reasonOf(r) {
@@ -420,11 +420,10 @@
 
     // Below this many servers the list shows roomy rows; from here up it is a grid of cards.
     const ROW_LAYOUT_MAX = 2;
-    const VENDOR_NAMES = { plex: 'Plex', emby: 'Emby', jellyfin: 'Jellyfin' };
 
     function vendorLogoHtml(server) {
         const vendor = (server.type || '').toLowerCase();
-        return VENDOR_NAMES[vendor]
+        return isServerType(vendor)
             ? `<img src="/static/images/vendors/${escapeHtml(vendor)}.svg" alt="${escapeHtml(server.type)}" width="22" height="22">`
             : '<i class="bi bi-hdd-network"></i>';
     }
@@ -472,7 +471,7 @@
                         <div class="srv-r-status">
                             <span class="srv-dot" id="server-status-${id}" role="img" aria-label="Checking connection" title="Checking connection"></span>
                             <span id="server-status-text-${id}">Checking…</span>
-                            <span class="srv-faint">· ${escapeHtml(VENDOR_NAMES[vendor] || server.type || '')} · <span id="server-checked-${id}"></span></span>
+                            <span class="srv-faint">· ${escapeHtml(serverTypeName(server.type))} · <span id="server-checked-${id}"></span></span>
                         </div>
                         <div class="srv-host" title="${escapeHtml(server.url)}">${escapeHtml(server.url)}</div>
                     </div>
@@ -628,7 +627,7 @@
         tile.innerHTML = vendor
             ? `<img src="/static/images/vendors/${escapeHtml(vendor)}.svg" alt="" width="28" height="28">`
             : '<i class="bi bi-plus-lg"></i>';
-        const vendorName = VENDOR_NAMES[vendor] || '';
+        const vendorName = serverTypeName(vendor);
         const title = document.getElementById('serverModalTitle');
         if (title) title.textContent = vendorName ? `Add ${vendorName} server` : 'Add server';
         const sub = document.getElementById('serverModalSubtitle');
@@ -703,7 +702,7 @@
         wizard.type = vendor;
         const vendorLabel = document.getElementById('step-connect-vendor');
         if (vendorLabel) {
-            vendorLabel.textContent = vendor[0].toUpperCase() + vendor.slice(1);
+            vendorLabel.textContent = serverTypeName(vendor);
         }
         showStep('step-connect');
         configureAuthForType(vendor);
@@ -1249,7 +1248,7 @@
         const copyBtn = document.getElementById('editVendorWebhookCopyBtn');
         const recheckBtn = document.getElementById('editVendorWebhookRecheckBtn');
 
-        if (headerEl) headerEl.textContent = (t === 'emby' ? 'Emby' : 'Jellyfin') + ' webhook';
+        if (headerEl) headerEl.textContent = serverTypeName(t) + ' webhook';
         if (urlInput) urlInput.value = 'Loading…';
         if (hintEl) hintEl.textContent = '';
         if (stepsEl) stepsEl.innerHTML = '';
@@ -1301,7 +1300,7 @@
                 : '';
             hintEl.innerHTML = '<i class="bi bi-info-circle me-1"></i>' +
                 'You need the ' + escapeHtml(plugin.plugin_name || 'webhook plugin') +
-                ' configured on your ' + escapeHtml(t === 'emby' ? 'Emby' : 'Jellyfin') +
+                ' configured on your ' + escapeHtml(serverTypeName(t)) +
                 ' server.' + installLink;
         }
         if (stepsEl) {
@@ -1324,7 +1323,7 @@
         _vendorWebhookState = rejectedIsLatest ? 'bad' : accepted ? 'ok' : '';
         const shown = checking ? 'checking' : failure ? 'failed' : _vendorWebhookState;
 
-        const vendorName = vendor === 'emby' ? 'Emby' : 'Jellyfin';
+        const vendorName = serverTypeName(vendor);
         const look = {
             checking: {
                 line: 'neutral', icon: 'bi-hourglass-split', pill: 'pill', pillText: 'Checking…',
@@ -1769,7 +1768,7 @@
         const vendorLogo = $('#editServerVendorLogo');
         if (vendorLogo) {
             const t = (server.type || '').toLowerCase();
-            if (VENDOR_NAMES[t]) {
+            if (isServerType(t)) {
                 vendorLogo.src = `/static/images/vendors/${t}.svg`;
                 vendorLogo.alt = t;
                 vendorLogo.classList.remove('d-none');
@@ -2611,19 +2610,6 @@
         _initBootstrapTooltips(body);
     }
 
-    // Vendor display-name lookup for badge copy that references the
-    // user's media server admin UI (e.g. "Change in Plex UI"). Falls
-    // back to "server admin" when the type is missing/unknown so the
-    // badge still reads sensibly.
-    function _vendorDisplayName(serverType) {
-        switch ((serverType || '').toLowerCase()) {
-            case 'plex': return 'Plex';
-            case 'jellyfin': return 'Jellyfin';
-            case 'emby': return 'Emby';
-            default: return 'server admin';
-        }
-    }
-
     // One check row: the shared row plus this page's badge, enable/disable actions, note and dismiss control.
     function _renderCheckRow(serverId, serverType, check) {
         const ok = check.ok !== false;
@@ -2633,7 +2619,7 @@
         // ("Change in <vendor>"): this app can't act on that row at all, so calling it a "fix" would mislead.
         const actionsObj = check.actions || {};
         const hasFixAction = !!(actionsObj.enable || actionsObj.disable);
-        const vendorLabel = _vendorDisplayName(serverType);
+        const vendorLabel = serverTypeName(serverType) || 'server admin';
         // check.fix_where is an explicit hint from the backend (readiness.py) for rows whose fix happens
         // somewhere other than the vendor's own admin UI — today only the Plex database node's rows: 'agent' on
         // the node's machine, 'app' in this app (the Nodes page or Edit → Connection). Reading this off the row id
