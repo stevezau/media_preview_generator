@@ -1635,6 +1635,8 @@ class JellyfinServer(EmbyishHealthClient):
         )
         if marker_facts.enabled is False:
             sections.append(markers_readiness.off_section())
+        elif marker_facts.check_failed:
+            sections.append(markers_readiness.unchecked_section(marker_facts.check_failed))
         return sections
 
     def _config_folder_section(self) -> dict[str, Any]:

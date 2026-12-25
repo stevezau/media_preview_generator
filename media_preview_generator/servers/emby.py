@@ -603,7 +603,7 @@ class EmbyServer(EmbyishHealthClient):
         marker_facts = markers_readiness.marker_facts(self, self._config)
         if marker_facts.enabled is False:
             sections.append(markers_readiness.off_section())
-        elif marker_facts.on:
+        elif marker_facts.on or marker_facts.check_failed:
             # The capability report carries the catalogue answer only while the plugin is missing; the "too
             # old" row needs the same fact to offer an update, and that read is cached per server URL.
             listed = None if marker_facts.plugin_takes_markers is not False else self.bridge_catalog_listed()
