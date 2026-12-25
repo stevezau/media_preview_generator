@@ -1,6 +1,6 @@
 """Cassette-backed contract tests for ``EmbyServer`` vendor-API calls (see tests/cassettes/README.md).
 
-Each cassette holds the requests a real Emby accepted: the exact-``Path=`` lookup, ``/System/Info``,
+Each cassette holds the requests a real Emby accepted: the path lookup (found and not found), ``/System/Info``,
 ``/Library/VirtualFolders`` and ``/Library/Media/Updated``. A request that differs from the recording, or a
 recorded one that isn't sent, fails the test.
 """
@@ -17,6 +17,7 @@ from tests.helpers import cassettes
 
 fatal_cassette_miss = cassettes.fatal_cassette_miss
 every_recorded_request_sent = cassettes.every_recorded_request_sent
+_MISS_PATH = "/data/Movies/MPG_Cassette_Sentinel_DoesNotExist_99999.mkv"
 pytestmark = [cassettes.VCR_MATCHING_BODIES, pytest.mark.usefixtures("every_recorded_request_sent")]
 
 # HIT scenario uses the integration test stack's library mount + a
@@ -25,6 +26,10 @@ pytestmark = [cassettes.VCR_MATCHING_BODIES, pytest.mark.usefixtures("every_reco
 # pulled from env) so cassette replay doesn't depend on env vars.
 _HIT_LIBRARY_REMOTE_PATH = "/em-media/Movies"
 _HIT_PATH = f"{_HIT_LIBRARY_REMOTE_PATH}/Test Movie H264 (2024)/Test Movie H264 (2024).mkv"
+# A first word no video in the test library starts with, so the title query comes back empty.
+_PASS0_NEGATIVE_PATH = (
+    f"{_HIT_LIBRARY_REMOTE_PATH}/Zzzzzz Nonexistent Show (2099)/Zzzzzz Nonexistent Show (2099) - S01E01 - Pilot.mkv"
+)
 
 
 @pytest.fixture
@@ -48,7 +53,7 @@ def emby_under_test():
             # matching ``parent_id`` and the recorded URL includes
             # ``ParentId=...``. Without this match, Pass 0/1 queries
             # are unscoped and the cassette URL contract changes.
-            Library(id="1", name="Movies", remote_paths=("/data/Movies", _HIT_LIBRARY_REMOTE_PATH), enabled=True),
+            Library(id="3", name="Movies", remote_paths=("/data/Movies", _HIT_LIBRARY_REMOTE_PATH), enabled=True),
         ],
     )
     return EmbyServer(cfg)
@@ -60,6 +65,18 @@ class TestEmbyResolveOnePathContract:
     def test_an_indexed_file_is_found_by_its_exact_path(self, emby_under_test, vcr):
         assert emby_under_test._uncached_resolve_remote_path_to_item_id(_HIT_PATH) == "7"
         assert vcr.play_count == 1
+
+    def test_unknown_path_returns_none_via_path_filter(self, emby_under_test):
+        """A path no library holds: the ``Path=`` query answers no item, then the shared lookup asks by title."""
+        assert emby_under_test._uncached_resolve_remote_path_to_item_id(_MISS_PATH) is None
+
+    def test_pass0_negative_short_circuits_pass1(self, emby_under_test, vcr):
+        """A title query that finds nothing inside the library ends the lookup.
+
+        No ``searchTerm`` query and no walk of the library: either would be a request the cassette doesn't hold.
+        """
+        assert emby_under_test._uncached_resolve_remote_path_to_item_id(_PASS0_NEGATIVE_PATH) is None
+        assert len(vcr) == 2
 
 
 class TestEmbyConnectionContract:
