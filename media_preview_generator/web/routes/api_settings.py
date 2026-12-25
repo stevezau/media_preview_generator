@@ -20,7 +20,7 @@ from ...jobs import routing
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
 from ...servers.base import PLEX_SECTION_KINDS
-from ...utils import is_docker_environment
+from ...utils import _backup_max_age_days, _backup_retention, is_docker_environment
 from ...worker_groups import legacy_group_view
 from .. import auth
 from ..auth import api_token_required, login_required, setup_or_auth_required
@@ -402,8 +402,9 @@ def get_settings():
             # backup retention (count + max-age days). 0 max_age_days
             # disables age-based pruning so existing installs keep behaving
             # exactly as before until the user opts in.
-            "config_backup_keep": _shown_int(settings, "config_backup_keep", 10),
-            "config_backup_max_age_days": _shown_int(settings, "config_backup_max_age_days", 0),
+            # The limits in force: with nothing saved, the environment's value applies.
+            "config_backup_keep": _backup_retention(),
+            "config_backup_max_age_days": _backup_max_age_days(),
             # frame_reuse block. The Settings → Processing UI
             # populates its toggle/TTL/disk-cap inputs from this field;
             # without it here the panel shows defaults forever and
@@ -1901,7 +1902,7 @@ def _snapshot_before_restore(live: str) -> None:
     if not os.path.exists(live):
         return
     try:
-        from ...utils import _backup_max_age_days, _backup_retention, _prune_old_backups, backup_file
+        from ...utils import _prune_old_backups, backup_file
 
         backup_file(live)
         _prune_old_backups(live, _backup_retention(), _backup_max_age_days())

@@ -1902,6 +1902,15 @@ class TestSettingsAPI:
         assert not sm.get("webhook_secret")
         reregister.assert_called_once()
 
+    def test_get_settings_shows_the_backup_limits_in_force(self, client, monkeypatch):
+        """With nothing saved, the environment's limits apply; showing the defaults would save them over these."""
+        monkeypatch.setenv("CONFIG_BACKUP_KEEP", "50")
+        monkeypatch.setenv("CONFIG_BACKUP_MAX_AGE_DAYS", "30")
+
+        data = client.get("/api/settings", headers=_api_headers()).get_json()
+
+        assert (data["config_backup_keep"], data["config_backup_max_age_days"]) == (50, 30)
+
     def test_get_settings_projects_from_media_servers(self, client):
         """GET /api/settings returns plex_url derived from media_servers[0]."""
         from media_preview_generator.web.settings_manager import get_settings_manager
