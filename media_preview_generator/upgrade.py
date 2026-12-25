@@ -1106,15 +1106,10 @@ def _migrate_to_v8(sm) -> list:
     global_path_mappings = _list(sm.get("path_mappings"))
     global_exclude_paths = _list(sm.get("exclude_paths"))
 
-    # A file written before ``path_mappings`` holds its mapping only as this pair. It moves like a global mapping
-    # unless some list already says how the paths map.
-    pair = [_text(sm.get(key)) for key in ("plex_videos_path_mapping", "plex_local_videos_path_mapping")]
-    legacy_pre_v6_present = any(pair)
-    servers = _list(sm.get("media_servers"))
-    if not global_path_mappings and not any(isinstance(s, dict) and s.get("path_mappings") for s in servers):
-        global_path_mappings = legacy_settings_to_path_mappings(*pair)
-        if global_path_mappings:
-            sm.apply_changes(updates={"path_mappings": global_path_mappings})
+    # Pre-v6 fields that may still be hanging around — clean them up
+    # regardless of whether there's a media_servers entry to migrate
+    # them into. They're unused after v6.
+    legacy_pre_v6_present = bool(sm.get("plex_videos_path_mapping")) or bool(sm.get("plex_local_videos_path_mapping"))
 
     if not global_path_mappings and not global_exclude_paths and not legacy_pre_v6_present:
         return notes
@@ -2227,16 +2222,12 @@ def _migrate_to_v28(sm) -> list[str]:
 
 # The single-server settings the ``media_servers`` entries replace.
 _FLAT_PLEX_KEYS = ("plex_url", "plex_token", "plex_timeout", "selected_libraries", "plex_libraries", "plex_library_ids")
-# The ones the setup wizard fills its fields from until a server is saved (seeded by environment variables, or left
-# at the top level by v8 when there was no server to move them to).
 
 _RULES_NOT_ON_A_SERVER = _CardNote(
     "Folder mappings and excluded paths that were saved outside any server are gone; nothing used them. Add them to "
     "each server on the Servers page if you need them. The copy of settings.json taken before this upgrade still has "
     "them."
 )
-
-
 _SIGN_IN_AGAIN = _CardNote(
     "The saved Plex sign-in was for another address than your Plex server, so it wasn't copied to that server. "
     "Sign in to Plex again for it on the Servers page."

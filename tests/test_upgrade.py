@@ -1478,26 +1478,6 @@ class TestMigrateToV8:
         assert "plex_local_videos_path_mapping" not in settings_manager.get_all()
         assert any("pre-v6" in n for n in notes)
 
-    @pytest.mark.parametrize("own", [[], [{"plex_prefix": "/own", "local_prefix": "/media"}]], ids=["none", "its-own"])
-    def test_the_old_mapping_pair_becomes_the_servers_mapping(self, settings_manager, own):
-        """A 3.x file holds only the pair; a server that already has mappings keeps just those."""
-        from media_preview_generator.upgrade import _migrate_to_v8
-
-        settings_manager.apply_changes(
-            updates={
-                "media_servers": [{"id": "p", "type": "plex", "path_mappings": own}],
-                "plex_videos_path_mapping": "/plex",
-                "plex_local_videos_path_mapping": "/media",
-            }
-        )
-
-        _migrate_to_v8(settings_manager)
-
-        converted = [{"plex_prefix": "/plex", "local_prefix": "/media", "webhook_prefixes": []}]
-        assert settings_manager.get("media_servers")[0]["path_mappings"] == (own or converted)
-        assert settings_manager.get("path_mappings") is None
-        assert settings_manager.get("plex_videos_path_mapping") is None
-
 
 class TestMigrateToV9:
     """v9 dedupes per-server path_mappings + exclude_paths, cleaning up
