@@ -1046,6 +1046,8 @@ def test_known_file_decisions_and_evidence(store, factory):
             "detail": "",
             "fetched_at": FETCHED,
             "label": "Opening",
+            "stale": False,
+            "verdict": {"kind": "used", "gap_ms": 0, "section": 0},
         },
         {
             "source": "theintrodb",
@@ -1057,8 +1059,55 @@ def test_known_file_decisions_and_evidence(store, factory):
             "detail": "no data",
             "fetched_at": FETCHED,
             "label": "",
+            "stale": False,
+            "verdict": None,
         },
     ]
+
+
+@pytest.mark.parametrize(
+    ("mtype", "source", "span", "verdict"),
+    [
+        # An intro is judged on its end: a matching start doesn't count, a different start doesn't matter.
+        (T.INTRO, Source.SKIPDB, (11_000, 67_000), {"kind": "differs", "gap_ms": 30_000, "section": 0}),
+        (T.INTRO, Source.SKIPDB, (25_000, 37_000), {"kind": "agrees", "gap_ms": 0, "section": 0}),
+        (T.INTRO, Source.SKIPDB, (11_000, 42_001), {"kind": "differs", "gap_ms": 5_001, "section": 0}),
+        (T.INTRO, Source.CHAPTERS, (11_000, 67_000), {"kind": "used", "gap_ms": 30_000, "section": 0}),
+        # Credits are judged on their start, against the nearest decided section.
+        (T.CREDITS, Source.SKIPDB, (1_010_000, DURATION), {"kind": "agrees", "gap_ms": 10_000, "section": 0}),
+        (T.CREDITS, Source.SKIPDB, (1_279_000, None), {"kind": "differs", "gap_ms": 11_000, "section": 1}),
+        (T.CREDITS, Source.CHAPTERS, (1_289_000, None), {"kind": "used", "gap_ms": 1_000, "section": 1}),
+        (T.RECAP, Source.SKIPDB, (0, 9_000), None),
+    ],
+)
+def test_an_evidence_row_says_what_the_decision_made_of_it(store, factory, mtype, source, span, verdict):
+    sections = (Marker(T.CREDITS, 1_000_000, 1_100_000, ("credits_text",)), CREDITS)
+    rec = _known_file(
+        store,
+        {
+            T.INTRO: TypeDecision(T.INTRO, DecisionStatus.DECIDED, (INTRO,), None, "agreed"),
+            T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.DECIDED, sections, None, "agreed"),
+        },
+    )
+    store.replace_evidence(rec.id, source, [Candidate(mtype, *span, source)])
+
+    row = next(
+        r
+        for r in inspect.item_payload(PATH, registry=_registry(), store=store)["evidence"]
+        if r["source"] == source.value and r["type"] == mtype.value
+    )
+
+    assert (row["verdict"], row["stale"]) == (verdict, False)
+
+
+def test_a_server_marker_made_for_an_earlier_file_is_flagged(store, factory):
+    rec = _known_file(store)
+    answer = Candidate(T.INTRO, 11_000, 37_000, Source.SERVER_MARKERS, origin="plex-1", stale=True)
+    store.replace_evidence(rec.id, Source.SERVER_MARKERS, [answer], origin="plex-1")
+
+    rows = inspect.item_payload(PATH, registry=_registry(), store=store)["evidence"]
+
+    assert [r["stale"] for r in rows if r["source"] == "server_markers"] == [True]
 
 
 def test_a_credits_chapter_on_story_shows_as_an_answer_without_times(store, factory):

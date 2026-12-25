@@ -42,6 +42,7 @@ from media_preview_generator.markers.decide import (
     intro_chapter_length_ms,
     intro_chapter_limit_ms,
     listing_shift_ms,
+    marker_agreement,
     rests_on_a_disagreement,
     sanity_problem,
     shortened_by,
@@ -471,6 +472,20 @@ class TestChapters:
         d = decide(cands, ctx(order=order), {})[T.CREDITS]
         assert (the_marker(d), d.reason) == (decided, reason)
         assert d.proposed == (None if decided else Marker(T.CREDITS, 1_200_000, DUR, ("chapters",)))
+
+
+@pytest.mark.parametrize(
+    ("answer", "span", "expected"),
+    [
+        (intro(S.SKIPDB, 10_000, 45_000), Marker(T.INTRO, 10_000, 40_000, ("x",)), (True, 5_000)),
+        (intro(S.SKIPDB, 10_000, 45_001), Marker(T.INTRO, 10_000, 40_000, ("x",)), (False, 5_001)),
+        (intro(S.SKIPDB, 90_000, None), Marker(T.INTRO, 10_000, DUR, ("x",)), (True, 0)),
+        (credits(S.SKIPDB, 1_210_000), Marker(T.CREDITS, 1_200_000, DUR, ("x",)), (True, 10_000)),
+        (credits(S.SKIPDB, 1_189_999, 1_250_000), Marker(T.CREDITS, 1_200_000, DUR, ("x",)), (False, 10_001)),
+    ],
+)
+def test_marker_agreement_judges_the_edge_the_decision_checks(answer, span, expected):
+    assert marker_agreement(answer, span, DUR) == expected
 
 
 class TestAgreement:

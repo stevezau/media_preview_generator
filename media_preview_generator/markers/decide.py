@@ -1033,6 +1033,22 @@ def _agree(a: Candidate, b: Candidate, duration_ms: int) -> bool:
     return abs(_agree_value(a, duration_ms) - _agree_value(b, duration_ms)) <= _tolerance_ms(a.type)
 
 
+def marker_agreement(candidate: Candidate, marker: Marker, duration_ms: int) -> tuple[bool, int]:
+    """How one source's answer compares with a decided span, on the edge the decision judges its type on: the end of
+    an intro or recap, the start of credits or a preview.
+
+    Args:
+        candidate: The source's answer.
+        marker: A decided span of the same type.
+        duration_ms: The file's length.
+
+    Returns:
+        Whether they agree, and how far apart that edge is in milliseconds.
+    """
+    gap = abs(_agree_value(candidate, duration_ms) - _checked_value(candidate.type, marker))
+    return gap <= _tolerance_ms(candidate.type), gap
+
+
 def _precedence(source: Source, order: tuple[str, ...]) -> int:
     try:
         return order.index(source.value)

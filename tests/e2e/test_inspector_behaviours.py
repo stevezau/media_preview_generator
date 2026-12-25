@@ -1224,6 +1224,8 @@ class TestEvidenceNotes:
             fx.evidence_row("season_audio", "intro", 165_000, 179_000, label="20/20"),
             fx.evidence_row("chapters", "intro", 170_000, 184_000),
             fx.evidence_row("theintrodb", "intro", 171_000, 185_000),
+            fx.evidence_row("introdb", "intro", 165_000, 209_000),
+            fx.evidence_row("skipdb", "intro", 171_000, 179_000),
             fx.evidence_row("chapters", "credits", 1_499_000, None, label="Credits"),
             fx.evidence_row("credits_text", "credits", 1_502_000, None),
             fx.evidence_row("skipdb", "credits", 1_509_000, None),
@@ -1245,12 +1247,22 @@ class TestEvidenceNotes:
                 "bi-exclamation-triangle",
             ),
             (
-                evidence.locator(".insp-ev[data-source='skipdb']"),
+                evidence.locator(".insp-ev[data-source='introdb']", has_text="Intro 2:45-3:29"),
+                "30 s from the decision, so not used",
+                "bi-exclamation-triangle",
+            ),
+            (
+                evidence.locator(".insp-ev[data-source='skipdb']", has_text="Intro 2:51-2:59"),
+                "Agrees with the season audio, so that answer is kept",
+                "bi-check-lg",
+            ),
+            (
+                evidence.locator(".insp-ev[data-source='skipdb']", has_text="Credits at"),
                 "Agrees with the chapters and the credit text, so those answers are kept",
                 "bi-check-lg",
             ),
             (
-                evidence.locator(".insp-ev[data-source='introdb']"),
+                evidence.locator(".insp-ev[data-source='introdb']", has_text="Credits at"),
                 "11 s from the decision, so not used",
                 "bi-exclamation-triangle",
             ),

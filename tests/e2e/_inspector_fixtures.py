@@ -23,6 +23,10 @@ from urllib.parse import parse_qs, quote, urlparse
 from PIL import Image, ImageDraw
 from playwright.sync_api import Page, Response, Route, expect
 
+from media_preview_generator.markers import inspect
+from media_preview_generator.markers.models import STALE_SERVER_MARKERS_DETAIL, Marker, MarkerType, Source
+from media_preview_generator.markers.store import EvidenceRow
+
 from ._helpers import settle
 from ._mocks import _fulfill_json, save_evidence
 
@@ -145,6 +149,33 @@ def evidence_row(source: str, mtype: str | None, start: int | None, end: int | N
     }
     row.update(over)
     return row
+
+
+def as_served(item: dict) -> dict:
+    """``item`` with each evidence row's ``stale`` and ``verdict``, worked out by the app's own code."""
+    decided = {
+        mtype: [Marker(MarkerType(m["type"]), m["start_ms"], m["end_ms"], tuple(m["decided_by"])) for m in d["markers"]]
+        for mtype, d in item.get("decisions", {}).items()
+        if d["status"] == "decided"
+    }
+    rows = []
+    for row in item.get("evidence", []):
+        verdict = None
+        if row["type"] is not None and row["start_ms"] is not None:
+            evidence = EvidenceRow(
+                source=Source(row["source"]),
+                origin=row["origin"],
+                type=MarkerType(row["type"]),
+                start_ms=row["start_ms"],
+                end_ms=row["end_ms"],
+                confidence=row["confidence"],
+                detail=row["detail"],
+                fetched_at=row["fetched_at"],
+                label=row["label"],
+            )
+            verdict = inspect._verdict(evidence, tuple(decided.get(row["type"], ())), item["duration_ms"])
+        rows.append({**row, "stale": row["detail"] == STALE_SERVER_MARKERS_DETAIL, "verdict": verdict})
+    return {**item, "evidence": rows}
 
 
 def preview_row(sid: str, name: str, stype: str, **over: Any) -> dict:
@@ -897,7 +928,7 @@ def install(page: Page, api: InspectorApi | None = None) -> InspectorApi:
             elif item is None:
                 _fulfill_json(route, {"error": "That path isn't a file in any server library."}, status=400)
             else:
-                _fulfill_json(route, item)
+                _fulfill_json(route, as_served(item))
         elif p == "/api/markers/item/markers" and method == "POST":
             body = json_body(route)
             api.saves.append(body)

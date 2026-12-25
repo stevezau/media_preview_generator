@@ -21,9 +21,6 @@
     'use strict';
 
     const END_OF_FILE_MS = 2000;
-    // markers.decide's INTRO_END_TOLERANCE_MS and CREDITS_START_TOLERANCE_MS.
-    const INTRO_END_TOLERANCE_MS = 5000;
-    const CREDITS_START_TOLERANCE_MS = 10000;
     const TYPES = ['intro', 'credits', 'recap', 'preview'];
     const START_TYPES = ['intro', 'recap'];
     const TO_END_TYPES = ['credits', 'preview'];
@@ -3333,28 +3330,27 @@
         return (SOURCES[row.source] || [row.source])[0];
     }
 
-    // Whether a source's answer agrees with a decided span, judged on the edge the decision judges it on: the end of
-    // an intro or recap, the start of credits or a preview, with markers.decide's tolerance for each (change both).
-    function agreement(row, m, dur) {
-        const byEnd = START_TYPES.indexOf(row.type) !== -1;
-        const gap = Math.abs(byEnd ? segmentEnd(row, dur) - segmentEnd(m, dur) : row.start_ms - m.start_ms);
-        return { agrees: gap <= (byEnd ? INTRO_END_TOLERANCE_MS : CREDITS_START_TOLERANCE_MS), gap: gap };
-    }
-
-    // What the decision did with a candidate, in the words of the "How it was decided" card.
-    function suggestionStatus(row, dur) {
-        if (/earlier file/i.test(row.detail || '')) return 'Not used';
-        const m = spanNear(row.type, row.start_ms);
-        if (!m) return 'Not used';
-        if ((m.decided_by || []).indexOf(row.source) !== -1) {
-            if (row.type !== 'credits') return 'Used';
+    // What the decision did with one answer, in the one wording the "How it was decided" card and the Suggestions list
+    // share. The server says whether it was used, agrees or differs (the row's ``verdict``).
+    function verdictText(row, dur) {
+        const verdict = row.verdict;
+        if (!verdict) return 'Not used';
+        const m = spans(row.type)[verdict.section];
+        if (verdict.kind === 'used') {
+            if (row.type !== 'credits') return `Used for the ${TYPE_WORDS[row.type]}`;
             const start = Math.abs(m.start_ms - row.start_ms) <= SAME_EDGE_MS;
             const end = row.end_ms === null || row.end_ms === undefined ? toEnd(m, dur) : Math.abs(segmentEnd(m, dur) - row.end_ms) <= SAME_EDGE_MS;
             if (start && end) return 'Used for the credits start and end';
-            return start ? 'Used for the credits start' : end ? 'Used for the credits end' : 'Used';
+            return start ? 'Used for the credits start' : end ? 'Used for the credits end' : 'Used for the credits';
         }
-        const match = agreement(row, m, dur);
-        return match.agrees ? 'Agrees with the decision' : `Not used: ${Math.round(match.gap / 1000)} s from the decision`;
+        if (verdict.kind === 'differs') return `${Math.round(verdict.gap_ms / 1000)} s from the decision, so not used`;
+        // "the season audio", "the chapters", but "SkipDB" for a database and "your times" for the user's own.
+        const who = (m.decided_by || []).map(function (s) {
+            const info = SOURCES[s] || [s];
+            if (info[2]) return info[2];
+            return /DB$/.test(info[0]) ? info[0] : `the ${info[0].toLowerCase()}`;
+        });
+        return `Agrees with ${joinWith(who, 'and') || 'the decision'}, so ${who.length === 1 ? 'that answer is' : 'those answers are'} kept`;
     }
 
     // The stored evidence of one marker type that carries times, in the order of the "How it was decided" card.
@@ -3375,8 +3371,8 @@
                 start: r.start_ms,
                 end: open ? null : r.end_ms,
                 times: `${clock(r.start_ms)} → ${open ? 'end of file' : clock(r.end_ms)}`,
-                status: suggestionStatus(r, dur),
-                earlier: /earlier file/i.test(r.detail || ''),
+                status: r.stale ? 'Not used' : verdictText(r, dur),
+                earlier: r.stale,
             };
         });
     }
@@ -3459,35 +3455,16 @@
             const asked = row.fetched_at ? `Asked ${when(row.fetched_at)}` : '';
             return { icon: 'none', text: [row.detail, asked].filter(Boolean).join(' · ') };
         }
-        if (/earlier file/i.test(row.detail || '')) return { icon: 'warn', text: 'Made for an earlier version of this file, so not used' };
-        const d = decision(row.type);
-        const m = spanNear(row.type, row.start_ms);
+        if (row.stale) return { icon: 'warn', text: 'Made for an earlier version of this file, so not used' };
         const extra = [];
         if (row.source === 'season_audio' || row.source === 'season_audio_previous') {
             const match = /^(\d+)\s*\/\s*(\d+)$/.exec(row.label || '');
             if (match) extra.push(`Same theme in ${match[1]} of ${match[2]} episodes`);
         }
         if (row.detail) extra.push(row.detail);
-        if (m && (m.decided_by || []).indexOf(row.source) !== -1) {
-            return { icon: 'used', text: extra.concat([`Used for the ${TYPE_WORDS[row.type]}`]).join(' · ') };
-        }
-        if (m) {
-            const match = agreement(row, m, dur);
-            const agrees = match.agrees;
-            // "the season audio", "the chapters", but "SkipDB" for a database and "your times" for the user's own.
-            const who = (m.decided_by || []).map(function (s) {
-                const info = SOURCES[s] || [s];
-                if (info[2]) return info[2];
-                return /DB$/.test(info[0]) ? info[0] : `the ${info[0].toLowerCase()}`;
-            });
-            return {
-                icon: agrees ? 'used' : 'warn',
-                text: extra.concat([agrees
-                    ? `Agrees with ${joinWith(who, 'and') || 'the decision'}, so ${who.length === 1 ? 'that answer is' : 'those answers are'} kept`
-                    : `${Math.round(match.gap / 1000)} s from the decision, so not used`]).join(' · '),
-            };
-        }
-        return { icon: 'none', text: extra.concat(['Not used']).join(' · ') };
+        const kind = row.verdict && row.verdict.kind;
+        const icon = kind === 'differs' ? 'warn' : kind ? 'used' : 'none';
+        return { icon: icon, text: extra.concat([verdictText(row, dur)]).join(' · ') };
     }
 
     function evidenceRow(source, iconKind, iconName, name, explains, found, note) {
