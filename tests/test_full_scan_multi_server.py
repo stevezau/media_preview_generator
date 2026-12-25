@@ -21,6 +21,7 @@ from media_preview_generator.jobs import orchestrator
 from media_preview_generator.jobs.orchestrator import _run_full_scan_multi_server
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
+from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import populate_frames, server_config
 from tests.helpers.scan import (
     fake_processor,
@@ -691,7 +692,7 @@ class TestRealEndToEndMultiServerFullScan:
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             populate_frames(output_folder, count=8)
-            return (True, 8, "h264", 1.0, 30.0, None)
+            return generate_images_result(8)
 
         with (
             patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm,

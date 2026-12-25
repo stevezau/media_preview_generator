@@ -18,6 +18,7 @@ from media_preview_generator.processing.multi_server import (
 )
 from media_preview_generator.results_versions.registry import PREVIEWS_VERSION, redo_scope
 from media_preview_generator.servers import Library, ServerRegistry, ServerType
+from tests.helpers.generate_images import generate_images_result
 from tests.test_processing_multi_server import (
     _populate_frames,
     _seed_canonical_file,
@@ -140,7 +141,7 @@ def _fake_generate(calls: list):
     def generate(video_file, output_folder, *args, **kwargs):
         calls.append(video_file)
         _populate_frames(output_folder, count=3)
-        return (True, 3, "h264", 1.0, 30.0, None)
+        return generate_images_result(3)
 
     return generate
 

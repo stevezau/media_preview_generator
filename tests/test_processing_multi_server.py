@@ -50,6 +50,7 @@ from media_preview_generator.servers import (
     ServerType,
 )
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
+from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import populate_frames as _populate_frames
 from tests.helpers.multi_server import seed_canonical_file as _seed_canonical_file
 from tests.helpers.multi_server import server_config as _server_config
@@ -105,7 +106,7 @@ class TestPerServerExcludePaths:
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=5)
-            return (True, 5, "h264", 1.0, 30.0, None)
+            return generate_images_result(5)
 
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",
@@ -282,7 +283,7 @@ class TestSiblingMountProbe:
         # we want to assert the PUBLISHER LIST not the BIF content.
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=3)
-            return (True, 3, "h264", 1.0, 30.0, None)
+            return generate_images_result(3)
 
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",
@@ -1187,7 +1188,7 @@ class TestSinglePublisher:
         # Mock FFmpeg frame generation: drop synthetic frames into the tmp dir.
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=5)
-            return (True, 5, "h264", 1.0, 30.0, None)
+            return generate_images_result(5)
 
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",
@@ -1229,7 +1230,7 @@ class TestSinglePublisher:
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=5)
-            return (True, 5, "h264", 1.0, 30.0, None)
+            return generate_images_result(5)
 
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",
@@ -1272,7 +1273,7 @@ class TestMultiPublisherFanOut:
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=12)
-            return (True, 12, "h264", 1.0, 30.0, None)
+            return generate_images_result(12)
 
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",
@@ -1592,7 +1593,7 @@ class TestCrossServerBifReuse:
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=4)
-            return (True, 4, "h264", 1.0, 30.0, None)
+            return generate_images_result(4)
 
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",
@@ -1696,7 +1697,7 @@ class TestCrossServerBifReuse:
             calls.append({"video_file": video_file, "interval": config.plex_bif_frame_interval})
             count = self._DURATION_S // config.plex_bif_frame_interval
             _populate_frames(output_folder, count=count)
-            return (True, count, "h264", 1.0, 30.0, None)
+            return generate_images_result(count)
 
         with (
             patch(
@@ -1901,7 +1902,7 @@ class TestPartialFailureIsolation:
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=3)
-            return (True, 3, "h264", 1.0, 30.0, None)
+            return generate_images_result(3)
 
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",
@@ -1970,7 +1971,7 @@ class TestJellyfinWithoutItemLookup:
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=3)
-            return (True, 3, "h264", 1.0, 30.0, None)
+            return generate_images_result(3)
 
         with (
             patch.object(EmbyApiClient, "resolve_remote_path_to_item_id") as lookup_mock,
@@ -2022,7 +2023,7 @@ class TestSkipIfExists:
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=3)
-            return (True, 3, "h264", 1.0, 30.0, None)
+            return generate_images_result(3)
 
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",
@@ -2068,7 +2069,7 @@ class TestSkipIfExists:
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=3)
-            return (True, 3, "h264", 1.0, 30.0, None)
+            return generate_images_result(3)
 
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",
@@ -2101,7 +2102,7 @@ class TestCopiesSharingOnePlexBundle:
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             generated.append(video_file)
             _populate_frames(output_folder, count=3, real_images=False)
-            return (True, 3, "h264", 1.0, 30.0, None)
+            return generate_images_result(3)
 
         parts = [(self._HASH, str(p)) for p in paths]
         results = []
@@ -2221,7 +2222,7 @@ class TestPartialSuccessRetryIdempotency:
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=4)
-            return (True, 4, "h264", 1.0, 30.0, None)
+            return generate_images_result(4)
 
         with (
             patch(
@@ -2309,7 +2310,7 @@ class TestPublisherFailureModes:
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=3)
-            return (True, 3, "h264", 1.0, 30.0, None)
+            return generate_images_result(3)
 
         # Patch the underlying generate_bif call so the publish path
         # raises PermissionError. The adapter wraps generate_bif which
@@ -2358,7 +2359,7 @@ class TestPublisherFailureModes:
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=3)
-            return (True, 3, "h264", 1.0, 30.0, None)
+            return generate_images_result(3)
 
         with (
             patch(
@@ -2399,7 +2400,7 @@ class TestPublisherFailureModes:
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=3)
-            return (True, 3, "h264", 1.0, 30.0, None)
+            return generate_images_result(3)
 
         from media_preview_generator.output.emby_sidecar import EmbyBifAdapter
 
@@ -2442,7 +2443,7 @@ class TestNoFrames:
         )
 
         def fake_generate_images(*args, **kwargs):
-            return (True, 0, "h264", 0.5, 30.0, "no frames")
+            return generate_images_result(0, error="no frames")
 
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",
@@ -2542,7 +2543,7 @@ class TestNoFrames:
         failures.record_failure((Feature.PREVIEWS,), str(media_file), "x")
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",
-            return_value=(True, 3, "h264", 0.5, 30.0, ""),
+            return_value=generate_images_result(3),
         ):
             process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config_for_processing)
 
@@ -3231,7 +3232,7 @@ class TestPlexLocalPublishing:
         def extract(video_file, output_folder, *args, **kwargs):
             assert video_file == str(media_file)
             _populate_frames(output_folder, count=3)
-            return (True, 3, "h264", 320, 30.0, None)
+            return generate_images_result(3)
 
         with patch("media_preview_generator.processing.multi_server.generate_images", side_effect=extract) as generate:
             result = process_canonical_path(
@@ -3319,7 +3320,7 @@ class TestPlexLocalPublishing:
         def extract(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=3)
             media_file.write_bytes(b"replacement video contents")
-            return (True, 3, "h264", 320, 30.0, None)
+            return generate_images_result(3)
 
         with patch("media_preview_generator.processing.multi_server.generate_images", side_effect=extract):
             result = process_canonical_path(
@@ -3374,7 +3375,7 @@ class TestSourceChangesMidRun:
             extracted.append(True)
             if when == "extracting":
                 change_once()
-            return (True, 3, "h264", 320, 30.0, None)
+            return generate_images_result(3)
 
         # Output paths are also resolved before extraction, for the freshness check; only the publish-time ones count.
         for method, stage in (("compute_output_paths", "resolving"), ("publish", "publishing")):
@@ -3473,7 +3474,7 @@ class TestReplacedWhileASidecarIsWritten:
         def extract(video_file, output_folder, *args, **kwargs):
             _populate_frames(output_folder, count=3)
             extracted.append(True)
-            return (True, 3, "h264", 320, 30.0, None)
+            return generate_images_result(3)
 
         def run():
             with patch("media_preview_generator.processing.multi_server.generate_images", side_effect=extract):

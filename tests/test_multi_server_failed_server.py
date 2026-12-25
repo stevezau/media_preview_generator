@@ -24,6 +24,7 @@ from media_preview_generator.processing.multi_server import (
     process_canonical_path,
 )
 from media_preview_generator.servers import Library, ServerRegistry, ServerType
+from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import populate_frames, seed_canonical_file, server_config
 
 
@@ -55,7 +56,7 @@ def _registry(media, *types: ServerType, output: dict | None = None) -> ServerRe
 
 def _generate(video_file, output_folder, *args, **kwargs):
     populate_frames(output_folder, count=3)
-    return (True, 3, "h264", 1.0, 30.0, None)
+    return generate_images_result(3)
 
 
 def _process(media, registry, config, **kwargs):
