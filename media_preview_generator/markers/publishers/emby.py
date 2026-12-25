@@ -2,12 +2,12 @@
 
 Emby has no marker write API. The plugin stores what we POST and writes it into the item's chapter rows as IntroStart /
 IntroEnd / CreditsStart, next to the file's own chapters and any marker rows it didn't write, and writes it back after a
-refresh deletes it. Native CreditsEnd is sent when the Bridge advertises support; legacy servers skip to EOF. Every POST is
-confirmed by reading the item's chapters back.
+refresh deletes it. Native CreditsEnd is sent when the Bridge advertises support; legacy servers skip to EOF. Every
+POST is confirmed by reading the item's chapters back.
 
 Emby keeps each version of a video as its own item with its own chapters, and its player shows the chapters of the
-version playing. Each version is published on its own, like a Jellyfin item, once the item the job
-found is confirmed to be this file's version.
+version playing. Each version is published on its own, like a Jellyfin item, once the item the job found is confirmed to
+be this file's version.
 """
 
 from __future__ import annotations
@@ -157,9 +157,9 @@ def _kept_types(
 ) -> frozenset[MarkerType] | None:
     """The wanted types Emby shows its own rows of instead of ours, as the plugin leaves them without ``ReplaceOwn``.
 
-    Rows that are what this app left before (``prior``) are ours, never Emby's. A type the user locked is never kept:
-    a marker the user adjusted or locked wins over "Keep Emby's", so a locked type that still shows
-    neither ours nor what we left is a write that didn't land.
+    Rows that are what this app left before (``prior``) are ours, never Emby's. A type the user locked is never kept: a
+    marker the user adjusted or locked wins over "Keep Emby's", so a locked type that still shows neither ours nor what
+    we left is a write that didn't land.
 
     Returns:
         Those types (empty when every type shows ours); None when a type shows neither ours nor, under "Keep Emby's",
@@ -181,9 +181,9 @@ def _embys_own_types(
 ) -> frozenset[MarkerType]:
     """The wanted types whose rows on the item are Emby's own, which "Keep Emby's" would leave there.
 
-    Rows that are what a write would show, or what this app left before (``prior``), are ours and take nothing off
-    Emby. Intersected with the locked types this is what a lock overrides; the rest is what stays
-    Emby's, and a ``ReplaceOwn`` POST must leave exactly those out.
+    Rows that are what a write would show, or what this app left before (``prior``), are ours and take nothing off Emby.
+    Intersected with the locked types this is what a lock overrides; the rest is what stays Emby's, and a ``ReplaceOwn``
+    POST must leave exactly those out.
     """
     return frozenset(
         m.type
@@ -372,14 +372,14 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
     ) -> list[Marker]:
         """Replace the plugin's markers for the item and confirm Emby's chapters show them.
 
-        The item must be this file's own version: Emby lists an item's other versions with it, each as its own item.
-        The POST carries this file's size, which the plugin compares with the item's file. "Use ours" sends
-        ``ReplaceOwn``, so ours replace Emby's own rows of a type. "Keep Emby's" doesn't: the plugin leaves a type that
-        has Emby's rows alone (it still stores ours and shows them once Emby's rows are gone), and that type is reported
-        in ``last_kept_types``. A type the user **locked** is sent with ``ReplaceOwn`` even under "Keep Emby's" and reported in ``last_replaced_own_types``. An empty set deletes the plugin's markers when
-        something of ours may be there
-        (``previous`` None or not empty, or a kept type). Nothing is sent when ``previous`` already is this set, the
-        plugin holds exactly it for this very file, and Emby's chapters already show what a POST would leave there.
+        The item must be this file's own version: Emby lists an item's other versions with it, each as its own item. The
+        POST carries this file's size, which the plugin compares with the item's file. "Use ours" sends ``ReplaceOwn``,
+        so ours replace Emby's own rows of a type. "Keep Emby's" doesn't: the plugin leaves a type that has Emby's rows
+        alone (it still stores ours and shows them once Emby's rows are gone), and that type is reported in
+        ``last_kept_types``. A type the user **locked** is sent with ``ReplaceOwn`` even under "Keep Emby's" and
+        reported in ``last_replaced_own_types``. An empty set deletes the plugin's markers when something of ours may be
+        there (``previous`` None or not empty, or a kept type). Nothing is sent when ``previous`` already is this set,
+        the plugin holds exactly it for this very file, and Emby's chapters already show what a POST would leave there.
 
         ``own_previous`` is ignored: every Emby version is an item with its own chapters.
         ``limits`` is ignored: the plugin decides which of Emby's own rows stay ("Keep Emby's").
@@ -501,8 +501,8 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
             item_files: Ignored: each version is published on its own (see ``write``).
 
         Returns:
-            How Emby's markers compare with ``ours`` (both boundaries when supported); GONE when Emby has no such item; None
-            when they couldn't be read.
+            How Emby's markers compare with ``ours`` (both boundaries when supported); GONE when Emby has no such item;
+            None when they couldn't be read.
         """
         try:
             rows = self._server.get_chapter_markers(item_id, raise_no_answer=True)

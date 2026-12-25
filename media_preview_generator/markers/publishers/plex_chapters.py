@@ -538,7 +538,9 @@ class LocalChapters:
     def _images(
         self, target: ChapterTarget, revisions: dict[int, str], *, deadline: float
     ) -> dict[int, tuple[int, int]]:
-        """Read, hash and decode each revised chapter image, outside Plex's write lock (decoding up to 1000 JPEGs is slow).
+        """Read, hash and decode each revised chapter image, outside Plex's write lock.
+
+        Decoding up to 1000 JPEGs is slow.
 
         Chapters that start after the video ends have no image, so ``revisions`` may be a non-empty subset.
 

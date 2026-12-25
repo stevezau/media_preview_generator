@@ -63,8 +63,8 @@ if sys.platform != "win32":
 _PLEX_PREFS_IN_REGISTRY = sys.platform == "win32"
 # Plex on macOS keeps them in a property list in the user's Library/Preferences, and never writes a Preferences.xml.
 _PLEX_PREFS_IN_PLIST = sys.platform == "darwin"
-# ``struct flock`` for F_GETLK. Linux: l_type, l_whence, l_start, l_len, l_pid. macOS (BSD) puts l_start, l_len and l_pid
-# first, and the Linux layout there reads as lock type 0, which F_GETLK refuses.
+# ``struct flock`` for F_GETLK. Linux: l_type, l_whence, l_start, l_len, l_pid. macOS (BSD) puts l_start, l_len and
+# l_pid first, and the Linux layout there reads as lock type 0, which F_GETLK refuses.
 _FLOCK_FORMAT = "qqihh" if sys.platform == "darwin" else "hhqqi"
 
 if TYPE_CHECKING:
@@ -219,15 +219,15 @@ _SQLITE_CORRUPT = 11
 class _DatabaseLock:
     """This process's reader/writer lock on one database file, and how long another program has kept its writer waiting.
 
-    Read-only connections hold it shared, so they overlap: SQLite's unix VFS keeps one set of POSIX locks per inode, shared
-    by every connection of this process, so one connection closing doesn't drop another's locks. Only the ``-shm`` lock
-    probe (``shm_lock_held_elsewhere``) opens and closes a file SQLite doesn't know about, which drops them all, and a
-    read-write connection must not run beside a reader; both take it exclusive. Once an exclusive holder is waiting
-    (``queue_exclusive``) new shared holders wait behind it, so writers don't starve.
+    Read-only connections hold it shared, so they overlap: SQLite's unix VFS keeps one set of POSIX locks per inode,
+    shared by every connection of this process, so one connection closing doesn't drop another's locks. Only the
+    ``-shm`` lock probe (``shm_lock_held_elsewhere``) opens and closes a file SQLite doesn't know about, which drops
+    them all, and a read-write connection must not run beside a reader; both take it exclusive. Once an exclusive holder
+    is waiting (``queue_exclusive``) new shared holders wait behind it, so writers don't starve.
 
     While an exclusive holder's ``BEGIN IMMEDIATE`` waits for another program's write lock (Plex itself, or a tool
-    writing to Plex's database), the lock knows since when. A task of ours that gives up waiting behind that holder names
-    the real cause, not the holder. When the holder gives up too, the next write that starts waiting within
+    writing to Plex's database), the lock knows since when. A task of ours that gives up waiting behind that holder
+    names the real cause, not the holder. When the holder gives up too, the next write that starts waiting within
     ``BUSY_STRETCH_GAP_S`` counts on from the same start, so every file of one busy stretch says how long it has lasted.
     Only the thread holding the lock exclusively writes these fields; a waiter reads them to word its error.
     """
@@ -634,7 +634,7 @@ def _macplatform() -> ModuleType:
 
 
 def _flock_request(lock_type: int, start: int, length: int) -> bytes:
-    """A ``struct flock`` asking about ``length`` bytes at ``start`` from the file's start, in this platform's layout."""
+    """A ``struct flock`` asking about ``length`` bytes from ``start`` in the file, in this platform's layout."""
     if _FLOCK_FORMAT == "qqihh":
         return struct.pack(_FLOCK_FORMAT, start, length, 0, lock_type, os.SEEK_SET)
     return struct.pack(_FLOCK_FORMAT, lock_type, os.SEEK_SET, start, length, 0)
@@ -1004,7 +1004,7 @@ def _part_entries(mtype: MarkerType, value: str | None) -> list[tuple[int, int, 
 
 
 def _part_served(mtype: MarkerType, value: str | None) -> list[tuple[int, int]] | None:
-    """Served times in a stored ``pv:intros``/``pv:credits`` value, each entry with its own ``final``; None if unreadable."""
+    """Served times in a stored ``pv:intros``/``pv:credits`` value, each with its own ``final``; None if unreadable."""
     entries = _part_entries(mtype, value)
     return None if entries is None else [(start, end) for start, end, _final in entries]
 
@@ -1169,7 +1169,7 @@ def _is_optimized_copy(part: Part) -> bool:
 
 
 def _version_files(parts: list[Part]) -> tuple[str, ...]:
-    """The item's versions as its sorted part files, Plex's optimized copies left out (they take no part in agreement)."""
+    """The item's versions as sorted part files, without Plex's optimized copies (they take no part in agreement)."""
     return tuple(sorted(p.file for p in parts if not _is_optimized_copy(p)))
 
 
@@ -1294,8 +1294,9 @@ def _borrowed_markers(
 ) -> list[Marker]:
     """The Plex markers (of items keeping them) an item should show: its type has no rows, or only ones we left.
 
-    An item keeping the type itself (``kept``), or with a row of its own (Plex's), is left alone; rows we left are included so the next run rewrites
-    nothing, follows a changed Plex marker, and removes the copy once the item's Plex marker is gone.
+    An item keeping the type itself (``kept``), or with a row of its own (Plex's), is left alone; rows we left are
+    included so the next run rewrites nothing, follows a changed Plex marker, and removes the copy once the item's Plex
+    marker is gone.
     """
     borrowed: list[Marker] = []
     for mtype in {m.type for m in plex_markers} - kept:
@@ -1336,9 +1337,10 @@ def _epoch(value: object) -> int | None:
 def _types_not_made_for_file(rows: list[_TaggingRow], parts: list[Part]) -> frozenset[MarkerType]:
     """The types whose marker rows were made for an earlier file at this path (stale).
 
-    Plex's markers belong to the metadata item, so they outlive a file replacement (a show's markers detected against old Blu-ray
-    files stayed after Sonarr replaced them with 25 fps files, leaving intros 9-17 s late and credits past the end). A type counts only when both hold — the rule
-    validated against Sonarr's imports, with no false positive among 5,493 re-detected files:
+    Plex's markers belong to the metadata item, so they outlive a file replacement (a show's markers detected against
+    old Blu-ray files stayed after Sonarr replaced them with 25 fps files, leaving intros 9-17 s late and credits past
+    the end). A type counts only when both hold — the rule validated against Sonarr's imports, with no false positive
+    among 5,493 re-detected files:
 
     * no live part carries Plex's own detection record of the rows (its ``pv:intros`` / ``pv:credits`` holding
       those times), which Plex writes with them when it analyses the file it has now;
@@ -2002,7 +2004,7 @@ class LocalPlexDb(PlexDatabase):
     def _removal_plan(
         self, conn: sqlite3.Connection, request: RemoveOwnRequest, parts: list[Part]
     ) -> tuple[_Plan, frozenset[MarkerType]]:
-        """What ``remove_own_rows`` deletes: the rows of the asked types that aren't ours, and the keys that served them.
+        """What ``remove_own_rows`` deletes: the asked types' rows that aren't ours, and the keys that served them.
 
         A type this app holds a locked marker of is skipped whole. The others lose every row not serving one of
         ``prior``'s times; the item's rows are then numbered again and each part's ``pv:`` key of a removed type is
@@ -2205,8 +2207,8 @@ class LocalPlexDb(PlexDatabase):
             wanted, parts, item.calling_part_ids, duration_ms, limits.size if limits else None
         )
         rows = self._item_rows(conn, item.rating_key, tag_id)
-        # A marker the user adjusted or locked wins over "Keep Plex's", so a locked
-        # type is written even where the setting would have left Plex's own rows in place.
+        # A marker the user adjusted or locked wins over "Keep Plex's", so a locked type is written even where the
+        # setting would have left Plex's own rows in place.
         locked = frozenset(m.type for m in wanted if m.locked)
         stale = _types_not_made_for_file(rows, parts)
         setting_keeps = functools.partial(
@@ -2326,7 +2328,8 @@ class LocalPlexDb(PlexDatabase):
             under the lock, and the rating keys whose plan was written.
         """
         # BEGIN IMMEDIATE can wait the rest of the call's deadline — exactly while Plex is writing, often to this item.
-        # Everything we merge is re-read after it, or Plex's fresh extra_data keys would be overwritten from a stale read.
+        # Everything we merge is re-read after it, or Plex's fresh extra_data keys would be overwritten from a stale
+        # read.
         self._begin_write(conn, deadline)
         try:
             self._check_schema(conn)
@@ -2693,7 +2696,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         kept_types: frozenset[MarkerType] = frozenset(),
         limits: FileLimits | None = None,
     ) -> list[Marker]:
-        """Make this item show its desired marker set (see ``_desired``) in ``taggings`` and every part's ``extra_data``.
+        """Make this item show its desired marker set (``_desired``) in ``taggings`` and every part's ``extra_data``.
 
         What to write is decided here; the database work runs where the file is (``PlexDatabase``).
 
@@ -2701,8 +2704,8 @@ class PlexMarkerPublisher(MarkerPublisher):
         own rows of those types stay. A desired type replaces whatever rows the item has of that type, except a type
         kept as Plex's own while the server is set to "Keep Plex's" (see ``_kept_types``; never one whose every row of
         Plex's can't be right for the file's ``limits``) — a type the user locked is written even then, and reported in
-        ``last_replaced_own_types``. Rows and keys that already
-        serve the desired times stay, unless only their credits ``final`` flag is stale (see ``_refresh_final_types``).
+        ``last_replaced_own_types``. Rows and keys that already serve the desired times stay, unless only their credits
+        ``final`` flag is stale (see ``_refresh_final_types``).
 
         Returns:
             The desired set now on the item, kept types left out (see ``MarkerPublisher.write``).
@@ -2762,7 +2765,8 @@ class PlexMarkerPublisher(MarkerPublisher):
         )
         if result.replaced_stale:
             logger.info(
-                "Plex {}: item {} showed Plex's own {}, detected for an earlier file at its path; replaced with this app's",
+                "Plex {}: item {} showed Plex's own {}, detected for an earlier file at its path; replaced with this "
+                "app's",
                 self._config.name,
                 rating_key,
                 " and ".join(t.value for t in MarkerType if t in result.replaced_stale),
@@ -2965,9 +2969,10 @@ class PlexMarkerPublisher(MarkerPublisher):
     def shows_many(
         self, items: list[ReadBackItem], *, cancel_check: Callable[[], bool] | None = None
     ) -> dict[str, Shown | None]:
-        """``shows`` for many items with a single read-back's lock footprint: the settings, database files and lock proof
-        once, then one read-only connection per item (the schema checked on the first), the lock free for a moment
-        between them.
+        """``shows`` for many items with a single read-back's lock footprint.
+
+        The settings, database files and lock are checked once, then each item has its own read-only connection (the
+        schema checked on the first), the lock free for a moment between them.
 
         Args:
             items: ``(item_id, ours, kept_types, item_files)`` per item.

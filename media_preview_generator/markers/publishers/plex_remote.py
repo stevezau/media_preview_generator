@@ -1750,7 +1750,7 @@ class RemotePlexDb(PlexDatabase):
         deadline: float,
         needs: str,
     ) -> dict:
-        """One operation of a feature that is checked against Plex's version on the helper (``/v1/{route}/{operation}``).
+        """One operation of a feature the helper checks against Plex's version (``/v1/{route}/{operation}``).
 
         Raises:
             PublishError: The helper lacks the capability or is too old for this Plex, refused, or couldn't be used.
