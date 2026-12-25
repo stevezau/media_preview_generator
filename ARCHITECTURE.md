@@ -43,7 +43,7 @@ nodes/                     remote worker nodes and Plex database nodes (own CI)
 emby-plugin/ jellyfin-plugin/   C# plugins for the two servers (own CI)
 tests/                     flat tests/test_<topic>.py plus one folder per area; tests/e2e is Playwright
 tools/issue-bot/           the locked Claude Code CLI the CI bots run
-scripts/                   repo checks (check_prose.py), docs generation, release helpers
+scripts/                   repo checks (check_prose.py), docs generation, model downloads, release and CI helpers
 docs/                      the user docs site (mediapreviewgenerator.dev)
 .claude/ .agents/          the AI agent team, rules and skills
 ```
@@ -59,21 +59,33 @@ Inside `media_preview_generator/`:
   `worker.py` (`Worker`, `WorkerPool`, `resolve_per_item_pin`), `gpu_fallback.py` (files in a row
   that needed the CPU, per GPU).
 - `servers/`: one client per server type (`plex.py`, `emby.py`, `jellyfin.py`) behind `MediaServer` in `base.py`;
-  `registry.py` (`ServerRegistry`) and `ownership.py` (`find_owning_servers`) decide who owns a path.
+  `registry.py` (`ServerRegistry`) and `ownership.py` (`find_owning_servers`) decide who owns a path; `legacy.py`
+  reads a single-Plex setup's flat `plex_*` settings as one server.
 - `processing/`: `multi_server.py` (`process_canonical_path`, the per-file entry point), `ffmpeg_runner.py`,
   `filter_chain.py`, `hdr_detection.py`, `frame_cache.py`, `retry_cascade.py`, `generator.py` (`generate_bif`).
 - `output/`: `OutputAdapter` in `base.py` and one publisher per layout: `plex_bundle.py`, `emby_sidecar.py`,
-  `jellyfin_trickplay.py`. `journal.py` keeps the `.meta` notes that tell whether an output is current.
+  `jellyfin_trickplay.py`, built by `factory.py` from a server's settings. `journal.py` keeps the `.meta` notes that
+  tell whether an output is current, `temp_files.py` the temp files writes go through, `delete_preview.py` removes a
+  file's previews and `plex_hash.py` derives Plex's bundle hash.
 - `gpu/`: GPU discovery for NVIDIA, AMD, Intel and Apple, VAAPI and Vulkan probes, FFmpeg capabilities.
 - `markers/`: Intro & Credits detection (`sources/`, `credits/`, `audio/`), the decision (`decide.py`) and one
   publisher per server (`publishers/`).
-- `loudness/`, `voice/`: loudness analysis and voice activity for Plex. `audio_jobs/` is the job runner they share.
+- `loudness/`, `voice/`: loudness analysis and voice activity for Plex. `audio_jobs/` is the job runner they share;
+  its `file_fault.py` says whether a failure is about the file.
 - `library_health/`, `inspector/`, `search/`: the Library Health checks, the Inspector page's per-file status, and
   library search.
 - `results_versions/`: which results version of a feature made a result, and the offer to redo older ones.
-- `nodes/`: the app's side of nodes (`registry.py`, `client.py`, `executor.py`).
+- `nodes/`: the app's side of nodes (`registry.py`, `client.py`, `executor.py`), and in `server/` the program a node
+  runs.
 - `plex_client.py` (Plex API with `retry_plex_call`), `bif_reader.py` (BIF parsing for the web viewer),
-  `utils.py` (`sanitize_path`, `is_docker_environment`), `worker_groups.py`, `version_check.py`.
+  `utils.py` (`sanitize_path`, `is_docker_environment`), `version_check.py`, `release_notes.py` (What's New),
+  `logging_config.py`.
+- Jobs and scheduling: `job_kinds.py` (the contract for job types other than previews), `worker_groups.py`,
+  `quiet_hours.py`, `join_delay.py`, `scan_filters.py`, `shutdown.py`.
+- Small shared modules, kept free of app imports where a Plex database node loads them: `bounded_process.py` (run a
+  child process without waiting on it without limit), `ffmpeg_text.py` (reading FFmpeg's stderr),
+  `display_rotation.py`, `media_length.py` (when a file is cut short), `rating_key.py`, `time_of_day.py`,
+  `setting_values.py` (read a hand-edited setting as its type), `sqlite_maintenance.py`.
 
 ## Key design decisions
 
