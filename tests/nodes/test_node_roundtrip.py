@@ -9,7 +9,6 @@ import time
 
 import pytest
 import requests
-from werkzeug.serving import make_server
 
 from media_preview_generator import __version__
 from media_preview_generator.nodes import protocol
@@ -31,9 +30,10 @@ from media_preview_generator.nodes.executor import (
 from media_preview_generator.nodes.protocol import PathMapping
 from media_preview_generator.nodes.registry import NodeRegistry, set_registry
 from media_preview_generator.nodes.server import app as node_app
-from media_preview_generator.nodes.server import info, tasks
+from media_preview_generator.nodes.server import tasks
 
-from .executor_fakes import NODE_ID, identity_registry, write_file
+from .executor_fakes import NODE_ID, NODE_NAME, identity_registry, write_file
+from .live_server import serve
 
 KEY = "round-trip-key"
 
@@ -72,23 +72,15 @@ def _watched_op(ctx, node_path, params):
 
 
 @pytest.fixture
-def node(tmp_path, monkeypatch):
-    for name in ("NODE_KEY", "AGENT_TOKEN", "NODE_ROLES"):
-        monkeypatch.delenv(name, raising=False)
+def node(tmp_path, monkeypatch, clean_node_env):
     monkeypatch.setenv("NODE_NAME", "test-node")
-    monkeypatch.setenv("NODE_TEMP_DIR", str(tmp_path / "node-tmp"))
-    monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})
     app = node_app.create_node_app(
         config_dir=str(tmp_path / "config"), roles=["worker"], key=KEY,
         ops={protocol.OP_PREVIEW_FRAMES: _frames_op, "test.slow": _slow_op, "test.watched": _watched_op,
              "test.fills_temp": _fills_temp_op},
     )  # fmt: skip
-    server = make_server("127.0.0.1", 0, app, threaded=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield f"http://127.0.0.1:{server.server_port}", app
-    server.shutdown()
-    thread.join(5)
+    with serve(app) as url:
+        yield url, app
     app.extensions[node_app.EXTENSION].close()
 
 
@@ -234,9 +226,6 @@ class TestRoundTrip:
 class TestAppStop:
     def test_a_stopping_app_stops_the_task_it_runs_on_the_node_at_once(self, node, media):
         from media_preview_generator.nodes import executor
-        from media_preview_generator.nodes.registry import set_registry
-
-        from .executor_fakes import NODE_ID, NODE_NAME, identity_registry
 
         for event in WATCHED.values():
             event.clear()
@@ -252,30 +241,27 @@ class TestAppStop:
 
         worker = threading.Thread(target=work, daemon=True)
         worker.start()
-        try:
-            assert WATCHED["started"].wait(5)
+        assert WATCHED["started"].wait(5)
 
-            # The op starts on the node a moment before the node's answer reaches the worker.
-            deadline = time.monotonic() + 5
-            while True:
-                began = time.monotonic()
-                freed = executor.cancel_running_tasks()
-                took = time.monotonic() - began
-                if freed or time.monotonic() > deadline:
-                    break
-                time.sleep(0.01)
-            assert freed == 1
+        # The op starts on the node a moment before the node's answer reaches the worker.
+        deadline = time.monotonic() + 5
+        while True:
+            began = time.monotonic()
+            freed = executor.cancel_running_tasks()
+            took = time.monotonic() - began
+            if freed or time.monotonic() > deadline:
+                break
+            time.sleep(0.01)
+        assert freed == 1
 
-            # Left alone it runs on to its node's unpolled-task expiry (10 s for this op).
-            assert WATCHED["stopped"].wait(2)
-            assert took <= executor.STOP_DELETE_BUDGET_S + 0.5
-            worker.join(10)
-            # Not queued again for another node, where nothing would free it, and not the file's failure (the app is
-            # stopping): the job stays running and the next start revives it.
-            assert [type(exc) for exc in ended] == [executor.NodeTaskCancelledError]
-            assert executor.cancel_running_tasks() == 0
-        finally:
-            set_registry(None)
+        # Left alone it runs on to its node's unpolled-task expiry (10 s for this op).
+        assert WATCHED["stopped"].wait(2)
+        assert took <= executor.STOP_DELETE_BUDGET_S + 0.5
+        worker.join(10)
+        # Not queued again for another node, where nothing would free it, and not the file's failure (the app is
+        # stopping): the job stays running and the next start revives it.
+        assert [type(exc) for exc in ended] == [executor.NodeTaskCancelledError]
+        assert executor.cancel_running_tasks() == 0
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a 0500 folder")
@@ -302,11 +288,8 @@ class TestATempFolderTheNodeCantWrite:
         media = write_file(os.path.join(os.path.dirname(read_only_temp), "data", "Movie.mkv"), b"0123456789")
         registry = identity_registry(_client(node[0]))
         set_registry(registry)
-        try:
-            with placed_on(Placement(NODE_ID, "NAS")), pytest.raises(NodeUnavailableError) as raised:
-                run_on_node(protocol.OP_PREVIEW_FRAMES, media, {"frames": 1}, gpu=None, cancel_check=None)
-        finally:
-            set_registry(None)
+        with placed_on(Placement(NODE_ID, "NAS")), pytest.raises(NodeUnavailableError) as raised:
+            run_on_node(protocol.OP_PREVIEW_FRAMES, media, {"frames": 1}, gpu=None, cancel_check=None)
 
         assert raised.value.started is False and f"temp folder {read_only_temp}" in str(raised.value)
         assert requeue_for(raised.value).reason == REQUEUE_NODE_NOT_STARTED
@@ -320,11 +303,8 @@ class TestATempFolderThatFillsMidTask:
         media = write_file(str(tmp_path / "data" / "Movie.mkv"), b"0123456789")
         registry = identity_registry(_client(node[0]))
         set_registry(registry)
-        try:
-            with placed_on(Placement(NODE_ID, "NAS")), pytest.raises(NodeUnavailableError) as raised:
-                run_on_node("test.fills_temp", media, {}, gpu=None, cancel_check=None)
-        finally:
-            set_registry(None)
+        with placed_on(Placement(NODE_ID, "NAS")), pytest.raises(NodeUnavailableError) as raised:
+            run_on_node("test.fills_temp", media, {}, gpu=None, cancel_check=None)
 
         assert raised.value.started is False and "temp folder" in str(raised.value) and "is full" in str(raised.value)
         assert requeue_for(raised.value).reason == REQUEUE_NODE_NOT_STARTED
@@ -339,11 +319,8 @@ class TestATempFolderThatFillsMidTask:
         media = write_file(str(tmp_path / "data" / "Movie.mkv"), b"0123456789")
         client = _client(node[0])
         set_registry(identity_registry(client))
-        try:
-            with placed_on(Placement(NODE_ID, "NAS")), pytest.raises(NodeUnavailableError):
-                run_on_node("test.fills_temp", media, {}, gpu=None, cancel_check=None)
-        finally:
-            set_registry(None)
+        with placed_on(Placement(NODE_ID, "NAS")), pytest.raises(NodeUnavailableError):
+            run_on_node("test.fills_temp", media, {}, gpu=None, cancel_check=None)
 
         temp = client.info()["worker"]["temp"]
         assert temp["problem"] == f"The node's temp folder {temp['path']} filled up while working on a file (4 MB free)"
@@ -383,11 +360,8 @@ class TestATempFolderThatFillsMidTask:
                                  ffmpeg_threads=2, log_level="INFO", server_display_name=None)  # fmt: skip
         client = _client(url)
         set_registry(identity_registry(client))
-        try:
-            with placed_on(Placement(NODE_ID, "NAS")), pytest.raises(NodeUnavailableError) as raised:
-                remote_ops.generate_images(media, str(frames), None, None, config)
-        finally:
-            set_registry(None)
+        with placed_on(Placement(NODE_ID, "NAS")), pytest.raises(NodeUnavailableError) as raised:
+            remote_ops.generate_images(media, str(frames), None, None, config)
 
         assert raised.value.started is False and "is full (No space left on device)" in str(raised.value)
         assert requeue_for(raised.value).reason == REQUEUE_NODE_NOT_STARTED
@@ -407,11 +381,8 @@ class TestANodeThatIsStopping:
         media = write_file(str(tmp_path / "data" / "Movie.mkv"), b"0123456789")
         registry = identity_registry(client)
         set_registry(registry)
-        try:
-            with placed_on(Placement(NODE_ID, "NAS")), pytest.raises(NodeUnavailableError) as raised:
-                run_on_node(protocol.OP_PREVIEW_FRAMES, media, {"frames": 1}, gpu=None, cancel_check=None)
-        finally:
-            set_registry(None)
+        with placed_on(Placement(NODE_ID, "NAS")), pytest.raises(NodeUnavailableError) as raised:
+            run_on_node(protocol.OP_PREVIEW_FRAMES, media, {"frames": 1}, gpu=None, cancel_check=None)
 
         assert raised.value.started is False and "is restarting" in str(raised.value)
         assert requeue_for(raised.value).reason == REQUEUE_NODE_NOT_STARTED
@@ -439,14 +410,11 @@ class TestANodeThatIsStopping:
 
         worker = threading.Thread(target=work, daemon=True)
         worker.start()
-        try:
-            assert WATCHED["started"].wait(5)
-            table = app.extensions[node_app.EXTENSION].tasks
-            table.close(wait_s=5)  # what the node's SIGTERM does first
-            table.wait_until_told(timeout_s=5)  # still serving, as the node does before it exits
-            worker.join(10)
-        finally:
-            set_registry(None)
+        assert WATCHED["started"].wait(5)
+        table = app.extensions[node_app.EXTENSION].tasks
+        table.close(wait_s=5)  # what the node's SIGTERM does first
+        table.wait_until_told(timeout_s=5)  # still serving, as the node does before it exits
+        worker.join(10)
 
         assert [type(exc) for exc in ended] == [NodeUnavailableError]
         assert ended[0].started is False and str(ended[0]) == "NAS is restarting"
@@ -460,12 +428,8 @@ class TestANodeRecreatedWithANewKeyMidJob:
     ~72 s, and the card blamed "something else at this app's address" instead of saying the key was refused."""
 
     @pytest.fixture
-    def recreated(self, tmp_path, monkeypatch):
-        for name in ("NODE_KEY", "AGENT_TOKEN", "NODE_ROLES"):
-            monkeypatch.delenv(name, raising=False)
+    def recreated(self, tmp_path, monkeypatch, clean_node_env):
         monkeypatch.setenv("NODE_NAME", "gpu-box")
-        monkeypatch.setenv("NODE_TEMP_DIR", str(tmp_path / "node-tmp"))
-        monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})
         apps = {
             which: node_app.create_node_app(
                 config_dir=str(tmp_path / f"config-{which}"), roles=["worker"], key=key, ops={"test.slow": _slow_op}
@@ -473,13 +437,8 @@ class TestANodeRecreatedWithANewKeyMidJob:
             for which, key in (("old", KEY), ("new", "the-key-the-recreated-node-made"))
         }
         answering = {"app": apps["old"]}
-        server = make_server("127.0.0.1", 0, lambda env, start: answering["app"](env, start), threaded=True)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        yield f"http://127.0.0.1:{server.server_port}", answering, apps
-        set_registry(None)
-        server.shutdown()
-        thread.join(5)
+        with serve(lambda env, start: answering["app"](env, start)) as url:
+            yield url, answering, apps
         for app in apps.values():
             app.extensions[node_app.EXTENSION].close()
 
@@ -532,13 +491,11 @@ class TestAPlexDatabaseNodeSwappedAtItsAddress:
     check of the node and its write: that machine writes nothing into its Plex, and the app checks the node again."""
 
     @pytest.fixture
-    def swapped(self, tmp_path, monkeypatch):
+    def swapped(self, tmp_path, monkeypatch, clean_node_env):
         from media_preview_generator.markers.publishers import plex_db
         from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
         from tests.markers.test_plex_db_publisher import _make_db
 
-        for name in ("NODE_KEY", "AGENT_TOKEN", "NODE_ROLES"):
-            monkeypatch.delenv(name, raising=False)
         # Stands in for Plex holding each database open (the role's lock proof).
         monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
         machines = {}
@@ -549,30 +506,23 @@ class TestAPlexDatabaseNodeSwappedAtItsAddress:
             app = node_app.create_node_app(config_dir=str(tmp_path / f"node-{name}"), roles=["plex_db"], key=KEY)
             machines[name] = (app, folder)
         answering = {"app": machines["a"][0]}
-        server = make_server("127.0.0.1", 0, lambda env, start: answering["app"](env, start), threaded=True)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        url = f"http://127.0.0.1:{server.server_port}"
-
+        with serve(lambda env, start: answering["app"](env, start)) as url:
+            reset_settings_manager()
+            uid_a = machines["a"][0].extensions[node_app.EXTENSION].identity.id
+            get_settings_manager(str(tmp_path / "app")).set(
+                "nodes",
+                [{"id": "n1", "node_uid": uid_a, "name": "Plex box", "url": url, "key": KEY, "enabled": True,
+                  "path_mappings": [], "added_at": "2026-10-15T00:00:00+00:00"}],
+            )  # fmt: skip
+            registry = NodeRegistry(
+                client_factory=lambda record: _client(record["url"], record["key"]),
+                # The server's Plex machine id isn't known: nothing ties a new id to it.
+                served_plex_ids=lambda node_id: [""],
+                attempt_gap_s=0.0,
+            )
+            set_registry(registry)
+            yield answering, machines
         reset_settings_manager()
-        uid_a = machines["a"][0].extensions[node_app.EXTENSION].identity.id
-        get_settings_manager(str(tmp_path / "app")).set(
-            "nodes",
-            [{"id": "n1", "node_uid": uid_a, "name": "Plex box", "url": url, "key": KEY, "enabled": True,
-              "path_mappings": [], "added_at": "2026-10-15T00:00:00+00:00"}],
-        )  # fmt: skip
-        registry = NodeRegistry(
-            client_factory=lambda record: _client(record["url"], record["key"]),
-            # The server's Plex machine id isn't known: nothing ties a new id to it.
-            served_plex_ids=lambda node_id: [""],
-            attempt_gap_s=0.0,
-        )
-        set_registry(registry)
-        yield answering, machines
-        set_registry(None)
-        reset_settings_manager()
-        server.shutdown()
-        thread.join(5)
         for app, _folder in machines.values():
             app.extensions[node_app.EXTENSION].close()
 

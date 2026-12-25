@@ -17,19 +17,12 @@ import media_preview_generator.nodes.server as server_package
 from media_preview_generator import __version__
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.server import app as node_app
-from media_preview_generator.nodes.server import info
 
 KEY = "test-key-123"
 HEADERS = {"Authorization": f"Bearer {KEY}", protocol.PROTOCOL_HEADER: "1"}
 
 
-@pytest.fixture(autouse=True)
-def _node_env(tmp_path, monkeypatch):
-    for name in ("NODE_KEY", "AGENT_TOKEN", "NODE_NAME", "NODE_ROLES", "NODE_IMAGE_ROLES", "PLEX_CONFIG_DIR"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
-    monkeypatch.setenv("NODE_TEMP_DIR", str(tmp_path / "node-tmp"))
-    monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})
+pytestmark = pytest.mark.usefixtures("clean_node_env")
 
 
 @pytest.fixture
@@ -64,6 +57,21 @@ def _wait_done(client, task_id: str) -> dict:
             return body
         time.sleep(0.01)
     raise AssertionError("task never finished")
+
+
+def _fake_plex_db(
+    monkeypatch, *, calls: list | None = None, agent_block: dict | None = None, info_block: dict | None = None
+) -> None:
+    """Stand a fake Plex database role in for the real module. ``calls`` collects what it was registered with."""
+    fake = types.ModuleType("media_preview_generator.nodes.server.plex_db")
+    fake.register_plex_db = lambda app, **kwargs: None if calls is None else calls.append(kwargs)
+    fake.agent_block = lambda: agent_block or {}
+    if info_block is not None:
+        fake.info_block = lambda: info_block
+    monkeypatch.setitem(sys.modules, fake.__name__, fake)
+    # `from . import plex_db` reads the package attribute first once the real module has been imported.
+    monkeypatch.setattr(server_package, "plex_db", fake, raising=False)
+    monkeypatch.setenv("PLEX_CONFIG_DIR", "/plex")
 
 
 class TestAuth:
@@ -472,15 +480,13 @@ class TestRoles:
             make_app(roles=["plex_db"])
 
     def test_plex_db_role_registers_and_carries_the_agent_block(self, make_app, monkeypatch, tmp_path):
-        calls = []
-        fake = types.ModuleType("media_preview_generator.nodes.server.plex_db")
-        fake.register_plex_db = lambda app, **kwargs: calls.append(kwargs)
-        fake.agent_block = lambda: {"version": "1.1.2", "protocols": [1], "capabilities": []}
-        fake.info_block = lambda: {"config_dir": "/plex", "db_present": True, "machine_identifier": "abc"}
-        monkeypatch.setitem(sys.modules, fake.__name__, fake)
-        # `from . import plex_db` reads the package attribute first once the real module has been imported.
-        monkeypatch.setattr(server_package, "plex_db", fake, raising=False)
-        monkeypatch.setenv("PLEX_CONFIG_DIR", "/plex")
+        calls: list = []
+        _fake_plex_db(
+            monkeypatch,
+            calls=calls,
+            agent_block={"version": "1.1.2", "protocols": [1], "capabilities": []},
+            info_block={"config_dir": "/plex", "db_present": True, "machine_identifier": "abc"},
+        )
 
         client = make_app(roles=["plex_db"]).test_client()
         health = client.get("/v1/health").get_json()
@@ -493,25 +499,14 @@ class TestRoles:
         assert "worker" not in body
 
     def test_plex_db_only_node_has_no_worker_routes_to_run(self, make_app, monkeypatch):
-        fake = types.ModuleType("media_preview_generator.nodes.server.plex_db")
-        fake.register_plex_db = lambda app, **kwargs: None
-        fake.agent_block = lambda: {}
-        monkeypatch.setitem(sys.modules, fake.__name__, fake)
-        # `from . import plex_db` reads the package attribute first once the real module has been imported.
-        monkeypatch.setattr(server_package, "plex_db", fake, raising=False)
-        monkeypatch.setenv("PLEX_CONFIG_DIR", "/plex")
+        _fake_plex_db(monkeypatch)
         client = make_app(roles=["plex_db"]).test_client()
 
         assert client.post("/v1/gpus/rescan", headers=HEADERS).status_code == 400
         assert client.post("/v1/tasks", headers=HEADERS, json={"op": "preview.frames", "path": "/a"}).status_code == 400
 
     def test_plex_db_only_node_lists_no_folders(self, make_app, monkeypatch, tmp_path):
-        fake = types.ModuleType("media_preview_generator.nodes.server.plex_db")
-        fake.register_plex_db = lambda app, **kwargs: None
-        fake.agent_block = lambda: {}
-        monkeypatch.setitem(sys.modules, fake.__name__, fake)
-        monkeypatch.setattr(server_package, "plex_db", fake, raising=False)
-        monkeypatch.setenv("PLEX_CONFIG_DIR", "/plex")
+        _fake_plex_db(monkeypatch)
         private = tmp_path / "Users" / "steve" / "Documents"
         private.mkdir(parents=True)
         (private / "passwords.kdbx").write_bytes(b"secret")
@@ -589,16 +584,6 @@ print(len(wanted) > 10, missing, errors)
 
         assert done.returncode == 0, done.stderr
         assert done.stdout.strip().splitlines()[-1] == "True [] []"
-
-
-def _fake_plex_db(monkeypatch) -> None:
-    fake = types.ModuleType("media_preview_generator.nodes.server.plex_db")
-    fake.register_plex_db = lambda app, **kwargs: None
-    fake.agent_block = lambda: {}
-    monkeypatch.setitem(sys.modules, fake.__name__, fake)
-    # `from . import plex_db` reads the package attribute first once the real module has been imported.
-    monkeypatch.setattr(server_package, "plex_db", fake, raising=False)
-    monkeypatch.setenv("PLEX_CONFIG_DIR", "/plex")
 
 
 def _no_system_temp(monkeypatch) -> None:

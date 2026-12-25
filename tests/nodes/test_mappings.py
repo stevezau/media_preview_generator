@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
 import unicodedata
 
 import pytest
@@ -12,7 +14,6 @@ from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes import registry as reg
 from media_preview_generator.nodes.protocol import PathMapping, map_app_path
 from media_preview_generator.nodes.server import app as node_app
-from media_preview_generator.nodes.server import info
 from media_preview_generator.nodes.settings import MAX_MAPPINGS
 
 NODE_KEY = "test-access-key"
@@ -78,11 +79,33 @@ class RealNode:
 
 
 @pytest.fixture
-def real_node(tmp_path, monkeypatch):
-    for name in ("NODE_KEY", "AGENT_TOKEN", "NODE_NAME", "NODE_ROLES", "PLEX_CONFIG_DIR"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("NODE_TEMP_DIR", str(tmp_path / "node-tmp"))
-    monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})
+def stall(monkeypatch):
+    """``stall(folder, budget_s=None)``: reading ``folder`` blocks until the test ends, as on a dead NFS mount.
+    Returns the folders read; ``budget_s`` replaces Test access's time budget."""
+    release = threading.Event()
+    real_scandir = os.scandir
+
+    def make(folder, budget_s: float | None = None) -> list[str]:
+        read: list[str] = []
+
+        def scandir(path):
+            read.append(os.fspath(path))
+            if os.fspath(path) == str(folder):
+                release.wait(30)
+            return real_scandir(path)
+
+        monkeypatch.setattr(nm.os, "scandir", scandir)
+        if budget_s is not None:
+            monkeypatch.setattr(nm, "SAMPLE_BUDGET_S", budget_s)
+        return read
+
+    yield make
+    # Before monkeypatch undoes the stub (this fixture depends on it, so it is torn down first).
+    release.set()
+
+
+@pytest.fixture
+def real_node(tmp_path, clean_node_env):
     app = node_app.create_node_app(config_dir=str(tmp_path / "node-config"), roles=["worker"], key=NODE_KEY, ops={})
     yield RealNode(app)
     app.extensions[node_app.EXTENSION].close()
@@ -428,6 +451,40 @@ class TestRunTestAccess:
         assert movies["ok"] is False
         assert {os.path.basename(f["path"])[0] for f in movies["files"]} == {"A", "B"}
 
+    def test_more_inner_rows_than_the_sample_limit_are_all_tested(self, tmp_path):
+        disks = [f"disk{n}" for n in range(nm.SAMPLES_PER_ROOT + 1)]
+        for disk in disks:
+            _video(tmp_path / "media" / "Movies" / disk / f"{disk}.mkv")
+        servers = [_server(tmp_path, [{"id": "1", "name": "Movies", "remote_paths": ["/plexmedia/Movies"]}])]
+        rows = [PathMapping(str(tmp_path / "media" / "Movies" / disk), f"/mnt/{disk}") for disk in disks]
+        client = FakeClient(visible=lambda p: f"/{disks[-1]}/" not in p)
+
+        (movies,) = nm.run_test_access(client, rows, servers)["libraries"]
+
+        assert (movies["checked"], movies["ok"]) == (len(disks), False)
+
+    def test_a_file_that_differs_under_a_row_another_library_passes_through_gets_no_reason(self, tmp_path, real_node):
+        app, node = tmp_path / "media", tmp_path / "node"
+        for folder in (app, node):
+            _video(folder / "movies" / "a.mkv", b"x" * 10)
+        _video(app / "tv" / "s01e01.mkv", b"x" * 10)
+        _video(node / "tv" / "s01e01.mkv", b"x" * 20)
+        servers = [
+            _server(
+                tmp_path,
+                [
+                    {"id": "1", "name": "Movies", "remote_paths": ["/plexmedia/movies"]},
+                    {"id": "2", "name": "TV", "remote_paths": ["/plexmedia/tv"]},
+                ],
+            )
+        ]
+
+        movies, tv = nm.run_test_access(real_node, [PathMapping(str(app), str(node))], servers)["libraries"]
+
+        assert (movies["ok"], tv["ok"]) == (True, False)
+        assert tv["files"][0]["kind"] != protocol.NOT_VISIBLE_MISSING
+        assert (tv["suggestion"], tv["error"]) == (None, None)
+
     def test_an_inner_row_this_app_cant_open_fails_the_library(self, tmp_path):
         _video(tmp_path / "media" / "Movies" / "A" / "a.mkv")
         servers = [_server(tmp_path, [{"id": "1", "name": "Movies", "remote_paths": ["/plexmedia/Movies"]}])]
@@ -647,28 +704,12 @@ class TestQuickAccessCheck:
         servers = self._media(tmp_path)
         assert nm.quick_access_check(FakeClient(visible=lambda p: False), self.ROWS, servers) is False
 
-    def test_a_folder_that_hangs_fails_it_within_the_budget(self, tmp_path, monkeypatch):
-        import threading
-        import time
-
+    def test_a_folder_that_hangs_fails_it_within_the_budget(self, tmp_path, stall):
         servers = self._media(tmp_path)
-        stalled = tmp_path / "media" / "Open Films"
-        release = threading.Event()
-        real_scandir = os.scandir
-
-        def scandir(path):
-            if os.fspath(path) == str(stalled):
-                release.wait(30)  # stands in for a read stuck on a dead NFS server
-            return real_scandir(path)
-
-        monkeypatch.setattr(nm.os, "scandir", scandir)
-        monkeypatch.setattr(nm, "SAMPLE_BUDGET_S", 0.5)
+        stall(tmp_path / "media" / "Open Films", 0.5)
         client = FakeClient()
         started = time.monotonic()
-        try:
-            passed = nm.quick_access_check(client, self.ROWS, servers)
-        finally:
-            release.set()
+        passed = nm.quick_access_check(client, self.ROWS, servers)
         assert time.monotonic() - started < 5
         assert passed is False
         assert client.requests == []
@@ -725,26 +766,18 @@ def test_default_mappings_leave_out_folders_this_app_cant_open(tmp_path):
     assert nm.default_mappings_for(servers) == [{"app_prefix": movies, "node_prefix": movies}]
 
 
-def test_default_mappings_keep_a_folder_whose_read_hangs(tmp_path, monkeypatch):
-    import threading
-
+def test_default_mappings_keep_a_folder_whose_read_hangs(tmp_path, stall):
     servers = [_server(tmp_path, [{"id": "1", "name": "TV", "remote_paths": ["/plexmedia/TV"]}])]
-    release = threading.Event()
-    monkeypatch.setattr(nm.os, "scandir", lambda path: release.wait(5))
-    try:
-        tv = str(tmp_path / "media" / "TV")
-        assert nm.default_mappings_for(servers, budget_s=0.2) == [{"app_prefix": tv, "node_prefix": tv}]
-    finally:
-        release.set()
+    tv = str(tmp_path / "media" / "TV")
+    os.makedirs(tv)
+    stall(tv)
+    assert nm.default_mappings_for(servers, budget_s=0.2) == [{"app_prefix": tv, "node_prefix": tv}]
 
 
 class TestAStalledMount:
     """A directory read on a stalled network mount blocks in the kernel; Test access answers anyway."""
 
-    def test_a_library_that_hangs_times_out_and_the_others_are_still_checked(self, tmp_path, monkeypatch):
-        import threading
-        import time
-
+    def test_a_library_that_hangs_times_out_and_the_others_are_still_checked(self, tmp_path, stall):
         _video(tmp_path / "media" / "Movies" / "a.mkv")
         stalled = tmp_path / "media" / "TV"
         stalled.mkdir(parents=True)
@@ -757,32 +790,19 @@ class TestAStalledMount:
                 ],
             )
         ]
-        release = threading.Event()
-        real_scandir = os.scandir
-
-        def scandir(path):
-            if os.fspath(path) == str(stalled):
-                release.wait(30)  # stands in for a read stuck on a dead NFS server
-            return real_scandir(path)
-
-        monkeypatch.setattr(nm.os, "scandir", scandir)
-        monkeypatch.setattr(nm, "SAMPLE_BUDGET_S", 0.5)
+        # Long enough to read the healthy folder on a busy host.
+        stall(stalled, 2.0)
         client = FakeClient()
         started = time.monotonic()
-        try:
-            result = nm.run_test_access(client, [PathMapping(str(tmp_path / "media"), "/mnt/media")], servers)
-        finally:
-            release.set()
+        result = nm.run_test_access(client, [PathMapping(str(tmp_path / "media"), "/mnt/media")], servers)
         assert time.monotonic() - started < 5
         movies, tv = result["libraries"]
         assert (movies["checked"], movies["ok"], movies["error"]) == (1, True, None)
         assert (tv["checked"], tv["ok"]) == (0, False)
-        assert tv["error"] == f"Timed out reading {stalled} (no answer within 0.5 s)"
+        assert tv["error"] == f"Timed out reading {stalled} (no answer within 2 s)"
         assert [f["path"] for f in client.requests[0][1]] == [str(tmp_path / "media" / "Movies" / "a.mkv")]
 
     def test_a_walk_still_going_at_the_deadline_stops_between_reads(self, tmp_path):
-        import time
-
         _video(tmp_path / "lib" / "a" / "x.mkv")
         sampling = nm._Sampling()
         nm._sample_into(sampling, str(tmp_path / "lib"), limit=3, walk_limit=500, deadline=time.monotonic() - 1)
@@ -819,35 +839,21 @@ class TestInnerRowsOneRule:
             ("both_fine", reg.ACCESS_OK, None),
             ("all_unreadable", reg.ACCESS_UNREADABLE, "This app can't open {A}"),
             ("one_of_two_unreadable", reg.ACCESS_UNREADABLE, "This app can't open {B}"),
-            ("one_timed_out", reg.ACCESS_UNREADABLE, "Timed out reading {B} (no answer within 0.5 s)"),
+            ("one_timed_out", reg.ACCESS_UNREADABLE, "Timed out reading {B} (no answer within 2 s)"),
             ("one_the_node_cant_see", reg.ACCESS_FAILED, None),
         ],
     )
-    def test_both_checks_agree(self, tmp_path, monkeypatch, case, outcome, error):
-        import threading
-
+    def test_both_checks_agree(self, tmp_path, stall, case, outcome, error):
         servers, rows, movies = self._setup(tmp_path)
         if case != "all_unreadable":
             _video(movies / "A" / "a.mkv")
         if case in ("both_fine", "one_the_node_cant_see", "one_timed_out"):
             _video(movies / "B" / "b.mkv")
         visible = (lambda p: "/B/" not in p) if case == "one_the_node_cant_see" else (lambda p: True)
-        release = threading.Event()
         if case == "one_timed_out":
-            real_scandir = os.scandir
-
-            def scandir(path):
-                if os.fspath(path) == str(movies / "B"):
-                    release.wait(30)  # stands in for a read stuck on a dead NFS server
-                return real_scandir(path)
-
-            monkeypatch.setattr(nm.os, "scandir", scandir)
-            monkeypatch.setattr(nm, "SAMPLE_BUDGET_S", 0.5)
-        try:
-            result = nm.run_test_access(FakeClient(visible=visible), rows, servers)
-            quick = nm.quick_access_check(FakeClient(visible=visible), rows, servers)
-        finally:
-            release.set()
+            stall(movies / "B", 2.0)
+        result = nm.run_test_access(FakeClient(visible=visible), rows, servers)
+        quick = nm.quick_access_check(FakeClient(visible=visible), rows, servers)
 
         library = next(lib for lib in result["libraries"] if lib["library"] == "Movies")
         passes = outcome == reg.ACCESS_OK
@@ -876,30 +882,14 @@ class TestInnerRowsOneRule:
         assert reg.access_passed(result) is False
         assert nm.quick_access_check(FakeClient(), rows, [server]) is False
 
-    def test_the_library_folder_itself_is_not_read(self, tmp_path, monkeypatch):
-        import threading
-        import time
-
+    def test_the_library_folder_itself_is_not_read(self, tmp_path, stall):
         servers, rows, movies = self._setup(tmp_path)
         for disk in ("A", "B"):
             _video(movies / disk / f"{disk}.mkv")
-        release = threading.Event()
-        real_scandir = os.scandir
-        read: list[str] = []
-
-        def scandir(path):
-            read.append(os.fspath(path))
-            if os.fspath(path) == str(movies):
-                release.wait(30)  # a stalled library root would hold Test access for the whole budget
-            return real_scandir(path)
-
-        monkeypatch.setattr(nm.os, "scandir", scandir)
-        monkeypatch.setattr(nm, "SAMPLE_BUDGET_S", 3.0)
+        # A stalled library root would hold Test access for the whole budget.
+        read = stall(movies, 3.0)
         started = time.monotonic()
-        try:
-            result = nm.run_test_access(FakeClient(), rows, servers)
-        finally:
-            release.set()
+        result = nm.run_test_access(FakeClient(), rows, servers)
 
         assert time.monotonic() - started < 2
         assert str(movies) not in read
@@ -933,12 +923,16 @@ class TestFilesVisible:
         assert nm.files_visible(client, self.ROWS, [str(tmp_path / "replaced-old-name.mkv")]) is True
         assert client.requests == []
 
-    def test_a_node_that_doesnt_answer_fails_it(self, tmp_path):
-        path = tmp_path / "a.mkv"
-        path.write_bytes(b"x")
+    @pytest.mark.parametrize("check", ["files_visible", "quick_access_check"])
+    def test_a_node_that_doesnt_answer_fails_it(self, tmp_path, check):
+        path = _video(tmp_path / "media" / "Movies" / "a.mkv")
+        servers = [_server(tmp_path, [{"id": "1", "name": "Movies", "remote_paths": ["/plexmedia/Movies"]}])]
 
         class Gone:
             def access_check(self, mappings, files):
                 raise reg.NodeUnreachableError("gone")
 
-        assert nm.files_visible(Gone(), self.ROWS, [str(path)]) is False
+        if check == "files_visible":
+            assert nm.files_visible(Gone(), self.ROWS, [str(path)]) is False
+        else:
+            assert nm.quick_access_check(Gone(), self.ROWS, servers) is False
