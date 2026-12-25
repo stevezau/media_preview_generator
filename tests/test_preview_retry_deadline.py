@@ -155,3 +155,100 @@ def test_retry_countdown_preserves_cancel_fire_now_and_global_pause(app, monkeyp
         assert entry.status is JobStatus.CANCELLED
     assert entry.config["scheduled_at"] == (NOW + timedelta(seconds=6)).isoformat()
     assert not settings.processing_paused
+
+
+def _waiting_chain(manager, scheduled_at: datetime):
+    """A chain head counting down to ``scheduled_at``, and its hidden retry job."""
+    head = manager.create_job(library_name="Movies", config={})
+    manager.upsert_retry_chain_job(
+        attempt=1,
+        max_attempts=3,
+        next_run_at=scheduled_at.isoformat(),
+        wait_seconds=6,
+        outcome="scheduled",
+        originating_job_id=head.id,
+    )
+    child = manager.create_job(
+        config={
+            "is_retry": True,
+            "parent_job_id": head.id,
+            "retry_attempt": 1,
+            "max_retries": 3,
+            "scheduled_at": scheduled_at.isoformat(),
+        }
+    )
+    return head, child
+
+
+def test_a_pause_that_moves_the_retry_moves_the_visible_jobs_countdown(app, monkeypatch):  # noqa: F811
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    manager = get_job_manager()
+    settings = get_settings_manager()
+    head, entry = _waiting_chain(manager, NOW + timedelta(seconds=6))
+    clock = [NOW]
+    head_etas = []
+    test_thread = threading.get_ident()
+    actual_sleep = time.sleep
+
+    class Ticking(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0] if tz else clock[0].replace(tzinfo=None)
+
+    def sleep(seconds):
+        if threading.get_ident() != test_thread or seconds < 0.5:
+            return actual_sleep(seconds)
+        clock[0] += timedelta(seconds=seconds)
+        head_etas.append(head.progress.retry_eta)
+        if len(head_etas) == 1:
+            settings.processing_paused = True
+        elif len(head_etas) == 5:  # four half-second polls while paused
+            settings.processing_paused = False
+
+    monkeypatch.setattr(job_runner, "datetime", Ticking)
+    with (
+        app.app_context(),
+        patch("time.sleep", side_effect=sleep),
+        patch("media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}),
+    ):
+        job_runner._start_job_async(entry.id, entry.config)
+
+    assert head_etas[-1] == (NOW + timedelta(seconds=8)).isoformat()
+    assert head_etas[-1] == entry.config["scheduled_at"]
+
+
+def test_a_due_retry_waiting_to_start_says_so_on_the_visible_job(app, monkeypatch):  # noqa: F811
+    from media_preview_generator.web.job_gate import format_wait_message, get_job_gate
+    from media_preview_generator.web.jobs import JobStatus
+
+    manager = get_job_manager()
+    head, entry = _waiting_chain(manager, NOW - timedelta(seconds=1))
+    gate = get_job_gate()
+    acquire = gate.acquire
+    seen = []
+    queued = []
+    upsert = manager.upsert_retry_chain_job
+
+    def spy(**kwargs):
+        if kwargs["outcome"] == "queued_for_slot":
+            queued.append(kwargs["originating_job_id"])
+        return upsert(**kwargs)
+
+    def busy_then_free(**kwargs):
+        kwargs["on_wait"](2)
+        kwargs["on_wait"](2)
+        seen.append((head.status, head.progress.current_item, head.progress.retry_eta))
+        return acquire(**kwargs)
+
+    monkeypatch.setattr(job_runner, "datetime", FrozenDateTime)
+    monkeypatch.setattr(manager, "upsert_retry_chain_job", spy)
+    monkeypatch.setattr(gate, "acquire", busy_then_free)
+    with (
+        app.app_context(),
+        patch("media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}),
+    ):
+        job_runner._start_job_async(entry.id, entry.config)
+
+    assert seen == [(JobStatus.PENDING, format_wait_message(2), None)]
+    assert queued == [head.id]

@@ -1279,6 +1279,12 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
 
             _retry_cancelled = False
             run_job_config = job_manager.get_job(job_id)
+            # A retry job is hidden: what the user sees is its chain's head, which has to follow this wait.
+            retry_head_id = (
+                run_job_config.config.get("parent_job_id")
+                if run_job_config and run_job_config.config.get("is_retry")
+                else None
+            )
             if run_job_config and run_job_config.config.get("is_retry") and not parked_reference:
                 import time as _time
 
@@ -1344,6 +1350,8 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         retry_eta = retry_due.isoformat()
                         job_manager.merge_job_config(job_id, {"scheduled_at": retry_eta})
                         job_manager.update_progress(job_id, retry_eta=retry_eta)
+                        if retry_head_id:
+                            job_manager.update_progress(retry_head_id, retry_eta=retry_eta)
                     sleep_chunk = min(2, delay_sec - elapsed)
                     _time.sleep(sleep_chunk)
                     elapsed += sleep_chunk
@@ -1387,7 +1395,10 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     # job to CANCELLED without ever consuming a slot.
                     from ..job_gate import get_job_gate
 
+                    head_shows: int | None = None
+
                     def _on_wait(active: int) -> None:
+                        nonlocal head_shows
                         # Fires on every 1s poll tick while waiting.
                         # Safe to take job_manager._lock here — the gate
                         # releases its Condition during wait(), and no
@@ -1395,6 +1406,27 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         job_manager.update_progress(job_id, current_item=format_wait_message(active))
                         # A restart ages a job waiting here by the downtime only (JobManager.requeue_interrupted_jobs).
                         job_manager.note_slot_wait(job_id)
+                        # Each chain state is saved and announced, so only a changed count is worth one.
+                        if retry_head_id and head_shows != active:
+                            head_shows = active
+                            try:
+                                job_manager.upsert_retry_chain_job(
+                                    attempt=int(job.config.get("retry_attempt") or 0),
+                                    max_attempts=int(job.config.get("max_retries") or 0),
+                                    next_run_at=None,
+                                    wait_seconds=None,
+                                    outcome="queued_for_slot",
+                                    originating_job_id=retry_head_id,
+                                    wait_active=active,
+                                )
+                            except Exception as exc:
+                                # As the other chain states: the retry still runs, its row just doesn't show this.
+                                logger.warning(
+                                    "upsert_retry_chain_job(queued_for_slot) failed for parent {}: {}: {}",
+                                    retry_head_id,
+                                    type(exc).__name__,
+                                    exc,
+                                )
 
                     from ...jobs.group_runtime import admission_options, runtime_capacity, wait_for_capacity
 
