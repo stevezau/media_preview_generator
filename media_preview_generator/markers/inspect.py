@@ -30,6 +30,7 @@ from .ownership import allowed_matches, owning_servers
 from .publishers.base import Capability, versions_agree
 from .publishers.emby import credits_note, native_credits_supported
 from .publishers.factory import publisher_for
+from .publishers.plex_db import shown_by_plex
 from .settings import ServerMarkersSettings, get_global_settings, is_sports_library, load_server
 from .sources.server_markers import SAME_CUT_MS, read_server_markers
 from .store import DecisionRow, EvidenceRow, FileRecord, MarkerStore, PublishStateRow
@@ -880,8 +881,11 @@ def _server_row(
     use_ours = rec is not None and store.is_use_ours(rec.id)
     # ``markers`` are the stored ones: the publish basis below was recorded for all of them. The types read as left to
     # the servers' own markers (``_left_to_servers``) are taken out after it.
+    decided = [m for spans in markers.values() for m in spans]
+    if cfg.type is ServerType.PLEX:
+        decided = shown_by_plex(decided)  # as ``PlexMarkerPublisher.project`` makes them for the job
     stored = sorted(
-        (m for spans in markers.values() for m in spans if m.type.value in can_show),
+        (m for m in decided if m.type.value in can_show),
         key=lambda m: (m.start_ms, m.type.value),
     )
     wanted = [m for m in stored if m.type not in left_to_servers]

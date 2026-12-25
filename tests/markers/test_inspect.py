@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import threading
 import time
@@ -1208,6 +1209,21 @@ def test_plex_times_of_ours_within_the_version_tolerance_read_by_the_items_versi
     row = _row(inspect.item_payload(PATH, registry=registry, store=store), "plex")
 
     assert (row["plan"], row["version_count"]) == (plan, versions)
+
+
+def test_plex_credits_typed_before_plex_can_show_them_read_as_published(store, factory):
+    # Plex shows no credits in its first 2 s: the job publishes from 2 s, and the page must compare with that.
+    typed = Marker(T.CREDITS, 0, DURATION, ("user",), locked=True)
+    shown = dataclasses.replace(typed, start_ms=2_000)
+    rec = _known_file(store, {T.INTRO: _none(T.INTRO), T.CREDITS: _decided(typed)})
+    store.save_user_markers(rec.id, [typed], settings_fingerprint="fp")
+    _published(store, rec, "plex", "rk-1", [shown], basis_for=[shown])
+    registry = _registry(server_config("plex", ServerType.PLEX))
+    registry.get("plex").get_markers.return_value = _plex_rows(shown)
+
+    row = _row(inspect.item_payload(PATH, registry=registry, store=store), "plex")
+
+    assert row["plan"] == "up_to_date"
 
 
 def test_plex_own_marker_of_a_type_we_did_not_decide_is_left_out_of_the_comparison(store, factory):
