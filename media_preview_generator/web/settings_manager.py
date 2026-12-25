@@ -6,6 +6,7 @@ configuration.  Migration/upgrade logic lives in ``upgrade.py``.
 """
 
 import copy
+import json
 import os
 import threading
 import uuid
@@ -313,6 +314,8 @@ class SettingsManager:
                     self.settings_file,
                 )
             return
+        if self._file_already_holds_these_settings():
+            return
         try:
             from ..utils import atomic_json_save_with_backup
 
@@ -325,6 +328,17 @@ class SettingsManager:
                 self.settings_file,
             )
             raise
+
+    def _file_already_holds_these_settings(self) -> bool:
+        """True when writing would only repeat the file, and push a real restore point out of the backups.
+
+        Compared with the file, not with memory: the file may have been replaced since it was loaded.
+        """
+        try:
+            on_disk = self.settings_file.read_bytes()
+        except OSError:
+            return False
+        return on_disk == json.dumps(self._settings, indent=2).encode("utf-8")
 
     def _load_setup_state(self) -> None:
         """Load setup wizard state from file."""

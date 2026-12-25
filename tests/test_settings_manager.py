@@ -1107,3 +1107,31 @@ def test_a_cache_that_fails_to_clear_is_not_reported_as_an_unsaved_setting(tmp_p
 
     assert json.loads((tmp_path / "settings.json").read_text()) == {"kept": 2}
     assert sm.get("kept") == 2
+
+
+def test_a_save_that_changes_nothing_writes_no_file_or_backup(tmp_path):
+    from media_preview_generator.utils import timestamped_backups
+    from media_preview_generator.web.settings_manager import SettingsManager
+
+    sm = SettingsManager(str(tmp_path))
+    sm.set("cpu_threads", 2)
+    path = Path(sm.settings_file)
+    mtime_ns, backups = path.stat().st_mtime_ns, timestamped_backups(str(path))
+
+    sm.update({"cpu_threads": 2})
+
+    assert path.stat().st_mtime_ns == mtime_ns
+    assert timestamped_backups(str(path)) == backups
+
+
+def test_a_value_memory_already_holds_is_written_when_the_file_differs(tmp_path):
+    from media_preview_generator.web.settings_manager import SettingsManager
+
+    sm = SettingsManager(str(tmp_path))
+    sm.set("cpu_threads", 2)
+    path = Path(sm.settings_file)
+    path.write_text(json.dumps({"cpu_threads": 7}))
+
+    sm.set("cpu_threads", 2)
+
+    assert json.loads(path.read_text())["cpu_threads"] == 2
