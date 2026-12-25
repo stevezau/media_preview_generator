@@ -1,5 +1,6 @@
 """Background Plex notification capacity, coalescing and Analyze API contracts."""
 
+from contextlib import contextmanager
 from datetime import datetime
 from threading import Event
 from types import SimpleNamespace
@@ -584,9 +585,24 @@ class TestHeldWhileScheduledJobsWait:
         assert held.entries("plex") == []
 
     def test_free_slots_counts_what_is_still_waiting(self):
-        queue = PlexRefreshQueue(capacity=3)
-        assert queue.free_slots() == 3
-        queue.close()
+        started, release = Event(), Event()
+        server = SimpleNamespace(
+            id="plex", name="Plex", refresh_preview_metadata=lambda *_a: started.set() or release.wait(2)
+        )
+        queue = PlexRefreshQueue(capacity=3, idle_seconds=0.05)
+        try:
+            assert queue.enqueue(server, "/media/a.mkv", None)
+            assert started.wait(2)
+            assert queue.enqueue(server, "/media/b.mkv", None)
+            assert queue.enqueue(server, "/media/c.mkv", None)
+            # The file being sent takes no slot; the two waiting behind it do.
+            assert queue.free_slots() == 1
+            release.set()
+            _join_worker(queue)
+            assert queue.free_slots() == 3
+        finally:
+            release.set()
+            queue.close()
 
 
 def test_the_job_log_says_when_scheduled_jobs_make_plex_wait(monkeypatch):
@@ -607,23 +623,23 @@ def test_the_job_log_says_when_scheduled_jobs_make_plex_wait(monkeypatch):
     try:
         monkeypatch.setattr(multi_server, "cached_settings", lambda _id: settings)
         monkeypatch.setattr(multi_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 12)))
-        multi_server._log_held_refresh(server, "/media/Film/Film.mkv", "1")
+        assert multi_server._log_held_refresh(server, "/media/Film/Film.mkv", "1") is True
         assert len(messages) == 1
         assert "Film.mkv: Plex runs intro markers and loudness analysis as a scheduled task" in messages[0]
         assert "(2:00 to 5:00)" in messages[0]
 
         messages.clear()
         monkeypatch.setattr(multi_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 3)))
-        multi_server._log_held_refresh(server, "/media/Film/Film.mkv", "1")
+        assert multi_server._log_held_refresh(server, "/media/Film/Film.mkv", "1") is False
         monkeypatch.setattr(multi_server, "cached_settings", lambda _id: None)
-        multi_server._log_held_refresh(server, "/media/Film/Film.mkv", "1")
+        assert multi_server._log_held_refresh(server, "/media/Film/Film.mkv", "1") is False
         assert messages == []
 
         # Chapter thumbnails never hold, so the log must not say the preview waits.
         monkeypatch.setattr(multi_server, "cached_settings", lambda _id: settings)
         monkeypatch.setattr(multi_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 12)))
         chapters = SimpleNamespace(id="plex-1", server_config=SimpleNamespace(output={"chapter_thumbnails": True}))
-        multi_server._log_held_refresh(chapters, "/media/Film/Film.mkv", "1")
+        assert multi_server._log_held_refresh(chapters, "/media/Film/Film.mkv", "1") is False
         assert messages == []
     finally:
         logger.remove(sink)
@@ -645,10 +661,11 @@ def test_the_job_log_never_says_a_photo_library_waits(monkeypatch, library_id, l
     sink = logger.add(lambda m: messages.append(str(m)), level="INFO")
     try:
         server = SimpleNamespace(id="plex-1", server_config=SimpleNamespace(output={}))
-        multi_server._log_held_refresh(server, "/photos/a.mp4", library_id)
+        held = multi_server._log_held_refresh(server, "/photos/a.mp4", library_id)
     finally:
         logger.remove(sink)
     assert len(messages) == logged
+    assert held is bool(logged)
 
 
 def _drain(outcomes, *, waiting):
@@ -673,9 +690,7 @@ def _drain(outcomes, *, waiting):
     queue = PlexRefreshQueue(idle_seconds=0.05, on_drained=refill)
     try:
         assert queue.enqueue(server, "/media/first.mkv", None)
-        worker = queue._worker
-        worker.join(3)
-        assert not worker.is_alive()
+        _join_worker(queue)
     finally:
         queue.close()
     return refills, asked
@@ -757,23 +772,36 @@ def test_the_apps_queue_sends_the_held_list_when_it_drains():
     assert plex_refresh._queue._on_drained is plex_held_rereads.send_due_rereads
 
 
+@contextmanager
+def _queue_sending_b_with_two_waiting():
+    """A queue whose worker is busy sending ``plex``'s ``/b``, with ``/a`` and another server's ``/c`` behind it."""
+    started, release = Event(), Event()
+    server = SimpleNamespace(
+        id="plex", name="Plex", refresh_preview_metadata=lambda *_a: started.set() or release.wait(2)
+    )
+    other = SimpleNamespace(id="other", name="Other", refresh_preview_metadata=MagicMock(return_value=True))
+    queue = PlexRefreshQueue(idle_seconds=0.05)
+    try:
+        assert queue.enqueue(server, "/b", None)
+        assert started.wait(2)
+        assert queue.enqueue(server, "/a", None)
+        assert queue.enqueue(other, "/c", None)
+        yield queue
+    finally:
+        release.set()
+        queue.close()
+
+
 def test_queued_paths_are_one_servers_pending_and_inflight_files():
-    queue = PlexRefreshQueue()
-    queue._pending[("plex", "/a")] = object()
-    queue._inflight.add(("plex", "/b"))
-    queue._inflight.add(("other", "/c"))
-    assert queue.queued_paths("plex") == {"/a", "/b"}
-    queue._pending.clear()
-    queue.close()
+    with _queue_sending_b_with_two_waiting() as queue:
+        assert queue.queued_paths("plex") == {"/a", "/b"}
+        assert queue.queued_paths("other") == {"/c"}
 
 
 def test_is_queued_covers_pending_and_inflight_files():
-    queue = PlexRefreshQueue()
-    queue._pending[("plex", "/a")] = object()
-    queue._inflight.add(("plex", "/b"))
-    assert queue.is_queued("plex", "/a")
-    assert queue.is_queued("plex", "/b")
-    assert not queue.is_queued("plex", "/c")
-    assert not queue.is_queued("other", "/a")
-    queue._pending.clear()
-    queue.close()
+    with _queue_sending_b_with_two_waiting() as queue:
+        assert queue.is_queued("plex", "/a")
+        assert queue.is_queued("plex", "/b")
+        assert queue.is_queued("other", "/c")
+        assert not queue.is_queued("plex", "/c")
+        assert not queue.is_queued("other", "/a")

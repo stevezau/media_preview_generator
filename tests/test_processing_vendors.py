@@ -18,7 +18,7 @@ import pytest
 from media_preview_generator.processing.emby import EmbyProcessor
 from media_preview_generator.processing.jellyfin import JellyfinProcessor
 from media_preview_generator.processing.plex import PlexProcessor
-from media_preview_generator.processing.registry import get_processor_for, registered_types
+from media_preview_generator.processing.registry import get_processor_for
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, MediaItem, ServerConfig, ServerType
 
@@ -68,11 +68,6 @@ class _ProcessorContractTests:
 
     def test_registry_has_this_vendor(self):
         assert isinstance(get_processor_for(self.server_type), self.vendor)
-
-    def test_list_libraries_empty_on_failure(self, processor, mock_client):
-        mock_client.list_libraries.side_effect = RuntimeError("boom")
-        cfg = _config("srv-x", self.server_type)
-        assert processor.list_libraries(cfg) == []
 
     def test_list_canonical_paths_yields_per_item_with_path_mapping(self, processor, mock_client):
         mock_client.list_libraries.return_value = [_LIB]
@@ -127,47 +122,16 @@ class _ProcessorContractTests:
         assert called_with == ["lib-1"]
 
     def test_list_canonical_paths_honours_cancel_check(self, processor, mock_client):
-        """cancel_check is consulted between items AND short-circuits the walk.
-
-        Audit fix — original asserted ``len(items) <= 2`` which is
-        meaningless (with 2 items + short-circuit, valid behaviours are
-        0 or 1). Now assert the cancel callback was actually consulted
-        AND that exactly fewer-than-all items were yielded.
-        """
+        """A cancel between two items stops the walk and keeps what was already yielded."""
         mock_client.list_libraries.return_value = [_LIB]
         mock_client.list_items.return_value = iter(_ITEMS)
         cfg = _config("srv-x", self.server_type)
-        called = {"count": 0}
+        # Asked once before the library, then once before each item.
+        answers = iter([False, False, True])
 
-        def cancel_after_first():
-            called["count"] += 1
-            return called["count"] > 1
+        items = list(processor.list_canonical_paths(cfg, cancel_check=lambda: next(answers)))
 
-        items = list(processor.list_canonical_paths(cfg, cancel_check=cancel_after_first))
-        # cancel_check MUST have been consulted — proves the SUT actually
-        # checked rather than ignoring the callback.
-        assert called["count"] >= 1, "cancel_check was never consulted — short-circuit path is unreachable"
-        # And the walk yielded STRICTLY FEWER than the full _ITEMS set
-        # (proves the cancel actually short-circuited; a regression that
-        # ignored the cancel and yielded everything would pass len <= 2).
-        assert len(items) < len(_ITEMS), (
-            f"cancel_check fired ({called['count']} times) but the walk still produced "
-            f"{len(items)} of {len(_ITEMS)} items — cancel was ignored"
-        )
-
-    def test_resolve_canonical_path_applies_mappings(self, processor, mock_client):
-        mock_client.resolve_item_to_remote_path.return_value = "/remote/movie.mkv"
-        cfg = _config(
-            "srv-x",
-            self.server_type,
-            mappings=[{"remote_prefix": "/remote", "local_prefix": "/local"}],
-        )
-        assert processor.resolve_canonical_path(cfg, item_id="m-1") == "/local/movie.mkv"
-
-    def test_resolve_canonical_path_returns_none_when_not_indexed(self, processor, mock_client):
-        mock_client.resolve_item_to_remote_path.return_value = None
-        cfg = _config("srv-x", self.server_type)
-        assert processor.resolve_canonical_path(cfg, item_id="missing") is None
+        assert [item.item_id_by_server for item in items] == [{"srv-x": _ITEMS[0].id}]
 
 
 class TestEmbyProcessor(_ProcessorContractTests):
@@ -186,11 +150,6 @@ class TestPlexProcessor(_ProcessorContractTests):
     vendor = PlexProcessor
     server_type = ServerType.PLEX
     client_class_path = "media_preview_generator.processing.plex.PlexServer"
-
-
-class TestRegistryHasAllVendors:
-    def test_three_vendors_registered_at_import(self):
-        assert sorted(t.value for t in registered_types()) == ["emby", "jellyfin", "plex"]
 
 
 class TestEmbyishRecentlyAdded:
@@ -398,6 +357,29 @@ class TestPlexProcessorRecentlyAdded:
         assert results[0].item_id_by_server == {"srv-plex": "54321"}
         assert results[0].canonical_path == "/l/recent.mkv"
         assert results[0].title == "Recent Movie"
+
+    def test_scan_recently_added_fans_out_multi_version(self):
+        """One Plex item with a 4K and a 1080p file (or a film in parts) needs a preview for every file."""
+        import time
+
+        cfg = _config("srv-plex", ServerType.PLEX, mappings=[{"remote_prefix": "/r", "local_prefix": "/l"}])
+        section = MagicMock()
+        section.key = "1"
+        section.METADATA_TYPE = "movie"
+        item = MagicMock()
+        item.ratingKey = 7
+        item.title = "Multi"
+        item.originalTitle = "Mehrfach"
+        item.addedAt = datetime.fromtimestamp(time.time())
+        item.locations = ["/r/Multi - 2160p.mkv", "/r/Multi - 1080p.mkv"]
+        section.search.return_value = [item]
+
+        with patch("media_preview_generator.processing.plex.PlexServer") as klass:
+            klass.return_value._connect.return_value.library.sections.return_value = [section]
+            items = list(PlexProcessor().scan_recently_added(cfg, lookback_hours=1))
+
+        assert [i.canonical_path for i in items] == ["/l/Multi - 2160p.mkv", "/l/Multi - 1080p.mkv"]
+        assert [(i.title, i.library_id, i.item_id_by_server) for i in items] == [("Multi", "1", {"srv-plex": "7"})] * 2
 
     @pytest.mark.parametrize(("attrs", "expected"), [(' originalTitle="PREZIDENTKA"', "PREZIDENTKA"), ("", None)])
     def test_a_movies_original_title_is_carried_without_reloading_it(self, attrs, expected):

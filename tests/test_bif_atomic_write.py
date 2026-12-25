@@ -10,9 +10,12 @@ replacement copies them so a regenerated BIF stays readable the same way.
 """
 
 import builtins
+import errno
 import os
 import stat
 import struct
+import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -21,6 +24,7 @@ import pytest
 
 from media_preview_generator.processing import generator
 from media_preview_generator.processing.generator import generate_bif
+from tests.helpers.skips import posix_not_root
 
 
 def _frames(folder, count: int) -> str:
@@ -79,7 +83,7 @@ class TestAtomicReplace:
         assert sorted(os.listdir(out_dir)) == ["index-sd.bif"]
         assert _image_count(bif) == 3
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+    @posix_not_root
     def test_leftover_temp_the_process_cant_open_is_replaced(self, tmp_path, config):
         """A leftover owned by another user (an earlier root run) must not block the write."""
         out_dir = tmp_path / "Indexes"
@@ -115,6 +119,63 @@ class TestAtomicReplace:
         assert os.path.basename(a).startswith(".")
         assert a == generator._bif_temp_path(str(tmp_path / "Show" / "A-320-10.bif"))
         assert a != b
+
+
+def _unique_temp(bif, *, mtime: float) -> str:
+    """A temp as a write names it, last written at ``mtime``."""
+    path = generator._bif_temp_path(str(bif)).removesuffix(".bif-tmp") + f".{uuid.uuid4().hex}.bif-tmp"
+    with open(path, "wb") as fh:
+        fh.write(b"half a bif")
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+class TestCrashLeftovers:
+    """A killed process can't clean up its own temp, and nothing but the next write removes it from a Plex bundle."""
+
+    def _publish(self, tmp_path, config) -> None:
+        generate_bif(str(tmp_path / "Indexes" / "index-sd.bif"), _frames(tmp_path / "frames", 2), config)
+
+    @pytest.fixture
+    def bif(self, tmp_path):
+        (tmp_path / "Indexes").mkdir()
+        return tmp_path / "Indexes" / "index-sd.bif"
+
+    def test_a_temp_from_before_this_process_started_is_removed(self, tmp_path, config, bif):
+        """The interrupted file starts again right after a restart, while its leftover is still young."""
+        _unique_temp(bif, mtime=generator._PROCESS_STARTED - 5)
+
+        self._publish(tmp_path, config)
+
+        assert os.listdir(bif.parent) == ["index-sd.bif"]
+
+    def test_a_temp_untouched_for_an_hour_is_removed(self, tmp_path, config, bif, monkeypatch):
+        monkeypatch.setattr(generator, "_PROCESS_STARTED", time.time() - 3 * 3600)
+        _unique_temp(bif, mtime=time.time() - 3601)
+
+        self._publish(tmp_path, config)
+
+        assert os.listdir(bif.parent) == ["index-sd.bif"]
+
+    def test_a_temp_another_worker_may_be_writing_is_kept(self, tmp_path, config, bif, monkeypatch):
+        monkeypatch.setattr(generator, "_PROCESS_STARTED", time.time() - 3 * 3600)
+        writing = _unique_temp(bif, mtime=time.time() - 3500)
+
+        self._publish(tmp_path, config)
+
+        assert sorted(os.listdir(bif.parent)) == sorted(["index-sd.bif", os.path.basename(writing)])
+
+    def test_another_targets_temp_and_a_folder_of_that_name_are_kept(self, tmp_path, config, bif):
+        other = _unique_temp(bif.with_name("other.bif"), mtime=0)
+        folder = _unique_temp(bif, mtime=0)
+        os.remove(folder)
+        os.mkdir(folder)
+        os.utime(folder, (0, 0))
+
+        self._publish(tmp_path, config)
+
+        kept = ["index-sd.bif", os.path.basename(other), os.path.basename(folder)]
+        assert sorted(os.listdir(bif.parent)) == sorted(kept)
 
 
 class TestModeAndOwnerKept:
@@ -360,3 +421,42 @@ class TestPublication:
 
         assert destination.read_bytes()[80:] in payloads
         assert sorted(path.name for path in tmp_path.iterdir()) == ["frames-0", "frames-1", "index-sd.bif"]
+
+
+class TestRefusedByTheFileSystem:
+    """One line per cause, naming no media server: Emby sidecars are packed here too."""
+
+    @pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM, errno.EROFS])
+    def test_an_output_folder_that_refuses_the_write_names_the_mount(self, tmp_path, config, loguru_caplog, code):
+        frames = _frames(tmp_path / "frames", 2)
+        real_open = builtins.open
+
+        def refusing_open(path, mode="r", *args, **kwargs):
+            if str(path).endswith(".bif-tmp"):
+                raise OSError(code, os.strerror(code), str(path))
+            return real_open(path, mode, *args, **kwargs)
+
+        with patch("builtins.open", refusing_open), pytest.raises(OSError):
+            generate_bif(str(tmp_path / "out.bif"), frames, config)
+
+        (line,) = [r.message for r in loguru_caplog.records if r.levelname == "ERROR"]
+        assert "mounted read-write" in line
+        assert os.strerror(code) in line
+        assert "Plex" not in line
+
+    @pytest.mark.parametrize("call", ["listdir", "stat", "open"])
+    def test_a_thumbnail_that_cant_be_read_is_said_once(self, tmp_path, config, loguru_caplog, call):
+        frames = _frames(tmp_path / "frames", 2)
+        owner, real = (builtins, builtins.open) if call == "open" else (os, getattr(os, call))
+
+        def refusing(path, *args, **kwargs):
+            if str(path).startswith(frames) and (call == "listdir" or str(path).endswith(".jpg")):
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return real(path, *args, **kwargs)
+
+        with patch.object(owner, call, refusing), pytest.raises(PermissionError):
+            generate_bif(str(tmp_path / "out.bif"), frames, config)
+
+        (line,) = [r.message for r in loguru_caplog.records if r.levelname == "ERROR"]
+        assert frames in line and "permission denied" in line
+        assert not (tmp_path / "out.bif").exists()

@@ -16,33 +16,16 @@ Only the FFmpeg boundary is mocked; the rename/count/cleanup logic runs for
 real against ``tmp_path`` so the regression is actually exercised.
 """
 
-import logging
 import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from loguru import logger
 
 from media_preview_generator.processing.generator import generate_images
+from tests.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
 
-
-@pytest.fixture
-def loguru_caplog(caplog):
-    """Bridge loguru → pytest's caplog so we can assert on the user-facing
-    WARN. Mirrors the helper in ``test_processing_keyframe_probe.py``.
-    """
-
-    class _PropagateHandler(logging.Handler):
-        def emit(self, record):  # pragma: no cover — handler glue
-            logging.getLogger(record.name).handle(record)
-
-    handler_id = logger.add(_PropagateHandler(), level="DEBUG", format="{message}")
-    caplog.set_level(logging.DEBUG)
-    try:
-        yield caplog
-    finally:
-        logger.remove(handler_id)
+pytestmark = pytest.mark.usefixtures("ffprobe_through_run")
 
 
 def _ffmpeg_writing(n_frames: int, output_folder: str):
@@ -183,7 +166,9 @@ def test_generate_images_warns_when_thumbnails_do_not_span_the_movie(
     assert "out of sync" in loguru_caplog.text
     assert "Please report it" in loguru_caplog.text
     assert "115 min" in loguru_caplog.text  # the real runtime is surfaced
-    _mock_end_probe.assert_called_once_with(str(tmp_path / "movie.mkv"), pytest.approx(6900.43))
+    _mock_end_probe.assert_called_once_with(
+        str(tmp_path / "movie.mkv"), pytest.approx(6900.43), ffmpeg_path=sdr_config.ffmpeg_path
+    )
 
 
 @patch("media_preview_generator.processing.generator._probe_max_keyframe_gap", return_value=None)
@@ -266,8 +251,13 @@ def test_shared_frame_slot_is_always_under_the_generation_lock(mock_config, tmp_
     spy.generation_lock.return_value = lock
     spy.frame_dir_for.side_effect = real_cache.frame_dir_for
 
+    held_while_writing: list[bool] = []
+
     def fake_generate_images(video_file, output_folder, *args, **kwargs):
         from PIL import Image
+
+        # Recorded, not asserted: the dispatch turns an exception raised here into a FAILED result.
+        held_while_writing.append(lock.acquire.called and not lock.release.called)
 
         Path(output_folder).mkdir(parents=True, exist_ok=True)
         img = Image.new("RGB", (320, 180), (10, 20, 30))
@@ -279,14 +269,15 @@ def test_shared_frame_slot_is_always_under_the_generation_lock(mock_config, tmp_
         patch.object(ms, "get_frame_cache", return_value=spy),
         patch.object(ms, "generate_images", side_effect=fake_generate_images),
     ):
-        ms.process_canonical_path(
+        result = ms.process_canonical_path(
             canonical_path=str(media),
             registry=_emby_registry(tmp_path),
             config=mock_config,
             regenerate=regenerate,
         )
 
-    assert lock.acquire.called, "the shared frame slot was touched without taking the generation lock"
+    assert held_while_writing == [True], "frames were written without the generation lock held"
+    assert result.status is ms.MultiServerStatus.PUBLISHED
     assert lock.release.called, "the generation lock was not released"
     if regenerate:
         # Regenerate must re-extract, never take a cache hit.

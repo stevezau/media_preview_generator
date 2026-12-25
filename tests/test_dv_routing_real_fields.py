@@ -17,8 +17,9 @@ from unittest.mock import MagicMock, mock_open, patch
 import pytest
 
 from media_preview_generator.gpu import VulkanProbeResult
-from media_preview_generator.processing import ffmpeg_runner, generate_images
+from media_preview_generator.processing import ffmpeg_runner
 from media_preview_generator.processing.filter_chain import DV5_PATH_LIBPLACEBO, build_dv5_vf
+from media_preview_generator.processing.generator import generate_images
 
 HW_VULKAN = VulkanProbeResult(device="Quadro P5000 (discrete) (0x1bb0)", is_software=False)
 SW_VULKAN = VulkanProbeResult(device="llvmpipe (LLVM 18.1.3, 256 bits) (software) (0x0)", is_software=True)

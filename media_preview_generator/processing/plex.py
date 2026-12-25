@@ -144,15 +144,17 @@ class PlexProcessor(_MediaServerProcessor):
                 # the full-library scan path.
                 item_id = _plex_item_id(item)
                 original_title = different_title(_listed_original_title(item), title) if libtype == "movie" else None
-                for canonical in self._canonical_paths_for(str(locations[0]), server_config):
-                    yield ProcessableItem(
-                        canonical_path=canonical,
-                        server_id=server_config.id,
-                        item_id_by_server={server_config.id: item_id} if item_id else {},
-                        title=title,
-                        library_id=section_id or None,
-                        original_title=original_title,
-                    )
+                # One item per file, as a full scan lists them: an item can hold several versions or parts.
+                for location in locations:
+                    for canonical in self._canonical_paths_for(location, server_config):
+                        yield ProcessableItem(
+                            canonical_path=canonical,
+                            server_id=server_config.id,
+                            item_id_by_server={server_config.id: item_id} if item_id else {},
+                            title=title,
+                            library_id=section_id or None,
+                            original_title=original_title,
+                        )
 
 
 register_processor(ServerType.PLEX, PlexProcessor())

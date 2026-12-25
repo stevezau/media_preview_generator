@@ -43,24 +43,3 @@ class ProcessableItem:
     title: str = ""
     library_id: str | None = None
     original_title: str | None = None
-
-
-@dataclass
-class ScanOutcome:
-    """Aggregate counters returned by a vendor processor's scan operation.
-
-    Used by the orchestrator for progress reporting and outcome logging.
-    The actual ProcessableItems flow through an Iterator; this type holds
-    the *summary* of what the iterator produced once it is exhausted.
-
-    Attributes:
-        items_yielded: Total ProcessableItems the scan produced.
-        libraries_walked: How many libraries were visited.
-        skipped_reason: Free-text explanation when a scan ended without
-            walking any libraries (e.g. "library list was empty",
-            "all libraries disabled in settings").
-    """
-
-    items_yielded: int = 0
-    libraries_walked: int = 0
-    skipped_reason: str | None = None

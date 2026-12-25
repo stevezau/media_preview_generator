@@ -7,27 +7,19 @@ without branching.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from collections.abc import Iterator
 
 import pytest
 
-from media_preview_generator.processing.registry import (
-    get_processor_for,
-    register_processor,
-    registered_types,
-)
+from media_preview_generator.processing.registry import get_processor_for, register_processor
 from media_preview_generator.processing.types import ProcessableItem
-from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from media_preview_generator.servers.base import ServerConfig, ServerType
 
 
 class _StubProcessor:
-    """Bare-minimum VendorProcessor for registry-shape tests.
-
-    Returns an empty Library list / no items.
-    """
-
-    def list_libraries(self, server_config: ServerConfig) -> list[Library]:
-        return []
+    """Bare-minimum VendorProcessor for registry-shape tests: it lists no items."""
 
     def list_canonical_paths(
         self,
@@ -47,9 +39,6 @@ class _StubProcessor:
         library_ids=None,
     ) -> Iterator[ProcessableItem]:
         return iter(())
-
-    def resolve_canonical_path(self, server_config: ServerConfig, *, item_id: str) -> str | None:
-        return None
 
 
 @pytest.fixture(autouse=True)
@@ -89,7 +78,15 @@ class TestRegistryRoundTrip:
         register_processor(ServerType.PLEX, second)
         assert get_processor_for(ServerType.PLEX) is second
 
-    def test_registered_types_lists_what_was_added(self):
-        register_processor(ServerType.PLEX, _StubProcessor())
-        register_processor(ServerType.EMBY, _StubProcessor())
-        assert sorted(t.value for t in registered_types()) == ["emby", "plex"]
+
+def test_importing_the_package_registers_every_server_type():
+    """In a fresh interpreter: any test that imports a vendor module has registered it already."""
+    script = (
+        "from media_preview_generator.processing import get_processor_for\n"
+        "print(*(type(get_processor_for(name)).__name__ for name in ('plex', 'emby', 'jellyfin')))"
+    )
+
+    ran = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60, check=False)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.split() == ["PlexProcessor", "EmbyProcessor", "JellyfinProcessor"]

@@ -1,13 +1,9 @@
 """Per-item BIF generator: FFmpeg execution and frame-pack pipeline.
 
-Renamed from ``processing/orchestrator.py`` because this module is *not*
-the workflow orchestrator — :mod:`media_preview_generator.jobs.orchestrator`
-holds that role (`run_processing` scans libraries and dispatches items
-to a worker pool). This module handles the per-item leaf operation:
-take a single media file, extract frames via FFmpeg with HDR/HW-decode
-support, retry through a 4-tier fallback ladder (skip-frame → libplacebo
-(software decode, or NVIDIA after tonemap_cuda) → DV-safe filter → CPU), then
-pack the JPGs into a BIF file.
+Not the workflow orchestrator: :mod:`media_preview_generator.jobs.orchestrator` holds that role (`run_processing`
+scans libraries and dispatches items to a worker pool). This module handles the per-item leaf operation: take a single
+media file, extract frames via FFmpeg with HDR/HW-decode support, retry through a 4-tier fallback ladder (skip-frame →
+libplacebo (software decode, or NVIDIA after tonemap_cuda) → DV-safe filter → CPU), then pack the JPGs into a BIF file.
 
 Public API consumed elsewhere:
 
@@ -37,6 +33,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -46,13 +43,20 @@ import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator, Sequence
 from enum import Enum
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from loguru import logger
 
 from .. import utils
 from ..config import Config
 from ..display_rotation import display_matrix, rotation_filter
+from ..markers.probe import (
+    FFPROBE_REAPER,
+    ProbeError,
+    ffprobe_path_for,
+    kill_and_collect,
+    last_video_time_s,
+)
 from ..media_length import is_cut_short
 from ..shutdown import is_shutting_down
 from ..utils import (
@@ -80,6 +84,7 @@ from .filter_chain import (
     build_hdr10_zscale_chain,
 )
 from .hdr_detection import (
+    detect_dolby_vision_rpu_error,
     is_dolby_vision,
     track_dynamic_range,
 )
@@ -124,7 +129,7 @@ KEYFRAME_PROBE_WINDOWS = 12
 # and the sparse rule in _max_gap_within_windows would misfire.  3x the limit
 # gives that margin with room to spare; the floor covers very short intervals.
 #
-# Deliberately uncapped.  An earlier version clamped this at 60 s, which broke
+# Deliberately uncapped.  A clamp at 60 s would break
 # the guarantee for large intervals: the probe can never report a gap above
 # ``window_len``, so at interval >= 57 (gap_limit 60.6) the fast path could not
 # be denied for *any* file, and from interval >= 29 a compliant file could land
@@ -164,7 +169,7 @@ KEYFRAME_PROBE_MIN_SPACING_FACTOR = 2.5
 # that much.  The split needs ``spacing > 2 * window + gap_limit``, which with
 # the 1.5x window (gap_limit = window / 1.5) is 2.67 windows, so 3 keeps a
 # margin (_keyframe_probe_min_spacing adds a rounded term for ffprobe's whole-second
-# starts and lengths, which matters below about a 1.3 s interval).
+# starts and lengths, which matters at a 1 s interval).
 KEYFRAME_PROBE_ANCHORED_MIN_SPACING_FACTOR = 3.0
 
 
@@ -246,6 +251,8 @@ _WRITE_CHECK_BYTES = 1 << 16
 _CRASH_SIGNALS = frozenset(
     getattr(signal, name) for name in ("SIGSEGV", "SIGABRT", "SIGBUS", "SIGFPE", "SIGILL") if hasattr(signal, name)
 )
+# SIGHUP, SIGINT, SIGKILL and SIGTERM, which stop a run from outside. By number: Windows names only two of them.
+_STOP_SIGNALS = frozenset({1, 2, 9, 15})
 
 # FFmpeg's statement that it has no decoder at all for the stream it was asked to decode (previews decode only video).
 # Not "unknown codec": FFmpeg also prints that for audio and subtitle streams of files whose video decodes fine.
@@ -272,6 +279,20 @@ _GPU_LACKS_CODEC_VERDICTS = (
     "no support for codec",
     "not supported for hardware decode",
 )
+# FFmpeg's words for a decoder that is missing or can't take the codec, lowercase as matched. The GPU decoder's own
+# verdicts are among them: FFmpeg prints the generic "hwaccel initialisation returned error" right after one, so they
+# have to win over that driver error.
+_CODEC_ERROR_PATTERNS = (
+    "no decoder for",
+    "unknown decoder",
+    "decoder not found",
+    "hardware decoder unavailable",
+    "hwaccel decoder unavailable",
+    *_GPU_LACKS_CODEC_VERDICTS,
+)
+# AVERROR(EINVAL), raw and as the process exit code, and FFmpeg's "error rate" exit: a decoder that refused the stream
+# or failed on most of its packets.
+_CODEC_ERROR_EXITS = frozenset({-22, 234, 69})
 # FFmpeg's line after any GPU decoder set-up that failed, the decoder's own verdict that it lacks the codec included.
 _HWACCEL_INIT_FAILED = "hwaccel initialisation returned error"
 # The input's video codec and pixel format as FFmpeg lists them:
@@ -325,6 +346,36 @@ FALLBACK_SIGNAL = "signal"
 GPU_LACKS_FORMAT = "this GPU has no decoder for"
 
 
+class InputVideoStream(NamedTuple):
+    """The input's video stream as FFmpeg lists it.
+
+    Attributes:
+        codec: FFmpeg's name for the codec (``h264``).
+        pixel_format: The pixel format (``yuv420p10le``), or None when the line gives none.
+        line: The whole line; it also names the profile.
+    """
+
+    codec: str
+    pixel_format: str | None
+    line: str
+
+
+def input_video_stream(stderr_lines: list[str]) -> InputVideoStream | None:
+    """The first video stream in FFmpeg's listing of the input. Cover art (an attached picture) doesn't count.
+
+    Args:
+        stderr_lines: One FFmpeg run's stderr lines, stripped or as printed.
+
+    Returns:
+        The stream, or None when the listing is missing or names no video.
+    """
+    for line in stderr_lines:
+        found = _INPUT_VIDEO_STREAM_RE.match(line)
+        if found is not None and "(attached pic)" not in line:
+            return InputVideoStream(found.group(1), found.group(2), line)
+    return None
+
+
 def gpu_lacks_the_format(stderr_lines: list[str], stderr_lines_all: list[str]) -> bool:
     """Whether a codec the GPU couldn't decode is one a working GPU may lack: anything but 8-bit 4:2:0 H.264.
 
@@ -346,11 +397,10 @@ def gpu_lacks_the_format(stderr_lines: list[str], stderr_lines_all: list[str]) -
         lines_all = [line for line in lines_all if _HWACCEL_INIT_FAILED not in line.lower()]
     if _detect_hwaccel_runtime_error(lines_all):
         return False
-    for line in stderr_lines:
-        found = _INPUT_VIDEO_STREAM_RE.match(line)
-        if found is not None and "(attached pic)" not in line:
-            return not (found.group(1) == "h264" and found.group(2) in ("yuv420p", "yuvj420p"))
-    return False
+    video = input_video_stream(stderr_lines)
+    if video is None:
+        return False
+    return not (video.codec == "h264" and video.pixel_format in ("yuv420p", "yuvj420p"))
 
 
 def _io_error_places() -> str:
@@ -460,26 +510,19 @@ def clear_failures() -> None:
 # ---------------------------------------------------------------------------
 # Per-file result callback — set by the job runner to capture every outcome.
 #
-# Callbacks are keyed by ``job_id`` so concurrent jobs don't clobber each
-# other. Production incident: this was previously a
-# single module-level global. A concurrent 5-second job installed its
-# callback mid-run, then cleared it on exit, silencing the long-running
-# job's callback for the remaining ~127k items. The Files-panel JSONL
-# stopped growing after 6 seconds and ~99% of the audit trail was lost.
+# Callbacks are keyed by ``job_id`` so concurrent jobs don't clobber each other: with one shared slot, a short job that
+# starts and ends during a long one takes over its callback and then clears it, and the long job's Files panel stops
+# growing.
 #
-# Dispatch reads the active ``job_id`` from ``_failure_job_id_var`` — the
-# same ContextVar ``failure_scope`` uses. Every call site of
-# ``_notify_file_result`` already runs inside ``failure_scope(job_id)``
-# (worker.py:_process_item for generation and dispatcher.py:_run_check for
-# the checking stage), so no caller changes were needed.
-#
-# The ``""`` bucket keeps the old scope-less API working for unit tests
-# that exercise ``_notify_file_result`` directly without wrapping in a
-# failure_scope block.
+# Dispatch reads the active ``job_id`` from ``_failure_job_id_var``, the same ContextVar ``failure_scope`` uses. Every
+# call site of ``_notify_file_result`` runs inside ``failure_scope(job_id)`` (worker.py:_process_item for generation,
+# dispatcher.py:_run_check for the checking stage). The ``""`` bucket is for unit tests that call it outside a scope.
 # ---------------------------------------------------------------------------
 
 _file_result_callback_lock = threading.Lock()
 _file_result_callbacks: dict[str, Callable[..., Any]] = {}
+# Jobs already warned that a row couldn't be added: a full config disk loses every row of a job, one per file.
+_file_result_warned_jobs: set[str] = set()
 
 
 def set_file_result_callback(callback, *, job_id: str | None = None) -> None:
@@ -497,6 +540,7 @@ def set_file_result_callback(callback, *, job_id: str | None = None) -> None:
     """
     key = job_id if job_id is not None else (_failure_job_id_var.get() or "")
     with _file_result_callback_lock:
+        _file_result_warned_jobs.discard(key)
         if callback is None:
             _file_result_callbacks.pop(key, None)
         else:
@@ -515,7 +559,7 @@ def _notify_file_result(
     Looks up the callback for the thread's current ``failure_scope`` job.
     Scope-less calls (unit tests exercising ``_notify_file_result``
     directly) read from the ``""`` bucket. Runs nothing when no
-    callback is registered — matches the old no-op.
+    callback is registered.
 
     Scoped callers never fall back to ``""`` — that fallback would
     re-introduce the clobber bug (two concurrent jobs both reading one
@@ -538,8 +582,18 @@ def _notify_file_result(
     if cb is not None:
         try:
             cb(file_path, outcome.value, reason, worker, servers or [])
-        except Exception:
-            logger.debug("File result callback error for {}", file_path, exc_info=True)
+        except Exception as exc:
+            with _file_result_callback_lock:
+                first_of_the_job = key not in _file_result_warned_jobs
+                _file_result_warned_jobs.add(key)
+            if first_of_the_job:
+                logger.warning(
+                    "Couldn't add {} to the job's Files panel: {}. The panel may miss other files of this job too. "
+                    "Check that the config folder is writable and has free space.",
+                    file_path,
+                    exc,
+                )
+            logger.opt(exception=exc).debug("The Files panel row for {} was lost", file_path)
 
 
 def log_failure_summary() -> None:
@@ -567,9 +621,6 @@ def log_failure_summary() -> None:
 
 try:
     from pymediainfo import MediaInfo
-
-    # Test that native library is available
-    MediaInfo.can_parse()
 except ImportError:
     logger.error(
         "The pymediainfo package is missing, so the app can't read video metadata and will exit. "
@@ -577,26 +628,34 @@ except ImportError:
         "For local development, run: pip install pymediainfo"
     )
     sys.exit(1)
-except OSError as e:
-    if "libmediainfo" in str(e).lower():
-        logger.error(
-            "The MediaInfo library is missing, so the app can't read video metadata and will exit. "
-            "With the official Docker image this is a broken build; please report it. "
-            "For local installs, install MediaInfo with:"
+
+
+def _exit_without_mediainfo() -> None:
+    """Stop the app or the node when pymediainfo can't load the MediaInfo library: every file would fail.
+
+    Raises:
+        SystemExit: The library is missing or can't be loaded.
+    """
+    if MediaInfo.can_parse():
+        return
+    if sys.platform == "darwin":
+        install = "run: brew install media-info"
+    elif sys.platform.startswith("linux"):
+        install = (
+            "run: sudo apt-get install mediainfo libmediainfo-dev (Ubuntu, Debian) or "
+            "sudo dnf install mediainfo mediainfo-devel (Fedora, RHEL)"
         )
-        if sys.platform == "darwin":
-            logger.error("  macOS: brew install media-info")
-        elif sys.platform.startswith("linux"):
-            logger.error("  Ubuntu/Debian: sudo apt-get install mediainfo libmediainfo-dev")
-            logger.error("  Fedora/RHEL: sudo dnf install mediainfo mediainfo-devel")
-        else:
-            logger.error("  See: https://mediaarea.net/en/MediaInfo/Download")
-        sys.exit(1)
-except Exception:
-    logger.exception(
-        "Couldn't check the MediaInfo library at startup. Continuing. "
-        "If files fail with metadata errors, reinstall MediaInfo."
+    else:
+        install = "see https://mediaarea.net/en/MediaInfo/Download"
+    logger.error(
+        "The MediaInfo library is missing, so the app can't read video metadata and will exit. "
+        "With the official Docker image this is a broken build; please report it. For local installs, {}",
+        install,
     )
+    sys.exit(1)
+
+
+_exit_without_mediainfo()
 
 
 def _refuse_profile_5_on_a_mac(
@@ -815,16 +874,12 @@ def _diagnose_ffmpeg_exit_code(
 ) -> str:
     """Classify FFmpeg exit codes into actionable diagnostics.
 
-    Known signal exit codes are explicitly mapped. Values greater than 128
-    that do not map to known signal exits are treated as non-signal failures
-    to avoid misclassifying I/O and runtime errors as signal kills.
-
     Args:
         returncode: FFmpeg process exit code
         stderr_lines: That run's stderr, when the caller has it. It tells a video no device can decode
-            (``no_decoder``) or a file it couldn't open (``bad_input``) from other failures, and exit 251 from a GPU error (``gpu_error``) from a disk's
-            (``io_error``). A thumbnail write the folder refused (``folder_write_error``) is told by the exit code
-            too.
+            (``no_decoder``) or a file it couldn't open (``bad_input``) from other failures, and exit 251 from a GPU
+            error (``gpu_error``) from a disk's (``io_error``). A thumbnail write the folder refused
+            (``folder_write_error``) is told by the exit code too.
         output_folder: The folder the run wrote to, so a permission error can be checked against it.
 
     Returns:
@@ -834,20 +889,12 @@ def _diagnose_ffmpeg_exit_code(
     if returncode == 0:
         return "success"
 
-    if returncode < 0:
-        return f"signal:{abs(returncode)}"
-
-    known_signals = {
-        129: "SIGHUP",
-        130: "SIGINT",
-        137: "SIGKILL",
-        143: "SIGTERM",
-    }
-    if returncode in known_signals:
-        return f"signal:{known_signals[returncode]}"
-
     if _folder_write_errno(returncode, stderr_lines or [], output_folder) is not None:
         return "folder_write_error"
+
+    ended_by = exit_signal(returncode)
+    if ended_by is not None:
+        return f"signal:{_signal_label(ended_by)}"
 
     if stderr_lines and video_has_no_decoder(stderr_lines):
         return "no_decoder"
@@ -866,9 +913,36 @@ def _diagnose_ffmpeg_exit_code(
     return "error"
 
 
+def exit_signal(returncode: int) -> int | None:
+    """The number of the signal that ended FFmpeg, raw as Popen reports it (-n) or as a wrapper shell does (128 + n).
+
+    Only the stop and crash signals are read from 128 + n. FFmpeg's own errors exit with 256 - errno, so 140 is a stale
+    network share (ESTALE), not a signal. 134 stands for both a SIGABRT and a full quota (EDQUOT): a caller that has
+    the stderr asks :func:`_folder_write_errno` first.
+
+    Args:
+        returncode: FFmpeg exit code.
+
+    Returns:
+        The signal's number, or None when the code reports no signal.
+    """
+    if returncode < 0:
+        return -returncode
+    number = returncode - 128
+    return number if number in _STOP_SIGNALS or number in _CRASH_SIGNALS else None
+
+
+def _signal_label(number: int) -> str:
+    """The signal's name (``SIGTERM``), or its number when this platform doesn't name it."""
+    try:
+        return signal.Signals(number).name
+    except ValueError:
+        return str(number)
+
+
 def _is_signal_killed(returncode: int) -> bool:
-    """Detect if FFmpeg was killed by a known signal."""
-    return _diagnose_ffmpeg_exit_code(returncode).startswith("signal:")
+    """Whether a signal ended FFmpeg. 134 doesn't count: without the stderr it may be a full quota."""
+    return exit_signal(returncode) is not None and returncode != 128 + signal.SIGABRT
 
 
 def _crash_signal(returncode: int) -> signal.Signals | None:
@@ -880,10 +954,8 @@ def _crash_signal(returncode: int) -> signal.Signals | None:
     Returns:
         The crash signal, or None when the code reports no crash.
     """
-    for crash in _CRASH_SIGNALS:
-        if returncode in (-crash, 128 + crash):
-            return crash
-    return None
+    number = exit_signal(returncode)
+    return signal.Signals(number) if number is not None and number in _CRASH_SIGNALS else None
 
 
 def _was_interrupted(returncode: int, stderr_lines: list[str]) -> bool:
@@ -912,9 +984,9 @@ def _was_interrupted(returncode: int, stderr_lines: list[str]) -> bool:
         return False
     if returncode == FFMPEG_IO_ERROR_EXIT:
         return not _detect_hwaccel_runtime_error(stderr_lines)
-    if returncode < 0:
-        return _crash_signal(returncode) is None
-    return returncode == FFMPEG_SIGNALLED_EXIT or _is_signal_killed(returncode)
+    if returncode == FFMPEG_SIGNALLED_EXIT:
+        return True
+    return exit_signal(returncode) is not None and _crash_signal(returncode) is None
 
 
 def _folder_write_errno(returncode: int, stderr_lines: list[str], output_folder: str | None = None) -> int | None:
@@ -1004,6 +1076,22 @@ def hwaccel_in(args: Sequence[str]) -> str | None:
     return None
 
 
+def _fails_on_every_device(rc: int, stderr_lines: list[str], *, stopped_part_way: bool) -> bool:
+    """Whether a run that wrote nothing would end the same way on another GPU or the CPU.
+
+    Args:
+        rc: The run's exit code.
+        stderr_lines: The run's stderr.
+        stopped_part_way: A run's frames were discarded, or a run was cut off, so the file can be read.
+
+    Returns:
+        True when FFmpeg has no decoder for the video, or couldn't open or parse the file.
+    """
+    return video_has_no_decoder(stderr_lines) or (
+        not stopped_part_way and video_input_unreadable(rc, stderr_lines, frames_written=False)
+    )
+
+
 def _gpu_hand_off(
     rc: int, stderr_lines: list[str], stderr_lines_all: list[str], *, stopped_part_way: bool, hwaccel: str | None
 ) -> tuple[str, str] | None:
@@ -1017,7 +1105,8 @@ def _gpu_hand_off(
         hwaccel: The GPU decoder the run asked for (``hwaccel_in``).
 
     Returns:
-        ``(kind, reason)`` for the hand-off (``FALLBACK_*``), or None when the CPU wouldn't do better.
+        ``(kind, reason)`` for the hand-off (``FALLBACK_*``), or None when the app is stopping, when every device
+        would fail the same way, or when the failure has no cause known here.
     """
     if is_shutting_down():
         # A stop kills FFmpeg (SIGTERM, exit 143): the app ending, not the GPU failing. The file is dropped unrecorded.
@@ -1026,9 +1115,7 @@ def _gpu_hand_off(
         return FALLBACK_STALL, f"FFmpeg stopped making progress for {FFMPEG_STALL_TIMEOUT_SEC} s"
     if rc != 0 and GPU_CANT_DECODE_LINE in stderr_lines:
         return FALLBACK_CODEC, "the GPU can't decode this video's codec"
-    if video_has_no_decoder(stderr_lines) or (
-        not stopped_part_way and video_input_unreadable(rc, stderr_lines, frames_written=False)
-    ):
+    if _fails_on_every_device(rc, stderr_lines, stopped_part_way=stopped_part_way):
         return None
     should_fallback, reason = classify_cpu_fallback_reason(
         rc,
@@ -1052,7 +1139,7 @@ def _gpu_hand_off(
     if frames_refused:
         return FALLBACK_HWACCEL, "the GPU's filters couldn't take the decoded frames"
     if should_fallback:
-        return FALLBACK_SIGNAL, reason or "signal kill"
+        return FALLBACK_SIGNAL, f"signal kill (signal {exit_signal(rc)})"
     if rc == FFMPEG_SIGNALLED_EXIT:
         return FALLBACK_SIGNAL, f"FFmpeg was stopped by a signal (exit code {rc})"
     if stopped_part_way:
@@ -1108,11 +1195,8 @@ def h264_side_data_twice(rc: int, stderr_lines: list[str]) -> bool:
     """
     if rc == 0 or not any(line.lstrip().startswith("[vf#") and _SIDE_DATA_TWICE_LINE in line for line in stderr_lines):
         return False
-    for line in stderr_lines:
-        found = _INPUT_VIDEO_STREAM_RE.match(line)
-        if found is not None and "(attached pic)" not in line:
-            return found.group(1) == "h264"
-    return False
+    video = input_video_stream(stderr_lines)
+    return video is not None and video.codec == "h264"
 
 
 def _decoded_in_software(stderr_lines: list[str], hwaccel: str | None) -> bool:
@@ -1127,17 +1211,14 @@ def _decoded_in_software(stderr_lines: list[str], hwaccel: str | None) -> bool:
         H.264 4:2:2 or 4:4:4 on VAAPI), or the video isn't 4:2:0 (MPEG-2 4:2:2, VP9 4:4:4: true of a run whose frames
         the GPU scaler refused, see ``_NOT_4_2_0_PIXEL_FORMAT_RE``); False when it has one, or the listing is missing.
     """
-    for line in stderr_lines:
-        found = _INPUT_VIDEO_STREAM_RE.match(line)
-        if found is None or "(attached pic)" in line:
-            continue
-        codec = found.group(1)
-        if hwaccel is None or _NOT_4_2_0_PIXEL_FORMAT_RE.match(found.group(2) or ""):
-            return True
-        if codec == "h264":
-            return any(chroma in line for chroma in _H264_SOFTWARE_ONLY_CHROMA)
-        return codec not in _GPU_DECODABLE_CODECS.get(hwaccel, frozenset())
-    return False
+    video = input_video_stream(stderr_lines)
+    if video is None:
+        return False
+    if hwaccel is None or _NOT_4_2_0_PIXEL_FORMAT_RE.match(video.pixel_format or ""):
+        return True
+    if video.codec == "h264":
+        return any(chroma in video.line for chroma in _H264_SOFTWARE_ONLY_CHROMA)
+    return video.codec not in _GPU_DECODABLE_CODECS.get(hwaccel, frozenset())
 
 
 def _without_metadata_tags(stderr_lines: list[str]) -> list[str]:
@@ -1330,144 +1411,74 @@ def _verify_tmp_folder_health(path: str, min_free_mb: int = 512) -> tuple[bool, 
     return True, messages
 
 
-def parse_ffmpeg_progress_line(line: str, total_duration: float | None, progress_callback=None) -> float | None:
-    """Parse a single FFmpeg progress line and call progress callback if provided.
+def parse_ffmpeg_progress_line(
+    line: str,
+    total_duration: float | None,
+    progress_callback: Callable[[float, float, float | None, str | None, float], None] | None = None,
+) -> float | None:
+    """Read the video's length or the position from one FFmpeg line, and report a position to the callback.
 
     Args:
-        line: FFmpeg output line to parse
-        total_duration: Total video duration in seconds
-        progress_callback: Callback function for progress updates
+        line: FFmpeg output line to parse.
+        total_duration: The video's length in seconds as known so far.
+        progress_callback: Called with the percent done, the position and the length in seconds, FFmpeg's speed
+            (``"1.23x"``) and the seconds left at that speed. The speed is None while FFmpeg prints ``speed=N/A``
+            (a GPU decoder warming up, a very fast run), so the worker keeps showing the last one it had.
 
+    Returns:
+        The video's length in seconds: from this line when it states one, else ``total_duration``.
     """
-    # Parse duration
     if "Duration:" in line:
-        duration_match = re.search(r"Duration: (\d{2}):(\d{2}):(\d{2}\.\d{2})", line)
-        if duration_match:
-            hours, minutes, seconds = duration_match.groups()
-            return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+        stated = re.search(r"Duration: (\d{2}):(\d{2}):(\d{2}\.\d{2})", line)
+        return _clock_seconds(stated) if stated else total_duration
+
+    position = re.search(r"time=(\d{2}):(\d{2}):(\d{2}\.\d{2})", line)
+    if position is None or progress_callback is None:
         return total_duration
 
-    # Parse FFmpeg progress line with all data
-    elif "time=" in line:
-        # Extract all FFmpeg data fields
-        frame_match = re.search(r"frame=\s*(\d+)", line)
-        fps_match = re.search(r"fps=\s*([0-9.]+)", line)
-        q_match = re.search(r"q=([0-9.]+)", line)
-        size_match = re.search(r"size=\s*(\d+)kB", line)
-        time_match = re.search(r"time=(\d{2}):(\d{2}):(\d{2}\.\d{2})", line)
-        bitrate_match = re.search(r"bitrate=\s*([0-9.]+)kbits/s", line)
-        speed_match = re.search(r"speed=\s*([0-9]+\.?[0-9]*|\.[0-9]+)x", line)
-
-        # Extract values
-        frame = int(frame_match.group(1)) if frame_match else 0
-        fps = float(fps_match.group(1)) if fps_match else 0
-        q = float(q_match.group(1)) if q_match else 0
-        size = int(size_match.group(1)) if size_match else 0
-        bitrate = float(bitrate_match.group(1)) if bitrate_match else 0
-        speed = speed_match.group(1) + "x" if speed_match else None
-
-        if time_match:
-            hours, minutes, seconds = time_match.groups()
-            current_time = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
-            time_str = f"{hours}:{minutes}:{seconds}"
-
-            # Update progress (1 decimal place for UI; Issue #144)
-            progress_percent: float = 0
-            if total_duration and total_duration > 0:
-                progress_percent = min(100.0, round((current_time / total_duration) * 100, 1))
-
-            # Calculate remaining wall-clock time using ffmpeg speed
-            remaining_time: float = 0
-            if total_duration and total_duration > 0 and current_time < total_duration:
-                remaining_media = total_duration - current_time
-                speed_val = float(speed_match.group(1)) if speed_match else 0
-                remaining_time = remaining_media / speed_val if speed_val > 0 else remaining_media
-
-            # Call progress callback with all FFmpeg data.
-            #
-            # Pass speed as ``None`` (not "0.0x") when FFmpeg emitted
-            # ``speed=N/A`` — common during hwaccel warm-up and on very
-            # fast runs where FFmpeg's measurement window can't resolve
-            # a number. The downstream worker keeps its last-known-good
-            # speed when the callback receives None; substituting "0.0x"
-            # here would clobber that and freeze the UI display at 0.0x
-            # for the rest of the run.
-            if progress_callback:
-                progress_callback(
-                    progress_percent,
-                    current_time,
-                    total_duration,
-                    speed,
-                    remaining_time,
-                    frame,
-                    fps,
-                    q,
-                    size,
-                    time_str,
-                    bitrate,
-                )
-
+    speed_match = re.search(r"speed=\s*([0-9]+\.?[0-9]*|\.[0-9]+)x", line)
+    current_time = _clock_seconds(position)
+    percent: float = 0
+    remaining_time: float = 0
+    if total_duration and total_duration > 0:
+        # One decimal: a whole percent of a long film moves too rarely to look alive (issue #144).
+        percent = min(100.0, round((current_time / total_duration) * 100, 1))
+        speed = float(speed_match.group(1)) if speed_match else 0
+        remaining_media = max(0, total_duration - current_time)
+        remaining_time = remaining_media / speed if speed > 0 else remaining_media
+    progress_callback(
+        percent, current_time, total_duration, speed_match.group(1) + "x" if speed_match else None, remaining_time
+    )
     return total_duration
 
 
-def _detect_codec_error(returncode: int, stderr_lines: list[str]) -> bool:
-    """Detect if FFmpeg failure is due to unsupported codec/hardware decoder error.
+def _clock_seconds(clock: re.Match[str]) -> float:
+    """Seconds of a matched ``HH:MM:SS.ss``."""
+    hours, minutes, seconds = clock.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
 
-    Checks exit codes and stderr patterns to identify codec-related errors.
-    Based on FFmpeg documentation: exit code -22 (EINVAL) and 69 (max error rate)
-    are common for unsupported codecs, but stderr parsing is more reliable.
+
+def _detect_codec_error(returncode: int, stderr_lines: list[str]) -> bool:
+    """Whether a failed run says its decoder can't handle the video's codec.
+
+    Judged line by line: "Could not find codec parameters for stream 2 (Subtitle: ...)" is a warning FFmpeg prints
+    about a picture subtitle or an unknown audio track of a file whose video decodes fine, so it counts only about a
+    video stream.
 
     Args:
-        returncode: FFmpeg exit code
-        stderr_lines: List of stderr output lines (case-insensitive matching)
+        returncode: FFmpeg exit code.
+        stderr_lines: That run's stderr lines.
 
     Returns:
-        bool: True if codec/decoder error detected, False otherwise
-
+        True for a codec or decoder error, by the stderr or by an exit code FFmpeg uses for one.
     """
-    # Combine all stderr lines into a single lowercase string for pattern matching
-    stderr_text = " ".join(stderr_lines).lower()
-
-    # Pattern list for codec/decoder errors (based on FFmpeg documentation and common error messages)
-    # Focus ONLY on errors that indicate the codec is not supported by the hardware decoder
-    # Avoid patterns that could indicate other issues (corruption, memory, permissions, etc.)
-    codec_error_patterns = [
-        # Specific decoder errors (indicate codec not available for hardware decoder)
-        "no decoder for",
-        "unknown decoder",
-        "decoder not found",
-        "could not find codec",
-        # Hardware decoder specific errors (clearly indicate hardware decoder limitations)
-        "hardware decoder not found",
-        "hardware decoder unavailable",
-        "hwaccel decoder not found",
-        "hwaccel decoder unavailable",
-        # The GPU decoder's own verdicts. FFmpeg prints the generic "hwaccel initialisation returned error" right after
-        # them, so they have to win over that driver error.
-        *_GPU_LACKS_CODEC_VERDICTS,
-        # Generic codec errors (check these carefully - only in GPU context after failure)
-        "unsupported codec",
-        "codec not supported",
-    ]
-
-    # Check for codec error patterns in stderr (primary detection method)
-    for pattern in codec_error_patterns:
-        if pattern in stderr_text:
+    for line in stderr_lines:
+        said = line.lower()
+        if any(pattern in said for pattern in _CODEC_ERROR_PATTERNS):
             return True
-
-    # Check exit codes that may indicate codec issues
-    # -22 (EINVAL) - invalid argument, often codec-related
-    # 234 (wrapped -22 on Unix systems)
-    # 69 (max error rate) - FFmpeg hits error rate limit, often due to decode failures
-    # 1 (generic error) when combined with codec error patterns in stderr
-    # Note: We check returncode != 0 to avoid false positives on success
-    if returncode != 0:
-        # Primary codes for codec errors
-        if returncode in [-22, 234, 69]:
+        if "could not find codec parameters" in said and "(video:" in said:
             return True
-        # For other non-zero codes, rely on stderr patterns (already checked above)
-
-    return False
+    return returncode in _CODEC_ERROR_EXITS
 
 
 def _detect_hwaccel_runtime_error(stderr_lines: list[str]) -> bool:
@@ -1597,13 +1608,70 @@ def _fast_pass_came_up_short(written: int, expected_frames: float | None) -> boo
     return written < expected_frames * PUBLISH_MIN_FRAME_RATIO and expected_frames - written > 2
 
 
+#: The keyframe probe reads the whole file where it can't sample it, so it gets longer than any other. Past this the
+#: storage stalled, and the file is decoded in full.
+KEYFRAME_PROBE_TIMEOUT_S = 120
 #: The end-of-file probe only picks which warning to log, so it gets far less
 #: time than the keyframe probe: a stalled read falls back to the generic
 #: warning instead of holding a worker. Measured cost is 0.3-5 s.
 END_PROBE_TIMEOUT_S = 30
 
 
-def _probe_video_end_seconds(video_file: str, stated_duration_s: float) -> float | None:
+def _ffprobe_output(
+    args: list[str], video_file: str, *, ffmpeg_path: str | None, timeout_s: float, what_for: str
+) -> str | None:
+    """What ffprobe prints about a file, or None when it can't say; never held up much past ``timeout_s``.
+
+    ffprobe stuck in a read on a stalled mount can't be killed until that read returns, and ``subprocess.run`` waits
+    for it without a limit. Such a one is left to a reaper thread, so the worker goes on. Unlike the calls in
+    ``markers.probe`` this starts one however many are stuck: their caller can put a file off, but a preview made
+    without its answer lies on its side or has the wrong colors.
+
+    Args:
+        args: ffprobe's arguments, without ``-v`` and the file.
+        video_file: The file.
+        ffmpeg_path: The FFmpeg that decodes the file; the ffprobe beside it is used (``ffprobe_path_for``).
+        timeout_s: How long ffprobe may take.
+        what_for: What the answer is for, for the Debug log line that says there is none.
+
+    Returns:
+        Its standard output, or None when it is missing, failed or timed out.
+    """
+    # Every caller has an answer for "ffprobe can't say", so no failure to start or read it may fail the file.
+    cant_run = "{}: ffprobe could not run for '{}': {}: {}"
+    try:
+        proc = subprocess.Popen(
+            [ffprobe_path_for(ffmpeg_path), "-v", "error", *args, video_file],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except Exception as exc:
+        logger.debug(cant_run, what_for, video_file, type(exc).__name__, exc)
+        return None
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        kill_and_collect(proc, what=f"ffprobe reading {os.path.basename(video_file)}", reaper_name=FFPROBE_REAPER)
+        logger.debug("{}: ffprobe timed out after {}s for '{}'", what_for, timeout_s, video_file)
+        return None
+    except Exception as exc:
+        proc.kill()
+        logger.debug(cant_run, what_for, video_file, type(exc).__name__, exc)
+        return None
+    if proc.returncode != 0:
+        logger.debug(
+            "{}: ffprobe exited {} for '{}': {}", what_for, proc.returncode, video_file, (stderr or "").strip()[:200]
+        )
+        return None
+    return stdout
+
+
+def _probe_video_end_seconds(
+    video_file: str, stated_duration_s: float, *, ffmpeg_path: str | None = None
+) -> float | None:
     """Return where the file's video really ends, in seconds from its start.
 
     Seeks to just before the runtime the file states and reads on to the end
@@ -1616,54 +1684,22 @@ def _probe_video_end_seconds(video_file: str, stated_duration_s: float) -> float
     Args:
         video_file: Path to the media file.
         stated_duration_s: The runtime the file claims, in seconds.
+        ffmpeg_path: The configured FFmpeg, whose ffprobe is used.
 
     Returns:
         Seconds from the start of the file to its last video packet, or
         ``None`` when ffprobe gives no usable answer.
     """
-    cmd = [
-        "ffprobe",
-        "-v",
-        "error",
-        "-select_streams",
-        "v:0",
-        "-read_intervals",
-        f"{max(0.0, stated_duration_s - 10):.0f}%",
-        "-show_entries",
-        "packet=pts_time:format=start_time",
-        "-of",
-        "json",
-        video_file,
-    ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=END_PROBE_TIMEOUT_S, check=False)
-    except subprocess.TimeoutExpired:
-        logger.debug("end-probe: timed out after {}s for '{}'", END_PROBE_TIMEOUT_S, video_file)
+        return last_video_time_s(
+            video_file,
+            ffprobe=ffprobe_path_for(ffmpeg_path),
+            from_s=max(0.0, stated_duration_s - 10),
+            timeout_s=END_PROBE_TIMEOUT_S,
+        )
+    except ProbeError as exc:
+        logger.debug("end-probe: {}", exc)
         return None
-    except (subprocess.SubprocessError, OSError) as exc:
-        logger.debug("end-probe: ffprobe could not run for '{}': {}", video_file, exc)
-        return None
-    if proc.returncode != 0:
-        logger.debug("end-probe: ffprobe exited {} for '{}'", proc.returncode, video_file)
-        return None
-    try:
-        data = json.loads(proc.stdout or "{}")
-    except ValueError:
-        return None
-
-    times: list[float] = []
-    for packet in data.get("packets") or []:
-        try:
-            times.append(float(packet["pts_time"]))
-        except (KeyError, TypeError, ValueError):
-            continue
-    if not times:
-        return None
-    try:
-        start_s = float((data.get("format") or {}).get("start_time") or 0)
-    except (TypeError, ValueError):
-        start_s = 0.0
-    return max(times) - start_s
 
 
 def _warn_if_frame_count_disagrees_with_duration(
@@ -1706,7 +1742,11 @@ def _warn_if_frame_count_disagrees_with_duration(
     if expected > 0 and abs(image_count - expected) > 2:
         span_s = image_count * interval
         slack_s = 2 * interval
-        video_end_s = _probe_video_end_seconds(video_file, duration_s) if image_count < expected else None
+        video_end_s = (
+            _probe_video_end_seconds(video_file, duration_s, ffmpeg_path=config.ffmpeg_path)
+            if image_count < expected
+            else None
+        )
         if video_end_s is not None and is_cut_short(video_end_s, duration_s) and span_s >= video_end_s - slack_s:
             logger.warning(
                 "'{}' looks cut short: it says it runs {:.0f} min, but its video stops at {:.0f} min, so its "
@@ -1721,7 +1761,7 @@ def _warn_if_frame_count_disagrees_with_duration(
             return
         logger.warning(
             "Preview thumbnails for '{}' span {:.0f} min but the video runs {:.0f} min "
-            "({} thumbnails x {}s). Plex scrubbing would be out of sync. "
+            "({} thumbnails x {}s). Scrubbing would be out of sync. "
             "Please report it with this log line. Frames folder: {}",
             os.path.basename(video_file),
             image_count * interval / 60,
@@ -1780,20 +1820,22 @@ def _keyframe_probe_min_spacing(window_len: float, gap_limit: float, anchored: b
     if not anchored:
         return window_len * KEYFRAME_PROBE_MIN_SPACING_FACTOR
     # The 3x term is the algebra above.  -read_intervals rounds each start and
-    # each length to whole seconds, which at intervals under about 1.3 s eats
+    # each length to whole seconds, which at a 1 s interval eats
     # more than that margin, so the rounded term covers both roundings and the
     # one-gap_limit rewind.
     rounded = round(window_len) + window_len + gap_limit + 1.0
     return max(window_len * KEYFRAME_PROBE_ANCHORED_MIN_SPACING_FACTOR, rounded)
 
 
-def _keyframe_probe_window_starts(duration_s: float, window_len: float, count: int) -> list[float]:
+def _keyframe_probe_window_starts(duration_s: float, count: int) -> list[float]:
     """Evenly spaced window start offsets across ``duration_s``.
 
     Starts sit at ``duration * i / (count + 1)``, so the first window never
-    begins at 0 and the last always ends before EOF — a window that ran past
-    the end answers with the file's final keyframe rather than nothing, which
-    reads as a false "sparse here" signal.
+    begins at 0 and the last starts one spacing before EOF.  The caller only
+    samples a file whose spacing is longer than a window
+    (:func:`_keyframe_probe_min_spacing`), so the last window ends inside the
+    runtime too: one that ran past the end would answer with the file's final
+    keyframe rather than nothing, which reads as a false "sparse here" signal.
     """
     return [duration_s * i / (count + 1) for i in range(1, count + 1)]
 
@@ -1844,8 +1886,9 @@ def _max_gap_within_windows(kf_times: list[float], window_len: float) -> float |
     least ``window_len`` (see :func:`_keyframe_probe_window_length`), which is
     always beyond the caller's limit.  The returned value is then a *lower
     bound* rather than the true gap: the fast/slow decision is still correct,
-    but the gap quoted in the caller's WARN understates reality on that rare
-    path (a file whose keyframes are 3x sparser than the thumbnail interval).
+    but the gap quoted in the caller's log line understates reality on that rare
+    path (keyframes further apart than a whole window, which is 1.5 or 3 times
+    the gap limit by container).
 
     Timestamps are de-duplicated first.  ``-read_intervals`` seeks to the
     keyframe *preceding* each window start, so when several windows land in
@@ -1888,6 +1931,8 @@ def _probe_max_keyframe_gap(
     gap_limit: float | None = None,
     container: str | None = None,
     dts_keyframes: bool = False,
+    *,
+    ffmpeg_path: str | None = None,
 ) -> float | None:
     """Return the biggest gap, in seconds, between consecutive keyframes
     on the first video stream — without decoding anything.
@@ -1917,6 +1962,7 @@ def _probe_max_keyframe_gap(
             :data:`KEYFRAME_PROBE_ANCHORED_FORMATS` gets the shorter window.
         dts_keyframes: Read a keyframe's DTS when it has no PTS. Only for
             MPEG-4 Part 2 in AVI, whose DTS is its display time.
+        ffmpeg_path: The configured FFmpeg, whose ffprobe is used.
 
     Returns:
         Max keyframe gap in seconds, or ``None`` when the probe could
@@ -1939,52 +1985,34 @@ def _probe_max_keyframe_gap(
         # those files and exact besides.
         if duration_s > (KEYFRAME_PROBE_WINDOWS + 1) * min_spacing:
             window_len = candidate
-            starts = _keyframe_probe_window_starts(duration_s, window_len, KEYFRAME_PROBE_WINDOWS)
+            starts = _keyframe_probe_window_starts(duration_s, KEYFRAME_PROBE_WINDOWS)
             read_intervals = ",".join(f"{start:.0f}%+{window_len:.0f}" for start in starts)
 
-    cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0"]
+    args = ["-select_streams", "V:0"]
     if read_intervals:
-        cmd += ["-read_intervals", read_intervals]
-    cmd += ["-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0", video_file]
-
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        # Distinct from the generic failure below: a sampled probe timing out
-        # means the storage stalled, not that the file is odd. Discussion #283
-        # was exactly this, misread as "quirky file" for want of this line.
-        logger.debug("keyframe-probe: timed out after 120s for '{}' (sampled={})", video_file, bool(read_intervals))
-        return None
-    except (subprocess.SubprocessError, OSError) as exc:
-        logger.debug("keyframe-probe: ffprobe could not run for '{}': {}", video_file, exc)
-        return None
-    if proc.returncode != 0:
-        logger.debug(
-            "keyframe-probe: ffprobe exited {} for '{}': {}",
-            proc.returncode,
-            video_file,
-            (proc.stderr or "").strip()[:200],
-        )
+        args += ["-read_intervals", read_intervals]
+    args += ["-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0"]
+    stdout = _ffprobe_output(
+        args,
+        video_file,
+        ffmpeg_path=ffmpeg_path,
+        timeout_s=KEYFRAME_PROBE_TIMEOUT_S,
+        what_for="keyframe-probe (sampled)" if read_intervals else "keyframe-probe (full scan)",
+    )
+    if stdout is None:
         return None
 
-    kf_times = _parse_keyframe_times(proc.stdout, dts_fallback=dts_keyframes)
+    kf_times = _parse_keyframe_times(stdout, dts_fallback=dts_keyframes)
 
     if window_len is not None:
         # A file holding less video than its container declares (truncated
         # download, bad remux — MediaInfo still reports the header's runtime)
         # lands its last windows past the real content, where ffprobe answers
         # with the file's final keyframe. That reads as sparse spacing, so such
-        # a file takes the slow path. Left deliberately alone: detecting it and
-        # re-measuring the real runtime was implemented and reverted, because
-        # nothing distinguishes it from a healthy file whose tail simply has
-        # sparse keyframes (long static end credits), and the correction turned
-        # those from a correct "slow" into a wrong "fast". A truncated file
+        # a file takes the slow path. Left deliberately alone, without re-measuring
+        # the real runtime: nothing distinguishes it from a healthy file whose tail
+        # simply has sparse keyframes (long static end credits), and a correction
+        # would turn those from a correct "slow" into a wrong "fast". A truncated file
         # yields a short BIF whichever path it takes, and
         # _warn_if_frame_count_disagrees_with_duration is what surfaces that.
         gap = _max_gap_within_windows(kf_times, window_len)
@@ -2099,23 +2127,35 @@ _FFPROBE_TRANSFER_TO_MEDIAINFO = {
 _FFPROBE_FALLBACK_TIMEOUT_S = 30
 
 
-def _video_details_from_ffprobe(video_file: str) -> dict[str, str]:
-    """The HDR details of the first video stream, in MediaInfo's field names; empty if ffprobe can't say.
+def _video_details_from_ffprobe(video_file: str, *, ffmpeg_path: str | None = None) -> dict[str, str]:
+    """The length and HDR details of the first video stream, in MediaInfo's field names; empty if ffprobe can't say.
 
     Args:
         video_file: The file.
+        ffmpeg_path: The configured FFmpeg, whose ffprobe is used.
 
     Returns:
-        ``Transfer_characteristics``, ``HDR_format`` (Dolby Vision) and ``HDR_Format_Profile``, for those the stream
-        declares.
+        ``Duration`` (ms), ``Transfer_characteristics``, ``HDR_format`` (Dolby Vision) and ``HDR_Format_Profile``, for
+        those the file declares.
     """
-    cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams", "-of", "json", video_file]
+    answer = _ffprobe_output(
+        ["-select_streams", "V:0", "-show_streams", "-show_entries", "format=duration", "-of", "json"],
+        video_file,
+        ffmpeg_path=ffmpeg_path,
+        timeout_s=_FFPROBE_FALLBACK_TIMEOUT_S,
+        what_for="video details",
+    )
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_FFPROBE_FALLBACK_TIMEOUT_S, check=False)
-        stream = json.loads(proc.stdout or "{}")["streams"][0]
-    except (subprocess.SubprocessError, OSError, ValueError, KeyError, IndexError, TypeError):
+        data = json.loads(answer or "{}")
+        stream = data["streams"][0]
+        # A Matroska stream states no length of its own; the container's is the file's longest track.
+        length = stream.get("duration") or (data.get("format") or {}).get("duration")
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         return {}
     details: dict[str, str] = {}
+    with contextlib.suppress(TypeError, ValueError):
+        if length is not None:
+            details["Duration"] = str(round(float(length) * 1000))
     # A curve not in the table (unknown, unspecified, bt2020-10, reserved...) counts as undeclared.
     transfer = _FFPROBE_TRANSFER_TO_MEDIAINFO.get(str(stream.get("color_transfer")))
     for side_data in stream.get("side_data_list") or []:
@@ -2135,20 +2175,22 @@ def _video_details_from_ffprobe(video_file: str) -> dict[str, str]:
     return details
 
 
-def read_media_info(video_file: str, **parse_options: Any) -> MediaInfo:
-    """The file's details as MediaInfo reads them; a file it can't read gets its HDR details from ffprobe, and one
-    warning.
+def read_media_info(video_file: str, *, ffmpeg_path: str | None = None, **parse_options: Any) -> MediaInfo:
+    """The file's details as MediaInfo reads them; a file it can't read gets its length and HDR details from ffprobe,
+    and one warning.
 
     MediaInfo copies a tag into its XML as it is, so a title holding U+FFFF makes the XML unreadable and pymediainfo
     raises ``ParseError``. FFmpeg reads the file fine, so it is processed on what ffprobe says about its HDR (an HDR
-    file is still tone mapped) rather than failed over a tag.
+    file is still tone mapped) and its length (its keyframes are sampled, not read from the whole file) rather than
+    failed over a tag.
 
     Args:
         video_file: The file.
+        ffmpeg_path: The configured FFmpeg, whose ffprobe is used; None for the one on PATH.
         **parse_options: Passed on to ``MediaInfo.parse`` (``parse_speed``).
 
     Returns:
-        The file's details, or a video track holding ffprobe's HDR details when MediaInfo's answer can't be read.
+        The file's details, or a video track holding ffprobe's when MediaInfo's answer can't be read.
 
     Raises:
         OSError: The file is missing, or the MediaInfo library can't be loaded.
@@ -2158,15 +2200,16 @@ def read_media_info(video_file: str, **parse_options: Any) -> MediaInfo:
         return MediaInfo.parse(video_file, **parse_options)
     except ET.ParseError as exc:
         logger.warning(
-            "MediaInfo couldn't read the details of {} ({}); using what ffprobe says about its HDR.",
+            "MediaInfo couldn't read the details of {} ({}); using what ffprobe says about its length and HDR.",
             video_file,
             exc,
         )
-        fields = "".join(f"<{name}>{value}</{name}>" for name, value in _video_details_from_ffprobe(video_file).items())
+        details = _video_details_from_ffprobe(video_file, ffmpeg_path=ffmpeg_path)
+        fields = "".join(f"<{name}>{value}</{name}>" for name, value in details.items())
         return MediaInfo(f'<Mediainfo><File><track type="Video">{fields}</track></File></Mediainfo>')
 
 
-def display_turn(video_file: str) -> str | None:
+def display_turn(video_file: str, *, ffmpeg_path: str | None = None) -> str | None:
     """The filters that show the first video stream's frames as FFmpeg shows them on the CPU, from its display matrix
     (a phone's portrait video stored landscape is turned a quarter; a selfie video may be mirrored too).
 
@@ -2175,18 +2218,23 @@ def display_turn(video_file: str) -> str | None:
 
     Args:
         video_file: The file.
+        ffmpeg_path: The configured FFmpeg, whose ffprobe is used.
 
     Returns:
         The filters (:func:`display_rotation.rotation_filter`), or None for a stream shown as stored or one ffprobe can't
         read.
     """
-    cmd = ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries", "stream_side_data=displaymatrix",
-           "-of", "json", video_file]  # fmt: skip
+    answer = _ffprobe_output(
+        ["-select_streams", "V:0", "-show_entries", "stream_side_data=displaymatrix", "-of", "json"],
+        video_file,
+        ffmpeg_path=ffmpeg_path,
+        timeout_s=_FFPROBE_FALLBACK_TIMEOUT_S,
+        what_for="display turn",
+    )
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_FFPROBE_FALLBACK_TIMEOUT_S, check=False)
-        streams = json.loads(proc.stdout or "{}").get("streams") or [{}]
+        streams = json.loads(answer or "{}").get("streams") or [{}]
         return rotation_filter(display_matrix(streams[0]))
-    except (subprocess.SubprocessError, OSError, ValueError, AttributeError, TypeError) as exc:
+    except (ValueError, AttributeError, TypeError) as exc:
         logger.debug("Couldn't read how {} is shown turned, so it is taken as stored: {}", video_file, exc)
         return None
 
@@ -2270,7 +2318,9 @@ def generate_images(
         gpu_device_path: Device path (e.g. ``/dev/dri/renderD128`` for VAAPI).
         config: Processing config.
         progress_callback: Optional progress callback for UI updates.
+        ffmpeg_threads_override: FFmpeg's thread count for this run, in place of ``config.ffmpeg_threads``.
         cancel_check: Optional callable returning ``True`` when the job is cancelled.
+        pause_check: Optional callable returning ``True`` while FFmpeg should be suspended.
         slow_path_callback: Optional callable invoked when this file's snapshot frames are too far apart for the
             interval, so it is fully decoded (decided up front, or after the fast pass produced duplicate thumbnails).
             Not for a file whose layout couldn't be read: the interval isn't why that one is slow.
@@ -2286,7 +2336,7 @@ def generate_images(
         WorkingFolderError: FFmpeg couldn't write the thumbnails to ``output_folder`` (full, over its quota,
             read-only, or not writable by this user); none of them are kept.
     """
-    media_info = read_media_info(video_file)
+    media_info = read_media_info(video_file, ffmpeg_path=config.ffmpeg_path)
     if gpu == "NVIDIA" and is_greyscale_h264(media_info):
         # NVDEC decodes H.264 greyscale into coloured stripes and FFmpeg reports success (a Quadro P5000 and a TITAN
         # RTX; Intel's VAAPI decodes it right), so it's a codec the GPU lacks, known before any GPU run.
@@ -2302,7 +2352,7 @@ def generate_images(
     # Only frames kept as CUDA or VAAPI surfaces need turning by the app: FFmpeg turns frames in memory itself (the
     # CPU's, VideoToolbox's and D3D11VA's), so no other worker pays for the probe. Apple's Dolby Vision Profile 5 run
     # keeps VideoToolbox frames on the GPU and probes the turn itself, below.
-    shown_turn = display_turn(video_file) if gpu in ("NVIDIA", "INTEL", "AMD") else None
+    shown_turn = display_turn(video_file, ffmpeg_path=config.ffmpeg_path) if gpu in ("NVIDIA", "INTEL", "AMD") else None
     fps_value = round(1 / config.plex_bif_frame_interval, 6)
 
     # Filter primitives.  The final vf chain is assembled inside
@@ -2346,7 +2396,7 @@ def generate_images(
     # True when DV5 uses AMD's VAAPI→Vulkan DMA-BUF libplacebo path.
     use_vaapi_dv5_path = False
     # True when DV5 uses Intel's VAAPI→OpenCL tonemap_opencl path (Jellyfin
-    # pattern).  Intel's VAAPI→Vulkan libplacebo path is broken upstream on
+    # pattern), which opens no Vulkan device.  Intel's VAAPI→Vulkan libplacebo path is broken upstream on
     # Mesa ANV — see path_kind doc above.
     use_intel_opencl_dv5_path = False
     # DV5 content + software/missing Vulkan: skip both libplacebo AND
@@ -2358,7 +2408,7 @@ def generate_images(
     dv5_software_fallback = False
 
     # HDR10 / DV P7+8 zscale chain (sans fps and base_scale).  See
-    # _assemble_vf below for how it's composed with the GPU-scale
+    # ffmpeg_runner._assemble_vf for how it's composed with the GPU-scale
     # segment when hardware decode is active.
     hdr10_zscale_chain = build_hdr10_zscale_chain(config.tonemap_algorithm)
 
@@ -2392,13 +2442,14 @@ def generate_images(
             #  - HW decode: NVDEC, VAAPI (Intel, AMD) and VideoToolbox are
             #    used; QSV/D3D11VA stay on software decode.  See
             #    the vendor gate below and _run_ffmpeg in ffmpeg_runner.
-            #  - Vulkan MUST be hardware.  libplacebo on a software
-            #    rasterizer (llvmpipe/lavapipe) produces a green
+            #  - libplacebo's Vulkan MUST be hardware: on a software
+            #    rasterizer (llvmpipe/lavapipe) it produces a green
             #    overlay on DV5 output.  Probe the Vulkan state
             #    first and drop to the DV-safe filter when software,
-            #    unless NVIDIA can use tonemap_cuda, which needs no
-            #    Vulkan (Docker Desktop's WSL2 has only Mesa Dozen,
-            #    whose hwupload can't take p010 frames).
+            #    unless the path opens no Vulkan device: NVIDIA's
+            #    tonemap_cuda (Docker Desktop's WSL2 has only Mesa Dozen,
+            #    whose hwupload can't take p010 frames), Intel's OpenCL
+            #    and Apple's VideoToolbox.
             #  - Apple uses tonemap_videotoolbox only: the jellyfin-ffmpeg
             #    install-worker.sh brings has no libplacebo, so an FFmpeg
             #    without the filter fails the file and says how to fix it.
@@ -2427,7 +2478,11 @@ def generate_images(
                 vk_device = vulkan_info.device
                 dv5_vulkan_is_hardware = not vulkan_info.is_software and vk_device is not None
             use_cuda_dv5_path = dv5_uses_cuda(gpu)
-            if not dv5_vulkan_is_hardware and not use_cuda_dv5_path and not use_videotoolbox_dv5_path:
+            use_intel_opencl_dv5_path = (
+                gpu == "INTEL" and gpu_device_path is not None and gpu_device_path.startswith("/dev/dri/")
+            )
+            needs_vulkan = not (use_cuda_dv5_path or use_videotoolbox_dv5_path or use_intel_opencl_dv5_path)
+            if needs_vulkan and not dv5_vulkan_is_hardware:
                 # A node has no dashboard: the fix is for its own container, so it is said here.
                 how_to_fix = (
                     (dv5_no_vulkan_fix() or "The dashboard's Nodes page says why this node's GPU can't use Vulkan.")
@@ -2485,15 +2540,14 @@ def generate_images(
                 # Other / no device path: software decode + libplacebo
                 #   via plain vulkan=vk + hwupload.
                 # Filter-chain assembly for each vendor's DV5 path lives
-                # in :func:`build_dv5_vf` at module top.  The reasoning
+                # in :func:`filter_chain.build_dv5_vf`.  The reasoning
                 # about fps-first placement, contrast/saturation, and
                 # per-vendor hwmap/hwupload choices is documented there.
                 if use_cuda_dv5_path:
                     path_kind = DV5_PATH_NVIDIA_CUDA
                 elif use_videotoolbox_dv5_path:
                     path_kind = DV5_PATH_APPLE_VIDEOTOOLBOX
-                elif gpu == "INTEL" and gpu_device_path is not None and gpu_device_path.startswith("/dev/dri/"):
-                    use_intel_opencl_dv5_path = True
+                elif use_intel_opencl_dv5_path:
                     path_kind = DV5_PATH_INTEL_OPENCL
                 else:
                     use_vaapi_dv5_path = bool(
@@ -2518,7 +2572,7 @@ def generate_images(
                 # doesn't turn upright; the libplacebo path uploads frames FFmpeg has already turned. Apple's other
                 # paths decode to memory, so only this one probes the turn.
                 if use_videotoolbox_dv5_path:
-                    turn = display_turn(video_file)
+                    turn = display_turn(video_file, ffmpeg_path=config.ffmpeg_path)
                 else:
                     turn = shown_turn if path_kind != DV5_PATH_LIBPLACEBO else None
                 libplacebo_vf = build_dv5_vf(
@@ -2568,11 +2622,7 @@ def generate_images(
                 transfer,
             )
 
-    # FFmpeg subprocess machinery (previously three nested closures:
-    # _gpu_scale_segment, _assemble_vf, _run_ffmpeg — ~540 lines) now lives
-    # in :mod:`processing.ffmpeg_runner`.  The factory captures per-file
-    # state and returns a callable with the same signature the old nested
-    # _run_ffmpeg had, so the retry cascade below reads identically.
+    # The factory captures the per-file state and returns the callable the retry cascade below runs.
     from .ffmpeg_runner import create_ffmpeg_runner
 
     # AVI keyframes of MPEG-4 Part 2 have no PTS. The probe then reads their DTS, which is their display time, and
@@ -2638,7 +2688,7 @@ def generate_images(
     # the content only changes every 4–10 s).
     #
     # The probe samples keyframe spacing at windows spread across the runtime
-    # (discussion #283 — it used to scan the whole file, which cost a full
+    # (discussion #283: a scan of the whole file costs a full
     # extra read of every file and timed out on large ones).  When the max
     # gap exceeds the interval (plus a small tolerance, see below) we disable
     # the fast path up front, and log a user-friendly INFO line explaining
@@ -2670,6 +2720,7 @@ def generate_images(
             gap_limit=gap_limit,
             container=_container_format(media_info),
             dts_keyframes=keyframes_without_pts,
+            ffmpeg_path=config.ffmpeg_path,
         )
         if max_gap is None:
             logger.info(
@@ -2809,13 +2860,16 @@ def generate_images(
     )
     # Nor after the stall watchdog: the mount is stuck and a rerun would wait out another full timeout.
     stalled = STALL_WATCHDOG_LINE in stderr_lines
-    if rc != 0 and use_skip_initial and not cant_decode and not stalled:
+    if rc != 0 and use_skip_initial and not cant_decode and not stalled and not is_shutting_down():
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
         did_retry = True
         logger.warning(
-            "Fast keyframe-only decode produced no thumbnails for {}. Retrying with a full decode (slower). This is automatic. No action needed.",
+            "The fast keyframe-only decode of {} stopped with exit code {} after {} thumbnail(s). Retrying with a "
+            "full decode (slower). This is automatic. No action needed.",
             video_file,
+            rc,
+            len(glob.glob(os.path.join(glob.escape(output_folder), "img*.jpg"))),
         )
         # Clean up any partial files from first attempt (no need to rename if we're retrying)
         _clean_output_images(output_folder)
@@ -2891,6 +2945,7 @@ def generate_images(
         and not input_unreadable
         and use_cuda_dv5_path
         and dv5_vulkan_is_hardware
+        and not is_shutting_down()
     ):
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
@@ -2921,22 +2976,10 @@ def generate_images(
             stderr_lines_all.extend(stderr_lines)
         image_count = _count_usable_frames(rc, stderr_lines)
 
-    # Hardware DV5 path unavailable — retry with software decode + libplacebo.
-    #
-    # Two known scenarios trigger this:
-    #   * Intel iGPU/dGPU under NVIDIA Container Runtime (before the
-    #     init-dri-by-path s6 fixup lands on the host): NEO enumerates
-    #     GPUs via /dev/dri/by-path/, which the NVIDIA runtime only
-    #     populates for the NVIDIA cards it manages.  tonemap_opencl
-    #     then fails with "No matching devices found" (CL -19).
-    #   * AMD Radeon / Intel Arc DG2 via Mesa ANV: VAAPI→Vulkan DMA-BUF
-    #     import succeeds but libplacebo's vkCreateImage returns
-    #     VK_ERROR_OUT_OF_DEVICE_MEMORY (see libplacebo!117, mpv#8702)
-    #     — generic format/modifier-not-supported, not real OOM.
-    #
-    # Software decode + libplacebo still produces correct DV tonemapping
-    # at ~5-10× (CPU-bound HEVC) — preferable to falling through to the
-    # DV-safe fps+scale chain (~1.7× and a green and purple tint).
+    # The Intel OpenCL or AMD VAAPI→Vulkan run failed: retry with software decode + libplacebo, which tone-maps
+    # Dolby Vision correctly at CPU decode speed, where the DV-safe chain below gives a green and purple tint. Under the
+    # NVIDIA Container Runtime an Intel GPU can be invisible to OpenCL ("No matching devices found"): NEO enumerates GPUs
+    # through /dev/dri/by-path/, which that runtime fills for NVIDIA cards only.
     did_sw_libplacebo_retry = False
     if (
         rc != 0
@@ -2945,22 +2988,21 @@ def generate_images(
         and not no_decoder
         and not input_unreadable
         and (use_vaapi_dv5_path or use_intel_opencl_dv5_path)
+        and dv5_vulkan_is_hardware
+        and not is_shutting_down()
     ):
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
         did_sw_libplacebo_retry = True
-        if use_intel_opencl_dv5_path:
-            hw_name = "Intel OpenCL"
-            reason = "Intel OpenCL failed to start, usually a container runtime or ICD conflict"
-        else:
-            hw_name = "VAAPI+Vulkan"
-            reason = "VAAPI→Vulkan libplacebo interop upstream bug (Mesa ANV / amdvlk on some driver+GPU combos)"
+        cause = _extract_ffmpeg_error_summary(stderr_lines) or f"exit code {rc}"
+        if any("No matching devices found" in line for line in stderr_lines):
+            cause += " (OpenCL found no GPU, usually a conflict between the container runtime and the GPU driver)"
         logger.warning(
-            "Hardware Dolby Vision ({}) failed for {}: {}. Using the CPU with software tone mapping, "
+            "Dolby Vision tone mapping on the GPU ({}) failed for {}: {}. Using the CPU with software tone mapping, "
             "which is slower. If this happens for every Dolby Vision file, check the GPU drivers.",
-            hw_name,
+            "OpenCL" if use_intel_opencl_dv5_path else "VAAPI and Vulkan",
             video_file,
-            reason,
+            cause,
         )
         stderr_excerpt = "\n".join(stderr_lines_all[-5:]) if stderr_lines_all else "No stderr output"
         logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", stderr_excerpt)
@@ -2985,13 +3027,17 @@ def generate_images(
         image_count = _count_usable_frames(rc, stderr_lines)
 
     did_dv_safe_retry = False
+    # What the CPU's last tier failed on, for the one line that reports a failed file.
+    failed_tier_reason = None
+    failed_on_disk = None
 
     # Dolby Vision / HDR colorspace errors can abort FFmpeg when the
     # zscale/tonemap or libplacebo filter chain encounters unsupported
     # transfer characteristics or RPU parsing failures.
     # On both CPU and GPU, retry once with a DV-safe filter chain that
     # avoids zscale/tonemap/libplacebo entirely.
-    if rc != 0 and image_count == 0 and not partial_discarded and not no_decoder and not input_unreadable:
+    retryable = rc != 0 and image_count == 0 and not partial_discarded and not no_decoder and not input_unreadable
+    if retryable and not is_shutting_down():
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
         diag_label = classify_dv_safe_retry_reason(
@@ -3002,6 +3048,8 @@ def generate_images(
                 if use_cuda_dv5_path and not did_cuda_libplacebo_retry
                 else "VideoToolbox"
                 if path_kind == DV5_PATH_APPLE_VIDEOTOOLBOX
+                else "OpenCL"
+                if use_intel_opencl_dv5_path and not did_sw_libplacebo_retry
                 else "libplacebo"
             ),
         )
@@ -3057,32 +3105,16 @@ def generate_images(
                         f"{diag_label} in GPU context for {video_file}",
                         kind=cut_off[0] if cut_off else FALLBACK_HWACCEL,
                     )
-                elif disk is not None:
-                    # The simpler chain's own run was stopped by the disk, not the file: no remux helps.
-                    logger.error(
-                        "{} for {}, and the retry with simpler filters failed too: {}. The file is tried "
-                        "again in a later job. If this keeps happening, check {}.",
-                        diag_label,
-                        video_file,
-                        disk[1],
-                        _io_error_places() if disk[0] == FALLBACK_IO_ERROR else "the disk or network share it is on",
-                    )
                 else:
-                    # Already on CPU: no further fallback available without remuxing/bitstream filtering.
-                    logger.error(
-                        "{} for {}: the GPU and the CPU both failed, even with simpler filters. "
-                        "The file is skipped. " + JOB_CONTINUES + " Try a newer FFmpeg, or remux the file "
-                        "with `ffmpeg -i input -map 0 -c copy -bsf:v hevc_metadata=remove_dovi=1 output` to "
-                        "strip the Dolby Vision data.",
-                        diag_label,
-                        video_file,
-                    )
+                    # Already on CPU: nothing further to try. The closing line below says so.
+                    failed_on_disk = disk
+                    failed_tier_reason = diag_label
 
     # Check for codec errors or crash signals after every prior retry tier
     # has had a chance: skip-frame retry, libplacebo retry (NVIDIA's after
-    # tonemap_cuda, or software decode), and DV-safe fps+scale retry. If this is still a GPU context and a
-    # codec/crash error is detected, raise CodecNotSupportedError so the
-    # worker retries the file on the CPU itself (jobs/worker.py).
+    # tonemap_cuda, or software decode), and DV-safe fps+scale retry. If this is still a GPU context, raise
+    # CodecNotSupportedError so the worker hands the file to another GPU or retries it on the CPU itself
+    # (jobs/worker.py), unless that would fail the same way.
 
     if rc != 0 and image_count == 0 and gpu is not None:
         if cancel_check and cancel_check():
@@ -3090,6 +3122,12 @@ def generate_images(
         hand_off = _gpu_hand_off(
             rc, stderr_lines, stderr_lines_all, stopped_part_way=partial_discarded, hwaccel=hwaccel_in(last_command)
         )
+        if (
+            hand_off is None
+            and not is_shutting_down()
+            and not _fails_on_every_device(rc, stderr_lines, stopped_part_way=partial_discarded)
+        ):
+            hand_off = FALLBACK_HWACCEL, "FFmpeg failed without writing a thumbnail"
         if hand_off is not None:
             fallback_kind, fallback_reason = hand_off
             if fallback_kind == FALLBACK_CODEC and gpu_lacks_the_format(stderr_lines, stderr_lines_all):
@@ -3109,16 +3147,6 @@ def generate_images(
             # The worker catches this and reruns the file with gpu=None.
             raise CodecNotSupportedError(
                 f"GPU processing failed ({fallback_reason}) for {video_file} (exit code {rc})", kind=fallback_kind
-            )
-
-    if rc != 0 and image_count == 0 and gpu is None and not no_decoder:
-        if _detect_codec_error(rc, stderr_lines):
-            logger.warning(
-                "{} failed on the CPU too (exit code {}). It is skipped. The file is probably damaged "
-                "or uses a codec this FFmpeg can't read. Try playing it in a media player. "
-                "If it plays, FFmpeg may need an upgrade. " + JOB_CONTINUES,
-                video_file,
-                rc,
             )
 
     if image_count > 0 and gpu is not None and _thumbnails_lost_their_colour(output_folder):
@@ -3207,13 +3235,40 @@ def generate_images(
             if error_summary:
                 reason = f"{reason}: {error_summary}"
             if not no_decoder:
+                if failed_on_disk is not None:
+                    # The simpler chain's run was stopped by the disk, not the file.
+                    places = (
+                        _io_error_places()
+                        if failed_on_disk[0] == FALLBACK_IO_ERROR
+                        else "the disk or network share it is on"
+                    )
+                    advice = (
+                        f"The last run was stopped by the disk ({failed_on_disk[1]}). If this keeps happening, check "
+                        f"{places}. The file is tried again in a later job."
+                    )
+                else:
+                    advice = (
+                        "The file may be damaged or use a codec this FFmpeg can't read. Try playing it in a media "
+                        f"player (if it plays, FFmpeg may need an upgrade), then {debug_logging_hint()} to see "
+                        "FFmpeg's own output. The file is skipped."
+                    )
+                    # A file with an HDR10 or HLG base layer keeps its colors without the Dolby Vision data (HEVC
+                    # NAL types 62 and 63). A Profile 5 file has no other color information, so it gets no such advice.
+                    if (
+                        path_kind == "hdr10_zscale"
+                        and is_dolby_vision(hdr_fmt)
+                        and detect_dolby_vision_rpu_error(stderr_lines_all)
+                    ):
+                        advice += (
+                            " Removing the Dolby Vision data may help an HEVC file: `ffmpeg -i input -map 0 -c copy "
+                            "-bsf:v filter_units=remove_types=62-63 output`."
+                        )
                 logger.error(
-                    "FFmpeg produced no preview frames for {}: {}. The file may be damaged or use a codec "
-                    "this FFmpeg can't read. Try playing it in a media player, then {} to see FFmpeg's "
-                    "own output. The file is skipped. " + JOB_CONTINUES,
+                    "FFmpeg produced no preview frames for {}: {}{}. {} " + JOB_CONTINUES,
                     video_file,
                     reason,
-                    debug_logging_hint(),
+                    f" ({failed_tier_reason})" if failed_tier_reason else "",
+                    advice,
                 )
             record_failure(video_file, rc, reason, worker_type=worker_ctx)
 
@@ -3242,12 +3297,18 @@ def _cleanup_temp_directory(tmp_path: str) -> None:
         )
 
 
-def _bif_temp_path(bif_filename: str) -> str:
-    """Return the legacy fixed staging path for crash-leftover cleanup.
+# A write updates its temp file's mtime as it goes and finishes in seconds. A temp of the same target untouched for
+# this long, or since before this process started (a restart cuts a write off and starts that file again at once),
+# was left behind by an interrupted write.
+_STALE_BIF_TEMP_SECONDS = 3600
+_PROCESS_STARTED = time.time()
 
-    New writes add a unique suffix so concurrent publishers of a shared Plex
-    bundle cannot remove or replace one another's staging file. Both names
-    stay short even when an Emby sidecar approaches the filesystem limit.
+
+def _bif_temp_path(bif_filename: str) -> str:
+    """Return the fixed temp path for a BIF, the stem every write adds its own unique part to.
+
+    The unique part keeps concurrent publishers of a shared Plex bundle from removing or replacing one another's
+    temp file. The names stay short even when an Emby sidecar approaches the filesystem limit.
 
     Args:
         bif_filename: The BIF's final path.
@@ -3260,11 +3321,46 @@ def _bif_temp_path(bif_filename: str) -> str:
     return os.path.join(folder, f".{digest}.bif-tmp")
 
 
+def _remove_leftover_temps(bif_filename: str) -> None:
+    """Remove the temp files interrupted writes of this BIF left beside it.
+
+    Nothing else removes them from a Plex bundle. Only regular files named like this target's temps are touched:
+    another target's, and a young one another worker may be writing, stay. The fixed name without a unique part is
+    one no write uses, so it goes whatever its age.
+
+    Args:
+        bif_filename: The BIF's final path.
+    """
+    fixed_name = _bif_temp_path(bif_filename)
+    with contextlib.suppress(OSError):
+        os.remove(fixed_name)
+    stem = os.path.basename(fixed_name).removesuffix(".bif-tmp")
+    unique_name = re.compile(re.escape(stem) + r"\.[0-9a-f]{32}\.bif-tmp")
+    stale_before = max(time.time() - _STALE_BIF_TEMP_SECONDS, _PROCESS_STARTED)
+    try:
+        with os.scandir(os.path.dirname(fixed_name) or ".") as entries:
+            temps = [entry for entry in entries if unique_name.fullmatch(entry.name)]
+    except OSError as exc:
+        logger.debug("Couldn't look for leftover temp files beside {}: {}", bif_filename, exc)
+        return
+    for temp in temps:
+        try:
+            info = temp.stat(follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or info.st_mtime >= stale_before:
+                continue
+            os.remove(temp.path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            logger.debug("Couldn't remove the leftover temp file {}: {}", temp.path, exc)
+            continue
+        logger.info("Removed {}, left by an interrupted preview write", temp.path)
+
+
 def _keep_owner_and_mode(new_file: str, replaced_file: str) -> None:
     """Give a replacement file the mode and owner of the file it replaces.
 
-    BIFs used to be rewritten in place, which kept the existing file's inode and so its mode and owner (a BIF
-    Plex made itself stays Plex's). A renamed-in replacement is a new file, so copy them across. A new BIF (nothing
+    A BIF Plex made itself must stay Plex's. A renamed-in replacement is a new file, so copy them across. A new BIF (nothing
     to replace) keeps the defaults it was created with, as before. Best-effort: a non-root process can't give a
     file away, so it falls back to keeping the group, which is what lets the server read it.
 
@@ -3300,6 +3396,22 @@ class BifConfig(Protocol):
     server_display_name: str | None
 
 
+@contextlib.contextmanager
+def _reading_thumbnails(path: str, images_path: str) -> Iterator[None]:
+    """Say once why a thumbnail, or their folder, can't be read; the error still reaches the caller."""
+    try:
+        yield
+    except PermissionError as e:
+        logger.error(
+            "Can't read {}: permission denied ({}). Check that the user running this app can read {} (in Docker, "
+            "check PUID/PGID). The file is skipped. " + JOB_CONTINUES,
+            path,
+            e,
+            images_path,
+        )
+        raise
+
+
 def generate_bif(
     bif_filename: str,
     images_path: str,
@@ -3324,17 +3436,8 @@ def generate_bif(
     magic = [0x89, 0x42, 0x49, 0x46, 0x0D, 0x0A, 0x1A, 0x0A]
     version = 0
 
-    try:
+    with _reading_thumbnails(images_path, images_path):
         images = [img for img in os.listdir(images_path) if os.path.splitext(img)[1] == ".jpg"]
-    except PermissionError as e:
-        logger.error(
-            "Can't read the temporary thumbnails folder {}: permission denied ({}). "
-            "Check that the user running this app can read it (in Docker, check PUID/PGID). The file is skipped. "
-            + JOB_CONTINUES,
-            images_path,
-            e,
-        )
-        raise
     images.sort()
     if not images:
         # A preview with no thumbnails is worse than the old one: Plex and Emby take it as done.
@@ -3342,25 +3445,21 @@ def generate_bif(
 
     # Written beside the target and renamed over it once complete, so a crash or error part-way never leaves a
     # short BIF where Plex/Emby read it.
-    legacy_tmp_filename = _bif_temp_path(bif_filename)
-    # Clean the fixed name used by older releases. New workers use independent
-    # names even when two source paths produce the same content-addressed bundle.
-    with contextlib.suppress(FileNotFoundError, PermissionError):
-        os.remove(legacy_tmp_filename)
-    tmp_filename = f"{legacy_tmp_filename.removesuffix('.bif-tmp')}.{uuid.uuid4().hex}.bif-tmp"
+    _remove_leftover_temps(bif_filename)
+    tmp_filename = f"{_bif_temp_path(bif_filename).removesuffix('.bif-tmp')}.{uuid.uuid4().hex}.bif-tmp"
     try:
         # Exclusive creation retains normal 0666/umask permissions.
         f = open(tmp_filename, "xb")
-    except PermissionError as e:
-        logger.error(
-            "Can't write the preview file {}: permission denied ({}). "
-            "The user running this app needs write access to {}. In Docker, check that the "
-            "Plex config volume is mounted read-write and PUID/PGID match the folder's owner. "
-            "The file is skipped. " + JOB_CONTINUES,
-            bif_filename,
-            e,
-            os.path.dirname(bif_filename),
-        )
+    except OSError as e:
+        if e.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            logger.error(
+                "Can't write the preview file {} ({}). The user running this app needs write access to {}. In "
+                "Docker, check that it is mounted read-write and PUID/PGID match the folder's owner. "
+                "The file is skipped. " + JOB_CONTINUES,
+                bif_filename,
+                e.strerror or e,
+                os.path.dirname(bif_filename),
+            )
         raise
 
     try:
@@ -3377,18 +3476,9 @@ def generate_bif(
 
             # Get the length of each image
             for image in images:
-                try:
-                    statinfo = os.stat(os.path.join(images_path, image))
-                except PermissionError as e:
-                    logger.error(
-                        "Can't read a thumbnail file {}: permission denied ({}). "
-                        "Check that the user running this app can read {} (in Docker, check PUID/PGID). "
-                        "The file is skipped. " + JOB_CONTINUES,
-                        os.path.join(images_path, image),
-                        e,
-                        images_path,
-                    )
-                    raise
+                path = os.path.join(images_path, image)
+                with _reading_thumbnails(path, images_path):
+                    statinfo = os.stat(path)
                 f.write(struct.pack("<I", timestamp))
                 f.write(struct.pack("<I", image_index))
                 timestamp += 1
@@ -3399,19 +3489,9 @@ def generate_bif(
 
             # Now copy the images
             for image in images:
-                try:
-                    with open(os.path.join(images_path, image), "rb") as img_file:
-                        data = img_file.read()
-                except PermissionError as e:
-                    logger.error(
-                        "Can't read a thumbnail file {}: permission denied ({}). "
-                        "Check that the user running this app can read {} (in Docker, check PUID/PGID). "
-                        "The file is skipped. " + JOB_CONTINUES,
-                        os.path.join(images_path, image),
-                        e,
-                        images_path,
-                    )
-                    raise
+                path = os.path.join(images_path, image)
+                with _reading_thumbnails(path, images_path), open(path, "rb") as img_file:
+                    data = img_file.read()
                 f.write(data)
             f.flush()
             try:

@@ -58,11 +58,3 @@ def get_processor_for(server_type: ServerType | str) -> VendorProcessor:
             "ensure media_preview_generator.processing is imported (it "
             "triggers per-vendor registration on import)."
         ) from exc
-
-
-def registered_types() -> list[ServerType]:
-    """Return every server type with a registered processor.
-
-    Primarily useful for tests + diagnostics ("which vendors are wired up").
-    """
-    return list(_PROCESSORS.keys())
