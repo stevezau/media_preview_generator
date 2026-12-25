@@ -6,6 +6,7 @@ import pytest
 
 from media_preview_generator.nodes.registry import STATE_OFFLINE, set_registry
 from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.helpers.worker_groups import group, member
 
 from .test_settings_save_keeps_pause import (  # noqa: F401
     MODULE_APP_ENV,
@@ -14,7 +15,7 @@ from .test_settings_save_keeps_pause import (  # noqa: F401
     _reset_singletons,
     app,
 )
-from .test_worker_group_nodes import NODE_GPU, FakeRegistry, group, member
+from .test_worker_group_nodes import NODE_GPU, FakeRegistry
 
 LOCAL_GPU = {"device": "cuda:0", "name": "NVIDIA RTX 4090", "type": "nvidia", "status": "ok"}
 
