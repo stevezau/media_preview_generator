@@ -193,7 +193,9 @@ def test_no_cpu_loudness_group_keeps_native_schedule_and_links_to_workers(page: 
     body = _open(page, native_server)
     expect(body).to_contain_text("As a scheduled task")
     expect(body.get_by_role("button", name="Set to Never", exact=True)).to_have_count(0)
-    link = body.get_by_role("link", name="Configure CPU workers", exact=True)
+    # The voice activity row has its own link of the same name.
+    row = body.locator("details[data-tier='recommended'] .rd-row", has_text="Plex also analyzes loudness").first
+    link = row.get_by_role("link", name="Configure CPU workers", exact=True)
     expect(link).to_have_attribute("href", "/settings#section-workers")
     assert native_server.puts == []
 
