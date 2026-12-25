@@ -4,7 +4,7 @@ import os
 import threading
 import time
 import xml.etree.ElementTree
-from collections.abc import Callable, MutableMapping
+from collections.abc import Callable
 from typing import Any, TypeVar
 
 import requests
@@ -102,7 +102,7 @@ class _PlexSession(requests.Session):
         self.mount("http://", adapter)
         self.mount("https://", adapter)
 
-    def request(self, method: str | bytes, url: str | bytes, *args: Any, **kwargs: Any) -> requests.Response:
+    def request(self, method: str, url: str | bytes, *args: Any, **kwargs: Any) -> requests.Response:
         """Send a request: once inside :func:`retry_plex_call`, else a read gets a short retry of its own."""
         if not _plex_call.running and method.upper() in _READ_METHODS:
             return retry_plex_call(
@@ -117,12 +117,12 @@ class _PlexSession(requests.Session):
 
     def merge_environment_settings(
         self,
-        url: str | bytes | None,
-        proxies: MutableMapping[str, str] | None,
+        url: str,
+        proxies: dict[str, str] | None,
         stream: bool | None,
         verify: bool | str | None,
         cert: str | tuple[str, str] | None,
-    ) -> Any:
+    ) -> dict[str, Any]:
         """Merge request and environment settings, keeping the session's ``verify = False``."""
         settings = super().merge_environment_settings(url, proxies, stream, verify, cert)
         if self.verify is False and verify is None:
