@@ -150,7 +150,8 @@ It will not:
 - write a database that isn't on a local disk of this machine, or whose schema it doesn't recognise;
 - do anything without the shared key.
 
-It refuses exactly what the app's own writer refuses, because it runs that writer (`media_preview_generator/markers/publishers/plex_db.py`,
+It refuses exactly what the app's own writer refuses, because it runs that writer (`media_preview_generator/plex_db/`,
+`media_preview_generator/markers/publishers/plex_db.py`,
 `media_preview_generator/loudness/plex_db.py`, and for voice activity `media_preview_generator/voice/plex_db.py`
 and `media_preview_generator/voice/guard.py`).
 

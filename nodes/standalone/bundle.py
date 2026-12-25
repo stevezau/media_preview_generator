@@ -1,8 +1,9 @@
 """What both PyInstaller specs (``nodes/windows`` and ``nodes/macos``) leave out of and put into the Plex database
 node's program. Each spec adds only its own platform module to :data:`HIDDEN`."""
 
-# The Plex database role is the markers publishers and the node server; everything below is the worker role or the
-# app's own web UI, never imported with roles=["plex_db"] but reachable through lazy imports PyInstaller would follow.
+# The Plex database role is plex_db, the markers publishers and the node server; everything below is the worker role
+# or the app's own web UI, never imported with roles=["plex_db"] but reachable through lazy imports PyInstaller would
+# follow.
 EXCLUDES = [
     "media_preview_generator.web",
     "media_preview_generator.gpu",
