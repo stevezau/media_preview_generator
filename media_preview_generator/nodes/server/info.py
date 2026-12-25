@@ -85,18 +85,11 @@ def _credit_text(gpu_type: str, device: str) -> dict[str, Any] | None:
     module = sys.modules.get("media_preview_generator.markers.credits.textdet_helper")
     if module is None:
         return None
-    with module._pool_lock:
-        pool = module._pool
-    if pool is None:
-        return None
-    backend = pool.backend_of(gpu_type, device)
-    if backend is None:
-        return None
-    if backend == "webgpu":
-        return {"on_gpu": True, "reason": ""}
     key = module.device_key(gpu_type, device)
-    reasons = [row["reason"] for row in pool.credits_on_cpu() if row["key"] == key and row.get("reason")]
-    return {"on_gpu": False, "reason": reasons[0] if reasons else "its GPU can't run text detection"}
+    row = next((row for row in module.credits_text_devices() if row["key"] == key), None)
+    if row is None or row["backend"] == "untested":
+        return None
+    return {"on_gpu": row["backend"] == "webgpu", "reason": row["reason"]}
 
 
 def _meminfo(path: str = "/proc/meminfo") -> tuple[int | None, int | None]:

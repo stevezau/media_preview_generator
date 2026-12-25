@@ -505,7 +505,7 @@ class TestCredits:
             end_rows=(),
             overlays=((9, 9, 9, 9),),
             scale=2,
-            run_rows=((2200.0, 4, 30.25),),
+            run_rows=((2200.0, 4, 30.25, ((1, 2, 3, 4),)),),
             prose_start_s=None,
             sections=(detector.Section(2100.0, 2150.0, ("directed by",)), detector.Section(2200.5, None, ())),
         )

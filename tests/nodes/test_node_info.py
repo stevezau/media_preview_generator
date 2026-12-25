@@ -443,20 +443,28 @@ class TestCreditText:
         assert "credit_text" not in worker.gpus()[0]
 
     def test_reported_from_the_running_pool(self, monkeypatch, tmp_path):
-        backends = {"cuda:0": "webgpu", "/dev/dri/renderD128": "cpu", "/dev/dri/renderD129": None}
         # Autospecced from the real pool, so a renamed or re-shaped method fails here instead of on a node.
         pool = create_autospec(textdet_helper.TextDetectorPool, instance=True)
-        pool.backend_of.side_effect = lambda gpu, device: backends[device]
-        pool.credits_on_cpu.return_value = [{"key": "/dev/dri/renderD128", "reason": "self-test found other boxes"}]
+        pool.device_status.return_value = [
+            {"key": "cuda:0", "backend": "webgpu", "reason": ""},
+            {"key": "/dev/dri/renderD128", "backend": "cpu", "reason": "Vulkan reports no hardware GPU"},
+            {"key": "/dev/dri/renderD129", "backend": "untested", "reason": ""},
+        ]
         monkeypatch.setattr(textdet_helper, "_pool", pool)
-        detected = [("NVIDIA", "cuda:0", {}), ("AMD", "/dev/dri/renderD128", {}), ("INTEL", "/dev/dri/renderD129", {})]
+        detected = [
+            ("NVIDIA", "cuda:0", {}),
+            ("AMD", "/dev/dri/renderD128", {}),
+            ("INTEL", "/dev/dri/renderD129", {}),
+            ("INTEL", "/dev/dri/renderD130", {}),
+        ]
         worker = info.WorkerInfo(temp_root=str(tmp_path), detect=lambda: detected)
 
-        nvidia, amd, intel = worker.gpus()
+        nvidia, amd, intel, unused = worker.gpus()
 
         assert nvidia["credit_text"] == {"on_gpu": True, "reason": ""}
-        assert amd["credit_text"] == {"on_gpu": False, "reason": "self-test found other boxes"}
-        assert "credit_text" not in intel
+        # Any reason a device reads on the CPU reaches the app, not only a failed accuracy check.
+        assert amd["credit_text"] == {"on_gpu": False, "reason": "Vulkan reports no hardware GPU"}
+        assert "credit_text" not in intel and "credit_text" not in unused
 
 
 class TestVulkanCheck:
