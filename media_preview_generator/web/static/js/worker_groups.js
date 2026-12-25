@@ -50,6 +50,9 @@
     // differ, so only the members are kept.
     function normalize(data) {
         for (const group of data.groups || []) {
+            if (!Array.isArray(group.members)) {
+                group.members = [{ id: 'm1', resource: group.resource, device: group.device ?? null, count: group.count, job_types: group.job_types || [] }];
+            }
             for (const key of ['resource', 'device', 'count', 'job_types']) delete group[key];
         }
         return data;
