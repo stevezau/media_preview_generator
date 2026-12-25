@@ -55,6 +55,7 @@ from media_preview_generator.processing.generator import (
     is_mpeg4_part2,
 )
 from tests.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
+from tests.helpers.skips import needs_ffmpeg
 
 pytestmark = pytest.mark.usefixtures("ffprobe_through_run")
 
@@ -591,13 +592,6 @@ def test_sampled_probe_matches_full_scan_on_evenly_spaced_keyframes():
 # when several sample windows land in one GOP.  The seek-rewind duplicate bug
 # was structurally unrepresentable in the mocked tests and only showed up
 # against the real binary, so these drive it end to end on generated files.
-
-
-def _has_ffmpeg() -> bool:
-    return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
-
-
-needs_ffmpeg = pytest.mark.skipif(not _has_ffmpeg(), reason="ffmpeg/ffprobe not installed")
 
 
 # Fixtures are rendered per test, so they're tuned to be cheap: tiny frames at

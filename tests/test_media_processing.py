@@ -56,6 +56,7 @@ from media_preview_generator.processing.hdr_detection import dynamic_range, is_h
 from media_preview_generator.processing.hdr_detection import is_dolby_vision as _is_dolby_vision
 from media_preview_generator.utils import FFMPEG_LOG_PREFIX
 from tests.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
+from tests.helpers.skips import needs_ffmpeg
 
 pytestmark = pytest.mark.usefixtures("ffprobe_through_run")
 
@@ -3871,7 +3872,7 @@ class TestDisplayTurn:
         with patch("media_preview_generator.processing.generator._ffprobe_output", return_value=answer):
             assert display_turn("/m/v.mkv") is None
 
-    @pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="needs ffmpeg")
+    @needs_ffmpeg
     @pytest.mark.parametrize("container", ["mp4", "mkv"])
     @pytest.mark.parametrize(
         "display",
