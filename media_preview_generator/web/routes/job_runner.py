@@ -33,6 +33,7 @@ from ...scan_filters import FILTER_CONFIG_KEYS
 from ...shutdown import is_shutting_down
 from ..job_gate import format_wait_message, release_slot
 from ..jobs import (
+    RUNNER_STATE_CONFIG_KEYS,
     JobLogSink,
     JobStatus,
     WorkerStatus,
@@ -42,9 +43,6 @@ from ..jobs import (
     parse_priority,
 )
 
-_RUNNER_STATE_KEYS = frozenset(
-    {"pause_reasons", "paused", "paused_by_schedule", "_paused_by_schedule", "resource_wait", "parked_checkpoint"}
-)
 _recently_added_creation_lock = threading.RLock()
 
 # The source of a scheduled "Recently added" scan's job: its lookback and libraries are read only from such a job.
@@ -1039,7 +1037,9 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
     restart requeue, reprocess) runs them with the marker pipeline.
     """
     if config_overrides:
-        config_overrides = {key: value for key, value in config_overrides.items() if key not in _RUNNER_STATE_KEYS}
+        config_overrides = {
+            key: value for key, value in config_overrides.items() if key not in RUNNER_STATE_CONFIG_KEYS
+        }
     try:
         queued = get_job_manager().get_job(job_id)
     except Exception as exc:
@@ -1839,12 +1839,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                                 server_name=parent_server_name,
                                 server_type=parent_server_type,
                             )
-                        selected_libs = settings.get("selected_libraries", []) or []
-                        if not isinstance(selected_libs, list):
-                            selected_libs = []
-                        selected_libs = [str(x).strip() for x in selected_libs if str(x).strip()]
                         retry_async_config = {
-                            "selected_libraries": selected_libs,
                             "sort_by": "newest",
                             "webhook_paths": paths,
                             "webhook_retry_count": effective_max,
@@ -2288,7 +2283,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
             if current is None or current.status != JobStatus.PENDING:
                 break
             config_overrides = {
-                key: value for key, value in (current.config or {}).items() if key not in _RUNNER_STATE_KEYS
+                key: value for key, value in (current.config or {}).items() if key not in RUNNER_STATE_CONFIG_KEYS
             }
         return partial(restart_if_resume_was_missed, job_id) if skipped_for_pause else None
 

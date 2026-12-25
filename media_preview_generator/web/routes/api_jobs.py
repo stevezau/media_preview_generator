@@ -4,7 +4,6 @@ import math
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
 from flask import Response, jsonify, request, session
@@ -23,6 +22,7 @@ from ..auth import (
     start_signed_in_session,
     validate_token,
 )
+from ..job_details import chain_attempts
 from ..jobs import (
     PAUSED_BY_SCHEDULE,
     PRIORITY_NORMAL,
@@ -32,6 +32,7 @@ from ..jobs import (
     chapter_artifact_statuses,
     get_job_manager,
     is_user_visible_job,
+    job_pause_reasons,
 )
 from ..settings_manager import saved_server_labels
 from . import api
@@ -281,26 +282,39 @@ def api_set_token():
 
 
 def _job_rows(
-    jobs: list, configs: list | None = None, scopes: dict | None = None, path_cache: dict | None = None
+    jobs: list,
+    configs: list | None = None,
+    scopes: dict | None = None,
+    path_cache: dict | None = None,
+    index: list | None = None,
 ) -> list[dict]:
     """The jobs as the Jobs page reads them: each job's fields plus ``library_names``, the libraries it covers
-    (``job_details.job_library_names``; empty where its config names none)."""
+    (``job_details.scope_library_names``; empty where its config names none)."""
     rows = [j.to_dict() for j in jobs]
     try:
+        from ...servers.ownership import library_index
         from ...servers.registry import saved_server_configs
-        from ..job_details import job_file_paths, job_library_names, job_library_scope
+        from ..job_details import job_file_paths, job_library_scope, scope_library_names
         from ..settings_manager import get_settings_manager
 
         if configs is None:
             configs = saved_server_configs(get_settings_manager().get("media_servers"))
-        selections = {j.id: job_file_paths(j) for j in jobs if j.config.get("file_paths_ref")}
-        names = [job_library_names(j, configs, selections.get(j.id)) for j in jobs]
+        scopes = scopes or {}
+        path_cache = {} if path_cache is None else path_cache
+        index = library_index(configs) if index is None else index
         associations = [
             scopes[j.id]
-            if scopes is not None and j.id in scopes
-            else job_library_scope(j, configs, path_cache, selections.get(j.id))
+            if j.id in scopes
+            else job_library_scope(
+                j,
+                configs,
+                path_cache,
+                job_file_paths(j) if j.config.get("file_paths_ref") else None,
+                index,
+            )
             for j in jobs
         ]
+        names = [scope_library_names(scope, configs) for scope in associations]
     except Exception as exc:
         # A library tag is a label: an unreadable server config must not empty the queue.
         logger.debug("Couldn't work out the jobs' libraries: {}: {}", type(exc).__name__, exc)
@@ -336,11 +350,17 @@ _SOURCE_LABELS = {
 
 
 def _filter_jobs_by_query(
-    jobs: list, query: str, configs: list | None = None, scopes: dict | None = None, path_cache: dict | None = None
+    jobs: list,
+    query: str,
+    configs: list | None = None,
+    scopes: dict | None = None,
+    path_cache: dict | None = None,
+    index: list | None = None,
 ) -> list:
     """Match queue labels across all pages without consulting media servers."""
+    from ...servers.ownership import library_index
     from ...servers.registry import saved_server_configs
-    from ..job_details import job_library_names, job_library_scope
+    from ..job_details import job_library_scope
     from ..settings_manager import get_settings_manager
 
     if configs is None:
@@ -354,14 +374,15 @@ def _filter_jobs_by_query(
         scopes = {}
     if path_cache is None:
         path_cache = {}
+    if index is None:
+        index = library_index(configs)
     matched = []
     for job in jobs:
         cfg = job.config or {}
         labels = [job.id, job.library_name, job.server_name, job.server_type, job.kind]
         labels.extend((JOB_KIND_LABELS.get(job.kind, ""), _SOURCE_LABELS.get(cast(str, cfg.get("source")), "")))
-        labels.extend(job_library_names(job, configs))
         if job.id not in scopes:
-            scopes[job.id] = job_library_scope(job, configs, path_cache)
+            scopes[job.id] = job_library_scope(job, configs, path_cache, index=index)
         for pair in scopes[job.id]:
             labels.extend((pair["server_name"], pair["library_name"]))
         labels.append(server_names.get(job.server_id, ""))
@@ -404,6 +425,7 @@ def get_jobs() -> Any:
     try:
         job_manager = get_job_manager()
         all_jobs = job_manager.get_all_jobs()
+        from ...servers.ownership import library_index
         from ...servers.registry import saved_server_configs
         from ..job_details import job_has_chapter_warning, job_library_scope
         from ..settings_manager import get_settings_manager
@@ -415,10 +437,11 @@ def get_jobs() -> Any:
             configs = []
         scopes: dict[str, list[dict]] = {}
         path_cache: dict = {}
+        index = library_index(configs)
 
         def scope(job: "Job") -> list[dict]:
             if job.id not in scopes:
-                scopes[job.id] = job_library_scope(job, configs, path_cache)
+                scopes[job.id] = job_library_scope(job, configs, path_cache, index=index)
             return scopes[job.id]
 
         server_options = {cfg.id: {"id": cfg.id, "name": cfg.name, "type": cfg.type.value} for cfg in configs}
@@ -462,7 +485,7 @@ def get_jobs() -> Any:
                 return jsonify({"error": "Invalid job status filter"}), 400
         query = (request.args.get("q") or "").strip().casefold()
         if query:
-            all_jobs = _filter_jobs_by_query(all_jobs, query, configs, scopes, path_cache)
+            all_jobs = _filter_jobs_by_query(all_jobs, query, configs, scopes, path_cache, index)
 
         kind = (request.args.get("kind") or "").strip()
         if kind:
@@ -512,7 +535,7 @@ def get_jobs() -> Any:
         if page == 0:
             return jsonify(
                 {
-                    "jobs": _job_rows(sorted_jobs, configs, scopes, path_cache),
+                    "jobs": _job_rows(sorted_jobs, configs, scopes, path_cache, index),
                     "filter_options": filter_options,
                     "chapter_warning_count": chapter_warning_count,
                     "total": total,
@@ -529,7 +552,7 @@ def get_jobs() -> Any:
 
         return jsonify(
             {
-                "jobs": _job_rows(page_jobs, configs, scopes, path_cache),
+                "jobs": _job_rows(page_jobs, configs, scopes, path_cache, index),
                 "filter_options": filter_options,
                 "chapter_warning_count": chapter_warning_count,
                 "total": total,
@@ -559,14 +582,6 @@ def get_job(job_id):
     return jsonify({"error": "Job not found"}), 404
 
 
-def _saved_number(config: dict, key: str) -> int:
-    """A whole number from a job's saved config; 0 when it's missing or damaged (a hand-edited or half-written row)."""
-    try:
-        return int(config.get(key) or 0)
-    except (TypeError, ValueError, OverflowError):
-        return 0
-
-
 @api.route("/jobs/<chain_id>/attempts")
 @api_token_required
 def get_chain_attempts(chain_id: str) -> Any:
@@ -589,212 +604,7 @@ def get_chain_attempts(chain_id: str) -> Any:
     if chain is None or not chain.config.get("is_retry_chain"):
         return jsonify({"error": "Not a retry-chain job"}), 404
 
-    # A retry child has ``is_retry`` + ``parent_job_id``; rows saved by older versions have
-    # ``is_retry_attempt`` + ``parent_chain_id``. Walk both, deduped by id for a row carrying both pairs.
-    def _is_child(j):
-        cfg = j.config or {}
-        if cfg.get("is_retry") and cfg.get("parent_job_id") == chain_id:
-            return True
-        if cfg.get("is_retry_attempt") and cfg.get("parent_chain_id") == chain_id:
-            return True
-        return False
-
-    seen_child_ids: set[str] = set()
-    children = []
-    for j in job_manager.get_all_jobs():
-        if _is_child(j) and j.id not in seen_child_ids:
-            seen_child_ids.add(j.id)
-            children.append((_saved_number(j.config, "retry_attempt"), j))
-    children.sort(key=lambda child: (child[0], child[1].created_at or ""))
-
-    def _duration_sec(j, end_iso: str | None = None) -> float | None:
-        # Wall-clock time from job creation to terminal state. Used
-        # in the dropdown option label so the user can see at a glance
-        # which attempt was a 30s nope vs a 5min real publish.
-        # ``end_iso`` overrides completed_at: Run 1 ended when retry 1 was spawned, not when the chain finished.
-        end_value = end_iso or j.completed_at
-        if not end_value or not j.created_at:
-            return None
-        try:
-            start = datetime.fromisoformat(j.created_at)
-            end = datetime.fromisoformat(end_value)
-            return max(0.0, (end - start).total_seconds())
-        except (TypeError, ValueError):
-            return None
-
-    # Retry eligibility is shared with the scheduler; a failed chapter attempt may be retryable.
-    from ...job_kinds import JOB_KIND_LOUDNESS, JOB_KIND_VOICE
-    from ...loudness.job import NOT_IN_LIBRARY, WAITING
-    from ...processing.retry_queue import publisher_needs_retry, publisher_retry_count
-    from ...voice import job as voice_job
-
-    def _pending_servers(job_obj) -> list[dict]:
-        """Derive the list of per-server "still pending" counts from
-        the job's ``publishers`` snapshot.
-
-        Returns an empty list when nothing is pending. Each entry:
-        ``{"server_id", "server_name", "server_type", "count"}``.
-        The frontend renders one badge per entry on the matching
-        attempt pill so the user sees "Jellyfin was the holdout"
-        without opening per-attempt logs.
-
-        Defensive against malformed ``publishers`` entries — the field
-        is typed ``list[dict]`` but persisted to disk, so a partial
-        write or hand-edited row could surface non-dict elements that
-        would raise ``AttributeError`` on ``.get()`` and 500 the whole
-        ``/attempts`` response. Skip those entries quietly.
-        """
-        rows: list[dict] = []
-        for pub in (job_obj.publishers or []) if job_obj else []:
-            if not isinstance(pub, dict):
-                continue
-            counts = pub.get("counts") or {}
-            if not isinstance(counts, dict):
-                continue
-            if job_obj.kind == JOB_KIND_LOUDNESS:
-                n = sum(counts.get(status, 0) for status in (WAITING, NOT_IN_LIBRARY))
-            elif job_obj.kind == JOB_KIND_VOICE:
-                n = sum(counts.get(status, 0) for status in (voice_job.WAITING, voice_job.NOT_IN_LIBRARY))
-            else:
-                n = publisher_retry_count(pub)
-            if n > 0:
-                rows.append(
-                    {
-                        "server_id": pub.get("server_id"),
-                        "server_name": pub.get("server_name"),
-                        "server_type": (pub.get("server_type") or "").lower(),
-                        "count": int(n),
-                    }
-                )
-        return rows
-
-    attempts: list[dict] = []
-
-    # First entry: the originating dispatch == the chain Job itself.
-    # Selecting it in the dropdown loads /api/jobs/<chain_id>/logs,
-    # which serves the original dispatch's log file (FFmpeg + Plex/Emby
-    # publish lines + the PUBLISHED_PENDING_REGISTRATION message
-    # that triggered the chain). The chain's status field reflects
-    # the WHOLE lifecycle (PENDING while between firings, RUNNING
-    # during a firing, COMPLETED when chain succeeds, FAILED on
-    # exhaustion), so the dropdown label shows the right glyph.
-    #
-    # ``pending_servers`` is unconditionally empty on the originating
-    # entry: the chain head's ``publishers`` snapshot is refreshed at
-    # terminal (Hook 3 in job_runner.py), so by the time the user
-    # looks it reflects post-retry truth, not what was pending after
-    # the initial dispatch. The "why" lives on the retry pills and
-    # the chain-summary subtitle; reconstructing the initial pending
-    # state isn't worth the complexity.
-    attempts.append(
-        {
-            "id": chain.id,
-            "retry_attempt": 0,
-            "status": chain.status.value if hasattr(chain.status, "value") else str(chain.status),
-            "created_at": chain.created_at,
-            "started_at": chain.started_at,
-            "completed_at": chain.completed_at,
-            "error": chain.error,
-            "duration_sec": _duration_sec(chain, end_iso=(chain.config or {}).get("retry_started_at")),
-            "is_originating": True,
-            "pending_servers": [],
-        }
-    )
-
-    def _reconstruct_retry_reason(child_job, attempt_num: int) -> dict | None:
-        """Best-effort backfill of ``retry_reason`` for legacy chains
-        that ran before this field was persisted on config (the chain completed but the modal banner
-        was blank because no child carried a structured reason).
-
-        The chain head's per-file JSONL preserves the historical pending
-        statuses for paths that reached the per-file orchestrator — the
-        in-memory ``publishers`` ``best_per_path`` merge only affects
-        display, not the JSONL — so we can rebuild ``pending_by_server``
-        and ``stale_paths`` for those rows.
-
-        Known limitation: ``unresolved`` is hard-coded to 0 because an
-        unresolved path leaves NO JSONL row (the Plex resolver
-        short-circuits before per-file dispatch). Legacy chains whose
-        ONLY retry trigger was unresolved paths will still render a
-        blank banner — there's no signal left to reconstruct from.
-        Publisher-pending and stale-path triggers (the common cases)
-        reconstruct correctly.
-
-        Limited to ``retry_attempt == 1``: subsequent attempts would
-        need temporal slicing of JSONL rows by ``ts`` against each
-        child's ``started_at`` — brittle for the marginal value. The
-        first child's reason captures the dominant signal for the vast
-        majority of real chains (1-2 retries before terminal).
-        """
-        if attempt_num != 1:
-            return None
-        child_paths_raw = child_job.config.get("webhook_paths") or []
-        child_paths = {p for p in child_paths_raw if isinstance(p, str)}
-        pending_by_server: dict[str, int] = {}
-        stale_paths = 0
-        seen_files: set[str] = set()
-        for fr in job_manager.get_file_results(chain.id, dedup_by_path=False):
-            file_path = fr.get("file")
-            if not file_path or file_path in seen_files:
-                continue
-            # The first row per file captures the ORIGINAL dispatch's
-            # state — exactly the data that drove the retry decision.
-            # Filter out files that aren't part of this child's scope so
-            # a chain with 8 paths but only 2 retried doesn't surface
-            # blockers from the 6 successful paths.
-            if child_paths and file_path not in child_paths:
-                continue
-            seen_files.add(file_path)
-            if fr.get("outcome") == "skipped_file_not_found":
-                stale_paths += 1
-                continue
-            for s in fr.get("servers") or []:
-                if publisher_needs_retry(s):
-                    name = s.get("name") or "?"
-                    pending_by_server[name] = pending_by_server.get(name, 0) + 1
-        if not pending_by_server and stale_paths == 0:
-            return None
-        return {
-            "unresolved": 0,
-            "stale_paths": stale_paths,
-            "pending_by_server": pending_by_server,
-        }
-
-    for attempt_num, j in children:
-        # ``retry_reason`` is the structured trigger captured at spawn
-        # time by ``job_runner._spawn_retry_job``. The modal's
-        # "Retried Nx because…" banner derives its summary from these
-        # entries — required because the live ``publishers`` snapshot
-        # gets refreshed away from pending statuses once the chain
-        # succeeds. For legacy children
-        # without the field, fall back to a JSONL reconstruction so
-        # historical chains in the DB don't render blank banners.
-        retry_reason_value = j.config.get("retry_reason")
-        if retry_reason_value is None:
-            retry_reason_value = _reconstruct_retry_reason(j, attempt_num)
-        attempts.append(
-            {
-                "id": j.id,
-                "retry_attempt": attempt_num,
-                "status": j.status.value if hasattr(j.status, "value") else str(j.status),
-                "created_at": j.created_at,
-                "started_at": j.started_at,
-                "completed_at": j.completed_at,
-                "error": j.error,
-                "duration_sec": _duration_sec(j),
-                "is_originating": False,
-                "pending_servers": _pending_servers(j),
-                "retry_reason": retry_reason_value,
-            }
-        )
-
-    return jsonify(
-        {
-            "chain_id": chain_id,
-            "max_attempts": _saved_number(chain.config, "retry_max_attempts"),
-            "attempts": attempts,
-        }
-    )
+    return jsonify(chain_attempts(job_manager, chain))
 
 
 def _check_servers_answer(queued: "ReconcileQueued") -> tuple[Response, int]:
@@ -1401,7 +1211,7 @@ def pause_job(job_id):
 @api_token_required
 @require_writable_config
 def resume_job(job_id):
-    """Clear this job's manual hold, retaining its schedule and global holds."""
+    """Clear this job's manual hold, retaining global holds and the hold of a schedule that will still resume it."""
     job_manager = get_job_manager()
     job = job_manager.get_job(job_id)
     if not job:
@@ -1409,7 +1219,13 @@ def resume_job(job_id):
     from ..settings_manager import get_settings_manager
 
     if not job_manager.request_resume(job_id):
-        return jsonify({"error": "Only pending or running jobs can be resumed"}), 409
+        held = job.status in (JobStatus.PENDING, JobStatus.RUNNING) and "schedule" in job_pause_reasons(job)
+        error = (
+            "This job is paused by its schedule's stop time. The schedule's next start, or Run now, resumes it."
+            if held
+            else "Only pending or running jobs can be resumed"
+        )
+        return jsonify({"error": error}), 409
     global_paused = bool(get_settings_manager().processing_paused)
     current = job_manager.get_job(job_id)
     if current.status == JobStatus.PENDING and not global_paused and not job_manager.is_pause_requested(job_id):

@@ -52,7 +52,6 @@ def test_loudness_does_not_wait_for_its_preview_or_marker_jobs(automatic):
     triggers.submit_loudness_follow_up(preview.id, ["/media/movies/a.mkv", "/media/movies/b.mkv"], "sonarr", None)
     loudness = next(entry for entry in manager.get_all_jobs() if entry.kind == "loudness")
     assert loudness.config["follows_job_id"] == preview.id
-    assert "follows_job_ids" not in loudness.config
 
 
 def _loudness(manager):
@@ -160,7 +159,6 @@ def test_large_enumeration_uses_one_persisted_job(automatic, monkeypatch, tmp_pa
     assert follow_up.config["server_id"] == "plex"
     assert follow_up.config["source"] == "schedule"
     assert follow_up.config["follows_job_id"] == preview.id
-    assert "follows_job_ids" not in follow_up.config
     assert follow_up.library_name == "Plex loudness · Movies"
 
     reloaded = jobs.JobManager(config_dir=str(tmp_path))
@@ -198,7 +196,6 @@ def test_real_dispatch_queues_already_previewed_files_before_checking(automatic,
     assert seen[0].config["source"] == "schedule"
     assert seen[0].config["server_id"] == "plex"
     assert seen[0].config["follows_job_id"] == preview.id
-    assert "follows_job_ids" not in seen[0].config
 
 
 def test_a_webhook_file_missing_from_disk_retains_sender_path_for_loudness_retry(automatic):

@@ -26,6 +26,7 @@ from media_preview_generator.nodes.client import (
     NodeUnreachableError,
 )
 from media_preview_generator.nodes.protocol import ROLE_PLEX_DB, ROLE_WORKER
+from media_preview_generator.web.app import _start_node_registry as real_start_node_registry
 from media_preview_generator.web.notifications import NODE_CARD_KINDS
 from tests.helpers.waiting import wait_for
 from tests.nodes.registry_harness import (
@@ -1311,13 +1312,11 @@ def test_the_app_factory_starts_the_registry_and_as_it_stops_frees_the_tasks_on_
         def stop(self):
             calls.append("stop")
 
-    # The autouse conftest fixture replaced the starter on this same monkeypatch; undo puts the real one back.
-    monkeypatch.undo()
     stub = Stub()
     reg.set_registry(stub)
     registered = []
     monkeypatch.setattr(app_mod, "on_shutdown", lambda callback, name=None: registered.append((name, callback)))
-    app_mod._start_node_registry()
+    real_start_node_registry()
     assert calls == ["start"]
     assert registered == [("node tasks", cancel_running_tasks), ("node registry", stub.stop)]
 

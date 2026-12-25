@@ -93,20 +93,20 @@ class TestFileResultRecording:
                 moment = datetime(2026, 9, 24, 23, 59, 59, tzinfo=UTC)
                 return moment if tz is not None else moment.astimezone().replace(tzinfo=None)
 
-        monkeypatch.setenv("TZ", "AEST-10")
-        time.tzset()
         try:
-            jm = JobManager(config_dir=config_dir)
-            job = jm.create_job(library_name="Test")
-            monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 1)
-            with patch.object(jobs_mod, "datetime", FixedClock):
-                jm.record_file_result(job.id, "/media/a.mkv", "generated")
-                jm.record_file_result(job.id, "/media/b.mkv", "generated")
-                jm.add_log(job.id, "INFO - x")
-            row, marker = jm.get_file_results(job.id)
-            log_line = jm.get_logs(job.id)[0]
+            with monkeypatch.context() as patched:
+                patched.setenv("TZ", "AEST-10")
+                time.tzset()
+                jm = JobManager(config_dir=config_dir)
+                job = jm.create_job(library_name="Test")
+                patched.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 1)
+                with patch.object(jobs_mod, "datetime", FixedClock):
+                    jm.record_file_result(job.id, "/media/a.mkv", "generated")
+                    jm.record_file_result(job.id, "/media/b.mkv", "generated")
+                    jm.add_log(job.id, "INFO - x")
+                row, marker = jm.get_file_results(job.id)
+                log_line = jm.get_logs(job.id)[0]
         finally:
-            monkeypatch.undo()
             time.tzset()
 
         assert row["ts"] == "2026-09-25 09:59:59"
@@ -652,8 +652,8 @@ class TestFileResultBifPath:
         assert r["bif_path"] == "/plex/Media/localhost/a/bcd.bundle/Contents/Indexes/index-sd.bif"
 
     def test_bif_path_skips_non_bif_outputs(self, jm):
-        """Jellyfin trickplay manifests aren't openable in the BIF viewer —
-        the picker must skip past the .json/.jpg sidecars and pick a .bif."""
+        """Jellyfin trickplay sheets aren't openable in the BIF viewer —
+        the picker must skip past them and pick a .bif."""
         job = jm.create_job(library_name="Test")
 
         jm.record_file_result(
@@ -669,8 +669,8 @@ class TestFileResultBifPath:
                     "server_type": "jellyfin",
                     "status": "published",
                     "output_paths": [
-                        "/jelly/data/trickplay/abc/manifest.json",
-                        "/jelly/data/trickplay/abc/320.jpg",
+                        "/jelly/data/trickplay/abc/320 - 10x10/0.jpg",
+                        "/jelly/data/trickplay/abc/320 - 10x10/1.jpg",
                     ],
                 },
                 {
@@ -704,7 +704,7 @@ class TestFileResultBifPath:
                     "server_name": "Jellyfin",
                     "server_type": "jellyfin",
                     "status": "published",
-                    "output_paths": ["/jelly/data/trickplay/abc/manifest.json"],
+                    "output_paths": ["/jelly/data/trickplay/abc/320 - 10x10/0.jpg"],
                 },
             ],
         )
@@ -726,6 +726,18 @@ class TestFileResultBifPath:
         )
         r = jm.get_file_results(job.id)[0]
         assert "bif_path" not in r
+
+
+class TestARowThatCannotBeWritten:
+    def test_a_job_is_warned_about_it_once(self, jm, loguru_caplog):
+        job = jm.create_job(library_name="Movies")
+        with patch("builtins.open", side_effect=OSError(28, "No space left on device")):
+            for name in ("a", "b", "c"):
+                jm.record_file_result(job.id, f"/media/{name}.mkv", "generated")
+
+        warnings = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 1
+        assert "/media/a.mkv" in warnings[0] and "No space left on device" in warnings[0]
 
 
 class TestFileResultsCap:

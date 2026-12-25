@@ -3930,8 +3930,36 @@
         if ((cfg.file_paths || []).indexOf(state.path) !== -1 || (cfg.webhook_paths || []).indexOf(state.path) !== -1) return true;
         const progress = job.progress || {};
         if (progress.current_file === state.path) return true;
-        if ((progress.current_files || []).indexOf(state.path) !== -1) return true;
-        return (progress.workers || []).some(function (w) { return w && w.current_file === state.path; });
+        return (progress.current_files || []).indexOf(state.path) !== -1;
+    }
+
+    // A job's name, kind and progress, for a banner that only knows its id.
+    function describeJob() {
+        if (state.job.detailsRequested) return;
+        state.job.detailsRequested = true;
+        const path = state.path;
+        const id = state.job.id;
+        getJson('/api/jobs/' + encodeURIComponent(id)).then(function (res) {
+            if (!res.ok || state.path !== path || !state.job || state.job.id !== id) return;
+            if (['completed', 'failed', 'cancelled'].includes(res.data.status)) {
+                onJobEvent(res.data, true);
+                return;
+            }
+            state.job.kind = res.data.kind;
+            state.job.name = res.data.library_name || '';
+            state.job.percent = state.job.percent || res.data.progress?.percent || 0;
+            renderJobBanner();
+        }).catch(function () { /* Keep the neutral label when job details cannot be read. */ });
+    }
+
+    // A scan's job names no files: only its workers' rows say which file each one is on.
+    function onWorkerUpdate(data) {
+        if (!state.path) return;
+        const row = (data?.workers || []).find(function (w) { return w.job_id && w.current_file === state.path; });
+        if (!row || (state.job && state.job.id === row.job_id)) return;
+        state.job = { id: row.job_id, kind: row.job_kind || '', status: 'running', name: '', percent: 0 };
+        renderJobBanner();
+        describeJob();
     }
 
     const compactJobRefreshes = new Set();
@@ -3978,25 +4006,11 @@
         if (!data || !state.path) return;
         const tracked = state.job && state.job.id === data.job_id;
         const progress = data.progress || {};
-        const touches = progress.current_file === state.path || (progress.current_files || []).indexOf(state.path) !== -1
-            || (progress.workers || []).some(function (w) { return w && w.current_file === state.path; });
+        const touches = progress.current_file === state.path || (progress.current_files || []).indexOf(state.path) !== -1;
         if (!tracked && !touches) return;
         state.job = Object.assign({}, tracked ? state.job : { id: data.job_id, kind: data.kind || '', name: '' }, { status: 'running', percent: progress.percent || 0 });
         renderJobBanner();
-        if (!state.job.kind && !state.job.detailsRequested) {
-            state.job.detailsRequested = true;
-            const path = state.path;
-            getJson('/api/jobs/' + encodeURIComponent(data.job_id)).then(function (res) {
-                if (!res.ok || state.path !== path || !state.job || state.job.id !== data.job_id) return;
-                if (['completed', 'failed', 'cancelled'].includes(res.data.status)) {
-                    onJobEvent(res.data, true);
-                    return;
-                }
-                state.job.kind = res.data.kind;
-                state.job.name = res.data.library_name || '';
-                renderJobBanner();
-            }).catch(function () { /* Keep the neutral label when job details cannot be read. */ });
-        }
+        if (!state.job.kind) describeJob();
     }
 
     function watchJobs() {
@@ -4010,6 +4024,7 @@
             jobsSocket.on(name, function (job) { onJobEvent(job, true); });
         });
         jobsSocket.on('job_progress', onJobProgress);
+        jobsSocket.on('worker_update', onWorkerUpdate);
         // The Socket.IO manager reports a connection that dropped and came back; the first one isn't a "reconnect".
         jobsSocket.io?.on('reconnect', catchUp);
     }

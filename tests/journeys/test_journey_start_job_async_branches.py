@@ -2282,6 +2282,8 @@ class TestARetryKeepsWhatTheJobAskedFor:
             node_failure=True,
         )
 
+        # The saved library selection is no part of a retry: a retry runs its own files.
+        get_settings_manager().set("selected_libraries", ["1"])
         overrides = {"webhook_paths": [self.PATH], "redo_older": ["previews"]}
         with (
             app.app_context(),
@@ -2297,6 +2299,7 @@ class TestARetryKeepsWhatTheJobAskedFor:
         assert seen == [(frozenset({"previews"}), datetime.fromisoformat(since).timestamp())] * 3
         assert len(retries) == 2
         assert [retry.config.get("results_versions_redo") for retry in retries] == ["previews"] * 2
+        assert [retry.config.get("selected_libraries") for retry in retries] == [None] * 2
 
 
 class TestARegenerateRetryRegeneratesOnlyFilesWithoutOutput:

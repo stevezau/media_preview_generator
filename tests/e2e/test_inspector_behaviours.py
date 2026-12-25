@@ -771,6 +771,7 @@ class TestJobsSocket:
                         "job_failed",
                         "job_cancelled",
                         "job_progress",
+                        "worker_update",
                     ]
                 ),
             ]
@@ -849,18 +850,8 @@ class TestJobsSocket:
             ("job_updated", {"config": {"file_paths": [fx.EPISODE]}, "progress": {"percent": 12}}, " · 12%"),
             ("job_created", {"config": {"webhook_paths": [fx.EPISODE]}}, ""),
             ("job_started", {"progress": {"percent": 30, "current_file": fx.EPISODE}}, " · 30%"),
-            (
-                "job_updated",
-                {
-                    "progress": {
-                        "percent": 55,
-                        "workers": [{"current_file": "/data/x.mkv"}, {"current_file": fx.EPISODE}],
-                    }
-                },
-                " · 55%",
-            ),
         ],
-        ids=["file_paths", "webhook_paths", "current_file", "a-worker"],
+        ids=["file_paths", "webhook_paths", "current_file"],
     )
     def test_a_job_that_touches_this_file_shows_the_banner(
         self, authed_page: Page, app_url: str, event: str, touch: dict, suffix: str
@@ -878,6 +869,20 @@ class TestJobsSocket:
             f"Working on this file: Preview job “Nightly scan”{suffix}"
         )
         expect(banner.get_by_role("link", name="Open on the Dashboard")).to_have_attribute("href", "/?job=job-7")
+
+    def test_a_scan_worker_on_this_file_shows_the_banner(self, authed_page: Page, app_url: str) -> None:
+        """A scan's job events name no files; its workers' rows do."""
+        file, item = fx.checked_episode()
+        job = {"id": "job-9", "kind": "previews", "status": "running", "library_name": "Nightly scan", "progress": {}}
+        authed_page.route("**/api/jobs/job-9", lambda route: route.fulfill(json=job))
+        self._open_with_socket(authed_page, app_url, fx.api_with((file, item)))
+        banner = authed_page.locator("#inspJobBanner")
+        expect(banner).to_be_hidden()
+
+        rows = [{"job_id": "job-8", "current_file": "/data/x.mkv"}, {"job_id": "job-9", "current_file": fx.EPISODE}]
+        _emit(authed_page, "worker_update", {"workers": rows})
+
+        expect(banner.locator(".insp-banner-text")).to_have_text("Working on this file: Preview job “Nightly scan”")
 
 
 @pytest.mark.e2e

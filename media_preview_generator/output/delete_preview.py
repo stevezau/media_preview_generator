@@ -236,7 +236,8 @@ def delete_file_previews(
             logger.warning("Couldn't delete the preview on {}: {}", cfg.name, exc)
             results.append(_failure(cfg, exc, mount))
     try:
-        get_frame_cache().invalidate(canonical_path)
+        # A job can have started on the file since the caller checked for one.
+        get_frame_cache().invalidate_if_idle(canonical_path)
     except Exception as exc:
         logger.debug("Couldn't clear the frame cache for a deleted preview: {}", type(exc).__name__)
     return results

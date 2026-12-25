@@ -45,7 +45,7 @@ from ..scan_filters import pick_filter_config
 from ..shutdown import is_shutting_down
 from ..utils import redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
-from ..web.jobs import JobLogSink, JobStatus, get_job_manager
+from ..web.jobs import RUNNER_STATE_CONFIG_KEYS, JobLogSink, JobStatus, get_job_manager
 from ..web.routes.job_runner import _build_selected_gpus, fit_pool_to_settings, restart_if_resume_was_missed
 from ..web.settings_manager import get_settings_manager
 from . import chain
@@ -570,7 +570,7 @@ def _merge_start_overrides(job_id: str, config_overrides: dict) -> None:
         updates = {
             key: value
             for key, value in config_overrides.items()
-            if key not in {"pause_reasons", "paused_by_schedule", "resource_wait", "parked_checkpoint"}
+            if key not in RUNNER_STATE_CONFIG_KEYS
             and not (key in ("file_paths", FILES_SEALED) and key in live)
             and live.get(key) != value
         }

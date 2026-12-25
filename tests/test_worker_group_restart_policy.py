@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.job_kinds import JOB_KINDS
 from media_preview_generator.jobs.checkpoints import read_checkpoint, write_checkpoint
 from media_preview_generator.web import jobs as jobs_mod
 from media_preview_generator.web import settings_manager as settings_mod
@@ -51,7 +52,7 @@ def park(manager, job):
     return reference
 
 
-@pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
+@pytest.mark.parametrize("kind", JOB_KINDS)
 @pytest.mark.parametrize("state", ["parked", "never_started_wait", "interrupted_running"])
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("global_hold", [None, "manual", "quiet_hours"])
@@ -94,24 +95,14 @@ def test_startup_keeps_intentional_waits_under_both_recovery_preferences(
         after.close()
 
 
-@pytest.mark.parametrize("dependency", ["single", "multiple", "nested", "missing", "interrupted"])
+@pytest.mark.parametrize("dependency", ["single", "nested", "missing", "interrupted"])
 def test_disabled_crash_recovery_keeps_only_waiting_followers_of_durable_waits(tmp_path, monkeypatch, dependency):
     before = JobManager(str(tmp_path))
     parent = before.create_job()
     before.mark_resource_wait(parent.id, "configuration")
     first = before.create_job(kind="intro_credits", config={"follows_job_id": parent.id})
-    cfg = (
-        {"follows_job_ids": [parent.id, first.id]}
-        if dependency == "multiple"
-        else {
-            "follows_job_id": first.id
-            if dependency == "nested"
-            else "missing"
-            if dependency == "missing"
-            else parent.id
-        }
-    )
-    follower = before.create_job(kind="loudness", config=cfg)
+    followed = {"nested": first.id, "missing": "missing"}.get(dependency, parent.id)
+    follower = before.create_job(kind="loudness", config={"follows_job_id": followed})
     if dependency == "interrupted":
         before.start_job(follower.id)
     before.request_pause(first.id, by_schedule=True)
@@ -297,7 +288,7 @@ def test_retry_head_completion_cannot_race_boot_age_decision(tmp_path, monkeypat
         after.close()
 
 
-@pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
+@pytest.mark.parametrize("kind", JOB_KINDS)
 @pytest.mark.parametrize("state", ["pending", "running"])
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("hold", [None, "manual", "quiet_hours", "job_manual", "job_schedule"])

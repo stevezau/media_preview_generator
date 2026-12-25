@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
@@ -34,6 +34,7 @@ from ..job_kinds import (
     PRIORITY_NORMAL,
     parse_job_kind,
 )
+from ..results_versions.registry import REDO_MARKER
 from ..shutdown import is_shutting_down
 from ..sqlite_maintenance import add_missing_columns, ensure_incremental_autovacuum, reclaim_space
 from ..utils import get_config_dir, redact_secrets
@@ -78,6 +79,15 @@ def job_pause_reasons(job: "Job") -> set[str]:
     return set()
 
 
+# The config keys a running job writes about its own holds and saved progress. A start call's overrides are a snapshot
+# of the config, so every runner leaves these as they are now.
+RUNNER_STATE_CONFIG_KEYS: tuple[str, ...] = (
+    "pause_reasons",
+    "paused_by_schedule",
+    "resource_wait",
+    "parked_checkpoint",
+)
+
 # The config keys that record what a job's own run did (its retry chain, waits, holds and saved progress), as
 # opposed to what it was asked to do. ``reprocess_job`` strips them, so a Re-run starts fresh: a copied
 # ``is_retry_chain`` once left the new job RUNNING for good (issue #242). A new per-run key goes here.
@@ -103,10 +113,7 @@ RETRY_STATE_CONFIG_KEYS: tuple[str, ...] = (
     "webhook_basenames",
     "resolution_summary",
     "scheduled_at",
-    "parked_checkpoint",
-    "resource_wait",
-    "pause_reasons",
-    "paused_by_schedule",
+    *RUNNER_STATE_CONFIG_KEYS,
     "file_counts_from_retry",
     "regenerated_paths",
     "files_sealed",
@@ -146,6 +153,37 @@ def is_live_retry_chain(config: dict | None) -> bool:
     """
     cfg = config or {}
     return bool(cfg.get("is_retry_chain")) and cfg.get("last_outcome") in _CHAIN_LIVE_OUTCOMES
+
+
+def holdable_schedule_jobs(jobs: Iterable["Job"], schedule_id: str) -> list[tuple["Job", "Job"]]:
+    """The unfinished jobs of a schedule that its stop time can hold and its start tick can resume.
+
+    A live retry chain's head does no work and refuses a pause, so its pending or running retry stands for it.
+
+    Args:
+        jobs: Every job (``JobManager.get_all_jobs``).
+        schedule_id: The schedule's id.
+
+    Returns:
+        ``(owner, held)`` pairs: the job carrying the schedule's id, and the job to pause or resume for it.
+    """
+    jobs = list(jobs)
+    active = (JobStatus.PENDING, JobStatus.RUNNING)
+    pairs: list[tuple[Job, Job]] = []
+    for owner in jobs:
+        if owner.parent_schedule_id != schedule_id or owner.status not in active:
+            continue
+        if not is_live_retry_chain(owner.config):
+            pairs.append((owner, owner))
+            continue
+        pairs.extend(
+            (owner, job)
+            for job in jobs
+            if job.status in active
+            and (job.config or {}).get("is_retry")
+            and (job.config or {}).get("parent_job_id") == owner.id
+        )
+    return pairs
 
 
 def _short_duration(seconds: int) -> str:
@@ -202,9 +240,7 @@ LIVENESS_FILE = "last_alive"
 # open Jobs page (which then reloads the whole list) that often took CPU from the scan itself. Progress events carry
 # the live counts, and finishing, cancelling, parking or stopping the app saves the last ones.
 PUBLISHERS_SAVE_INTERVAL_S = 1.0
-# The most days of history that is honoured (100 years). A larger stored value would put the retention cut-off before
-# the first date Python can represent.
-MAX_JOB_HISTORY_DAYS = 36500
+DEFAULT_JOB_HISTORY_DAYS = 30
 
 
 def _storable_text(text: str) -> str:
@@ -225,6 +261,15 @@ def _parse_utc(raw: object) -> datetime | None:
     except ValueError:
         return None
     return when if when.tzinfo is not None else when.replace(tzinfo=UTC)
+
+
+def _past_heartbeat(config: dict | None, key: str) -> datetime | None:
+    """A time the app saved while a job was alive, or None when it can't be read or is later than now.
+
+    A later time means the clock was set back since, so it says nothing about how old the job is.
+    """
+    when = _parse_utc((config or {}).get(key))
+    return when if when is not None and when <= _now() else None
 
 
 def _due_time(config: dict | None) -> datetime | None:
@@ -419,7 +464,6 @@ class JobProgress:
     processed_items: int = 0
     speed: str = "0.0x"
     current_file: str = ""
-    workers: list[WorkerStatus] = field(default_factory=list)
     # Canonical paths currently in a checking or processing slot, never the whole library.
     current_files: list[str] = field(default_factory=list)
     outcome: dict[str, int] | None = None
@@ -440,9 +484,7 @@ class JobProgress:
 
     def to_dict(self) -> dict:
         """Serialize to dictionary."""
-        result = asdict(self)
-        result["workers"] = [w.to_dict() if isinstance(w, WorkerStatus) else w for w in self.workers]
-        return result
+        return asdict(self)
 
 
 @dataclass
@@ -1122,12 +1164,7 @@ class JobManager:
         try:
             self._storage.upsert(job)
             if reference:
-                from ..jobs.checkpoints import delete_checkpoint
-
-                try:
-                    delete_checkpoint(self.config_dir, job.id, reference)
-                except (OSError, ValueError):
-                    logger.warning("Could not remove an ended job's checkpoint: {}", job.id)
+                self._delete_parked_checkpoint(job.id, reference)
         except sqlite3.Error as e:
             job.config = previous_config
             logger.error(
@@ -1138,12 +1175,30 @@ class JobManager:
                 e,
             )
 
-    def _persist_delete(self, job_id: str, *, input_reference: str | None = None) -> None:
-        """Delete a single job's row from disk."""
+    def _delete_parked_checkpoint(self, job_id: str, reference: str) -> None:
+        """Remove the checkpoint of a job that no longer needs it."""
+        from ..jobs.checkpoints import delete_checkpoint
+
+        try:
+            delete_checkpoint(self.config_dir, job_id, reference)
+        except (OSError, ValueError) as exc:
+            logger.warning("Could not remove the parked checkpoint of job {}: {}", job_id, exc)
+
+    def _persist_delete(self, job_id: str, config: dict | None = None) -> None:
+        """Delete a single job's row from disk, with the files only its config refers to.
+
+        Args:
+            job_id: The removed job.
+            config: Its config: its saved file list and parked checkpoint go too.
+        """
         if self._storage is None:
             return
+        input_reference = (config or {}).get("file_paths_ref")
+        parked = (config or {}).get("parked_checkpoint")
         try:
             self._storage.delete(job_id)
+            if parked:
+                self._delete_parked_checkpoint(job_id, parked)
             if (
                 input_reference
                 and not any((job.config or {}).get("file_paths_ref") == input_reference for job in self._jobs.values())
@@ -1236,18 +1291,18 @@ class JobManager:
         self._pause_events.pop(job_id, None)
         self._cancellation_flags.pop(job_id, None)
         removed = self._jobs.pop(job_id)
-        self._persist_delete(job_id, input_reference=(removed.config or {}).get("file_paths_ref"))
+        self._persist_delete(job_id, removed.config)
 
     def _get_job_history_days(self) -> int:
-        """Read job_history_days from settings, defaulting to 30."""
+        """Read job_history_days from settings; unreadable, not a number or below 1 reads as the default."""
         try:
             from .settings_manager import get_settings_manager
 
-            sm = get_settings_manager()
-            return max(1, min(int(sm.get("job_history_days", 30)), MAX_JOB_HISTORY_DAYS))
+            days = int(get_settings_manager().get("job_history_days", DEFAULT_JOB_HISTORY_DAYS))
         except Exception:
             logger.opt(exception=True).debug("Could not read job_history_days from settings")
-            return 30
+            return DEFAULT_JOB_HISTORY_DAYS
+        return days if days >= 1 else DEFAULT_JOB_HISTORY_DAYS
 
     def _enforce_log_retention(self) -> None:
         """Delete terminal jobs and their log files older than job_history_days.
@@ -1256,8 +1311,10 @@ class JobManager:
         Caller must hold _lock.
         """
         days = self._get_job_history_days()
-        cutoff = datetime.now(UTC) - timedelta(days=days)
-        cutoff_iso = cutoff.isoformat()
+        try:
+            cutoff_iso = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+        except OverflowError:
+            cutoff_iso = ""  # Before the first date Python can hold: nothing is that old.
 
         expired_ids = []
         for job_id, job in self._jobs.items():
@@ -1283,6 +1340,7 @@ class JobManager:
             return
 
         self._sweep_loudness_ledgers()
+        self._sweep_parked_checkpoints()
 
         # Clean orphaned job log files
         if os.path.isdir(self._job_logs_dir):
@@ -1326,6 +1384,18 @@ class JobManager:
         removed = delete_unneeded_ledgers(self.config_dir, needed)
         if removed:
             logger.info("Retention: removed {} finished loudness resume ledger(s)", removed)
+
+    def _sweep_parked_checkpoints(self) -> None:
+        """Remove checkpoint files no job refers to. Caller must hold _lock."""
+        from ..jobs.checkpoints import delete_unreferenced_checkpoints
+
+        removed = delete_unreferenced_checkpoints(
+            self.config_dir,
+            {(job.config or {}).get("parked_checkpoint") for job in self._jobs.values()},
+            keep_job_ids=self._unreadable_job_ids,
+        )
+        if removed:
+            logger.info("Retention: removed {} checkpoint(s) no job refers to", removed)
 
     _RETENTION_INTERVAL_SEC = 3600  # 1 hour
 
@@ -1566,13 +1636,9 @@ class JobManager:
             }
             followers: dict[str, list[Job]] = {}
             for job in pending.values():
-                cfg = job.config or {}
-                dependencies = cfg.get("follows_job_ids")
-                dependencies = list(dependencies) if isinstance(dependencies, list) else []
-                dependencies.append(cfg.get("follows_job_id"))
-                for parent in dependencies:
-                    if isinstance(parent, str) and parent in pending:
-                        followers.setdefault(parent, []).append(job)
+                parent = (job.config or {}).get("follows_job_id")
+                if isinstance(parent, str) and parent in pending:
+                    followers.setdefault(parent, []).append(job)
             queue = deque(restored)
             while queue:
                 for follower in followers.get(queue.popleft(), []):
@@ -1649,10 +1715,8 @@ class JobManager:
                     ref_time = max(ref_time, _due_time(job.config) or ref_time, self._followed_job_end(job) or ref_time)
                 # A job waiting for a gate slot is as old as the last time it was seen waiting (the runners refresh it
                 # while they wait), so a job queued behind a long scan is aged by the downtime only.
-                ref_time = max(ref_time, _parse_utc((job.config or {}).get(SLOT_WAIT_SINCE)) or ref_time)
-                activity = _parse_utc((job.config or {}).get(LAST_ACTIVE_AT))
-                if activity is not None and activity <= _now():
-                    ref_time = max(ref_time, activity)
+                for key in (SLOT_WAIT_SINCE, LAST_ACTIVE_AT):
+                    ref_time = max(ref_time, _past_heartbeat(job.config, key) or ref_time)
                 held = processing_paused or bool(job_pause_reasons(job))
                 if ref_time < cutoff and not held and not (job.config or {}).get("resource_wait"):
                     logger.debug("Skipping revive of job {}: too old (ref={})", job.id[:8], ref_str)
@@ -1703,7 +1767,6 @@ class JobManager:
                 # saved files against current source bytes and native Plex data.
                 job.progress.current_files = []
                 job.progress.current_file = ""
-                job.progress.workers = []
                 job.progress.speed = "0.0x"
                 if job.progress.processed_items:
                     name = JOB_KIND_SENTENCE_NAMES[job.kind]
@@ -1785,17 +1848,79 @@ class JobManager:
             for job in self._interrupted_jobs:
                 if job.kind != kind or job.status is not JobStatus.PENDING:
                     continue
-                job.status = JobStatus.FAILED
-                job.error = "Interrupted by a restart and not resumed"
-                job.completed_at = datetime.now(UTC).isoformat()
-                job.paused = False
-                self._persist_job(job)
-                self._emit_event("job_failed", job.to_dict())
+                self._mark_failed(job, "Interrupted by a restart and not resumed")
                 failed.append(job)
         for job in failed:
-            self.add_log(job.id, "WARNING - Interrupted by a restart and not resumed")
+            self.add_log(job.id, f"WARNING - {job.error}")
             logger.info("Marked interrupted job {} ({}) failed: it was not resumed", job.id[:8], job.library_name)
         return failed
+
+    def _mark_failed(self, job: Job, error: str) -> None:
+        """Move an interrupted job to FAILED, save it and announce it. Caller must hold _lock."""
+        job.status = JobStatus.FAILED
+        job.error = error
+        job.completed_at = datetime.now(UTC).isoformat()
+        job.paused = False
+        self._persist_job(job)
+        self._emit_event("job_failed", job.to_dict())
+
+    def settle_interrupted_retry_chains(self, max_age: timedelta) -> tuple[int, list[Job]]:
+        """Fail the retry chains that nothing drives any more after a restart. Takes the chains once per boot.
+
+        A chain's visible row stays pending while one of its retry jobs (``is_retry`` with this chain as
+        ``parent_job_id``) waits or runs. A row with no such job would stay pending forever, and one whose retries
+        began more than ``max_age`` ago is too old to resume, unless a capacity or pause wait restored on this boot
+        still holds it.
+
+        Call after the restart's requeue: a retry that was running when the app stopped is loaded as failed, and only
+        the requeue makes it pending again.
+
+        Args:
+            max_age: How long ago a chain may have started and still be resumed. Time the app was stopped doesn't
+                count.
+
+        Returns:
+            How many chains have a retry that will resume them, and the chains marked failed.
+        """
+        chains = self.consume_interrupted_retry_chains()
+        restored_chain_ids = self.consume_restored_capacity_chain_ids()
+        age_now = self.age_reference_now()
+        resumed = 0
+        failed: list[Job] = []
+        for chain in chains:
+            # Completing, cancelling and starting a retry share this lock, so the retries read here and the chain's new
+            # state belong together.
+            with self._lock:
+                # A retry restored earlier in this boot may have finished the chain already.
+                if chain.status not in (JobStatus.PENDING, JobStatus.RUNNING):
+                    continue
+                living = any(
+                    (job.config or {}).get("is_retry")
+                    and job.config.get("parent_job_id") == chain.id
+                    and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
+                    for job in self.get_all_jobs()
+                )
+                started = _parse_utc(chain.config.get("retry_started_at") or chain.created_at) or age_now
+                # Matched on the chain, not on the retry that was restored: that one may have queued its successor.
+                if age_now - started > max_age and not (living and chain.id in restored_chain_ids):
+                    error = (
+                        "Chain resume: skipped: chain has been pending for >24h. "
+                        "Re-trigger the source webhook if you still want these files processed."
+                    )
+                elif living:
+                    resumed += 1
+                    continue
+                else:
+                    error = (
+                        "Retry chain interrupted by restart: no pending child Job survived. "
+                        "Re-trigger the source webhook (or use the Reprocess action) to "
+                        "resume processing of the remaining files."
+                    )
+                self._mark_failed(chain, error)
+            failed.append(chain)
+        for chain in failed:
+            self.add_log(chain.id, f"WARNING - {chain.error}")
+        return resumed, failed
 
     def consume_interrupted_retry_chains(self) -> list[Job]:
         """Pop the chain Jobs that were PENDING or RUNNING at load time; a second call returns nothing.
@@ -2547,7 +2672,7 @@ class JobManager:
 
         if log_msg:
             getattr(logger, log_level)(log_msg)
-        if job is not None and job.status == JobStatus.COMPLETED and (job.config or {}).get("results_versions_redo"):
+        if job is not None and job.status == JobStatus.COMPLETED and (job.config or {}).get(REDO_MARKER):
             try:
                 from ..results_versions.actions import mark_redone_if_clean
 
@@ -2569,10 +2694,10 @@ class JobManager:
     def cancel_job_if_active(self, job_id: str) -> tuple[Job | None, str | None]:
         """Cancel a job only if it is still PENDING or RUNNING, deciding under the manager lock.
 
-        Used by the bulk-cancel route so a job that finished after the caller
-        looked at it gets no cancellation flag or "Cancellation requested by
-        user" log line. Otherwise it behaves like the row Cancel button,
-        including cancelling a retry-chain head's pending or running retries.
+        What the Cancel button does, for one job or several. A job that finished after
+        the caller looked at it gets no cancellation flag or "Cancellation requested
+        by user" log line. Cancelling a retry-chain head also cancels its pending or
+        running retries.
 
         Args:
             job_id: Id of the job to cancel.
@@ -3063,8 +3188,8 @@ class JobManager:
                 # Files-panel inspector button is per-file, not per-server,
                 # and the BIF viewer only needs one valid path. Plex bundle
                 # outputs are always single-file `index-sd.bif`; Jellyfin
-                # trickplay manifests have a sidecar that's not openable
-                # here so we filter to .bif explicitly.
+                # trickplay sheets aren't openable here, so we filter to
+                # .bif explicitly.
                 if not bif_path:
                     for op in s.get("output_paths") or []:
                         if isinstance(op, str) and op.endswith(".bif"):
@@ -3296,22 +3421,48 @@ class JobManager:
         return True
 
     def request_resume(self, job_id: str, *, only_paused_by_schedule: bool = False) -> bool:
-        """Remove only this caller's pause cause; a remaining owner keeps the job held."""
+        """Remove this caller's pause cause; a remaining owner keeps the job held.
+
+        A resume by hand also removes a schedule's hold that the schedule will never clear (deleted, turned off, or
+        changed so its start ticks no longer resume this job).
+
+        Args:
+            job_id: The job.
+            only_paused_by_schedule: The caller is the schedule, clearing its own hold.
+
+        Returns:
+            True when a hold was removed.
+        """
+        # Asked before the lock: the schedule manager has its own.
+        abandoned = not only_paused_by_schedule and not self._schedule_will_resume(job_id)
         with self._lock:
             job = self._jobs.get(job_id)
             if not job or job.status not in (JobStatus.PENDING, JobStatus.RUNNING):
                 return False
             reasons = job_pause_reasons(job)
-            reason = "schedule" if only_paused_by_schedule else "manual"
-            if reason not in reasons:
+            ours = {"schedule"} if only_paused_by_schedule else {"manual"} | ({"schedule"} if abandoned else set())
+            cleared = sorted(reasons & ours)
+            if not cleared:
                 return False
-            reasons.remove(reason)
-            self._set_pause_reasons(job, reasons)
+            self._set_pause_reasons(job, reasons - ours)
             self._persist_job(job)
             self._emit_event("job_paused" if job.paused else "job_resumed", {"job_id": job_id, "paused": job.paused})
-        self.add_log(job_id, f"INFO - {reason.title()} pause cleared.")
-        self._log_pause_change(job, f"resumed ({reason} pause cleared)")
+        for reason in cleared:
+            self.add_log(job_id, f"INFO - {reason.title()} pause cleared.")
+            self._log_pause_change(job, f"resumed ({reason} pause cleared)")
         return True
+
+    def _schedule_will_resume(self, job_id: str) -> bool:
+        """Whether the schedule that holds a job, or the retry chain it belongs to, will still resume it."""
+        from .scheduler import schedule_will_resume
+
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or "schedule" not in job_pause_reasons(job):
+                return True
+            # A retry carries no schedule id of its own: its chain's head does.
+            owner = job if job.parent_schedule_id else self._jobs.get(_retry_parent_id_of(job) or "", job)
+        return schedule_will_resume(owner)
 
     @staticmethod
     def _log_pause_change(job: Job, what: str) -> None:

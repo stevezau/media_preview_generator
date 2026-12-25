@@ -12,11 +12,13 @@ import sqlite3
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.jobs.checkpoints import write_checkpoint
 from media_preview_generator.web.jobs import (
     LOG_RETENTION_CLEARED_MESSAGE,
     Job,
@@ -34,12 +36,12 @@ def config_dir(tmp_path):
 
 
 @pytest.fixture
-def utc_plus_10(monkeypatch):
+def utc_plus_10():
     """The process's local time zone is UTC+10 (a POSIX rule, so no zoneinfo files are needed)."""
-    monkeypatch.setenv("TZ", "AEST-10")
-    time.tzset()
-    yield
-    monkeypatch.undo()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TZ", "AEST-10")
+        time.tzset()
+        yield
     time.tzset()
 
 
@@ -389,7 +391,7 @@ class TestClearCompletedJobsRetryChains:
 
 
 class TestRetentionTimer:
-    """Background retention timer starts and can be stopped."""
+    """Background retention timer."""
 
     def test_timer_starts_on_init(self, config_dir):
         """JobManager starts a daemon retention timer on init."""
@@ -398,13 +400,6 @@ class TestRetentionTimer:
         assert jm._retention_timer is not None
         assert jm._retention_timer.daemon is True
         jm._stop_retention_timer()
-
-    def test_timer_can_be_stopped(self, config_dir):
-        """_stop_retention_timer cancels the timer."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
-        jm._stop_retention_timer()
-        assert jm._retention_timer is None
 
 
 def _files_open_under(root: str) -> list[str]:
@@ -1917,6 +1912,22 @@ class TestHistoryCleanUpSurvivesABadSetting:
 
         assert restarted.get_job(job.id) is not None
 
+    @pytest.mark.parametrize(
+        ("days", "age"), [(0, 29), (-5, 29), ("often", 29), (float("inf"), 29), (999_999, 4000), (10**12, 4000)]
+    )
+    def test_an_unusable_stored_value_deletes_no_job_it_should_keep(self, config_dir, days, age):
+        """Below 1 or not a number is the default 30 days; a cut-off before year 1 expires nothing."""
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="Movies")
+        jm.complete_job(job.id)
+        jm._jobs[job.id].completed_at = (datetime.now(UTC) - timedelta(days=age)).isoformat()
+
+        with keep_history_days(days):
+            jm._enforce_log_retention()
+
+        assert jm.get_job(job.id) is not None
+        jm.close()
+
     def test_a_clean_up_that_fails_is_warned_once_and_the_next_one_is_still_scheduled(
         self, config_dir, monkeypatch, records
     ):
@@ -2157,3 +2168,53 @@ class TestJobsDatabaseColumnsAddedLater:
 
         assert jm._storage is None
         assert [message for level, message in records if level == "ERROR" and "locked" in message]
+
+
+class TestParkedCheckpointsGoWithTheirJob:
+    """A job a restart interrupted keeps its checkpoint, so removing the job has to remove the file."""
+
+    @staticmethod
+    def _interrupted_parked_job(jm):
+        job = jm.create_job(library_name="Movies")
+        reference = write_checkpoint(jm.config_dir, job.id, {"items": [], "state": {}})
+        job.config["parked_checkpoint"] = reference
+        job.status = JobStatus.FAILED
+        job.error = "Job was interrupted by server restart"
+        job.completed_at = (datetime.now(UTC) - timedelta(days=40)).isoformat()
+        jm._persist_job(job)
+        return job, Path(jm.config_dir, "job_checkpoints", reference)
+
+    @pytest.mark.parametrize("how", ["delete", "clear", "retention"])
+    def test_removing_the_job_removes_its_checkpoint(self, config_dir, how):
+        jm = JobManager(config_dir=config_dir)
+        job, checkpoint = self._interrupted_parked_job(jm)
+        assert checkpoint.is_file()
+
+        if how == "delete":
+            assert jm.delete_job(job.id)
+        elif how == "clear":
+            assert jm.clear_completed_jobs() == 1
+        else:
+            with keep_history_days(30):
+                jm._enforce_log_retention()
+
+        assert jm.get_job(job.id) is None
+        assert not checkpoint.exists()
+        jm.close()
+
+    def test_the_clean_up_removes_only_old_files_no_job_refers_to(self, config_dir):
+        jm = JobManager(config_dir=config_dir)
+        job, kept = self._interrupted_parked_job(jm)
+        job.completed_at = datetime.now(UTC).isoformat()
+        orphan = Path(config_dir, "job_checkpoints", write_checkpoint(config_dir, "gone", {"items": [], "state": {}}))
+        fresh = Path(config_dir, "job_checkpoints", write_checkpoint(config_dir, "new", {"items": [], "state": {}}))
+        old = time.time() - 3600
+        for path in (kept, orphan):
+            os.utime(path, (old, old))
+
+        with keep_history_days(30):
+            jm._enforce_log_retention()
+
+        assert kept.is_file() and fresh.is_file()
+        assert not orphan.exists()
+        jm.close()

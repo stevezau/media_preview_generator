@@ -253,7 +253,7 @@ def test_no_job_waits_for_the_unfinished_job_it_follows(lifecycle: Lifecycle, mo
     manager.start_job(intro.id)
     loudness = manager.create_job(
         kind="loudness",
-        config={"follows_job_id": preview.id, "follows_job_ids": [preview.id, intro.id], "file_paths": ["/m/a.mkv"]},
+        config={"follows_job_id": preview.id, "file_paths": ["/m/a.mkv"]},
     )
     labelled_marker = manager.create_job(kind="intro_credits", config={"follows_job_id": preview.id})
     assert _policy(manager, loudness.id, False) == (loudness.priority, True)

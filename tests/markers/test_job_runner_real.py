@@ -1356,9 +1356,7 @@ class TestACancelStopsTheFileWheneverItLands:
             before_cancel(job)
         stored = lab.snapshot()
         # POST /api/jobs/<id>/cancel
-        engine.jm.request_cancellation(job.id)
-        engine.jm.add_log(job.id, "WARNING - Cancellation requested by user")
-        engine.jm.cancel_job(job.id)
+        engine.jm.cancel_job_if_active(job.id)
         runner.join(10)
         assert not runner.is_alive(), "the job's thread didn't end after the cancel"
         # The teardown cleared the job's cancel flag: from here on the file sees only what the dispatcher kept.

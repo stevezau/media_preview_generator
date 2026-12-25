@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from unittest.mock import PropertyMock, patch
-
 import pytest
 
 from media_preview_generator.servers.jellyfin import JellyfinServer
@@ -282,7 +280,6 @@ class TestRefreshLibraries:
     def test_jellyfin_refresh_succeeds(self, client, auth_headers, monkeypatch):
         # Jellyfin now ships a real client; the refresh route accepts it.
         from media_preview_generator.servers import Library
-        from media_preview_generator.servers.jellyfin import JellyfinServer
 
         _seed_media_servers(
             [
@@ -435,7 +432,6 @@ class TestRefreshLibraries:
         from unittest.mock import MagicMock
 
         from media_preview_generator.servers.emby import EmbyServer
-        from media_preview_generator.servers.jellyfin import JellyfinServer
         from media_preview_generator.servers.plex import PlexServer
 
         def answer(*_args, **_kwargs):
@@ -1114,7 +1110,6 @@ class TestTestConnection:
 
     def test_jellyfin_test_connection_failure_reported(self, client, auth_headers, monkeypatch):
         from media_preview_generator.servers import ConnectionResult
-        from media_preview_generator.servers.jellyfin import JellyfinServer
 
         def fake_test(self):
             return ConnectionResult(ok=False, message="connection refused")
@@ -1337,13 +1332,21 @@ class TestOutputStatus:
         assert data["exists"] is False
         assert any("S01E01.trickplay" in p for p in data["missing_paths"])
 
-    def test_off_media_jellyfin_answers_with_the_trickplay_folder_it_reports(self, client, auth_headers, tmp_path):
-        guid = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
-        config_folder = tmp_path / "jellyfin-config"
-        sheet0 = config_folder / "cache" / "trickplay" / "a1" / guid / "320 - 10x10" / "0.jpg"
-        sheet0.parent.mkdir(parents=True)
-        sheet0.write_bytes(b"jpg")
-        output = {"width": 320, "save_with_media": False, "jellyfin_config_folder": str(config_folder)}
+    @pytest.mark.parametrize("layout", ["next-to-media", "jellyfin-config-folder"])
+    def test_jellyfin_output_status_finds_the_first_sheet(self, client, auth_headers, tmp_path, layout):
+        media_file = tmp_path / "Show" / "S01E01.mkv"
+        media_file.parent.mkdir(parents=True)
+        media_file.write_bytes(b"")
+        item_id = "01234567-89ab-cdef-0123-456789abcdef"
+        output = {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10}
+        if layout == "next-to-media":
+            sheet = media_file.parent / "S01E01.trickplay" / "320 - 10x10" / "0.jpg"
+        else:
+            config_folder = tmp_path / "jellyfin-config"
+            output |= {"save_with_media": False, "jellyfin_config_folder": str(config_folder)}
+            sheet = config_folder / "data" / "trickplay" / "01" / item_id / "320 - 10x10" / "0.jpg"
+        sheet.parent.mkdir(parents=True)
+        sheet.write_bytes(b"sheet")
         _seed_media_servers(
             [
                 {
@@ -1358,18 +1361,16 @@ class TestOutputStatus:
             ]
         )
 
-        with patch.object(
-            JellyfinServer, "offmedia_trickplay_root", new_callable=PropertyMock, return_value="cache/trickplay"
-        ):
-            response = client.get(
-                "/api/servers/jelly-1/output-status",
-                headers=auth_headers,
-                query_string={"path": str(tmp_path / "Foo.mkv"), "item_id": guid},
-            )
+        response = client.get(
+            "/api/servers/jelly-1/output-status",
+            headers=auth_headers,
+            query_string={"path": str(media_file), "item_id": item_id},
+        )
 
         data = response.get_json()
-        assert data["paths"] == [str(sheet0)]
+        assert data["paths"] == [str(sheet)]
         assert data["exists"] is True
+        assert data["missing_paths"] == []
 
     def test_404_when_server_missing(self, client, auth_headers):
         _seed_media_servers([])
@@ -1439,7 +1440,6 @@ class TestUninstallPlugin:
     def test_forwards_result_to_caller(self, client, auth_headers, monkeypatch):
         """The route must return what uninstall_plugin returned verbatim
         so the UI's step-list progress component works."""
-        from media_preview_generator.servers.jellyfin import JellyfinServer
 
         self._seed_jelly()
         monkeypatch.setattr(
@@ -1500,7 +1500,6 @@ class TestHealthCheckApplySetSchema:
         Per .claude/rules/testing.md: "if removing a parameter from the
         SUT wouldn't break the test, the test isn't covering that
         parameter." This test asserts the exact targets list."""
-        from media_preview_generator.servers.jellyfin import JellyfinServer
 
         self._seed_jelly()
         captured = {}
@@ -1537,7 +1536,6 @@ class TestHealthCheckApplySetSchema:
         ONLY if we forget to patch apply_flag_values — so we patch it
         with a side_effect=AssertionError to prove the route blocks
         BEFORE the adapter ever sees the request."""
-        from media_preview_generator.servers.jellyfin import JellyfinServer
 
         self._seed_jelly()
 
@@ -1562,7 +1560,6 @@ class TestHealthCheckApplySetSchema:
     def test_destructive_disable_with_wrong_phrase_is_rejected(self, client, auth_headers, monkeypatch):
         """Wrong phrase in confirm must also 400 — full parity with the
         UI's type-to-confirm: 'disable' ≠ 'disable trickplay'."""
-        from media_preview_generator.servers.jellyfin import JellyfinServer
 
         self._seed_jelly()
         monkeypatch.setattr(
@@ -1586,7 +1583,6 @@ class TestHealthCheckApplySetSchema:
         """When the phrase matches exactly, the request proceeds to
         apply_flag_values and returns 200. This is the happy path —
         ensures the guardrail hasn't become a blanket reject."""
-        from media_preview_generator.servers.jellyfin import JellyfinServer
 
         self._seed_jelly()
         captured = {}
@@ -1680,7 +1676,6 @@ class TestHealthCheckApplySetSchema:
     def test_legacy_flags_schema_still_works(self, client, auth_headers, monkeypatch):
         """Existing callers that post {'flags': [...]} MUST keep working —
         'flags' delegates to apply_recommended_settings, not apply_flag_values."""
-        from media_preview_generator.servers.jellyfin import JellyfinServer
 
         self._seed_jelly()
         captured = {}
@@ -1706,7 +1701,6 @@ class TestHealthCheckApplySetSchema:
 
     def test_empty_body_still_fixes_everything(self, client, auth_headers, monkeypatch):
         """Legacy 'fix all' — empty body delegates to apply_recommended_settings(flags=None)."""
-        from media_preview_generator.servers.jellyfin import JellyfinServer
 
         self._seed_jelly()
         captured = {}
@@ -1810,7 +1804,6 @@ class TestPreviewsReadinessRoute:
         from unittest.mock import MagicMock
 
         from media_preview_generator.servers import ServerConfig, ServerType
-        from media_preview_generator.servers.jellyfin import JellyfinServer
 
         cfg = ServerConfig(
             id="j",
@@ -2519,8 +2512,6 @@ class TestTrickplayOptionsRoute:
 
     def test_writes_the_server_configuration_and_no_library_options(self, client, auth_headers, monkeypatch):
         from unittest.mock import MagicMock
-
-        from media_preview_generator.servers.jellyfin import JellyfinServer
 
         self._seed("jellyfin")
         calls: list[tuple[str, str]] = []

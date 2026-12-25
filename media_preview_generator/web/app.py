@@ -11,7 +11,7 @@ import os
 import secrets
 import threading
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -37,7 +37,7 @@ from ..nodes.protocol import APP_INSTANCE_HEADER
 from ..shutdown import on_shutdown
 from ..utils import get_config_dir
 from .auth import log_token_on_startup, validate_proxy_auth_config
-from .jobs import Job, JobStatus, get_job_manager
+from .jobs import JobStatus, get_job_manager
 from .scheduler import get_schedule_manager
 
 # Global SocketIO instance
@@ -354,79 +354,14 @@ def _start_node_registry() -> None:
 _MAX_CHAIN_AGE_FOR_RESUME = timedelta(hours=24)
 
 
-def _chain_started_at(chain: Job, default: datetime) -> datetime:
-    """When a retry chain began, or ``default`` when its saved time is missing or unreadable."""
-    try:
-        started = datetime.fromisoformat(
-            (chain.config.get("retry_started_at") or chain.created_at).replace("Z", "+00:00")
-        )
-    except (ValueError, AttributeError):
-        return default
-    return started if started.tzinfo else started.replace(tzinfo=UTC)
-
-
 def _resume_interrupted_retry_chains_on_startup() -> None:
-    """Fail the retry chains that nothing drives any more after a restart.
+    """Fail the retry chains that nothing drives any more after a restart (``settle_interrupted_retry_chains``).
 
-    A chain's visible row stays pending while one of its retry jobs (``is_retry`` with this chain as
-    ``parent_job_id``) waits or runs. A row with no such job would stay pending forever, and one whose retries began
-    more than ``_MAX_CHAIN_AGE_FOR_RESUME`` ago is too old to resume, unless a capacity or pause wait restored on this
-    boot still holds it.
-
-    Call after :func:`_requeue_interrupted_on_startup`. A retry that was running when the app stopped is loaded as
-    failed, and only the requeue makes it pending again; run first, this would fail its chain.
+    Call after :func:`_requeue_interrupted_on_startup`: run first, this would fail the chain of a retry the requeue is
+    about to make pending again.
     """
     try:
-        job_manager = get_job_manager()
-        chains = job_manager.consume_interrupted_retry_chains()
-        restored_chain_ids = job_manager.consume_restored_capacity_chain_ids()
-        if not chains:
-            return
-
-        # Time the app was stopped doesn't age a chain.
-        age_now = job_manager.age_reference_now()
-        resumed = 0
-        failed: list[Job] = []
-        for chain in chains:
-            # Completing, cancelling and starting a retry share this lock, so the retries read here and the chain's new
-            # state belong together.
-            with job_manager._lock:
-                # A retry restored earlier in this boot may have finished the chain already.
-                if chain.status not in (JobStatus.PENDING, JobStatus.RUNNING):
-                    continue
-                living_children = [
-                    job
-                    for job in job_manager.get_all_jobs()
-                    if job.config.get("is_retry")
-                    and job.config.get("parent_job_id") == chain.id
-                    and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
-                ]
-                # Matched on the chain, not on the retry that was restored: that one may have queued its successor.
-                restored_wait = bool(living_children) and chain.id in restored_chain_ids
-                if (
-                    age_now - _chain_started_at(chain, default=age_now) > _MAX_CHAIN_AGE_FOR_RESUME
-                    and not restored_wait
-                ):
-                    chain.error = (
-                        "Chain resume: skipped: chain has been pending for >24h. "
-                        "Re-trigger the source webhook if you still want these files processed."
-                    )
-                elif living_children:
-                    resumed += 1
-                    continue
-                else:
-                    chain.error = (
-                        "Retry chain interrupted by restart: no pending child Job survived. "
-                        "Re-trigger the source webhook (or use the Reprocess action) to "
-                        "resume processing of the remaining files."
-                    )
-                chain.status = JobStatus.FAILED
-                chain.completed_at = datetime.now(UTC).isoformat()
-                job_manager._persist_job(chain)
-            failed.append(chain)
-
-        for chain in failed:
-            job_manager.add_log(chain.id, f"WARNING - {chain.error}")
+        resumed, failed = get_job_manager().settle_interrupted_retry_chains(_MAX_CHAIN_AGE_FOR_RESUME)
         if resumed:
             logger.info(
                 "Found {} interrupted retry chain(s) with living children: generic requeue will resume them",

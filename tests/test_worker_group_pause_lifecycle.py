@@ -68,6 +68,37 @@ def test_stop_time_holds_pending_jobs_and_does_not_replace_manual_pause(manager)
     assert not pending.paused
 
 
+@pytest.mark.parametrize("change", [None, "delete", "turn-off", "other-kinds"])
+def test_resume_frees_a_stop_time_hold_only_when_the_schedule_no_longer_will(client, auth_headers, change):
+    from media_preview_generator.web.jobs import get_job_manager
+
+    schedules = scheduler.get_schedule_manager()
+    schedule = schedules.create_schedule(name="nightly", cron_expression="0 2 * * *", stop_time="06:00")
+    jobs = get_job_manager()
+    job = jobs.create_job(parent_schedule_id=schedule["id"])
+    jobs.start_job(job.id)
+    scheduler.execute_schedule_stop(schedule["id"])
+    if change == "delete":
+        schedules.delete_schedule(schedule["id"])
+    elif change == "turn-off":
+        schedules.disable_schedule(schedule["id"])
+    elif change == "other-kinds":
+        schedules.update_schedule(schedule["id"], config={"job_kinds": ["intro_credits"]})
+
+    response = client.post(f"/api/jobs/{job.id}/resume", headers=auth_headers)
+
+    if change is None:
+        assert response.status_code == 409
+        assert response.get_json()["error"] == (
+            "This job is paused by its schedule's stop time. The schedule's next start, or Run now, resumes it."
+        )
+        assert jobs.get_job(job.id).paused
+    else:
+        assert response.status_code == 200
+        assert response.get_json()["paused"] is False
+        assert "paused_by_schedule" not in jobs.get_job(job.id).config
+
+
 def test_park_commit_preserves_counters_pause_and_start_across_restart(tmp_path):
     jm = JobManager(str(tmp_path))
     job = jm.create_job(kind="loudness")

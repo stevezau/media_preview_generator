@@ -331,6 +331,17 @@ class FrameCache:
             except OSError as exc:
                 logger.debug("Frame cache: failed to rmtree {}: {}", slot, exc)
 
+    def invalidate_if_idle(self, canonical_path: str) -> bool:
+        """:meth:`invalidate` for a caller outside the dispatcher: a slot a dispatcher is using is left to it.
+
+        Removing it would take away the folder FFmpeg is writing its frames into.
+
+        Returns:
+            False when the slot was in use and left alone.
+        """
+        with self._lock:
+            return self._remove_slot_if_idle(self._key(canonical_path))
+
     def clear(self) -> None:
         """Remove all entries from memory and disk."""
         with self._lock:

@@ -114,18 +114,13 @@ class TestFollowUpsStayWithTheirPreviewJob:
 @pytest.fixture()
 def app(tmp_path, monkeypatch):
     """A real app (settings, jobs.db, the preview runner run inline by conftest) with one Plex server."""
-    import media_preview_generator.web.job_gate as gate_mod
     from media_preview_generator.web.app import create_app
 
-    def reset():
-        reset_settings_manager()
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
-        gate_mod.reset_job_gate()
+    def forget_inflight_jobs():
         with admission._inflight_lock:
             admission._inflight_jobs.clear()
 
-    reset()
+    forget_inflight_jobs()
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     plex_cfg = tmp_path / "plex_cfg"
@@ -156,7 +151,7 @@ def app(tmp_path, monkeypatch):
     flask_app = create_app(config_dir=str(config_dir))
     flask_app.config_dir = str(config_dir)
     yield flask_app
-    reset()
+    forget_inflight_jobs()
 
 
 class TestRestartWhilePausedThenResume:

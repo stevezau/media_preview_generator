@@ -12,37 +12,11 @@ import os
 import pytest
 
 from media_preview_generator.web.app import create_app, socketio
-from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture(autouse=True)
-def _reset_singletons():
-    """Reset web singletons between tests."""
-    reset_settings_manager()
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    import media_preview_generator.web.scheduler as sched_mod
-
-    with sched_mod._schedule_lock:
-        sched_mod._schedule_manager = None
-    yield
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-            sched_mod._schedule_manager = None
 
 
 @pytest.fixture()

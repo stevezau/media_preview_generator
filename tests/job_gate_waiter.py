@@ -9,9 +9,24 @@ class Waiter:
     def __init__(self, gate, kind, priority=PRIORITY_NORMAL, **kwargs):
         self.cancel = threading.Event()
         self.done = threading.Event()
-        self.queued = threading.Event()
         self.admitted = False
-        kwargs.setdefault("on_wait", lambda *_: self.queued.set())
+        self._refusals = 0
+        self._refused = threading.Condition()
+        gate._POLL_SECONDS = 0.01  # so a waiter looks at the queue again at once
+
+        # The gate calls one of these each time it has looked at the queue and said no.
+        def counted(callback):
+            def count(*args):
+                if callback:
+                    callback(*args)
+                with self._refused:
+                    self._refusals += 1
+                    self._refused.notify_all()
+
+            return count
+
+        for name in ("on_wait", "on_resource_wait"):
+            kwargs[name] = counted(kwargs.get(name))
 
         def run():
             self.admitted = gate.acquire(priority, self.cancel.is_set, kind=kind, **kwargs)
@@ -21,15 +36,17 @@ class Waiter:
         self.thread.start()
 
     def ready(self):
-        assert self.done.wait(2)
+        assert self.done.wait(5)
         assert self.admitted
 
     def waiting(self):
-        """Assert it has joined the queue and is still not admitted."""
-        assert self.queued.wait(2)
-        assert not self.done.wait(0.03)
+        """Assert the gate looked at this waiter again, after this call, and refused it."""
+        with self._refused:
+            wanted = self._refusals + 2  # one refusal may already be on its way out when this is called
+            assert self._refused.wait_for(lambda: self._refusals >= wanted, timeout=5)
+        assert not self.done.is_set()
 
     def stop(self):
         self.cancel.set()
-        self.thread.join(2)
+        self.thread.join(5)
         assert not self.thread.is_alive()

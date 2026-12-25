@@ -218,7 +218,7 @@ def execute_schedule_stop(schedule_id: str) -> None:
     values. The normal job pause mechanism freezes active processing;
     unlike worker-group reductions, this is not a drain operation.
     """
-    from .jobs import JobStatus, get_job_manager
+    from .jobs import get_job_manager, holdable_schedule_jobs
 
     manager = get_schedule_manager()
     schedule = manager.get_schedule(schedule_id) if manager else None
@@ -227,16 +227,11 @@ def execute_schedule_stop(schedule_id: str) -> None:
 
     job_manager = get_job_manager()
     paused_count = 0
-    for job in job_manager.get_all_jobs():
-        if job.parent_schedule_id != schedule_id:
-            continue
-        if job.status not in (JobStatus.PENDING, JobStatus.RUNNING):
-            continue
+    for owner, job in holdable_schedule_jobs(job_manager.get_all_jobs(), schedule_id):
         if job_manager.request_pause(job.id, by_schedule=True):
-            job_manager.add_log(
-                job.id,
-                f"INFO - Paused by schedule {name!r} stop time ({stop_time})",
-            )
+            # The row on the dashboard is the owner's, so a held retry is said there too.
+            for logged in {job.id, owner.id}:
+                job_manager.add_log(logged, f"INFO - Paused by schedule {name!r} stop time ({stop_time})")
             paused_count += 1
 
     if paused_count:
@@ -277,72 +272,64 @@ def _resumed_kinds(config: dict | None) -> set[str]:
     return kinds
 
 
-def _warn_stop_paused_jobs_left_behind(schedule_id: str, name: str, config: dict | None) -> None:
-    """Log a WARNING for each job this schedule's stop time paused that its start ticks no longer resume.
+def _start_tick_resumes(config: dict | None, job: Any) -> bool:
+    """Whether a start tick of a schedule with ``config`` resumes ``job``: it runs this kind of job and scan."""
+    from .routes.job_runner import RECENTLY_ADDED_JOB_SOURCE
 
-    A schedule switched to other job kinds or between whole library and Recently Added leaves the old paused job paused,
-    like a deleted schedule's; this names it instead of leaving it silently.
+    recently_added = ((job.config or {}).get("source")) == RECENTLY_ADDED_JOB_SOURCE
+    return job.kind in _resumed_kinds(config) and recently_added == ((config or {}).get("job_type") == "recently_added")
+
+
+def schedule_will_resume(job: Any) -> bool:
+    """Whether the schedule that started ``job`` will still resume it after its stop time paused it.
+
+    It will while the schedule exists, is turned on and its start ticks still cover the job.
+
+    Args:
+        job: The job that carries the schedule's id.
+
+    Returns:
+        False only when that is known not to be so; True for a job no schedule started.
+    """
+    manager = _schedule_manager
+    if not job.parent_schedule_id or manager is None:
+        return True
+    schedule = manager.get_schedule(job.parent_schedule_id)
+    return schedule is not None and schedule.get("enabled", True) and _start_tick_resumes(schedule.get("config"), job)
+
+
+def _settle_stop_paused_jobs(
+    schedule_id: str, name: str, config: dict | None, warning: str, *, warn_any_pause: bool = False
+) -> None:
+    """Deal with the paused jobs of a schedule whose start ticks no longer resume them.
+
+    A job on the dashboard is left paused and named in a WARNING, so the user can resume or cancel it. A held retry
+    has no row to resume it from, so the schedule's hold on it is lifted.
 
     Args:
         schedule_id: The schedule's id.
         name: Its name.
-        config: Its config after the change.
+        config: Its config after the change; None when nothing of it runs any more (deleted or turned off).
+        warning: The WARNING, with places for the schedule's name and id and the job's id and name.
+        warn_any_pause: Also warn about a job paused by hand.
     """
-    from .jobs import PAUSED_BY_SCHEDULE, JobStatus, get_job_manager
-    from .routes.job_runner import RECENTLY_ADDED_JOB_SOURCE
+    from .jobs import get_job_manager, holdable_schedule_jobs, job_pause_reasons
 
-    kinds = _resumed_kinds(config)
     try:
-        jobs = get_job_manager().get_all_jobs()
+        job_manager = get_job_manager()
+        pairs = holdable_schedule_jobs(job_manager.get_all_jobs(), schedule_id)
     except Exception:
         logger.exception("Schedule {} changed, but its paused jobs couldn't be listed", schedule_id)
         return
-    for job in jobs:
-        same_mode = ((job.config or {}).get("source") == RECENTLY_ADDED_JOB_SOURCE) == (
-            (config or {}).get("job_type") == "recently_added"
-        )
-        if job.parent_schedule_id != schedule_id or (job.kind in kinds and same_mode):
+    for owner, job in pairs:
+        if config is not None and _start_tick_resumes(config, owner):
             continue
-        unfinished = job.status in (JobStatus.PENDING, JobStatus.RUNNING)
-        if not (job.paused and unfinished and (job.config or {}).get(PAUSED_BY_SCHEDULE)):
-            continue
-        logger.warning(
-            "Schedule {!r} ({}) no longer runs the kind of job its stop time paused: job {} ({}) stays paused, and no "
-            "later start tick of this schedule will resume it. Resume or cancel it on the dashboard.",
-            name,
-            schedule_id,
-            job.id[:8],
-            job.library_name,
-        )
-
-
-def _warn_paused_jobs_of_deleted_schedule(schedule_id: str, name: str) -> None:
-    """Log a WARNING for each paused job of a deleted schedule: no start tick of it will resume the job any more.
-
-    The jobs are left paused.
-
-    Args:
-        schedule_id: The deleted schedule's id.
-        name: Its name.
-    """
-    from .jobs import JobStatus, get_job_manager
-
-    try:
-        jobs = get_job_manager().get_all_jobs()
-    except Exception:
-        logger.exception("Schedule {} was deleted, but its paused jobs couldn't be listed", schedule_id)
-        return
-    for job in jobs:
-        unfinished = job.status in (JobStatus.PENDING, JobStatus.RUNNING)
-        if job.parent_schedule_id == schedule_id and job.paused and unfinished:
-            logger.warning(
-                "Schedule {!r} ({}) was deleted while its job {} ({}) is paused; no later start tick of this schedule "
-                "will resume it. Resume or cancel it on the dashboard.",
-                name,
-                schedule_id,
-                job.id[:8],
-                job.library_name,
-            )
+        by_schedule = "schedule" in job_pause_reasons(job)
+        if job is not owner:
+            if by_schedule and job_manager.request_resume(job.id, only_paused_by_schedule=True):
+                job_manager.add_log(owner.id, "INFO - Retry resumed: its schedule no longer resumes it")
+        elif by_schedule or (warn_any_pause and job.paused):
+            logger.warning(warning, name, schedule_id, job.id[:8], job.library_name)
 
 
 def _has_scan_filters(cfg: dict) -> bool:
@@ -792,7 +779,7 @@ def _start_scheduled_voice_job(
 
 
 def _resume_orphaned_check_servers_jobs() -> None:
-    """Clear the schedule hold on paused Check servers jobs whose schedule no longer exists.
+    """Clear the schedule hold on a paused Check servers job whose schedule will never clear it.
 
     A legacy Check servers schedule's stop time could pause its job; deleting the schedule leaves the job held by a
     stop tick that will never come, and ``unfinished_reconcile_job`` would keep returning it.
@@ -803,15 +790,14 @@ def _resume_orphaned_check_servers_jobs() -> None:
     job = unfinished_reconcile_job()
     if job is None or not job.paused or not (job.config or {}).get(PAUSED_BY_SCHEDULE):
         return
-    manager = _schedule_manager
-    if job.parent_schedule_id and manager is not None:
-        with manager._lock:
-            if job.parent_schedule_id in manager._schedules:
-                return
+    # A job no schedule started has nobody to clear its hold either.
+    if job.parent_schedule_id and schedule_will_resume(job):
+        return
     job_manager = get_job_manager()
     if job_manager.request_resume(job.id, only_paused_by_schedule=True):
         job_manager.add_log(
-            job.id, f"INFO - Resumed by the daily check: its schedule {job.parent_schedule_id!r} no longer exists"
+            job.id,
+            f"INFO - Resumed by the daily check: its schedule {job.parent_schedule_id!r} no longer resumes it",
         )
 
 
@@ -952,47 +938,40 @@ def execute_scheduled_job(
     # span across stop_time pauses with the same Job ID and progress.
     # Match kind and scan mode; clear only this schedule's hold so manual
     # pauses remain independent.
-    schedule_kinds = _resumed_kinds(cfg)
     try:
-        from .jobs import PAUSED_BY_SCHEDULE, JobStatus, get_job_manager
-        from .routes.job_runner import RECENTLY_ADDED_JOB_SOURCE
+        from .jobs import PAUSED_BY_SCHEDULE, JobStatus, get_job_manager, holdable_schedule_jobs
 
-        # A schedule switched to other job kinds must not resume a kind it no longer runs (the switch logs a
-        # WARNING naming the job).
         job_manager = get_job_manager()
         resumed = []
-        for job in job_manager.get_all_jobs():
-            if job.parent_schedule_id != schedule_id or job.kind not in schedule_kinds:
+        resumed_own_job = False
+        for owner, job in holdable_schedule_jobs(job_manager.get_all_jobs(), schedule_id):
+            # A schedule switched to other job kinds must not resume a kind it no longer runs (the switch logs a
+            # WARNING naming the job).
+            if not _start_tick_resumes(cfg, owner):
                 continue
-            if ((job.config or {}).get("source") == RECENTLY_ADDED_JOB_SOURCE) != (job_type == "recently_added"):
-                continue
-            if not job.paused or job.status not in (JobStatus.PENDING, JobStatus.RUNNING):
-                continue
-            if not (job.config or {}).get(PAUSED_BY_SCHEDULE):
+            if not job.paused or not (job.config or {}).get(PAUSED_BY_SCHEDULE):
                 continue
             # Checked again under the job manager's lock: a pause by hand since this listing stays paused.
             if job_manager.request_resume(job.id, only_paused_by_schedule=True):
-                job_manager.add_log(
-                    job.id,
-                    (
-                        f"INFO - Schedule {schedule_id!r} pause cleared; manual pause remains"
-                        if job.paused
-                        else f"INFO - Resumed by schedule {schedule_id!r} start tick"
-                    ),
+                line = (
+                    f"INFO - Schedule {schedule_id!r} pause cleared; manual pause remains"
+                    if job.paused
+                    else f"INFO - Resumed by schedule {schedule_id!r} start tick"
                 )
+                for logged in {job.id, owner.id}:
+                    job_manager.add_log(logged, line)
                 resumed.append(job.id[:8])
+                resumed_own_job = resumed_own_job or job is owner
                 if job.status is JobStatus.PENDING and not job.paused:
                     from .routes.job_runner import _start_job_async
 
                     _start_job_async(job.id, job.config or {})
         if resumed:
+            logger.info("Schedule {}: resumed paused job(s) {}", schedule_id, ", ".join(resumed))
+        if resumed_own_job:
             # Nothing else is queued on this tick, whatever the schedule's mode now: a new job would compete with
-            # the resumed ones for a slot and could run past the stop time. It queues on a later tick.
-            logger.info(
-                "Schedule {}: resumed paused job(s) {} instead of spawning a new one",
-                schedule_id,
-                ", ".join(resumed),
-            )
+            # the resumed ones for a slot and could run past the stop time. It queues on a later tick. Resumed
+            # retries alone don't stand for the scan that is due.
             manager._update_last_run(schedule_id)
             return
     except Exception:
@@ -2167,10 +2146,25 @@ class ScheduleManager:
                 self._restore_crons(schedule_id, stored)
                 raise
             updated = copy.deepcopy(schedule)
+            turned_off = bool(stored.get("enabled")) and not updated["enabled"]
 
         logger.info("Updated schedule {}", schedule_id)
-        if resumes_other_jobs:
-            _warn_stop_paused_jobs_left_behind(schedule_id, updated.get("name", schedule_id), updated["config"])
+        if turned_off:
+            _settle_stop_paused_jobs(
+                schedule_id,
+                updated.get("name", schedule_id),
+                None,
+                "Schedule {!r} ({}) was turned off while its job {} ({}) is paused by its stop time; it stays paused "
+                "while the schedule is off. Resume or cancel it on the dashboard.",
+            )
+        elif resumes_other_jobs:
+            _settle_stop_paused_jobs(
+                schedule_id,
+                updated.get("name", schedule_id),
+                updated["config"],
+                "Schedule {!r} ({}) no longer runs the kind of job its stop time paused: job {} ({}) stays paused, "
+                "and no later start tick of this schedule will resume it. Resume or cancel it on the dashboard.",
+            )
         return updated
 
     @staticmethod
@@ -2206,7 +2200,14 @@ class ScheduleManager:
                 raise
 
             logger.info("Deleted schedule {}", schedule_id)
-        _warn_paused_jobs_of_deleted_schedule(schedule_id, name)
+        _settle_stop_paused_jobs(
+            schedule_id,
+            name,
+            None,
+            "Schedule {!r} ({}) was deleted while its job {} ({}) is paused; no later start tick of this schedule "
+            "will resume it. Resume or cancel it on the dashboard.",
+            warn_any_pause=True,
+        )
         return True
 
     def _with_next_run(self, schedule_id: str, schedule: dict) -> dict:

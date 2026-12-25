@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 from xml.etree import ElementTree
 from xml.etree.ElementTree import Element
@@ -17,25 +15,9 @@ from plexapi.exceptions import BadRequest
 from media_preview_generator.loudness import guard
 from media_preview_generator.loudness.guard import create_loudness_db, loudness_capability
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, PublishError
-from media_preview_generator.markers.publishers.plex_db import plex_db_path
 from media_preview_generator.servers.base import ServerType
+from tests.loudness.guard_fixtures import guarded_fixture  # noqa: F401
 from tests.nodes.fake_answers import fake_answer
-
-
-@pytest.fixture
-def guarded(tmp_path):
-    folder = tmp_path / "Plex Media Server"
-    path = Path(plex_db_path(str(folder)))
-    path.parent.mkdir(parents=True)
-    with sqlite3.connect(path) as conn:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript((Path(__file__).parents[1] / "fixtures/markers/plex_schema_1_43.sql").read_text())
-    conn.close()
-    (folder / "Preferences.xml").write_text('<Preferences ProcessedMachineIdentifier="plex-a"/>')
-    cfg = SimpleNamespace(type=ServerType.PLEX, markers={}, output={"plex_config_folder": str(folder)}, name="Plex A")
-    server = MagicMock()
-    server.query.return_value = Element("MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123")
-    return create_loudness_db(cfg, server), cfg, server
 
 
 @pytest.mark.parametrize("read_only", [True, False])

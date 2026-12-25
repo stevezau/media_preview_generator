@@ -36,6 +36,7 @@ from ..utils import log_swallowed, redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import (
     PAUSED_BY_SCHEDULE,
+    RUNNER_STATE_CONFIG_KEYS,
     JobLogSink,
     JobStatus,
     WorkerStatus,
@@ -2064,7 +2065,7 @@ def start_intro_credits_job_async(job_id: str, config_overrides: dict | None = N
                 updates = {
                     key: value
                     for key, value in config_overrides.items()
-                    if key not in {"pause_reasons", "paused_by_schedule", "resource_wait", "parked_checkpoint"}
+                    if key not in RUNNER_STATE_CONFIG_KEYS
                     and not (key in _JOINED_KEYS and key in live)
                     and (key not in live or live[key] != value)
                 }

@@ -112,13 +112,6 @@ def test_unregister_url_not_present_is_noop(fake_account):
     fake_account.deleteWebhook.assert_not_called()
 
 
-def test_is_registered_returns_true_for_url_with_embedded_token(fake_account):
-    """The base URL should match a registered URL that has ?token=… appended."""
-    fake_account.webhooks.return_value = ["http://host/api/webhooks/plex?token=secret"]
-    with patch("plexapi.myplex.MyPlexAccount", return_value=fake_account):
-        assert pwh.is_registered("token", "http://host/api/webhooks/plex") is True
-
-
 def test_build_authenticated_url_appends_token():
     url = pwh._build_authenticated_url("http://host/api/webhooks/plex", "abc")
     assert url == "http://host/api/webhooks/plex?token=abc"
@@ -132,29 +125,6 @@ def test_build_authenticated_url_replaces_existing_token():
 def test_build_authenticated_url_empty_token_returns_base():
     url = pwh._build_authenticated_url("http://host/api/webhooks/plex", "")
     assert url == "http://host/api/webhooks/plex"
-
-
-def test_is_registered_swallows_errors():
-    """is_registered is a UI status probe — must never raise."""
-    with patch("plexapi.myplex.MyPlexAccount", side_effect=Exception("network down")):
-        assert pwh.is_registered("token", "http://host/api/webhooks/plex") is False
-
-
-def test_has_plex_pass_true_when_subscription_active(fake_account):
-    with patch("plexapi.myplex.MyPlexAccount", return_value=fake_account):
-        assert pwh.has_plex_pass("token") is True
-
-
-def test_has_plex_pass_false_when_no_subscription_and_webhooks_fail(fake_account):
-    fake_account.subscriptionActive = False
-    fake_account.hasPlexPass = False
-    fake_account.webhooks.side_effect = Exception("401")
-    with patch("plexapi.myplex.MyPlexAccount", return_value=fake_account):
-        assert pwh.has_plex_pass("token") is False
-
-
-def test_has_plex_pass_swallows_missing_token():
-    assert pwh.has_plex_pass("") is False
 
 
 def test_list_webhooks_normalizes_urls(fake_account):

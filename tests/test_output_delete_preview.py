@@ -79,7 +79,7 @@ def test_plex_preview_this_app_made_is_deleted_with_its_meta_and_bundle_stays(vi
     assert not path.exists() and not meta.exists()
     assert sibling.read_bytes() == b"keep"
     assert path.parent.is_dir()
-    frame_cache.invalidate.assert_called_once_with(video)
+    frame_cache.invalidate_if_idle.assert_called_once_with(video)
 
 
 def test_plex_preview_with_no_header_interval_is_left(video, plex_folder):
@@ -463,7 +463,7 @@ def test_a_truncated_plex_bif_is_left_and_the_other_servers_still_run(video, ple
 
     assert [r["status"] for r in rows] == ["left", "deleted"]
     assert path.exists() and not sidecar.exists()
-    frame_cache.invalidate.assert_called_once_with(video)
+    frame_cache.invalidate_if_idle.assert_called_once_with(video)
 
 
 def _plex_bif_bytes() -> bytes:

@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from media_preview_generator.job_kinds import JOB_KINDS, LEDGER_KINDS
 from media_preview_generator.web import jobs
 
 
@@ -128,8 +129,9 @@ def test_job_history_cleanup_removes_loudness_ledger_and_sidecars(manager):
     assert all(not path.exists() for path in paths)
 
 
-@pytest.mark.parametrize(("kind", "name"), [("loudness", "loudness analysis"), ("voice", "voice activity")])
-def test_revival_keeps_saved_counts_and_deadline_until_validation(manager, kind, name):
+@pytest.mark.parametrize("kind", sorted(LEDGER_KINDS))
+def test_revival_keeps_saved_counts_and_deadline_until_validation(manager, kind):
+    name = "voice activity" if kind == "voice" else kind
     job = manager.create_job(kind=kind, config={"pause_reasons": ["manual"]})
     job.paused = True
     job.started_at = (datetime.now(UTC) - timedelta(days=2)).isoformat()
@@ -142,7 +144,6 @@ def test_revival_keeps_saved_counts_and_deadline_until_validation(manager, kind,
         current_files=["/media/working.mkv"],
         current_file="/media/working.mkv",
         speed="2.0x",
-        workers=[{}],
         retry_eta=due,
         retry_wait_total=3600,
     )
@@ -154,12 +155,12 @@ def test_revival_keeps_saved_counts_and_deadline_until_validation(manager, kind,
     assert job.progress.outcome == {"loudness_written": 1}
     assert job.progress.current_item == f"Saved {name} progress; native validation pending"
     assert job.progress.current_files == [] and job.progress.current_file == ""
-    assert job.progress.workers == [] and job.progress.speed == "0.0x"
+    assert job.progress.speed == "0.0x"
     assert job.progress.retry_eta == due and job.progress.retry_wait_total == 3600
     assert job.paused and job.config["pause_reasons"] == ["manual"]
 
 
-@pytest.mark.parametrize("kind", ["previews", "intro_credits"])
+@pytest.mark.parametrize("kind", [kind for kind in JOB_KINDS if kind not in LEDGER_KINDS])
 def test_revival_of_an_unparked_job_without_a_ledger_starts_its_progress_again(manager, kind):
     job = manager.create_job(kind=kind)
     job.progress = jobs.JobProgress(percent=50, processed_items=1, total_items=2)
@@ -168,3 +169,15 @@ def test_revival_of_an_unparked_job_without_a_ledger_starts_its_progress_again(m
     assert manager.requeue_interrupted_jobs() == [job]
 
     assert (job.progress.percent, job.progress.processed_items, job.progress.total_items) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("key", [jobs.SLOT_WAIT_SINCE, jobs.LAST_ACTIVE_AT])
+@pytest.mark.parametrize(("minutes_ago", "revived"), [(30, True), (-60, False)], ids=["past", "future"])
+def test_only_a_saved_time_that_has_passed_extends_a_jobs_age(manager, key, minutes_ago, revived):
+    now = datetime.now(UTC)
+    job = manager.create_job()
+    job.created_at = (now - timedelta(days=2)).isoformat()
+    job.config[key] = (now - timedelta(minutes=minutes_ago)).isoformat()
+    manager._interrupted_jobs = [job]
+
+    assert manager.requeue_interrupted_jobs(max_age_minutes=60) == ([job] if revived else [])

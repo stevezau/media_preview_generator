@@ -598,7 +598,7 @@ Intro & Credits jobs have `kind` `intro_credits` and share the queue, priorities
 | `verify` | bool | Present on a verify job: the delayed check of files published after they were replaced. |
 | `reconcile` | bool | Present on a Check servers job. |
 | `retry_not_before` | ISO-8601 timestamp | On a Pending retry or verify job: when it is due. It survives a restart. |
-| `paused_by_schedule` | bool | Set when a schedule's stop time paused the job. That schedule's next start, or **Run now**, resumes it. |
+| `paused_by_schedule` | bool | Set when a schedule's stop time paused the job. That schedule's next start, or **Run now**, resumes it. **Resume** does when the schedule no longer will. |
 
 Retries cover files not yet on disk, not yet in a server's library, or on a Plex whose Plex Pass check didn't answer.
 They use `webhook_retry_count` and `webhook_retry_delay`, with at most 500 files per retry job. A job that publishes to
@@ -1449,7 +1449,7 @@ Worker availability never clears these holds.
 | GET | `/api/jobs/{id}/file-list` | The job's first files, for its row on the Dashboard (`?limit=`, default 10, max 50): `{"files": [{"title", "name", "path"}], "total": N}`. The files it was given come first, then the files it has run. `404` for an unknown id. |
 | POST | `/api/jobs/{id}/cancel` | Cancel the job. |
 | POST | `/api/jobs/{id}/pause` | Pause this pending or running job, for all job kinds. Returns the job. `409` for a finished job, `404` for an unknown id. Doesn't change Pause all. |
-| POST | `/api/jobs/{id}/resume` | Remove this job's own pause. Returns the job plus `processing_paused`. A pause schedule can keep `paused` true. `409` for a finished job, `404` for an unknown id. |
+| POST | `/api/jobs/{id}/resume` | Remove this job's own pause. Returns the job plus `processing_paused`. A pause schedule can keep `paused` true. `409` for a finished job, and for a job paused only by the stop time of a schedule that will still resume it. `404` for an unknown id. |
 | POST | `/api/jobs/{id}/priority` | Change the priority. Body `{"priority": "high"\|"normal"\|"low"}` or `1`\|`2`\|`3`. Returns the job. An unrecognised value becomes Normal. |
 | POST | `/api/jobs/{id}/retry-now` | Skip the countdown to the next retry attempt of a job that is retrying. Returns `{"fired": true, "job_id", "retry_job_id"}`. `404` for an unknown job, `400` when the job isn't retrying, `409` when no retry is waiting. |
 | DELETE | `/api/jobs/{id}` | Delete a finished job. `404` for an unknown or running job. |
@@ -1510,7 +1510,6 @@ Every job object has these fields:
     "processed_items": 45,
     "current_file": "/media/movies/Movie Title.mkv",
     "current_files": ["/media/movies/Movie Title.mkv"],
-    "workers": [],
     "outcome": {"generated": 40, "skipped_bif_exists": 5},
     "retry_eta": null,
     "retry_wait_total": null,
@@ -1524,7 +1523,7 @@ Every job object has these fields:
 
 `status` is `pending`, `running`, `completed`, `failed` or `cancelled`. `publishers` has one row per server the job
 published to (`server_id`, `server_name`, `server_type`, `adapter_name`, `status`, `message`, `canonical_path`).
-`progress.workers` holds the per-worker status rows while the job runs.
+`GET /api/jobs/workers` lists what each worker is on.
 
 #### POST /api/jobs
 
@@ -1597,7 +1596,7 @@ Fields:
 | `server_id` | Pins the schedule to one server. `""` on a `PUT` clears the pin. |
 | `enabled` | Default `true`. |
 | `priority` | See below. |
-| `stop_time` | `HH:MM`, container-local time. Pauses the schedule's job at that time. The next start resumes it. |
+| `stop_time` | `HH:MM`, container-local time. Pauses the schedule's job, and any retry of it, at that time. The next start resumes them. |
 | `config` | See below. |
 
 `400` for an invalid value. `503` with `config_health` when the config folder isn't writable.
@@ -1674,10 +1673,13 @@ kind listed runs each time the schedule starts. An unknown kind or an empty list
   - Works for Plex, Emby and Jellyfin.
 
 When a schedule starts (or `POST /api/schedules/{id}/run` is called), it first resumes every job its stop time paused
-and that its kinds still cover (a Recently added schedule always covers its scan job), and creates no jobs that time. A
-stop time pauses the schedule's jobs even when a job is already paused by hand. A resume by hand removes only the pause
-by hand. Deleting a schedule leaves its paused jobs paused and logs a warning naming each. So does a `PUT` that changes
-the kinds or `job_type` so that a start no longer resumes a job its stop time paused.
+and that its kinds still cover (a Recently added schedule always covers its scan job), and creates no jobs that time.
+When it resumes only retries, it also starts what is due.
+
+A stop time pauses the schedule's jobs even when a job is already paused by hand. A resume by hand removes only the
+pause by hand while the schedule will still resume the job. Once the schedule is deleted, turned off, or changed so that
+a start no longer resumes the job, a resume by hand removes the stop time's pause too. Each of those three changes
+leaves the job paused and logs a warning naming it. A paused retry has no row of its own, so it resumes at once.
 
 Schedule starts during Pause all or the pause schedule are skipped, not saved for a catch-up run. Repeated starts for an
 unchanged scope can reuse a pending request that hasn't started, and a Recently added scan can widen its pending lookback.

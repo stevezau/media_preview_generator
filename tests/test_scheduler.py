@@ -2417,13 +2417,15 @@ class TestDailyCheckServersOrphans:
 
         assert jm.get_job(job.id).paused is False
         assert "paused_by_schedule" not in jm.get_job(job.id).config
-        assert [line for line in jm.get_logs(job.id) if "its schedule 'deleted-schedule' no longer exists" in line]
+        assert [line for line in jm.get_logs(job.id) if "its schedule 'deleted-schedule' no longer resumes it" in line]
         jm.run.assert_called_once_with()
 
-    def test_a_job_held_by_an_existing_schedule_stays_paused(self, scheduler_manager, jm):
+    def test_a_job_held_by_a_schedule_that_will_resume_it_stays_paused(self, scheduler_manager, jm):
         from media_preview_generator.web.scheduler import execute_schedule_stop, run_markers_check_servers_daily
 
-        schedule = scheduler_manager.create_schedule(name="x", cron_expression="0 3 * * *", stop_time="06:00")
+        schedule = scheduler_manager.create_schedule(
+            name="x", cron_expression="0 3 * * *", stop_time="06:00", config={"job_kinds": ["intro_credits"]}
+        )
         job = self._check_servers_job(jm, schedule["id"])
         execute_schedule_stop(schedule["id"])
 
@@ -2737,6 +2739,80 @@ class TestPausedIntroCreditsJobsAfterAScheduleChanges:
             "or cancel it on the dashboard."
         ]
         assert jm.get_job(check.id).paused and jm.get_job(check.id).status.value == "running"
+
+    @staticmethod
+    def _retry_chain(jm, schedule_id, *, running):
+        """A scheduled scan whose own run is done, with its retry counting down or running."""
+        head = jm.create_job(
+            library_name="nightly run",
+            parent_schedule_id=schedule_id,
+            config={"is_retry_chain": True, "last_outcome": "running" if running else "scheduled"},
+        )
+        jm.start_job(head.id)
+        retry = jm.create_job(library_name="nightly run", config={"is_retry": True, "parent_job_id": head.id})
+        if running:
+            jm.start_job(retry.id)
+        return head, retry
+
+    @pytest.mark.parametrize("running", [False, True], ids=["counting-down", "running"])
+    def test_the_stop_time_holds_a_retry_and_the_next_start_resumes_it_and_still_scans(
+        self, scheduler_manager, jm, monkeypatch, running
+    ):
+        from media_preview_generator.web.scheduler import execute_schedule_stop
+
+        start = MagicMock()
+        monkeypatch.setattr("media_preview_generator.web.routes.job_runner._start_job_async", start)
+        scheduler_manager.run_job_callback = MagicMock()
+        schedule = self._schedule(scheduler_manager, self.PREVIEWS)
+        head, retry = self._retry_chain(jm, schedule["id"], running=running)
+
+        execute_schedule_stop(schedule["id"])
+        assert jm.get_job(retry.id).config["pause_reasons"] == ["schedule"]
+        assert not jm.get_job(head.id).paused
+
+        self._tick(schedule["id"], self.PREVIEWS)
+
+        assert not jm.get_job(retry.id).paused
+        assert [c.args[0] for c in start.call_args_list] == ([] if running else [retry.id])
+        scheduler_manager.run_job_callback.assert_called_once()
+
+    @pytest.mark.parametrize("change", ["delete", "turn-off", "other-kinds"])
+    def test_a_held_retry_is_let_go_when_its_schedule_stops_resuming_it(self, scheduler_manager, jm, change):
+        """A retry has no row to resume it from, so nothing else could."""
+        from media_preview_generator.web.scheduler import execute_schedule_stop
+
+        schedule = self._schedule(scheduler_manager, self.PREVIEWS)
+        _head, retry = self._retry_chain(jm, schedule["id"], running=True)
+        execute_schedule_stop(schedule["id"])
+        assert jm.get_job(retry.id).paused
+
+        if change == "delete":
+            scheduler_manager.delete_schedule(schedule["id"])
+        elif change == "turn-off":
+            scheduler_manager.disable_schedule(schedule["id"])
+        else:
+            scheduler_manager.update_schedule(schedule["id"], config=dict(self.FIND))
+
+        assert not jm.get_job(retry.id).paused
+
+    def test_turning_a_schedule_off_names_the_job_its_stop_time_paused(self, scheduler_manager, jm):
+        schedule = self._schedule(scheduler_manager, self.FIND)
+        self._tick(schedule["id"], self.FIND)
+        (job,) = jm.get_all_jobs()
+        self._paused_by_stop_time(jm, schedule["id"], job.id)
+        warnings: list[str] = []
+        handler = logger.add(warnings.append, level="WARNING", format="{message}")
+        try:
+            scheduler_manager.disable_schedule(schedule["id"])
+        finally:
+            logger.remove(handler)
+
+        assert [w.strip() for w in warnings] == [
+            f"Schedule 'nightly' ({schedule['id']}) was turned off while its job {job.id[:8]} ({job.library_name}) "
+            "is paused by its stop time; it stays paused while the schedule is off. Resume or cancel it on the "
+            "dashboard."
+        ]
+        assert jm.get_job(job.id).paused
 
 
 def test_nothing_is_scheduled_after_a_fresh_start(tmp_path):

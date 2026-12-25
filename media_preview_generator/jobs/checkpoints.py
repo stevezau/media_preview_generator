@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,8 @@ from ..processing.types import ProcessableItem
 from ..utils import atomic_write_bytes
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
+# A checkpoint is on disk for a moment before the job's reference to it is saved: a younger file is left alone.
+_UNREFERENCED_AFTER_S = 600
 
 
 def _drop_names(value: object) -> bool:
@@ -161,3 +164,34 @@ def read_checkpoint(config_dir: str | Path, job_id: str, reference: str) -> dict
 def delete_checkpoint(config_dir: str | Path, job_id: str, reference: str) -> None:
     """Remove a continuation only after its job no longer needs it."""
     _path(config_dir, job_id, reference).unlink(missing_ok=True)
+
+
+def delete_unreferenced_checkpoints(
+    config_dir: str | Path, referenced: set[str | None], *, keep_job_ids: set[str]
+) -> int:
+    """Remove continuations no job refers to, as a stop between writing one and saving its reference leaves.
+
+    Args:
+        config_dir: The app's config folder.
+        referenced: Every checkpoint reference a job holds.
+        keep_job_ids: Jobs whose references can't be read; their files stay.
+
+    Returns:
+        The number of files removed.
+    """
+    cutoff = time.time() - _UNREFERENCED_AFTER_S
+    removed = 0
+    try:
+        files = list((Path(config_dir) / "job_checkpoints").iterdir())
+    except OSError:
+        return 0
+    for path in files:
+        if path.name in referenced or path.name.split(".", 1)[0] in keep_job_ids:
+            continue
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed

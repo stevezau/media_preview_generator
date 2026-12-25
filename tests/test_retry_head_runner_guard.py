@@ -7,9 +7,11 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.job_kinds import JOB_KINDS
 from media_preview_generator.jobs import admission
 from media_preview_generator.loudness import job as loudness_runner
 from media_preview_generator.markers import job_runner as marker_runner
+from media_preview_generator.voice import job as voice_runner
 from media_preview_generator.web.jobs import JobManager
 from media_preview_generator.web.routes import job_runner
 
@@ -69,7 +71,7 @@ def test_global_resume_starts_ordinary_and_unheld_child_but_never_summary(manage
     assert "parked_checkpoint" not in head.config
 
 
-@pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
+@pytest.mark.parametrize("kind", JOB_KINDS)
 @pytest.mark.parametrize("outcome", ["scheduled", "queued_for_slot", "running", "completed", "exhausted", None])
 def test_summary_cannot_start_directly_even_during_child_terminal_transition(manager, kind, outcome):
     head, child = make_chain(manager, kind)
@@ -86,6 +88,7 @@ def test_summary_cannot_start_directly_even_during_child_terminal_transition(man
         "previews": job_runner._start_job_async,
         "intro_credits": marker_runner.start_intro_credits_job_async,
         "loudness": loudness_runner.start_loudness_job_async,
+        "voice": voice_runner.start_voice_job_async,
     }[kind]
     with patch.object(job_runner.threading, "Thread") as thread:
         direct(head.id, {"should_not_merge": True})
@@ -93,23 +96,25 @@ def test_summary_cannot_start_directly_even_during_child_terminal_transition(man
     thread.assert_not_called()
     assert head.config == before
     status = head.status
+    audio_kinds = {"loudness": loudness_runner.LOUDNESS_KIND, "voice": voice_runner.VOICE_KIND}
     with patch.object(manager, "start_job", wraps=manager.start_job) as start:
         if kind == "intro_credits":
             marker_runner._run_intro_credits_pass(head.id)
-        elif kind == "loudness":
-            audio_runner._run_kind_pass(head.id, loudness_runner.LOUDNESS_KIND)
+        elif kind in audio_kinds:
+            audio_runner._run_kind_pass(head.id, audio_kinds[kind])
     start.assert_not_called()
     assert head.status is status
     assert head.config == before
 
 
-@pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
+@pytest.mark.parametrize("kind", JOB_KINDS)
 def test_runner_rechecks_summary_identity_before_work_if_changed_after_thread_creation(manager, kind):
     head, child = make_chain(manager, kind)
     direct = {
         "previews": job_runner._start_job_async,
         "intro_credits": marker_runner.start_intro_credits_job_async,
         "loudness": loudness_runner.start_loudness_job_async,
+        "voice": voice_runner.start_voice_job_async,
     }[kind]
     with patch.object(job_runner.threading, "Thread") as thread:
         direct(child.id)
