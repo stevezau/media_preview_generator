@@ -115,6 +115,7 @@ class TestSuggestions:
         authed_page.locator(".insp-sugg-row", has_text="SkipDB").click()
         expect(section.first).to_have_value("27:00")
         expect(to_end).to_be_checked()
+        expect(authed_page.locator("[data-adjust='credits'] .insp-adjust-range")).to_have_text("27:00 → end of file")
 
     def test_a_candidate_running_to_the_end_replaces_a_fixed_end(self, authed_page: Page, app_url: str) -> None:
         api = fx.InspectorApi()

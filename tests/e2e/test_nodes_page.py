@@ -2509,7 +2509,7 @@ class TestPlexDatabaseSelector:
         select = authed_page.locator("#markersPlexDatabase")
         select.focus()
         opened: list[Page] = []
-        authed_page.context.on("page", opened.append)
+        authed_page.context.on("page", lambda tab: opened.append(tab))
         for _ in range(3):
             authed_page.keyboard.press(key)
         expect(select).to_have_value("n-pc")

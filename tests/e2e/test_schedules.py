@@ -193,7 +193,12 @@ class TestScheduleMultiKind:
         expect(authed_page.locator("#scheduleFilesAll")).to_be_checked()
         expect(authed_page.locator("#scheduleLookbackGroup")).to_be_hidden()
         expect(authed_page.locator("#schedulePriority")).to_have_value("")
-        expect(authed_page.locator("#newScheduleModal .ov-hint", has_text="run at Low")).to_be_visible()
+        hint = authed_page.locator("#schedulePriorityDefaultHint")
+        expect(hint).to_be_visible()
+        expect(hint).to_have_text(
+            "Default: in a Recently added schedule previews use Incoming job priority (Settings). "
+            "In a Whole library schedule they run at Normal. Other job types run at Low."
+        )
         expect(authed_page.locator("#scheduleSummary")).to_contain_text("Whole library")
         # Info icons on the new controls use the app's tooltip pattern.
         for selector in ("#scheduleKindMarkersInfo", "#scheduleKindLoudnessInfo"):
@@ -806,8 +811,10 @@ class TestBuiltinJobsCard:
     def test_catch_up_switch_is_only_in_the_library_health_dialog(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url)
 
+        watch_modal_shown(authed_page, "builtinJobModal")
         authed_page.locator('tr[data-builtin-id="check_servers"] button[title="Edit"]').click()
         expect(authed_page.locator("#builtinJobTime")).to_have_value("04:30", timeout=3000)
+        expect_modal_shown(authed_page, "builtinJobModal")
         expect(authed_page.locator("#builtinJobCatchUp")).to_be_hidden()
         expect(authed_page.locator("#builtinJobEnabled")).to_be_attached()
         authed_page.locator("#builtinJobModal .btn-close").click()

@@ -343,7 +343,7 @@ def mock_servers_refresh_libraries(page: Page, count: int = 2) -> list[str]:
             {"id": str(n), "name": f"Library {n}", "remote_paths": [f"/data/{n}"], "enabled": True, "kind": "movie"}
             for n in range(1, count + 1)
         ]
-        _fulfill_json(route, {"server_id": server_id, "count": count, "libraries": libraries})
+        _fulfill_json(route, {"server_id": server_id, "count": count, "libraries": libraries, "new_libraries_off": []})
 
     page.route("**/api/servers/*/refresh-libraries", handler)
     return called

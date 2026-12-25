@@ -67,6 +67,7 @@ class TestPlexHappyPath:
         _finish_with_token(wizard_page, "happy-path-token-1")
 
         saved = mocks.settings_saved
+        # Step 2's Next saves the signed-in connection and the picks, each with the name and type Plex gave.
         assert _saved_with(saved, "selected_libraries") == [
             {
                 "plex_url": "http://plex.local:32400",

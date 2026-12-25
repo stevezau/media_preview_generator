@@ -482,6 +482,8 @@
                 <div class="sm-warnline bad d-none nd-map-error" role="alert"></div>
                 <div class="nd-map-results" aria-live="polite"></div>
             </div>`;
+        // This script runs after app.js has set up the page's tooltips, so the ones just added need their own pass.
+        initTooltips(root);
         const rows = $('.nd-map-rows', root);
         const results = $('.nd-map-results', root);
         const errorLine = $('.nd-map-error', root);

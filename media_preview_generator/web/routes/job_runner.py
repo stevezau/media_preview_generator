@@ -83,6 +83,11 @@ def _derived_file_name_fields(config: dict) -> dict:
     return fields
 
 
+def _fail_invalid_config(job_manager, job_id: str, exc) -> None:
+    """Fail a job whose saved settings don't validate, listing what is wrong."""
+    job_manager.complete_job(job_id, error=f"Configuration validation failed: {'; '.join(exc.errors)}")
+
+
 class LibrarySelectionError(ValueError):
     """A job names a library that no saved server has."""
 
@@ -1371,6 +1376,14 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     def held_by_pause():
                         return job_manager.is_pause_requested(job_id) or get_settings_manager().processing_paused
 
+                    # A job that can't run says so now, not once a worker is free (there may be none). The config
+                    # it runs with is loaded again after the wait.
+                    try:
+                        load_config()
+                    except ConfigValidationError as exc:
+                        _fail_invalid_config(job_manager, job_id, exc)
+                        return
+
                     while True:
                         if not wait_for_capacity(
                             job_manager,
@@ -1414,8 +1427,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         settings = get_settings_manager()
                         _apply_job_config(config, job_manager.get_job(job_id) or job, config_overrides, settings)
                     except ConfigValidationError as exc:
-                        detail = "; ".join(exc.errors)
-                        job_manager.complete_job(job_id, error=f"Configuration validation failed: {detail}")
+                        _fail_invalid_config(job_manager, job_id, exc)
                         return
                     except LibrarySelectionError as exc:
                         job_manager.add_log(job_id, f"ERROR - {exc}")

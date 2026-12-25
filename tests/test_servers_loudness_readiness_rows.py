@@ -62,6 +62,8 @@ def test_no_worker_fails_the_section(mode):
     assert row["label"] == "No CPU workers for loudness analysis"
     assert "Turn on Plex loudness for a CPU device" in row["reason"]
     assert (row["help_url"], row["fix_where"]) == ("/settings#section-workers", "app")
+    # The link is on the workers row alone, not repeated on Plex's own job row.
+    assert [check["id"] for check in section["checks"] if check.get("help_url")] == ["loudness_workers"]
 
 
 def test_unready_database_does_not_blame_the_libraries():

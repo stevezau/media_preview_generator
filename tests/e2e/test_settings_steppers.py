@@ -144,3 +144,17 @@ def test_the_minus_button_is_on_once_a_saved_value_above_the_limit_loads(authed_
 
     expect(field).to_have_value("4")
     expect(_button(field, "minus")).to_be_enabled()
+
+
+def test_a_value_set_without_typing_updates_which_buttons_are_off(authed_page: Page, app_url: str) -> None:
+    """Pages fill saved values by assigning them, which fires no input event."""
+    page = open_settings(authed_page, app_url, settings={**SETTINGS_DEFAULTS, "scan_workers": 256})
+    field = page.locator("#scanWorkers")
+    minus, plus = _button(field, "minus"), _button(field, "plus")
+    expect(plus).to_be_disabled()
+    expect(minus).to_be_enabled()
+
+    field.evaluate("el => { el.value = '0'; }")
+
+    expect(minus).to_be_disabled()
+    expect(plus).to_be_enabled()

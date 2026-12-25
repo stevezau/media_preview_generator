@@ -305,11 +305,20 @@ def test_worker_link_opens_job_outside_filtered_queue(creation_page: tuple[Page,
     page.route("**/api/jobs/off-page-audio", read_job)
     page.route("**/api/jobs/off-page-audio/logs**", lambda route: _fulfill_json(route, {"logs": [], "total_lines": 0}))
     page.route("**/api/jobs/off-page-audio/files?**", lambda route: _fulfill_json(route, {"files": [], "total": 0}))
-    page.evaluate("""() => {
-        updateWorkerStatuses([{worker_id: 12, slot_number: 1, worker_type: 'CPU', worker_name: 'CPU Worker 1',
-            status: 'processing', job_id: 'off-page-audio', job_kind: 'loudness',
-            current_title: 'Audio movie', current_file: '/data/audio/movie.mkv'}]);
-    }""")
+    worker = {
+        "worker_id": 12,
+        "slot_number": 1,
+        "worker_type": "CPU",
+        "worker_name": "CPU Worker 1",
+        "status": "processing",
+        "job_id": "off-page-audio",
+        "job_kind": "loudness",
+        "current_title": "Audio movie",
+        "current_file": "/data/audio/movie.mkv",
+    }
+    # From the workers API, so a late answer to the page's own reads can't remove the card before the click.
+    page.route("**/api/jobs/workers", lambda route: _fulfill_json(route, {"workers": [worker]}))
+    page.reload()
     page.locator('[data-worker-job][data-job-id="off-page-audio"]').click()
     expect(page.locator("#logsModal")).to_be_visible()
     expect(page.locator("#logsModalHeader")).to_contain_text(target["library_name"])
@@ -417,6 +426,8 @@ def test_manifest_requested_paths_page_search_error_and_stale_response(creation_
     page.locator("#fileResultsSearch").fill("item-1000")
     expect(page.locator("#filePaginationInfo")).to_contain_text("of 1 requested paths")
     expect(rows.first.locator("code")).to_have_text(paths[-1])
+    # Stopped, so the pending job's own refresh can't redraw Try again away before it is clicked.
+    page.evaluate("clearInterval(logsRefreshInterval)")
     damaged[0] = True
     page.evaluate("refreshFileResults()")
     expect(page.locator("#fileResultsBody")).to_contain_text("Couldn't load requested paths")
