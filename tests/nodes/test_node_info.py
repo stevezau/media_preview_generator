@@ -314,7 +314,7 @@ class TestHost:
     @pytest.mark.parametrize(("cores", "shown"), [(20, True), (4, False), (1, False)])
     def test_load_is_shown_only_for_a_node_that_may_use_every_core(self, tmp_path, monkeypatch, cores, shown):
         # The host's load average (21 on a busy 20-core host) beside a node held to one core read as a 21x overload.
-        monkeypatch.setattr(info, "_cores", lambda: cores)
+        monkeypatch.setattr(info, "available_cores", lambda: cores)
         monkeypatch.setattr(info.os, "cpu_count", lambda: 20)
         monkeypatch.setattr(info.os, "getloadavg", lambda: (21.0, 20.0, 19.0))
         worker = info.WorkerInfo(temp_root=str(tmp_path), detect=list)
@@ -330,23 +330,6 @@ class TestHost:
         worker = info.WorkerInfo(temp_root=str(tmp_path), detect=list)
 
         assert worker.block(busy=0)["cpu"]["cores"] == 1
-
-    @pytest.mark.parametrize(
-        ("cpu_max", "cores"),
-        [("50000 100000\n", 1), ("200000 100000\n", 2), ("250000 100000\n", 3), ("max 100000\n", 8), ("junk", 8)],
-    )
-    def test_cores_are_capped_by_the_containers_cpu_limit(self, tmp_path, monkeypatch, cpu_max, cores):
-        path = tmp_path / "cpu.max"
-        path.write_text(cpu_max)
-        monkeypatch.setattr(info.os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
-
-        assert info._cores(str(path)) == cores
-
-    def test_cores_without_an_affinity_call_are_the_cpu_count(self, tmp_path, monkeypatch):
-        monkeypatch.delattr(info.os, "sched_getaffinity", raising=False)  # macOS and Windows
-        monkeypatch.setattr(info.os, "cpu_count", lambda: 6)
-
-        assert info._cores(str(tmp_path / "no-cgroup")) == 6
 
     def test_load1_none_without_a_load_average(self, monkeypatch):
         def no_load():

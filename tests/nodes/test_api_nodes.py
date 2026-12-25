@@ -476,7 +476,7 @@ class TestThisApp:
         from media_preview_generator.web.routes import _helpers, api_jobs
 
         monkeypatch.setattr(_helpers, "_ensure_gpu_cache", lambda: [self.LOCAL_GPU])
-        monkeypatch.setattr(api_nodes, "_local_cores", lambda: 12)
+        monkeypatch.setattr(api_nodes, "available_cores", lambda: 12)
         pool = _FakePool([])
         monkeypatch.setattr(api_jobs, "_get_shared_worker_pool", lambda: pool)
         return pool

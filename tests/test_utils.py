@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator import utils
 from media_preview_generator.utils import (
     cause_chain,
     get_config_dir,
@@ -1087,6 +1088,37 @@ class TestNiced:
             patch("media_preview_generator.utils.shutil.which", return_value="C:/msys/nice.exe"),
         ):
             assert niced(self.ARGS, 10) == self.ARGS
+
+
+class TestAvailableCores:
+    """The host has 8 cores; a container's --cpus limit is read from cgroup v2 or v1."""
+
+    @pytest.fixture(autouse=True)
+    def eight_cores(self, monkeypatch):
+        monkeypatch.setattr(utils.os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
+
+    @pytest.mark.parametrize(
+        ("cpu_max", "cores"),
+        [("50000 100000\n", 1), ("200000 100000\n", 2), ("250000 100000\n", 3), ("max 100000\n", 8), ("junk", 8)],
+    )
+    def test_cgroup_v2_cpu_max_caps_the_count(self, tmp_path, cpu_max, cores):
+        (tmp_path / "cpu.max").write_text(cpu_max)
+
+        assert utils.available_cores(str(tmp_path)) == cores
+
+    @pytest.mark.parametrize(("quota", "cores"), [("200000", 2), ("50000", 1), ("-1", 8), ("junk", 8)])
+    def test_cgroup_v1_quota_caps_the_count(self, tmp_path, quota, cores):
+        (tmp_path / "cpu").mkdir()
+        (tmp_path / "cpu" / "cpu.cfs_quota_us").write_text(f"{quota}\n")
+        (tmp_path / "cpu" / "cpu.cfs_period_us").write_text("100000\n")
+
+        assert utils.available_cores(str(tmp_path)) == cores
+
+    def test_without_an_affinity_call_it_is_the_cpu_count(self, tmp_path, monkeypatch):
+        monkeypatch.delattr(utils.os, "sched_getaffinity", raising=False)  # macOS and Windows
+        monkeypatch.setattr(utils.os, "cpu_count", lambda: 6)
+
+        assert utils.available_cores(str(tmp_path / "no-cgroup")) == 6
 
 
 class TestAtomicWriteBytes:

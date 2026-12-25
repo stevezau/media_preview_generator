@@ -7,6 +7,7 @@ different modules in the application.
 import functools
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -156,6 +157,43 @@ def is_docker_environment() -> bool:
         or os.environ.get("container") == "docker"
         or os.environ.get("DOCKER_CONTAINER") == "true"
     )
+
+
+def _cgroup_cpu_limit(cgroup_root: str) -> int | None:
+    """The whole cores a container's CPU limit (``--cpus``) rounds up to, from cgroup v2 or v1; None with no limit."""
+    try:
+        v2 = os.path.join(cgroup_root, "cpu.max")
+        if os.path.exists(v2):  # "<quota> <period>", or "max <period>" for no limit
+            with open(v2, encoding="ascii") as handle:
+                quota, _, period = handle.read().strip().partition(" ")
+            return None if quota == "max" else math.ceil(int(quota) / int(period))
+        values = []
+        for name in ("cpu.cfs_quota_us", "cpu.cfs_period_us"):
+            with open(os.path.join(cgroup_root, "cpu", name), encoding="ascii") as handle:
+                values.append(int(handle.read().strip()))
+        quota_us, period_us = values  # a quota of -1 is no limit
+        return None if quota_us < 0 else math.ceil(quota_us / period_us)
+    except (OSError, ValueError, ZeroDivisionError):
+        return None
+
+
+def available_cores(cgroup_root: str = "/sys/fs/cgroup") -> int:
+    """The CPU cores this process may use: the ones it may run on, capped by a container's CPU limit (``--cpus``).
+
+    ``os.cpu_count()`` is the host's: a container started with ``--cpus 0.5`` on a 20-core host would say 20.
+
+    Args:
+        cgroup_root: Where the cgroup files are (v2's ``cpu.max``, or v1's ``cpu/cpu.cfs_quota_us``).
+
+    Returns:
+        At least 1.
+    """
+    try:
+        cores = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):  # macOS and Windows have no affinity call
+        cores = os.cpu_count() or 1
+    limit = _cgroup_cpu_limit(cgroup_root)
+    return max(1, cores if limit is None else min(cores, limit))
 
 
 def is_windows() -> bool:

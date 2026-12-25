@@ -9,7 +9,6 @@ re-checked in the background every :data:`GPU_RECHECK_S`, at once after a task r
 from __future__ import annotations
 
 import contextlib
-import math
 import os
 import shutil
 import subprocess
@@ -24,6 +23,7 @@ from loguru import logger
 from ...gpu import vulkan_check
 from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError, dv5_uses_cuda
 from ...gpu.vulkan_check import clear_vulkan_check_cache, diagnose_nvidia_environment, log_vulkan_warnings
+from ...utils import available_cores
 from . import nodelog
 from .tasks import probe_temp_folder
 
@@ -178,31 +178,6 @@ def _memory(meminfo_path: str = "/proc/meminfo", cgroup_root: str = "/sys/fs/cgr
     if free is not None:
         available = min(available, free) if available is not None else free
     return total, available
-
-
-def _cores(cpu_max_path: str = "/sys/fs/cgroup/cpu.max") -> int:
-    """The CPU cores this node may use: the ones it may run on, capped by a container's CPU limit (``--cpus``).
-
-    ``os.cpu_count()`` is the host's: a node started with ``--cpus 0.5`` on a 20-core host said it had 20.
-
-    Args:
-        cpu_max_path: The cgroup v2 ``cpu.max`` file (``"<quota> <period>"``, or ``"max <period>"`` for no limit).
-
-    Returns:
-        At least 1.
-    """
-    try:
-        cores = len(os.sched_getaffinity(0))
-    except (AttributeError, OSError):  # macOS and Windows have no affinity call
-        cores = os.cpu_count() or 1
-    try:
-        with open(cpu_max_path, encoding="ascii") as handle:
-            quota, _, period = handle.read().strip().partition(" ")
-        if quota != "max":
-            cores = min(cores, math.ceil(int(quota) / int(period)))
-    except (OSError, ValueError, ZeroDivisionError):
-        pass  # no cgroup v2 limit to read: the affinity count stands
-    return max(1, cores)
 
 
 def _load1() -> float | None:
@@ -494,7 +469,7 @@ class WorkerInfo:
         """
         gpus, checked_at, gpu_error = self._gpu_report()
         ram_total, ram_available = _memory()
-        cores = _cores()
+        cores = available_cores()
         # The load average is the whole host's: beside a node held to fewer cores (--cpus, --cpuset-cpus) it reads as
         # an overload that isn't the node's, and there is no per-container load to show instead.
         load1 = _load1() if cores >= (os.cpu_count() or 1) else None
