@@ -1245,7 +1245,7 @@ def _make_moving_video(path: Path, duration_s: int, x264_params: str) -> str:
 
 def _real_generate_config(tmp_path: Path, interval: int) -> MagicMock:
     cfg = make_integration_config(tmp_path)
-    cfg.plex_bif_frame_interval = interval
+    cfg.thumbnail_interval = interval
     cfg.ffmpeg_path = shutil.which("ffmpeg")
     return cfg
 

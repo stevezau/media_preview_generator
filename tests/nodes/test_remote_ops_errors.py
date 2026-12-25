@@ -14,7 +14,7 @@ from media_preview_generator.voice import analyze as voice
 
 
 class _Config:
-    plex_bif_frame_interval = 5
+    thumbnail_interval = 5
     tonemap_algorithm = "hable"
     thumbnail_quality = 4
     ffmpeg_threads = 2

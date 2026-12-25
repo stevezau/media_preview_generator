@@ -369,10 +369,7 @@ def live_config(tmp_path: Path) -> MagicMock:
     config.plex_token = ""
     config.plex_timeout = 60
     config.plex_config_folder = ""
-    config.plex_local_videos_path_mapping = ""
-    config.plex_videos_path_mapping = ""
-    config.path_mappings = []
-    config.plex_bif_frame_interval = FRAME_INTERVAL_S
+    config.thumbnail_interval = FRAME_INTERVAL_S
     config.thumbnail_quality = 4
     config.regenerate_thumbnails = False
     config.gpu_threads = 0

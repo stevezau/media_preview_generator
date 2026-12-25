@@ -124,7 +124,7 @@ def test_a_preview_passes_its_ffmpeg_to_every_probe(mock_config, tmp_path):
     """A clip whose frames stop early, so the end-of-file probe runs too."""
     out = tmp_path / "frames"
     out.mkdir()
-    mock_config.plex_bif_frame_interval = ffmpeg_runs.INTERVAL_S
+    mock_config.thumbnail_interval = ffmpeg_runs.INTERVAL_S
     mock_config.ffmpeg_path = "/opt/its-own/ffmpeg"
     track = MagicMock(hdr_format=None, transfer_characteristics=None, duration=ffmpeg_runs.DURATION_S * 1000)
     attempts = [(0, ffmpeg_runs.EXPECTED // 2)] * 2

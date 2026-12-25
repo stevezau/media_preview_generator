@@ -362,7 +362,6 @@ class TestMemberIdOnStatusRows:
             return {"outcome": {}}
 
         config = MagicMock()
-        config.path_mappings = []
         config.tmp_folder = str(tmp_path)
         with (
             patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=run_processing),

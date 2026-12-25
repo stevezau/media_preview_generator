@@ -111,7 +111,7 @@ def synthetic_movie(tmp_path):
         thumbnail_quality=4,
         tonemap_algorithm="hable",
         log_level="INFO",
-        plex_bif_frame_interval=1,
+        thumbnail_interval=1,
     )
     return source, config
 
@@ -215,7 +215,7 @@ def test_damaged_index_reuses_only_the_bif_in_its_own_folder(
     )
     bif = folder.parent / "Indexes" / "index-sd.bif"
     bif.parent.mkdir(parents=True)
-    generate_bif(str(bif), str(frames), frame_interval=config.plex_bif_frame_interval)
+    generate_bif(str(bif), str(frames), frame_interval=config.thumbnail_interval)
     target = ChapterTarget(
         1,
         2,

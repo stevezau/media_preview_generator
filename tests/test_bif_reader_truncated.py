@@ -91,7 +91,7 @@ def test_read_bif_frame_raises_when_the_index_gives_the_frame_no_bytes(bif, size
 def test_reuse_falls_back_to_ffmpeg_when_the_other_servers_bif_is_cut_short(mock_config, tmp_path):
     reset_frame_cache()
     mock_config.working_tmp_folder = mock_config.tmp_folder = str(tmp_path / "tmp")
-    mock_config.plex_bif_frame_interval = 10
+    mock_config.thumbnail_interval = 10
     media_root = tmp_path / "movies"
     media_file = seed_canonical_file(media_root / "Cut (2024)", name="Cut (2024).mkv")
     os.utime(media_file, (1_700_000_000, 1_700_000_000))

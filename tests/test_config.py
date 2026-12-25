@@ -18,7 +18,6 @@ from media_preview_generator.config import (
     get_path_mapping_pairs,
     is_path_excluded,
     load_config,
-    normalize_path_mappings,
     path_to_canonical_local,
     resolve_frame_interval,
     split_library_selectors,
@@ -269,132 +268,6 @@ class TestExpandPathMappingCandidates:
     def test_expand_candidates_webhook_alias_fans_out_to_remote_prefix(self, row):
         """A webhook alias expands to the local form and the server-side form from either key."""
         assert expand_path_mapping_candidates("/hook/x.mkv", [row]) == ["/hook/x.mkv", "/data/x.mkv", "/mnt/x.mkv"]
-
-
-class TestNormalizePathMappings:
-    """Test path_mappings normalization from settings (new format and legacy)."""
-
-    def test_normalize_path_mappings_new_format(self):
-        """New path_mappings list is validated and returned."""
-        settings = {
-            "path_mappings": [
-                {
-                    "plex_prefix": "/data",
-                    "local_prefix": "/mnt/data",
-                    "webhook_prefixes": [],
-                },
-                {
-                    "plex_prefix": "/data_disk1",
-                    "local_prefix": "/data",
-                    "webhook_prefixes": ["/data"],
-                },
-            ]
-        }
-        result = normalize_path_mappings(settings)
-        assert len(result) == 2
-        assert result[0]["plex_prefix"] == "/data"
-        assert result[0]["local_prefix"] == "/mnt/data"
-        assert result[0]["webhook_prefixes"] == []
-        assert result[1]["webhook_prefixes"] == ["/data"]
-
-    def test_normalize_path_mappings_legacy(self):
-        """Legacy semicolon pair is converted to path_mappings."""
-        settings = {
-            "plex_videos_path_mapping": "/data_disk1;/data_disk2",
-            "plex_local_videos_path_mapping": "/data",
-        }
-        result = normalize_path_mappings(settings)
-        assert len(result) == 2
-        assert result[0] == {
-            "plex_prefix": "/data_disk1",
-            "local_prefix": "/data",
-            "webhook_prefixes": [],
-        }
-        assert result[1] == {
-            "plex_prefix": "/data_disk2",
-            "local_prefix": "/data",
-            "webhook_prefixes": [],
-        }
-
-    def test_normalize_path_mappings_empty(self):
-        """Empty or missing settings returns empty list."""
-        assert normalize_path_mappings({}) == []
-        assert normalize_path_mappings({"path_mappings": []}) == []
-        assert normalize_path_mappings({"plex_videos_path_mapping": ""}) == []
-
-    def test_normalize_path_mappings_new_format_precedence_over_legacy(self):
-        """When both path_mappings and legacy pair exist, new format wins."""
-        settings = {
-            "path_mappings": [
-                {
-                    "plex_prefix": "/plex",
-                    "local_prefix": "/local",
-                    "webhook_prefixes": [],
-                },
-            ],
-            "plex_videos_path_mapping": "/legacy_plex",
-            "plex_local_videos_path_mapping": "/legacy_local",
-        }
-        result = normalize_path_mappings(settings)
-        assert len(result) == 1
-        assert result[0]["plex_prefix"] == "/plex"
-        assert result[0]["local_prefix"] == "/local"
-
-    def test_normalize_path_mappings_accepts_modern_remote_prefix_key(self):
-        """Per-server schema uses ``remote_prefix``; the resolver must accept it.
-
-        ``derive_legacy_plex_view`` passes the per-server entry's
-        path_mappings through verbatim. Without this fallback they'd
-        be silently dropped on entry to the legacy resolver, leaving
-        a Plex job with no path translation at runtime.
-        """
-        settings = {
-            "path_mappings": [
-                {"remote_prefix": "/em-media", "local_prefix": "/data/media"},
-                {"plex_prefix": "/plex-media", "local_prefix": "/data/plex"},  # legacy still works
-            ],
-        }
-        result = normalize_path_mappings(settings)
-        assert len(result) == 2
-        # Both rows normalize to the legacy plex_prefix output shape.
-        assert result[0]["plex_prefix"] == "/em-media"
-        assert result[0]["local_prefix"] == "/data/media"
-        assert result[1]["plex_prefix"] == "/plex-media"
-        assert result[1]["local_prefix"] == "/data/plex"
-
-    def test_normalize_path_mappings_skips_malformed_rows(self):
-        """Non-dict entries and rows missing plex/local are skipped."""
-        settings = {
-            "path_mappings": [
-                {"plex_prefix": "/a", "local_prefix": "/x", "webhook_prefixes": []},
-                "not a dict",
-                {"plex_prefix": "/b", "local_prefix": ""},  # missing local
-                {"plex_prefix": "", "local_prefix": "/y"},  # missing plex
-                {"local_prefix": "/z"},  # missing plex_prefix
-                {
-                    "plex_prefix": "/c",
-                    "local_prefix": "/w",
-                    "webhook_prefixes": ["/data"],
-                },
-            ]
-        }
-        result = normalize_path_mappings(settings)
-        assert len(result) == 2
-        assert result[0]["plex_prefix"] == "/a"
-        assert result[0]["local_prefix"] == "/x"
-        assert result[1]["plex_prefix"] == "/c"
-        assert result[1]["local_prefix"] == "/w"
-        assert result[1]["webhook_prefixes"] == ["/data"]
-
-    def test_normalize_path_mappings_empty_vs_missing_webhook_prefixes(self):
-        """Empty list and missing webhook_prefixes key both yield webhook_prefixes=[]."""
-        for settings in [
-            {"path_mappings": [{"plex_prefix": "/p", "local_prefix": "/l"}]},
-            {"path_mappings": [{"plex_prefix": "/p", "local_prefix": "/l", "webhook_prefixes": []}]},
-        ]:
-            result = normalize_path_mappings(settings)
-            assert len(result) == 1
-            assert result[0]["webhook_prefixes"] == []
 
 
 class TestIsPathExcluded:
@@ -966,7 +839,10 @@ class TestLoadConfig:
         if servers is None:
             plex_install.apply_changes(deletes=["media_servers"])
             errors = _load_errors(plex_install, **changes)
-            assert len(errors) == 2
+            assert errors == [
+                "The Plex URL is required. Enter it on the Servers page, Connection tab.",
+                "The Plex token is required. Enter it on the Servers page, Connection tab.",
+            ]
             return
         config = _load(plex_install, media_servers=servers, **changes)
 
@@ -1155,54 +1031,6 @@ class TestResolveFfmpegPath:
         assert resolve_ffmpeg_path() == expected
 
 
-class TestThumbnailIntervalAlias:
-    """Phase G: ``thumbnail_interval`` is the vendor-neutral name for what
-    was historically ``plex_bif_frame_interval``. The two attributes must
-    round-trip and stay in sync."""
-
-    def _make_config(self, **overrides):
-        from media_preview_generator.config import Config
-
-        defaults = dict(
-            plex_url="http://test:32400",
-            plex_token="t",
-            plex_timeout=30,
-            plex_verify_ssl=True,
-            plex_config_folder="/plex",
-            plex_local_videos_path_mapping="",
-            plex_videos_path_mapping="",
-            path_mappings=[],
-            plex_bif_frame_interval=10,
-            thumbnail_quality=4,
-            regenerate_thumbnails=False,
-            sort_by=None,
-            gpu_threads=0,
-            cpu_threads=1,
-            ffmpeg_threads=2,
-            tmp_folder="/tmp",
-            ffmpeg_path="/usr/bin/ffmpeg",
-            log_level="INFO",
-        )
-        defaults.update(overrides)
-        return Config(**defaults)
-
-    def test_alias_returns_underlying_field(self):
-        cfg = self._make_config(plex_bif_frame_interval=7)
-        assert cfg.thumbnail_interval == 7
-
-    def test_alias_setter_propagates_to_underlying_field(self):
-        cfg = self._make_config(plex_bif_frame_interval=10)
-        cfg.thumbnail_interval = 5
-        assert cfg.plex_bif_frame_interval == 5
-        assert cfg.thumbnail_interval == 5
-
-    def test_alias_setter_coerces_to_int(self):
-        cfg = self._make_config(plex_bif_frame_interval=10)
-        cfg.thumbnail_interval = "12"  # type: ignore[assignment]
-        assert cfg.plex_bif_frame_interval == 12
-        assert isinstance(cfg.plex_bif_frame_interval, int)
-
-
 class TestResolveFrameInterval:
     """``config.resolve_frame_interval``: the interval a preview is labelled with is the one FFmpeg extracts at."""
 
@@ -1366,5 +1194,4 @@ def test_load_config_for_a_pinned_server_takes_every_plex_setting_from_that_entr
         False,
         17,
     )
-    assert config.path_mappings == normalize_path_mappings({"path_mappings": mappings})
     assert load_config().plex_url == "http://plex-1"

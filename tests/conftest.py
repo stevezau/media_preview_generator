@@ -627,10 +627,7 @@ def mock_config(tmp_path):
         plex_timeout=60,
         plex_verify_ssl=True,
         plex_config_folder="/config/plex",
-        plex_local_videos_path_mapping="",
-        plex_videos_path_mapping="",
-        path_mappings=[],
-        plex_bif_frame_interval=5,
+        thumbnail_interval=5,
         thumbnail_quality=4,
         regenerate_thumbnails=False,
         sort_by=None,
@@ -698,7 +695,7 @@ def plex_server_config(config):
         verify_ssl=config.plex_verify_ssl,
         timeout=config.plex_timeout,
         libraries=[Library(id=key, name=key, remote_paths=(), enabled=True) for key in config.plex_library_ids or []],
-        path_mappings=list(config.path_mappings),
+        path_mappings=[],
         output={"plex_config_folder": config.plex_config_folder},
     )
 

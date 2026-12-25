@@ -466,7 +466,6 @@ class TestJobStartReconcilesCpuWorkers:
         stale_config = MagicMock(
             cpu_threads=cpu_threads,
             gpu_threads=0,
-            path_mappings=[],
             tmp_folder=str(tmp_path),
             plex_url="http://test",
             plex_token="token",
@@ -668,9 +667,7 @@ class TestCpuWorkerCountLimit:
             plex_token="t",
             plex_config_folder="/plex",
             plex_verify_ssl=True,
-            plex_local_videos_path_mapping="",
-            plex_videos_path_mapping="",
-            plex_bif_frame_interval=5,
+            thumbnail_interval=5,
             thumbnail_quality=4,
             regenerate_thumbnails=False,
             gpu_config=[],

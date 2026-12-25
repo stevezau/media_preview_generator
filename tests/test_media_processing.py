@@ -740,7 +740,7 @@ class TestDetailsMediaInfoCantRead:
         self, video_mediainfo_cant_read, mock_config, tmp_path
     ):
         mock_config.ffmpeg_path = shutil.which("ffmpeg")
-        mock_config.plex_bif_frame_interval = 1
+        mock_config.thumbnail_interval = 1
         warnings: list[str] = []
         sink = logger.add(lambda m: warnings.append(m.record["message"]), level="WARNING")
         try:
@@ -764,7 +764,7 @@ class TestDetailsMediaInfoCantReadKeepsHdr:
 
     def test_hdr10_clip_gets_the_tone_mapping_path(self, hdr10_video_mediainfo_cant_read, mock_config, tmp_path):
         mock_config.ffmpeg_path = shutil.which("ffmpeg")
-        mock_config.plex_bif_frame_interval = 1
+        mock_config.thumbnail_interval = 1
         infos: list[str] = []
         sink = logger.add(lambda m: infos.append(m.record["message"]), level="INFO")
         try:

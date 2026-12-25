@@ -22,7 +22,6 @@ from .paths import (  # noqa: F401
     is_path_excluded,
     legacy_settings_to_path_mappings,
     media_mount_issues,
-    normalize_path_mappings,
     path_to_canonical_local,
     split_library_selectors,
 )
@@ -76,13 +75,10 @@ class Config:
 
     # Media paths
     plex_config_folder: str
-    plex_local_videos_path_mapping: str
-    plex_videos_path_mapping: str
     # Resolved path mapping rows: [{"plex_prefix", "local_prefix", "webhook_prefixes"}]
-    path_mappings: list[dict[str, Any]]
 
     # Processing configuration
-    plex_bif_frame_interval: int
+    thumbnail_interval: int
     thumbnail_quality: int
     regenerate_thumbnails: bool
     sort_by: str | None
@@ -207,22 +203,6 @@ class Config:
         return f"Config({', '.join(fields)})"
 
     # --------------------------------------------------------------- aliases
-    # Vendor-neutral alias for the Plex-named ``plex_bif_frame_interval``
-    # field. Phase G of the multi-server completion: the underlying value
-    # is loaded from the ``thumbnail_interval`` settings key and applies
-    # uniformly to every vendor (Plex BIF, Emby BIF, Jellyfin trickplay
-    # sidecars), so the Plex-branded field name is misleading. New code
-    # should use ``thumbnail_interval``; the legacy attribute keeps
-    # working as the dataclass field of record so existing callers and
-    # tests don't have to migrate atomically.
-    @property
-    def thumbnail_interval(self) -> int:
-        """Frame interval (seconds) used by every output adapter."""
-        return self.plex_bif_frame_interval
-
-    @thumbnail_interval.setter
-    def thumbnail_interval(self, value: int) -> None:
-        self.plex_bif_frame_interval = int(value)
 
 
 def global_frame_interval(read: Callable[[str], Any]) -> int:
@@ -468,14 +448,8 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
     plex_library_ids = selected_ids or None
 
     plex_config_folder = plex.get("plex_config_folder", "/path_to/plex/Library/Application Support/Plex Media Server")
-    plex_local_videos_path_mapping = get_value("plex_local_videos_path_mapping", "")
-    plex_videos_path_mapping = get_value("plex_videos_path_mapping", "")
 
-    path_mappings = normalize_path_mappings(plex)
-    if not path_mappings and (plex_videos_path_mapping or plex_local_videos_path_mapping):
-        path_mappings = legacy_settings_to_path_mappings(plex_videos_path_mapping, plex_local_videos_path_mapping)
-
-    plex_bif_frame_interval = global_frame_interval(ui_settings.get)
+    thumbnail_interval = global_frame_interval(ui_settings.get)
     thumbnail_quality = get_value("thumbnail_quality", 4, int)
     tonemap_algorithm = get_value("tonemap_algorithm", "hable").strip().lower()
     # Imported here: jobs.routing imports processing, which imports this.
@@ -606,7 +580,7 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
         # No media_servers at all = fresh install; the Plex-first wizard wants it.
         validate_plex_config(plex_url, plex_token, missing_params, validation_errors)
     validate_processing_config(
-        plex_bif_frame_interval,
+        thumbnail_interval,
         thumbnail_quality,
         plex_timeout,
         tonemap_algorithm,
@@ -655,10 +629,7 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
         plex_timeout=plex_timeout,
         plex_verify_ssl=plex_verify_ssl,
         plex_config_folder=plex_config_folder,
-        plex_local_videos_path_mapping=plex_local_videos_path_mapping,
-        plex_videos_path_mapping=plex_videos_path_mapping,
-        path_mappings=path_mappings,
-        plex_bif_frame_interval=plex_bif_frame_interval,
+        thumbnail_interval=thumbnail_interval,
         thumbnail_quality=thumbnail_quality,
         tonemap_algorithm=tonemap_algorithm,
         routing_rules=routing_rules,
@@ -685,7 +656,7 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
     # Output debug information
     logger.debug("PLEX_URL = {}", config.plex_url)
     logger.debug("PLEX_TOKEN = {}...{}", "*" * 10, "*" * 10)  # Mask token for security
-    logger.debug("PLEX_BIF_FRAME_INTERVAL = {}", config.plex_bif_frame_interval)
+    logger.debug("PLEX_BIF_FRAME_INTERVAL = {}", config.thumbnail_interval)
     logger.debug("THUMBNAIL_QUALITY = {}", config.thumbnail_quality)
     logger.debug("TONEMAP_ALGORITHM = {}", config.tonemap_algorithm)
     logger.debug("routing_rules = {}", config.routing_rules)
@@ -693,9 +664,6 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
     logger.debug("TMP_FOLDER = {}", config.tmp_folder)
     logger.debug("PLEX_TIMEOUT = {}", config.plex_timeout)
     logger.debug("PLEX_VERIFY_SSL = {}", config.plex_verify_ssl)
-    logger.debug("PLEX_LOCAL_VIDEOS_PATH_MAPPING = {}", config.plex_local_videos_path_mapping)
-    logger.debug("PLEX_VIDEOS_PATH_MAPPING = {}", config.plex_videos_path_mapping)
-    logger.debug("path_mappings = {} row(s)", len(config.path_mappings))
     logger.debug("gpu_threads = {}", config.gpu_threads)
     logger.debug("cpu_threads = {}", config.cpu_threads)
     logger.debug("ffmpeg_threads = {}", config.ffmpeg_threads)

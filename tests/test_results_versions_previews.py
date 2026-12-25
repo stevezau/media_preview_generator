@@ -230,7 +230,7 @@ def test_redo_goes_by_a_plex_bundles_date(tmp_path, mock_config, newer_build, se
     os.utime(bundle, (made, made))
     mock_config.redo_older = frozenset({"previews"})
     mock_config.redo_previews_since = since
-    mock_config.plex_bif_frame_interval = 10
+    mock_config.thumbnail_interval = 10
     calls: list = []
 
     with patch.object(PlexServer, "trigger_refresh"):

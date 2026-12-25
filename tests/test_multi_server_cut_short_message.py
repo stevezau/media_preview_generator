@@ -35,7 +35,7 @@ class TestCutShortMessage:
 
 @pytest.fixture
 def config(mock_config, tmp_path):
-    mock_config.plex_bif_frame_interval = 6
+    mock_config.thumbnail_interval = 6
     return mock_config
 
 

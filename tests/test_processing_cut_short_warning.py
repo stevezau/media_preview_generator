@@ -34,7 +34,7 @@ def _warn(image_count: int, video_end_s: float | None, cut_short_callback=None) 
             "/tmp/frames",
             image_count,
             _media_info(STATED_S),
-            SimpleNamespace(plex_bif_frame_interval=INTERVAL, ffmpeg_path="/usr/bin/ffmpeg"),
+            SimpleNamespace(thumbnail_interval=INTERVAL, ffmpeg_path="/usr/bin/ffmpeg"),
             cut_short_callback=cut_short_callback,
         )
     return probe

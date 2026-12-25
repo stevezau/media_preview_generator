@@ -13,7 +13,7 @@ from media_preview_generator.processing.generator import generate_images
 def make_integration_config(tmp_path):
     """Minimal Config mock matching what generate_images reads."""
     cfg = MagicMock()
-    cfg.plex_bif_frame_interval = 2
+    cfg.thumbnail_interval = 2
     cfg.thumbnail_quality = 4
     cfg.tmp_folder = str(tmp_path)
     cfg.ffmpeg_path = "/usr/bin/ffmpeg"
@@ -119,7 +119,7 @@ def run_with_fake_ffmpeg(
         patch(f"{generator}._has_duplicate_thumbnails", return_value=has_duplicates) as mock_has_dupes,
     ):
         cfg = make_integration_config(tmp_path)
-        cfg.plex_bif_frame_interval = interval
+        cfg.thumbnail_interval = interval
         _wire_integration_mocks(
             mock_run=mock_run,
             mock_popen=mock_popen,

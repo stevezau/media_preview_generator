@@ -109,7 +109,6 @@ def steady_state(tmp_path, mock_config, monkeypatch):
     )
     mock_config.webhook_source = None
     mock_config.webhook_paths = None
-    mock_config.path_mappings = []
 
     counts = _Counts()
     monkeypatch.setattr(PlexServer, "connect", lambda self: _FakePlex(counts))

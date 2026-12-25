@@ -58,7 +58,7 @@ def _seed_previous_run(output_folder: str, interval: int, duration: float) -> in
 @pytest.fixture
 def sdr_config(mock_config):
     """mock_config, pinned to a 5 s interval."""
-    mock_config.plex_bif_frame_interval = 5
+    mock_config.thumbnail_interval = 5
     return mock_config
 
 

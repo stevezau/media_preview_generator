@@ -1570,7 +1570,7 @@ def _warn_if_frame_count_disagrees_with_duration(
     if duration_s is None:
         return
 
-    interval = config.plex_bif_frame_interval
+    interval = config.thumbnail_interval
     expected = duration_s / interval
     # Two intervals of slack absorbs the usual rounding (fps=…:round=up emits
     # a final frame at the tail) without hiding a real mismatch.
@@ -2188,7 +2188,7 @@ def generate_images(
     # CPU's and VideoToolbox's), so no other worker pays for the probe. Apple's Dolby Vision Profile 5 run
     # keeps VideoToolbox frames on the GPU and probes the turn itself, below.
     shown_turn = display_turn(video_file, ffmpeg_path=config.ffmpeg_path) if gpu in ("NVIDIA", "INTEL", "AMD") else None
-    fps_value = round(1 / config.plex_bif_frame_interval, 6)
+    fps_value = round(1 / config.thumbnail_interval, 6)
 
     # Filter primitives.  The final vf chain is assembled inside
     # _run_ffmpeg so it can adapt to the effective GPU on each attempt
@@ -2544,7 +2544,7 @@ def generate_images(
         # FFmpeg invocations downstream already cover "user cancelled
         # mid-job".  Adding one here would bypass the FFmpeg-terminate
         # path that callers (and tests) rely on.
-        interval = config.plex_bif_frame_interval
+        interval = config.thumbnail_interval
         gap_limit = interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
         max_gap = _probe_max_keyframe_gap(
             video_file,
@@ -2602,7 +2602,7 @@ def generate_images(
     # crash), so they're skipped: a DV-safe rerun would turn a stalled disk into a full-length wrong-colour preview. A
     # GPU run goes to the CPU fallback instead; a CPU run fails and is retried later.
     partial_discarded = False
-    expected_frames = _expected_frame_count(media_info, config.plex_bif_frame_interval)
+    expected_frames = _expected_frame_count(media_info, config.thumbnail_interval)
 
     def _count_usable_frames(rc: int, run_stderr: list[str]) -> int:
         """Frames the last FFmpeg run wrote that may be published; a discarded set is deleted and counts as none.
@@ -3003,7 +3003,7 @@ def generate_images(
                 logger.debug("Skipping rename for non-numeric image filename: {}", image)
                 continue
             frame_no = int(match.group(1)) - 1
-            frame_second = frame_no * config.plex_bif_frame_interval
+            frame_second = frame_no * config.thumbnail_interval
             os.rename(image, os.path.join(output_folder, f"{frame_second:010d}.jpg"))
         image_count = len(glob.glob(os.path.join(glob.escape(output_folder), "*.jpg")))
         # A short set kept from a non-zero exit was already warned about; the drift backstop would call it a bug.
