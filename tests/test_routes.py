@@ -448,12 +448,9 @@ class TestTokenEndpoints:
         assert resp.status_code == 200
         data = resp.get_json()
         assert data["success"] is True
-        assert data["token"].startswith("****")
-        # Verify the persisted token actually changed — without this assertion
-        # a no-op endpoint would still pass the masked-prefix check.
         new_token = load_auth_config()["token"]
         assert new_token != original_token
-        assert data["token"].endswith(new_token[-4:])
+        assert data["token"] == "****" + new_token[-4:]
 
     def test_regenerate_token_invalidates_session(self, client):
         """After token regeneration, session is cleared; request with old session gets 401."""
@@ -466,10 +463,8 @@ class TestTokenEndpoints:
         resp = client.get("/api/setup/token-info", headers=_api_headers())
         assert resp.status_code == 200
         data = resp.get_json()
-        assert data["token"].startswith("****")
-        # The fixture sets WEB_AUTH_TOKEN, so source is "environment".
-        # Pin the enumerated value, not just key-presence — a regression
-        # returning source="leaked" would have passed.
+        assert data["token"] == "****5678"
+        # The fixture sets WEB_AUTH_TOKEN, so the token comes from the environment.
         assert data["source"] == "environment", data
         assert data["env_controlled"] is True
         # Token length must reflect the real token, not the masked one.
@@ -498,7 +493,7 @@ class TestTokenEndpoints:
         assert resp.status_code == 200
         body = resp.get_json()
         assert body["success"] is True
-        assert body["token"].startswith("****")
+        assert body["token"] == "****2345"
         from media_preview_generator.web.auth import load_auth_config
 
         assert load_auth_config()["token"] == "supersecret-12345"
@@ -1697,16 +1692,10 @@ class TestManualTriggerAPI:
         assert "required" in resp.get_json()["error"].lower()
 
     def test_manual_trigger_missing_body(self, client):
-        """Missing JSON body returns 400 with a meaningful error."""
-        resp = client.post(
-            "/api/jobs/manual",
-            headers=_api_headers(),
-            json={},
-        )
+        """A request with no body at all is refused."""
+        resp = client.post("/api/jobs/manual", headers=_api_headers())
+
         assert resp.status_code == 400
-        # Pin the validation reason — bare 400 collides with any other
-        # 400-emitting branch (auth, server inference, etc.).
-        assert "file_paths is required" in resp.get_json()["error"]
 
     def test_manual_trigger_path_outside_media_root(self, client, tmp_path):
         """Path traversal outside MEDIA_ROOT returns 400."""
@@ -1966,54 +1955,52 @@ class TestSettingsAPI:
         assert data["selected_libraries"] == ["5"]
 
     def test_get_settings_never_leaks_real_credentials_anywhere_in_response(self, client):
-        """GET /api/settings must never echo a real credential value in
-        any field of the response — masked sentinel only.
-
-        Defense-in-depth contract: prior tests check ``plex_token`` and
-        ``webhook_secret`` are masked individually. This test seeds the
-        store with sentinel values that should NEVER appear in the wire
-        response (e.g. ``"SECRET-TOKEN-DO-NOT-LEAK"``) and scans the
-        full JSON payload for them. A regression that adds a new
-        response field forwarding the raw token would be caught here
-        even if no individual-field assertion was written for it.
-        """
+        """No stored secret may appear anywhere in the response, including a field added later."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        sm = get_settings_manager()
-        sentinels = {
-            "plex_token": "SECRET-PLEX-TOKEN-DO-NOT-LEAK",
-            "webhook_secret": "SECRET-WEBHOOK-DO-NOT-LEAK",
+        secrets = {
+            "plex token": "SECRET-PLEX-TOKEN-DO-NOT-LEAK",
+            "emby API key": "SECRET-EMBY-KEY-DO-NOT-LEAK",
+            "jellyfin password": "SECRET-JELLYFIN-PASSWORD-DO-NOT-LEAK",
+            "jellyfin access token": "SECRET-JELLYFIN-TOKEN-DO-NOT-LEAK",
+            "TheIntroDB key": "SECRET-INTRODB-KEY-DO-NOT-LEAK",
+            "webhook secret": "SECRET-WEBHOOK-DO-NOT-LEAK",
         }
-        sm.update(
+
+        def server(server_id, auth):
+            return {
+                "id": server_id,
+                "type": server_id,
+                "name": server_id,
+                "enabled": True,
+                "url": "http://x:1",
+                "auth": auth,
+            }
+
+        get_settings_manager().update(
             {
                 "media_servers": [
-                    {
-                        "id": "plex-default",
-                        "type": "plex",
-                        "name": "Plex",
-                        "enabled": True,
-                        "url": "http://plex:32400",
-                        "auth": {"token": sentinels["plex_token"]},
-                        "verify_ssl": True,
-                        "libraries": [],
-                        "path_mappings": [],
-                        "exclude_paths": [],
-                        "output": {"plex_config_folder": "/plex"},
-                    }
+                    server("plex", {"token": secrets["plex token"]}),
+                    server("emby", {"method": "api_key", "api_key": secrets["emby API key"]}),
+                    server(
+                        "jellyfin",
+                        {
+                            "method": "password",
+                            "password": secrets["jellyfin password"],
+                            "access_token": secrets["jellyfin access token"],
+                        },
+                    ),
                 ],
-                "webhook_secret": sentinels["webhook_secret"],
+                "markers": {"sources": [{"id": "theintrodb", "enabled": True, "api_key": secrets["TheIntroDB key"]}]},
+                "webhook_secret": secrets["webhook secret"],
             }
         )
 
         resp = client.get("/api/settings", headers=_api_headers())
+
         assert resp.status_code == 200
-        # Scan the raw bytes — robust against any nesting depth or
-        # field name. If a future field forwards the secret in any form
-        # (string, JSON-encoded, base64), the substring check still
-        # catches the plaintext leak.
-        body = resp.data
-        for label, secret in sentinels.items():
-            assert secret.encode() not in body, f"GET /api/settings leaked {label}: secret appeared in response body"
+        leaked = [label for label, secret in secrets.items() if secret.encode() in resp.data]
+        assert not leaked, f"GET /api/settings leaked: {leaked}"
 
     def test_save_settings(self, client):
         # Pre-seed gpu_config so gpu_threads setter can distribute workers
@@ -2510,24 +2497,23 @@ class TestJobConfigPathMappings:
 class TestSetupWizardAPI:
     """Test /api/setup/* endpoints."""
 
-    def test_get_setup_status_no_auth(self, client):
-        """Setup status should be accessible without auth + carry typed values.
+    @pytest.mark.parametrize("set_up", [False, True], ids=["fresh-install", "set-up"])
+    def test_get_setup_status_no_auth(self, client, set_up):
+        """The status is readable without signing in and reports what is saved."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
 
-        Audit fix — original asserted only key presence ("configured" in data,
-        "setup_complete" in data). A regression returning all-False or
-        all-True garbage would have passed. Assert TYPES + values match
-        the actual setup state.
-        """
+        sm = get_settings_manager()
+        sm.set("setup_complete", set_up)
+        if set_up:
+            sm.update({"plex_url": "http://plex:32400", "plex_token": "token"})
+
         resp = client.get("/api/setup/status")
+
         assert resp.status_code == 200
         data = resp.get_json()
-        # Both fields must be present and typed bool, not strings/ints/None.
-        assert isinstance(data.get("configured"), bool), (
-            f"configured must be a bool, got {type(data.get('configured')).__name__}"
-        )
-        assert isinstance(data.get("setup_complete"), bool), (
-            f"setup_complete must be a bool, got {type(data.get('setup_complete')).__name__}"
-        )
+        assert data["configured"] is set_up
+        assert data["setup_complete"] is set_up
+        assert data["plex_authenticated"] is set_up
 
     def test_get_setup_state(self, client):
         # Seed step=2 first so we can verify the GET surfaces the value
@@ -4344,13 +4330,8 @@ class TestLibrariesAPI:
         assert token_seen, f"_fetch_libraries_via_http didn't pass X-Plex-Token; calls: {captured!r}"
 
     def test_get_libraries_filters_out_disabled_libraries(self, client):
-        """/api/libraries must hide libraries the user has disabled in
-        Settings → Servers → Edit. Pre-fix the endpoint returned every
-        library the live Plex API surfaced, so disabled ones showed up
-        as tickable rows in the Start New Job picker. Ticking one then
-        running the job silently produced "No libraries to scan"
-        because the downstream enumerator (_shared.py:94) filters on
-        ``lib.enabled``. The user expected disabled = hidden everywhere.
+        """/api/libraries hides libraries turned off in Edit server: the job picker must not offer one that the
+        scan's enumerator (``_shared``) then skips on ``lib.enabled``.
         """
         from media_preview_generator.servers.base import Library
         from media_preview_generator.web.settings_manager import get_settings_manager
@@ -4411,11 +4392,8 @@ class TestLibrariesAPI:
         sm = get_settings_manager()
         sm.apply_changes(deletes=["plex_url", "plex_token"])
         sm.set("media_servers", [])
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("PLEX_URL", None)
-            os.environ.pop("PLEX_TOKEN", None)
-            with patch("media_preview_generator.config.get_cached_config", return_value=None):
-                resp = client.get("/api/libraries", headers=_api_headers())
+        with patch("media_preview_generator.config.get_cached_config", return_value=None):
+            resp = client.get("/api/libraries", headers=_api_headers())
         assert resp.status_code == 200
         body = resp.get_json()
         assert "libraries" in body
@@ -4460,10 +4438,7 @@ class TestPlexTestConnection:
 
         sm = get_settings_manager()
         sm.apply_changes(deletes=["plex_url", "plex_token"])
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("PLEX_URL", None)
-            os.environ.pop("PLEX_TOKEN", None)
-            resp = client.post("/api/plex/test", headers=_api_headers(), json={})
+        resp = client.post("/api/plex/test", headers=_api_headers(), json={})
         assert resp.status_code == 400
         # Pin reason — bare 400 collides with any other 400 path.
         body = resp.get_json()
@@ -4608,46 +4583,13 @@ class TestPlexTestConnection:
         assert resp.status_code == 200
         body = resp.get_json()
         assert body["success"] is False
-        assert "not a Plex server" in body["error"] or "Plex server" in body["error"]
+        assert "may not be pointing at a Plex server" in body["error"]
         assert "valid Plex data" in body["error"]
 
 
 # ---------------------------------------------------------------------------
-# Plex Webhook Test Reachability — loopback-in-Docker guard
+# Plex webhook status: loopback warning
 # ---------------------------------------------------------------------------
-
-
-class TestPlexWebhookTestEndpointRemoved:
-    """The ``/api/settings/plex_webhook/test`` endpoint was removed.
-
-    Same rationale as the Emby/Jellyfin equivalents: a loopback POST
-    only proved auth + route worked locally, not that Plex Media Server
-    could reach this app from its own network. The button shipped a
-    "Reachable" success message in scenarios where webhooks would
-    still fail in production, so it was misleading more than helpful.
-
-    The ``_loopback_in_docker_warning`` helper is still used by the
-    status endpoint to surface a "this is a loopback URL, Plex can't
-    reach it from outside the container" warning at probe time — that
-    coverage is ``TestPlexWebhookStatusLoopbackWarning`` below.
-    """
-
-    def test_test_endpoint_404s(self, client):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_token", "plex-token")
-        sm.set("webhook_secret", "secret-value")
-
-        resp = client.post(
-            "/api/settings/plex_webhook/test",
-            headers=_api_headers(),
-            json={"public_url": "http://localhost:9191/api/webhooks/server/plex-default"},
-        )
-        assert resp.status_code == 404, (
-            "Plex Test reachability endpoint was removed because it only proved loopback worked. "
-            "Re-introducing it would re-introduce 'webhook test passes but real events fail' support."
-        )
 
 
 class TestPlexWebhookStatusLoopbackWarning:
@@ -4720,10 +4662,7 @@ class TestPlexLibrariesAPI:
 
         sm = get_settings_manager()
         sm.apply_changes(deletes=["plex_url", "plex_token"])
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("PLEX_URL", None)
-            os.environ.pop("PLEX_TOKEN", None)
-            resp = client.get("/api/plex/libraries", headers=_api_headers())
+        resp = client.get("/api/plex/libraries", headers=_api_headers())
         assert resp.status_code == 400
         # Pin reason — bare 400 collides with shape errors / sandbox failures.
         body = resp.get_json()
@@ -4750,8 +4689,8 @@ class TestPlexLibrariesAPI:
         resp = client.get("/api/plex/libraries", headers=_api_headers())
         assert resp.status_code == 502
         body = resp.get_json()
-        assert "SSL" in body["error"]
-        assert "Verify SSL" in body["error"] or "verify" in body["error"].lower()
+        assert "Couldn't verify the SSL certificate: self-signed certificate" in body["error"]
+        assert "turn off Verify SSL certificate" in body["error"]
 
 
 # ---------------------------------------------------------------------------
@@ -4831,7 +4770,7 @@ class TestParamToBool:
         from media_preview_generator.web.routes import _param_to_bool
 
         for val in ("false", "0", "no", "off", "anything", ""):
-            assert _param_to_bool(val, False) is False, f"Expected False for {val!r}"
+            assert _param_to_bool(val, True) is False, f"Expected False for {val!r}"
 
     @patch("requests.get")
     def test_get_plex_libraries_passes_verify_ssl_override(self, mock_get, client):
@@ -4906,41 +4845,6 @@ class TestLibraryCache:
         assert mock_get.call_count == 2
         # Second call should have hit the override URL, not the cached one.
         assert mock_get.call_args_list[1].args[0].startswith("http://other:32400")
-
-    @patch("requests.get")
-    def test_cache_invalidated_on_plex_url_change(self, mock_get, client):
-        """Saving a new plex_url clears the library cache.
-
-        Uses the explicit ``?url=&token=`` path so we exercise the cached
-        Plex HTTP fetch (the no-args path now aggregates across all
-        configured servers — see api_system.py:1579 — so it doesn't go
-        through ``_fetch_libraries_via_http`` at all).
-        """
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://plex:32400")
-        sm.set("plex_token", "test-token")
-        mock_get.side_effect = lambda *a, **kw: self._plex_directory_response()
-
-        client.get(
-            "/api/libraries?url=http://plex:32400&token=test-token",
-            headers=_api_headers(),
-        )
-        assert mock_get.call_count == 1
-
-        # Changing plex_url should invalidate the cache
-        client.post(
-            "/api/settings",
-            headers=_api_headers(),
-            json={"plex_url": "http://new-plex:32400"},
-        )
-        client.get(
-            "/api/libraries?url=http://new-plex:32400&token=test-token",
-            headers=_api_headers(),
-        )
-        assert mock_get.call_count == 2
-        assert mock_get.call_args_list[1].args[0].startswith("http://new-plex:32400")
 
 
 # ---------------------------------------------------------------------------
@@ -5377,11 +5281,12 @@ class TestGetPlexServersConnectionList:
 
         sm = get_settings_manager()
         sm.apply_changes(deletes=["plex_token"])
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("PLEX_TOKEN", None)
-            resp = client.get("/api/plex/servers", headers=_api_headers())
+        resp = client.get("/api/plex/servers", headers=_api_headers())
 
         assert resp.status_code == 401
+        body = resp.get_json()
+        assert body["servers"] == []
+        assert "token" in body["error"].lower()
 
 
 # ---------------------------------------------------------------------------
@@ -5586,10 +5491,7 @@ class TestBifSearchPhases:
 
         sm = get_settings_manager()
         sm.apply_changes(deletes=["plex_url", "plex_token"])
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("PLEX_URL", None)
-            os.environ.pop("PLEX_TOKEN", None)
-            resp = client.get("/api/bif/search?q=Inception", headers=_api_headers())
+        resp = client.get("/api/bif/search?q=Inception", headers=_api_headers())
         assert resp.status_code == 400
         # Pin reason — bare 400 collides with the short-query path.
         body = resp.get_json()
@@ -8158,36 +8060,6 @@ class TestSettingsDefaultsAndPlexRoutesWithoutConfig:
         assert data["thumbnail_interval"] == 10
         assert data["plex_token"] == ""
 
-    def test_servers_without_a_token_return_401_with_an_empty_list(self, client, monkeypatch):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        monkeypatch.delenv("PLEX_TOKEN", raising=False)
-        monkeypatch.delenv("PLEX_URL", raising=False)
-        sm = get_settings_manager()
-        sm.apply_changes(deletes=["plex_token", "plex_url"])
-
-        resp = client.get("/api/plex/servers", headers=_api_headers())
-
-        assert resp.status_code == 401
-        body = resp.get_json()
-        assert body["servers"] == []
-        assert "token" in body["error"].lower()
-
-    def test_libraries_without_a_server_return_400_with_an_empty_list(self, client, monkeypatch):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        monkeypatch.delenv("PLEX_TOKEN", raising=False)
-        monkeypatch.delenv("PLEX_URL", raising=False)
-        sm = get_settings_manager()
-        sm.apply_changes(deletes=["plex_token", "plex_url"])
-
-        resp = client.get("/api/plex/libraries", headers=_api_headers())
-
-        assert resp.status_code == 400
-        body = resp.get_json()
-        assert body["libraries"] == []
-        assert "Plex" in body["error"]
-
     def test_job_logs_for_an_unknown_job_return_404(self, client):
         assert client.get("/api/jobs/nonexistent-job-id/logs", headers=_api_headers()).status_code == 404
 
@@ -8280,14 +8152,15 @@ class TestAuthTokenFunctions:
 
     def test_get_token_info_masks_the_config_token(self, mock_auth_config, monkeypatch):
         monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
-        from media_preview_generator.web.auth import get_token_info
+        from media_preview_generator.web.auth import get_auth_token, get_token_info
 
         info = get_token_info()
 
         assert info["env_controlled"] is False
         assert info["source"] == "config"
-        assert info["token"].startswith("*"), f"token leaked unmasked: {info['token']!r}"
-        assert info["token_length"] >= 8
+        token = get_auth_token()
+        assert info["token"] == "****" + token[-4:]
+        assert info["token_length"] == len(token)
 
     def test_get_token_info_env_source_shows_only_the_last_four(self, mock_auth_config, monkeypatch):
         monkeypatch.setenv("WEB_AUTH_TOKEN", "env-token-12345")

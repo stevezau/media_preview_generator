@@ -617,17 +617,7 @@ class TestClientIdentifier:
     """Tests for client identifier management."""
 
     def test_get_client_identifier_generates_id(self, tmp_path):
-        """get_client_identifier returns a well-formed UUID4-suffixed ID.
-
-        Audit fix — original test only checked the
-        ``"plex-preview-generator-"`` prefix. That passes for
-        ``"plex-preview-generator-"`` (empty suffix), or any garbage
-        suffix like ``"plex-preview-generator-foo"``. Production format
-        at settings_manager.py:610 is
-        ``f"plex-preview-generator-{uuid.uuid4()}"`` — pin both the
-        regex shape AND that the suffix parses as a valid UUID so a
-        regression to a sequential counter / wrong-version UUID surfaces.
-        """
+        """get_client_identifier returns ``plex-preview-generator-`` followed by a version 4 UUID."""
         import re
         import uuid
 
