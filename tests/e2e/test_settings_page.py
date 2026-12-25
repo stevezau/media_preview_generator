@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
 
 from ._helpers import DESKTOP
 from ._mocks import (
@@ -132,6 +132,65 @@ class TestSettingsAuth:
 
         assert called == [True]
         expect(settings_page.locator("#newTokenValue")).to_have_value(NEW_ACCESS_TOKEN)
+
+
+@pytest.mark.e2e
+class TestSettingsAutosave:
+    def test_nothing_is_saved_until_the_settings_load(self, authed_page: Page, app_url: str) -> None:
+        mock_worker_groups(authed_page)
+        mock_setup_status(authed_page, complete=True, plex_authenticated=True)
+        mock_system_status(authed_page)
+        mock_settings_backups(authed_page)
+        saved = capture_settings_save(authed_page)
+        app_is_up = [False]
+
+        def settings(route: Route) -> None:
+            if route.request.method == "GET" and not app_is_up[0]:
+                route.fulfill(status=500, json={"error": "The app is restarting"})
+            else:
+                route.fallback()
+
+        mock_settings_get(authed_page)
+        authed_page.route("**/api/settings", settings)
+        authed_page.goto(f"{app_url}/settings")
+
+        error = authed_page.locator("#settingsLoadError")
+        expect(error).to_contain_text("The app is restarting")
+        expect(authed_page.locator("#section-processing")).to_have_attribute("inert", "")
+        # Even a change the page hears about saves nothing: the form still shows its defaults.
+        authed_page.locator("#thumbnailInterval").dispatch_event("change")
+
+        app_is_up[0] = True
+        authed_page.locator("#settingsLoadRetry").click()
+
+        expect(error).to_be_hidden()
+        expect(authed_page.locator("#gpuConfigList .gpu-tuning-threads")).to_have_count(2)
+        interval = authed_page.locator("#thumbnailInterval")
+        # A field that loses focus unchanged saves nothing, so the first post is the change below.
+        interval.focus()
+        interval.blur()
+        with authed_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
+            interval.fill("7")
+            interval.blur()
+        assert [body["thumbnail_interval"] for body in saved] == [7]
+
+    def test_picking_a_backup_and_typing_a_token_save_nothing(self, settings_page: Page) -> None:
+        saved = capture_settings_save(settings_page)
+        backup = settings_page.locator("#backupSelect-0")
+        oldest = backup.locator("option").last.get_attribute("value")
+
+        backup.select_option(oldest)
+        token = settings_page.locator("#customAuthToken")
+        token.fill("a-token-being-typed")
+        token.blur()
+        # A change autosave does save proves the two above had their chance to post first.
+        interval = settings_page.locator("#thumbnailInterval")
+        with settings_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
+            interval.fill("7")
+            interval.blur()
+
+        assert [body["thumbnail_interval"] for body in saved] == [7]
+        expect(backup).to_have_value(oldest)
 
 
 @pytest.mark.e2e

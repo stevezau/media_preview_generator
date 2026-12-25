@@ -1,0 +1,17 @@
+{# Shown when a page couldn't load the stored settings. The page binds autosave only after they load, and wires
+   #settingsLoadRetry to load them again. #}
+<div id="settingsLoadError" class="alert alert-danger d-none" role="alert">
+    Couldn't load settings: <span id="settingsLoadErrorReason"></span><br>
+    Nothing on this page is saved until they load.
+    <button type="button" class="btn btn-sm btn-outline-light ms-2" id="settingsLoadRetry">Retry</button>
+</div>
+<script>
+// null hides the message; an empty reason means the app gave none.
+function showSettingsLoadError(reason) {
+    document.getElementById('settingsLoadError').classList.toggle('d-none', reason === null);
+    if (reason !== null) {
+        document.getElementById('settingsLoadErrorReason').textContent =
+            reason || "The app didn't answer. Check the Logs page.";
+    }
+}
+</script>
