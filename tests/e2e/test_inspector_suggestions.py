@@ -6,8 +6,6 @@ is sent until Save.
 
 from __future__ import annotations
 
-from urllib.parse import quote
-
 import pytest
 from playwright.sync_api import Page, Request, expect
 
@@ -15,8 +13,7 @@ from . import _inspector_fixtures as fx
 
 
 def _open_adjust(page: Page, app_url: str, api: fx.InspectorApi) -> None:
-    page.goto(f"{app_url}/inspector?path={quote(fx.EPISODE)}")
-    expect(page.locator("#inspLoading")).to_have_count(0, timeout=10_000)
+    fx.open_file(page, app_url, fx.EPISODE)
     page.locator("#inspAdjust").click()
     expect(page.locator("#inspAdjustPanel")).to_be_visible()
 

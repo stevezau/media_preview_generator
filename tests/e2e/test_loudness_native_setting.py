@@ -8,20 +8,20 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 from xml.etree.ElementTree import Element
 
 import pytest
 from playwright.sync_api import Page, expect
-from werkzeug.serving import make_server
 
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.loudness.test_guard import guarded  # noqa: F401
 from tests.markers.test_plex_detection_route import _plex
 from tests.test_api_inspector import _reset_singletons, app, authed_client, client  # noqa: F401
+
+from ._helpers import serve_flask, sign_in
 
 pytestmark = pytest.mark.e2e
 
@@ -79,23 +79,17 @@ def native_server(app, authed_client, guarded, monkeypatch):
 
     monkeypatch.setattr("media_preview_generator.servers.plex.requests.get", get)
     get_settings_manager().set("media_servers", [state.cfg])
-    server = make_server("127.0.0.1", 0, app, threaded=True)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    state.url = f"http://127.0.0.1:{server.server_port}"
-    cookie = authed_client.get_cookie(app.config["SESSION_COOKIE_NAME"])
-    state.cookie = {"name": cookie.key, "value": cookie.value, "url": state.url}
     try:
-        yield state
+        with serve_flask(app) as url:
+            state.url = url
+            state.sign_in = lambda page: sign_in(page, app, authed_client, url)
+            yield state
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
         holder.communicate(timeout=5)
 
 
 def _open(page: Page, native_server):
-    page.context.add_cookies([native_server.cookie])
+    native_server.sign_in(page)
     page.goto(f"{native_server.url}/servers")
     page.locator(".edit-server-btn[data-id='plex-1']").click()
     expect(page.locator("#editServerModal")).to_be_visible()

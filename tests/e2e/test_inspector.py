@@ -17,11 +17,6 @@ from playwright.sync_api import Page, expect
 from . import _inspector_fixtures as fx
 
 
-def _open(page: Page, app_url: str, path: str) -> None:
-    page.goto(f"{app_url}/inspector?path={quote(path)}")
-    expect(page.locator("#inspLoading")).to_have_count(0, timeout=10_000)
-
-
 def _expect_path_param(page: Page, app_url: str, path: str) -> None:
     """The page's address is ``/inspector?path=<path>`` (however the browser chose to encode it)."""
     expect(page).to_have_url(re.compile(re.escape(f"{app_url}/inspector?path=")))
@@ -119,7 +114,7 @@ class TestSearch:
 class TestCheckedEpisode:
     def test_tiles_and_rows(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
 
         tiles = authed_page.locator("#inspTiles")
         expect(tiles.locator("[data-tile='servers'] .insp-stat-title")).to_have_text("1 needs attention")
@@ -155,7 +150,7 @@ class TestCheckedEpisode:
 
     def test_evidence_and_servers(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
 
         evidence = authed_page.locator("#inspEvidence")
         expect(evidence.locator(".insp-ev[data-source='season_audio']")).to_contain_text(
@@ -186,7 +181,7 @@ class TestCheckedEpisode:
 class TestAdjust:
     def test_nudging_an_edge_reads_exact_frames_and_saves_the_new_time(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.get_by_role("button", name="Adjust", exact=True).click()
 
         panel = authed_page.locator("#inspTimeline #inspAdjustPanel")
@@ -207,9 +202,7 @@ class TestAdjust:
 
         expect(panel.locator("[data-adjust='intro'] .insp-adjust-range")).to_have_text("2:46 → 3:01")
         expect(panel.locator("[data-adjust='credits'] .insp-adjust-range")).to_have_text("24:59 → end of file")
-        with authed_page.expect_response(
-            lambda r: r.url.endswith("/api/markers/item/markers") and r.request.method == "POST"
-        ):
+        with authed_page.expect_response(fx.is_save):
             panel.get_by_role("button", name="Save and send to Plex and Jellyfin").click()
         assert api.saves == [
             {
@@ -233,7 +226,7 @@ class TestAdjust:
         api = fx.InspectorApi()
         api.add(file, item, fx.default_kinds(fx.EPISODE))
         fx.install(authed_page, api)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.get_by_role("button", name="Adjust", exact=True).click()
 
         expect(authed_page.locator("[data-add='intro']")).to_contain_text("Intro · not found")
@@ -245,9 +238,7 @@ class TestAdjust:
         field.press("Enter")
         expect(authed_page.locator("[data-edge='intro-end'] input")).to_have_value("0:41")
         expect(authed_page.locator("[data-adjust='intro'] .insp-adjust-range")).to_have_text("0:00 → 0:41")
-        with authed_page.expect_response(
-            lambda r: r.url.endswith("/api/markers/item/markers") and r.request.method == "POST"
-        ):
+        with authed_page.expect_response(fx.is_save):
             authed_page.locator("#inspAdjustSave").click()
         assert api.saves == [
             {
@@ -275,19 +266,17 @@ class TestAdjust:
         api = fx.InspectorApi()
         api.add(file, item, fx.default_kinds(fx.EPISODE))
         fx.install(authed_page, api)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.get_by_role("button", name="Adjust", exact=True).click()
 
         expect(authed_page.locator("[data-cant-adjust='recap']")).to_contain_text("No server with Intro & Credits on")
-        with authed_page.expect_response(
-            lambda r: r.url.endswith("/api/markers/item/markers") and r.request.method == "POST"
-        ):
+        with authed_page.expect_response(fx.is_save):
             authed_page.locator("#inspAdjustSave").click()
         assert [m["type"] for m in api.saves[0]["markers"]] == ["intro", "credits"]
 
     def test_cancel_leaves_everything_as_it_was(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.get_by_role("button", name="Adjust", exact=True).click()
         authed_page.locator("[data-edge='intro-start']").get_by_role(
             "button", name="Move the intro start one second later"
@@ -314,7 +303,7 @@ class TestPageChrome:
         expect(authed_page.locator("#inspQuery")).to_have_value("/")
         authed_page.locator("#inspQuery").fill("")
 
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspShowResults").click()
         expect(authed_page.locator("#inspRecentList .insp-recent-row")).to_have_count(1)
         authed_page.locator("#inspRecentList .insp-recent-row").click()
@@ -326,7 +315,7 @@ class TestPageChrome:
 
     def test_the_page_header_stays_without_a_logs_button(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         expect(authed_page.locator("#inspSearchTitle")).to_have_text("Inspector")
         expect(authed_page.locator(".insp-page-action")).to_have_count(0)
         expect(authed_page.locator("#inspSectionNav a:visible")).to_have_text(["Timeline", "Evidence", "Servers"])
@@ -335,7 +324,7 @@ class TestPageChrome:
         api = fx.install(authed_page)
         good = api.files[fx.EPISODE]
         api.files[fx.EPISODE] = (500, {"error": "The server hung up"})
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         card = authed_page.locator('[data-state="Couldn\'t open this file"]')
         expect(card).to_contain_text("The server hung up")
         expect(card.locator("#inspErrorCopyPath")).to_be_visible()
@@ -361,7 +350,7 @@ class TestPolish:
         self, authed_page: Page, app_url: str
     ) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         labels = authed_page.locator(".insp-band.is-tint .insp-band-text")
         expect(labels.first).to_be_visible()
         body = authed_page.locator("#inspector").evaluate("el => getComputedStyle(el).color")
@@ -370,7 +359,7 @@ class TestPolish:
 
     def test_section_labels_are_sentence_case_when_a_file_is_open(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         transforms = authed_page.locator(".insp-card-title, .insp-card-heading, .insp-stat-label").evaluate_all(
             "els => els.map(el => getComputedStyle(el).textTransform)"
         )

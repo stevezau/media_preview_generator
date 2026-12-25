@@ -19,11 +19,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from PIL import Image, ImageDraw
-from playwright.sync_api import Page, Route
+from playwright.sync_api import Page, Response, Route, expect
 
+from ._helpers import settle
 from ._mocks import _fulfill_json
 
 SCREENSHOT_DIR = os.environ.get("INSPECTOR_SCREENSHOT_DIR", "")
@@ -997,3 +998,33 @@ def install(page: Page, api: InspectorApi | None = None) -> InspectorApi:
         handler,
     )
     return api
+
+
+def api_with(*boards: tuple[dict, Any]) -> InspectorApi:
+    """A mocked API that knows the given ``(file, item)`` boards, each with its default scenes."""
+    api = InspectorApi()
+    for file, item in boards:
+        api.add(file, item, default_kinds(file["canonical_path"]))
+    return api
+
+
+def open_file(page: Page, app_url: str, path: str, *, view: str = "") -> None:
+    """Open the Inspector on ``path`` and wait until the file has been read."""
+    page.goto(f"{app_url}/inspector?path={quote(path)}" + (f"&view={view}" if view else ""))
+    expect(page.locator("#inspLoading")).to_have_count(0, timeout=10_000)
+
+
+def is_save(response: Response) -> bool:
+    """The answer to a save of a file's times."""
+    return response.url.endswith("/api/markers/item/markers") and response.request.method == "POST"
+
+
+def is_unlock(response: Response) -> bool:
+    """The answer to an unlock of a file's times."""
+    return response.url.endswith("/api/markers/item/markers") and response.request.method == "DELETE"
+
+
+def let_debounce_pass(page: Page, ms: int = 1000) -> None:
+    """Fast-forward the page's timers past a debounce, then round-trip a request so any read it started is recorded."""
+    page.clock.run_for(ms)
+    settle(page)

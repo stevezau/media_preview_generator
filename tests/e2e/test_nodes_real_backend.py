@@ -15,17 +15,14 @@ Screenshots are saved only when ``MPG_UX_EVIDENCE_DIR`` is set.
 from __future__ import annotations
 
 import os
-import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 from flask import Flask, jsonify, request
 from playwright.sync_api import BrowserContext, Locator, Page, expect
-from werkzeug.serving import make_server
 
-from ._helpers import _switch_tab, expect_modal_shown, watch_modal_shown
+from ._helpers import _switch_tab, expect_modal_shown, serve_flask, watch_modal_shown
 from ._mocks import save_evidence
 from .conftest import _capture_session_cookie, accept_app_confirm, reset_shared_backend
 
@@ -34,18 +31,6 @@ HELPER_KEY = "e2e-helper-key-0123456789"
 NODE_NAME = "e2e-node"
 PLEX_DB_NODE_NAME = "plex-box"
 FAKE_GPU = ("NVIDIA", "cuda", {"name": "NVIDIA RTX 4000 (fake)"})
-
-
-@contextmanager
-def _serve(app: Flask) -> Iterator[str]:
-    server = make_server("127.0.0.1", 0, app, threaded=True)
-    thread = threading.Thread(target=server.serve_forever, name="e2e-node-server", daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}"
-    finally:
-        server.shutdown()
-        thread.join(timeout=5)
 
 
 def _video(path: Path, size: int) -> None:
@@ -134,7 +119,7 @@ def node_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
         config_dir=str(tmp_path / "node-config"), roles=["worker"], ops={"preview.frames": never_called}, key=NODE_KEY
     )
     try:
-        with _serve(app) as url:
+        with serve_flask(app) as url:
             yield url
     finally:
         app.extensions[EXTENSION].close()
@@ -154,7 +139,7 @@ def plex_db_node_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
     monkeypatch.setenv("PLEX_CONFIG_DIR", str(plex_dir))
     app = create_node_app(config_dir=str(tmp_path / "plex-node-config"), roles=["plex_db"], key=NODE_KEY)
     try:
-        with _serve(app) as url:
+        with serve_flask(app) as url:
             yield url
     finally:
         app.extensions[EXTENSION].close()
@@ -172,7 +157,7 @@ def helper_url() -> Iterator[str]:
             return jsonify({"ok": False, "agent": agent}), 401
         return jsonify({"ok": True, "agent": agent, "result": {}})
 
-    with _serve(app) as url:
+    with serve_flask(app) as url:
         yield url
 
 

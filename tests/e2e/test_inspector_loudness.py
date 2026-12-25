@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from urllib.parse import quote
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -59,8 +58,7 @@ def _open(page: Page, app_url: str, loudness: list[dict], job: dict | None = Non
     api = fx.InspectorApi()
     api.add(file, item)
     fx.install(page, api)
-    page.goto(f"{app_url}/inspector?path={quote(fx.EPISODE)}")
-    expect(page.locator("#inspLoading")).to_have_count(0)
+    fx.open_file(page, app_url, fx.EPISODE)
     return api
 
 

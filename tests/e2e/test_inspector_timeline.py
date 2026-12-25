@@ -17,16 +17,8 @@ from playwright.sync_api import Locator, Page, expect
 from . import _inspector_fixtures as fx
 
 
-def _api_with(*boards: tuple[dict, dict]) -> fx.InspectorApi:
-    api = fx.InspectorApi()
-    for file, item in boards:
-        api.add(file, item, fx.default_kinds(file["canonical_path"]))
-    return api
-
-
 def _open(page: Page, app_url: str, path: str) -> None:
-    page.goto(f"{app_url}/inspector?path={quote(path)}")
-    expect(page.locator("#inspLoading")).to_have_count(0, timeout=10_000)
+    fx.open_file(page, app_url, path)
     expect(page.locator("#inspNow")).not_to_have_text("", timeout=5_000)
 
 
@@ -70,7 +62,7 @@ class TestCheckedFilm:
     def test_tiles_strip_rows_and_readout(self, authed_page: Page, app_url: str) -> None:
         errors: list[str] = []
         authed_page.on("pageerror", lambda e: errors.append(str(e)))
-        api = fx.install(authed_page, _api_with(fx.checked_film()))
+        api = fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
 
         expect(authed_page.locator("#inspTitle")).to_have_text("The Matrix")
@@ -144,14 +136,14 @@ class TestCheckedFilm:
 
     def test_the_copy_button_puts_the_file_path_on_the_clipboard(self, authed_page: Page, app_url: str) -> None:
         authed_page.context.grant_permissions(["clipboard-read", "clipboard-write"])
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         authed_page.get_by_role("button", name="Copy file path").click()
         expect(authed_page.locator("#toastBody")).to_have_text("Copied to the clipboard.")
         assert authed_page.evaluate("navigator.clipboard.readText()") == fx.FILM
 
     def test_jump_chips_and_bands_move_the_strip(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
 
         chip = authed_page.locator("#inspJumps button", has_text="Plex2:08:00")
@@ -170,7 +162,7 @@ class TestCheckedFilm:
         )
 
     def test_step_buttons_move_ten_frames(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         authed_page.get_by_role("button", name="Forward 10 frames").click()
         expect(authed_page.locator("#inspNow")).to_have_text("2:09:46")
@@ -180,7 +172,7 @@ class TestCheckedFilm:
         expect(authed_page.locator("#inspNowTag")).to_have_text("Story")
 
     def test_the_overview_bar_jumps_where_it_is_clicked(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         bar = authed_page.locator("#inspOverview")
         bar.scroll_into_view_if_needed()
@@ -208,7 +200,7 @@ class TestCheckedFilm:
     def test_dragging_along_the_overview_bar_scrubs_the_strip_and_is_not_a_click(
         self, authed_page: Page, app_url: str
     ) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         self._record_bar_clicks(authed_page)
         bar = authed_page.locator("#inspOverview")
@@ -241,7 +233,7 @@ class TestCheckedFilm:
         assert authed_page.evaluate("window.__barClicks") == [False, True]
 
     def test_a_touch_drag_along_the_overview_bar_scrubs_too(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         bar = authed_page.locator("#inspOverview")
         bar.scroll_into_view_if_needed()
@@ -265,7 +257,7 @@ class TestCheckedFilm:
         expect(bar).not_to_have_class(re.compile(r"\bis-scrubbing\b"))
 
     def test_the_timeline_info_says_the_bar_can_be_dragged(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         icon = authed_page.locator("#inspTimeline .insp-tl-title .info-icon")
         expect(icon).to_have_attribute(
@@ -280,7 +272,7 @@ class TestCheckedFilm:
         )
 
     def test_dragging_moves_the_strip_and_is_not_a_click(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         tile = authed_page.locator("#inspStrip .insp-tl-frame.is-now .insp-tl-img")
         tile.scroll_into_view_if_needed()
@@ -297,7 +289,7 @@ class TestCheckedFilm:
         expect(authed_page.locator("#inspFrameDialog")).not_to_be_visible()
 
     def test_the_wheel_moves_the_strip_sideways(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         strip = authed_page.locator("#inspStrip")
         strip.scroll_into_view_if_needed()
@@ -309,7 +301,7 @@ class TestCheckedFilm:
         expect(authed_page.locator("#inspNow")).to_have_text("2:09:34")
 
     def test_a_frame_opens_large_and_steps_with_the_keys(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         authed_page.locator("#inspStrip .insp-tl-frame.is-now .insp-tl-img").click()
 
@@ -336,7 +328,7 @@ class TestCheckedFilm:
         expect(dialog).not_to_be_visible()
 
     def test_the_last_frame_has_no_next(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         bar = authed_page.locator("#inspOverview")
         bar.scroll_into_view_if_needed()
@@ -355,7 +347,7 @@ class TestCheckedFilm:
 @pytest.mark.e2e
 class TestLongFilm:
     def test_a_three_hour_film_keeps_only_the_frames_near_the_view(self, authed_page: Page, app_url: str) -> None:
-        api = fx.install(authed_page, _api_with(fx.long_film()))
+        api = fx.install(authed_page, fx.api_with(fx.long_film()))
         _open(authed_page, app_url, fx.LONG_FILM)
         expect(authed_page.locator("#inspFrameText")).to_have_text("thumbnail 5,251 of 5,400 · one every 2 s")
         tiles = authed_page.locator("#inspStrip .insp-tl-frame")
@@ -426,7 +418,7 @@ class TestPreviewGaps:
         file["preview"] = None
         for row in file["previews"]:
             row.update(exists=False, frame_count=None)
-        api = fx.install(authed_page, _api_with((file, item)))
+        api = fx.install(authed_page, fx.api_with((file, item)))
         _open(authed_page, app_url, fx.FILM)
 
         expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("No preview yet")
@@ -449,7 +441,7 @@ class TestPreviewGaps:
         file, item = fx.checked_film()
         file["preview"]["frame_count"] = 3960
         file["previews"][0]["frame_count"] = 3960
-        fx.install(authed_page, _api_with((file, item)))
+        fx.install(authed_page, fx.api_with((file, item)))
         _open(authed_page, app_url, fx.FILM)
 
         expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("Stops at 2:12:00")
@@ -469,7 +461,7 @@ class TestPreviewGaps:
 @pytest.mark.e2e
 class TestServersMixed:
     def test_a_server_that_cant_be_read_and_one_waiting_for_the_next_job(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.mixed_film()))
+        fx.install(authed_page, fx.api_with(fx.mixed_film()))
         _open(authed_page, app_url, fx.FILM)
 
         servers = _tile(authed_page, "servers")
@@ -500,7 +492,7 @@ class TestServersMixed:
 @pytest.mark.e2e
 class TestAdjustInline:
     def test_adjust_opens_under_the_strip_with_frames_from_the_video(self, authed_page: Page, app_url: str) -> None:
-        api = fx.install(authed_page, _api_with(fx.checked_film()))
+        api = fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         authed_page.locator("#inspAdjust").click()
 
@@ -531,15 +523,13 @@ class TestAdjustInline:
         start = panel.locator("[data-edge='credits-start']")
         start.get_by_role("button", name="Frame at 2:09:24: set the credits start here").click()
         expect(panel.locator("[data-adjust='credits'] .insp-adjust-range")).to_have_text("2:09:24 → end of file")
-        with authed_page.expect_response(
-            lambda r: r.url.endswith("/api/markers/item/markers") and r.request.method == "POST"
-        ):
+        with authed_page.expect_response(fx.is_save):
             authed_page.locator("#inspAdjustSave").click()
         assert api.saves == [{"path": fx.FILM, "markers": [{"type": "credits", "start_ms": 7_764_000, "end_ms": None}]}]
         expect(authed_page.locator("#inspAdjustPanel")).to_have_count(0)
 
     def test_the_strip_keeps_its_place_while_editing(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         authed_page.locator("#inspAdjust").click()
         expect(authed_page.locator("#inspNow")).to_have_text("2:09:26")
@@ -610,7 +600,7 @@ def _trickplay_query(image: Locator) -> dict[str, list[str]]:
 @pytest.mark.e2e
 class TestLengthUnknown:
     def test_frames_are_shown_by_number_and_open_large(self, authed_page: Page, app_url: str) -> None:
-        api = fx.install(authed_page, _api_with(_length_unknown()))
+        api = fx.install(authed_page, fx.api_with(_length_unknown()))
         _open(authed_page, app_url, fx.FILM)
 
         timeline = authed_page.locator("#inspTimeline")

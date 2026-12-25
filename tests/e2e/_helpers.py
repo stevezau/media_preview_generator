@@ -6,11 +6,16 @@ Fixtures are in ``conftest.py``; single-endpoint mocks are in ``_mocks.py``.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from threading import Thread
 from urllib.parse import parse_qs, urlparse
 
+from flask import Flask
+from flask.testing import FlaskClient
 from playwright.sync_api import Page, Route, expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from werkzeug.serving import make_server
 
 from ._mocks import (
     _fulfill_json,
@@ -42,6 +47,29 @@ def wait_until(page: Page, condition: Callable[[], object], timeout_ms: int = 50
 def settle(page: Page) -> None:
     """Round-trip a request, so anything the page started just before has reached the route handlers."""
     page.evaluate("fetch('/login').then((r) => r.status)")
+
+
+# A real app served from the test process
+
+
+@contextmanager
+def serve_flask(app: Flask) -> Iterator[str]:
+    """Serve ``app`` on a free local port and yield its address."""
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    thread = Thread(target=server.serve_forever, name="e2e-real-server", daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def sign_in(page: Page, app: Flask, client: FlaskClient, url: str) -> None:
+    """Give ``page`` the session cookie the signed-in test client holds for ``app``."""
+    cookie = client.get_cookie(app.config["SESSION_COOKIE_NAME"])
+    page.context.add_cookies([{"name": cookie.key, "value": cookie.value, "url": url}])
 
 
 # Dialogs

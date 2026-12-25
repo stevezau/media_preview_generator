@@ -16,35 +16,10 @@ from collections.abc import Callable
 from urllib.parse import parse_qs, quote, urlparse
 
 import pytest
-from playwright.sync_api import Page, Response, expect
+from playwright.sync_api import Page, expect
 
 from . import _inspector_fixtures as fx
-from ._helpers import _SOCKET_STUB, _emit, settle, wait_until
-
-
-def _open(page: Page, app_url: str, path: str, *, view: str = "") -> None:
-    page.goto(f"{app_url}/inspector?path={quote(path)}" + (f"&view={view}" if view else ""))
-    expect(page.locator("#inspLoading")).to_have_count(0, timeout=10_000)
-
-
-def _api_with(file: dict, item: object) -> fx.InspectorApi:
-    api = fx.InspectorApi()
-    api.add(file, item, fx.default_kinds(file["canonical_path"]))
-    return api
-
-
-def _is_save(r: Response) -> bool:
-    return r.url.endswith("/api/markers/item/markers") and r.request.method == "POST"
-
-
-def _is_unlock(r: Response) -> bool:
-    return r.url.endswith("/api/markers/item/markers") and r.request.method == "DELETE"
-
-
-def _let_debounce_pass(page: Page, ms: int = 1000) -> None:
-    """Fast-forward the page's timers past a debounce, then round-trip a request so any read it started is recorded."""
-    page.clock.run_for(ms)
-    settle(page)
+from ._helpers import _SOCKET_STUB, _emit, wait_until
 
 
 def _no_preview(file: dict) -> dict:
@@ -68,14 +43,14 @@ class TestSaving:
     def test_a_failed_adjust_save_keeps_the_edit_and_can_be_sent_again(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
         api.answers["save"] = (409, {"error": "The file changed on disk since this page read it"})
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
         authed_page.locator("[data-edge='intro-start']").get_by_role(
             "button", name="Move the intro start one second later"
         ).click()
 
         save = authed_page.locator("#inspAdjustSave")
-        with authed_page.expect_response(_is_save):
+        with authed_page.expect_response(fx.is_save):
             save.click()
         panel = authed_page.locator("#inspAdjustPanel")
         expect(panel.locator(".insp-adjust-problem")).to_have_text(
@@ -97,7 +72,7 @@ class TestSaving:
         assert api.item_requests == [fx.EPISODE]
 
         del api.answers["save"]
-        with authed_page.expect_response(_is_save):
+        with authed_page.expect_response(fx.is_save):
             save.click()
         expect(authed_page.locator("#inspAdjustPanel")).to_have_count(0)
         assert api.saves == [sent, sent]
@@ -105,7 +80,7 @@ class TestSaving:
     def test_adjust_save_in_flight_says_sending_and_waits(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
         api.hold_writes = {"save"}
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
         save = authed_page.locator("#inspAdjustSave")
         save.click()
@@ -119,12 +94,12 @@ class TestSaving:
 
     def test_after_a_save_the_editor_closes_and_the_file_is_read_again(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()
-        api = _api_with(file, item)
+        api = fx.api_with((file, item))
         api.after_save[fx.EPISODE] = _locked(item, "intro", "credits")
         fx.install(authed_page, api)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
-        with authed_page.expect_response(_is_save):
+        with authed_page.expect_response(fx.is_save):
             authed_page.locator("#inspAdjustSave").click()
 
         expect(authed_page.locator("#inspAdjustPanel")).to_have_count(0)
@@ -186,9 +161,9 @@ class TestSaving:
     ) -> None:
         api = fx.install(authed_page)
         api.answers["save"] = (200, fx.save_answer(fx.EPISODE, rows))
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
-        with authed_page.expect_response(_is_save):
+        with authed_page.expect_response(fx.is_save):
             authed_page.locator("#inspAdjustSave").click()
         expect(authed_page.locator("#toastTitle")).to_have_text("Saved")
         expect(authed_page.locator("#toastBody")).to_have_text(message)
@@ -200,7 +175,7 @@ class TestAdjustEditing:
 
     def test_turning_off_runs_to_the_end_gives_an_end_edge_that_is_sent(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
         switch = authed_page.locator("#inspToEnd-credits")
         expect(switch).to_be_checked()
@@ -213,7 +188,7 @@ class TestAdjustEditing:
         expect(authed_page.locator("#inspToEnd-credits")).not_to_be_checked()
         expect(authed_page.locator("[data-adjust='credits'] .insp-adjust-range")).to_have_text("24:59 → 27:26")
         expect(authed_page.locator("[data-adjust='intro'] .insp-adjust-range")).to_have_text("2:45 → 2:59")
-        with authed_page.expect_response(_is_save):
+        with authed_page.expect_response(fx.is_save):
             authed_page.locator("#inspAdjustSave").click()
         assert api.saves == [
             {
@@ -227,7 +202,7 @@ class TestAdjustEditing:
 
     def test_credits_ending_before_they_start_say_so_in_the_plural(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
         authed_page.locator("#inspToEnd-credits").uncheck()
         end = authed_page.locator("[data-edge='credits-end'] input")
@@ -241,7 +216,7 @@ class TestAdjustEditing:
 
     def test_an_intro_ending_before_it_starts_holds_save_back(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
         start = authed_page.locator("[data-edge='intro-start'] input")
         start.fill("3:10")
@@ -264,7 +239,7 @@ class TestAdjustEditing:
     @pytest.mark.parametrize("typed", ["abc", "0:75"])
     def test_a_non_time_is_marked_and_changes_nothing(self, authed_page: Page, app_url: str, typed: str) -> None:
         api = fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
         field = authed_page.locator("[data-edge='intro-start'] input")
         field.fill(typed)
@@ -280,8 +255,8 @@ class TestAdjustEditing:
     ) -> None:
         file, item = fx.checked_episode()
         item["decisions"]["credits"] = fx.decision("no_evidence")
-        api = fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        api = fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
 
         expect(authed_page.locator("[data-add='intro']")).to_have_count(0)
@@ -290,7 +265,7 @@ class TestAdjustEditing:
         expect(authed_page.locator("[data-edge='credits-start'] input")).to_have_value("26:36")
         expect(authed_page.locator("#inspToEnd-credits")).to_be_checked()
         expect(authed_page.locator("[data-edge='credits-end']")).to_have_count(0)
-        with authed_page.expect_response(_is_save):
+        with authed_page.expect_response(fx.is_save):
             authed_page.locator("#inspAdjustSave").click()
         assert api.saves == [
             {
@@ -308,8 +283,8 @@ class TestAdjustEditing:
             "decided", fx.marker("credits", 5_557_000, fx.UNDECIDED_MS, ["credits_text"])
         )
         item["decisions"]["intro"] = fx.decision("no_evidence")
-        fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.UNDECIDED)
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.UNDECIDED)
         authed_page.locator("#inspAdjust").click()
         expect(authed_page.locator("#inspAdjustPanel [data-adjust='credits']")).to_be_visible()
         expect(authed_page.locator("[data-add='intro']")).to_have_count(0)
@@ -320,8 +295,8 @@ class TestAdjustEditing:
         item["decisions"]["credits"] = fx.decision("no_evidence")
         item["servers"][0]["can_show"] = ["credits"]
         item["servers"][1]["markers_enabled"] = False
-        fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         found = authed_page.locator("#inspTiles [data-tile='found']")
         expect(found.locator(".insp-stat-title")).to_have_text("Nothing found")
         expect(found.locator(".insp-stat-sub")).to_have_text(
@@ -341,8 +316,8 @@ class TestAdjustEditing:
         file, item = fx.checked_episode()
         for server in item["servers"]:
             server["markers_enabled"] = False
-        api = fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        api = fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
 
         expect(authed_page.locator("[data-cant-adjust='intro']")).to_contain_text(
@@ -363,8 +338,8 @@ class TestAdjustEditing:
             fx.marker("credits", 1_499_000, 1_540_000, ["chapters"]),
             fx.marker("credits", 1_560_000, fx.EPISODE_MS, ["credits_text"]),
         ]
-        api = fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        api = fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
 
         expect(authed_page.locator("[data-adjust='credits'] .insp-sec")).to_have_count(2)
@@ -375,7 +350,7 @@ class TestAdjustEditing:
         start = authed_page.locator("[data-edge='intro-start'] input")
         start.fill("2:50")
         start.press("Enter")
-        with authed_page.expect_response(_is_save):
+        with authed_page.expect_response(fx.is_save):
             authed_page.locator("#inspAdjustSave").click()
         assert api.saves == [
             {
@@ -390,7 +365,7 @@ class TestAdjustEditing:
 
     def test_add_a_credits_section(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
         add = authed_page.locator("#inspAddSection")
         expect(add).to_have_text("Add a credits section")
@@ -408,7 +383,7 @@ class TestAdjustEditing:
         expect(authed_page.locator("[aria-label='Credits section 2 start time']")).to_have_value("26:10")
         expect(authed_page.locator("[aria-label='Credits section 2 end time']")).to_have_value("26:40")
         expect(authed_page.locator(".insp-sec.is-selected")).to_have_attribute("data-section", "2")
-        with authed_page.expect_response(_is_save):
+        with authed_page.expect_response(fx.is_save):
             authed_page.locator("#inspAdjustSave").click()
         assert api.saves == [
             {
@@ -427,8 +402,8 @@ class TestAdjustEditing:
             fx.marker("credits", 1_499_000, 1_540_000, ["chapters"]),
             fx.marker("credits", 1_560_000, fx.EPISODE_MS, ["credits_text"]),
         ]
-        api = fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        api = fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
 
         authed_page.get_by_role("button", name="Remove credits section 1").click()
@@ -436,7 +411,7 @@ class TestAdjustEditing:
         expect(authed_page.locator("[aria-label='Credits section 1 start time']")).to_have_value("26:00")
         # The last section left cannot be removed.
         expect(authed_page.get_by_role("button", name="Remove credits section 1")).to_be_disabled()
-        with authed_page.expect_response(_is_save):
+        with authed_page.expect_response(fx.is_save):
             authed_page.locator("#inspAdjustSave").click()
         assert api.saves == [
             {
@@ -454,8 +429,8 @@ class TestAdjustEditing:
             fx.marker("credits", 1_499_000, 1_540_000, ["chapters"]),
             fx.marker("credits", 1_560_000, 1_600_000, ["credits_text"]),
         ]
-        api = fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        api = fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
         save = authed_page.locator("#inspAdjustSave")
         expect(save).to_be_enabled()
@@ -473,7 +448,7 @@ class TestAdjustEditing:
         start.fill("25:40")
         start.press("Enter")
         expect(save).to_be_enabled()
-        with authed_page.expect_response(_is_save):
+        with authed_page.expect_response(fx.is_save):
             save.click()
         assert api.saves[0]["markers"][1:] == [
             {"type": "credits", "start_ms": 1_499_000, "end_ms": 1_540_000},
@@ -486,8 +461,8 @@ class TestAdjustEditing:
             fx.marker("credits", 1_499_000, 1_540_000, ["chapters"]),
             fx.marker("credits", 1_560_000, 1_600_000, ["credits_text"]),
         ]
-        api = fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        api = fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
 
         switch = authed_page.locator("#inspToEnd-credits")
@@ -499,7 +474,7 @@ class TestAdjustEditing:
         expect(authed_page.locator("[data-adjust='credits'] .insp-adjust-range")).to_have_text(
             "24:59 → 25:40, 26:00 → end of file"
         )
-        with authed_page.expect_response(_is_save):
+        with authed_page.expect_response(fx.is_save):
             authed_page.locator("#inspAdjustSave").click()
         assert api.saves[0]["markers"][1:] == [
             {"type": "credits", "start_ms": 1_499_000, "end_ms": 1_540_000},
@@ -509,8 +484,8 @@ class TestAdjustEditing:
     def test_a_recap_jellyfin_shows_is_edited_and_sent(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()
         item["decisions"]["recap"] = fx.decision("decided", fx.marker("recap", 0, 60_000, ["chapters"]))
-        api = fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        api = fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
 
         expect(authed_page.locator("[data-edge='recap-start'] input")).to_have_value("0:00")
@@ -520,7 +495,7 @@ class TestAdjustEditing:
         expect(authed_page.locator("#inspAdjustPanel .insp-adjust-title")).to_have_text(
             "Adjust intro, credits and recap"
         )
-        with authed_page.expect_response(_is_save):
+        with authed_page.expect_response(fx.is_save):
             authed_page.locator("#inspAdjustSave").click()
         assert api.saves == [
             {
@@ -542,9 +517,9 @@ class TestBackToAutomatic:
         self, authed_page: Page, app_url: str
     ) -> None:
         file, item = fx.checked_episode()
-        api = fx.install(authed_page, _api_with(file, _locked(item, "credits")))
+        api = fx.install(authed_page, fx.api_with((file, _locked(item, "credits"))))
         api.answers["unlock"] = (409, {"error": "These times changed since the page read them"})
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
 
         authed_page.locator("#inspUnlock").click()
         authed_page.get_by_role("button", name="Keep them locked").click()
@@ -552,7 +527,7 @@ class TestBackToAutomatic:
         expect(authed_page.locator("#inspUnlockConfirmRow")).to_have_count(0)
 
         authed_page.locator("#inspUnlock").click()
-        with authed_page.expect_response(_is_unlock):
+        with authed_page.expect_response(fx.is_unlock):
             authed_page.locator("#inspUnlockConfirm").click()
         expect(authed_page.locator("#toastTitle")).to_have_text("Couldn't go back to automatic")
         expect(authed_page.locator("#toastBody")).to_have_text("These times changed since the page read them")
@@ -563,13 +538,13 @@ class TestBackToAutomatic:
 
     def test_back_to_automatic_reads_the_file_again(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()
-        api = _api_with(file, _locked(item, "intro", "credits"))
+        api = fx.api_with((file, _locked(item, "intro", "credits")))
         api.after_unlock[fx.EPISODE] = item
         fx.install(authed_page, api)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
 
         authed_page.locator("#inspUnlock").click()
-        with authed_page.expect_response(_is_unlock):
+        with authed_page.expect_response(fx.is_unlock):
             authed_page.locator("#inspUnlockConfirm").click()
         expect(authed_page.locator("#toastBody")).to_have_text("The next check decides these times again.")
         expect(authed_page.locator("#inspLocked")).to_have_count(0)
@@ -590,8 +565,8 @@ class TestSharingLines:
         item["sharing"] = sharing
         if edit:
             edit(item)
-        fx.install(page, _api_with(file, item))
-        _open(page, app_url, fx.EPISODE)
+        fx.install(page, fx.api_with((file, item)))
+        fx.open_file(page, app_url, fx.EPISODE)
 
     def test_sharing_off_shows_no_lines(self, authed_page: Page, app_url: str) -> None:
         self._open_with(authed_page, app_url, None)
@@ -715,7 +690,7 @@ class TestHeaderActions:
     ) -> None:
         api = fx.install(authed_page)
         api.answers[key] = (409, {"error": error})
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         url = "/api/jobs/manual" if key == "manual" else "/api/markers/item/redetect"
         with authed_page.expect_response(lambda r: r.url.endswith(url)):
             authed_page.locator(button).click()
@@ -735,7 +710,7 @@ class TestHeaderActions:
     ) -> None:
         api = fx.install(authed_page)
         api.hold_writes = {key}
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator(button).click()
 
         expect(authed_page.locator("#inspRegenerate")).to_be_disabled()
@@ -752,7 +727,7 @@ class TestHeaderActions:
     ) -> None:
         api = fx.install(authed_page)
         api.hold_writes = {key}
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator(button).click()
         wait_until(authed_page, lambda: len(api.held_writes) == 1)
 
@@ -781,13 +756,13 @@ class TestJobsSocket:
             "name": "Intro & Credits: 1 file",
             "percent": 42.0,
         }
-        return _api_with(file, item)
+        return fx.api_with((file, item))
 
     @staticmethod
     def _open_with_socket(page: Page, app_url: str, api: fx.InspectorApi) -> None:
         page.add_init_script(_SOCKET_STUB)
         fx.install(page, api)
-        _open(page, app_url, fx.EPISODE)
+        fx.open_file(page, app_url, fx.EPISODE)
 
     def test_progress_for_the_tracked_job_updates_the_banner(self, authed_page: Page, app_url: str) -> None:
         self._open_with_socket(authed_page, app_url, self._running_job_api())
@@ -845,13 +820,13 @@ class TestJobsSocket:
         _emit(authed_page, "job_completed", {"id": "job-9", "kind": "intro_credits", "status": "completed"})
         expect(authed_page.locator("#inspJobBanner")).to_be_hidden()
         # The re-read would come 500 ms after the event; the edit in progress must survive it.
-        _let_debounce_pass(authed_page)
+        fx.let_debounce_pass(authed_page)
         assert api.item_requests == [fx.EPISODE]
         expect(authed_page.locator("#inspAdjustPanel")).to_be_visible()
 
     def test_a_job_on_another_file_is_ignored(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()
-        api = _api_with(file, item)
+        api = fx.api_with((file, item))
         self._open_with_socket(authed_page, app_url, api)
         other = {"file_paths": ["/data/tv/Other/Other - S01E01.mkv"]}
         _emit(
@@ -862,7 +837,7 @@ class TestJobsSocket:
         expect(authed_page.locator("#inspJobBanner")).to_be_hidden()
         authed_page.clock.install()
         _emit(authed_page, "job_completed", {"id": "job-x", "kind": "previews", "config": other})
-        _let_debounce_pass(authed_page)
+        fx.let_debounce_pass(authed_page)
         assert api.item_requests == [fx.EPISODE]
         expect(authed_page.locator("#inspJobBanner")).to_be_hidden()
 
@@ -889,7 +864,7 @@ class TestJobsSocket:
         self, authed_page: Page, app_url: str, event: str, touch: dict, suffix: str
     ) -> None:
         file, item = fx.checked_episode()
-        self._open_with_socket(authed_page, app_url, _api_with(file, item))
+        self._open_with_socket(authed_page, app_url, fx.api_with((file, item)))
         expect(authed_page.locator("#inspJobBanner")).to_be_hidden()
         _emit(
             authed_page,
@@ -909,8 +884,8 @@ class TestReadFailures:
 
     def test_intro_and_credits_unreadable_offers_a_check(self, authed_page: Page, app_url: str) -> None:
         file, _item = fx.checked_episode()
-        fx.install(authed_page, _api_with(file, (502, {"error": "Plex timed out"})))
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.install(authed_page, fx.api_with((file, (502, {"error": "Plex timed out"}))))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         card = authed_page.locator("#inspItemError")
         expect(card.locator(".insp-card-heading")).to_have_text("Couldn't read Intro & Credits for this file")
         expect(card.locator(".insp-item-error")).to_have_text("Plex timed out")
@@ -925,7 +900,7 @@ class TestReadFailures:
     def test_the_file_unreadable_says_so_with_no_actions(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
         api.files[fx.EPISODE] = (500, {"error": "Couldn't read the library: database is locked"})
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         card = authed_page.locator('[data-state="Couldn\'t open this file"]')
         expect(card).to_contain_text("Couldn't read the library: database is locked")
         expect(authed_page.locator("#inspRegenerate")).to_have_count(0)
@@ -960,8 +935,8 @@ class TestReadFailures:
         _no_preview(file)
         file["duration_ms"] = None
         item["duration_ms"] = None
-        fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         expect(authed_page.locator("#inspTimeline .insp-empty-strip")).to_have_text(
             "This file's length isn't known yet, so there is no timeline. Checking Intro & Credits reads it."
         )
@@ -1032,8 +1007,8 @@ class TestServersCard:
     ) -> None:
         file, item = fx.checked_episode()
         item["servers"][0] = fx.server_row(sid, name, stype, plan=plan, current=[])
-        fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
 
         row = authed_page.locator(f"#inspServers .insp-server[data-server-id='{sid}']")
         expect(row.locator(".insp-server-plan")).to_have_text(card_words)
@@ -1058,8 +1033,8 @@ class TestServersCard:
             fx.server_row("plex-1", "Plex", "plex", plan=plan, current=[]),
             fx.server_row("emby-1", "Emby", "emby", plan=emby_plan, current=[]),
         ]
-        fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
 
         expect(authed_page.locator("#inspTiles [data-tile='servers'] .insp-stat-sub")).to_have_text(sentence)
 
@@ -1106,8 +1081,8 @@ class TestServersCard:
                 publish_message="Sent 2 markers",
             ),
         ]
-        fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
 
         plex = authed_page.locator("#inspServers .insp-server[data-server-id='plex-1']")
         expect(plex).to_contain_text("The file was replaced since the last job")
@@ -1163,8 +1138,8 @@ class TestLanesAndNotChecked:
             fx.server_row("emby-1", "Emby", "emby", markers_enabled=False, current=[]),
             fx.server_row("jf-2", "Jellyfin Kids", "jellyfin", current=[]),
         ]
-        fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.FILM)
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.FILM)
 
         lanes = authed_page.locator("#inspStrip")
         expect(lanes.locator(".insp-lane[data-server-id='emby-1']")).to_have_text("Intro & Credits is off")
@@ -1191,8 +1166,8 @@ class TestLanesAndNotChecked:
     ) -> None:
         file, item = fx.checked_episode()
         item["servers"][1]["can_show"] = ["recap"]
-        fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         expect(authed_page.locator("#inspStrip .insp-lane[data-server-id='jf-1']")).to_have_text("Nothing yet")
 
     @pytest.mark.parametrize(
@@ -1241,8 +1216,8 @@ class TestLanesAndNotChecked:
     def test_the_not_checked_summary(self, authed_page: Page, app_url: str, servers: list[dict], text: str) -> None:
         file, item = fx.unchecked_film()
         item["servers"] = servers
-        fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.FILM)
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.FILM)
         expect(authed_page.locator("#inspNotChecked .insp-notchecked-text")).to_have_text(text)
 
 
@@ -1261,8 +1236,8 @@ class TestEvidenceNotes:
             fx.evidence_row("skipdb", "credits", 1_509_000, None),
             fx.evidence_row("introdb", "credits", 1_510_000, None),
         ]
-        fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
 
         evidence = authed_page.locator("#inspEvidence")
         cells = [
@@ -1293,21 +1268,21 @@ class TestEvidenceNotes:
 
     def test_an_answer_for_a_type_nothing_was_found_for_says_not_used(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, fx.UNDECIDED)
+        fx.open_file(authed_page, app_url, fx.UNDECIDED)
         row = authed_page.locator("#inspEvidence .insp-ev[data-source='credits_text']")
         expect(row.locator(":scope > div").nth(2).locator(".insp-small")).to_have_text("Not used")
 
     def test_an_empty_card_says_why(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()
         item["evidence"] = []
-        fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         expect(authed_page.locator("#inspEvidence .insp-empty-note")).to_have_text("No source answered for this file.")
 
     def test_an_unchecked_file_has_the_not_checked_card_instead(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.unchecked_film()
-        fx.install(authed_page, _api_with(file, item))
-        _open(authed_page, app_url, fx.FILM)
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.FILM)
         expect(authed_page.locator("#inspNotChecked")).to_be_visible()
         expect(authed_page.locator("#inspEvidence")).to_have_count(0)
 
@@ -1483,7 +1458,7 @@ class TestTooltipsAndFrames:
 
     def test_every_header_action_and_toggle_has_an_info_icon(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         actions = authed_page.locator(".insp-actions > span")
         expect(actions.locator("button:not(.info-icon)")).to_have_text(
             ["Regenerate preview", "Re-detect Intro & Credits", "Lock", "Adjust"]
@@ -1501,7 +1476,7 @@ class TestTooltipsAndFrames:
 
     def test_a_tooltip_open_during_a_re_render_is_removed(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspTimeline .insp-tl-title .info-icon").hover()
         tooltip = authed_page.locator(".tooltip")
         expect(tooltip).to_have_count(1)
@@ -1522,10 +1497,10 @@ class TestAdjustFrames:
 
     def test_a_failing_frame_read_says_why(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()
-        api = _api_with(_no_preview(file), item)
+        api = fx.api_with((_no_preview(file), item))
         api.frames_error = (500, {"error": "ffmpeg couldn't seek in this file"})
         fx.install(authed_page, api)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
         expect(authed_page.locator("[data-edge='intro-start'] .insp-frames")).to_have_text(
             "Couldn't read frames here: ffmpeg couldn't seek in this file"
@@ -1533,10 +1508,10 @@ class TestAdjustFrames:
 
     def test_a_busy_frame_read_is_asked_again(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()
-        api = _api_with(_no_preview(file), item)
+        api = fx.api_with((_no_preview(file), item))
         api.frames_busy = {162_000: 1}
         fx.install(authed_page, api)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
         first = authed_page.locator("[data-edge='intro-start'] .insp-frames")
         expect(first.locator(".insp-frame img")).to_have_count(8)
@@ -1553,7 +1528,7 @@ class TestSeasonExtras:
         self, authed_page: Page, app_url: str
     ) -> None:
         api = fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         expect(authed_page.locator("#inspTiles")).to_be_visible()
         assert api.season_requests == []
 
@@ -1569,7 +1544,7 @@ class TestSeasonExtras:
     def test_a_season_that_cant_be_read_says_why(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
         api.answers["season"] = (500, {"error": "Couldn't list the season folder"})
-        _open(authed_page, app_url, fx.EPISODE, view="season")
+        fx.open_file(authed_page, app_url, fx.EPISODE, view="season")
         season = authed_page.locator("#inspSeason")
         expect(season.locator(".insp-message-title")).to_have_text("Couldn't read this season")
         expect(season.locator(".insp-small")).to_have_text("Couldn't list the season folder")
@@ -1577,7 +1552,7 @@ class TestSeasonExtras:
     def test_a_refused_publish_says_why(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
         api.answers["publish"] = (409, {"error": "A season job is already queued"})
-        _open(authed_page, app_url, fx.EPISODE, view="season")
+        fx.open_file(authed_page, app_url, fx.EPISODE, view="season")
         publish = authed_page.locator("#inspPublishSeason")
         with authed_page.expect_response(lambda r: r.url.endswith("/api/markers/season/publish")):
             publish.click()
@@ -1592,7 +1567,7 @@ class TestSeasonExtras:
 @pytest.mark.e2e
 def test_compact_job_creation_refreshes_membership_once_without_per_file_reads(authed_page, app_url):
     file, item = fx.checked_episode()
-    api = _api_with(file, item)
+    api = fx.api_with((file, item))
     TestJobsSocket._open_with_socket(authed_page, app_url, api)
     payload = {
         "id": "large-audio",
