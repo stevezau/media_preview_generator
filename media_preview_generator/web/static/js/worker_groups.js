@@ -66,10 +66,11 @@
         return data.groups ? normalize(data) : data;
     }
 
-    let messageIsError = false;
+    // Set while the message shown is a failed reload's: the next successful one clears that, and nothing else.
+    let loadFailed = false;
 
     function message(text, error = false) {
-        messageIsError = error && !!text;
+        loadFailed = false;
         for (const id of ['workerGroupMessage', 'workerGroupLiveMessage']) {
             const el = document.getElementById(id);
             if (!el) continue;
@@ -1227,8 +1228,7 @@
             message(snapshot.warning || 'Worker groups saved.', !!snapshot.warning);
         } catch (error) {
             const text = error.conflict ? 'Groups changed elsewhere. Discard your draft to load the latest.' : error.message;
-            // After the reload: a successful load clears error messages.
-            if (error.conflict) { await load(); }
+            if (error.conflict) await load();
             message(text, true);
             failure = text;
             throw error;
@@ -1247,7 +1247,7 @@
                 // An open draft keeps its groups and revision: a newer revision must not authorize overwriting
                 // someone else's edit. Everything else is current.
                 snapshot = draft && snapshot ? { ...data, groups: snapshot.groups, revision: snapshot.revision } : data;
-                if (messageIsError) message('');
+                if (loadFailed) message('');
                 renderSettings(); renderDashboard(); refreshEditor();
                 if (requestedEditor && settings()) {
                     const id = requestedEditor; requestedEditor = null;
@@ -1265,6 +1265,7 @@
                     if (dashboard()) ensureDashboard();
                 }
                 message(error.message, true);
+                loadFailed = true;
             } finally { loading = null; }
         })();
         return loading;
