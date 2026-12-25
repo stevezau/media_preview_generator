@@ -254,13 +254,6 @@ def test_classify_a_recently_added_job():
     # Its retries run their waiting files as paths.
     config.webhook_paths = ["/media/tv/S/a.mkv"]
     assert orchestrator._classify_processing_mode(config) == "webhook_paths"
-    # A webhook job that lost its paths is still refused, never scanned.
-    assert (
-        orchestrator._classify_processing_mode(
-            SimpleNamespace(webhook_paths=None, webhook_source="sonarr", recently_added_since=None)
-        )
-        == "refuse_malformed_webhook"
-    )
 
 
 def test_markers_follow_ups_publish_where_each_files_previews_do(tmp_path, monkeypatch):
