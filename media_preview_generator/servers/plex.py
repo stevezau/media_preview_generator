@@ -278,19 +278,25 @@ def _synthesize_legacy_config(cfg: ServerConfig) -> SimpleNamespace:
     )
 
 
-class _PlexPref(NamedTuple):
-    """One server-wide Plex preference this app recommends a value for, and what Setup Health says about it."""
+class _PrefRow(NamedTuple):
+    """What a preference's Setup Health row shows, besides its label and value."""
 
-    flag: str
-    label: str
-    recommended: bool
-    rationale: str
     check_id: str
     docs_anchor: str
     tooltip: str
     explanation: str
     enable_body: str
     disable_body: str
+
+
+class _PlexPref(NamedTuple):
+    """One server-wide Plex preference this app recommends a value for."""
+
+    flag: str
+    label: str
+    recommended: bool
+    rationale: str
+    row: _PrefRow
 
 
 class PlexServer(MediaServer):
@@ -714,24 +720,26 @@ class PlexServer(MediaServer):
                 "With this off, Plex doesn't notice new files by itself. It only learns about them when this app "
                 "asks it to scan or the periodic scan runs."
             ),
-            check_id="fsevent_updates",
-            docs_anchor="fsevent-updates",
-            tooltip="Plex watches your library folders for changes",
-            explanation=(
-                "<p>Plex watches your library folders and notices added, removed and renamed files as they "
-                "happen.</p>"
-                "<p>Turn this on. With it off, Plex only learns about new files when this app asks it to scan "
-                "or the periodic scan runs, so new Sonarr and Radarr imports can stay invisible for a long "
-                "time.</p>"
-            ),
-            enable_body=(
-                "Plex will watch library folders and pick up new files as they arrive. This fixes most "
-                "cases of Plex not noticing a file."
-            ),
-            disable_body=(
-                "Plex will stop watching library folders. Files added by Sonarr, Radarr or rsync won't show "
-                "up in Plex until the periodic scan runs or this app asks Plex to scan. You can turn it back "
-                "on."
+            row=_PrefRow(
+                check_id="fsevent_updates",
+                docs_anchor="fsevent-updates",
+                tooltip="Plex watches your library folders for changes",
+                explanation=(
+                    "<p>Plex watches your library folders and notices added, removed and renamed files as they "
+                    "happen.</p>"
+                    "<p>Turn this on. With it off, Plex only learns about new files when this app asks it to scan "
+                    "or the periodic scan runs, so new Sonarr and Radarr imports can stay invisible for a long "
+                    "time.</p>"
+                ),
+                enable_body=(
+                    "Plex will watch library folders and pick up new files as they arrive. This fixes most "
+                    "cases of Plex not noticing a file."
+                ),
+                disable_body=(
+                    "Plex will stop watching library folders. Files added by Sonarr, Radarr or rsync won't show "
+                    "up in Plex until the periodic scan runs or this app asks Plex to scan. You can turn it back "
+                    "on."
+                ),
             ),
         ),
         _PlexPref(
@@ -742,21 +750,23 @@ class PlexServer(MediaServer):
                 "With this off, every new file triggers a scan of the whole library, which can take many minutes "
                 "for one new episode."
             ),
-            check_id="fsevent_partial",
-            docs_anchor="fsevent-partial",
-            tooltip="Scan only the folder that changed",
-            explanation=(
-                "<p>When Plex sees a change, it scans only the folder that changed instead of the whole "
-                "library.</p>"
-                "<p>Turn this on. A full scan of a large library takes many minutes, and with it off every "
-                "new file triggers one.</p>"
-            ),
-            enable_body=(
-                "Plex will scan only the folder that changed. This saves minutes per file on large libraries."
-            ),
-            disable_body=(
-                "Every change will trigger a full library scan. On large libraries this takes many minutes "
-                "per added file, and scans can pile up. You can turn it back on."
+            row=_PrefRow(
+                check_id="fsevent_partial",
+                docs_anchor="fsevent-partial",
+                tooltip="Scan only the folder that changed",
+                explanation=(
+                    "<p>When Plex sees a change, it scans only the folder that changed instead of the whole "
+                    "library.</p>"
+                    "<p>Turn this on. A full scan of a large library takes many minutes, and with it off every "
+                    "new file triggers one.</p>"
+                ),
+                enable_body=(
+                    "Plex will scan only the folder that changed. This saves minutes per file on large libraries."
+                ),
+                disable_body=(
+                    "Every change will trigger a full library scan. On large libraries this takes many minutes "
+                    "per added file, and scans can pile up. You can turn it back on."
+                ),
             ),
         ),
         _PlexPref(
@@ -767,22 +777,24 @@ class PlexServer(MediaServer):
                 "Catches files that Plex missed on network mounts or after a container restart. Plex's default "
                 "interval is fine."
             ),
-            check_id="scheduled_scan",
-            docs_anchor="scheduled-scan",
-            tooltip="Periodic library scan as a safety net",
-            explanation=(
-                "<p>Plex scans your libraries at a fixed interval, whether or not it saw any changes.</p>"
-                "<p>Turn this on. Network mounts (SMB, NFS) don't always report file changes, and a "
-                "container restart can lose events. The periodic scan catches whatever was missed.</p>"
-            ),
-            enable_body=(
-                "Plex will scan your libraries at its usual interval and catch anything the folder watcher "
-                "missed. Most useful on network mounts."
-            ),
-            disable_body=(
-                "Plex will stop scanning on a schedule. New files are found only through the folder watcher "
-                "or a manual scan. On network mounts, files can stay invisible for hours. You can turn it "
-                "back on."
+            row=_PrefRow(
+                check_id="scheduled_scan",
+                docs_anchor="scheduled-scan",
+                tooltip="Periodic library scan as a safety net",
+                explanation=(
+                    "<p>Plex scans your libraries at a fixed interval, whether or not it saw any changes.</p>"
+                    "<p>Turn this on. Network mounts (SMB, NFS) don't always report file changes, and a "
+                    "container restart can lose events. The periodic scan catches whatever was missed.</p>"
+                ),
+                enable_body=(
+                    "Plex will scan your libraries at its usual interval and catch anything the folder watcher "
+                    "missed. Most useful on network mounts."
+                ),
+                disable_body=(
+                    "Plex will stop scanning on a schedule. New files are found only through the folder watcher "
+                    "or a manual scan. On network mounts, files can stay invisible for hours. You can turn it "
+                    "back on."
+                ),
             ),
         ),
     )
@@ -868,7 +880,9 @@ class PlexServer(MediaServer):
     def _plex_flag_actions(pref: _PlexPref, current: Any) -> dict[str, Any]:
         """The ``actions`` blob for a preference row: turn it on, or off when it already is, each confirmed first."""
         name, value, body = (
-            ("disable", False, pref.disable_body) if _pref_bool(current) is True else ("enable", True, pref.enable_body)
+            ("disable", False, pref.row.disable_body)
+            if _pref_bool(current) is True
+            else ("enable", True, pref.row.enable_body)
         )
         return {
             name: {
@@ -1029,11 +1043,11 @@ class PlexServer(MediaServer):
                 row_ok = _pref_bool(current) is pref.recommended
                 checks.append(
                     {
-                        "id": pref.check_id,
+                        "id": pref.row.check_id,
                         "label": pref.label,
-                        "docs_anchor": pref.docs_anchor,
-                        "tooltip": pref.tooltip,
-                        "explanation": pref.explanation,
+                        "docs_anchor": pref.row.docs_anchor,
+                        "tooltip": pref.row.tooltip,
+                        "explanation": pref.row.explanation,
                         "ok": row_ok,
                         "severity": "recommended",
                         "current": current,
