@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from urllib.parse import parse_qs, quote, urlparse
 
 import pytest
@@ -379,8 +378,8 @@ def test_manifest_requested_paths_page_search_error_and_stale_response(creation_
     expect(rows).to_have_count(1)
     expect(rows.first.locator("code")).to_have_text(paths[-1])
     page.locator("#fileResultsSearch").fill("item-1000")
-    # Anchored: "1,001 requested paths" holds "1 requested paths" too, and the search runs 300 ms after typing.
-    expect(page.locator("#fileResultsCount")).to_have_text(re.compile(r"^1 requested paths"))
+    # With the "of": "1,001 requested paths" holds "1 requested paths" too, and the search runs 300 ms after typing.
+    expect(page.locator("#fileResultsCount")).to_contain_text("of 1 requested paths")
     expect(rows.first.locator("code")).to_have_text(paths[-1])
     # Stopped, so the pending job's own refresh can't redraw Try again away before it is clicked.
     page.evaluate("clearInterval(logsRefreshInterval)")
