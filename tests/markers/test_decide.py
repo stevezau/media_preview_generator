@@ -4945,6 +4945,32 @@ class TestOnlineTimesFromAnotherSpeed:
         expected_start = round(2_500_000 * self.FILM_ON_PAL) if "introdb" in decided_by else text_at
         assert the_marker(d).start_ms == expected_start
 
+    @pytest.mark.parametrize(
+        ("frame_rate", "reason"),
+        [
+            (25.0, "sources agree: credits_text, introdb; start from credit text"),
+            (29.97, "single source (credits_text); sources disagree: credits_text, introdb/theintrodb"),
+        ],
+    )
+    def test_a_roll_found_at_the_start_on_the_files_clock_agrees_with_the_online_answer(self, frame_rate, reason):
+        # IntroDB timed a film-rate release; on this 25 fps file the credits come 4.1 % sooner, where the frames
+        # found them.
+        duration_ms = 1_500_000
+        ctx = DecisionContext(
+            duration_ms, False, decide_module.APP_PUBLISH_WHEN, frozenset({T.CREDITS}),
+            ("credits_text", "introdb"), credits_window_ms=0, credits_scan_window_ms=450_000, frame_rate=frame_rate,
+        )  # fmt: skip
+        evidence = [
+            Candidate(T.CREDITS, 1_346_000, None, S.INTRODB),
+            Candidate(T.CREDITS, 1_291_000, None, S.CREDITS_TEXT),
+        ]
+        decision = decide(evidence, ctx, {})[T.CREDITS]
+        assert (decision.status, decision.markers[0].start_ms, decision.reason) == (
+            DecisionStatus.DECIDED,
+            1_291_000,
+            reason,
+        )
+
 
 class TestListingsMovedByTheSeason:
     """Below Deck: TheIntroDB times the titles on a release without the channel's logo, 10 s earlier than this file."""
