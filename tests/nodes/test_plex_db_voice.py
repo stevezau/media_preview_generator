@@ -26,6 +26,8 @@ from tests.markers.test_plex_db_publisher import _mountinfo
 from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
 from tests.voice.conftest import FILE, FIXTURES, _build, make_blob, query
 
+pytestmark = pytest.mark.usefixtures("plex_holds_the_database")
+
 MACHINE = "plex-a"
 VERSION = "1.43.6.11212-abc123"
 IDENTITY = {"machine_identifier": MACHINE, "pms_version": VERSION}
@@ -35,12 +37,6 @@ def _deadline() -> float:
     import time
 
     return time.monotonic() + 10
-
-
-@pytest.fixture(autouse=True)
-def plex_holds_the_database(monkeypatch):
-    """Stand in for Plex having both databases open through these paths (the role's lock proof)."""
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
 
 
 def _plex_folder(root: Path) -> Path:

@@ -37,3 +37,11 @@ def clean_node_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("NODE_TEMP_DIR", str(tmp_path / "node-tmp"))
     monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})
+
+
+@pytest.fixture
+def plex_holds_the_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stand in for Plex having its databases open through these very paths (the role's lock proof). Not autouse."""
+    from media_preview_generator.markers.publishers import plex_db
+
+    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)

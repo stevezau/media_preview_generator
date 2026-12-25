@@ -14,53 +14,17 @@ Matrix coverage per .claude/rules/testing.md:
 
 from __future__ import annotations
 
+from functools import partial
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.servers.base import ServerConfig, ServerType
-from media_preview_generator.servers.emby import EmbyServer
-from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.plex import PlexServer
+from tests.helpers.media_servers import emby_server, jellyfin_server, plex_server
 
-
-def _plex() -> PlexServer:
-    return PlexServer(
-        ServerConfig(
-            id="plex-1",
-            type=ServerType.PLEX,
-            name="Plex",
-            enabled=True,
-            url="http://plex:32400",
-            auth={"token": "t"},
-        )
-    )
-
-
-def _emby() -> EmbyServer:
-    return EmbyServer(
-        ServerConfig(
-            id="emby-1",
-            type=ServerType.EMBY,
-            name="EmbyTest",
-            enabled=True,
-            url="http://emby:8096",
-            auth={"method": "api_key", "api_key": "k", "user_id": "u"},
-        )
-    )
-
-
-def _jelly() -> JellyfinServer:
-    return JellyfinServer(
-        ServerConfig(
-            id="jelly-1",
-            type=ServerType.JELLYFIN,
-            name="JellyTest",
-            enabled=True,
-            url="http://jelly:8096",
-            auth={"method": "api_key", "api_key": "k"},
-        )
-    )
+_plex = partial(plex_server, name="Plex", token="t")
+_emby = partial(emby_server, name="EmbyTest", auth={"method": "api_key", "api_key": "k", "user_id": "u"})
+_jelly = partial(jellyfin_server, name="JellyTest", url="http://jelly:8096", auth={"method": "api_key", "api_key": "k"})
 
 
 # ---------------------------------------------------------------------------
