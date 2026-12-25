@@ -617,7 +617,8 @@ class TestGenerateImages:
         # The stall ends the cascade: no rerun without skip_frame on the same stuck mount
         (proc,) = ran.processes
         proc.kill.assert_called_once_with()
-        proc.wait.assert_called_once_with()
+        # Bounded: a process stuck on a dead mount must not hang the worker.
+        proc.wait.assert_called_once_with(timeout=5)
 
     def test_generate_images_gpu_nvidia(self, temp_dir, mock_config):
         """Test NVIDIA GPU arguments are added."""
