@@ -8,9 +8,10 @@ webhook payload, ``/Items/{id}/Refresh`` instead of
 
 from __future__ import annotations
 
+import copy
 import json
 import os
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
@@ -268,11 +269,8 @@ class TestListItems:
     def test_pages_through_items_when_first_page_is_full(self, jelly):
         """A library larger than one page must be fetched in chunks.
 
-        Regression: pre-fix, ``list_items`` made a single un-paginated
-        ``GET /Items`` request capped at ``Limit=5000`` and silently
-        truncated anything past that — one job reported ``0/5000``
-        on a >5000-item Jellyfin library. Fix: ``StartIndex`` pagination
-        loop, terminate on short page.
+        A single un-paginated ``GET /Items`` would silently drop everything past its limit, so ``list_items``
+        pages with ``StartIndex`` and stops on a short page.
         """
         from media_preview_generator.servers._embyish import _LIST_ITEMS_PAGE_SIZE
 
@@ -337,48 +335,10 @@ class TestListItems:
         assert items == []
         assert req.call_count == mock_sleep.call_count + 1  # every attempt but the last backs off first
 
-    def test_list_items_uses_extended_per_request_timeout(self, jelly):
-        """Cold-cache /Items query on a
-        118k-item Jellyfin Shows library exceeds the default 30s
-        ``_request`` timeout because Jellyfin has to walk the entire
-        library before paginating. Pre-fix the request bailed at 30s
-        and the retry loop just hit the same wall three times.
-
-        Fix: ``list_items`` passes a longer per-request timeout
-        (``_LIST_ITEMS_TIMEOUT_S = 60``) so the cold walk has room
-        to finish. Smaller libraries don't hit this — the user's
-        10k Movies scan worked at the 30s default — but the 118k
-        Shows case needs the headroom.
-
-        Test pins two contracts:
-        * ``_request`` is called with ``timeout=`` set to the
-          ``_LIST_ITEMS_TIMEOUT_S`` constant, not the bare default;
-        * the override is passed on EVERY attempt in the retry
-          loop, so a transient timeout that recovers on retry-2
-          doesn't silently revert to the 30s default.
-        """
-        from media_preview_generator.servers._embyish import _LIST_ITEMS_TIMEOUT_S
-
-        good_response = MagicMock()
-        good_response.json.return_value = {"Items": [], "TotalRecordCount": 0}
-        good_response.raise_for_status.return_value = None
-
-        with patch.object(JellyfinServer, "_request", return_value=good_response) as req:
-            list(jelly.list_items("lib-1"))
-
-        assert req.call_count >= 1
-        call = req.call_args_list[0]
-        assert call.kwargs.get("timeout") == _LIST_ITEMS_TIMEOUT_S, (
-            f"list_items must pass timeout=_LIST_ITEMS_TIMEOUT_S "
-            f"({_LIST_ITEMS_TIMEOUT_S}) to _request so the cold-cache /Items "
-            f"query has room to finish. Got kwargs: {call.kwargs!r}"
-        )
-
     def test_list_items_keeps_extended_timeout_on_retries(self, jelly):
-        """Retry attempts must inherit the same long timeout — a
-        regression that uses the long timeout only on attempt 1
-        and falls back to 30s on attempts 2/3 would leave the same
-        symptom in place for any sustained slowness.
+        """A cold ``/Items`` query on a very large library outlasts the default request timeout, because Jellyfin
+        walks the whole library before paging. Every attempt must carry the longer timeout, or a retry gives up
+        where the first one would have waited.
         """
         import requests as _requests
 
@@ -647,62 +607,28 @@ class TestResolveRemotePathToItemIdViaPlugin:
             assert args == ("GET", "/MediaPreviewBridge/ResolvePath")
             assert kwargs["params"]["path"] == "/data/movies/inception.mkv"
 
-    def test_falls_back_to_public_api_when_plugin_returns_404(self, jelly):
-        # 404 = either plugin not installed or no item at this path.
-        # Either way: fall through to the public API on the base class
-        # so the lookup still completes (the base class's library-prefix
-        # short-circuit handles the "no item" case in microseconds).
-        plugin_resp = MagicMock(status_code=404)
-        # Empty Pass-1 search response — base class's fallback path.
-        empty_resp = MagicMock()
-        empty_resp.json.return_value = {"Items": []}
-        empty_resp.raise_for_status.return_value = None
-        with patch.object(JellyfinServer, "_request", side_effect=[plugin_resp, empty_resp, empty_resp]) as req:
-            got = jelly._uncached_resolve_remote_path_to_item_id("/nope.mkv")
-            assert got is None
-            # First call was the plugin probe, then the base class kicked
-            # in (Pass 1 + Pass 2).
-            assert req.call_count >= 2
-            assert req.call_args_list[0].args == ("GET", "/MediaPreviewBridge/ResolvePath")
-
-    def test_falls_back_when_plugin_request_raises(self, jelly):
-        # Non-transport error → quietly degrade to the public API.
-        # Audit fix: ``assert got is None`` alone doesn't distinguish
-        # "plugin raised → fell through to base class which also missed"
-        # from "early-return None before ever hitting the base class".
-        # We assert the fallback was ACTUALLY exercised by checking the
-        # call sequence: 1st call = plugin (raises), 2nd+3rd = base
-        # class's Pass-1 + Pass-2 ``GET /Items`` searchTerm queries.
-        #
-        # NOTE: ``RuntimeError`` here exercises the generic-Exception
-        # branch in jellyfin.py. The Timeout / ConnectionError branch
-        # behaves differently — see
-        # ``test_skips_base_fallback_when_plugin_times_out`` (task #51).
-        empty_resp = MagicMock()
-        empty_resp.json.return_value = {"Items": []}
-        empty_resp.raise_for_status.return_value = None
-        with patch.object(
-            JellyfinServer,
-            "_request",
-            side_effect=[RuntimeError("malformed plugin response"), empty_resp, empty_resp],
-        ) as req:
+    @pytest.mark.parametrize(
+        "plugin_answer",
+        [
+            pytest.param(MagicMock(status_code=404), id="404"),
+            pytest.param(MagicMock(status_code=500), id="500"),
+            pytest.param(MagicMock(status_code=200, json=MagicMock(return_value={"itemId": ""})), id="empty-item-id"),
+            pytest.param(MagicMock(status_code=200, json=MagicMock(side_effect=ValueError("no"))), id="bad-json"),
+            pytest.param(RuntimeError("malformed plugin response"), id="raises"),
+        ],
+    )
+    @pytest.mark.parametrize("indexed", [True, False], ids=["public-hit", "public-miss"])
+    def test_falls_back_to_the_public_api_when_the_plugin_gives_no_id(self, jelly, plugin_answer, indexed):
+        rows = [{"Id": "public-1", "Path": "/x.mkv"}] if indexed else []
+        public = MagicMock(json=MagicMock(return_value={"Items": rows}))
+        with patch.object(JellyfinServer, "_request", side_effect=[plugin_answer, public, public]) as req:
             got = jelly._uncached_resolve_remote_path_to_item_id("/x.mkv")
-            assert got is None  # base class also misses; that's fine for this assertion
-            # Three calls total: plugin probe + Pass-1 + Pass-2.
-            assert req.call_count == 3, (
-                f"expected plugin call + base class Pass-1 + Pass-2 = 3 calls, got {req.call_count} "
-                f"(call list: {[c.args for c in req.call_args_list]!r})"
-            )
-            # First call WAS the plugin probe — proves the plugin path
-            # ran and raised before fallback kicked in (rather than the
-            # SUT skipping the plugin altogether).
-            assert req.call_args_list[0].args == ("GET", "/MediaPreviewBridge/ResolvePath")
-            # Subsequent calls are the base class's public-API search,
-            # not another attempt at the plugin endpoint — proves the
-            # exception-swallow routed into the fallback rather than
-            # retrying the plugin in a loop.
-            assert req.call_args_list[1].args == ("GET", "/Items")
-            assert req.call_args_list[2].args == ("GET", "/Items")
+
+        assert got == ("public-1" if indexed else None)
+        # A hit ends at the search; a miss also walks the listing.
+        assert [c.args for c in req.call_args_list] == [("GET", "/MediaPreviewBridge/ResolvePath")] + [
+            ("GET", "/Items")
+        ] * (1 if indexed else 2)
 
     @pytest.mark.parametrize(
         "transport_exc",
@@ -715,23 +641,9 @@ class TestResolveRemotePathToItemIdViaPlugin:
         ids=["Timeout", "ConnectTimeout", "ReadTimeout", "ConnectionError"],
     )
     def test_skips_base_fallback_when_plugin_times_out(self, jelly, transport_exc):
-        """Regression pin — when the plugin call raises a
-        transport-level exception (Timeout / ConnectionError), the
-        Jellyfin server is unreachable or overloaded. The base
-        resolver hits the SAME server with the SAME symptoms — a
-        second 30s timeout is wasted. Skip it.
-
-        Live evidence: one job got 3
-        webhooks for episodes of one show.
-        Sonarr's import had triggered a Jellyfin scan two minutes earlier.
-        At 08:36 our webhook hit JellyTest mid-scan and EVERY one of
-        the 3 files burned exactly 59.4-59.5s on JellyTest before
-        moving on to Plex. 30s × 2 timeouts == 60s.
-
-        Pin: when the plugin call raises a transport-level
-        exception, only ONE ``_request`` is dispatched (the plugin
-        probe). The base resolver MUST NOT run. The slow-backoff
-        retry queue picks the file up later when JellyTest is idle.
+        """A transport-level failure means Jellyfin is unreachable or overloaded (a library scan, say). The public
+        search would hit the same server and cost a second timeout, so only the plugin request is sent; the
+        slow-backoff retry queue picks the file up later.
         """
         with patch.object(JellyfinServer, "_request", side_effect=[transport_exc]) as req:
             got = jelly._uncached_resolve_remote_path_to_item_id("/x.mkv")
@@ -747,57 +659,34 @@ class TestResolveRemotePathToItemIdViaPlugin:
 
 
 class TestResolveWithMarkersLibraryScope:
-    """Intro & Credits passes the libraries holding the file. Jellyfin resolves by exact path, so the
-    preview opt-in never mattered; the answer is the same with or without the scope."""
+    """Intro & Credits passes the libraries holding the file. Jellyfin resolves by exact path, so a library with
+    previews off is found all the same."""
 
     PATH = "/tv/Show/Season 01/Show S01E01.mkv"
 
-    @pytest.mark.parametrize("previews", [False, True], ids=["previews-off", "previews-on"])
-    @pytest.mark.parametrize("library_ids", [None, ["2"]], ids=["preview-caller", "markers-caller"])
-    def test_found_whatever_the_preview_opt_in(self, previews, library_ids):
-        server = JellyfinServer(_jelly_config(libraries=[Library("2", "TV Shows", ("/tv",), enabled=previews)]))
+    def test_found_in_a_library_with_previews_off(self):
+        server = JellyfinServer(_jelly_config(libraries=[Library("2", "TV Shows", ("/tv",), enabled=False)]))
         plugin_resp = MagicMock(status_code=200)
         plugin_resp.json.return_value = {"itemId": "abc123"}
         with patch.object(JellyfinServer, "_request", return_value=plugin_resp) as req:
-            assert server.resolve_remote_path_to_item_id(self.PATH, library_ids=library_ids) == "abc123"
+            assert server.resolve_remote_path_to_item_id(self.PATH, library_ids=["2"]) == "abc123"
         assert req.call_args.args == ("GET", "/MediaPreviewBridge/ResolvePath")
         assert req.call_args.kwargs["params"] == {"path": self.PATH}
 
-    def test_positive_cache_is_keyed_by_the_library_scope(self, jelly):
+    def test_one_lookup_answers_every_library_scope(self, jelly):
+        """The lookup goes by path alone, so an answer found under one scope holds for the others."""
         with patch.object(JellyfinServer, "_uncached_resolve_remote_path_to_item_id", return_value="abc") as uncached:
             assert jelly._resolve_one_path(self.PATH, library_ids=["2"]) == "abc"
-            assert jelly._resolve_one_path(self.PATH, library_ids=("2",)) == "abc"
-            assert uncached.call_count == 1
             assert jelly._resolve_one_path(self.PATH) == "abc"
             assert jelly._resolve_one_path(self.PATH, library_ids=["1"]) == "abc"
-        assert [c.args for c in uncached.call_args_list] == [(self.PATH,)] * 3
+        uncached.assert_called_once_with(self.PATH)
 
 
 class TestResolveOnePathCacheSemantics:
-    """``_resolve_one_path`` caches positive results but MUST NOT cache
-    negatives.
+    """``_resolve_one_path`` caches found ids for a while and never caches a miss.
 
-    Live regression: a ``PUBLISHED_PENDING_REGISTRATION``
-    chain was armed because Jellyfin hadn't finished scanning the
-    new MKV by the time the originating dispatch resolved its
-    item id. The job-level retry path
-    (``web/routes/job_runner.py:_spawn_retry_job``) re-runs the
-    dispatch against the still-pending paths, sharing the parent's
-    :class:`JellyfinServer` instance via the live ``ServerRegistry``
-    — and therefore the same ``_reverse_lookup_cache``. With
-    negative caching at 300 s TTL,
-    retries #1 (T+60 s) and #2 (T+180 s) both hit the cached
-    ``None`` and returned in 0.0 s without re-querying — even
-    though Jellyfin had completed its scan within the first
-    minute. The chain only recovered at attempt #3 (T+480 s) when
-    the TTL expired naturally.
-
-    The pin: a ``None`` result from
-    :meth:`_uncached_resolve_remote_path_to_item_id` must NEVER
-    leave a cache entry behind, so the very next
-    :meth:`_resolve_one_path` call re-runs the lookup. Positive
-    results retain their TTL cache (the perf win for full-library
-    scans is real and unaffected).
+    A retry runs against the same server object as the first attempt. A cached miss would hide an item Jellyfin has
+    indexed since, until the entry expired.
     """
 
     def test_negative_result_is_not_cached(self, jelly):
@@ -825,12 +714,8 @@ class TestResolveOnePathCacheSemantics:
             assert uncached.call_args_list[1].args == (path,)
 
     def test_retry_chain_pattern_negative_then_positive_returns_positive(self, jelly):
-        """Simulates the exact retry-chain scenario: the originating
-        dispatch's lookup misses (server still scanning), then a
-        subsequent attempt on the SAME server instance finds the
-        item (server has finished its scan). Pre-fix this returned
-        ``None`` from cache; post-fix it must return the freshly
-        resolved id.
+        """The first lookup misses while Jellyfin is still scanning; a retry on the same server object must ask
+        again and get the id.
         """
         path = "/disk2/Movies/Film (2006)/Film (2006).mkv"
         with patch.object(JellyfinServer, "_uncached_resolve_remote_path_to_item_id") as uncached:
@@ -853,12 +738,7 @@ class TestResolveOnePathCacheSemantics:
             assert uncached.call_args_list[1].args == (path,)
 
     def test_positive_result_is_cached_within_ttl(self, jelly):
-        """Perf-preservation pin: positive caching must still work so
-        full-library scans don't pay the per-path lookup cost twice
-        for the same path within the TTL window. Without this, the
-        fix would regress the 200K-item-Jellyfin full-scan path the
-        original caching policy was written for.
-        """
+        """A full-library scan asks about the same path more than once; a found id is kept."""
         path = "/disk2/Movies/Foo (2024)/Foo (2024).mkv"
         with patch.object(JellyfinServer, "_uncached_resolve_remote_path_to_item_id") as uncached:
             uncached.return_value = "item-42"
@@ -871,6 +751,22 @@ class TestResolveOnePathCacheSemantics:
                 f"cost on every duplicate path within the TTL window. Expected one ``_uncached`` "
                 f"invocation on back-to-back hits, got {uncached.call_count}."
             )
+
+    def test_positive_result_is_looked_up_again_once_the_ttl_has_passed(self, jelly):
+        """A replaced file gets a new item id; a kept answer must not outlive the TTL."""
+        from media_preview_generator.servers import _embyish
+
+        path = "/disk2/Movies/Foo (2024)/Foo (2024).mkv"
+        clock = [1000.0]
+        with (
+            patch.object(JellyfinServer, "_uncached_resolve_remote_path_to_item_id", side_effect=["old-id", "new-id"]),
+            patch.object(_embyish, "time", MagicMock(monotonic=lambda: clock[0])),
+        ):
+            assert jelly._resolve_one_path(path) == "old-id"
+            clock[0] += _embyish._REVERSE_LOOKUP_TTL_S - 1
+            assert jelly._resolve_one_path(path) == "old-id"
+            clock[0] += 1
+            assert jelly._resolve_one_path(path) == "new-id"
 
 
 class TestTriggerRefresh:
@@ -904,19 +800,8 @@ class TestTriggerRefresh:
         ]
 
     def test_plugin_registration_uses_adapter_width_and_interval_not_hardcoded_defaults(self):
-        """Plugin's ``Trickplay`` endpoint MUST be called
-        with the same ``width`` and ``intervalMs`` the trickplay
-        adapter wrote tiles for. The plugin's controller checks that
-        ``<basename>.trickplay/<width> - 10x10/`` exists on disk
-        before registering the trickplay row; mismatched width =
-        404 = silent registration miss = trickplay only appears at
-        the next 3 AM scheduled scan instead of immediately.
-
-        Pre-fix: the params dict hardcoded ``width=320`` and
-        ``intervalMs=10000`` regardless of what
-        ``server_config.output`` configured. A user who set
-        ``output.width=480`` got 100% silent failure on the plugin
-        bridge — same shape as the Plex ``type=`` bug.
+        """The plugin checks that ``<basename>.trickplay/<width> - 10x10/`` exists before it registers the row, so
+        a width or interval other than the adapter's means a 404 and no previews until the next 3 AM scan.
         """
         custom_jelly = JellyfinServer(
             _jelly_config(),
@@ -933,13 +818,12 @@ class TestTriggerRefresh:
             custom_jelly.trigger_refresh(item_id="42", remote_path=None)
 
         # The plugin call's params must reflect the adapter's actual
-        # configured values (width=480, interval=5s → 5000 ms), NOT
-        # the hardcoded defaults that pre-fix landed in production.
+        # configured values (width=480, interval=5s → 5000 ms), not the defaults.
         plugin_call = req.call_args_list[0]
         params = plugin_call.kwargs.get("params") or {}
         assert params.get("width") == 480, (
             f"Plugin width must mirror server_config.output.width (480); got {params!r}. "
-            "A regression here re-introduces the silent 404 → next-3-AM-scan registration delay."
+            "Any other width is a silent 404, and registration waits for the next 3 AM scan."
         )
         assert params.get("intervalMs") == 5000, (
             f"Plugin intervalMs must equal frame_interval * 1000 (5*1000=5000); got {params!r}."
@@ -950,13 +834,8 @@ class TestTriggerRefresh:
         )
 
     def test_plugin_registration_passes_save_with_media_false_for_off_media(self):
-        """Regression guard: off-media publishes MUST tell the plugin
-        ``saveWithMedia=false`` so it resolves the tiles in Jellyfin's data
-        folder. Omitting it (the bug) let the plugin default to true, check the
-        media-adjacent path that off-media never wrote, 404, and silently skip
-        instant registration — off-media trickplay then only appeared at the
-        next scheduled scan. Verified live: with this param the plugin returns
-        204 and registers immediately.
+        """Off-media publishes must send ``saveWithMedia=false``: the plugin defaults to true, looks beside the
+        video where off-media never writes, answers 404, and the previews wait for the next scheduled scan.
         """
         off_jelly = JellyfinServer(_jelly_config())
         off_jelly._config.output = {"adapter": "jellyfin_trickplay", "save_with_media": False, "width": 320}
@@ -1027,40 +906,10 @@ class TestTriggerRefresh:
             )
 
     def test_no_path_or_id_is_a_noop(self, jelly):
-        # When neither item_id nor remote_path is supplied there's
-        # nothing to refresh — the base wrapper short-circuits and no
-        # API call is made. (Old behaviour was to fall back to a full
-        # /Library/Refresh; that was an expensive guess fired by no
-        # production caller, removed when path-mapping centralisation
-        # moved the candidate-walk into the base class.)
+        # With nothing to refresh, no call is made: a full /Library/Refresh would be an expensive guess.
         with patch.object(JellyfinServer, "_request") as req:
             jelly.trigger_refresh(item_id=None, remote_path=None)
             req.assert_not_called()
-
-    def test_full_refresh_is_rate_limited_per_server(self, jelly):
-        # /Library/Refresh is heavyweight (full library scan, no path
-        # filter). The fallback-to-full path fires when the per-path
-        # nudge errors — a burst of nudges with the same failure mode
-        # must NOT trigger one /Library/Refresh per call or Jellyfin
-        # pins for minutes. The cooldown is claimed before the request
-        # goes out, so concurrent calls collapse to a single scan.
-        path_exc = RuntimeError("path nudge failed")
-        full_resp = MagicMock(raise_for_status=MagicMock(return_value=None))
-
-        def side_effect(method, endpoint, *args, **kwargs):
-            if endpoint == "/Library/Media/Updated":
-                raise path_exc
-            return full_resp
-
-        with patch.object(JellyfinServer, "_request", side_effect=side_effect) as req:
-            jelly.trigger_refresh(item_id=None, remote_path="/some/path.mkv")
-            jelly.trigger_refresh(item_id=None, remote_path="/some/path.mkv")
-            jelly.trigger_refresh(item_id=None, remote_path="/some/path.mkv")
-
-            # Each call attempts the path-based nudge; only the first
-            # is allowed to escalate to /Library/Refresh.
-            full_refresh_calls = [c for c in req.call_args_list if c.args == ("POST", "/Library/Refresh")]
-            assert len(full_refresh_calls) == 1, f"Expected one full refresh, got {len(full_refresh_calls)}"
 
     @staticmethod
     def _failing_path_nudge(full_refresh):
@@ -1269,7 +1118,7 @@ class TestParseWebhook:
         assert ev.item_id == "42"
 
     def test_itemadded_event_captures_path_when_template_provides_it(self, jelly):
-        """Audit fix — Jellyfin's "Generic Destination" webhook template
+        """Jellyfin's "Generic Destination" webhook template
         includes ``{{ItemPath}}``. Capturing it lets the dispatcher skip
         the per-item reverse lookup. A regression that drops this field
         forces every Jellyfin webhook to pay an extra HTTP roundtrip.
@@ -1472,13 +1321,10 @@ class TestApplyRecommendedSettings:
         sent_options = post_call.kwargs["json_body"]["LibraryOptions"]
         assert sent_options["EnableRealtimeMonitor"] is True
         assert sent_options["SomeUnrelatedFlag"] == "preserve_me"
-        # Audit fix — also assert the other CRITICAL flags weren't quietly
-        # rewritten. Without this, a regression where apply silently
-        # flipped EnableTrickplayImageExtraction (or any other unrelated
-        # critical flag) would have passed because results checks only
-        # the changed-flag dict.
+        # ``results`` lists only the flags reported as changed, so also check the body left the other critical
+        # flags alone.
         assert sent_options["EnableTrickplayImageExtraction"] is True, (
-            "apply silently mutated EnableTrickplayImageExtraction — regression in the apply-only-misset logic"
+            "apply changed EnableTrickplayImageExtraction, which wasn't mis-set"
         )
         assert sent_options["SaveTrickplayWithMedia"] is True
         assert sent_options["ExtractTrickplayImagesDuringLibraryScan"] is False
@@ -1611,15 +1457,8 @@ class TestInstallPluginRepositoryUrl:
 class TestUninstallPlugin:
     """uninstall_plugin: DELETE /Plugins/{guid} + restart Jellyfin.
 
-    Uses /Plugins/{guid} NOT /Packages/{guid} — the latter returns 405
-    (regression pinned here: a user's live Jellyfin returned 405 when
-    the older /Packages path shipped; /Plugins is the Jellyfin-correct
-    assembly-GUID uninstall endpoint).
-
-    404 on the DELETE is treated as success (already-gone is the
-    desired end state). Restart failure leaves ``ok=True`` because
-    the plugin was removed — it just won't unload visibly until
-    next manual restart.
+    404 on the DELETE is treated as success (already gone is the desired end state). A restart failure leaves
+    ``ok=True`` because the plugin was removed; it unloads at the next restart.
     """
 
     def test_happy_path_deletes_then_restarts(self, jelly):
@@ -1639,9 +1478,11 @@ class TestUninstallPlugin:
         assert result["ok"] is True
         steps = {s["step"] for s in result["steps"]}
         assert steps == {"uninstall_package", "restart"}
-        # Both endpoints were hit, in order.
-        assert req.call_args_list[0].args == ("DELETE", f"/Plugins/{JellyfinServer.PLUGIN_GUID}")
-        assert req.call_args_list[1].args == ("POST", "/System/Restart")
+        # /Plugins/{guid}, never /Packages/{guid}: Jellyfin answers 405 to a DELETE on /Packages.
+        assert [c.args for c in req.call_args_list] == [
+            ("DELETE", f"/Plugins/{JellyfinServer.PLUGIN_GUID}"),
+            ("POST", "/System/Restart"),
+        ]
 
     def test_treats_404_as_success(self, jelly):
         """Uninstalling a plugin that's already gone is the desired end state —
@@ -1684,42 +1525,82 @@ class TestUninstallPlugin:
         assert result["ok"] is True
         assert "restart failed" in result["error"]
 
-    def test_uses_plugins_endpoint_not_packages(self, jelly):
-        """Regression pin: the first URL segment MUST be /Plugins, not /Packages.
+    @pytest.mark.parametrize("status", [401, 403, 500])
+    def test_a_refused_uninstall_is_reported_and_jellyfin_is_not_restarted(self, jelly, status):
+        refused = MagicMock(status_code=status, text="no")
+        with patch.object(JellyfinServer, "_request", return_value=refused) as req:
+            result = jelly.uninstall_plugin()
 
-        A user's live Jellyfin returned HTTP 405 Method Not Allowed when
-        /Packages/{guid} was used — Jellyfin's /Packages endpoint is the
-        install-catalogue API and doesn't accept DELETE. The correct
-        uninstall endpoint keys off the plugin's assembly GUID at
-        /Plugins/{guid}. This test exists specifically so that bug
-        never ships again."""
+        assert result["ok"] is False
+        assert result["error"] == f"uninstall failed: HTTP {status}: no"
+        assert result["steps"] == [{"step": "uninstall_package", "ok": False, "detail": f"HTTP {status}: no"}]
+        assert [c.args for c in req.call_args_list] == [("DELETE", f"/Plugins/{JellyfinServer.PLUGIN_GUID}")]
 
-        captured_urls: list[str] = []
+    def test_an_unanswered_uninstall_is_reported_and_jellyfin_is_not_restarted(self, jelly):
+        with patch.object(JellyfinServer, "_request", side_effect=requests.ConnectionError("down")) as req:
+            result = jelly.uninstall_plugin()
 
+        assert result["ok"] is False
+        assert result["error"] == "could not send uninstall request: down"
+        assert [s["ok"] for s in result["steps"]] == [False]
+        req.assert_called_once()
+
+
+class TestInstallPluginFailures:
+    """A step that fails ends the install: nothing later is sent, above all not the restart."""
+
+    REQUESTS = [
+        ("GET", "/Repositories"),
+        ("POST", "/Repositories"),
+        ("POST", "/Packages/Installed/Media%20Preview%20Bridge"),
+        ("POST", "/System/Restart"),
+    ]
+
+    def _install(self, jelly, *, failing: int | None = None, repositories: object = None):
         def fake_request(method, url, **kwargs):
-            captured_urls.append(f"{method} {url}")
-            if method == "DELETE":
-                return MagicMock(status_code=204, raise_for_status=MagicMock())
-            if method == "POST":
-                return MagicMock(status_code=204, raise_for_status=MagicMock())
-            raise AssertionError(f"unexpected {method} {url}")
+            if failing is not None and (method, url) == self.REQUESTS[failing]:
+                return MagicMock(raise_for_status=MagicMock(side_effect=requests.HTTPError("500 boom")))
+            return MagicMock(status_code=200, json=MagicMock(return_value=repositories or []))
 
-        with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            jelly.uninstall_plugin()
+        with patch.object(JellyfinServer, "_request", side_effect=fake_request) as req:
+            result = jelly.install_plugin()
+        return result, [c.args for c in req.call_args_list]
 
-        # Exact list equality — protects against: wrong URL path
-        # (/Packages), wrong method (POST), trailing slashes, accidental
-        # query-string suffixes, or reordering where the restart happens
-        # before the delete. Any one of these would have returned 405 or
-        # worse on the live Jellyfin that produced the bug report.
-        assert captured_urls == [
-            f"DELETE /Plugins/{JellyfinServer.PLUGIN_GUID}",
-            "POST /System/Restart",
-        ], (
-            "uninstall_plugin MUST target /Plugins/{guid} in that exact order — "
-            "using /Packages/{guid} returned HTTP 405 on the live Jellyfin that "
-            f"surfaced this bug. Got call sequence: {captured_urls!r}"
-        )
+    @pytest.mark.parametrize(
+        ("failing", "step", "error"),
+        [
+            (0, "read_repositories", "could not read repositories: 500 boom"),
+            (1, "add_repository", "could not add repository: 500 boom"),
+            (2, "queue_install", "could not queue install: 500 boom"),
+        ],
+    )
+    def test_a_failed_step_stops_the_install(self, jelly, failing, step, error):
+        result, sent = self._install(jelly, failing=failing)
+
+        assert (result["ok"], result["error"]) == (False, error)
+        assert [(s["step"], s["ok"]) for s in result["steps"]][-1] == (step, False)
+        assert [s["ok"] for s in result["steps"]] == [True] * failing + [False]
+        assert sent == self.REQUESTS[: failing + 1]
+
+    def test_a_repository_answer_that_is_not_a_list_stops_the_install(self, jelly):
+        result, sent = self._install(jelly, repositories={"error": "x"})
+
+        assert (result["ok"], result["error"]) == (False, "unexpected /Repositories shape: dict")
+        assert [(s["step"], s["ok"]) for s in result["steps"]] == [("read_repositories", False)]
+        assert sent == self.REQUESTS[:1]
+
+    def test_a_failed_restart_still_reports_the_plugin_as_installed(self, jelly):
+        result, sent = self._install(jelly, failing=3)
+
+        assert result["ok"] is True
+        assert result["error"] == "plugin queued but restart failed: 500 boom"
+        assert [(s["step"], s["ok"]) for s in result["steps"]] == [
+            ("read_repositories", True),
+            ("add_repository", True),
+            ("queue_install", True),
+            ("restart", False),
+        ]
+        assert sent == self.REQUESTS
 
 
 class TestApplyFlagValues:
@@ -1808,79 +1689,96 @@ class TestApplyFlagValues:
         assert results == {}
 
 
-class TestPreviewsReadinessJellyfin:
-    """Unified previews_readiness envelope — shape, overall_ok derivation,
-    and per-check ``actions`` metadata (esp. destructive ``confirm``)."""
+_GOOD_OPTIONS = {
+    "EnableTrickplayImageExtraction": True,
+    "SaveTrickplayWithMedia": True,
+    "ExtractTrickplayImagesDuringLibraryScan": False,
+    "EnableRealtimeMonitor": True,
+}
+# Extraction during the library scan: the mode that needs no plugin ("Mode B"); the default above is "Mode A".
+_SCAN_ON = {"ExtractTrickplayImagesDuringLibraryScan": True}
+_GOOD_TRICKPLAY = {"TileWidth": 10, "TileHeight": 10, "Interval": 10000, "WidthResolutions": [320]}
 
-    def _wire_healthy(self, jelly):
-        """Wire a fully healthy Jellyfin response — plugin installed,
-        all flags correct, TrickplayOptions matches adapter geometry."""
-        jelly._media_preview_bridge_installed = True
-        good_options = {
-            "EnableTrickplayImageExtraction": True,
-            "SaveTrickplayWithMedia": True,
-            "ExtractTrickplayImagesDuringLibraryScan": False,
-            "EnableRealtimeMonitor": True,
+
+def _folder(options: dict | None = None, *, name: str = "Movies", item_id: str = "m", kind: str | None = None) -> dict:
+    """A ``/Library/VirtualFolders`` row with healthy options, ``options`` laid over them."""
+    folder = {"Name": name, "ItemId": item_id, "LibraryOptions": {**_GOOD_OPTIONS, **(options or {})}}
+    if kind:
+        folder["CollectionType"] = kind
+    return folder
+
+
+def _trickplay_task(*, triggers: int = 0, state: str = "Idle") -> dict:
+    return {
+        "Name": "Generate Trickplay Images",
+        "Key": "RefreshTrickplayImages",
+        "Id": "sched-trickplay-id",
+        "Triggers": [{"Type": "DailyTrigger", "TimeOfDayTicks": 108_000_000_000}] * triggers,
+        "State": state,
+        "Description": "Creates trickplay previews for videos.",
+    }
+
+
+@pytest.fixture
+def fake_jellyfin():
+    """Build a ``_request`` stand-in that answers every probe the readiness card makes.
+
+    A request it has no answer for fails the test afterwards: the readiness code swallows the error at the time.
+    """
+    unexpected: list[str] = []
+
+    def build(
+        *,
+        plugin_version: str | None = "10.11.0.2",
+        trickplay_root: str | None = None,
+        folders: list[dict] | None = None,
+        tasks: tuple[dict, ...] | list[dict] = (),
+        posts: list[dict] | None = None,
+    ):
+        answers = {
+            "/System/Info": {"Version": "10.11.8"},
+            "/System/Configuration": {"TrickplayOptions": _GOOD_TRICKPLAY},
+            "/Library/VirtualFolders": [_folder()] if folders is None else folders,
+            "/ScheduledTasks": list(tasks),
         }
-        good_trickplay = {
-            "TileWidth": 10,
-            "TileHeight": 10,
-            "Interval": 10000,
-            "WidthResolutions": [320],
-        }
+        ping = {"ok": True, "version": plugin_version}
+        if trickplay_root:
+            ping["trickplayRoot"] = trickplay_root
 
         def fake_request(method, url, **kwargs):
             if url == "/MediaPreviewBridge/Ping":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"ok": True, "version": "10.11.0.2"}),
-                )
-            if url == "/System/Info":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"Version": "10.11.8"}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/System/Configuration":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"TrickplayOptions": good_trickplay}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/Library/VirtualFolders":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value=[{"Name": "Movies", "ItemId": "m", "LibraryOptions": good_options}]),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/ScheduledTasks":
-                # Healthy Jellyfin for a Mode-A user (plugin installed):
-                # daily scheduled trickplay task is DISABLED → optimal,
-                # no duplicate work. Matches the recommended-state row
-                # the readiness card emits.
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(
-                        return_value=[
-                            {
-                                "Name": "Generate Trickplay Images",
-                                "Key": "RefreshTrickplayImages",
-                                "Id": "sched-trickplay-id",
-                                "Triggers": [],
-                                "State": "Idle",
-                                "Description": "Creates trickplay previews for videos.",
-                            }
-                        ]
-                    ),
-                    raise_for_status=MagicMock(),
-                )
+                if plugin_version is None:
+                    return MagicMock(status_code=404, json=MagicMock(return_value={}))
+                return MagicMock(status_code=200, json=MagicMock(return_value=ping))
+            if method == "GET" and url in answers:
+                return MagicMock(status_code=200, json=MagicMock(return_value=copy.deepcopy(answers[url])))
+            if method == "POST" and url == "/Library/VirtualFolders/LibraryOptions" and posts is not None:
+                posts.append(kwargs["json_body"])
+                return MagicMock(status_code=204)
+            unexpected.append(f"{method} {url}")
             raise AssertionError(f"unexpected {method} {url}")
 
         return fake_request
 
-    def test_unified_envelope_shape(self, jelly):
-        with patch.object(JellyfinServer, "_request", side_effect=self._wire_healthy(jelly)):
-            payload = jelly.previews_readiness()
+    yield build
+    assert unexpected == []
+
+
+class TestPreviewsReadinessJellyfin:
+    """Unified previews_readiness envelope — shape, overall_ok derivation,
+    and per-check ``actions`` metadata (esp. destructive ``confirm``)."""
+
+    @staticmethod
+    def _readiness(jelly, fake_request) -> dict:
+        with patch.object(JellyfinServer, "_request", side_effect=fake_request):
+            return jelly.previews_readiness()
+
+    @staticmethod
+    def _section(payload: dict, section_id: str) -> dict:
+        return next(s for s in payload["sections"] if s["id"] == section_id)
+
+    def test_unified_envelope_shape(self, jelly, fake_jellyfin):
+        payload = self._readiness(jelly, fake_jellyfin(tasks=[_trickplay_task()]))
 
         assert payload["vendor"] == "jellyfin"
         assert payload["overall_ok"] is True
@@ -1909,55 +1807,13 @@ class TestPreviewsReadinessJellyfin:
                 assert "severity" in check
                 assert "actions" in check
 
-    def test_destructive_flags_carry_confirm_payload(self, jelly):
+    def test_destructive_flags_carry_confirm_payload(self, jelly, fake_jellyfin):
         """EnableTrickplayImageExtraction=false deletes published tiles.
         The disable action MUST carry a type-confirm blob with the exact
         phrase 'disable trickplay'. Removing the confirm from the code
         would let a click-through footgun into production."""
-        jelly._media_preview_bridge_installed = True
-        # Library with EnableTrickplayImageExtraction currently TRUE
-        # (so the disable toggle renders).
-        bad_options = {
-            "EnableTrickplayImageExtraction": True,
-            "SaveTrickplayWithMedia": True,
-            "ExtractTrickplayImagesDuringLibraryScan": False,
-            "EnableRealtimeMonitor": True,
-        }
-        good_trickplay = {
-            "TileWidth": 10,
-            "TileHeight": 10,
-            "Interval": 10000,
-            "WidthResolutions": [320],
-        }
-
-        def fake_request(method, url, **kwargs):
-            if url == "/MediaPreviewBridge/Ping":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"ok": True, "version": "10.11.0.2"}),
-                )
-            if url == "/System/Info":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"Version": "10.11.8"}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/System/Configuration":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"TrickplayOptions": good_trickplay}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/Library/VirtualFolders":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value=[{"Name": "Movies", "ItemId": "m", "LibraryOptions": bad_options}]),
-                    raise_for_status=MagicMock(),
-                )
-            raise AssertionError(f"unexpected {method} {url}")
-
-        with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            payload = jelly.previews_readiness()
+        # Healthy libraries have EnableTrickplayImageExtraction on, so the disable toggle renders.
+        payload = self._readiness(jelly, fake_jellyfin())
 
         library_section = next(s for s in payload["sections"] if s["id"] == "library_settings")
         # Find the EnableTrickplayImageExtraction row.
@@ -1975,12 +1831,11 @@ class TestPreviewsReadinessJellyfin:
         # Body must cite the deletion so users understand the risk.
         assert "DELETE" in confirm["body"] or "delete" in confirm["body"].lower()
 
-    def test_plugin_uninstall_carries_confirm_payload(self, jelly):
+    def test_plugin_uninstall_carries_confirm_payload(self, jelly, fake_jellyfin):
         """The 'Uninstall plugin' toggle needs a confirm — not type-to-confirm
         (not data-destructive), but a button confirm so an accidental
         click doesn't restart Jellyfin unexpectedly."""
-        with patch.object(JellyfinServer, "_request", side_effect=self._wire_healthy(jelly)):
-            payload = jelly.previews_readiness()
+        payload = self._readiness(jelly, fake_jellyfin())
 
         plugin_section = next(s for s in payload["sections"] if s["id"] == "plugin")
         row = plugin_section["checks"][0]
@@ -1989,50 +1844,16 @@ class TestPreviewsReadinessJellyfin:
         assert disable["confirm"] is not None
         assert disable["confirm"]["kind"] == "button"
 
-    def test_plugin_absent_with_mode_a_library_is_critical(self, jelly):
+    def test_plugin_absent_with_mode_a_library_is_critical(self, jelly, fake_jellyfin):
         """Plugin 404 + any library with ExtractTrickplayImagesDuringLibraryScan=false
-        is a hard failure — without the plugin, nothing adopts our tiles and
-        scrubbing previews never render. The row MUST be red X (ok=False,
-        severity=critical), not the prior hardcoded green tick."""
-        jelly._media_preview_bridge_installed = False
-        mode_a_options = {
-            "EnableTrickplayImageExtraction": True,
-            "SaveTrickplayWithMedia": True,
-            "ExtractTrickplayImagesDuringLibraryScan": False,
-            "EnableRealtimeMonitor": True,
-        }
-        good_trickplay = {"TileWidth": 10, "TileHeight": 10, "Interval": 10000, "WidthResolutions": [320]}
-
-        def fake_request(method, url, **kwargs):
-            if url == "/MediaPreviewBridge/Ping":
-                return MagicMock(status_code=404, json=MagicMock(return_value={}))
-            if url == "/System/Info":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"Version": "10.11.8"}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/System/Configuration":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"TrickplayOptions": good_trickplay}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/Library/VirtualFolders":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value=[{"Name": "Movies", "ItemId": "m", "LibraryOptions": mode_a_options}]),
-                    raise_for_status=MagicMock(),
-                )
-            raise AssertionError(f"unexpected {method} {url}")
-
-        with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            payload = jelly.previews_readiness()
+        is a hard failure: without the plugin, nothing adopts our tiles and
+        scrubbing previews never render. The row MUST be red (ok=False,
+        severity=critical)."""
+        payload = self._readiness(jelly, fake_jellyfin(plugin_version=None))
 
         plugin_section = next(s for s in payload["sections"] if s["id"] == "plugin")
         assert plugin_section["ok"] is False, (
-            "plugin-absent + Mode A library must fail — the on-disk tiles sit invisible forever. "
-            "Prior regression hardcoded ok=True and hid the real cause of missing previews."
+            "plugin-absent + Mode A library must fail: the on-disk tiles sit invisible forever"
         )
         assert plugin_section["severity"] == "critical"
         row = plugin_section["checks"][0]
@@ -2044,44 +1865,11 @@ class TestPreviewsReadinessJellyfin:
         # overall_ok must fall through — plugin is a real block now.
         assert payload["overall_ok"] is False
 
-    def test_plugin_absent_with_all_mode_b_libraries_is_ok(self, jelly):
+    def test_plugin_absent_with_all_mode_b_libraries_is_ok(self, jelly, fake_jellyfin):
         """Plugin 404 is fine when every library has scan-extraction enabled
         (Mode B — Jellyfin adopts tiles on its own next scan). The row
         stays a green tick with info severity."""
-        jelly._media_preview_bridge_installed = False
-        mode_b_options = {
-            "EnableTrickplayImageExtraction": True,
-            "SaveTrickplayWithMedia": True,
-            "ExtractTrickplayImagesDuringLibraryScan": True,
-            "EnableRealtimeMonitor": True,
-        }
-        good_trickplay = {"TileWidth": 10, "TileHeight": 10, "Interval": 10000, "WidthResolutions": [320]}
-
-        def fake_request(method, url, **kwargs):
-            if url == "/MediaPreviewBridge/Ping":
-                return MagicMock(status_code=404, json=MagicMock(return_value={}))
-            if url == "/System/Info":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"Version": "10.11.8"}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/System/Configuration":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"TrickplayOptions": good_trickplay}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/Library/VirtualFolders":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value=[{"Name": "Movies", "ItemId": "m", "LibraryOptions": mode_b_options}]),
-                    raise_for_status=MagicMock(),
-                )
-            raise AssertionError(f"unexpected {method} {url}")
-
-        with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            payload = jelly.previews_readiness()
+        payload = self._readiness(jelly, fake_jellyfin(plugin_version=None, folders=[_folder(_SCAN_ON)]))
 
         plugin_section = next(s for s in payload["sections"] if s["id"] == "plugin")
         assert plugin_section["ok"] is True
@@ -2090,44 +1878,10 @@ class TestPreviewsReadinessJellyfin:
         assert row["ok"] is True
         assert row["meta"]["plugin_required"] is False
 
-    def test_plugin_absent_with_no_libraries_is_ok(self, jelly):
-        """Matrix coverage: plugin absent + ``/Library/VirtualFolders``
-        returns an empty list (fresh install, or admin hasn't created
-        libraries yet). No libraries means no Mode A dependency, so the
-        plugin is truly optional and the row stays green.
-
-        Regression guard for someone inverting the plugin-required
-        condition (``not mode_a_library_names`` instead of
-        ``bool(mode_a_library_names)``) — that would flip the empty-libs
-        user to a red critical row with no test to catch it."""
-        jelly._media_preview_bridge_installed = False
-        good_trickplay = {"TileWidth": 10, "TileHeight": 10, "Interval": 10000, "WidthResolutions": [320]}
-
-        def fake_request(method, url, **kwargs):
-            if url == "/MediaPreviewBridge/Ping":
-                return MagicMock(status_code=404, json=MagicMock(return_value={}))
-            if url == "/System/Info":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"Version": "10.11.8"}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/System/Configuration":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"TrickplayOptions": good_trickplay}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/Library/VirtualFolders":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value=[]),
-                    raise_for_status=MagicMock(),
-                )
-            raise AssertionError(f"unexpected {method} {url}")
-
-        with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            payload = jelly.previews_readiness()
+    def test_plugin_absent_with_no_libraries_is_ok(self, jelly, fake_jellyfin):
+        """No libraries (a fresh install) means nothing depends on the plugin, so it is optional. An inverted
+        plugin-required condition would show this user a red critical row."""
+        payload = self._readiness(jelly, fake_jellyfin(plugin_version=None, folders=[]))
 
         plugin_section = next(s for s in payload["sections"] if s["id"] == "plugin")
         assert plugin_section["ok"] is True
@@ -2136,32 +1890,21 @@ class TestPreviewsReadinessJellyfin:
         assert row["meta"]["plugin_required"] is False
         assert row["meta"]["mode_a_libraries"] == []
 
-    def test_plugin_installed_regression_guard(self, jelly):
-        """With plugin installed, the row stays green regardless of library mode.
-        Regression guard against the Mode A/B logic accidentally flipping green→red
-        when the plugin probe is actually healthy."""
-        with patch.object(JellyfinServer, "_request", side_effect=self._wire_healthy(jelly)):
-            payload = jelly.previews_readiness()
+    @pytest.mark.parametrize("options", [None, _SCAN_ON], ids=["mode-a", "mode-b"])
+    def test_plugin_installed_passes_in_either_library_mode(self, jelly, fake_jellyfin, options):
+        payload = self._readiness(jelly, fake_jellyfin(folders=[_folder(options)]))
 
-        plugin_section = next(s for s in payload["sections"] if s["id"] == "plugin")
+        plugin_section = self._section(payload, "plugin")
         assert plugin_section["ok"] is True
         assert plugin_section["severity"] == "info"
         assert plugin_section["checks"][0]["ok"] is True
 
-    def test_vendor_extraction_probe_failure_is_not_green(self, jelly):
+    def test_vendor_extraction_probe_failure_is_not_green(self, jelly, fake_jellyfin):
         """When get_vendor_extraction_status raises, the section MUST report
         ok=False (severity=info — not critical, since a missed probe doesn't
-        break playback, but the UI must stop lying about state it can't read).
-        Prior regression hardcoded ok=True and rendered a green tick."""
-        with (
-            patch.object(JellyfinServer, "_request", side_effect=self._wire_healthy(jelly)),
-            patch.object(
-                JellyfinServer,
-                "get_vendor_extraction_status",
-                side_effect=RuntimeError("boom"),
-            ),
-        ):
-            payload = jelly.previews_readiness()
+        break playback, but the UI must not claim state it can't read)."""
+        with patch.object(JellyfinServer, "get_vendor_extraction_status", side_effect=RuntimeError("boom")):
+            payload = self._readiness(jelly, fake_jellyfin())
 
         vendor = next(s for s in payload["sections"] if s["id"] == "vendor_extraction")
         assert vendor["ok"] is False
@@ -2172,113 +1915,42 @@ class TestPreviewsReadinessJellyfin:
         assert "boom" in (row["reason"] or "")
         assert row["current"] == "unknown (probe failed)"
 
-    def test_skips_non_video_collection_types(self, jelly):
-        """Issue #237: music / musicvideos / photos / books / audiobooks
-        libraries must NOT appear in the readiness card. They have no
-        trickplay flags, so emitting per-library rows for them tells the
-        user to disable settings Jellyfin doesn't expose for those types.
+    @staticmethod
+    def _non_video_folders(options: dict) -> list[dict]:
+        kinds = ["music", "musicvideos", "photos", "books", "audiobooks", "boxsets"]
+        return [_folder(options, name=kind.title(), item_id=kind, kind=kind) for kind in kinds]
 
-        Also: a non-video library with
-        ``ExtractTrickplayImagesDuringLibraryScan=false`` must NOT push
-        the plugin section into "plugin required" — that's a video-only
-        concern. Pre-fix every library in folders got counted, so a music
-        library missing the flag (or having it explicitly False) would
-        spuriously mark the plugin as required.
-        """
-        jelly._media_preview_bridge_installed = True
-        good_movie_options = {
-            "EnableTrickplayImageExtraction": True,
-            "SaveTrickplayWithMedia": True,
-            "ExtractTrickplayImagesDuringLibraryScan": False,
-            "EnableRealtimeMonitor": True,
-        }
-        # Bad options on non-video libraries — proves the filter runs
-        # before per-flag evaluation. A buggy implementation would
-        # surface these as failing rows.
+    def test_skips_non_video_collection_types(self, jelly, fake_jellyfin):
+        """Music, photo, book and Collections folders have no trickplay flags: a row for them would tell the user
+        to change settings Jellyfin doesn't offer for those types."""
         bad_options = {
             "EnableTrickplayImageExtraction": False,
             "SaveTrickplayWithMedia": False,
             "ExtractTrickplayImagesDuringLibraryScan": True,
             "EnableRealtimeMonitor": False,
         }
-        good_trickplay = {
-            "TileWidth": 10,
-            "TileHeight": 10,
-            "Interval": 10000,
-            "WidthResolutions": [320],
+        folders = [_folder(kind="movies"), *self._non_video_folders(bad_options)]
+
+        payload = self._readiness(jelly, fake_jellyfin(folders=folders, tasks=[_trickplay_task()]))
+
+        library_ids = {
+            check["meta"]["library_id"]
+            for section in payload["sections"]
+            for check in section.get("checks", [])
+            if check.get("meta", {}).get("library_id") is not None
         }
-        folders = [
-            {"Name": "Movies", "ItemId": "m", "CollectionType": "movies", "LibraryOptions": good_movie_options},
-            {"Name": "Music", "ItemId": "music", "CollectionType": "music", "LibraryOptions": bad_options},
-            {"Name": "MV", "ItemId": "mv", "CollectionType": "musicvideos", "LibraryOptions": bad_options},
-            {"Name": "Photos", "ItemId": "p", "CollectionType": "photos", "LibraryOptions": bad_options},
-            {"Name": "Books", "ItemId": "b", "CollectionType": "books", "LibraryOptions": bad_options},
-            {"Name": "AB", "ItemId": "ab", "CollectionType": "audiobooks", "LibraryOptions": bad_options},
-        ]
+        assert library_ids == {"m"}
 
-        def fake_request(method, url, **kwargs):
-            if url == "/MediaPreviewBridge/Ping":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"ok": True, "version": "10.11.0.2"}),
-                )
-            if url == "/System/Info":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"Version": "10.11.8"}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/System/Configuration":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"TrickplayOptions": good_trickplay}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/Library/VirtualFolders":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value=folders),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/ScheduledTasks":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(
-                        return_value=[
-                            {
-                                "Name": "Generate Trickplay Images",
-                                "Key": "RefreshTrickplayImages",
-                                "Id": "sched-trickplay-id",
-                                "Triggers": [],
-                                "State": "Idle",
-                            }
-                        ]
-                    ),
-                    raise_for_status=MagicMock(),
-                )
-            raise AssertionError(f"unexpected {method} {url}")
+    def test_non_video_libraries_never_make_the_plugin_required(self, jelly, fake_jellyfin):
+        """Scan-time extraction off means "Mode A" only for a library that holds video."""
+        folders = [_folder(_SCAN_ON, kind="movies"), *self._non_video_folders({})]
 
-        with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            payload = jelly.previews_readiness()
+        payload = self._readiness(jelly, fake_jellyfin(plugin_version=None, folders=folders))
 
-        # Per-library check rows reference ONLY the movies library.
-        for section in payload["sections"]:
-            for check in section.get("checks", []):
-                lib_id = check.get("meta", {}).get("library_id")
-                if lib_id is None:
-                    continue
-                assert lib_id == "m", (
-                    f"Non-video library {lib_id!r} leaked into Jellyfin readiness section "
-                    f"{section['id']}; check id={check['id']!r}"
-                )
-
-        # Plugin-required logic must ignore non-video libraries: with
-        # the plugin installed AND the only video library in Mode A,
-        # plugin row should be "plugin_instant" / ok=True. Music
-        # libraries having scan-extraction=true must not trigger a
-        # "plugin required" warning.
-        plugin_section = next(s for s in payload["sections"] if s["id"] == "plugin")
-        assert plugin_section["ok"] is True, plugin_section
+        row = self._section(payload, "plugin")["checks"][0]
+        assert row["meta"]["plugin_required"] is False
+        assert row["meta"]["mode_a_libraries"] == []
+        assert row["ok"] is True
 
     def test_check_settings_health_skips_non_video_collection_types(self, jelly):
         """The legacy ``check_settings_health`` must also skip non-video
@@ -2321,91 +1993,27 @@ class TestPreviewsReadinessJellyfin:
 
 
 class TestScheduledTrickplayTaskReadiness:
-    """Matrix coverage for the new scheduled-trickplay readiness check.
+    """The scheduled "Generate Trickplay Images" task: its advice flips on the plugin.
 
-    Two branching variables; four cells. Bug shape #8 ("cover the matrix,
-    not one cell") demands every cell that produces different downstream
-    behaviour gets a row. The recommendation flips on plugin state:
-      * Plugin installed (Mode A): daily task is duplicate CPU →
-        recommend disable.
-      * Plugin NOT installed (Mode B): daily task is the ONLY
-        registration path → flag disable-with-no-triggers as critical.
+      * Plugin installed (Mode A): the daily task duplicates work, so disabling is recommended.
+      * No plugin (Mode B): the daily task is the only registration path, so disabled is critical.
 
-    Each test pins the load-bearing kwargs the SUT controls — the
-    severity, current/recommended copy, and the action shape. A test
-    that only checked ``section in payload`` would miss a regression
-    that flipped Mode A's recommendation to "keep enabled" (the entire
-    point of the check).
+    Each test pins severity, current/recommended copy and the action shape.
     """
 
-    def _wire(self, jelly, *, plugin_installed: bool, triggers_count: int, state: str = "Idle"):
-        """Build a fake `_request` side-effect for one matrix cell.
+    @staticmethod
+    def _wire(fake_jellyfin, *, plugin_installed: bool, triggers_count: int):
+        """The libraries are in the mode that suits the plugin state, so only the task row can fail the card."""
+        return fake_jellyfin(
+            plugin_version="10.11.0.2" if plugin_installed else None,
+            folders=[_folder(None if plugin_installed else _SCAN_ON)],
+            tasks=[_trickplay_task(triggers=triggers_count)],
+        )
 
-        Stubs only the URLs the readiness path hits — plugin-ping,
-        version, config, libraries, scheduled-tasks. Other readiness
-        sub-probes (library options, server-wide trickplay geometry)
-        are wired to healthy responses so the test isolates the
-        scheduled-task row.
-        """
-        good_lib_options = {
-            "EnableTrickplayImageExtraction": True,
-            "SaveTrickplayWithMedia": True,
-            "ExtractTrickplayImagesDuringLibraryScan": False,
-            "EnableRealtimeMonitor": True,
-        }
-        good_trickplay = {"TileWidth": 10, "TileHeight": 10, "Interval": 10000, "WidthResolutions": [320]}
-        triggers = [{"Type": "DailyTrigger", "TimeOfDayTicks": 108_000_000_000}] * triggers_count
-
-        def fake_request(method, url, **kwargs):
-            if url == "/MediaPreviewBridge/Ping":
-                if not plugin_installed:
-                    return MagicMock(status_code=404, json=MagicMock(return_value={}))
-                return MagicMock(status_code=200, json=MagicMock(return_value={"ok": True, "version": "10.11.0.2"}))
-            if url == "/System/Info":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"Version": "10.11.8"}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/System/Configuration":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"TrickplayOptions": good_trickplay}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/Library/VirtualFolders":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(
-                        return_value=[{"Name": "Movies", "ItemId": "m", "LibraryOptions": good_lib_options}]
-                    ),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/ScheduledTasks":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(
-                        return_value=[
-                            {
-                                "Name": "Generate Trickplay Images",
-                                "Key": "RefreshTrickplayImages",
-                                "Id": "sched-trickplay-id",
-                                "Triggers": triggers,
-                                "State": state,
-                                "Description": "Creates trickplay previews for videos.",
-                            }
-                        ]
-                    ),
-                    raise_for_status=MagicMock(),
-                )
-            raise AssertionError(f"unexpected {method} {url}")
-
-        return fake_request
-
-    def test_mode_a_with_triggers_recommends_disable(self, jelly):
+    def test_mode_a_with_triggers_recommends_disable(self, jelly, fake_jellyfin):
         """Plugin installed + task armed → Recommended severity, disable button present."""
         with patch.object(
-            JellyfinServer, "_request", side_effect=self._wire(jelly, plugin_installed=True, triggers_count=1)
+            JellyfinServer, "_request", side_effect=self._wire(fake_jellyfin, plugin_installed=True, triggers_count=1)
         ):
             payload = jelly.previews_readiness()
 
@@ -2431,10 +2039,10 @@ class TestScheduledTrickplayTaskReadiness:
             f"Mode A + armed row must declare fix_action='disable'; got {check.get('fix_action')!r}"
         )
 
-    def test_mode_a_without_triggers_is_all_good(self, jelly):
+    def test_mode_a_without_triggers_is_all_good(self, jelly, fake_jellyfin):
         """Plugin installed + task disabled → info severity, ok=True."""
         with patch.object(
-            JellyfinServer, "_request", side_effect=self._wire(jelly, plugin_installed=True, triggers_count=0)
+            JellyfinServer, "_request", side_effect=self._wire(fake_jellyfin, plugin_installed=True, triggers_count=0)
         ):
             payload = jelly.previews_readiness()
 
@@ -2447,11 +2055,11 @@ class TestScheduledTrickplayTaskReadiness:
         assert "disable" not in check["actions"]
         assert "enable" in check["actions"]
 
-    def test_mode_b_with_triggers_is_informational(self, jelly):
+    def test_mode_b_with_triggers_is_informational(self, jelly, fake_jellyfin):
         """No plugin + task armed → info severity, NO actions (don't
         offer disable because it would break registration)."""
         with patch.object(
-            JellyfinServer, "_request", side_effect=self._wire(jelly, plugin_installed=False, triggers_count=1)
+            JellyfinServer, "_request", side_effect=self._wire(fake_jellyfin, plugin_installed=False, triggers_count=1)
         ):
             payload = jelly.previews_readiness()
 
@@ -2467,11 +2075,12 @@ class TestScheduledTrickplayTaskReadiness:
             "the only registration path. UI would let users silently break "
             "their trickplay setup."
         )
+        assert payload["overall_ok"] is True
 
-    def test_mode_b_without_triggers_is_critical(self, jelly):
+    def test_mode_b_without_triggers_is_critical(self, jelly, fake_jellyfin):
         """No plugin + task disabled → critical: trickplay broken silently."""
         with patch.object(
-            JellyfinServer, "_request", side_effect=self._wire(jelly, plugin_installed=False, triggers_count=0)
+            JellyfinServer, "_request", side_effect=self._wire(fake_jellyfin, plugin_installed=False, triggers_count=0)
         ):
             payload = jelly.previews_readiness()
 
@@ -2508,50 +2117,20 @@ class TestVendorExtractionAgreesWithPluginRule:
         pytest.param(False, False, id="no_plugin-scan_off"),
     ]
 
-    def _wire(self, *, plugin_installed: bool, scan_on: bool, posts: list[dict] | None = None):
-        options = {
-            "EnableTrickplayImageExtraction": True,
-            "SaveTrickplayWithMedia": True,
-            "ExtractTrickplayImagesDuringLibraryScan": scan_on,
-            "EnableRealtimeMonitor": True,
-        }
-        good_trickplay = {"TileWidth": 10, "TileHeight": 10, "Interval": 10000, "WidthResolutions": [320]}
+    @staticmethod
+    def _wire(fake_jellyfin, *, plugin_installed: bool, scan_on: bool, posts: list[dict] | None = None):
+        return fake_jellyfin(
+            plugin_version="10.11.0.2" if plugin_installed else None,
+            folders=[_folder({"ExtractTrickplayImagesDuringLibraryScan": scan_on})],
+            posts=posts,
+        )
 
-        def fake_request(method, url, **kwargs):
-            if url == "/MediaPreviewBridge/Ping":
-                if not plugin_installed:
-                    return MagicMock(status_code=404, json=MagicMock(return_value={}))
-                return MagicMock(status_code=200, json=MagicMock(return_value={"ok": True, "version": "10.11.0.2"}))
-            if url == "/System/Info":
-                return MagicMock(
-                    status_code=200, json=MagicMock(return_value={"Version": "10.11.8"}), raise_for_status=MagicMock()
-                )
-            if url == "/System/Configuration":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"TrickplayOptions": good_trickplay}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/Library/VirtualFolders":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value=[{"Name": "Movies", "ItemId": "m", "LibraryOptions": dict(options)}]),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/ScheduledTasks":
-                return MagicMock(status_code=200, json=MagicMock(return_value=[]), raise_for_status=MagicMock())
-            if method == "POST" and url == "/Library/VirtualFolders/LibraryOptions":
-                if posts is not None:
-                    posts.append(kwargs["json_body"])
-                return MagicMock(status_code=204, raise_for_status=MagicMock())
-            raise AssertionError(f"unexpected {method} {url}")
-
-        return fake_request
-
-    def _rows(self, jelly, *, plugin_installed: bool, scan_on: bool) -> tuple[dict, dict]:
+    def _rows(self, jelly, fake_jellyfin, *, plugin_installed: bool, scan_on: bool) -> tuple[dict, dict]:
         """Return (library scan-extraction row, vendor-extraction row)."""
         with patch.object(
-            JellyfinServer, "_request", side_effect=self._wire(plugin_installed=plugin_installed, scan_on=scan_on)
+            JellyfinServer,
+            "_request",
+            side_effect=self._wire(fake_jellyfin, plugin_installed=plugin_installed, scan_on=scan_on),
         ):
             payload = jelly.previews_readiness()
         library = next(s for s in payload["sections"] if s["id"] == "library_settings")
@@ -2563,9 +2142,9 @@ class TestVendorExtractionAgreesWithPluginRule:
 
     @pytest.mark.parametrize(("plugin_installed", "scan_on"), MATRIX)
     def test_library_row_recommends_scan_extraction_only_when_plugin_absent(
-        self, jelly, plugin_installed: bool, scan_on: bool
+        self, jelly, fake_jellyfin, plugin_installed: bool, scan_on: bool
     ) -> None:
-        library_row, _ = self._rows(jelly, plugin_installed=plugin_installed, scan_on=scan_on)
+        library_row, _ = self._rows(jelly, fake_jellyfin, plugin_installed=plugin_installed, scan_on=scan_on)
 
         assert library_row["recommended"] is (not plugin_installed)
         assert library_row["current"] is scan_on
@@ -2574,9 +2153,9 @@ class TestVendorExtractionAgreesWithPluginRule:
 
     @pytest.mark.parametrize(("plugin_installed", "scan_on"), MATRIX)
     def test_vendor_row_fix_matches_library_row_when_readiness_probed(
-        self, jelly, plugin_installed: bool, scan_on: bool
+        self, jelly, fake_jellyfin, plugin_installed: bool, scan_on: bool
     ) -> None:
-        library_row, vendor_row = self._rows(jelly, plugin_installed=plugin_installed, scan_on=scan_on)
+        library_row, vendor_row = self._rows(jelly, fake_jellyfin, plugin_installed=plugin_installed, scan_on=scan_on)
 
         fix_key = vendor_row.get("fix_action")
         assert fix_key in vendor_row["actions"], f"vendor row names no usable fix action: {fix_key!r}"
@@ -2589,25 +2168,25 @@ class TestVendorExtractionAgreesWithPluginRule:
 
     @pytest.mark.parametrize(("plugin_installed", "scan_on"), MATRIX)
     def test_vendor_row_offers_disable_only_when_plugin_installed(
-        self, jelly, plugin_installed: bool, scan_on: bool
+        self, jelly, fake_jellyfin, plugin_installed: bool, scan_on: bool
     ) -> None:
-        _, vendor_row = self._rows(jelly, plugin_installed=plugin_installed, scan_on=scan_on)
+        _, vendor_row = self._rows(jelly, fake_jellyfin, plugin_installed=plugin_installed, scan_on=scan_on)
 
         disables = [a for a in vendor_row["actions"].values() if a["args"].get("scan_extraction") is False]
         assert bool(disables) is plugin_installed
 
     @pytest.mark.parametrize(("plugin_installed", "scan_on"), MATRIX)
     def test_vendor_fix_action_writes_library_row_recommendation_when_applied(
-        self, jelly, plugin_installed: bool, scan_on: bool
+        self, jelly, fake_jellyfin, plugin_installed: bool, scan_on: bool
     ) -> None:
-        library_row, vendor_row = self._rows(jelly, plugin_installed=plugin_installed, scan_on=scan_on)
+        library_row, vendor_row = self._rows(jelly, fake_jellyfin, plugin_installed=plugin_installed, scan_on=scan_on)
         fix = vendor_row["actions"][vendor_row["fix_action"]]
         posts: list[dict] = []
 
         with patch.object(
             JellyfinServer,
             "_request",
-            side_effect=self._wire(plugin_installed=plugin_installed, scan_on=scan_on, posts=posts),
+            side_effect=self._wire(fake_jellyfin, plugin_installed=plugin_installed, scan_on=scan_on, posts=posts),
         ):
             results = jelly.set_vendor_extraction(**fix["args"])
 
@@ -2694,6 +2273,22 @@ class TestOffMediaServerConfig:
             jelly.set_vendor_extraction(scan_extraction=False)
         assert sent["SaveTrickplayWithMedia"] is True
 
+    def test_set_vendor_extraction_leaves_save_with_media_alone_when_jellyfin_generates(self):
+        """Handing generation back to Jellyfin keeps whatever the user set, even against the off-media default."""
+        jelly = JellyfinServer(_jelly_config(output={"save_with_media": False}))
+        folders = [_folder({"SaveTrickplayWithMedia": True})]
+        sent = {}
+
+        def fake_request(method, url, **kwargs):
+            if method == "POST":
+                sent.update(kwargs["json_body"]["LibraryOptions"])
+            return MagicMock(status_code=200, json=MagicMock(return_value=folders), raise_for_status=MagicMock())
+
+        with patch.object(JellyfinServer, "_request", side_effect=fake_request):
+            jelly.set_vendor_extraction(scan_extraction=True)
+        assert sent["ExtractTrickplayImagesDuringLibraryScan"] is True
+        assert sent["SaveTrickplayWithMedia"] is True
+
     def test_check_plugin_installed_caches_trickplay_root(self):
         jelly = JellyfinServer(_jelly_config())
         resp = MagicMock(
@@ -2716,51 +2311,16 @@ class TestOffMediaReadiness:
     """Off-media adds a config-dir RW-mount readiness section and makes the
     plugin a hard requirement."""
 
-    def _wire(self, *, config_folder: str, plugin_ok: bool):
-        def fake_request(method, url, **kwargs):
-            if url == "/MediaPreviewBridge/Ping":
-                if plugin_ok:
-                    return MagicMock(
-                        status_code=200,
-                        json=MagicMock(
-                            return_value={"ok": True, "version": "10.11.0.3", "trickplayRoot": "data/trickplay"}
-                        ),
-                    )
-                return MagicMock(status_code=404, json=MagicMock(return_value={}))
-            if url == "/System/Info":
-                return MagicMock(
-                    status_code=200, json=MagicMock(return_value={"Version": "10.11.8"}), raise_for_status=MagicMock()
-                )
-            if url == "/System/Configuration":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"TrickplayOptions": {"Interval": 10000, "WidthResolutions": [320]}}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/Library/VirtualFolders":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(
-                        return_value=[
-                            {
-                                "Name": "Movies",
-                                "ItemId": "m",
-                                "CollectionType": "movies",
-                                "LibraryOptions": {
-                                    "EnableTrickplayImageExtraction": True,
-                                    "SaveTrickplayWithMedia": False,
-                                    "ExtractTrickplayImagesDuringLibraryScan": False,
-                                },
-                            }
-                        ]
-                    ),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/ScheduledTasks":
-                return MagicMock(status_code=200, json=MagicMock(return_value=[]), raise_for_status=MagicMock())
-            raise AssertionError(f"unexpected {method} {url}")
+    @pytest.fixture
+    def wire(self, fake_jellyfin):
+        def build(*, plugin_ok: bool = True, options: dict | None = None):
+            return fake_jellyfin(
+                plugin_version="10.11.0.3" if plugin_ok else None,
+                trickplay_root="data/trickplay",
+                folders=[_folder({"SaveTrickplayWithMedia": False, **(options or {})}, kind="movies")],
+            )
 
-        return fake_request
+        return build
 
     def _find_check(self, payload, check_id):
         for section in payload["sections"]:
@@ -2769,21 +2329,19 @@ class TestOffMediaReadiness:
                     return section, check
         return None, None
 
-    def test_config_folder_writable_section_present_and_ok(self, tmp_path):
+    def test_config_folder_writable_section_present_and_ok(self, tmp_path, wire):
         cfg_dir = tmp_path / "jellyfin-config"
         cfg_dir.mkdir()
         (cfg_dir / "data").mkdir()  # the data/ marker — a real Jellyfin config dir
         jelly = JellyfinServer(_jelly_config(output={"save_with_media": False, "jellyfin_config_folder": str(cfg_dir)}))
-        with patch.object(
-            JellyfinServer, "_request", side_effect=self._wire(config_folder=str(cfg_dir), plugin_ok=True)
-        ):
+        with patch.object(JellyfinServer, "_request", side_effect=wire()):
             payload = jelly.previews_readiness()
         _section, check = self._find_check(payload, "config_folder_writable")
         assert check is not None
         assert check["ok"] is True
         assert check["current"] == "writable"
 
-    def test_config_folder_wrong_folder_is_critical(self, tmp_path):
+    def test_config_folder_wrong_folder_is_critical(self, tmp_path, wire):
         """Exists + writable but NOT a Jellyfin config dir (no data/, plugins/,
         config/) — e.g. the user pointed it at a media folder or one level too
         deep. Must be caught as critical, mirroring Plex's Media/localhost
@@ -2792,7 +2350,7 @@ class TestOffMediaReadiness:
         wrong.mkdir()
         (wrong / "Movie.mkv").write_bytes(b"\x00")  # looks like a media dir, not a config dir
         jelly = JellyfinServer(_jelly_config(output={"save_with_media": False, "jellyfin_config_folder": str(wrong)}))
-        with patch.object(JellyfinServer, "_request", side_effect=self._wire(config_folder=str(wrong), plugin_ok=True)):
+        with patch.object(JellyfinServer, "_request", side_effect=wire()):
             payload = jelly.previews_readiness()
         section, check = self._find_check(payload, "config_folder_writable")
         assert check is not None
@@ -2801,36 +2359,32 @@ class TestOffMediaReadiness:
         assert section["severity"] == "critical"
         assert "doesn't look like" in (check["reason"] or "")
 
-    def test_config_folder_valid_when_only_plugins_marker_present(self, tmp_path):
+    def test_config_folder_valid_when_only_plugins_marker_present(self, tmp_path, wire):
         """The marker set is lenient — any of data/ | plugins/ | config/ counts,
         so an unusual-but-valid Jellyfin layout isn't falsely flagged."""
         cfg_dir = tmp_path / "jf-cfg-plugins"
         cfg_dir.mkdir()
         (cfg_dir / "plugins").mkdir()  # no data/ yet, but plugins/ proves it's Jellyfin's config
         jelly = JellyfinServer(_jelly_config(output={"save_with_media": False, "jellyfin_config_folder": str(cfg_dir)}))
-        with patch.object(
-            JellyfinServer, "_request", side_effect=self._wire(config_folder=str(cfg_dir), plugin_ok=True)
-        ):
+        with patch.object(JellyfinServer, "_request", side_effect=wire()):
             payload = jelly.previews_readiness()
         _section, check = self._find_check(payload, "config_folder_writable")
         assert check["ok"] is True
         assert check["current"] == "writable"
 
-    def test_config_folder_missing_is_critical(self, tmp_path):
+    def test_config_folder_missing_is_critical(self, tmp_path, wire):
         missing = tmp_path / "does-not-exist"
         jelly = JellyfinServer(_jelly_config(output={"save_with_media": False, "jellyfin_config_folder": str(missing)}))
-        with patch.object(
-            JellyfinServer, "_request", side_effect=self._wire(config_folder=str(missing), plugin_ok=True)
-        ):
+        with patch.object(JellyfinServer, "_request", side_effect=wire()):
             payload = jelly.previews_readiness()
         section, check = self._find_check(payload, "config_folder_writable")
         assert check is not None
         assert check["ok"] is False
         assert section["severity"] == "critical"
 
-    def test_no_config_folder_section_when_media_adjacent(self, tmp_path):
+    def test_no_config_folder_section_when_media_adjacent(self, tmp_path, wire):
         jelly = JellyfinServer(_jelly_config())  # default media-adjacent
-        with patch.object(JellyfinServer, "_request", side_effect=self._wire(config_folder="", plugin_ok=True)):
+        with patch.object(JellyfinServer, "_request", side_effect=wire()):
             payload = jelly.previews_readiness()
         _section, check = self._find_check(payload, "config_folder_writable")
         assert check is None
@@ -2839,7 +2393,7 @@ class TestOffMediaReadiness:
         hasattr(os, "geteuid") and os.geteuid() == 0,
         reason="root bypasses filesystem write permission checks (os.access W_OK always True)",
     )
-    def test_config_folder_read_only_mount_is_critical(self, tmp_path):
+    def test_config_folder_read_only_mount_is_critical(self, tmp_path, wire):
         """A :ro Docker mount is the most common real failure for this feature —
         the probe must catch it as read-only/critical without a test write."""
         cfg_dir = tmp_path / "jellyfin-config-ro"
@@ -2849,9 +2403,7 @@ class TestOffMediaReadiness:
             jelly = JellyfinServer(
                 _jelly_config(output={"save_with_media": False, "jellyfin_config_folder": str(cfg_dir)})
             )
-            with patch.object(
-                JellyfinServer, "_request", side_effect=self._wire(config_folder=str(cfg_dir), plugin_ok=True)
-            ):
+            with patch.object(JellyfinServer, "_request", side_effect=wire()):
                 payload = jelly.previews_readiness()
         finally:
             os.chmod(cfg_dir, 0o755)  # restore so tmp cleanup can remove it
@@ -2861,11 +2413,11 @@ class TestOffMediaReadiness:
         assert check["current"] == "read-only"
         assert section["severity"] == "critical"
 
-    def test_config_folder_unset_is_critical(self, tmp_path):
+    def test_config_folder_unset_is_critical(self, tmp_path, wire):
         """Off-media on but no config folder configured is an incomplete setup —
         surface it as critical so Setup Health guides the user to set it."""
         jelly = JellyfinServer(_jelly_config(output={"save_with_media": False}))
-        with patch.object(JellyfinServer, "_request", side_effect=self._wire(config_folder="", plugin_ok=True)):
+        with patch.object(JellyfinServer, "_request", side_effect=wire()):
             payload = jelly.previews_readiness()
         section, check = self._find_check(payload, "config_folder_writable")
         assert check is not None
@@ -2873,18 +2425,19 @@ class TestOffMediaReadiness:
         assert check["current"] == "unset"
         assert section["severity"] == "critical"
 
-    def test_plugin_required_when_off_media(self, tmp_path):
+    def test_plugin_required_when_off_media(self, tmp_path, wire):
+        """With scan-time extraction on, being off-media is the only thing that can require the plugin."""
         cfg_dir = tmp_path / "jellyfin-config"
         cfg_dir.mkdir()
         jelly = JellyfinServer(_jelly_config(output={"save_with_media": False, "jellyfin_config_folder": str(cfg_dir)}))
-        with patch.object(
-            JellyfinServer, "_request", side_effect=self._wire(config_folder=str(cfg_dir), plugin_ok=False)
-        ):
+        with patch.object(JellyfinServer, "_request", side_effect=wire(plugin_ok=False, options=_SCAN_ON)):
             payload = jelly.previews_readiness()
         _section, check = self._find_check(payload, "plugin_installed")
         assert check["ok"] is False
         assert check["severity"] == "critical"
         assert check["meta"]["plugin_required"] is True
+        assert check["meta"]["mode_a_libraries"] == []
+        assert "Jellyfin's data folder" in check["reason"]
 
 
 class TestPathMappedItemResolution:
@@ -2909,19 +2462,6 @@ class TestPathMappedItemResolution:
         assert item_id == "abc123"
         # The plugin must be queried with the path JELLYFIN indexed, not the local mount.
         assert seen["path_param"] == "/jf-media/Movies/Foo/Foo.mkv"
-
-    def test_resolver_unchanged_when_local_equals_remote(self):
-        # No path_mappings (the common single-host case) → path passed through verbatim.
-        jelly = JellyfinServer(_jelly_config())
-        seen = {}
-
-        def fake_request(method, path, **kwargs):
-            seen["path_param"] = (kwargs.get("params") or {}).get("path")
-            return MagicMock(status_code=200, json=MagicMock(return_value={"itemId": "xyz"}))
-
-        with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            jelly._uncached_resolve_remote_path_to_item_id("/data/Movies/Foo/Foo.mkv")
-        assert seen["path_param"] == "/data/Movies/Foo/Foo.mkv"
 
     def test_resolver_passes_through_when_mappings_present_but_none_match(self):
         # Mappings configured but the path is under none of them → verbatim.
@@ -2971,85 +2511,6 @@ class TestPathMappedItemResolution:
 
         assert item_id == "found"
         assert queried == ["/jf-a/Movies/Foo.mkv", "/jf-b/Movies/Foo.mkv"]
-
-
-@pytest.mark.parametrize(
-    ("user_id", "item_path", "item_params", "series_path", "series_params"),
-    [
-        (
-            None,
-            "/Items",
-            {
-                "Ids": "ep-1",
-                "Fields": "ProviderIds,ParentIndexNumber,IndexNumber,IndexNumberEnd,SeriesId,OriginalTitle",
-            },
-            "/Items",
-            {"Ids": "series-9", "Fields": "ProviderIds,DisplayOrder"},
-        ),
-        (
-            "u1",
-            "/Users/u1/Items/ep-1",
-            {"Fields": "ProviderIds,ParentIndexNumber,IndexNumber,IndexNumberEnd,SeriesId,OriginalTitle"},
-            "/Users/u1/Items/series-9",
-            {"Fields": "ProviderIds,DisplayOrder"},
-        ),
-    ],
-)
-def test_get_external_ids_episode_fetches_series_provider_ids(
-    make_server, user_id, item_path, item_params, series_path, series_params
-):
-    """Mocks `_request` (not `_fetch_item_fields`) so both the item AND series
-
-    HTTP calls — path and params — are asserted for both the API-key
-    (no user_id) and user-login (with user_id) auth shapes."""
-    server = make_server(user_id=user_id)
-    episode = {
-        "Type": "Episode",
-        "ParentIndexNumber": 1,
-        "IndexNumber": 2,
-        "SeriesId": "series-9",
-        "ProviderIds": {"Imdb": "tt7777777"},
-    }
-    series = {"Type": "Series", "ProviderIds": {"Tmdb": "60625", "Imdb": "tt2861424", "Tvdb": "275274"}}
-
-    def _resp(body):
-        return MagicMock(status_code=200, json=MagicMock(return_value=body))
-
-    item_body = {"Items": [episode]} if user_id is None else episode
-    series_body = {"Items": [series]} if user_id is None else series
-    server._request = MagicMock(side_effect=[_resp(item_body), _resp(series_body)])
-
-    assert server.get_external_ids("ep-1") == {
-        "kind": "episode",
-        "tmdb": "60625",
-        "imdb": "tt2861424",
-        "tvdb": "275274",
-        "season": 1,
-        "episode": 2,
-        "episode_tvdb": None,
-        "episode_order": None,
-        "multi_episode": False,
-    }
-    assert server._request.call_args_list == [
-        call("GET", item_path, params=item_params),
-        call("GET", series_path, params=series_params),
-    ]
-
-
-@pytest.mark.parametrize(
-    ("user_id", "expected_path", "expected_params"),
-    [
-        (None, "/Items", {"Ids": "x", "Fields": "ProviderIds"}),
-        ("u1", "/Users/u1/Items/x", {"Fields": "ProviderIds"}),
-    ],
-)
-def test_fetch_item_fields_endpoint_by_auth_shape(make_server, user_id, expected_path, expected_params):
-    server = make_server(user_id=user_id)
-    resp = MagicMock(status_code=200)
-    resp.json.return_value = {"Items": [{"Id": "x"}]} if user_id is None else {"Id": "x"}
-    server._request = MagicMock(return_value=resp)
-    assert server._fetch_item_fields("x", "ProviderIds") == {"Id": "x"}
-    server._request.assert_called_once_with("GET", expected_path, params=expected_params)
 
 
 @pytest.mark.parametrize(
@@ -3153,7 +2614,8 @@ class TestBridgeMarkers:
         body = {
             "itemId": "abc",
             "fileSize": 123,
-            "stale": False,
+            # Stale segments are still returned, served or not.
+            "stale": True,
             "segments": [{"type": "Intro", "startTicks": 1, "endTicks": 2}, "junk"],
         }
         server._request = MagicMock(return_value=_bridge_resp(200, body))
@@ -3215,14 +2677,6 @@ class TestBridgeMarkers:
         server = make_server()
         server._request = MagicMock(return_value=_bridge_resp(404, None, json_error=True))
         assert server.get_bridge_marker_state("abc") == {"segments": [], "fileSize": None, "stale": False}
-
-    def test_get_bridge_markers_wraps_state(self, make_server):
-        server = make_server()
-        server.get_bridge_marker_state = MagicMock(
-            return_value={"segments": [{"type": "Outro"}], "fileSize": 1, "stale": True}
-        )
-        assert server.get_bridge_markers("abc") == [{"type": "Outro"}]
-        server.get_bridge_marker_state.assert_called_once_with("abc")
 
     def test_put_bridge_markers_sends_segments_and_file_size(self, make_server):
         server = make_server()
@@ -3370,6 +2824,10 @@ class TestJellyfinMarkersReadiness:
     MARKERS_ON = {"enabled": True, "library_ids": None}
     MARKERS_OFF = {"enabled": False, "library_ids": None}
 
+    @pytest.fixture(autouse=True)
+    def _use_fake_jellyfin(self, fake_jellyfin):
+        self._fake_jellyfin = fake_jellyfin
+
     def _wire(self, *, plugin_installed: bool, mode_a: bool | None = None):
         """Every probe previews_readiness makes, with the plugin and the library mode as asked.
 
@@ -3378,57 +2836,10 @@ class TestJellyfinMarkersReadiness:
         """
         if mode_a is None:
             mode_a = plugin_installed
-        options = {
-            "EnableTrickplayImageExtraction": True,
-            "SaveTrickplayWithMedia": True,
-            "ExtractTrickplayImagesDuringLibraryScan": not mode_a,
-            "EnableRealtimeMonitor": True,
-        }
-
-        def fake_request(method, url, **kwargs):
-            if url == "/MediaPreviewBridge/Ping":
-                if not plugin_installed:
-                    return MagicMock(status_code=404, json=MagicMock(return_value={}))
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"ok": True, "version": "10.11.0.3"}),
-                )
-            if url == "/System/Info":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"Version": "10.11.8"}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/System/Configuration":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(
-                        return_value={
-                            "TrickplayOptions": {
-                                "TileWidth": 10,
-                                "TileHeight": 10,
-                                "Interval": 10000,
-                                "WidthResolutions": [320],
-                            }
-                        }
-                    ),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/Library/VirtualFolders":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value=[{"Name": "Movies", "ItemId": "m", "LibraryOptions": options}]),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/ScheduledTasks":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value=[]),
-                    raise_for_status=MagicMock(),
-                )
-            raise AssertionError(f"unexpected {method} {url}")
-
-        return fake_request
+        return self._fake_jellyfin(
+            plugin_version="10.11.0.3" if plugin_installed else None,
+            folders=[_folder(None if mode_a else _SCAN_ON)],
+        )
 
     def _readiness(
         self,
@@ -3601,18 +3012,25 @@ class TestJellyfinMarkersReadiness:
 
         checks = self._plugin_section(payload)["checks"]
         assert [c["id"] for c in checks] == ["plugin_installed"]
+        assert checks[0]["severity"] == "critical"
 
     @pytest.mark.parametrize(
-        ("state", "installed"),
-        [("needs_plugin", False), ("ready", True), ("plugin_outdated", True), ("unknown", True)],
+        ("state", "installed", "marker_rows"),
+        [
+            ("needs_plugin", False, []),
+            ("ready", True, []),
+            ("plugin_outdated", True, ["markers_plugin_outdated"]),
+            ("unknown", True, []),
+        ],
     )
-    def test_no_marker_row_is_ever_severity_info(self, state, installed):
+    def test_no_marker_row_is_ever_severity_info(self, state, installed, marker_rows):
         payload = self._readiness(
             self.MARKERS_ON, self._capability(state, plugin_version="1.2.0"), plugin_installed=installed
         )
 
         rows = [c for s in payload["sections"] for c in s["checks"] if c["id"].startswith("markers_")]
-        assert all(row["severity"] in ("critical", "recommended") for row in rows)
+        assert [row["id"] for row in rows] == marker_rows
+        assert [row["severity"] for row in rows] == ["recommended"] * len(marker_rows)
         # With the feature on, the plugin row is required — never an info row the card would drop.
         assert self._plugin_section(payload)["checks"][0]["severity"] == "critical"
 

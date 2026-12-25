@@ -27,6 +27,7 @@ from media_preview_generator.servers import ServerRegistry
 from media_preview_generator.servers.base import Library
 from media_preview_generator.servers.plex_chapters import Chapter, ChapterError, ChapterTarget
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only, change_source
+from tests.helpers.chapters import existing_bif
 
 
 @pytest.fixture(autouse=True)
@@ -299,8 +300,18 @@ def test_source_changed_during_extraction_never_replaces_image_or_registers(plan
 
 def test_cancel_preserves_existing_outputs_and_stops_registration(plan, config, extraction):
     run, register = extraction
+    chapters.publish_chapters(plan, config)
+    before = {path.name: path.read_bytes() for path in plan.folder.iterdir()}
+    plan.target = replace(
+        plan.target, chapters=(plan.target.chapters[0], replace(plan.target.chapters[1], start_ms=1100))
+    )
+    run.reset_mock()
+    register.reset_mock()
+
     with pytest.raises(CancellationError):
         chapters.publish_chapters(plan, config, cancel_check=lambda: True)
+
+    assert {path.name: path.read_bytes() for path in plan.folder.iterdir()} == before
     run.assert_not_called()
     register.assert_not_called()
 
@@ -353,7 +364,7 @@ def test_bulk_scan_takes_plex_hash_on_size_match_without_reading_the_file(
 @pytest.mark.parametrize("kind", ["sdr", "pq", "hlg"])
 def test_timestamp_runner_uses_correct_color_path_and_bounded_threads(tmp_path, config, monkeypatch, kind):
     track = SimpleNamespace(
-        hdr_format="Dolby Vision" if kind == "dv5" else None,
+        hdr_format=None,
         transfer_characteristics={"pq": "PQ", "hlg": "HLG"}.get(kind),
     )
     output = tmp_path / "frame.jpg"
@@ -581,11 +592,7 @@ def test_existing_bif_chapter_backfill_does_not_extract_or_pack_bif(
     plan, mock_config, extraction, monkeypatch, check_only
 ):
     registry = _registry(plan)
-    bif = PlexBundleAdapter.bundle_bif_path(
-        registry.get_config("plex").output["plex_config_folder"], plan.target.bundle_hash
-    )
-    bif.parent.mkdir(parents=True)
-    bif.write_bytes(b"existing BIF")
+    bif = existing_bif(plan, registry)
     monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: plan)
     generate = MagicMock(side_effect=AssertionError("BIF extraction must not run"))
     pack = MagicMock(side_effect=AssertionError("BIF packing must not run"))
@@ -625,11 +632,7 @@ def test_the_chapter_pass_keeps_the_cut_short_note_when_it_rewrites_the_message(
     plan, mock_config, extraction, monkeypatch
 ):
     registry = _registry(plan)
-    bif = PlexBundleAdapter.bundle_bif_path(
-        registry.get_config("plex").output["plex_config_folder"], plan.target.bundle_hash
-    )
-    bif.parent.mkdir(parents=True)
-    bif.write_bytes(b"existing BIF")
+    existing_bif(plan, registry)
     monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: plan)
     previews = multi_server._process_canonical_path_previews
 
@@ -654,11 +657,7 @@ def test_plex_made_chapter_images_beside_an_existing_bif_leave_the_file_untouche
     """The #436 report: a full-library job sent these to a worker and counted them as generated."""
     _with_thumbs(plan, PLEX_THUMB.format(1), PLEX_THUMB.format(2))
     registry = _registry(plan)
-    bif = PlexBundleAdapter.bundle_bif_path(
-        registry.get_config("plex").output["plex_config_folder"], plan.target.bundle_hash
-    )
-    bif.parent.mkdir(parents=True)
-    bif.write_bytes(b"existing BIF")
+    existing_bif(plan, registry)
     monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: plan)
 
     checked = process_canonical_path(plan.canonical_path, registry, mock_config, check_only=True)
@@ -722,11 +721,7 @@ def test_chapter_update_provenance_distinguishes_registration_from_reused_output
 ):
     run, register = extraction
     registry = _registry(plan)
-    bif = PlexBundleAdapter.bundle_bif_path(
-        registry.get_config("plex").output["plex_config_folder"], plan.target.bundle_hash
-    )
-    bif.parent.mkdir(parents=True)
-    bif.write_bytes(b"existing BIF")
+    existing_bif(plan, registry)
     assert chapters.publish_chapters(plan, config).status == "ready"
     images = chapters._fresh_images(plan)
     if already_registered:
@@ -774,11 +769,7 @@ def test_ffmpeg_failure_preserves_existing_bif_and_records_chapter_warning(plan,
     from media_preview_generator.web.routes.job_runner import _chapter_completion_warning
 
     registry = _registry(plan)
-    bif = PlexBundleAdapter.bundle_bif_path(
-        registry.get_config("plex").output["plex_config_folder"], plan.target.bundle_hash
-    )
-    bif.parent.mkdir(parents=True)
-    bif.write_bytes(b"existing BIF")
+    bif = existing_bif(plan, registry)
     monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: plan)
     track = SimpleNamespace(hdr_format=None, transfer_characteristics=None)
     monkeypatch.setattr(MediaInfo, "parse", lambda _path: SimpleNamespace(video_tracks=[track]))
@@ -816,11 +807,7 @@ def test_ffmpeg_failure_preserves_existing_bif_and_records_chapter_warning(plan,
 
 def test_waiting_chapters_preserve_bif_success_and_request_retry(plan, mock_config, monkeypatch):
     registry = _registry(plan)
-    bif = PlexBundleAdapter.bundle_bif_path(
-        registry.get_config("plex").output["plex_config_folder"], plan.target.bundle_hash
-    )
-    bif.parent.mkdir(parents=True)
-    bif.write_bytes(b"existing BIF")
+    existing_bif(plan, registry)
     plan.target = None
     plan.outcome = chapters.ChapterOutcome("waiting", message="Plex has not indexed this source yet", retryable=True)
     monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: plan)
@@ -924,8 +911,6 @@ def test_a_library_scan_still_waits_when_plex_indexed_a_different_size(plan, con
 @pytest.mark.parametrize("form", ["NFC", "NFD"])
 def test_a_mapped_file_is_looked_up_under_the_spelling_plex_stores(plan, config, monkeypatch, form):
     """A name with accents saved on a Mac is decomposed on disk and in Plex, and Plex's database matches it exactly."""
-    from media_preview_generator.servers.plex_chapters import ChapterError
-
     stored = f"/data/{unicodedata.normalize(form, 'Café.mkv')}"
     source = Path(plan.canonical_path).with_name(Path(stored).name)
     source.write_bytes(Path(plan.canonical_path).read_bytes())
@@ -1075,6 +1060,35 @@ def test_waiting_for_chapter_lock_reports_no_attempts_and_can_cancel(plan, confi
     extraction[0].assert_not_called()
 
 
+def _analyze(plan):
+    """Give the target what Plex's Analyze reads from the file as it is now."""
+    source = Path(plan.canonical_path)
+    plan.target = replace(plan.target, bundle_hash=calculate_plex_hash(source), source_size=source.stat().st_size)
+
+
+def _as_item(plan, item, media, part):
+    """The plan for another Plex item holding the same file, showing its own copy of this app's registration."""
+    images = chapters._fresh_images(plan)
+    target = replace(
+        plan.target,
+        rating_key=item,
+        media_id=media,
+        part_id=part,
+        chapters=tuple(
+            replace(
+                c,
+                thumb_url=(
+                    f"/library/media/{media}/chapterImages/{c.index}?mpgChapter={images[str(c.index)]['sha256']}"
+                    if str(c.index) in images
+                    else ""
+                ),
+            )
+            for c in plan.target.chapters
+        ),
+    )
+    return replace(plan, target=target)
+
+
 def _prepare_for(plan, config, monkeypatch, **kwargs):
     plan.server.path_mappings = []
     monkeypatch.setattr(
@@ -1145,8 +1159,8 @@ def test_unsupported_stamp_is_ignored_by_regenerate_and_by_a_changed_file(plan, 
 
     assert _prepare_for(plan, config, monkeypatch, regenerate=True).target is not None
     Path(plan.canonical_path).write_bytes(b"different, longer video bytes")
-    plan.target = replace(plan.target, source_size=Path(plan.canonical_path).stat().st_size)
-    assert _prepare_for(plan, config, monkeypatch).outcome.status != "skipped"
+    _analyze(plan)
+    assert _prepare_for(plan, config, monkeypatch).outcome.status == "queued"
 
 
 def test_unsupported_format_reports_skipped_stage_without_counting_failures(plan, config, extraction):
@@ -1329,9 +1343,9 @@ class TestRememberedChapterFailures:
         chapters.publish_chapters(plan, config)
 
         Path(plan.canonical_path).write_bytes(b"different, longer video bytes")
-        plan.target = replace(plan.target, source_size=Path(plan.canonical_path).stat().st_size)
+        _analyze(plan)
 
-        assert _prepare_for(plan, config, monkeypatch).outcome.status != "skipped"
+        assert _prepare_for(plan, config, monkeypatch).outcome.status == "queued"
 
     def test_regenerate_overrides_and_clears_memory(self, plan, config, extraction, monkeypatch):
         run, _register = extraction
@@ -1363,9 +1377,9 @@ class TestRememberedChapterFailures:
 
         chapters.publish_chapters(plan, config)
 
-        assert _prepare_for(plan, config, monkeypatch).outcome.status != "skipped"
+        assert _prepare_for(plan, config, monkeypatch).outcome.status == "queued"
 
-    @pytest.mark.parametrize("rc", [1, 127, 128, 137, 255, -9])
+    @pytest.mark.parametrize("rc", [1, -9], ids=["exit-code", "signal"])
     def test_any_ffmpeg_exit_raises_plain_runtime_error_and_is_not_remembered(self, tmp_path, config, monkeypatch, rc):
         track = SimpleNamespace(hdr_format=None, transfer_characteristics=None)
         runner = MagicMock(return_value=(rc, 0.1, 1, []))
@@ -1379,15 +1393,15 @@ class TestRememberedChapterFailures:
         assert type(raised.value) is RuntimeError
         assert chapters._repeatable_reason(raised.value) is None
 
-    def test_generic_ffmpeg_exit_1_is_not_remembered_by_the_next_prepare(self, plan, config, extraction, monkeypatch):
-        run, _register = extraction
-        run.side_effect = RuntimeError("Chapter extraction failed at 0ms (FFmpeg exit 1)")
-        monkeypatch.setattr(chapters, "recover_bif_frame", lambda *_a: None)
-        plan.folder = _prepare_for(plan, config, monkeypatch).folder
 
-        chapters.publish_chapters(plan, config)
-
-        assert _prepare_for(plan, config, monkeypatch).outcome.status != "skipped"
+def _unstamp(plan):
+    """Remove the size, time and inode stamps from the manifest; returns what it then holds."""
+    manifest = json.loads(plan.manifest_path.read_text())
+    for entry in manifest["images"].values():
+        for key in ("size", "mtime_ns", "ino"):
+            entry.pop(key)
+    plan.manifest_path.write_text(json.dumps(manifest))
+    return manifest
 
 
 class TestImageStamps:
@@ -1414,11 +1428,7 @@ class TestImageStamps:
 
     def test_an_unstamped_manifest_is_hashed_once_then_stamped(self, plan, config, extraction, monkeypatch):
         chapters.publish_chapters(plan, config)
-        manifest = json.loads(plan.manifest_path.read_text())
-        for entry in manifest["images"].values():
-            for key in ("size", "mtime_ns", "ino"):
-                entry.pop(key)
-        plan.manifest_path.write_text(json.dumps(manifest))
+        manifest = _unstamp(plan)
         hashed = self._hashes(monkeypatch)
 
         assert set(chapters._fresh_images(plan)) == {"1", "2"}
@@ -1436,8 +1446,6 @@ class TestImageStamps:
     def test_a_same_size_rewrite_with_the_old_time_is_still_caught_by_its_new_inode(
         self, plan, config, extraction, monkeypatch
     ):
-        import os
-
         chapters.publish_chapters(plan, config)
         path = plan.folder / "chapter2.jpg"
         before = os.stat(path)
@@ -1448,17 +1456,9 @@ class TestImageStamps:
         assert os.stat(path).st_size == before.st_size and os.stat(path).st_mtime_ns == before.st_mtime_ns
         assert "2" not in chapters._fresh_images(plan)
 
-    def _unstamp(self, plan):
-        manifest = json.loads(plan.manifest_path.read_text())
-        for entry in manifest["images"].values():
-            for key in ("size", "mtime_ns", "ino"):
-                entry.pop(key)
-        plan.manifest_path.write_text(json.dumps(manifest))
-        return manifest
-
     def test_no_stamps_are_written_while_a_worker_holds_the_folder(self, plan, config, extraction):
         chapters.publish_chapters(plan, config)
-        before = self._unstamp(plan)
+        before = _unstamp(plan)
         lock = chapters._folder_lock(plan)
         with lock:
             assert set(chapters._fresh_images(plan)) == {"1", "2"}
@@ -1466,7 +1466,7 @@ class TestImageStamps:
 
     def test_a_manifest_a_worker_rewrote_meanwhile_keeps_its_entries(self, plan, config, extraction, monkeypatch):
         chapters.publish_chapters(plan, config)
-        self._unstamp(plan)
+        _unstamp(plan)
         real = chapters._stamp_manifest
 
         def worker_first(plan_, proven):
@@ -1488,32 +1488,10 @@ class TestImageStamps:
 class TestOneFileSeveralPlexItems:
     """A double episode is two Plex items over one file: one bundle, one manifest, a registration per item."""
 
-    @staticmethod
-    def _as_item(plan, item, media, part):
-        images = chapters._fresh_images(plan)
-        target = replace(
-            plan.target,
-            rating_key=item,
-            media_id=media,
-            part_id=part,
-            chapters=tuple(
-                replace(
-                    c,
-                    thumb_url=(
-                        f"/library/media/{media}/chapterImages/{c.index}?mpgChapter={images[str(c.index)]['sha256']}"
-                        if str(c.index) in images
-                        else ""
-                    ),
-                )
-                for c in plan.target.chapters
-            ),
-        )
-        return replace(plan, target=target)
-
     def test_each_item_is_registered_once_and_neither_is_redone_by_later_scans(self, plan, config, extraction):
         run, register = extraction
         assert chapters.publish_chapters(plan, config).status == "ready"
-        first, second = self._as_item(plan, 1, 2, 3), self._as_item(plan, 7, 8, 9)
+        first, second = _as_item(plan, 1, 2, 3), _as_item(plan, 7, 8, 9)
         assert not chapters.chapter_work_needed(first)
         assert chapters.chapter_work_needed(second)  # its own registration isn't proven yet
         register.reset_mock()
@@ -1536,18 +1514,18 @@ class TestOneFileSeveralPlexItems:
     def test_a_regeneration_drops_the_other_items_proof(self, plan, config, extraction):
         run, register = extraction
         chapters.publish_chapters(plan, config)
-        second = self._as_item(plan, 7, 8, 9)
+        second = _as_item(plan, 7, 8, 9)
         chapters.publish_chapters(second, config)
         manifest = json.loads(plan.manifest_path.read_text())
         assert [v["item"] for v in manifest["also_verified"]] == [1]
         _image(plan.folder / "chapter1.jpg", color="blue")  # the image changed: no registration of it is proven
-        assert chapters.chapter_work_needed(self._as_item(plan, 1, 2, 3))
+        assert chapters.chapter_work_needed(_as_item(plan, 1, 2, 3))
         register.reset_mock()
         chapters.publish_chapters(plan, config, regenerate=True)
         manifest = json.loads(plan.manifest_path.read_text())
         assert manifest["verified"]["item"] == 1
         assert "also_verified" not in manifest
-        assert chapters.chapter_work_needed(self._as_item(plan, 7, 8, 9))
+        assert chapters.chapter_work_needed(_as_item(plan, 7, 8, 9))
 
     def test_another_servers_or_another_images_proof_is_not_kept(self, plan, config, extraction):
         chapters.publish_chapters(plan, config)
@@ -1555,34 +1533,27 @@ class TestOneFileSeveralPlexItems:
         foreign = {**manifest["verified"], "item": 50, "machine": "other-plex"}
         stale = {**manifest["verified"], "item": 60, "images": {"1": "0" * 64}}
         plan.manifest_path.write_text(json.dumps({**manifest, "also_verified": [foreign, stale]}))
-        chapters.publish_chapters(self._as_item(plan, 7, 8, 9), config)
+        chapters.publish_chapters(_as_item(plan, 7, 8, 9), config)
         manifest = json.loads(plan.manifest_path.read_text())
         assert [v["item"] for v in manifest["also_verified"]] == [1]
-
-    def test_a_manifest_written_before_this_reads_as_before(self, plan, config, extraction):
-        """Manifests in Plex bundles today hold one ``verified`` and no ``also_verified``."""
-        chapters.publish_chapters(plan, config)
-        manifest = json.loads(plan.manifest_path.read_text())
-        assert "also_verified" not in manifest
-        assert not chapters.chapter_work_needed(self._as_item(plan, 1, 2, 3))
 
     def test_a_changed_image_reextracted_drops_the_other_items_proof(self, plan, config, extraction):
         run, register = extraction
         chapters.publish_chapters(plan, config)
-        chapters.publish_chapters(self._as_item(plan, 7, 8, 9), config)
+        chapters.publish_chapters(_as_item(plan, 7, 8, 9), config)
         (plan.folder / "chapter1.jpg").unlink()  # gone: the next publish extracts it again, a new image
         run.side_effect = lambda _source, _start, path, *_args, **_kw: _image(path, "green")
         chapters.publish_chapters(plan, config)
         manifest = json.loads(plan.manifest_path.read_text())
         assert manifest["verified"]["item"] == 1
         assert "also_verified" not in manifest
-        assert chapters.chapter_work_needed(self._as_item(plan, 7, 8, 9))
+        assert chapters.chapter_work_needed(_as_item(plan, 7, 8, 9))
 
     def test_the_same_items_older_proof_is_never_kept_beside_its_new_one(self, plan, config, extraction):
         """Plex re-adding an item gives it new media and part ids: its old proof must go, not pile up."""
         chapters.publish_chapters(plan, config)
-        chapters.publish_chapters(self._as_item(plan, 7, 8, 9), config)
-        chapters.publish_chapters(self._as_item(plan, 1, 20, 30), config)
+        chapters.publish_chapters(_as_item(plan, 7, 8, 9), config)
+        chapters.publish_chapters(_as_item(plan, 1, 20, 30), config)
         manifest = json.loads(plan.manifest_path.read_text())
         assert (manifest["verified"]["item"], manifest["verified"]["media"]) == (1, 20)
         assert [(v["item"], v["media"]) for v in manifest["also_verified"]] == [(7, 8)]
@@ -1595,7 +1566,7 @@ class TestEveryPlexItemOfAFile:
     def two_items(self, plan, config, extraction, monkeypatch):
         """Items 1 and 7 share the file; both registered, then Plex's Analyze of item 1 wiped its references."""
         chapters.publish_chapters(plan, config)
-        second = TestOneFileSeveralPlexItems._as_item(plan, 7, 8, 9)
+        second = _as_item(plan, 7, 8, 9)
         chapters.publish_chapters(second, config)
         wiped = replace(plan.target, chapters=tuple(replace(c, thumb_url="") for c in plan.target.chapters))
         by_item = {1: replace(plan, target=wiped), 7: second}
@@ -1611,11 +1582,7 @@ class TestEveryPlexItemOfAFile:
 
         monkeypatch.setattr(chapters, "prepare_chapters", prepare)
         registry = _registry(plan)
-        bif = PlexBundleAdapter.bundle_bif_path(
-            registry.get_config("plex").output["plex_config_folder"], plan.target.bundle_hash
-        )
-        bif.parent.mkdir(parents=True)
-        bif.write_bytes(b"existing BIF")
+        existing_bif(plan, registry)
         holding = MagicMock(return_value=[1, 7])
         monkeypatch.setattr("media_preview_generator.servers.plex.PlexServer.items_holding_file", holding)
         extraction[0].reset_mock()
@@ -1740,8 +1707,8 @@ class TestIdenticalCopies:
         shutil.copyfile(plan.canonical_path, copy)
         os.utime(copy, ns=(1_000_000_000, 1_000_000_000))
         chapters.publish_chapters(plan, config)
-        first = TestOneFileSeveralPlexItems._as_item(plan, 1, 2, 3)
-        other = TestOneFileSeveralPlexItems._as_item(plan, 7, 8, 9)
+        first = _as_item(plan, 1, 2, 3)
+        other = _as_item(plan, 7, 8, 9)
         other = replace(
             other,
             canonical_path=str(copy),

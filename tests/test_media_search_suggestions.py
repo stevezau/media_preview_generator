@@ -134,15 +134,14 @@ class TestPlexSearchSuggestions:
         show.locations = ["/data/TV/The Office"]
         episode = MagicMock()
         episode.locations = ["/data/TV/The Office/Season 02/The Office S02E01.mkv"]
+        episode.grandparentTitle = "The Office"
+        episode.seasonEpisode = "s02e01"
         episode.year = 2005
         show.episode.return_value = episode
         fake_plex = MagicMock()
         fake_plex.search.return_value = [show]
 
-        with (
-            patch.object(PlexServer, "_connect", return_value=fake_plex),
-            patch("media_preview_generator.plex_client._build_episode_title", return_value="The Office S02E01"),
-        ):
+        with patch.object(PlexServer, "_connect", return_value=fake_plex):
             results = server.search_suggestions("The Office S02E01", limit=10)
 
         assert len(results) == 1
@@ -151,6 +150,30 @@ class TestPlexSearchSuggestions:
         assert s.title == "The Office S02E01"
         assert s.remote_paths == ("/data/TV/The Office/Season 02/The Office S02E01.mkv",)
         show.episode.assert_called_once_with(season=2, episode=1)
+
+    def test_a_failed_search_returns_no_suggestions(self):
+        fake_plex = MagicMock()
+        fake_plex.search.side_effect = RuntimeError("search failed")
+
+        with patch.object(PlexServer, "_connect", return_value=fake_plex):
+            assert _plex().search_suggestions("The Office", limit=10) == []
+
+    def test_one_show_whose_episode_cannot_be_read_does_not_lose_the_others(self):
+        broken, healthy = MagicMock(), MagicMock()
+        for show in (broken, healthy):
+            show.type, show.title, show.year, show.librarySectionID = "show", "The Office", 2005, 4
+        broken.episode.side_effect = RuntimeError("no such episode")
+        healthy.episode.return_value.locations = ["/data/TV/The Office UK/S02E01.mkv"]
+        healthy.episode.return_value.grandparentTitle = "The Office"
+        healthy.episode.return_value.seasonEpisode = "s02e01"
+        healthy.episode.return_value.year = 2001
+        fake_plex = MagicMock()
+        fake_plex.search.return_value = [broken, healthy]
+
+        with patch.object(PlexServer, "_connect", return_value=fake_plex):
+            results = _plex().search_suggestions("The Office S02E01", limit=10)
+
+        assert [r.remote_paths for r in results] == [("/data/TV/The Office UK/S02E01.mkv",)]
 
     def test_empty_query_returns_empty_without_connecting(self):
         server = _plex()
@@ -267,6 +290,31 @@ class TestEmbyishSearchSuggestions:
         assert len(results) == 1
         assert results[0].kind == "episode"
         assert results[0].remote_paths == ("/data/TV/Ben 10/S01/E02.mkv",)
+
+    @pytest.mark.parametrize(
+        ("failing", "expected"),
+        [("NameStartsWith", "/data/Movies/Ben 10.mkv"), ("searchTerm", "/data/TV/Ben 10")],
+        ids=["series-pass-fails", "term-pass-fails"],
+    )
+    def test_one_failed_request_keeps_what_the_other_found(self, server_factory, failing, expected):
+        rows = {
+            "NameStartsWith": {"Id": "s1", "Type": "Series", "Name": "Ben 10", "Path": "/data/TV/Ben 10"},
+            "searchTerm": {"Id": "m1", "Type": "Movie", "Name": "Ben 10", "Path": "/data/Movies/Ben 10.mkv"},
+        }
+
+        def request(_method, _path, params):
+            asked = "NameStartsWith" if "NameStartsWith" in params else "searchTerm"
+            if asked == failing:
+                raise RuntimeError("request failed")
+            response = MagicMock()
+            response.json.return_value = {"Items": [rows[asked]]}
+            return response
+
+        server = server_factory()
+        with patch.object(type(server), "_request", side_effect=request):
+            results = server.search_suggestions("ben 10", limit=10)
+
+        assert [r.remote_paths for r in results] == [(expected,)]
 
     def test_empty_query_returns_empty(self, server_factory):
         server = server_factory()

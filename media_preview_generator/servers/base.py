@@ -7,7 +7,6 @@ specifics live in concrete subclasses under this package.
 """
 
 import os
-import re
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Iterator
@@ -18,16 +17,14 @@ from typing import Any, TypedDict
 
 from loguru import logger
 
+from ..config.paths import expand_path_mapping_candidates
+
 
 class FlagTarget(TypedDict, total=False):
-    """Single per-flag explicit-value target for :meth:`MediaServer.apply_flag_values`.
+    """One flag and the value to give it, for :meth:`MediaServer.apply_flag_values`.
 
-    The new ``/health-check/apply`` schema (``{"set": [FlagTarget, ...]}``)
-    passes these verbatim to the adapter so users can flip a flag AWAY from
-    its recommended value — e.g. turn ``EnableRealtimeMonitor`` off when
-    they explicitly don't want filesystem monitoring. Legacy
-    :meth:`apply_recommended_settings` only flips TOWARD recommendations;
-    this type carries explicit booleans so either direction works.
+    Unlike :meth:`MediaServer.apply_recommended_settings`, which only moves flags to their recommended values, this
+    carries the value, so a user can also turn one away from it (real-time monitoring off, for example).
     """
 
     flag: str
@@ -51,6 +48,13 @@ class LibraryNotYetIndexedError(Exception):
     transport errors (5xx, timeouts) so the two are retried on different
     cadences: this one waits minutes for the server to catch up; transport
     failures retry within seconds.
+    """
+
+
+class ServerNoAnswerError(Exception):
+    """A path lookup got no HTTP answer, so any further request would only wait out another timeout.
+
+    Raised by :meth:`MediaServer._resolve_one_path`; :meth:`MediaServer.resolve_remote_path_to_item_id` catches it.
     """
 
 
@@ -154,13 +158,9 @@ class MediaItem:
         bundle_metadata: Vendor-specific pre-fetched ``(hash, file)`` pairs
             captured during enumeration. Plex populates this from
             ``item.media[*].parts[*].(hash, file)`` so :class:`PlexBundleAdapter`
-            can compute the BIF output path without re-issuing
-            ``/library/metadata/{id}/tree`` per item — a 9981-item scan
-            previously paid 9981 sequential round-trips for hashes that
-            ``section.search()`` already returned. Empty for vendors that
-            don't have an analogous concept (Emby, Jellyfin) and for paths
-            that didn't come from a fresh enumeration (Sonarr/Radarr
-            webhook payloads carrying only a path).
+            can compute the BIF output path without one ``/library/metadata/{id}/tree``
+            request per item. Empty for Emby and Jellyfin, and for paths that didn't
+            come from a listing (a webhook that carries only a path).
         added_at: Date added to the media server, normalized to aware UTC.
         media_type: Movie, episode, or another vendor item type in lowercase.
         series_id: Stable show identifier; never a title-based grouping.
@@ -269,13 +269,9 @@ class MediaServer(ABC):
     def __init__(self, server_id: str, name: str) -> None:
         self.id = server_id
         self.name = name
-        # At-most-once-per-job guard for deleted-path notifications. A webhook
-        # batch (Sonarr/Radarr) carries one job-wide deletedFiles[] list that is
-        # forwarded to *every* imported item, so without this each deleted path
-        # would be re-announced to the server once per file — an O(files ×
-        # deletions) HTTP storm (observed: 987 deletions × 988 files → 350k+
-        # POSTs on a single job). The registry/adapters are rebuilt per job-run,
-        # so this set is naturally job-scoped and GC'd with the job.
+        # A webhook batch forwards one job-wide deletedFiles[] list with every imported file, so without this each
+        # deletion would be announced once per file (hundreds of thousands of requests on a large batch). Server
+        # objects are rebuilt for each job, so the set covers one job.
         self._notified_deleted_paths: set[str] = set()
         self._notified_deleted_lock = threading.Lock()
 
@@ -329,62 +325,21 @@ class MediaServer(ABC):
         Implementations may stream results; callers are expected to iterate.
         """
 
+    @abstractmethod
     def search_items(self, query: str, limit: int = 50) -> list[MediaItem]:
-        """Return up to ``limit`` items whose title contains ``query``.
+        """Return up to ``limit`` files whose title matches ``query``, best match first.
 
-        The default implementation walks every library and every item via
-        :meth:`list_items`, filtering client-side. That's correct but
-        catastrophically slow for large libraries (D4 — Preview Inspector
-        search took 13 seconds against a 119k-item Plex install).
-        Concrete subclasses MUST override to use the vendor's native
-        search API:
-
-          * Plex: ``/hubs/search?query=…``
-          * Emby/Jellyfin: ``/Items?searchTerm=…&Recursive=true``
-
-        The default is kept as a safety net so the API endpoint never
-        crashes on a vendor that hasn't been overridden yet — but the
-        per-vendor override is the actual correctness fix.
+        A show counts as its episodes. Uses the server's own search: walking every library takes seconds on a large
+        server, and a person is waiting for the answer.
         """
-        results: list[MediaItem] = []
-        needle = (query or "").strip().lower()
-        if not needle:
-            return results
-        for library in self.list_libraries():
-            for item in self.list_items(library.id):
-                if needle in (item.title or "").lower():
-                    results.append(item)
-                    if len(results) >= limit:
-                        return results
-        return results
 
+    @abstractmethod
     def search_suggestions(self, query: str, limit: int = 20) -> list[MediaSuggestion]:
-        """Return container-level (show/movie) + episode hits for ``query``.
+        """Return up to ``limit`` shows, movies and episodes for ``query``, for the Manual Generation picker.
 
-        Powers the Manual Generation typeahead. Distinct from
-        :meth:`search_items` in two ways: shows are kept whole (their folder
-        path, not their expanded episodes) and the result carries a ``kind`` so
-        the UI can group rows. Concrete subclasses override to use the vendor's
-        native search; the default derives leaf suggestions from
-        :meth:`search_items` so a vendor without an override still functions.
+        Unlike :meth:`search_items`, a show stays one row with its folder path, and each row has a ``kind`` the
+        picker groups by.
         """
-        suggestions: list[MediaSuggestion] = []
-        season_ep = re.compile(r"\bS\d{1,2}E\d{1,3}\b", re.IGNORECASE)
-        for item in self.search_items(query, limit=limit):
-            if not item.remote_path:
-                continue
-            kind = "episode" if season_ep.search(item.title or "") else "movie"
-            suggestions.append(
-                MediaSuggestion(
-                    kind=kind,
-                    title=item.title,
-                    remote_paths=(item.remote_path,),
-                    library_id=item.library_id,
-                )
-            )
-            if len(suggestions) >= limit:
-                break
-        return suggestions
 
     @abstractmethod
     def resolve_item_to_remote_path(self, item_id: str) -> str | None:
@@ -451,10 +406,17 @@ class MediaServer(ABC):
         """
         if not remote_path:
             return None
-        from ..config.paths import expand_path_mapping_candidates
-
         for candidate in expand_path_mapping_candidates(remote_path, self.path_mappings):
-            item_id = self._resolve_one_path(candidate, library_ids=library_ids)
+            try:
+                item_id = self._resolve_one_path(candidate, library_ids=library_ids)
+            except ServerNoAnswerError as exc:
+                logger.warning(
+                    "{} didn't answer while looking up {}, so no other spelling of the path was tried: {}",
+                    self.name,
+                    candidate,
+                    exc,
+                )
+                return None
             if item_id is not None:
                 return item_id
         return None
@@ -502,8 +464,6 @@ class MediaServer(ABC):
         monitor / scheduled scan to notice the deletion.
         """
         if remote_path:
-            from ..config.paths import expand_path_mapping_candidates
-
             for candidate in expand_path_mapping_candidates(remote_path, self.path_mappings):
                 try:
                     self._trigger_path_refresh(candidate)
@@ -515,8 +475,6 @@ class MediaServer(ABC):
                         exc,
                     )
         if deleted_paths:
-            from ..config.paths import expand_path_mapping_candidates
-
             for old in deleted_paths:
                 if not old:
                     continue

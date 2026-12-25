@@ -39,16 +39,6 @@ class _Counts:
         self.schema_checks = 0
         self.jpeg_decodes = 0
 
-    def as_dict(self) -> dict:
-        return {
-            "source_stats": self.source_stats,
-            "http": list(self.http),
-            "db_connects": self.db_connects,
-            "guards": self.guards,
-            "schema_checks": self.schema_checks,
-            "jpeg_decodes": self.jpeg_decodes,
-        }
-
 
 class _FakePlex:
     def __init__(self, counts: _Counts) -> None:
@@ -161,12 +151,9 @@ def steady_state(tmp_path, mock_config, monkeypatch):
             url = f"/library/media/10/chapterImages/{index}?mpgChapter={entry['sha256']}"
             conn.execute('UPDATE taggings SET thumb_url=? WHERE "index"=?', (url, int(index)))
 
-    # Count from here on.
+    # Count from here on: the fakes above read ``counts`` when they are called.
     counts = _Counts()
-    monkeypatch.setattr(PlexServer, "_connect", lambda self: _FakePlex(counts))
-    monkeypatch.setattr(
-        PlexServer, "get_bundle_parts", lambda self, item_id, quiet=False: counts.http.append("/tree") or [part]
-    )
+
     real_stat = os.stat
 
     def counting_stat(path, *args, **kwargs):

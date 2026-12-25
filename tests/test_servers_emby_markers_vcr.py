@@ -14,13 +14,16 @@ import pytest
 from media_preview_generator.markers.sources.server_markers import read_server_markers
 from media_preview_generator.servers import EmbyServer, Library, ServerConfig, ServerType
 from media_preview_generator.servers import emby as emby_module
+from tests.helpers import cassettes
 
-pytestmark = [pytest.mark.vcr]
+# Not every_recorded_request_sent: the store round trip's cassette holds one request the client no longer makes.
+fatal_cassette_miss = cassettes.fatal_cassette_miss
+pytestmark = [cassettes.VCR_MATCHING_BODIES, pytest.mark.usefixtures("fatal_cassette_miss")]
 
 
 @pytest.fixture(autouse=True)
 def _forget_cached_pings():
-    """The Bridge ping and catalog answers are module state, kept per server URL: never across tests."""
+    """The Bridge ping, catalog and Premiere answers are module state, kept per server URL: never across tests."""
     emby_module.clear_catalog_cache()
     yield
     emby_module.clear_catalog_cache()
@@ -130,11 +133,7 @@ class TestEmbyPremiereRegistrationContract:
     """The Intro & Credits tab's Emby Premiere note reads ``GET /Registrations/dvr``: this Emby has no Premiere key."""
 
     def test_a_server_without_a_premiere_key_is_not_registered(self):
-        emby_module.clear_catalog_cache()  # the answer is kept per server URL for an hour
-        try:
-            assert _emby_lab(per_user=False).intro_skip_registered() is False
-        finally:
-            emby_module.clear_catalog_cache()
+        assert _emby_lab(per_user=False).intro_skip_registered() is False
 
 
 class TestEmbyItemMissingContract:
@@ -213,7 +212,7 @@ class TestEmbyWithoutTheBridgeContract:
         # what matters here is that they don't vanish from the evidence because the store answers 404.
         emby = _emby_without_bridge()
         item_id = emby._uncached_resolve_remote_path_to_item_id(SYNTH_E02)
-        found = read_server_markers(emby, emby.config, item_id)
+        found = read_server_markers(emby, emby._config, item_id)
         assert found is not None
         assert [(c.type.value, c.start_ms, c.end_ms) for c in found] == [
             ("intro", 17_000, 47_000),

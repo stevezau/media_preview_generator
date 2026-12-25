@@ -26,11 +26,13 @@ from typing import Any
 
 import pytest
 
+from media_preview_generator.servers import EmbyServer, JellyfinServer, PlexServer
 from media_preview_generator.servers.base import (
     ConnectionResult,
     Library,
     MediaItem,
     MediaServer,
+    MediaSuggestion,
     ServerConfig,
     ServerType,
     WebhookEvent,
@@ -38,7 +40,7 @@ from media_preview_generator.servers.base import (
 
 
 class _StubServer(MediaServer):
-    """Records calls to the new abstract hooks so the base wrapper's
+    """Records the calls to the hooks the base class delegates to, so its
     behaviour is observable without any HTTP interaction.
     """
 
@@ -55,6 +57,7 @@ class _StubServer(MediaServer):
         self.resolve_calls: list[str] = []
         self.resolve_scopes: list[Any] = []
         self.path_refresh_calls: list[str] = []
+        self.path_deleted_calls: list[str] = []
         self.item_refresh_calls: list[str] = []
 
     # ------------------------------------------------------------------
@@ -77,6 +80,12 @@ class _StubServer(MediaServer):
     def list_items(self, library_id: str) -> Iterator[MediaItem]:
         return iter(())
 
+    def search_items(self, query: str, limit: int = 50) -> list[MediaItem]:
+        return []
+
+    def search_suggestions(self, query: str, limit: int = 20) -> list[MediaSuggestion]:
+        return []
+
     def resolve_item_to_remote_path(self, item_id: str) -> str | None:
         return None
 
@@ -84,7 +93,7 @@ class _StubServer(MediaServer):
         return None
 
     # ------------------------------------------------------------------
-    # The new hooks the base class delegates to.
+    # The hooks the base class delegates to.
     def _resolve_one_path(self, server_view_path: str, *, library_ids=None) -> str | None:
         self.resolve_calls.append(server_view_path)
         self.resolve_scopes.append(library_ids)
@@ -94,6 +103,9 @@ class _StubServer(MediaServer):
         self.path_refresh_calls.append(server_view_path)
         if server_view_path in self._path_refresh_raises:
             raise self._path_refresh_raises[server_view_path]
+
+    def _trigger_path_deleted(self, server_view_path: str) -> None:
+        self.path_deleted_calls.append(server_view_path)
 
     def _trigger_item_refresh(self, item_id: str) -> None:
         self.item_refresh_calls.append(item_id)
@@ -106,9 +118,8 @@ class _StubServer(MediaServer):
 
 class TestResolveBaseClassContract:
     """The base class wraps ``_resolve_one_path`` with path-mapping
-    translation so subclasses don't each have to re-implement it. This
-    is what closes the historic gap where Plex's resolver translated
-    paths via ``path_mappings`` but Emby/Jellyfin's did not.
+    translation, so a server that stores a file under another path is
+    asked about that path too.
     """
 
     def test_walks_every_mapped_candidate_when_first_misses(self):
@@ -123,9 +134,7 @@ class TestResolveBaseClassContract:
         )
         result = srv.resolve_remote_path_to_item_id("/data/x.mkv")
         assert result == "found-via-mnt"
-        # Both candidates were visited in order — without this the
-        # historical gap (Emby Path=<exact> miss when canonical ≠
-        # server-stored) returns "False not found" silently.
+        # Both candidates, in order: a server that stores the mapped path would otherwise read as not having the file.
         assert srv.resolve_calls == ["/data/x.mkv", "/mnt/x.mkv"], (
             f"Expected both candidates to be tried; got {srv.resolve_calls!r}"
         )
@@ -148,8 +157,7 @@ class TestResolveBaseClassContract:
 
     def test_with_no_mappings_calls_once_with_canonical(self):
         """No path_mappings configured → exactly one call with the raw
-        canonical path. Preserves today's behaviour for installs that
-        don't use mappings.
+        canonical path.
         """
         srv = _StubServer(path_mappings=[])
         srv.resolve_remote_path_to_item_id("/data/x.mkv")
@@ -199,21 +207,13 @@ class TestResolveBaseClassContract:
 
 
 class TestTriggerRefreshBaseClassContract:
-    """``trigger_refresh`` fires ``_trigger_path_refresh`` once per
-    mapped candidate so multi-disk installs nudge every disk where the
-    file might be. Plex's ``trigger_plex_partial_scan`` already did
-    this; the base class lifts the pattern up so Emby + Jellyfin
-    inherit it automatically.
+    """``trigger_refresh`` calls ``_trigger_path_refresh`` once per
+    mapped candidate, so a multi-disk install nudges every disk the file
+    might be on.
     """
 
     def test_fires_one_nudge_per_mapped_candidate(self):
-        """3 mapped candidates → 3 path-refresh calls. Mirrors the
-        multi-disk Plex scan behaviour visible in production logs:
-            [Plex] Triggered partial scan for section 12: /data_disk/Sports/...
-            [Plex] Triggered partial scan for section 12: /data_disk2/Sports/...
-            [Plex] Triggered partial scan for section 12: /data_disk3/Sports/...
-        After this refactor Emby + Jellyfin will fan out the same way.
-        """
+        """Two mappings of one folder and the path itself are three nudges."""
         srv = _StubServer(
             path_mappings=[
                 {"plex_prefix": "/mnt/a", "local_prefix": "/data"},
@@ -273,90 +273,88 @@ class TestTriggerRefreshBaseClassContract:
         assert srv.item_refresh_calls == []
 
 
+class TestDeletedPathsThatStillExist:
+    """Sonarr and Radarr list an overwritten file as deleted on an in-place upgrade. A server told so about a file that
+    is still there would drop its library entry."""
+
+    def test_a_file_still_on_disk_is_not_reported(self, tmp_path):
+        upgraded = tmp_path / "Movie.mkv"
+        upgraded.write_bytes(b"new release")
+        srv = _StubServer(path_mappings=[{"remote_prefix": "/server/media", "local_prefix": str(tmp_path)}])
+        srv.trigger_refresh(item_id=None, remote_path=None, deleted_paths=[str(upgraded)])
+        assert srv.path_deleted_calls == []
+
+    def test_a_missing_file_is_reported_once_per_mapped_path(self, tmp_path):
+        gone = str(tmp_path / "Movie.mkv")
+        srv = _StubServer(path_mappings=[{"remote_prefix": "/server/media", "local_prefix": str(tmp_path)}])
+        srv.trigger_refresh(item_id=None, remote_path=None, deleted_paths=[gone])
+        assert srv.path_deleted_calls == [gone, "/server/media/Movie.mkv"]
+
+    def test_a_mapped_path_that_is_a_file_on_disk_is_not_reported(self, tmp_path):
+        old_disk, new_disk = tmp_path / "old", tmp_path / "new"
+        new_disk.mkdir()
+        (new_disk / "Movie.mkv").write_bytes(b"moved here")
+        gone = str(old_disk / "Movie.mkv")
+        srv = _StubServer(path_mappings=[{"remote_prefix": str(new_disk), "local_prefix": str(old_disk)}])
+        srv.trigger_refresh(item_id=None, remote_path=None, deleted_paths=[gone])
+        assert srv.path_deleted_calls == [gone]
+
+
 # ---------------------------------------------------------------------------
-# Subclass parametric coverage — every concrete server inherits the
-# same contract. If any subclass overrides resolve_remote_path_to_item_id
-# or trigger_refresh and bypasses the base loop, these fail.
+# Every concrete server inherits the same contract: one that overrode
+# resolve_remote_path_to_item_id or trigger_refresh and skipped the base
+# class's path mapping would fail here.
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    "server_factory_name",
-    ["plex", "emby", "jellyfin"],
+    ("server_cls", "server_type", "auth"),
+    [
+        pytest.param(PlexServer, ServerType.PLEX, {"token": "t"}, id="plex"),
+        pytest.param(EmbyServer, ServerType.EMBY, {"method": "api_key", "api_key": "k"}, id="emby"),
+        pytest.param(JellyfinServer, ServerType.JELLYFIN, {"method": "api_key", "api_key": "k"}, id="jellyfin"),
+    ],
 )
 class TestSubclassesInheritBaseContract:
-    """Each subclass MUST inherit the base-class wrapper for both
-    ``resolve_remote_path_to_item_id`` and ``trigger_refresh``. They're
-    free to override ``_resolve_one_path`` / ``_trigger_path_refresh``
-    / ``_trigger_item_refresh`` (that's where their vendor-specific
-    API calls live), but the public method that does mapping
-    translation must not be overridden.
+    """Each server overrides only the hooks (``_resolve_one_path``,
+    ``_trigger_path_refresh``, ``_trigger_item_refresh``), never the public
+    methods that translate paths.
     """
 
     @staticmethod
-    def _make_server(name: str):
-        from media_preview_generator.servers import (
-            EmbyServer,
-            JellyfinServer,
-            PlexServer,
+    def _make_server(server_cls, server_type, auth):
+        return server_cls(
+            ServerConfig(
+                id=f"{server_type.value}-1",
+                type=server_type,
+                name=f"Test {server_type.value}",
+                enabled=True,
+                url="http://localhost:1234",
+                auth=auth,
+                libraries=[],
+                path_mappings=[{"plex_prefix": "/mnt", "local_prefix": "/data"}],
+            )
         )
 
-        cfg_dict = {
-            "id": f"{name}-1",
-            "type": getattr(ServerType, name.upper()),
-            "name": f"Test {name.capitalize()}",
-            "enabled": True,
-            "url": "http://localhost:1234",
-            "auth": {"method": "api_key", "api_key": "k"} if name in ("emby", "jellyfin") else {"token": "t"},
-            "libraries": [],
-            "path_mappings": [{"plex_prefix": "/mnt", "local_prefix": "/data"}],
-        }
-        cfg = ServerConfig(
-            id=cfg_dict["id"],
-            type=cfg_dict["type"],
-            name=cfg_dict["name"],
-            enabled=cfg_dict["enabled"],
-            url=cfg_dict["url"],
-            auth=cfg_dict["auth"],
-            libraries=cfg_dict["libraries"],
-            path_mappings=cfg_dict["path_mappings"],
-        )
-        if name == "plex":
-            return PlexServer(cfg)
-        if name == "emby":
-            return EmbyServer(cfg)
-        if name == "jellyfin":
-            return JellyfinServer(cfg)
-        raise ValueError(f"unknown server name {name!r}")
-
-    def test_resolve_walks_mapped_candidates(self, server_factory_name, monkeypatch):
-        """Every concrete server must call _resolve_one_path for each
-        mapped candidate. Mock the hook to record calls — the public
-        method's behaviour is what's asserted, not the per-vendor API.
-        """
-        srv = self._make_server(server_factory_name)
+    def test_resolve_walks_mapped_candidates(self, server_cls, server_type, auth, monkeypatch):
+        srv = self._make_server(server_cls, server_type, auth)
         calls: list[str] = []
 
         def fake_resolve_one_path(self_, path, *, library_ids=None):
             calls.append(path)
             return None  # force every candidate to be tried
 
-        monkeypatch.setattr(type(srv), "_resolve_one_path", fake_resolve_one_path)
-        result = srv.resolve_remote_path_to_item_id("/data/x.mkv")
-        assert result is None
-        assert "/data/x.mkv" in calls and "/mnt/x.mkv" in calls, (
-            f"{server_factory_name} did not walk mapped candidates; calls={calls!r}"
-        )
+        monkeypatch.setattr(server_cls, "_resolve_one_path", fake_resolve_one_path)
+        assert srv.resolve_remote_path_to_item_id("/data/x.mkv") is None
+        assert calls == ["/data/x.mkv", "/mnt/x.mkv"]
 
-    def test_trigger_refresh_fires_per_candidate(self, server_factory_name, monkeypatch):
-        srv = self._make_server(server_factory_name)
+    def test_trigger_refresh_fires_per_candidate(self, server_cls, server_type, auth, monkeypatch):
+        srv = self._make_server(server_cls, server_type, auth)
         path_calls: list[str] = []
 
         def fake_trigger_path_refresh(self_, path):
             path_calls.append(path)
 
-        monkeypatch.setattr(type(srv), "_trigger_path_refresh", fake_trigger_path_refresh)
+        monkeypatch.setattr(server_cls, "_trigger_path_refresh", fake_trigger_path_refresh)
         srv.trigger_refresh(item_id=None, remote_path="/data/x.mkv")
-        assert sorted(path_calls) == sorted(["/data/x.mkv", "/mnt/x.mkv"]), (
-            f"{server_factory_name} did not fire per-candidate path refresh; calls={path_calls!r}"
-        )
+        assert sorted(path_calls) == ["/data/x.mkv", "/mnt/x.mkv"]

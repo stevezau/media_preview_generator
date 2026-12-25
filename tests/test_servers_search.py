@@ -1,27 +1,9 @@
-"""End-to-end search behaviour tests across all three server types.
+"""Search behaviour on all three server types.
 
-The Preview Inspector search was broken on every vendor pre-fix
-(2026-05-10):
+Each vendor parses the query with :class:`SearchQuery` and filters rows with :func:`rank_score`, because the servers'
+own search matches substrings without ranking: "the boys s01e01" also brings back "Wonder Boys" and "Bad Boys".
 
-* Plex returned 0 results because ``library.search()`` was scoped to
-  the user's enabled-library config; multi-server installs with
-  ``plex_library_ids = []`` got nothing across the entire catalogue.
-* Emby returned ``Wonder Boys, Nickel Boys, Jersey Boys, Bad Boys,
-  Boys State, Good Boys`` for ``"the boys s01e01"`` because
-  ``searchTerm`` is a substring matcher with no relevance ranking.
-* Jellyfin returned 0 results — same code path as Emby, but failures
-  were silently swallowed.
-
-Each vendor now uses the shared :class:`SearchQuery` parser plus the
-:func:`rank_score` filter pass so a 1.0 exact-name match beats a 0.2
-substring hit, and the 0.3 relevance floor drops the noise entirely.
-
-Matrix coverage per .claude/rules/testing.md:
-  * vendor (Plex / Emby / Jellyfin)
-  * query shape (S##E## present / movie-only / nothing matches)
-  * concrete regression: "the boys s01e01" against [The Boys, Wonder
-    Boys, Nickel Boys, Jersey Boys, Bad Boys, Boys State, Good Boys]
-    must return The Boys (or its episode), NOT the Movie noise.
+Matrix (.claude/rules/testing.md): vendor (Plex, Emby, Jellyfin) by query shape (S##E##, movie only, no match).
 """
 
 from __future__ import annotations
@@ -29,34 +11,10 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
-from loguru import logger
 
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
-
-
-@pytest.fixture
-def info_log_sink():
-    """Temporary INFO-level loguru sink — yields captured records list.
-
-    The codebase uses loguru, not stdlib logging — caplog can't see
-    loguru sinks unless we add one explicitly. Mirrors the pattern in
-    ``test_servers_refresh_logging.py``.
-    """
-    records: list[dict] = []
-
-    def _sink(message):
-        records.append(
-            {
-                "level": message.record["level"].name,
-                "message": message.record["message"],
-            }
-        )
-
-    sink_id = logger.add(_sink, level="INFO")
-    yield records
-    logger.remove(sink_id)
 
 
 def _emby() -> EmbyServer:
@@ -178,6 +136,10 @@ class TestEmbyishSearchBoyRegressionMatrix:
 
             results = server.search_items("the boys s01e01", limit=20)
 
+        req.assert_called_once()
+        assert req.call_args.args == ("GET", "/Shows/series-the-boys/Episodes")
+        assert req.call_args.kwargs["params"]["Season"] == "1"
+
         ids = [r.id for r in results]
         # The ONLY result must be S01E01 — the noise is filtered out and
         # S01E02 didn't match the episode index.
@@ -220,18 +182,15 @@ class TestEmbyishSearchBoyRegressionMatrix:
         qi.assert_not_called()
         req.assert_not_called()
 
-    def test_no_results_logs_at_info(self, server_factory, info_log_sink):
-        """When BOTH passes return nothing, log INFO so the user can
-        grep for it without enabling debug. Pre-fix the search failed
-        silently — the user typed something and just saw an empty list.
-        """
+    def test_no_results_logs_at_info(self, server_factory, loguru_caplog):
+        """A search with no results logs at INFO, so an empty list can be found in the log without debug."""
         server = server_factory()
         with patch.object(type(server), "query_items", return_value=[]):
             results = server.search_items("totally unknown title", limit=10)
         assert results == []
-        assert any("no results" in r["message"].lower() for r in info_log_sink), (
-            "Zero-result searches MUST log INFO so users can grep for them. "
-            f"Got records: {[r['message'] for r in info_log_sink]}"
+        messages = [r.getMessage() for r in loguru_caplog.records if r.levelname == "INFO"]
+        assert any("no results" in m.lower() for m in messages), (
+            f"Zero-result searches MUST log INFO so users can grep for them. Got records: {messages}"
         )
 
 
@@ -306,6 +265,9 @@ class TestEmbyishSearchPreviewInspectorBugFix:
             req.return_value = ep_resp
 
             results = server.search_items("The Neighbourhood S01E08", limit=20)
+
+        # The app filters rows by episode only, so the season has to be asked for.
+        assert req.call_args.kwargs["params"]["Season"] == "1"
 
         ids = [r.id for r in results]
         assert "ep-s01e08" in ids, f"S01E08 must be returned, got {ids}"
@@ -652,24 +614,25 @@ class TestPlexSearchBoyRegression:
         )
         return srv
 
-    def test_the_boys_s01e01_returns_episode_via_searchHubs(self):
+    def test_episode_query_on_a_show_hit_asks_that_show_for_the_episode(self):
         server = self._plex_server()
 
-        # plexapi stubs — searchHubs returns mixed Show/Movie items.
+        # plexapi stubs: plex.search returns mixed Show/Movie items.
         the_boys_show = MagicMock()
         the_boys_show.title = "The Boys"
         the_boys_show.METADATA_TYPE = "show"
         the_boys_show.type = "show"
         # The episode the show.episode() lookup returns.
-        s01e01 = MagicMock()
-        s01e01.METADATA_TYPE = "episode"
-        s01e01.type = "episode"
-        s01e01.title = "The Name of the Game"
-        s01e01.parentIndex = 1
-        s01e01.index = 1
-        s01e01.grandparentTitle = "The Boys"
-        s01e01.ratingKey = 999
-        the_boys_show.episode = MagicMock(return_value=s01e01)
+        s02e03 = MagicMock()
+        s02e03.METADATA_TYPE = "episode"
+        s02e03.type = "episode"
+        s02e03.title = "The Name of the Game"
+        s02e03.parentIndex = 2
+        s02e03.index = 3
+        s02e03.seasonEpisode = "s02e03"
+        s02e03.grandparentTitle = "The Boys"
+        s02e03.ratingKey = 999
+        the_boys_show.episode = MagicMock(return_value=s02e03)
 
         wonder_boys = MagicMock()
         wonder_boys.title = "Wonder Boys"
@@ -684,24 +647,16 @@ class TestPlexSearchBoyRegression:
             patch.object(type(server), "_connect", return_value=plex_mock),
             patch(
                 "media_preview_generator.plex_client._extract_item_locations",
-                return_value=["/data/TV/The Boys/Season 01/The Boys S01E01.mkv"],
+                return_value=["/data/TV/The Boys/Season 02/The Boys S02E03.mkv"],
             ),
         ):
-            results = server.search_items("the boys s01e01", limit=20)
+            results = server.search_items("the boys s02e03", limit=20)
 
-        # The Boys S01E01 must be the top result.
-        assert results, "Expected at least one result"
-        assert results[0].title.startswith("The Boys") or "Name of the Game" in results[0].title
-        assert results[0].remote_path.endswith("S01E01.mkv")
-        # Wonder Boys must NOT be in the result list — it's a Movie
-        # candidate when the query carries S##E##, so the ranker
-        # multiplies its score by 0.5 (0.2 token-only score → 0.1, well
-        # below the 0.3 floor).
-        ids = [(r.id, r.title) for r in results]
-        for _id, title in ids:
-            assert title != "Wonder Boys", (
-                f"Wonder Boys should be filtered out by the rank pass for an S01E01 query — got {ids!r}"
-            )
+        # Two different numbers, so swapping season and episode shows.
+        the_boys_show.episode.assert_called_once_with(season=2, episode=3)
+        # Wonder Boys is a movie, so the ranker drops it for an S##E## query.
+        assert [(r.id, r.title) for r in results] == [("999", "The Boys S02E03")]
+        assert results[0].remote_path == "/data/TV/The Boys/Season 02/The Boys S02E03.mkv"
 
     def test_empty_query_returns_empty_without_connecting(self):
         server = self._plex_server()

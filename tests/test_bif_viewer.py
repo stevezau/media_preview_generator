@@ -89,15 +89,7 @@ class TestReadBifMetadata:
             read_bif_metadata(str(bad))
 
     def test_truncated_header_raises(self, tmp_path):
-        """A file shorter than the 64-byte BIF header must raise loudly.
-
-        Without an explicit short-read guard, struct.unpack("<I", b"") on
-        a partial read would raise struct.error — surfaced to the user
-        as a confusing low-level exception. Either way, the production
-        contract is "raise on truncated header"; a regression that
-        silently returns garbage metadata would fool the viewer into
-        rendering corruption.
-        """
+        """A file shorter than the 64-byte header raises instead of returning made-up metadata."""
         bad = tmp_path / "truncated.bif"
         # Valid magic, but only 8 bytes total — every subsequent uint32
         # read should fail.
@@ -106,11 +98,7 @@ class TestReadBifMetadata:
             read_bif_metadata(str(bad))
 
     def test_truncated_index_table_raises(self, tmp_path):
-        """A BIF whose index table is cut short must raise, not fail in struct.unpack.
-
-        The endpoints catch ValueError and OSError to answer 400. A struct.error
-        from a partial read went past them and gave a 500 instead.
-        """
+        """A cut-short index table raises ValueError: the routes answer 400 to ValueError, not to struct.error."""
         bad = tmp_path / "short_index.bif"
         with open(bad, "wb") as f:
             f.write(b"\x89BIF\r\n\x1a\n")
@@ -122,11 +110,7 @@ class TestReadBifMetadata:
             read_bif_metadata(str(bad))
 
     def test_missing_sentinel_in_index_table_raises(self, tmp_path):
-        """When the index table doesn't end with the 0xFFFFFFFF sentinel,
-        the parser must raise. Otherwise a corrupt BIF would silently be
-        treated as truncated and the last frame's size would be wrong
-        (off-by-one against the rest of the file).
-        """
+        """Without the 0xFFFFFFFF sentinel the last frame's size would be wrong, so the file is refused."""
         magic = bytes([0x89, 0x42, 0x49, 0x46, 0x0D, 0x0A, 0x1A, 0x0A])
         version = 0
         count = 1
@@ -152,8 +136,10 @@ class TestReadBifMetadata:
     def test_reference_bif(self, reference_bif):
         """Validate parsing against the checked-in reference fixture."""
         meta = read_bif_metadata(reference_bif)
-        assert meta.frame_count > 0
-        assert meta.frame_interval_ms > 0
+        assert meta.version == 0
+        assert meta.frame_count == 3
+        assert meta.frame_interval_ms == 5000
+        assert meta.frame_sizes == [3, 3, 3]
 
 
 class TestReadBifFrame:
@@ -247,6 +233,74 @@ def _api_headers() -> dict:
     return {"Authorization": "Bearer test-token-12345678"}
 
 
+def _configure_server(server_id: str, server_type: str, **fields) -> str:
+    """Save one enabled server entry, the only one in settings; ``fields`` override the defaults. Returns its id."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    entry = {
+        "id": server_id,
+        "type": server_type,
+        "name": server_id,
+        "enabled": True,
+        "url": "http://server.test",
+        "auth": {},
+        "libraries": [],
+        "path_mappings": [],
+    }
+    get_settings_manager().set("media_servers", [{**entry, **fields}])
+    return server_id
+
+
+def _configure_plex_server(
+    plex_config_dir: str, *, libraries: list[dict] | None = None, path_mappings: list[dict] | None = None
+) -> str:
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    get_settings_manager().set("plex_config_folder", plex_config_dir)
+    return _configure_server(
+        "plex-1",
+        "plex",
+        url="http://plex.test:32400",
+        auth={"token": "tok"},
+        verify_ssl=False,
+        libraries=libraries or [],
+        path_mappings=path_mappings or [],
+    )
+
+
+def _configure_jellyfin_server(local_prefix: Path) -> str:
+    return _configure_server(
+        "jf-1",
+        "jellyfin",
+        url="http://x:8096",
+        path_mappings=[{"remote_prefix": "/jf", "local_prefix": str(local_prefix)}],
+        output={"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 5},
+    )
+
+
+def _tree_get(*media_parts: str):
+    """A ``requests.get`` that answers every item's ``/tree`` with these ``<MediaPart>`` elements."""
+
+    def fake_get(url, **_kwargs):
+        assert url.endswith("/tree"), url
+        content = f'<?xml version="1.0"?><MediaContainer>{"".join(media_parts)}</MediaContainer>'.encode()
+        return MagicMock(content=content)
+
+    return fake_get
+
+
+def _outside_paths(tmp_path: Path, root: Path, name: str) -> dict[str, str]:
+    """``name`` in folders outside ``root``, spelled the ways a request could try to pass them off as inside."""
+    return {
+        "outside": str(tmp_path / "outside" / name),
+        "dot-dot": f"{root}/../outside/{name}",
+        "name-prefix": str(tmp_path / f"{root.name}-sibling" / name),
+    }
+
+
+_OUTSIDE = ["outside", "dot-dot", "name-prefix"]
+
+
 @pytest.fixture()
 def sample_bif(tmp_path):
     """Write a test BIF inside the tmp_path tree (under PLEX_DATA_ROOT)."""
@@ -320,12 +374,7 @@ class TestBifInfoEndpoint:
         assert "Couldn't read BIF" in resp.get_json()["error"]
 
     def test_media_file_path_gets_helpful_message(self, client):
-        """Pasting a .mkv path should steer the user to the search box.
-
-        Regression guard for issue #231 — users naturally try the source
-        media path; the generic "Invalid or missing BIF file path" gave
-        no hint that the search box above was the right path.
-        """
+        """A media file's path in place of a .bif gets an error that points to the search box."""
         from media_preview_generator.web.routes.api_bif import _MEDIA_FILE_EXTS
 
         # Drive the loop from the constant so adding/removing an extension
@@ -352,25 +401,32 @@ class TestBifInfoEndpoint:
 
     def test_suspect_frames_detected(self, client, tmp_path):
         """Frames under 500 bytes are flagged as suspect."""
-        tiny_frames = [b"\xff\xd8" + bytes(10)] * 3
+        frames = [b"\xff" * 500, b"\xff\xd8" + bytes(10), b"\xff" * 600]
         bif_dir = tmp_path / "plex" / "test"
         bif_dir.mkdir(parents=True)
-        bif_path = _write_test_bif(str(bif_dir / "index-sd.bif"), frames=tiny_frames)
+        bif_path = _write_test_bif(str(bif_dir / "index-sd.bif"), frames=frames)
 
         resp = client.get(f"/api/bif/info?path={bif_path}", headers=_api_headers())
         assert resp.status_code == 200
         data = resp.get_json()
-        assert data["suspect_frame_count"] == 3
+        assert data["suspect_frame_count"] == 1
+        assert data["suspect_frame_indices"] == [1]
+
+    @pytest.mark.parametrize("route", ["info", "frame"])
+    @pytest.mark.parametrize("spelling", _OUTSIDE)
+    def test_a_bif_outside_the_allowed_folders_is_refused(self, client, tmp_path, route, spelling):
+        path = _outside_paths(tmp_path, tmp_path / "plex", "index-sd.bif")[spelling]
+        real = Path(os.path.normpath(path))
+        real.parent.mkdir(parents=True)
+        _write_test_bif(str(real))
+
+        resp = client.get(f"/api/bif/{route}", query_string={"path": path, "index": 0}, headers=_api_headers())
+
+        assert resp.status_code == 400
+        assert resp.get_json()["error"] == "Invalid or missing BIF file path"
 
     def test_allow_list_accepts_legacy_plex_prefix(self, client, tmp_path):
-        """Allow-list builder must coalesce legacy ``plex_prefix`` like ownership.py.
-
-        A Plex server entry written via the legacy JS form uses
-        ``plex_prefix``-shaped path_mappings. Without the fallback here,
-        the BIF viewer's allow-list wouldn't translate the library
-        remote_path into a local root, so any sidecar BIF under it
-        would be rejected as out-of-allow-list.
-        """
+        """The allow-list maps a library folder through a ``plex_prefix`` mapping, as ownership does."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         # Build a real BIF inside a tmp tree and point a server entry
@@ -546,41 +602,8 @@ class TestMultiServerBifSearch:
         resp = client.get("/api/bif/servers/anything/search?q=a", headers=_api_headers())
         assert resp.status_code == 400
 
-    def _configure_plex_server(self, app, plex_config_dir: str):
-        """Wire up a Plex server entry in settings + return its id."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        with app.app_context():
-            sm = get_settings_manager()
-            sm.set("plex_config_folder", plex_config_dir)
-            sm.set(
-                "media_servers",
-                [
-                    {
-                        "id": "plex-1",
-                        "type": "plex",
-                        "name": "PlexLocal",
-                        "enabled": True,
-                        "url": "http://plex.test:32400",
-                        "auth": {"token": "tok"},
-                        "verify_ssl": False,
-                        "libraries": [],
-                        "path_mappings": [],
-                    }
-                ],
-            )
-        return "plex-1"
-
     def test_plex_search_resolves_bundle_path_eagerly(self, client, app, tmp_path):
-        """The 2026-05-12 user bug — pre-fix Plex returned preview_path=""
-        and the frontend fell back to media_file (.mkv path), which
-        /api/bif/info rejected as "Invalid or missing BIF file path".
-        Now the backend resolves the BIF path up-front via /tree.
-
-        Boundary-call assertion (.claude/rules/testing.md): we assert the
-        SUT-controlled output (preview_path ending in index-sd.bif), not
-        just that some path was returned.
-        """
+        """A Plex result carries the BIF's path from /tree, which /api/bif/info accepts (a media path it refuses)."""
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.servers.plex import PlexServer
 
@@ -590,7 +613,7 @@ class TestMultiServerBifSearch:
         bif_dir.mkdir(parents=True)
         bif_path = _write_test_bif(str(bif_dir / "index-sd.bif"))
 
-        self._configure_plex_server(app, str(tmp_path / "plex"))
+        _configure_plex_server(str(tmp_path / "plex"))
 
         item = MediaItem(
             id="42",
@@ -599,21 +622,12 @@ class TestMultiServerBifSearch:
             remote_path="/data/TV/BB/S01E01.mkv",
         )
 
-        tree_xml = (
-            f'<?xml version="1.0"?><MediaContainer>'
-            f'<MediaPart hash="{bundle_hash}" file="/data/TV/BB/S01E01.mkv"/>'
-            f"</MediaContainer>"
-        ).encode()
-
-        def fake_get(url, **_kwargs):
-            assert "/library/metadata/42/tree" in url
-            resp = MagicMock(content=tree_xml)
-            resp.raise_for_status = MagicMock()
-            return resp
-
         with (
             patch.object(PlexServer, "search_items", return_value=[item]),
-            patch("requests.get", side_effect=fake_get),
+            patch(
+                "requests.get",
+                side_effect=_tree_get(f'<MediaPart hash="{bundle_hash}" file="/data/TV/BB/S01E01.mkv"/>'),
+            ),
         ):
             resp = client.get("/api/bif/servers/plex-1/search?q=Breaking", headers=_api_headers())
 
@@ -629,14 +643,7 @@ class TestMultiServerBifSearch:
         assert results[0]["preview_exists"] is True
 
     def test_plex_search_one_bad_tree_response_does_not_poison_other_results(self, client, app, tmp_path):
-        """One malformed /tree response (or per-item filesystem error)
-        must NOT take down the whole search — pre-fix only RequestException
-        was caught inside _resolve_bif_for_item, so a Plex 1.32-style
-        truncated XML body for one item turned the whole search into
-        the empty-fallback path. Now ParseError + OSError are caught
-        per-row and the offending row degrades to preview_path="" while
-        the others resolve normally.
-        """
+        """A malformed /tree answer leaves that row without a preview and the other rows intact."""
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.servers.plex import PlexServer
 
@@ -645,7 +652,7 @@ class TestMultiServerBifSearch:
         bif_dir.mkdir(parents=True)
         good_bif = _write_test_bif(str(bif_dir / "index-sd.bif"))
 
-        self._configure_plex_server(app, str(tmp_path / "plex"))
+        _configure_plex_server(str(tmp_path / "plex"))
         items = [
             MediaItem(id="42", library_id="1", title="Healthy", remote_path="/data/x.mkv"),
             MediaItem(id="43", library_id="1", title="Broken XML", remote_path="/data/y.mkv"),
@@ -663,10 +670,6 @@ class TestMultiServerBifSearch:
             if "/library/metadata/42/tree" in url:
                 resp.content = good_xml
             elif "/library/metadata/43/tree" in url:
-                # Truncated body — ET.fromstring raises ParseError. Pre-fix
-                # this propagated out of the per-item loop and the route's
-                # top-level Exception handler turned the WHOLE search into
-                # a 502.
                 resp.content = b"<MediaContainer><MediaPart hash=trunc"
             else:
                 raise AssertionError(f"unexpected url: {url}")
@@ -691,48 +694,17 @@ class TestMultiServerBifSearch:
         assert broken["preview_exists"] is False
 
     def test_disabled_library_with_remote_paths_filters_by_path_prefix(self, client, app, tmp_path):
-        """Disabled libraries with configured ``remote_paths`` are
-        filtered by path prefix — episode rows match because their
-        ``remote_path`` lives under the disabled library's folder.
-        Pre-fix this matched on ``library_id`` which Emby/Jellyfin
-        episodes don't carry.
-        """
+        """Matched by path: Emby and Jellyfin episodes carry no library id."""
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.servers.plex import PlexServer
-        from media_preview_generator.web.settings_manager import get_settings_manager
 
-        with app.app_context():
-            sm = get_settings_manager()
-            sm.set("plex_config_folder", str(tmp_path / "plex"))
-            sm.set(
-                "media_servers",
-                [
-                    {
-                        "id": "plex-1",
-                        "type": "plex",
-                        "name": "PlexLocal",
-                        "enabled": True,
-                        "url": "http://plex.test:32400",
-                        "auth": {"token": "tok"},
-                        "verify_ssl": False,
-                        "libraries": [
-                            {
-                                "id": "lib-tv",
-                                "name": "TV",
-                                "remote_paths": ["/data/TV"],
-                                "enabled": True,
-                            },
-                            {
-                                "id": "lib-blocked",
-                                "name": "Blocked",
-                                "remote_paths": ["/data/Blocked"],
-                                "enabled": False,
-                            },
-                        ],
-                        "path_mappings": [],
-                    }
-                ],
-            )
+        _configure_plex_server(
+            str(tmp_path / "plex"),
+            libraries=[
+                {"id": "lib-tv", "name": "TV", "remote_paths": ["/data/TV"], "enabled": True},
+                {"id": "lib-blocked", "name": "Blocked", "remote_paths": ["/data/Blocked"], "enabled": False},
+            ],
+        )
 
         items = [
             MediaItem(id="1", library_id="", title="Allowed", remote_path="/data/TV/x.mkv"),
@@ -741,10 +713,7 @@ class TestMultiServerBifSearch:
 
         with (
             patch.object(PlexServer, "search_items", return_value=items),
-            patch(
-                "requests.get",
-                side_effect=lambda *a, **kw: MagicMock(content=b"<MediaContainer/>", raise_for_status=MagicMock()),
-            ),
+            patch("requests.get", side_effect=_tree_get()),
         ):
             resp = client.get("/api/bif/servers/plex-1/search?q=any", headers=_api_headers())
 
@@ -753,42 +722,16 @@ class TestMultiServerBifSearch:
         assert titles == ["Allowed"], f"Expected only Allowed (Blocked filtered by path-prefix), got {titles}"
 
     def test_disabled_library_with_empty_remote_paths_falls_back_to_library_id(self, client, app, tmp_path):
-        """Disabled libraries with NO ``remote_paths`` (user hasn't
-        configured local mounts yet) fall back to ``library_id``
-        matching. Pin the matrix gap explicitly: items in such a
-        library MUST still be filtered out — silently leaking them
-        was the architecture-review MED finding.
-        """
+        """With no ``remote_paths`` to match, a disabled library is filtered by its id."""
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.servers.plex import PlexServer
-        from media_preview_generator.web.settings_manager import get_settings_manager
 
-        with app.app_context():
-            sm = get_settings_manager()
-            sm.set("plex_config_folder", str(tmp_path / "plex"))
-            sm.set(
-                "media_servers",
-                [
-                    {
-                        "id": "plex-1",
-                        "type": "plex",
-                        "name": "PlexLocal",
-                        "enabled": True,
-                        "url": "http://plex.test:32400",
-                        "auth": {"token": "tok"},
-                        "verify_ssl": False,
-                        "libraries": [
-                            {
-                                "id": "lib-blocked-no-paths",
-                                "name": "Blocked No Paths",
-                                "remote_paths": [],
-                                "enabled": False,
-                            }
-                        ],
-                        "path_mappings": [],
-                    }
-                ],
-            )
+        _configure_plex_server(
+            str(tmp_path / "plex"),
+            libraries=[
+                {"id": "lib-blocked-no-paths", "name": "Blocked No Paths", "remote_paths": [], "enabled": False}
+            ],
+        )
 
         items = [
             MediaItem(id="1", library_id="lib-other", title="Allowed", remote_path="/x.mkv"),
@@ -797,41 +740,28 @@ class TestMultiServerBifSearch:
 
         with (
             patch.object(PlexServer, "search_items", return_value=items),
-            patch(
-                "requests.get",
-                side_effect=lambda *a, **kw: MagicMock(content=b"<MediaContainer/>", raise_for_status=MagicMock()),
-            ),
+            patch("requests.get", side_effect=_tree_get()),
         ):
             resp = client.get("/api/bif/servers/plex-1/search?q=any", headers=_api_headers())
 
         assert resp.status_code == 200
         titles = [r["title"] for r in resp.get_json()["results"]]
         assert "Blocked" not in titles, (
-            f"Item from disabled library without remote_paths leaked through (the MED). Titles: {titles}"
+            f"Item from disabled library without remote_paths leaked through. Titles: {titles}"
         )
         assert "Allowed" in titles
 
     def test_plex_search_unanalyzed_item_marks_no_preview(self, client, app, tmp_path):
-        """When Plex hasn't analyzed the item yet, /tree returns no
-        MediaPart hash → preview_path stays empty + a `note` explains
-        why. The frontend must NOT mark the row as clickable.
-        """
+        """Without a MediaPart hash there is no preview path, and a note says Plex hasn't analyzed the item."""
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.servers.plex import PlexServer
 
-        self._configure_plex_server(app, str(tmp_path / "plex"))
+        _configure_plex_server(str(tmp_path / "plex"))
         item = MediaItem(id="999", library_id="1", title="Unanalyzed", remote_path="/data/x.mkv")
-
-        tree_xml = b"<?xml version='1.0'?><MediaContainer></MediaContainer>"
-
-        def fake_get(url, **_kwargs):
-            resp = MagicMock(content=tree_xml)
-            resp.raise_for_status = MagicMock()
-            return resp
 
         with (
             patch.object(PlexServer, "search_items", return_value=[item]),
-            patch("requests.get", side_effect=fake_get),
+            patch("requests.get", side_effect=_tree_get()),
         ):
             resp = client.get("/api/bif/servers/plex-1/search?q=Unanalyzed", headers=_api_headers())
 
@@ -843,17 +773,7 @@ class TestMultiServerBifSearch:
         assert "note" in results[0] and "analyzed" in results[0]["note"].lower()
 
     def test_plex_multi_version_yields_one_row_per_mediapart(self, client, app, tmp_path):
-        """Issue #231 (RedRubble, 2026-05-11): items with multiple versions
-        (4K + 1080p of the same movie) collapsed to a single Preview Inspector
-        row because ``_resolve_bif_for_item`` ``break``ed after the first
-        MediaPart. Now each MediaPart becomes its own row with its own
-        ``preview_path`` and ``media_file``.
-
-        Boundary-call assertion (.claude/rules/testing.md): we verify
-        per-row contracts (distinct preview_path, distinct media_file)
-        rather than just ``len(results) == 2`` — the count alone wouldn't
-        catch a regression that returned 2 rows with the same path.
-        """
+        """Each version of an item is its own row, with its own preview path and media file."""
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.servers.plex import PlexServer
 
@@ -868,7 +788,7 @@ class TestMultiServerBifSearch:
         bif_4k = _write_test_bif(str(bif_4k_dir / "index-sd.bif"))
         bif_1080 = _write_test_bif(str(bif_1080_dir / "index-sd.bif"))
 
-        self._configure_plex_server(app, str(tmp_path / "plex"))
+        _configure_plex_server(str(tmp_path / "plex"))
 
         item = MediaItem(
             id="42",
@@ -877,22 +797,15 @@ class TestMultiServerBifSearch:
             remote_path="/data/movies4k/Avengers (2018)/Avengers.2160p.mkv",
         )
 
-        tree_xml = (
-            f'<?xml version="1.0"?><MediaContainer>'
-            f'<MediaPart hash="{hash_4k}" file="/data/movies4k/Avengers (2018)/Avengers.2160p.mkv"/>'
-            f'<MediaPart hash="{hash_1080}" file="/data/movies1080p/Avengers (2018)/Avengers.1080p.mkv"/>'
-            f"</MediaContainer>"
-        ).encode()
-
-        def fake_get(url, **_kwargs):
-            assert "/library/metadata/42/tree" in url
-            resp = MagicMock(content=tree_xml)
-            resp.raise_for_status = MagicMock()
-            return resp
-
         with (
             patch.object(PlexServer, "search_items", return_value=[item]),
-            patch("requests.get", side_effect=fake_get),
+            patch(
+                "requests.get",
+                side_effect=_tree_get(
+                    f'<MediaPart hash="{hash_4k}" file="/data/movies4k/Avengers (2018)/Avengers.2160p.mkv"/>',
+                    f'<MediaPart hash="{hash_1080}" file="/data/movies1080p/Avengers (2018)/Avengers.1080p.mkv"/>',
+                ),
+            ),
         ):
             resp = client.get("/api/bif/servers/plex-1/search?q=Avengers", headers=_api_headers())
 
@@ -918,18 +831,9 @@ class TestMultiServerBifSearch:
             assert row["preview_exists"] is True
 
     def test_plex_multi_version_applies_per_part_path_mapping(self, client, app, tmp_path):
-        """Per-part path mapping: a 4K mount and a 1080p mount typically
-        live under different ``remote_prefix`` → ``local_prefix`` pairs.
-        The Preview Inspector row's ``media_file`` must reflect the
-        mapping for THAT part, not for the item-level remote_path.
-
-        Without this, multi-mount setups would show the correct BIF but
-        the wrong file path on one of the rows — confusing for users
-        comparing version sizes / encodes.
-        """
+        """Each version's media file is mapped by the mapping that covers that part."""
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.servers.plex import PlexServer
-        from media_preview_generator.web.settings_manager import get_settings_manager
 
         hash_a = "aaaaaaaaa1234567"
         hash_b = "bbbbbbbbb1234567"
@@ -940,28 +844,13 @@ class TestMultiServerBifSearch:
         _write_test_bif(str(bif_a_dir / "index-sd.bif"))
         _write_test_bif(str(bif_b_dir / "index-sd.bif"))
 
-        with app.app_context():
-            sm = get_settings_manager()
-            sm.set("plex_config_folder", str(tmp_path / "plex"))
-            sm.set(
-                "media_servers",
-                [
-                    {
-                        "id": "plex-1",
-                        "type": "plex",
-                        "name": "PlexLocal",
-                        "enabled": True,
-                        "url": "http://plex.test:32400",
-                        "auth": {"token": "tok"},
-                        "verify_ssl": False,
-                        "libraries": [],
-                        "path_mappings": [
-                            {"remote_prefix": "/remote/4k", "local_prefix": "/local/4k"},
-                            {"remote_prefix": "/remote/1080p", "local_prefix": "/local/1080p"},
-                        ],
-                    }
-                ],
-            )
+        _configure_plex_server(
+            str(tmp_path / "plex"),
+            path_mappings=[
+                {"remote_prefix": "/remote/4k", "local_prefix": "/local/4k"},
+                {"remote_prefix": "/remote/1080p", "local_prefix": "/local/1080p"},
+            ],
+        )
 
         item = MediaItem(
             id="42",
@@ -970,21 +859,15 @@ class TestMultiServerBifSearch:
             remote_path="/remote/4k/Dune/Dune.2160p.mkv",
         )
 
-        tree_xml = (
-            f'<?xml version="1.0"?><MediaContainer>'
-            f'<MediaPart hash="{hash_a}" file="/remote/4k/Dune/Dune.2160p.mkv"/>'
-            f'<MediaPart hash="{hash_b}" file="/remote/1080p/Dune/Dune.1080p.mkv"/>'
-            f"</MediaContainer>"
-        ).encode()
-
-        def fake_get(url, **_kwargs):
-            resp = MagicMock(content=tree_xml)
-            resp.raise_for_status = MagicMock()
-            return resp
-
         with (
             patch.object(PlexServer, "search_items", return_value=[item]),
-            patch("requests.get", side_effect=fake_get),
+            patch(
+                "requests.get",
+                side_effect=_tree_get(
+                    f'<MediaPart hash="{hash_a}" file="/remote/4k/Dune/Dune.2160p.mkv"/>',
+                    f'<MediaPart hash="{hash_b}" file="/remote/1080p/Dune/Dune.1080p.mkv"/>',
+                ),
+            ),
         ):
             resp = client.get("/api/bif/servers/plex-1/search?q=Dune", headers=_api_headers())
 
@@ -999,14 +882,7 @@ class TestMultiServerBifSearch:
         }, f"Per-part mapping not applied. Got: {media_files}"
 
     def test_plex_multi_version_part_without_file_attr_yields_empty_media_file(self, client, app, tmp_path):
-        """A MediaPart with a valid ``hash`` but no ``file=`` attribute
-        must yield an empty ``media_file`` for THAT row, not the
-        item-level path. Pre-fix the no-file row would borrow another
-        part's ``canonical_local`` — on a 2-part response this means two
-        rows with the same ``media_file`` pointing at different BIFs,
-        which is the inverse of the bug #231 fix and would silently
-        mislead any user comparing versions.
-        """
+        """A part with no ``file`` attribute gets an empty media file, never another version's."""
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.servers.plex import PlexServer
 
@@ -1019,7 +895,7 @@ class TestMultiServerBifSearch:
         bif_a = _write_test_bif(str(bif_a_dir / "index-sd.bif"))
         bif_b = _write_test_bif(str(bif_b_dir / "index-sd.bif"))
 
-        self._configure_plex_server(app, str(tmp_path / "plex"))
+        _configure_plex_server(str(tmp_path / "plex"))
 
         item = MediaItem(
             id="42",
@@ -1029,21 +905,14 @@ class TestMultiServerBifSearch:
         )
 
         # Second MediaPart has hash but no file= attribute.
-        tree_xml = (
-            f'<?xml version="1.0"?><MediaContainer>'
-            f'<MediaPart hash="{hash_a}" file="/data/movies/Mixed.2160p.mkv"/>'
-            f'<MediaPart hash="{hash_b}"/>'
-            f"</MediaContainer>"
-        ).encode()
-
-        def fake_get(url, **_kwargs):
-            resp = MagicMock(content=tree_xml)
-            resp.raise_for_status = MagicMock()
-            return resp
-
         with (
             patch.object(PlexServer, "search_items", return_value=[item]),
-            patch("requests.get", side_effect=fake_get),
+            patch(
+                "requests.get",
+                side_effect=_tree_get(
+                    f'<MediaPart hash="{hash_a}" file="/data/movies/Mixed.2160p.mkv"/>', f'<MediaPart hash="{hash_b}"/>'
+                ),
+            ),
         ):
             resp = client.get("/api/bif/servers/plex-1/search?q=Mixed", headers=_api_headers())
 
@@ -1062,27 +931,10 @@ class TestMultiServerBifSearch:
 
 
 class TestBifSearchShowHubUsesRatingKey:
-    """Hindsight for commit ``0a74c5b`` (use ``ratingKey`` not ``key`` for
-    show-hub episode lookup).
-
-    HINDSIGHT_90_DAYS row #79: pre-fix the show-hub branch built the
-    ``/allLeaves`` URL from ``show_item.get("key")`` which returns
-    ``/library/metadata/<id>/children`` for show-type items. That
-    yielded ``/library/metadata/<id>/children/allLeaves`` — a malformed
-    URL Plex returns 404 for, so episodes never appeared in BIF search
-    results for TV shows. The fix uses ``ratingKey`` (a bare integer)
-    and constructs ``/library/metadata/<id>/allLeaves`` cleanly.
-
-    Existing test_bif_viewer fixtures masked the bug because they used
-    the movie hub branch, where ``key`` happens to be the bare
-    metadata path. Category C / zero coverage.
-    """
+    """A show's ``key`` ends in ``/children``, so its episodes are listed from its ``ratingKey``."""
 
     def test_show_hub_constructs_show_key_from_rating_key(self, client, app):
-        """The /allLeaves URL must be built from ``ratingKey``, not
-        ``key``. We assert the URL Plex receives directly — the most
-        precise pin point for this regression.
-        """
+        """The /allLeaves URL is built from ``ratingKey``."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         with app.app_context():
@@ -1091,10 +943,6 @@ class TestBifSearchShowHubUsesRatingKey:
             sm.set("plex_token", "test-plex-token")
             sm.set("plex_verify_ssl", False)
 
-        # Show-hub payload: ``key`` is the children-suffixed path that
-        # the bug used; ``ratingKey`` is the bare integer the fix uses.
-        # If a regression goes back to ``key``, the URL it requests
-        # becomes ``/library/metadata/9999/children/allLeaves`` (404).
         hub_payload = {
             "MediaContainer": {
                 "Hub": [
@@ -1135,9 +983,6 @@ class TestBifSearchShowHubUsesRatingKey:
         # Tree response — empty MediaPart list so _resolve_bif_for_item
         # returns ('', False, {}) without touching the filesystem.
         tree_xml = b"<?xml version='1.0'?><MediaContainer></MediaContainer>"
-        tree_resp = MagicMock(content=tree_xml)
-        tree_resp.raise_for_status = MagicMock()
-
         captured_urls: list[str] = []
 
         def fake_get(url, **kwargs):
@@ -1162,11 +1007,6 @@ class TestBifSearchShowHubUsesRatingKey:
         assert len(results) == 1, "Expected the one mocked episode in results"
         assert results[0]["title"] == "Breaking Bad S01E01 - Pilot"
 
-        # Pin the EXACT /allLeaves URL: must be built from ratingKey,
-        # not from the children-suffixed `key`. This is the regression
-        # marker — pre-0a74c5b this URL was
-        # ``http://plex.test:32400/library/metadata/9999/children/allLeaves``
-        # and Plex returned 404, dropping the episode from results.
         all_leaves_calls = [u for u in captured_urls if "/allLeaves" in u]
         assert all_leaves_calls == ["http://plex.test:32400/library/metadata/9999/allLeaves"], (
             f"show_key must be derived from ratingKey, producing a clean "
@@ -1174,11 +1014,7 @@ class TestBifSearchShowHubUsesRatingKey:
         )
 
     def test_show_hub_skips_items_with_no_rating_key(self, client, app):
-        """A show-hub Metadata entry that lacks ``ratingKey`` must be
-        skipped, NOT silently fall back to ``key`` (which would
-        re-introduce the 0a74c5b bug). The production code uses
-        ``if not rating_key: continue`` — this test pins that behaviour.
-        """
+        """A show without a ``ratingKey`` is skipped; its ``key`` is no substitute."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         with app.app_context():
@@ -1237,32 +1073,36 @@ class TestMultiServerTrickplayInfo:
         )
         assert resp.status_code == 404
 
-    def test_invalid_path_returns_400(self, client, tmp_path):
-        # Seed a Jellyfin server pointing at tmp_path; manifest path
-        # doesn't exist yet.
-        from media_preview_generator.web.settings_manager import get_settings_manager
+    @staticmethod
+    def _sheets(folder: str) -> None:
+        from PIL import Image
 
-        get_settings_manager().set(
-            "media_servers",
-            [
-                {
-                    "id": "jf-test",
-                    "type": "jellyfin",
-                    "name": "Test JF",
-                    "enabled": True,
-                    "url": "http://x:8096",
-                    "auth": {},
-                    "libraries": [],
-                    "path_mappings": [{"remote_prefix": "/jf", "local_prefix": str(tmp_path)}],
-                    "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 5},
-                }
-            ],
-        )
+        os.makedirs(os.path.normpath(folder))
+        Image.new("RGB", (100, 100)).save(os.path.join(os.path.normpath(folder), "0.jpg"), "JPEG")
+
+    def test_sheets_inside_a_server_folder_are_described(self, client, tmp_path):
+        folder = str(tmp_path / "media" / "Movie.trickplay" / "320 - 10x10")
+        self._sheets(folder)
+        server_id = _configure_jellyfin_server(tmp_path / "media")
+
         resp = client.get(
-            "/api/bif/trickplay/info?server_id=jf-test&path=/etc/passwd",
-            headers=_api_headers(),
+            "/api/bif/trickplay/info", query_string={"server_id": server_id, "path": folder}, headers=_api_headers()
         )
+
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+
+    @pytest.mark.parametrize("spelling", _OUTSIDE)
+    def test_sheets_outside_the_server_folders_are_refused(self, client, tmp_path, spelling):
+        folder = _outside_paths(tmp_path, tmp_path / "media", "320 - 10x10")[spelling]
+        self._sheets(folder)
+        server_id = _configure_jellyfin_server(tmp_path / "media")
+
+        resp = client.get(
+            "/api/bif/trickplay/info", query_string={"server_id": server_id, "path": folder}, headers=_api_headers()
+        )
+
         assert resp.status_code == 400
+        assert resp.get_json()["error"] == "Invalid path"
 
 
 class TestMultiServerTrickplayFrame:
@@ -1279,8 +1119,6 @@ class TestMultiServerTrickplayFrame:
         """End-to-end slice: build a known tile sheet, slice, verify pixel values."""
         from PIL import Image
 
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
         # Build a 2x2 grid of 4 distinct-coloured 50x50 tiles → 100x100 sheet.
         sheets_dir = tmp_path / "trickplay" / "Movie-320"
         sheets_dir.mkdir(parents=True)
@@ -1293,25 +1131,10 @@ class TestMultiServerTrickplayFrame:
             sheet.paste(tile, (col * 50, row * 50))
         sheet.save(sheets_dir / "0.jpg", "JPEG", quality=95)
 
-        get_settings_manager().set(
-            "media_servers",
-            [
-                {
-                    "id": "jf-tiles",
-                    "type": "jellyfin",
-                    "name": "JF Tiles",
-                    "enabled": True,
-                    "url": "http://x:8096",
-                    "auth": {},
-                    "libraries": [],
-                    "path_mappings": [{"remote_prefix": "/jf", "local_prefix": str(tmp_path)}],
-                    "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 5},
-                }
-            ],
-        )
+        server_id = _configure_jellyfin_server(tmp_path)
 
         resp = client.get(
-            f"/api/bif/trickplay/frame?server_id=jf-tiles&sheets_dir={sheets_dir}&index=2&tile_width=2&tile_height=2",
+            f"/api/bif/trickplay/frame?server_id={server_id}&sheets_dir={sheets_dir}&index=2&tile_width=2&tile_height=2",
             headers=_api_headers(),
         )
         assert resp.status_code == 200, resp.get_data(as_text=True)
@@ -1327,29 +1150,21 @@ class TestMultiServerTrickplayFrame:
         r, g, b = decoded.getpixel((25, 25))
         assert b > r and b > g, f"Expected blue tile, got RGB=({r},{g},{b})"
 
-    def test_path_traversal_rejected(self, client, tmp_path):
-        from media_preview_generator.web.settings_manager import get_settings_manager
+    @pytest.mark.parametrize("spelling", _OUTSIDE)
+    def test_sheets_outside_the_server_folders_are_refused(self, client, tmp_path, spelling):
+        from PIL import Image
 
-        get_settings_manager().set(
-            "media_servers",
-            [
-                {
-                    "id": "jf-trav",
-                    "type": "jellyfin",
-                    "name": "JF",
-                    "enabled": True,
-                    "url": "http://x:8096",
-                    "auth": {},
-                    "libraries": [],
-                    "path_mappings": [{"remote_prefix": "/jf", "local_prefix": str(tmp_path)}],
-                    "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 5},
-                }
-            ],
-        )
+        folder = _outside_paths(tmp_path, tmp_path / "media", "320 - 10x10")[spelling]
+        os.makedirs(os.path.normpath(folder))
+        Image.new("RGB", (100, 100)).save(os.path.join(os.path.normpath(folder), "0.jpg"), "JPEG")
+        server_id = _configure_jellyfin_server(tmp_path / "media")
+
         resp = client.get(
-            "/api/bif/trickplay/frame?server_id=jf-trav&sheets_dir=/etc/&index=0",
+            "/api/bif/trickplay/frame",
+            query_string={"server_id": server_id, "sheets_dir": folder, "index": 0},
             headers=_api_headers(),
         )
+
         assert resp.status_code == 403
 
 

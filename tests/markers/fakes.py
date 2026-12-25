@@ -10,8 +10,10 @@ from unittest.mock import MagicMock
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, Shown
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
-from media_preview_generator.servers.emby import NOTHING_STORED
+from media_preview_generator.servers.emby import NOTHING_STORED, EmbyServer
+from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.ownership import find_owning_servers
+from media_preview_generator.servers.plex import PlexServer
 
 
 def server_config(sid, stype, *, root="/media", enabled=True, markers=None, libraries=None, exclude_paths=None):
@@ -32,6 +34,10 @@ def server_config(sid, stype, *, root="/media", enabled=True, markers=None, libr
     )
 
 
+# What any of the three server classes has, so a call to a renamed or removed method fails instead of being answered.
+_SERVER_ATTRIBUTES = sorted({*dir(PlexServer), *dir(EmbyServer), *dir(JellyfinServer)})
+
+
 @dataclass
 class FakeRegistry:
     """Registry over real ``ServerConfig``s: ownership uses the real library/path matching."""
@@ -47,8 +53,10 @@ class FakeRegistry:
 
     def get(self, sid):
         if sid not in self.servers_by_id:
-            server = MagicMock(name=f"server-{sid}")
+            server = MagicMock(spec=_SERVER_ATTRIBUTES, name=f"server-{sid}")
+            # Instance attributes, which dir() of a class doesn't list.
             server.id = sid
+            server.name = sid.upper()
             server.resolve_remote_path_to_item_id.return_value = f"item-{sid}"
             server.get_external_ids.return_value = None
             # Every vendor reader answers "no markers there" unless a test says otherwise.
@@ -169,22 +177,22 @@ def read_count(path: pathlib.Path) -> int:
         return 0
 
 
-def poll_until(condition, *, within_s: float = 5.0) -> bool:
-    """Poll ``condition`` until it holds or ``within_s`` passes; returns whether it held."""
-    deadline = time.monotonic() + within_s
-    while not condition() and time.monotonic() < deadline:
-        time.sleep(0.02)
-    return condition()
-
-
 def wait_for(predicate, timeout: float = 10.0, poll: float = 0.01) -> bool:
-    """Poll ``predicate`` every ``poll`` seconds until it is true or ``timeout`` passes; returns whether it was."""
+    """Poll ``predicate`` every ``poll`` seconds until it is true or ``timeout`` passes; returns whether it was.
+
+    It is checked once more at the deadline, so a sleep that overshoots it on a busy host can't fail a test.
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
             return True
         time.sleep(poll)
-    return False
+    return bool(predicate())
+
+
+def poll_until(condition, *, within_s: float = 5.0) -> bool:
+    """:func:`wait_for` with a 5 second default."""
+    return wait_for(condition, within_s, poll=0.02)
 
 
 class SettableClock:

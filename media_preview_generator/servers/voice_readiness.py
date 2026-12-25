@@ -59,8 +59,16 @@ _PLEX_VOICE_JOB = PlexNativeJob(
 
 
 def _check(
-    check_id: str, label: str, tooltip: str, explanation: str, ok: bool, severity: str, reason: str | None
+    check_id: str,
+    label: str,
+    tooltip: str,
+    explanation: str,
+    ok: bool,
+    severity: str,
+    reason: str | None,
+    **row_fields: str | None,
 ) -> dict:
+    """One readiness row. ``row_fields`` are the UI's extras: ``fix_where``, ``help_url``, ``help_label``."""
     return {
         "id": check_id,
         "label": label,
@@ -72,6 +80,7 @@ def _check(
         "reason": None if ok else reason,
         "actions": {},
         "meta": {},
+        **row_fields,
     }
 
 
@@ -129,6 +138,7 @@ def voice_readiness_section(
     libraries = voice_libraries(server_config)
     model_problem = _model_problem()
 
+    # Libraries, workers and the model are fixed in this app, not in Plex: the UI badges them "Fix in this app".
     checks = [
         _check(
             "voice_registration",
@@ -149,6 +159,7 @@ def voice_readiness_section(
             bool(libraries),
             "recommended",
             "Choose at least one movie or TV library for voice activity.",
+            fix_where="app",
         ),
         _check(
             "voice_workers",
@@ -159,6 +170,9 @@ def voice_readiness_section(
             bool(workers),
             "recommended",
             "Turn on Plex voice activity for a CPU device in a worker group with hours outside the Pause schedule.",
+            fix_where="app",
+            help_url=None if workers else _WORKERS_URL,
+            help_label=None if workers else "Configure CPU workers",
         ),
         _check(
             "voice_model",
@@ -168,13 +182,9 @@ def voice_readiness_section(
             model_problem is None,
             "critical",
             model_problem,
+            fix_where="app",
         ),
     ]
-    # Libraries, workers and the model are fixed in this app, not in Plex: the UI badges them "Fix in this app".
-    for check in checks[1:]:
-        check["fix_where"] = "app"
-    checks[2]["help_url"] = None if workers else _WORKERS_URL
-    checks[2]["help_label"] = None if workers else "Configure CPU workers"
     mode = (preferences or {}).get(PLEX_VOICE_PREF)
     if isinstance(mode, str) and mode in NATIVE_MODES:
         checks.append(
