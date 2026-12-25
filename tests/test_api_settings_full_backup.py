@@ -21,8 +21,6 @@ TOKEN_BACKUP = "backup-token-1111111111"
 
 @pytest.fixture
 def config_dir(tmp_path, monkeypatch):
-    from media_preview_generator.web import settings_manager as sm_mod
-
     folder = tmp_path / "config"
     folder.mkdir()
     auth_file = folder / "auth.json"
@@ -32,27 +30,7 @@ def config_dir(tmp_path, monkeypatch):
     monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", str(auth_file))
     monkeypatch.setenv("CONFIG_DIR", str(folder))
     monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
-    sm_mod.reset_settings_manager()
-    yield folder
-    sm_mod.reset_settings_manager()
-
-
-@pytest.fixture(autouse=True)
-def _fresh_schedule_manager():
-    import media_preview_generator.web.scheduler as sched_mod
-
-    def stop() -> None:
-        with sched_mod._schedule_lock:
-            if sched_mod._schedule_manager is not None:
-                try:
-                    sched_mod._schedule_manager.stop()
-                except Exception:
-                    pass
-                sched_mod._schedule_manager = None
-
-    stop()
-    yield
-    stop()
+    return folder
 
 
 @pytest.fixture

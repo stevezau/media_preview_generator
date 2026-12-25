@@ -317,10 +317,8 @@ class TestIncomingJobPriority:
     def settings(self, tmp_path):
         import media_preview_generator.web.settings_manager as sm
 
-        sm.reset_settings_manager()
         manager = sm.get_settings_manager(str(tmp_path))
         yield manager
-        sm.reset_settings_manager()
 
     def test_defaults_to_high_when_unset(self, settings):
         from media_preview_generator.web.jobs import incoming_job_priority

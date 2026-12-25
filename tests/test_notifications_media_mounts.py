@@ -16,7 +16,6 @@ from media_preview_generator.web.notifications import (
     _build_unhealthy_media_mounts_notification,
     build_active_notifications,
     dismiss_session,
-    reset_session,
 )
 from tests.bell import silence_bell_sources
 
@@ -81,10 +80,7 @@ class TestMediaMountCardIsNeverDismissedForGood:
 
     @pytest.fixture(autouse=True)
     def _only_the_mount_source(self, monkeypatch):
-        reset_session()
         silence_bell_sources(monkeypatch, "_build_unhealthy_media_mounts_notification")
-        yield
-        reset_session()
 
     def _active(self, tmp_path, state, stored):
         servers = [{"name": "Plex", "path_mappings": [_mapping(_mount(tmp_path, state))]}]

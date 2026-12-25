@@ -22,7 +22,6 @@ from media_preview_generator.processing.generator import (
 )
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.jobs import JobManager, JobStatus
-from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.conftest import _ms, _pi
 from tests.helpers.waiting import wait_for
 
@@ -139,17 +138,7 @@ def app(tmp_path, monkeypatch):
     )
     monkeypatch.setenv("CONFIG_DIR", str(config_dir))
     monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    reset_settings_manager()
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    yield create_app(config_dir=str(config_dir))
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        if jobs_mod._job_manager is not None:
-            jobs_mod._job_manager.close()
-        jobs_mod._job_manager = None
+    return create_app(config_dir=str(config_dir))
 
 
 class TestPreviewJobRunnerWhileShuttingDown:

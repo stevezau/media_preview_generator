@@ -946,8 +946,7 @@ def _neutralize_real_world_calls(request, monkeypatch):
         # Replace ``detect_all_gpus`` at its source so every lazy import
         # site (``_ensure_gpu_cache``, ``gpu_detection_extended`` tests)
         # picks up the stub. Patching the cache isn't enough: module-
-        # scoped reset fixtures (e.g. ``test_routes.py::_reset_singletons``
-        # → ``clear_gpu_cache``) wipe the cache before our value can be
+        # scoped reset fixtures (``_reset_app_state`` → ``clear_gpu_cache``) wipe the cache before our value can be
         # read, which sends ``_ensure_gpu_cache`` back to the real ffmpeg
         # subprocess probes.
         monkeypatch.setattr(detect, "detect_all_gpus", lambda *a, **kw: [])

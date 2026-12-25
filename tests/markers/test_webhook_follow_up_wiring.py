@@ -12,7 +12,7 @@ import pytest
 from media_preview_generator.markers import triggers
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.web import webhooks as wh
-from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+from media_preview_generator.web.settings_manager import get_settings_manager
 
 SONARR_PATH = "/data/TV Shows/Show (2023)/Season 02/Show - S02E04.mkv"
 SUBMIT_JOBS = "media_preview_generator.markers.triggers.submit_webhook_jobs"
@@ -42,19 +42,8 @@ SERVERS = [
 
 @pytest.fixture(autouse=True)
 def _isolate_settings(tmp_path, monkeypatch):
-    reset_settings_manager()
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     get_settings_manager().set("media_servers", SERVERS)
-    yield
-    reset_settings_manager()
-
-
-@pytest.fixture(autouse=True)
-def _no_webhook_leftovers():
-    """A webhook arms a real debounce timer; cancel it so it can't fire in a later test."""
-    wh.reset_webhook_debounce()
-    yield
-    wh.reset_webhook_debounce()
 
 
 def _schedule(source, path, **kwargs):

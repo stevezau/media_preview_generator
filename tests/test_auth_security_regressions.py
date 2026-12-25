@@ -8,7 +8,6 @@ import pytest
 
 from media_preview_generator.web import auth, notifications
 from media_preview_generator.web.app import create_app
-from media_preview_generator.web.notifications import reset_session
 from media_preview_generator.web.settings_manager import MAX_DISMISSED_NOTIFICATIONS, SettingsManager
 
 TOKEN = "test-token-12345678"
@@ -23,13 +22,6 @@ def _make_app(tmp_path, settings: dict | str):
     with open(os.path.join(config_dir, "settings.json"), "w") as fh:
         fh.write(settings if isinstance(settings, str) else json.dumps(settings))
     return config_dir
-
-
-@pytest.fixture(autouse=True)
-def _clean_session_dismissals():
-    reset_session()
-    yield
-    reset_session()
 
 
 @pytest.fixture()

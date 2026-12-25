@@ -19,7 +19,7 @@ from media_preview_generator.processing._shared import LibrariesNotListedError
 from media_preview_generator.processing.generator import ProcessingResult
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
-from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+from media_preview_generator.web.settings_manager import get_settings_manager
 
 MODULE = "media_preview_generator.jobs.orchestrator"
 
@@ -145,7 +145,6 @@ def _isolate(tmp_path, monkeypatch):
     what a run here sees.
     """
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
-    reset_settings_manager()
     plex = {"id": "plex-1", "type": "plex", "name": "Plex", "enabled": True, "url": "http://plex:32400", "auth": {}}
     get_settings_manager().set("media_servers", [plex])
     with (
@@ -153,7 +152,6 @@ def _isolate(tmp_path, monkeypatch):
         patch(f"{MODULE}.log_failure_summary"),
     ):
         yield
-    reset_settings_manager()
 
 
 # ---------------------------------------------------------------------------

@@ -19,7 +19,6 @@ import media_preview_generator.web.jobs as jobs_mod
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
 from media_preview_generator.jobs import admission
 from media_preview_generator.web.jobs import JobManager, JobStatus
-from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.helpers.restart import boot_requeue, resume_all
 
 EPISODE = "/data/tv/Show/Season 01/Show - S01E01.mkv"
@@ -147,7 +146,6 @@ def app(tmp_path, monkeypatch):
     (config_dir / "auth.json").write_text(json.dumps({"token": "test-token-12345678"}))
     monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
     monkeypatch.setenv("CONFIG_DIR", str(config_dir))
-    reset_settings_manager()
     flask_app = create_app(config_dir=str(config_dir))
     flask_app.config_dir = str(config_dir)
     yield flask_app

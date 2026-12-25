@@ -3734,9 +3734,7 @@ def saved_settings(tmp_path):
     """The real settings manager on a temp config folder."""
     from media_preview_generator.web import settings_manager as sm_mod
 
-    sm_mod.reset_settings_manager()
     yield sm_mod.get_settings_manager(str(tmp_path / "config"))
-    sm_mod.reset_settings_manager()
 
 
 class TestConsentBeforeEachWrite:

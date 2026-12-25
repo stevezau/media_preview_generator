@@ -16,10 +16,8 @@ NOW = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
 
 @pytest.fixture
 def settings(tmp_path):
-    sm_module.reset_settings_manager()
     manager = sm_module.get_settings_manager(str(tmp_path))
     yield manager
-    sm_module.reset_settings_manager()
 
 
 @pytest.mark.parametrize("recorded", ["2", None, 2.5], ids=["text", "null", "fraction"])

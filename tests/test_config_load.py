@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.config import ConfigValidationError, load_config, resolve_frame_interval
-from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+from media_preview_generator.web.settings_manager import get_settings_manager
 
 TOKEN = "s3cret-plex-token"
 GB = 1024**3
@@ -27,7 +27,6 @@ def install(tmp_path, monkeypatch) -> SimpleNamespace:
     tmp_folder.mkdir()  # there already, so two loads can be compared (the first would record that it made it)
     monkeypatch.setenv("CONFIG_DIR", str(config_dir))
     monkeypatch.setenv("PLEXAPI_TIMEOUT", "")  # load_config sets it: restored after the test
-    reset_settings_manager()
     get_settings_manager().apply_changes(
         {
             "_env_migrated": True,
@@ -50,8 +49,7 @@ def install(tmp_path, monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr("media_preview_generator.config.subprocess.run", ffmpeg)
     monkeypatch.setattr("media_preview_generator.config.shutil.which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(os, "statvfs", lambda path: _disk_with_free(50 * GB), raising=False)
-    yield SimpleNamespace(ffmpeg=ffmpeg, tmp_folder=tmp_folder)
-    reset_settings_manager()
+    return SimpleNamespace(ffmpeg=ffmpeg, tmp_folder=tmp_folder)
 
 
 @pytest.mark.parametrize(

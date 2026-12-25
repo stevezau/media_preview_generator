@@ -2112,8 +2112,7 @@ class TestServersThatWriteThroughANode:
 
         manager = SettingsManager(config_dir=str(tmp_path))
         sm_mod._settings_manager = manager
-        yield manager
-        sm_mod.reset_settings_manager()
+        return manager
 
     @pytest.mark.parametrize(
         "other",
@@ -2150,8 +2149,7 @@ class TestRecordedNodeId:
         manager = SettingsManager(config_dir=str(tmp_path))
         sm_mod._settings_manager = manager
         manager.update_nodes([{**_record(), "added_at": "2026-10-15T00:00:00+00:00"}])
-        yield manager
-        sm_mod.reset_settings_manager()
+        return manager
 
     def test_a_new_id_replaces_the_one_on_record(self, sm):
         reg._default_record_uid("n1", "uid-first", "http://nuc:9494")

@@ -283,12 +283,10 @@ class TestPlexMarkerAgentBlock:
 
     @pytest.fixture(autouse=True)
     def _nodes(self, tmp_path):
-        from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+        from media_preview_generator.web.settings_manager import get_settings_manager
 
-        reset_settings_manager()
         get_settings_manager(str(tmp_path)).apply_changes(updates={"nodes": [dict(self.NODE)]})
         yield
-        reset_settings_manager()
 
     def _stored(self, **agent):
         return {
