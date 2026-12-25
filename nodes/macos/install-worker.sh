@@ -330,6 +330,24 @@ install_wheels() {
             "${_app[0]}"
 }
 
+# build_wheels <release source> <wheel folder>: the app's wheel and its dependencies', at the versions and hashes in the
+# release's uv.lock, so every install of a release gets what its Docker image has. A release from before uv.lock has
+# them resolved from its pyproject.toml.
+build_wheels() {
+    local pin requirements="$src_dir/requirements.txt" no_deps=()
+    if [[ -f "$1/uv.lock" ]]; then
+        pin="$(sed -nE 's/^ *"(uv==[0-9.]+)".*/\1/p' "$1/pyproject.toml")"
+        "$py" -I -m pip install --isolated -q --no-input --target "$src_dir/uv" "$pin" || return 1
+        "$src_dir/uv/bin/uv" export --no-config --frozen --no-emit-project -q --project "$1" -o "$requirements" \
+            || return 1
+        "$py" -I -m pip wheel --isolated -q --no-input --wheel-dir "$2" --require-hashes -r "$requirements" || return 1
+        no_deps=(--no-deps)
+    fi
+    # The release archive has no .git, so setuptools-scm is told the version.
+    SETUPTOOLS_SCM_PRETEND_VERSION="$version" "$py" -I -m pip wheel --isolated -q --no-input --wheel-dir "$2" \
+        ${no_deps[@]+"${no_deps[@]}"} "$1"
+}
+
 src_dir="$(mktemp -d)"
 build_env="$src_dir/env"
 wheels="$src_dir/wheels"
@@ -416,11 +434,8 @@ download_file "$source_url" "$src_dir/source.tar.gz" "version $version" \
 tar -xzf "$src_dir/source.tar.gz" -C "$src_dir/source" --strip-components=1 \
     || fail "Couldn't unpack version $version's download. Run the installer again."
 rm -f "$src_dir/source.tar.gz"
-# The release archive has no .git, so setuptools-scm is told the version. The app has no lock file for its Python
-# dependencies (the Docker image installs them unpinned too), so pip resolves them as the image does, here into wheels
-# that the real environment installs from without the network.
-SETUPTOOLS_SCM_PRETEND_VERSION="$version" "$py" -I -m pip wheel --isolated -q --no-input --wheel-dir "$wheels" \
-    "$src_dir/source" || fail "Couldn't build version $version."
+# Built here into wheels that the real environment installs from without the network.
+build_wheels "$src_dir/source" "$wheels" || fail "Couldn't build version $version."
 app_wheel=("$wheels"/media_preview_generator-*.whl)
 [[ -f "${app_wheel[0]}" ]] || fail "Couldn't build version $version: pip made no wheel of the app."
 # The wheels must install without the network: a trial install proves it (a dry run in a kept environment).

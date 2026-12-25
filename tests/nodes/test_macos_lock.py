@@ -7,7 +7,7 @@ import shutil
 
 import pytest
 
-from tests.nodes.macos_sh import MACOS, needs_bash, run_bash
+from tests.nodes.macos_sh import MACOS, function_source, needs_bash, run_bash
 
 LOCK = MACOS / "worker-env.lock"
 GENERATOR = MACOS / "lock-worker-env.sh"
@@ -104,3 +104,43 @@ def test_the_generator_runs_no_micromamba_whose_checksum_isnt_pinned(tmp_path, s
     assert result.returncode == 1
     assert "doesn't match the pinned checksum" in result.stderr
     assert not ran.exists()
+
+
+def _build_wheels(tmp_path, *, locked: bool) -> list[str]:
+    """Run install-worker.sh's build_wheels on a release's source; return the Python and uv commands it ran."""
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "pyproject.toml").write_text('dev = [\n    "uv==1.2.3",\n]\n', encoding="utf-8")
+    if locked:
+        (source / "uv.lock").touch()
+    calls = tmp_path / "calls"
+    python = tmp_path / "python"
+    uv = tmp_path / "uv" / "bin" / "uv"
+    uv.parent.mkdir(parents=True)
+    for stub, name in ((python, "python"), (uv, "uv")):
+        stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n', encoding="utf-8")
+        stub.chmod(0o755)
+
+    result = run_bash(
+        f"set -euo pipefail\n{function_source(INSTALLER, 'build_wheels')}\n"
+        f'py="{python}" src_dir="{tmp_path}" version=9.9.9\nbuild_wheels "{source}" "{tmp_path}/wheels"'
+    )
+
+    assert result.returncode == 0, result.stderr
+    return calls.read_text(encoding="utf-8").replace(str(tmp_path), "T").splitlines()
+
+
+def test_the_installer_builds_the_versions_in_the_releases_lock(tmp_path):
+    install_uv, export, dependencies, app = _build_wheels(tmp_path, locked=True)
+
+    assert install_uv.endswith("--target T/uv uv==1.2.3")
+    assert export == "uv export --no-config --frozen --no-emit-project -q --project T/source -o T/requirements.txt"
+    assert dependencies.endswith("--wheel-dir T/wheels --require-hashes -r T/requirements.txt")
+    assert app.endswith("--wheel-dir T/wheels --no-deps T/source")
+
+
+def test_the_installer_still_builds_a_release_without_a_lock(tmp_path):
+    [app] = _build_wheels(tmp_path, locked=False)
+
+    assert app.endswith("--wheel-dir T/wheels T/source")
+    assert "--no-deps" not in app

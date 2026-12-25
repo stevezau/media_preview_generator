@@ -88,7 +88,7 @@ def test_the_version_arg_comes_after_the_dependency_wheels():
     # declared any earlier it would miss the dependency wheel cache (Layer A) every time.
     by_name = stages()
     builder = by_name["builder"]
-    assert builder.index("pip3 wheel --wheel-dir=/wheels --no-cache-dir . &&") < builder.index(
+    assert builder.index("pip3 wheel --wheel-dir=/wheels --no-cache-dir --require-hashes") < builder.index(
         "ARG SETUPTOOLS_SCM_PRETEND_VERSION"
     )
     assert "SETUPTOOLS_SCM_PRETEND_VERSION" not in by_name["toolchain"] + by_name["model"]

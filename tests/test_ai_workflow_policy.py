@@ -797,10 +797,16 @@ def test_every_job_that_runs_claude_has_harden_runner_in_block_mode(workflow, na
 @pytest.mark.parametrize("path", BOT_WORKFLOWS, ids=lambda p: p.name)
 def test_every_action_in_the_bot_workflows_is_pinned_to_a_commit(path):
     for name, job in _load(path.name)["jobs"].items():
-        for step in job["steps"]:
-            if "uses" in step:
-                ref = step["uses"].split("@", 1)[1]
-                assert len(ref) == 40 and set(ref) <= set("0123456789abcdef"), f"{path.name}:{name} {step['uses']}"
+        steps = list(job["steps"])
+        for step in steps:
+            if "uses" not in step:
+                continue
+            if step["uses"].startswith("./"):
+                # An action in this repo is at the commit that was checked out; what it uses in turn is checked here.
+                steps += yaml.safe_load((ROOT / step["uses"] / "action.yml").read_text())["runs"]["steps"]
+                continue
+            ref = step["uses"].split("@", 1)[1]
+            assert len(ref) == 40 and set(ref) <= set("0123456789abcdef"), f"{path.name}:{name} {step['uses']}"
 
 
 def test_the_bot_workflows_start_with_no_permissions_and_grant_them_per_job():

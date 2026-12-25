@@ -91,8 +91,9 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install the app with dev extras
-        shell: pwsh
-        run: pip install -e ".[dev]"
+        uses: ./.github/actions/install-app
+        with:
+          extra: dev
       - name: Run the Plex database and winplatform tests
         shell: pwsh
         run: |
