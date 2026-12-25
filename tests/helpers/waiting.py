@@ -29,5 +29,5 @@ def wait_for(predicate: Callable[[], T], *, timeout: float = 10.0, what: str | C
         if value:
             return value
         if expired:
-            raise AssertionError(f"Timed out after {timeout}s waiting for {what() if callable(what) else what}")
+            raise AssertionError(f"Timed out after {timeout}s waiting: {what() if callable(what) else what}")
         time.sleep(0.01)
