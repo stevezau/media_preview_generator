@@ -788,7 +788,9 @@ def submit_redetect(path: str) -> str:
                 cfg.get("source") == _REDETECT_SOURCE
                 and bool(cfg.get("force"))
                 and list(cfg.get("file_paths") or []) == [path]
-                # A job only counting down to its retry has done its forced run; its retry forces nothing.
+                # A job only counting down to its retry doesn't stand in for a new click: it has done its forced run,
+                # or found the file held by another job and forces it later (``job_runner._force_of``). The click
+                # asks now.
                 and not is_live_retry_chain(cfg)
             ),
             f"Re-detect for {os.path.basename(path)}",
