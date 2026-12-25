@@ -185,6 +185,8 @@
                         <p class="text-muted mt-2">Finding your servers…</p>
                     </div>
 
+                    <p class="text-danger d-none" id="serverLoadError" role="alert"></p>
+
                     <select class="form-select d-none" id="serverSelect" aria-label="Plex server">
                         <option value="">Select a server…</option>
                     </select>
@@ -584,6 +586,8 @@ document.addEventListener('DOMContentLoaded', function() {
     function goToStep(step) {
         currentStep = step;
         const sequence = ++navigationSequence;
+        // A message about the step being left doesn't apply to the next one.
+        document.getElementById('setupResumeNotice')?.remove();
         const progress = document.querySelector('.setup-progress');
         const stepLabels = ['Server type', 'Connect', 'Paths', 'Options', 'Security'];
         const flowSteps = chosenEjServerId ? [1, 3, 4, 5] : [1, 2, 3, 4, 5];
@@ -713,6 +717,7 @@ document.addEventListener('DOMContentLoaded', function() {
     document.getElementById('plexSignInBtn').addEventListener('click', async function() {
         this.disabled = true;
         this.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Connecting…';
+        document.getElementById('authError').classList.add('d-none');
 
         try {
             await plexAuth.login();
@@ -905,8 +910,10 @@ document.addEventListener('DOMContentLoaded', function() {
     async function loadServers() {
         const loading = document.getElementById('serverLoading');
         const select = document.getElementById('serverSelect');
+        const loadError = document.getElementById('serverLoadError');
 
         loading.classList.remove('d-none');
+        loadError.classList.add('d-none');
         select.classList.add('d-none');
 
         try {
@@ -933,7 +940,9 @@ document.addEventListener('DOMContentLoaded', function() {
                 clearServerChoice();
             }
         } catch (error) {
-            loading.innerHTML = `<p class="text-danger">Couldn't load your Plex servers: ${escapeHtml(error.message)}</p>`;
+            loading.classList.add('d-none');
+            loadError.textContent = `Couldn't load your Plex servers: ${error.message}`;
+            loadError.classList.remove('d-none');
         }
     }
 
@@ -1622,8 +1631,8 @@ document.addEventListener('DOMContentLoaded', function() {
                 chosenEjServerId = server.id;
                 chosenEjServerName = server.name || server.type;
                 document.getElementById('step3PlexConfigSection').classList.add('d-none');
-                showSetupResumeMessage(`Continuing setup for ${chosenEjServerName}.`);
                 goToStep(requestedStep === 2 ? 3 : requestedStep);
+                showSetupResumeMessage(`Continuing setup for ${chosenEjServerName}.`);
                 return;
             }
 
@@ -1637,8 +1646,8 @@ document.addEventListener('DOMContentLoaded', function() {
             if (requestedStep > 1) {
                 const looksPlex = !!status.plex_authenticated && (!saved.chosenVendor || saved.chosenVendor === 'plex');
                 chosenVendor = looksPlex ? 'plex' : null;
-                if (looksPlex) showSetupResumeMessage('Continuing your Plex setup. Re-enter any fields you hadn\'t saved.');
                 goToStep(looksPlex ? requestedStep : 1);
+                if (looksPlex) showSetupResumeMessage('Continuing your Plex setup. Re-enter any fields you hadn\'t saved.');
             }
         } catch (error) {
             if (restoreSequence !== navigationSequence) return;
