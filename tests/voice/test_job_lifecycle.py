@@ -170,7 +170,7 @@ def test_job_writes_each_file_and_removes_its_ledger(lifecycle):
     assert len(query(lifecycle.plex.blobs, "SELECT id FROM blobs")) == 2
 
 
-def test_pause_cancel_resume_ledger(crash_keeps_ledger, lifecycle):
+def test_a_crashed_job_resumes_from_its_ledger_without_analysing_finished_files_again(crash_keeps_ledger, lifecycle):
     lifecycle.api_ready = True
     paths = [lifecycle.add_file("a.mkv"), lifecycle.add_file("b.mkv")]
     parent = lifecycle.start(paths)

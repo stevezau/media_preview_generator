@@ -13,7 +13,7 @@ from media_preview_generator.results_versions import registry
 from tests.retry_slot_fakes import NoLiveRetryJobManager
 
 from .test_job import _streams, ctx, media  # noqa: F401 - fixtures
-from .test_plex_db import FIELDS, FILE, db  # noqa: F401 - the fixture
+from .test_plex_db import FIELDS, db  # noqa: F401 - the fixture
 from .test_silent import MEASURED, _needed
 from .test_undecodable import _fixed_identity, _part_hash, _run_with  # noqa: F401 - fixtures
 from .test_undo import BEFORE, _extra, undo
@@ -90,25 +90,16 @@ def test_redo_older_writes_replace_stored_and_records_current_version(ctx, db, m
     assert _needed(ctx, media) == []
 
 
-def test_write_records_current_version_after_local_write(ctx, db, media):  # noqa: F811
+def test_what_the_app_writes_is_recorded_with_its_version_and_fingerprint(ctx, db, media):  # noqa: F811
     plex_db.write_stream(db, 12, FIELDS, deadline=1e12)
     db.verify_streams = MagicMock()
 
     outcome, _mark_item = _run_with(db, ctx, media, run_many=AssertionError("one stream"), run=[MEASURED])
 
     assert outcome.outcome_key == job.WRITTEN, outcome.message
-    assert measured.read_versions() == {("plex1", _part_hash(db), 1, "aac"): registry.LOUDNESS_VERSION}
-
-
-def test_a_plex_database_node_stream_is_never_older(ctx, db, media):  # noqa: F811
-    plex_db.write_stream(db, 12, FIELDS, deadline=1e12)
-    db.verify_streams = MagicMock()
-    remote = MagicMock(spec=job.RemoteLoudnessDb)
-    remote.write_stream.return_value = True
-    stream = job.read_streams(db, [FILE], deadline=1e12)[0][0]
-    ctx.redo_older = True
-    measured.record("plex1", stream.part_hash, stream.index, stream.codec, 0)
-    assert job._redo_older_stream(ctx, job.owners(media, ctx.registry)[0], remote, stream) is False
+    assert measured.read_records() == {
+        ("plex1", _part_hash(db), 1, "aac"): (registry.LOUDNESS_VERSION, _fingerprint_of_row(db, 11))
+    }
 
 
 def test_replace_stored_refused_on_remote_database():
@@ -146,7 +137,7 @@ def _item_extra(db):  # noqa: F811
         return conn.execute("SELECT extra_data FROM metadata_items WHERE id = 1").fetchone()[0]
 
 
-def test_create_job_retry_and_api_carry_redo_older(monkeypatch):
+def test_a_created_job_carries_redo_older(monkeypatch):
     jm = MagicMock()
     monkeypatch.setattr(audio_runner, "get_job_manager", lambda: jm)
     monkeypatch.setattr(job, "start_loudness_job_async", lambda job_id: None)
@@ -159,8 +150,10 @@ def test_create_job_retry_and_api_carry_redo_older(monkeypatch):
     )
     assert jm.create_job.call_args.kwargs["config"]["results_versions_redo"] == "loudness"
 
+
+def test_a_retry_carries_redo_older_and_the_redo_marker(monkeypatch):
     created = []
-    monkeypatch.setattr(job, "create_loudness_job", lambda **kw: created.append(kw))
+    monkeypatch.setattr(job, "create_loudness_job", lambda **kw: created.append(kw) or MagicMock(id="retry", config={}))
     monkeypatch.setattr(audio_runner, "retry_policy", lambda _sm: (3, 10))
     monkeypatch.setattr(audio_runner, "get_job_manager", lambda: NoLiveRetryJobManager())
     monkeypatch.setattr(audio_runner, "_chain_state", lambda *a, **k: None)
@@ -206,15 +199,6 @@ def test_a_stream_plex_measured_again_is_plexs_and_its_record_is_dropped(ctx, db
 
     assert _needed(ctx, media) == []
     assert ("plex1", part_hash, 1, "aac") not in measured.read_versions()
-
-
-def test_what_the_app_writes_is_recorded_with_its_fingerprint(ctx, db, media):  # noqa: F811
-    plex_db.write_stream(db, 12, FIELDS, deadline=1e12)
-    db.verify_streams = MagicMock()
-
-    _run_with(db, ctx, media, run_many=AssertionError("one stream"), run=[MEASURED])
-
-    assert measured.read_records()[("plex1", _part_hash(db), 1, "aac")][1] == _fingerprint_of_row(db, 11)
 
 
 def test_an_older_record_of_a_stream_no_decoder_reads_is_dropped(ctx, db, media, monkeypatch):  # noqa: F811

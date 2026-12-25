@@ -1,0 +1,202 @@
+"""How the shared audio runner fails, cancels, retries and starts a job, with a real job manager and dispatcher."""
+
+from __future__ import annotations
+
+import re
+import threading
+from unittest.mock import MagicMock
+
+import pytest
+
+from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.audio_jobs.kind import FAILED, FILE_NOT_FOUND, server_row
+from media_preview_generator.job_kinds import ItemOutcome
+from media_preview_generator.jobs.worker import is_job_thread_for
+from media_preview_generator.loudness import job
+from media_preview_generator.markers.job_runner import FILES_SEALED
+from media_preview_generator.servers.base import ServerConfig, ServerType
+from media_preview_generator.web.jobs import Job, JobStatus
+
+from .conftest import Lifecycle
+
+TOKEN = "s3cr3tPlexTokenValue"
+
+
+def _pending(lifecycle: Lifecycle, **config: object) -> Job:
+    return lifecycle.manager.create_job(kind="loudness", config={"kind": "loudness", "source": "manual", **config})
+
+
+def _plex(server_id: str, name: str) -> ServerConfig:
+    return ServerConfig(
+        id=server_id, name=name, type=ServerType.PLEX, enabled=True, url="http://plex.invalid", auth={}, libraries=[]
+    )
+
+
+def test_a_job_whose_setup_fails_is_settled_and_frees_its_thread(lifecycle: Lifecycle) -> None:
+    lifecycle.settings["log_level"] = "LOUD"  # loguru refuses the job's log handler
+
+    parent = lifecycle.start([lifecycle.add_file("a.mkv")])
+
+    assert parent.status is JobStatus.FAILED
+    assert "LOUD" in parent.error
+    assert not is_job_thread_for(threading.get_ident(), parent.id)
+    assert not [thread for thread in threading.enumerate() if thread.name == f"job-log-{parent.id[:8]}"]
+    assert lifecycle.analyses == []
+
+
+def test_a_retry_whose_setup_fails_settles_the_job_it_belongs_to(lifecycle: Lifecycle) -> None:
+    parent = lifecycle.start([lifecycle.add_file("a.mkv")])
+    (child,) = lifecycle.children(parent)
+    lifecycle.settings["log_level"] = "LOUD"
+
+    lifecycle.retry(child)
+
+    assert child.status is JobStatus.FAILED
+    assert parent.status is JobStatus.FAILED
+    assert "LOUD" in parent.error
+
+
+def test_a_missing_server_configuration_is_told_without_an_exception_name(lifecycle: Lifecycle, monkeypatch) -> None:
+    monkeypatch.setattr(audio_runner, "_build_multi_server_registry", lambda: None)
+
+    parent = lifecycle.start([lifecycle.add_file("a.mkv")])
+
+    assert parent.status is JobStatus.FAILED
+    assert parent.error == "Couldn't load the media servers configuration"
+
+
+def test_an_unexpected_error_puts_its_traceback_in_the_app_log_only_and_masks_the_token(
+    lifecycle: Lifecycle, monkeypatch, loguru_caplog
+) -> None:
+    def broken() -> None:
+        raise ValueError(f"bad reply from http://plex.invalid/?X-Plex-Token={TOKEN}")
+
+    monkeypatch.setattr(audio_runner, "load_config", broken)
+
+    parent = lifecycle.start([lifecycle.add_file("a.mkv")])
+
+    (traceback_line,) = [r.getMessage() for r in loguru_caplog.records if "Traceback of" in r.getMessage()]
+    assert parent.id in traceback_line
+    assert "test_runner_lifecycle.py" in traceback_line and "in broken" in traceback_line
+    job_log = "\n".join(lifecycle.manager.get_logs(parent.id))
+    assert "failed: ValueError: bad reply" in job_log
+    assert "Traceback" not in job_log
+    assert TOKEN not in traceback_line + job_log + parent.error
+
+
+@pytest.mark.parametrize("attempt", [0, 1], ids=["first try", "a retry"])
+def test_a_retry_that_couldnt_be_queued_says_so_on_the_job(
+    lifecycle: Lifecycle, monkeypatch, loguru_caplog, attempt: int
+) -> None:
+    lifecycle.settings["webhook_retry_count"] = 3
+    path = lifecycle.add_file("waiting.mkv")
+    parent = lifecycle.start([path]) if attempt else None
+
+    def full(**kwargs: object) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(job, "create_loudness_job", full)
+    if parent is None:
+        parent = lifecycle.start([path])
+    else:
+        lifecycle.retry(lifecycle.children(parent)[0])
+
+    assert parent.status is JobStatus.FAILED
+    assert "Couldn't queue a retry for 1 file(s): OSError: no space left on device" in parent.error
+    # Retries were still to come, so nothing ran out.
+    assert "1 file(s) still waiting for Plex or the disk. Check the Files panel." in parent.error
+    assert re.search(r"after \d+ retr", parent.error) is None
+    assert any("Traceback of" in r.getMessage() and "in full" in r.getMessage() for r in loguru_caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("step", "line"),
+    [
+        ("wait_for_retry_time", "WARNING - Job cancelled while waiting to start"),
+        ("hold_pause_from_before_restart", "WARNING - Job cancelled while paused"),
+        ("wait_for_capacity", "WARNING - Job cancelled while waiting to start"),
+    ],
+)
+def test_a_job_cancelled_before_it_starts_says_what_it_was_waiting_for(
+    lifecycle: Lifecycle, monkeypatch, step: str, line: str
+) -> None:
+    entry = _pending(lifecycle, file_paths=[lifecycle.add_file("a.mkv")])
+    entry.paused = step == "hold_pause_from_before_restart"
+    monkeypatch.setattr(audio_runner, step, lambda *args, **kwargs: False)
+
+    job.run_loudness_job(entry.id)
+
+    assert entry.status is JobStatus.CANCELLED
+    logged = [text for text in lifecycle.manager.get_logs(entry.id) if "Job cancelled while" in text]
+    assert len(logged) == 1 and logged[0].endswith(line)
+
+
+def test_a_retrys_reason_counts_the_files_of_each_server_by_its_name(lifecycle: Lifecycle, monkeypatch) -> None:
+    home, cabin = _plex("p1", "Home"), _plex("p2", "Cabin")
+    both, one, ready = (lifecycle.add_file(name) for name in ("both.mkv", "one.mkv", "ready.mkv"))
+    answers = {
+        both: (job.WAITING, [server_row(home, job.WAITING, "Busy"), server_row(cabin, job.NOT_IN_LIBRARY)]),
+        one: (FAILED, [server_row(home, job.WRITTEN), server_row(cabin, FAILED, "Timed out", retryable=True)]),
+        ready: (job.UP_TO_DATE, [server_row(home, job.UP_TO_DATE), server_row(cabin, job.UP_TO_DATE)]),
+    }
+
+    def check(item, **kwargs) -> ItemOutcome:
+        outcome, rows = answers[item.canonical_path]
+        return ItemOutcome(outcome, "", publisher_rows=rows)
+
+    monkeypatch.setattr(job, "check_item", check)
+
+    parent = lifecycle.start([both, one, ready])
+
+    (child,) = lifecycle.children(parent)
+    assert sorted(child.config["file_paths"]) == sorted([both, one])
+    assert child.config["retry_reason"]["pending_by_server"] == {"Home": 1, "Cabin": 2}
+
+
+def test_large_counts_are_written_the_same_way_in_one_message() -> None:
+    outcome = {job.WAITING: 12_345, FAILED: 23_456, FILE_NOT_FOUND: 34_567}
+
+    _successes, reason = audio_runner._completion(outcome, [], job.LOUDNESS_KIND)
+
+    assert reason == (
+        "12,345 file(s) still waiting for Plex or the disk. Check the Files panel. "
+        "23,456 file(s) failed. Check the Files panel. "
+        "34,567 file(s) aren't on disk. Check the Files panel."
+    )
+
+
+def test_a_start_from_an_older_config_snapshot_keeps_files_that_joined_since(lifecycle: Lifecycle, monkeypatch) -> None:
+    entry = _pending(lifecycle, file_paths=["/m/a.mkv"])
+    snapshot = {**entry.config, "force_fire_now": True}
+    lifecycle.manager.merge_job_config(entry.id, {"file_paths": ["/m/a.mkv", "/m/b.mkv"], FILES_SEALED: True})
+    snapshot[FILES_SEALED] = False
+    monkeypatch.setattr(audio_runner, "_inflight_jobs", {entry.id})  # merge only: no thread
+    merge = lifecycle.manager.merge_job_config
+    locked: list[bool] = []
+    monkeypatch.setattr(
+        lifecycle.manager,
+        "merge_job_config",
+        lambda *args: (locked.append(audio_runner.WEBHOOK_JOIN_LOCK.locked()), merge(*args))[1],
+    )
+
+    audio_runner.start_kind_job_async(entry.id, job.LOUDNESS_KIND, snapshot)
+
+    assert entry.config["file_paths"] == ["/m/a.mkv", "/m/b.mkv"]
+    assert entry.config[FILES_SEALED] is True
+    assert entry.config["force_fire_now"] is True
+    assert locked == [True]
+
+
+@pytest.mark.parametrize("status", [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED])
+def test_a_start_of_a_finished_job_runs_nothing(lifecycle: Lifecycle, monkeypatch, status: JobStatus) -> None:
+    entry = _pending(lifecycle, file_paths=["/m/a.mkv"])
+    entry.status = status
+    thread = MagicMock()
+    monkeypatch.setattr(audio_runner.threading, "Thread", thread)
+    claimed: set[str] = set()
+    monkeypatch.setattr(audio_runner, "_inflight_jobs", claimed)
+
+    audio_runner.start_kind_job_async(entry.id, job.LOUDNESS_KIND)
+
+    thread.assert_not_called()
+    assert claimed == set()

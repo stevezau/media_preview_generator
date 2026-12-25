@@ -136,7 +136,7 @@ def test_unknown_operation_400(node):
     assert answer.status_code == 400 and "Unknown voice activity operation" in answer.get_json()["error"]["message"]
 
 
-def test_identity_mismatch_refused(node, folder):
+def test_a_changed_source_is_refused_with_its_own_type(node, folder):
     db, _ = _remote(node)
     parts, _ = db.read_parts([FILE], deadline=_deadline())
     conn = sqlite3.connect(plex_db.plex_db_path(str(folder)))
@@ -148,6 +148,8 @@ def test_identity_mismatch_refused(node, folder):
         db.write_part(1, make_blob(), deadline=_deadline(), expected=parts[0])
     assert query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT count(*) FROM blobs") == [(0,)]
 
+
+def test_identity_mismatch_refused(node):
     # A request naming another Plex is refused before it reads anything.
     answer = node.post(
         "/v1/voice/parts",
@@ -155,6 +157,12 @@ def test_identity_mismatch_refused(node, folder):
         headers=AUTH,
     )
     assert answer.status_code == 409 and answer.get_json()["error"]["state"] == Capability.MISCONFIGURED.value
+
+
+def test_a_write_for_another_plex_is_refused(node, folder):
+    answer = _post(node, "write", _write_body(node, machine_identifier="plex-b"))
+    assert answer.status_code == 409 and answer.get_json()["error"]["state"] == Capability.MISCONFIGURED.value
+    assert query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT count(*) FROM blobs") == [(0,)]
 
 
 def _write_body(node, **changes) -> dict:

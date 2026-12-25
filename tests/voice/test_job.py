@@ -10,8 +10,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.audio_jobs import kind as audio_kind
 from media_preview_generator.library_health.models import Feature
-from media_preview_generator.loudness.plex_db import SourceChangedError
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError
 from media_preview_generator.markers.publishers.plex_db import decode_extra_data, encode_extra_data
@@ -19,12 +19,10 @@ from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.results_versions import registry
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
-from media_preview_generator.voice import analyze, guard, job, plex_db, written
+from media_preview_generator.voice import analyze, job, plex_db, written
 from media_preview_generator.voice import blob as voice_blob
 from media_preview_generator.voice.plex_db import MARK_FIELD
 from tests.voice.conftest import SECONDS, execute, make_blob, query
-
-DEADLINE = 1e12
 
 
 def _cfg(server_id: str = "plex1") -> ServerConfig:
@@ -50,7 +48,6 @@ class Env:
         self.path.write_bytes(b"x" * 100)
         self.point_part_at(plex, self.path)
         self.cfgs = [_cfg()]
-        self.dbs = {"plex1": plex.db}
         plex.db.verify_parts = MagicMock()
         self.ctx = job.VoiceContext(registry=MagicMock(), ffmpeg="ffmpeg")
         self.add_server("plex1", plex.db)
@@ -59,7 +56,6 @@ class Env:
         self.levels: dict[str, str] = {}
         self.failures: list[tuple] = []
         self.cleared: list[tuple] = []
-        self.progress_reports: list[float] = []
         self.run_error: dict[int, Exception] = {}
         monkeypatch.setattr(job, "owners", lambda path, registry, server_id=None: list(self.cfgs))
         monkeypatch.setattr(job.analyze, "run", self._run)
@@ -103,8 +99,8 @@ class Env:
     def process(self, **kwargs):
         return job.process_item(self.item, ctx=self.ctx, **kwargs)
 
-    def blobs(self, db=None) -> list[tuple]:
-        return query((db or self.plex).blobs if db is None else db, "SELECT linked_id, blob FROM blobs")
+    def blobs(self) -> list[tuple]:
+        return query(self.plex.blobs, "SELECT linked_id, blob FROM blobs")
 
 
 @pytest.fixture(autouse=True)
@@ -115,6 +111,8 @@ def _own_config_dir(tmp_path, monkeypatch):
 
 @pytest.fixture
 def env(plex, tmp_path, monkeypatch) -> Env:
+    # The redo tests count up from this version, whatever the app's own is by then.
+    monkeypatch.setattr(registry, "VOICE_VERSION", 1)
     return Env(plex, tmp_path, monkeypatch)
 
 
@@ -161,8 +159,8 @@ def test_check_one_blob_query_for_many_files(env, monkeypatch):
     _mark(env.plex, {MARK_FIELD: "2"})
     _add_blob(env.plex)
     queries = []
-    real = guard.blob_part_ids
-    monkeypatch.setattr(guard, "blob_part_ids", lambda db, **kw: queries.append(1) or real(db, **kw))
+    real = plex_db.blob_part_ids
+    monkeypatch.setattr(plex_db, "blob_part_ids", lambda db, **kw: queries.append(1) or real(db, **kw))
     assert [env.check().outcome_key for _ in range(5)] == [job.UP_TO_DATE] * 5
     assert len(queries) == 1
     # A minute later the list is read again, so a blob another job wrote shows.
@@ -186,13 +184,28 @@ def test_not_in_plex_waiting(env, tmp_path):
     env.ctx.registry.get.return_value.trigger_refresh.assert_called_once_with(item_id=None, remote_path=str(other))
 
 
-@pytest.mark.parametrize("metadata_type", [12, 10])
-def test_extra_skipped(env, metadata_type):
+@pytest.mark.parametrize(
+    ("metadata_type", "message"),
+    [
+        (12, "Extras aren't analyzed for voice activity"),
+        (10, "Music isn't analyzed for voice activity"),
+        (18, "This kind of item isn't analyzed for voice activity"),
+    ],
+    ids=["extra", "music", "another-type"],
+)
+def test_types_plex_doesnt_analyse_are_skipped(env, metadata_type, message):
     execute(env.plex.lib, "UPDATE metadata_items SET metadata_type = ? WHERE id = 1", (metadata_type,))
     outcome = env.check()
-    assert outcome.outcome_key == job.SKIPPED
-    assert "voice activity" in outcome.message
-    assert job.SKIPPED in job.OUTCOME_KEYS
+    assert (outcome.outcome_key, outcome.message) == (job.SKIPPED, message)
+
+
+def test_an_extra_plex_doesnt_list_is_skipped_without_asking_for_a_scan(env, tmp_path):
+    trailer = tmp_path / "media" / "Trailers" / "Film (2020).mkv"
+    trailer.parent.mkdir()
+    trailer.write_bytes(b"y")
+    outcome = job.check_item(ProcessableItem(canonical_path=str(trailer), server_id="", title="Film"), ctx=env.ctx)
+    assert (outcome.outcome_key, outcome.message) == (job.SKIPPED, job.EXTRAS_NOT_ANALYSED)
+    env.ctx.registry.get.return_value.trigger_refresh.assert_not_called()
 
 
 def test_no_audio_is_up_to_date_as_for_loudness(env):
@@ -233,9 +246,23 @@ def test_null_duration_waiting(env):
     assert "length" in outcome.message
 
 
-def test_file_not_on_disk(env):
+@pytest.mark.parametrize(
+    ("replaced", "key"),
+    [(None, job.FILE_NOT_FOUND), ("Skipped: replaced by a newer file (Film 1080p.mkv)", job.SOURCE_GONE)],
+    ids=["may still be copying in", "a newer file replaced it"],
+)
+def test_file_not_on_disk(env, monkeypatch, replaced, key):
     env.path.unlink()
-    assert env.check().outcome_key in (job.FILE_NOT_FOUND, job.SOURCE_GONE)
+    monkeypatch.setattr(audio_kind, "source_replaced_reason", lambda path, registry: replaced)
+    assert env.check().outcome_key == key
+
+
+def test_a_file_an_import_webhook_deleted_is_not_retried(env):
+    env.path.unlink()
+    env.ctx.deleted_paths = frozenset({str(env.path)})
+    outcome = env.check()
+    assert outcome.outcome_key == job.SOURCE_GONE
+    assert env.lines == [f"Film (2020) · {outcome.message}"]
 
 
 def test_outcome_keys_are_the_shared_names():
@@ -429,8 +456,8 @@ def test_cancel_and_timeout_record_no_failure(env, error):
     assert env.failures == []
 
 
-def test_source_changed_retries(env):
-    env.plex.db.verify_parts.side_effect = SourceChangedError("changed")
+def test_a_file_that_changes_while_plex_confirms_the_write_is_retried(env):
+    env.plex.db.verify_parts.side_effect = lambda parts: env.path.write_bytes(b"replaced" * 50)
     outcome = env.process()
     assert outcome.outcome_key == job.WAITING
     assert env.failures == []
@@ -440,7 +467,7 @@ def test_busy_db_waiting(env, monkeypatch):
     def busy(*args, **kwargs):
         raise DatabaseBusyError("Plex's database is busy", state=Capability.UNREACHABLE)
 
-    monkeypatch.setattr(guard, "write_part", busy)
+    monkeypatch.setattr(plex_db, "write_part", busy)
     assert env.process().outcome_key == job.WAITING
 
 
@@ -470,7 +497,6 @@ def test_verify_not_shown_fails(env, state, key):
 
 def test_redo_older_replaces_only_own_blob(env, monkeypatch):
     env.process()
-    (own_part, own_blob) = env.blobs()[0]
     part_hash = calculate_plex_hash(str(env.path))
     # An older results version of this app's own blob: redone.
     monkeypatch.setattr(registry, "VOICE_VERSION", 2)
@@ -492,6 +518,63 @@ def test_redo_older_replaces_only_own_blob(env, monkeypatch):
     assert outcome.outcome_key == job.UP_TO_DATE
     assert voice_blob.decode(env.blobs()[0][1])[:2] == [True, False]
     assert ("plex1", part_hash) not in written.read_records()
+
+
+# -- a file with several parts ----------------------------------------------------------------------------------------
+
+
+def _add_second_part(env) -> None:
+    execute(
+        env.plex.lib,
+        "INSERT INTO media_parts (id, media_item_id, file, hash, size) "
+        "SELECT 2, media_item_id, file, hash, size FROM media_parts WHERE id = 1",
+    )
+    execute(
+        env.plex.lib,
+        'INSERT INTO media_streams (id, stream_type_id, "index", codec, language, media_part_id, media_item_id) '
+        "VALUES (31, 2, 2, 'ac3', 'en-US', 2, 1)",
+    )
+
+
+def test_every_part_of_a_file_is_written(env):
+    _add_second_part(env)
+    outcome = env.process()
+    assert outcome.outcome_key == job.WRITTEN
+    assert [row["message"] for row in outcome.publisher_rows] == ["Voice activity written for 2 parts"]
+    assert sorted(part_id for part_id, _ in env.blobs()) == [1, 2]
+
+
+def test_a_failed_part_beside_a_busy_one_is_retried(env, monkeypatch):
+    _add_second_part(env)
+
+    def write(db, part_id, *args, **kwargs):
+        if part_id == 1:
+            raise PublishError("that part can't be written", state=Capability.UNSUPPORTED_SCHEMA)
+        raise DatabaseBusyError("Plex's database is busy", state=Capability.UNREACHABLE)
+
+    monkeypatch.setattr(plex_db, "write_part", write)
+    outcome = env.process()
+    assert outcome.outcome_key == job.FAILED
+    (row,) = outcome.publisher_rows
+    assert row["message"] == "that part can't be written; Plex's database is busy"
+    assert row["retryable"] is True
+
+
+def test_a_cancel_between_parts_stops_before_the_next_one(env, monkeypatch):
+    _add_second_part(env)
+    cancelled = []
+    real = plex_db.write_part
+
+    def write_then_cancel(*args, **kwargs):
+        written_now = real(*args, **kwargs)
+        cancelled.append(True)
+        return written_now
+
+    monkeypatch.setattr(plex_db, "write_part", write_then_cancel)
+    outcome = env.process(cancel_check=lambda: bool(cancelled))
+    assert outcome.outcome_key == job.FAILED
+    assert [row["message"] for row in outcome.publisher_rows] == ["cancelled before part 2"]
+    assert [part_id for part_id, _ in env.blobs()] == [1]
 
 
 # -- records are per server; a row from before that is legacy ('') -----------------------------------------------------
@@ -681,10 +764,16 @@ def test_other_ffmpeg_error_does_not_fall_back(env):
 
 def test_undecodable_track_is_not_retried_for_a_second_server(env, tmp_path):
     _tracks(env, [(11, 1, "av3a", "chi"), (12, 2, "eac3", "chi")])
-    _clone_server(env, tmp_path, "plex2")
+    _db, blobs2 = _clone_server(env, tmp_path, "plex2")
     env.run_error[1] = NO_DECODER
-    env.process()
+    outcome = env.process()
     assert env.analysed == [(1, SECONDS), (2, SECONDS)]
+    assert outcome.outcome_key == job.WRITTEN
+    assert [(row["server_id"], row["status"]) for row in outcome.publisher_rows] == [
+        ("plex1", job.WRITTEN),
+        ("plex2", job.WRITTEN),
+    ]
+    assert len(query(blobs2, "SELECT id FROM blobs")) == 1 and len(env.blobs()) == 1
 
 
 @pytest.mark.parametrize("placed", [True, False], ids=["worker node", "local"])

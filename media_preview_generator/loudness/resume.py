@@ -15,11 +15,12 @@ from typing import Any
 from loguru import logger
 
 from ..audio_jobs.chain import previous_result
+from ..audio_jobs.kind import read_source
 from ..job_kinds import ItemOutcome
 from ..jobs.checkpoints import checkpoint_items, item_descriptor
 from ..jobs.orchestrator import fold_publisher_rows_into_aggregate
 from ..processing.types import ProcessableItem
-from .plex_db import SourceChangedError, SourceFingerprint
+from .plex_db import SourceFingerprint
 
 # A revived job re-checks its saved files this many at a time, in groups of ``RESTORE_CHUNK``.
 RESTORE_CHECK_THREADS = 8
@@ -49,7 +50,7 @@ def _valid_servers(rows: object, success: frozenset[str]) -> bool:
 
 def _path(config_dir: str | Path, job_id: str) -> Path:
     if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", job_id):
-        raise ValueError("Invalid loudness resume job ID")
+        raise ValueError("Invalid resume job ID")
     return Path(config_dir) / "job_loudness_resume" / f"{job_id}.sqlite3"
 
 
@@ -91,16 +92,8 @@ def delete_unneeded_ledgers(config_dir: str | Path, needed_job_ids: set[str], *,
             delete_ledger(config_dir, job_id)
             removed += 1
         except (OSError, ValueError) as exc:
-            logger.debug("Could not remove loudness continuation {}: {}", entry.name, exc)
+            logger.debug("Could not remove saved job progress {}: {}", entry.name, exc)
     return removed
-
-
-def source_fingerprint(item: ProcessableItem) -> SourceFingerprint | None:
-    """Capture source identity without converting a missing file into a job error."""
-    try:
-        return SourceFingerprint.read(item.canonical_path)
-    except SourceChangedError:
-        return None
 
 
 class CompletionLedger:
@@ -155,11 +148,11 @@ class CompletionLedger:
         items = checkpoint_items(payload)
         warnings, senders = payload.get("warnings", []), payload.get("sender_paths", {})
         if not isinstance(warnings, list) or not all(isinstance(value, str) for value in warnings):
-            raise ValueError("Invalid saved loudness warnings")
+            raise ValueError("Invalid saved warnings")
         if not isinstance(senders, dict) or not all(
             isinstance(k, str) and isinstance(v, str) for k, v in senders.items()
         ):
-            raise ValueError("Invalid saved loudness sender paths")
+            raise ValueError("Invalid saved sender paths")
         return items, warnings, senders
 
     def save_selection(self, items: list[ProcessableItem], warnings: list[str], sender_paths: dict[str, str]) -> None:
@@ -196,7 +189,7 @@ class CompletionLedger:
 
     def record(self, item: ProcessableItem, result: ItemOutcome, before: SourceFingerprint | None) -> None:
         """Save the latest outcome atomically; interrupted commits never earn credit."""
-        after = source_fingerprint(item)
+        after = read_source(item.canonical_path)
         payload = {
             "version": 1,
             "source": list(after) if after is not None and before is not None and before.matches(after) else None,
@@ -231,13 +224,13 @@ class CompletionLedger:
             return None
         try:
             candidate = json.loads(encoded)
-            fingerprint = source_fingerprint(item)
+            fingerprint = read_source(item.canonical_path)
             if (
                 isinstance(candidate, dict)
                 and candidate.get("version") == 1
                 and candidate.get("outcome") in self._success
                 and fingerprint is not None
-                and fingerprint.matches(candidate.get("source"))
+                and fingerprint.matches_recorded(candidate.get("source"))
                 and candidate.get("server_id") == item.server_id
                 and candidate.get("item_id_by_server") == item.item_id_by_server
                 and _valid_servers(candidate.get("servers"), self._success)
@@ -274,7 +267,7 @@ class CompletionLedger:
             for start in range(0, len(items), RESTORE_CHUNK):
                 chunk = items[start : start + RESTORE_CHUNK]
                 if cancel_check():
-                    raise InterruptedError("Loudness resume cancelled")
+                    raise InterruptedError("Resume cancelled")
                 candidates = [self._saved_candidate(item, saved.get(item.canonical_path)) for item in chunk]
                 # The check reads the share and Plex, so a chunk's checks run side by side; their results are
                 # then judged here in file order.
@@ -284,18 +277,18 @@ class CompletionLedger:
                 ]
                 for item, candidate, pending in zip(chunk, candidates, checks, strict=True):
                     if cancel_check():
-                        raise InterruptedError("Loudness resume cancelled")
+                        raise InterruptedError("Resume cancelled")
                     row = None
                     if pending is not None and candidate is not None:
                         current = pending.result()
-                        fingerprint = source_fingerprint(item)
+                        fingerprint = read_source(item.canonical_path)
                         if (
                             current is not None
                             and current.outcome_key == self._up_to_date
                             and {server.get("server_id") for server in current.publisher_rows}
                             == {server.get("server_id") for server in candidate["servers"]}
                             and fingerprint is not None
-                            and fingerprint.matches(candidate.get("source"))
+                            and fingerprint.matches_recorded(candidate.get("source"))
                         ):
                             row = candidate
                     if row is None:

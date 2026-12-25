@@ -229,9 +229,20 @@ def test_library_scan_size_mismatch_still_waits(library):
 def test_worker_hashes_before_writing_even_on_a_library_scan(library):
     ctx, items, _reads = library
     ctx.trust_server_hash = True
-    with patch.object(job, "calculate_plex_hash", wraps=calculate_plex_hash) as hashed:
-        job.process_item(items[0], ctx=ctx)
-    assert hashed.called
+    database = ctx._dbs["plex1"]._path()
+    with sqlite3.connect(database) as conn:
+        conn.execute("UPDATE media_streams SET extra_data = NULL WHERE id = 1")
+    # Same size, other bytes: only the hash can tell it apart.
+    source = Path(items[0].canonical_path)
+    source.write_bytes(b"y" * source.stat().st_size)
+
+    with patch.object(job.analyze, "run", return_value=FIELDS) as run:
+        outcome = job.process_item(items[0], ctx=ctx)
+
+    assert outcome.outcome_key == job.WAITING, outcome.message
+    run.assert_not_called()
+    with sqlite3.connect(database) as conn:
+        assert conn.execute("SELECT extra_data FROM media_streams WHERE id = 1").fetchone()[0] is None
 
 
 def test_concurrent_checks_give_the_same_outcomes(library):

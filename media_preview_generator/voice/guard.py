@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, cast
+from xml.etree import ElementTree
 
 from ..loudness.guard import TRUST_S, LoudnessPlexDb, RemoteNodeDb, flag, plex_identity
 from ..markers.publishers.base import Capability, CapabilityReport, PublishError
@@ -23,16 +24,14 @@ from ..markers.publishers.plex_db import (
     publish_error_from_sqlite,
 )
 from .plex_db import (
+    CANCELLED,
     LocalVoiceDb,
     VoicePart,
     WrittenUnconfirmed,
-    blob_part_ids,
     check_blobs_schema,
     check_schema,
     part_from_json,
     part_to_json,
-    read_parts,
-    write_part,
 )
 
 if TYPE_CHECKING:
@@ -45,7 +44,6 @@ if TYPE_CHECKING:
 # The Plex database node version that first ran voice activity.
 VOICE_AGENT_VERSION = "1.3.0"
 UNREADABLE = "The Plex database node sent a voice activity answer this app can't read"
-CANCELLED = "Voice activity cancelled before publication"
 
 
 def _voice_wording(message: str) -> str:
@@ -62,7 +60,6 @@ class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
     the connected Plex's before each use."""
 
     FEATURE_NAME = "Voice activity"
-    WAL_REFUSAL = "Voice activity writes require Plex's live WAL database"
 
     def __init__(
         self,
@@ -141,22 +138,43 @@ class GuardedVoiceDb(VoicePlexDb):
         _verify_parts(self.server, parts)
 
 
+def _ask_plex(server: Any, key: str) -> Any:
+    """Plex's answer to a metadata request.
+
+    Only what a call to Plex can really raise counts as no answer, so a mistake in this app reaches the job's error
+    handler. The exception's text stays out of the message: it can hold the token.
+
+    Raises:
+        PublishError: UNREACHABLE when Plex gave no usable answer.
+    """
+    # Imported here: the Plex database node imports this module and ships without plexapi.
+    from plexapi.exceptions import PlexApiException
+
+    try:
+        answer = server._connect().query(key)
+    except (OSError, PlexApiException, ElementTree.ParseError) as exc:  # requests' errors are OSErrors
+        raise _not_answered(type(exc).__name__) from exc
+    if answer is None:  # plexapi's answer to an empty body
+        raise _not_answered("empty answer")
+    return answer
+
+
+def _not_answered(why: str) -> PublishError:
+    return PublishError(
+        f"Couldn't confirm the voice activity in Plex: Plex didn't answer ({why}). It is checked again on the next job.",
+        state=Capability.UNREACHABLE,
+    )
+
+
 def _verify_parts(server: Any, parts: Sequence[VoicePart]) -> None:
     for part in parts:
-        try:
-            metadata = server._connect().query(f"/library/metadata/{part.metadata_item_id}")
-            shown = [
-                media.get("hasVoiceActivity") == "1"
-                for media in metadata.findall(".//Media")
-                for listed in media.findall("Part")
-                if listed.get("id") == str(part.part_id) and listed.get("file") == part.file
-            ]
-        except Exception as exc:
-            raise PublishError(
-                f"Couldn't confirm the voice activity in Plex: Plex didn't answer ({type(exc).__name__}). "
-                "It is checked again on the next job.",
-                state=Capability.UNREACHABLE,
-            ) from exc
+        metadata = _ask_plex(server, f"/library/metadata/{part.metadata_item_id}")
+        shown = [
+            media.get("hasVoiceActivity") == "1"
+            for media in metadata.findall(".//Media")
+            for listed in media.findall("Part")
+            if listed.get("id") == str(part.part_id) and listed.get("file") == part.file
+        ]
         if len(shown) != 1 or not shown[0]:
             raise PublishError(
                 f"Couldn't confirm the voice activity in Plex: Plex doesn't show it for {part.file} yet. "
@@ -239,18 +257,14 @@ class RemoteVoiceDb(RemoteNodeDb):
 
 def read_blob_part_ids(db: GuardedVoiceDb | RemoteVoiceDb, *, deadline: float) -> frozenset[int]:
     """The ids of the parts with a voice activity blob, from a local database or through the node."""
-    if isinstance(db, RemoteVoiceDb):
-        return db.blob_part_ids(deadline=deadline)
-    return blob_part_ids(db, deadline=deadline)
+    return db.blob_part_ids(deadline=deadline)
 
 
 def read_voice_parts(
     db: GuardedVoiceDb | RemoteVoiceDb, plex_paths: list[str], *, deadline: float
 ) -> tuple[list[VoicePart], bool]:
     """``plex_db.read_parts`` on a local database or through the node."""
-    if isinstance(db, RemoteVoiceDb):
-        return db.read_parts(plex_paths, deadline=deadline)
-    return read_parts(db, plex_paths, deadline=deadline)
+    return db.read_parts(plex_paths, deadline=deadline)
 
 
 def write_voice_part(
@@ -265,18 +279,7 @@ def write_voice_part(
     replace_own: str | None = None,
 ) -> bool:
     """``plex_db.write_part`` on a local database or through the node."""
-    if isinstance(db, RemoteVoiceDb):
-        return db.write_part(
-            part_id,
-            blob,
-            deadline=deadline,
-            expected=expected,
-            source=source,
-            cancel_check=cancel_check,
-            replace_own=replace_own,
-        )
-    return write_part(
-        db,
+    return db.write_part(
         part_id,
         blob,
         deadline=deadline,

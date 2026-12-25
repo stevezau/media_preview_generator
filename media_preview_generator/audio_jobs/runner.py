@@ -13,13 +13,12 @@ from loguru import logger
 
 from ..config import load_config
 from ..job_kinds import ItemOutcome, KindHandlers
-from ..jobs.checkpoints import read_checkpoint
 from ..jobs.dispatcher import get_or_create_dispatcher
 from ..jobs.group_runtime import admission_options, runtime_capacity, wait_for_capacity
 from ..jobs.orchestrator import _build_multi_server_registry, fold_publisher_rows_into_aggregate
 from ..jobs.parking import JobParked, park_if_unavailable
 from ..jobs.worker import JOB_LOG_SKIP, is_job_thread_for, register_job_thread, unregister_job_thread
-from ..loudness.resume import CompletionLedger, delete_ledger, source_fingerprint
+from ..loudness.resume import CompletionLedger, delete_ledger
 from ..markers.job_log import display_name
 from ..markers.job_runner import (
     FILES_SEALED,
@@ -39,7 +38,7 @@ from ..processing.types import ProcessableItem
 from ..results_versions import registry as results_registry
 from ..scan_filters import pick_filter_config
 from ..shutdown import is_shutting_down
-from ..utils import redact_secrets
+from ..utils import redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import JobLogSink, JobStatus, get_job_manager
 from ..web.routes.job_runner import _build_selected_gpus, _inflight_jobs, _inflight_lock, fit_pool_to_settings
@@ -47,7 +46,7 @@ from ..web.settings_manager import get_settings_manager
 from . import chain
 from .deleted_sources import confirmed_deleted_paths
 from .inputs import load_file_input
-from .kind import FAILED, FILE_NOT_FOUND, AudioJobKind, trusts_server_hash
+from .kind import FAILED, FILE_NOT_FOUND, AudioJobKind, read_source, trusts_server_hash
 
 # Serialises a webhook's files joining a waiting loudness job with its runner sealing the files it runs.
 WEBHOOK_JOIN_LOCK = threading.Lock()
@@ -58,6 +57,30 @@ CHECK_SHARE = 0.5
 
 # The progress fields a retry chain's head keeps when it counted its own files.
 HEAD_COUNT_KEYS = ("percent", "processed_items", "total_items")
+
+
+class _JobError(Exception):
+    """A known failure of a job, whose message is written for the user and shown as it is."""
+
+
+class _RetryNotQueuedError(Exception):
+    """A retry was due but couldn't be queued; the message says why."""
+
+
+def _log_failure(what: str, exc: Exception) -> str:
+    """Log that ``what`` failed, with the traceback in the app's log only.
+
+    Returns:
+        Why, for the job to show. Secrets are masked: exception text can carry a server URL with its token.
+    """
+    if isinstance(exc, _JobError):
+        reason = redact_secrets(str(exc))
+        logger.error("{}: {}", what, reason)
+        return reason
+    reason = redact_secrets(f"{type(exc).__name__}: {exc}")
+    logger.error("{}: {}", what, reason)
+    logger.bind(**{JOB_LOG_SKIP: True}).error("Traceback of: {}\n{}", what, redacted_traceback(exc))
+    return reason
 
 
 def audio_handlers(
@@ -79,7 +102,7 @@ def audio_handlers(
         if active_files_callback:
             active_files_callback(path, True)
         try:
-            before = source_fingerprint(item) if completion_ledger is not None else None
+            before = read_source(item.canonical_path) if completion_ledger is not None else None
             result = fn(item, ctx=ctx, **kwargs)
             if completion_ledger is not None and result is not None:
                 completion_ledger.record(item, result, before)
@@ -107,6 +130,42 @@ def _seal_files(jm, job_id: str, cfg: dict) -> dict:
     return {**cfg, "file_paths": list(paths or []), FILES_SEALED: True}
 
 
+def _add_job_log(jm, job_id: str, level: str) -> int:
+    """Send this thread's log lines to the job's own log; returns the handler to remove."""
+    sink = JobLogSink(jm, job_id)
+    try:
+        return logger.add(
+            sink,
+            level=level.upper(),
+            format="{message}",
+            filter=lambda record: (
+                not record["extra"].get(JOB_LOG_SKIP) and is_job_thread_for(record["thread"].id, job_id)
+            ),
+        )
+    except Exception:
+        sink.stop()  # loguru stops only a sink it took
+        raise
+
+
+def _head_keeps_counts(jm, head_id: str) -> bool:
+    """Whether a retry chain's head keeps the file counts of its own run: a retry's "1 of 1" would replace a library
+    job's total. Only a head with no total shows its retry's, marked so the next retry doesn't take the last one's for
+    the head's own."""
+    head = jm.get_job(head_id)
+    if head is not None and (head.config or {}).get("file_counts_from_retry"):
+        return False
+    if head is not None and getattr(head.progress, "total_items", None):
+        return True
+    jm.merge_job_config(head_id, {"file_counts_from_retry": True})
+    return False
+
+
+def _cancel_before_start(jm, job_id: str, waiting: str) -> None:
+    """End a job cancelled before it started, with what it was ``waiting`` for in its log."""
+    jm.add_log(job_id, f"WARNING - Job cancelled while {waiting}")
+    jm.cancel_job(job_id)
+
+
 def run_kind_job(job_id: str, spec: AudioJobKind) -> None:
     """Run or resume one job of the kind, releasing each parked pass's queues and registry."""
     while _run_kind_pass(job_id, spec):
@@ -124,29 +183,12 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
     if settings.processing_paused:
         logger.info("{} job {} not started: processing is paused; job stays pending", noun, job_id)
         return None
-    register_job_thread(job_id)
-    handler_id = logger.add(
-        JobLogSink(jm, job_id),
-        level=str(settings.get("log_level", "INFO")).upper(),
-        format="{message}",
-        filter=lambda record: not record["extra"].get(JOB_LOG_SKIP) and is_job_thread_for(record["thread"].id, job_id),
-    )
+    handler_id: int | None = None
     # Held from the gate until the files are submitted to the dispatcher (or the job ends first).
     slot = {"held": False}
     cfg = dict(job.config or {})
     chain_head = cfg.get("parent_job_id")
-    jm.update_progress(job_id, current_files=[])
     head_counts_kept = False
-    if chain_head:
-        jm.update_progress(chain_head, current_files=[])
-        head = jm.get_job(chain_head)
-        # A head that counted its own files keeps them: a retry's "1 of 1" would replace a library job's total. A head
-        # whose files all waited for a retry has no counts of its own, so it shows each retry's (marked, so the next
-        # retry doesn't mistake the last retry's counts for the head's own).
-        borrowed = bool(head and (head.config or {}).get("file_counts_from_retry"))
-        head_counts_kept = bool(head and getattr(head.progress, "total_items", 0)) and not borrowed
-        if chain_head and not head_counts_kept and not borrowed:
-            jm.merge_job_config(chain_head, {"file_counts_from_retry": True})
 
     def cancel_check() -> bool:
         parent = jm.get_job(chain_head) if chain_head else None
@@ -206,21 +248,27 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
 
     dispatcher = None
     completion_ledger = None
+    register_job_thread(job_id)
     try:
+        handler_id = _add_job_log(jm, job_id, str(settings.get("log_level", "INFO")))
+        jm.update_progress(job_id, current_files=[])
+        if chain_head:
+            jm.update_progress(chain_head, current_files=[])
+            head_counts_kept = _head_keeps_counts(jm, chain_head)
         with failure_scope(job_id):
             try:
                 cfg = load_file_input(jm.config_dir, cfg)
                 if not wait_for_retry_time(job_id, cfg, cancel_check, mirror=write_head if chain_head else None):
-                    jm.cancel_job(job_id)
+                    _cancel_before_start(jm, job_id, "waiting to start")
                     return None
                 if job.paused and not hold_pause_from_before_restart(job_id, cancel_check):
-                    jm.cancel_job(job_id)
+                    _cancel_before_start(jm, job_id, "paused")
                     return None
                 if not acquire_slot():
-                    jm.cancel_job(job_id)
+                    _cancel_before_start(jm, job_id, "waiting to start")
                     return None
                 with logger.contextualize(**{JOB_LOG_SKIP: True}):
-                    if cfg.get("parked_checkpoint") or job.config.get("resource_wait"):
+                    if cfg.get("parked_checkpoint") or (job.config or {}).get("resource_wait"):
                         jm.resume_parked_job(job_id)
                     else:
                         jm.start_job(job_id)
@@ -232,9 +280,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                 config.server_id_filter = server_pin(cfg)
                 registry = _build_multi_server_registry()
                 if registry is None:
-                    raise RuntimeError("Couldn't load the media servers configuration")
-                if cfg.get("parked_checkpoint"):
-                    read_checkpoint(jm.config_dir, job_id, cfg["parked_checkpoint"])
+                    raise _JobError("Couldn't load the media servers configuration")
                 completion_ledger = CompletionLedger(
                     jm.config_dir, job_id, success=spec.success_keys, up_to_date=spec.up_to_date
                 )
@@ -264,7 +310,6 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                     if chain_head:
                         _finish_chain(jm, chain_head, cfg, warnings, attempt_id=job_id, spec=spec)
                     return None
-                carried: dict[str, int] = {}
                 kind_ffmpeg = spec.pick_ffmpeg(getattr(config, "ffmpeg_path", None) or "ffmpeg")
                 logger.info("{}: using {}", spec.label, kind_ffmpeg)
                 ctx = spec.make_context(
@@ -345,21 +390,13 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                         logger.warning("{} of {} failed: {}", noun, display_name(file_path), reason)
                     sender_key = sender_paths.get(file_path, file_path)
                     original = cfg.get("retry_baseline", {}).get("files", {}).get(sender_key, {})
-                    pending_server = any(
-                        row.get("status") in (spec.not_in_library, spec.waiting) or row.get("retryable")
-                        for row in (servers or [])
-                    )
+                    waited_on = _servers_waited_on(servers, spec)
                     if (
-                        pending_server
+                        waited_on
                         or outcome in (spec.not_in_library, spec.waiting)
                         or (outcome == FILE_NOT_FOUND and retry_missing)
                     ):
                         to_retry.append(file_path)
-                        waited_on = [
-                            str(row.get("name") or row.get("type") or "Plex")
-                            for row in (servers or [])
-                            if row.get("status") in (spec.not_in_library, spec.waiting) or row.get("retryable")
-                        ]
                         if not waited_on and outcome != FILE_NOT_FOUND:
                             waited_on = ["Plex"]
                         with retry_lock:
@@ -422,29 +459,15 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                 if tracker.priority != current:
                     dispatcher.update_job_priority(job_id, current)
 
-                def park_check():
-                    park_if_unavailable(
-                        dispatcher,
-                        tracker,
-                        jm,
-                        job_id,
-                        spec.kind,
-                        lambda: {
-                            "warnings": warnings,
-                            "sender_paths": sender_paths,
-                            "carried": carried,
-                            "to_retry": to_retry,
-                            "retry_previous": retry_previous,
-                        },
-                    )
+                def park_check() -> None:
+                    # The completion ledger restores a parked job; its checkpoint only marks it as parked.
+                    park_if_unavailable(dispatcher, tracker, jm, job_id, spec.kind, dict)
 
                 wait_for_tracker(tracker, cancel_check=cancel_check, park_check=park_check)
                 result = tracker.get_result()
                 if completion_ledger.error:
-                    raise RuntimeError(completion_ledger.error)
+                    raise _JobError(completion_ledger.error)
                 outcome = dict(result["outcome"])
-                for key, count in carried.items():
-                    outcome[key] = outcome.get(key, 0) + count
                 jm.set_job_outcome(job_id, outcome)
                 if result["cancelled"] or cancel_check():
                     jm.cancel_job(job_id)
@@ -457,17 +480,24 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                 if is_shutting_down() and (to_retry or outcome.get(FAILED, 0)):
                     jm.leave_for_revive(job_id)
                     return None
-                retried = bool(to_retry) and _queue_retry(
-                    job, cfg, to_retry, sender_paths, retry_previous, spec=spec, waits=retry_waits
-                )
-                gave_up_after = (int(cfg.get("retry_attempt") or 0) or None) if to_retry and not retried else None
+                retried = False
+                gave_up_after = None
+                if to_retry:
+                    try:
+                        retried = bool(
+                            _queue_retry(job, cfg, to_retry, sender_paths, retry_previous, spec=spec, waits=retry_waits)
+                        )
+                        if not retried:
+                            gave_up_after = int(cfg.get("retry_attempt") or 0) or None
+                    except _RetryNotQueuedError as exc:
+                        warnings = [*warnings, str(exc)]
                 missing_not_queued = 0 if retry_missing else outcome.get(FILE_NOT_FOUND, 0)
                 _finish(
                     jm,
                     job_id,
                     outcome,
                     warnings,
-                    retry_queued=bool(retried),
+                    retry_queued=retried,
                     unretried=missing_not_queued,
                     spec=spec,
                     gave_up_after=gave_up_after,
@@ -490,8 +520,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
     except InterruptedError:
         jm.cancel_job(job_id)
     except Exception as exc:
-        detail = redact_secrets(f"{type(exc).__name__}: {exc}")
-        logger.error("{} job {} failed: {}", noun, job_id, detail)
+        detail = _log_failure(f"{noun} job {job_id} failed", exc)
         if dispatcher is not None:
             try:
                 dispatcher.cancel_job(job_id)
@@ -527,34 +556,49 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
         except Exception as exc:
             logger.debug("Couldn't clear worker statuses after {}: {}", job_id, exc)
         unregister_job_thread()
-        try:
-            logger.complete()
-            logger.remove(handler_id)
-        except (ValueError, TypeError):
-            logger.debug("Couldn't remove the job log handler for {}", job_id)
+        if handler_id is not None:
+            try:
+                logger.complete()
+                logger.remove(handler_id)
+            except (ValueError, TypeError):
+                logger.debug("Couldn't remove the job log handler for {}", job_id)
     return None
 
 
+def _merge_start_overrides(job_id: str, config_overrides: dict) -> None:
+    """Merge a resume's config snapshot into the job, keeping the files that joined it since the snapshot."""
+    jm = get_job_manager()
+    # Only a start with overrides takes the lock: a webhook creates and starts its job while holding it.
+    with WEBHOOK_JOIN_LOCK:
+        job = jm.get_job(job_id)
+        if job is None:
+            return
+        live = job.config or {}
+        updates = {
+            key: value
+            for key, value in config_overrides.items()
+            if key not in {"pause_reasons", "paused_by_schedule", "resource_wait", "parked_checkpoint"}
+            and not (key in ("file_paths", FILES_SEALED) and key in live)
+            and live.get(key) != value
+        }
+        if updates:
+            jm.merge_job_config(job_id, updates)
+
+
 def start_kind_job_async(job_id: str, spec: AudioJobKind, config_overrides: dict | None = None) -> None:
-    """Start the job on a daemon thread (a second start for a job already in flight is ignored)."""
+    """Start the job on a daemon thread. A job that has finished, or is already in flight, is left alone."""
     queued = get_job_manager().get_job(job_id)
     if queued is None or (queued.config or {}).get("is_retry_chain"):
         return
     if config_overrides:
-        jm = get_job_manager()
-        job = jm.get_job(job_id)
-        live = (job.config or {}) if job is not None else {}
-        updates = {
-            k: v
-            for k, v in config_overrides.items()
-            if k not in {"pause_reasons", "paused_by_schedule", "resource_wait", "parked_checkpoint"}
-            and live.get(k) != v
-        }
-        if job is not None and updates:
-            jm.merge_job_config(job_id, updates)
+        _merge_start_overrides(job_id, config_overrides)
     with _inflight_lock:
         if job_id in _inflight_jobs:
             logger.info("Skipping duplicate {} start for {}: already in flight", spec.noun, job_id)
+            return
+        # Read under the lock: a run that just ended has left the set, and its job must not run again.
+        current = get_job_manager().get_job(job_id)
+        if current is None or current.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
             return
         _inflight_jobs.add(job_id)
 
@@ -808,7 +852,7 @@ def _completion(
     if failed:
         details.insert(0, f"{failed:,} file(s) failed. Check the Files panel.")
     if waiting:
-        details.insert(0, f"{waiting} file(s) still waiting for Plex or the disk{after}. Check the Files panel.")
+        details.insert(0, f"{waiting:,} file(s) still waiting for Plex or the disk{after}. Check the Files panel.")
     return successes, " ".join(details) or None
 
 
@@ -853,6 +897,15 @@ def _finish_chain(
     _chain_state(jm, head_id, cfg, "exhausted" if reason else "completed", successes=successes, reason=reason)
 
 
+def _servers_waited_on(rows: list[dict] | None, spec: AudioJobKind) -> list[str]:
+    """The names of the servers that still need another try at a file, from its per-server rows (``kind.server_row``)."""
+    return [
+        str(row.get("server_name") or "Plex")
+        for row in rows or []
+        if row.get("status") in (spec.not_in_library, spec.waiting) or row.get("retryable")
+    ]
+
+
 def _retry_reason(paths: list[str], waits: dict[str, list[str]]) -> dict:
     """The structured reason of a retry, in the shape preview retries store (``job_runner._spawn_retry_job``)."""
     pending_by_server: dict[str, int] = {}
@@ -882,6 +935,12 @@ def _queue_retry(
 
     ``waits`` (sender path -> the servers the file waited on, empty when it was missing on disk) becomes the attempt's
     ``retry_reason``, which the job dialog's "Retried because ..." line reads.
+
+    Returns:
+        The files the attempt runs; empty when no retries are left.
+
+    Raises:
+        _RetryNotQueuedError: The attempt was due but couldn't be queued.
     """
     try:
         count, delay_setting = retry_policy(get_settings_manager())
@@ -929,5 +988,5 @@ def _queue_retry(
         )
         return paths
     except Exception as exc:
-        logger.warning("Couldn't queue the {} retry for {} file(s): {}", spec.noun, len(paths), exc)
-        return []
+        what = f"Couldn't queue a retry for {len(paths):,} file(s)"
+        raise _RetryNotQueuedError(f"{what}: {_log_failure(what, exc)}") from exc
