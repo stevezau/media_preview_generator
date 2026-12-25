@@ -8,8 +8,11 @@ or cleared.
 """
 
 import os
+import sqlite3
+import threading
 import time
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -21,18 +24,7 @@ from media_preview_generator.web.jobs import (
     JobProgress,
     JobStatus,
 )
-
-
-@pytest.fixture(autouse=True)
-def _reset_job_manager():
-    """Reset global job manager so tests can create their own with custom config_dir."""
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    yield
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
+from tests.job_history import keep_history_days
 
 
 @pytest.fixture
@@ -131,7 +123,7 @@ class TestJobLogPersistence:
         assert "persisted line" in logs[0]
 
     def test_get_logs_returns_retention_message_when_file_missing_but_job_exists(self, config_dir):
-        """get_logs returns retention message when log file is gone but job still in jobs.json."""
+        """get_logs returns retention message when log file is gone but job still in jobs.db."""
         os.makedirs(config_dir, exist_ok=True)
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="Test")
@@ -150,47 +142,43 @@ class TestJobLogPersistence:
 class TestLogRetentionEnforcement:
     """_enforce_log_retention removes jobs + log files older than job_history_days."""
 
-    def test_enforce_retention_removes_expired_jobs(self, config_dir):
-        """Terminal jobs older than job_history_days are deleted along with log files."""
-        os.makedirs(config_dir, exist_ok=True)
+    @pytest.mark.parametrize("days", [7, 90])
+    def test_enforce_retention_removes_jobs_older_than_the_saved_days(self, config_dir, days):
+        """A terminal job past ``job_history_days`` goes, with its log file; one inside it stays."""
         jm = JobManager(config_dir=config_dir)
-        job = jm.create_job(library_name="Old Job")
-        jm.start_job(job.id)
-        jm.add_log(job.id, "INFO - test")
-        jm.complete_job(job.id)
+        jobs = {}
+        for name, age in (("expired", days + 1), ("recent", days - 1)):
+            job = jobs[name] = jm.create_job(library_name=name)
+            jm.start_job(job.id)
+            jm.add_log(job.id, "INFO - test")
+            jm.complete_job(job.id)
+            jm._jobs[job.id].completed_at = (datetime.now(UTC) - timedelta(days=age)).isoformat()
+            jm._persist_job(jm._jobs[job.id])
 
-        log_path = os.path.join(config_dir, "logs", "jobs", f"{job.id}.log")
-        assert os.path.isfile(log_path)
-
-        # Backdate completed_at to 60 days ago
-        old_time = (datetime.now(UTC) - timedelta(days=60)).isoformat()
-        jm._jobs[job.id].completed_at = old_time
-        jm._persist_job(jm._jobs[job.id])
-
-        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as m:
-            m.return_value.get.return_value = 30
+        with keep_history_days(days):
             jm._enforce_log_retention()
 
-        assert jm.get_job(job.id) is None
-        assert not os.path.isfile(log_path)
+        logs = os.path.join(config_dir, "logs", "jobs")
+        assert jm.get_job(jobs["expired"].id) is None
+        assert not os.path.isfile(os.path.join(logs, f"{jobs['expired'].id}.log"))
+        assert jm.get_job(jobs["recent"].id) is not None
+        assert os.path.isfile(os.path.join(logs, f"{jobs['recent'].id}.log"))
 
-    def test_enforce_retention_keeps_recent_jobs(self, config_dir):
-        """Jobs younger than job_history_days are kept."""
-        os.makedirs(config_dir, exist_ok=True)
+    def test_enforce_retention_keeps_30_days_when_the_settings_cannot_be_read(self, config_dir):
         jm = JobManager(config_dir=config_dir)
-        job = jm.create_job(library_name="New Job")
-        jm.start_job(job.id)
-        jm.add_log(job.id, "INFO - test")
-        jm.complete_job(job.id)
+        jobs = {}
+        for name, age in (("expired", 31), ("recent", 29)):
+            job = jobs[name] = jm.create_job(library_name=name)
+            jm.complete_job(job.id)
+            jm._jobs[job.id].completed_at = (datetime.now(UTC) - timedelta(days=age)).isoformat()
 
-        log_path = os.path.join(config_dir, "logs", "jobs", f"{job.id}.log")
-
-        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as m:
-            m.return_value.get.return_value = 30
+        with patch(
+            "media_preview_generator.web.settings_manager.get_settings_manager", side_effect=OSError("unreadable")
+        ):
             jm._enforce_log_retention()
 
-        assert jm.get_job(job.id) is not None
-        assert os.path.isfile(log_path)
+        assert jm.get_job(jobs["expired"].id) is None
+        assert jm.get_job(jobs["recent"].id) is not None
 
     def test_enforce_retention_keeps_running_jobs(self, config_dir):
         """Running jobs are never removed by retention regardless of age."""
@@ -204,8 +192,7 @@ class TestLogRetentionEnforcement:
         old_time = (datetime.now(UTC) - timedelta(days=90)).isoformat()
         jm._jobs[job.id].created_at = old_time
 
-        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as m:
-            m.return_value.get.return_value = 30
+        with keep_history_days(30):
             jm._enforce_log_retention()
 
         assert jm.get_job(job.id) is not None
@@ -219,11 +206,32 @@ class TestLogRetentionEnforcement:
             f.write("orphaned\n")
 
         jm = JobManager(config_dir=config_dir)
-        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as m:
-            m.return_value.get.return_value = 30
+        with keep_history_days(30):
             jm._enforce_log_retention()
 
         assert not os.path.isfile(orphan_path)
+
+
+class _ScanCountingDict(dict):
+    """The job table, counting every pass made over it, however the pass is written."""
+
+    scans = 0
+
+    def __iter__(self):
+        self.scans += 1
+        return super().__iter__()
+
+    def keys(self):
+        self.scans += 1
+        return super().keys()
+
+    def items(self):
+        self.scans += 1
+        return super().items()
+
+    def values(self):
+        self.scans += 1
+        return super().values()
 
 
 class TestLogFileCleanup:
@@ -371,22 +379,13 @@ class TestClearCompletedJobsRetryChains:
                 jm.start_job(job.id)
                 jm.complete_job(job.id)
 
-        from media_preview_generator.web import jobs as jobs_mod
+        jm._jobs = _ScanCountingDict(jm._jobs)
 
-        real_parent_id_of = jobs_mod._retry_parent_id_of
-        lookups = 0
-
-        def counting_parent_id_of(job):
-            nonlocal lookups
-            lookups += 1
-            return real_parent_id_of(job)
-
-        with patch.object(jobs_mod, "_retry_parent_id_of", counting_parent_id_of):
-            cleared = jm.clear_completed_jobs()
+        cleared = jm.clear_completed_jobs()
 
         assert cleared == 600
-        # A per-job scan of every other job would be 600 * 600 lookups.
-        assert lookups <= 10 * 600
+        # One pass to group retry rows under their head, one to pick what to clear: not one per job.
+        assert jm._jobs.scans <= 2
 
 
 class TestRetentionTimer:
@@ -560,9 +559,7 @@ class TestCompleteJobWarning:
     def test_warning_emits_job_completed_event(self, config_dir):
         """warning= emits exactly one job_completed event (not job_failed).
 
-        Audit fix — original asserted ``len(emitted) >= 1`` (too loose; passes
-        with extra spurious events). Now asserts exactly one job_completed
-        event AND no job_failed, AND payload carries the warning text.
+        A second event would announce the job's end twice, and the payload must carry the warning text.
         """
         os.makedirs(config_dir, exist_ok=True)
         jm = JobManager(config_dir=config_dir)
@@ -771,66 +768,6 @@ class TestPublishersAttribution:
         assert job.publishers == []
         assert job.to_dict()["publishers"] == []
 
-    def test_append_publishers_persists_through_restart(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
-        job = jm.create_job(library_name="X")
-
-        rows = [
-            {
-                "server_id": "p1",
-                "server_name": "Plex Home",
-                "server_type": "plex",
-                "adapter_name": "plex_bundle",
-                "status": "published",
-                "message": "",
-                "canonical_path": "/data/movies/Foo.mkv",
-            },
-            {
-                "server_id": "e1",
-                "server_name": "Emby Den",
-                "server_type": "emby",
-                "adapter_name": "emby_sidecar",
-                "status": "failed",
-                "message": "sidecar dir not writable",
-                "canonical_path": "/data/movies/Foo.mkv",
-            },
-        ]
-        jm.append_publishers(job.id, rows)
-
-        # Same in-memory state.
-        assert len(jm.get_job(job.id).publishers) == 2
-        assert jm.get_job(job.id).publishers[1]["status"] == "failed"
-
-        # Round-trip through disk via a fresh JobManager.
-        jm2 = JobManager(config_dir=config_dir)
-        revived = jm2.get_job(job.id)
-        assert revived is not None
-        assert len(revived.publishers) == 2
-        assert revived.publishers[0]["server_name"] == "Plex Home"
-        assert revived.publishers[1]["message"] == "sidecar dir not writable"
-
-    def test_append_publishers_noop_when_unknown_job(self, config_dir):
-        """append_publishers must silently no-op for an unknown job id and
-        not insert a phantom row. A regression that "creates the job on
-        first publish" would corrupt the dashboard's job count + leave
-        zombie rows in the jobs.db; assert that didn't happen."""
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
-        before = len(jm.get_all_jobs())
-
-        jm.append_publishers("missing-id", [{"server_id": "x"}])
-
-        assert len(jm.get_all_jobs()) == before, "append_publishers created a phantom job for an unknown id"
-        assert jm.get_job("missing-id") is None
-
-    def test_append_publishers_noop_when_rows_empty(self, config_dir):
-        os.makedirs(config_dir, exist_ok=True)
-        jm = JobManager(config_dir=config_dir)
-        job = jm.create_job(library_name="X")
-        jm.append_publishers(job.id, [])
-        assert jm.get_job(job.id).publishers == []
-
     def test_set_publishers_replaces_existing_rows(self, config_dir):
         """set_publishers overwrites (replace), not appends. The
         dispatcher rebuilds a per-server aggregate every task and
@@ -866,9 +803,8 @@ class TestPublishersAttribution:
         assert revived.publishers[0]["counts"] == {"published": 50, "failed": 2}
 
     def test_set_publishers_noop_when_unknown_job(self, config_dir):
-        """Same contract as append_publishers: silently no-op for an unknown
-        id, MUST NOT create a phantom job. A regression that auto-creates
-        jobs on first publish would corrupt the dashboard count."""
+        """An unknown id is silently ignored and MUST NOT create a phantom job, which would corrupt the
+        dashboard count."""
         os.makedirs(config_dir, exist_ok=True)
         jm = JobManager(config_dir=config_dir)
         before = len(jm.get_all_jobs())
@@ -918,7 +854,7 @@ class TestPublishersAttribution:
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="X")
         now = [1000.0]
-        monkeypatch.setattr(jobs_mod.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(jobs_mod, "_monotonic", lambda: now[0])
         saved: list[int] = []
         monkeypatch.setattr(jm, "_persist_job", lambda j: saved.append(j.publishers[0]["counts"]["published"]))
         events: list[tuple[str, int]] = []
@@ -944,7 +880,7 @@ class TestPublishersAttribution:
         os.makedirs(config_dir, exist_ok=True)
         jm = JobManager(config_dir=config_dir)
         first, second = jm.create_job(library_name="A"), jm.create_job(library_name="B")
-        monkeypatch.setattr(jobs_mod.time, "monotonic", lambda: 1000.0)
+        monkeypatch.setattr(jobs_mod, "_monotonic", lambda: 1000.0)
         saved: list[str] = []
         monkeypatch.setattr(jm, "_persist_job", lambda j: saved.append(j.id))
 
@@ -960,7 +896,7 @@ class TestPublishersAttribution:
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="X")
         jm.start_job(job.id)
-        monkeypatch.setattr(jobs_mod.time, "monotonic", lambda: 1000.0)
+        monkeypatch.setattr(jobs_mod, "_monotonic", lambda: 1000.0)
         jm.set_publishers(job.id, self._rows(1))
         jm.set_publishers(job.id, self._rows(2))
         assert JobManager(config_dir=config_dir).get_job(job.id).publishers == self._rows(1)
@@ -987,7 +923,7 @@ class TestPublishersAttribution:
         jm = JobManager(config_dir=config_dir)
         job = jm.create_job(library_name="X")
         jm.start_job(job.id)
-        monkeypatch.setattr(jobs_mod.time, "monotonic", lambda: 1000.0)
+        monkeypatch.setattr(jobs_mod, "_monotonic", lambda: 1000.0)
         jm.set_publishers(job.id, self._rows(1))
         jm.cancel_job(job.id)
 
@@ -1021,7 +957,7 @@ class TestParentScheduleId:
 
 
 class TestJobUnknownFieldTolerance:
-    """Phase H Fix-5: jobs.json with future / removed fields must still load.
+    """A jobs.json with future or removed fields must still load.
 
     Without the kwarg-filtering safeguard, adding/removing any field on the
     Job dataclass would silently drop every persisted job at startup (the
@@ -1166,8 +1102,7 @@ class TestSqliteJobsBackend:
         jm._storage._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         size_before = os.path.getsize(db_path)
 
-        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as m:
-            m.return_value.get.return_value = 30
+        with keep_history_days(30):
             with jm._lock:
                 jm._enforce_log_retention()
         jm._storage._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -1213,11 +1148,6 @@ class TestSqliteJobsBackend:
         jm.start_job(job.id)
         jm.complete_job(job.id)
 
-        # Force the singleton reset so a "fresh" manager is rebuilt.
-        import media_preview_generator.web.jobs as jobs_mod
-
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
         jm._storage.close()
 
         jm2 = JobManager(config_dir=config_dir)
@@ -1227,7 +1157,7 @@ class TestSqliteJobsBackend:
         assert recovered.library_name == "Persistent"
 
     def test_legacy_json_imports_then_renames(self, config_dir):
-        """A pre-J8 jobs.json gets imported once, then renamed to .imported.bak."""
+        """A jobs.json from an older install is imported once, then renamed to .imported.bak."""
         import json as _json
 
         os.makedirs(config_dir, exist_ok=True)
@@ -1252,7 +1182,7 @@ class TestSqliteJobsBackend:
         assert os.path.isfile(legacy + ".imported.bak")
 
     def test_legacy_import_skips_corrupt_records(self, config_dir):
-        """One bad record never blocks the others (Fix-5 pattern, J4 mirror).
+        """One bad record never blocks the others.
 
         ``progress`` must be a dict / JobProgress shape; a bare string trips
         ``to_dict()`` inside ``upsert()`` and the importer must catch that
@@ -1301,11 +1231,7 @@ class TestSqliteJobsBackend:
         with open(os.path.join(config_dir, "jobs.json"), "w") as f:
             _json.dump({"jobs": [{"id": "stale", "library_name": "Should not appear"}]}, f)
 
-        # Reset singleton + reopen.
-        import media_preview_generator.web.jobs as jobs_mod
-
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
+        # Reopen.
         jm2 = JobManager(config_dir=config_dir)
         assert jm2._storage.row_count() == baseline
         assert jm2.get_job("stale") is None
@@ -1321,6 +1247,28 @@ class TestSqliteJobsBackend:
         jm.delete_job(job.id)
         assert jm._storage.row_count() == 0
         assert jm.get_job(job.id) is None
+
+
+class TestDeletingASavedFileList:
+    def test_a_list_that_cannot_be_removed_is_logged_with_the_reason_and_the_job_is_gone(
+        self, config_dir, loguru_caplog
+    ):
+        os.makedirs(config_dir, exist_ok=True)
+        jm = JobManager(config_dir=config_dir)
+        try:
+            job = jm.create_job(kind="voice", config={"file_paths": [f"/data/tv/{i}.mkv" for i in range(501)]})
+            with patch(
+                "media_preview_generator.audio_jobs.inputs.delete_file_paths",
+                side_effect=PermissionError("config folder is read-only"),
+            ) as remove:
+                assert jm.delete_job(job.id) is True
+            remove.assert_called_once_with(jm.config_dir, job.config["file_paths_ref"])
+            assert jm.get_job(job.id) is None
+        finally:
+            jm.close()
+
+        (line,) = [r.message for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert line == f"Couldn't remove the saved file list of deleted job {job.id}: config folder is read-only"
 
 
 class TestJobCreationLogLine:
@@ -1528,7 +1476,7 @@ class TestSecretsAreMaskedWhereJobTextIsStored:
         jm.add_log(job.id, f"WARNING - {self.LEAK}")
 
         (line,) = jm.get_logs(job.id)
-        assert line.endswith(f"WARNING - {self.MASKED}") and "s3cr3t" not in str(list(jm._job_logs[job.id]))
+        assert line.endswith(f"WARNING - {self.MASKED}")
 
     @pytest.mark.parametrize("where", ["reason", "reason-from-server-message", "server-message"])
     def test_a_files_panel_row(self, config_dir, where):
@@ -1895,9 +1843,7 @@ class TestJobLogSink:
         assert not sink._thread.is_alive()
         assert job.id not in _job_log_sinks
 
-    def test_a_direct_line_racing_the_stop_does_not_wait_out_the_timeout(self, config_dir):
-        import time
-
+    def test_waiting_on_a_stopped_sink_returns_at_once(self, config_dir):
         from media_preview_generator.web.jobs import JobLogSink
 
         jm = JobManager(config_dir=config_dir)
@@ -1907,3 +1853,307 @@ class TestJobLogSink:
         started = time.monotonic()
         sink.wait_for_queued()
         assert time.monotonic() - started < 1
+
+    def test_a_direct_line_during_the_stop_lands_after_the_queued_ones(self, config_dir, monkeypatch):
+        from media_preview_generator.web.jobs import JobLogSink
+
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="Lib")
+        sink = JobLogSink(jm, job.id)
+        real_add_log = jm.add_log
+        sink_is_writing, release = threading.Event(), threading.Event()
+
+        def add_log_held_on_the_sink_thread(job_id, message):
+            if threading.current_thread() is sink._thread:
+                sink_is_writing.set()
+                release.wait(timeout=5)
+            real_add_log(job_id, message)
+
+        monkeypatch.setattr(jm, "add_log", add_log_held_on_the_sink_thread)
+        sink.write(SimpleNamespace(record={"level": SimpleNamespace(name="INFO"), "message": "queued"}))
+        assert sink_is_writing.wait(timeout=5)
+        stopper = threading.Thread(target=sink.stop, daemon=True)
+        stopper.start()
+        deadline = time.monotonic() + 5
+        while not sink._lines.qsize():  # stop()'s end marker
+            assert time.monotonic() < deadline
+            time.sleep(0.005)
+        direct = threading.Thread(target=jm.add_log, args=(job.id, "INFO - direct"), daemon=True)
+        direct.start()
+        direct.join(timeout=0.3)  # time to get in ahead of the held line, if nothing makes it wait
+        release.set()
+        direct.join(timeout=5)
+        stopper.join(timeout=5)
+
+        lines = [line.split("] ", 1)[1] for line in jm.get_logs(job.id)]
+        assert lines == ["INFO - queued", "INFO - direct"]
+
+
+@pytest.fixture
+def records():
+    """Every loguru record emitted during the test, as (level, message) pairs."""
+    from loguru import logger
+
+    seen: list[tuple[str, str]] = []
+    handler = logger.add(lambda m: seen.append((m.record["level"].name, m.record["message"])), level="DEBUG")
+    yield seen
+    logger.remove(handler)
+
+
+def _warnings(records, text):
+    return [message for level, message in records if level == "WARNING" and text in message]
+
+
+class TestHistoryCleanUpSurvivesABadSetting:
+    @pytest.mark.parametrize("days", [999_999, 10**9, 0, -5])
+    def test_the_app_starts_and_keeps_a_job_that_just_finished(self, config_dir, days):
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="Movies")
+        jm.complete_job(job.id)
+        jm.close()
+
+        with keep_history_days(days):
+            restarted = JobManager(config_dir=config_dir)
+
+        assert restarted.get_job(job.id) is not None
+
+    def test_a_clean_up_that_fails_is_warned_once_and_the_next_one_is_still_scheduled(
+        self, config_dir, monkeypatch, records
+    ):
+        jm = JobManager(config_dir=config_dir)
+
+        def fail():
+            raise RuntimeError("disk gone")
+
+        monkeypatch.setattr(jm, "_enforce_log_retention", fail)
+        first = jm._retention_timer
+        jm._retention_tick()
+        jm._retention_tick()
+
+        assert len(_warnings(records, "disk gone")) == 1
+        assert jm._retention_timer is not None and jm._retention_timer is not first
+        jm.close()
+
+    def test_a_failing_clean_up_does_not_stop_the_start(self, config_dir, monkeypatch, records):
+        def fail(self):
+            raise RuntimeError("ledger folder unreadable")
+
+        monkeypatch.setattr(JobManager, "_enforce_log_retention", fail)
+
+        jm = JobManager(config_dir=config_dir)
+
+        assert _warnings(records, "ledger folder unreadable")
+        jm.close()
+
+    def test_a_heartbeat_that_fails_is_warned_and_runs_again(self, config_dir, monkeypatch, records):
+        jm = JobManager(config_dir=config_dir)
+
+        def fail():
+            raise RuntimeError("clock broke")
+
+        monkeypatch.setattr(jm, "write_liveness", fail)
+        first = jm._activity_timer
+
+        jm._activity_tick()
+
+        assert _warnings(records, "clock broke")
+        assert jm._activity_timer is not None and jm._activity_timer is not first
+        jm.close()
+
+
+class TestUnreadableSavedJobs:
+    def test_a_row_with_an_unknown_status_is_skipped_and_keeps_its_files(self, config_dir, records):
+        jm = JobManager(config_dir=config_dir)
+        good = jm.create_job(library_name="Good")
+        bad = jm.create_job(library_name="Bad")
+        jm.add_log(bad.id, "INFO - kept")
+        jm.record_file_result(bad.id, "/data/a.mkv", "generated")
+        jm.close()
+        with sqlite3.connect(os.path.join(config_dir, "jobs.db")) as conn:
+            conn.execute("UPDATE jobs SET status = 'parked' WHERE id = ?", (bad.id,))
+
+        restarted = JobManager(config_dir=config_dir)
+
+        assert [job.id for job in restarted.get_all_jobs()] == [good.id]
+        assert _warnings(records, bad.id)
+        assert os.path.isfile(os.path.join(config_dir, "logs", "jobs", f"{bad.id}.log"))
+        assert os.path.isfile(os.path.join(config_dir, "logs", "job_file_results", f"{bad.id}.jsonl"))
+        with sqlite3.connect(os.path.join(config_dir, "jobs.db")) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 2
+
+    @pytest.mark.parametrize(
+        ("content", "imported"),
+        [
+            (b"[]", 0),
+            (b'{"jobs": null}', 0),
+            (b'{"jobs": ["x", {"id": "kept", "status": "completed"}]}', 1),
+            (b"\xff\xfe\x00", 0),
+        ],
+        ids=["a-list", "no-job-list", "a-text-entry", "binary"],
+    )
+    def test_an_odd_legacy_jobs_file_does_not_stop_the_start(self, config_dir, content, imported):
+        os.makedirs(config_dir)
+        with open(os.path.join(config_dir, "jobs.json"), "wb") as fh:
+            fh.write(content)
+
+        jm = JobManager(config_dir=config_dir)
+
+        assert len(jm.get_all_jobs()) == imported
+
+
+class TestJobLogLines:
+    def test_lines_the_file_takes_are_not_also_held_in_memory(self, config_dir):
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X")
+
+        jm.add_log(job.id, "INFO - on disk")
+
+        assert job.id not in jm._job_logs
+
+    def test_lines_the_file_cannot_take_are_still_shown(self, config_dir):
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X")
+        os.makedirs(os.path.join(config_dir, "logs", "jobs", f"{job.id}.log"))
+
+        jm.add_log(job.id, "INFO - in memory")
+
+        assert [line.split("] ", 1)[1] for line in jm.get_logs(job.id)] == ["INFO - in memory"]
+
+    def test_a_file_name_that_is_not_utf8_is_logged_and_can_be_the_error(self, config_dir):
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X")
+
+        jm.add_log(job.id, "ERROR - failed: caf\udce9.mkv")
+        jm.complete_job(job.id, error="failed: caf\udce9.mkv")
+
+        assert jm.get_logs(job.id)[-1].endswith("ERROR - failed: caf\\udce9.mkv")
+        restarted = JobManager(config_dir=config_dir)
+        assert restarted.get_job(job.id).error == "failed: caf\\udce9.mkv"
+
+    def test_a_bad_byte_in_a_log_file_does_not_stop_it_being_read(self, config_dir):
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X")
+        with open(os.path.join(config_dir, "logs", "jobs", f"{job.id}.log"), "wb") as fh:
+            fh.write(b"caf\xe9\n")
+
+        assert jm.get_logs(job.id) == ["caf\ufffd"]
+        assert jm.get_logs_paginated(job.id)["lines"] == ["caf\ufffd"]
+
+    @pytest.mark.parametrize("retried", [False, True], ids=["plain-job", "retried-job"])
+    def test_a_finished_job_with_no_log_file_says_it_was_cleared(self, config_dir, retried):
+        jm = JobManager(config_dir=config_dir)
+        config = {"is_retry_chain": True, "is_retry": True} if retried else {}
+        job = jm.create_job(library_name="X", config=config)
+        jm.complete_job(job.id)
+
+        assert jm.get_logs(job.id) == [LOG_RETENTION_CLEARED_MESSAGE]
+        assert jm.get_logs(job.id, last_n=5) == [LOG_RETENTION_CLEARED_MESSAGE]
+        # The job window probes with offset=0 and limit=0, and reads the notice from that answer.
+        assert jm.get_logs_paginated(job.id, offset=0, limit=0) == {
+            "lines": [LOG_RETENTION_CLEARED_MESSAGE],
+            "total_lines": 1,
+            "offset": 0,
+        }
+
+    def test_an_unfinished_job_with_no_log_file_has_an_empty_log(self, config_dir):
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X", config={"is_retry_chain": True})
+
+        assert jm.get_logs(job.id) == []
+        assert jm.get_logs_paginated(job.id) == {"lines": [], "total_lines": 0, "offset": 0}
+
+
+class TestRemovingAJob:
+    def test_a_job_waiting_for_a_slot_stops_waiting_when_it_is_deleted(self, config_dir):
+        from media_preview_generator.web.job_gate import STARTUP_SLOTS, JobGate
+
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X")
+        gate = JobGate()
+        for _ in range(STARTUP_SLOTS):
+            assert gate.acquire(2, lambda: False)
+        admitted: list[bool] = []
+        waiter = threading.Thread(
+            target=lambda: admitted.append(gate.acquire(2, lambda: jm.is_cancellation_requested(job.id))),
+            daemon=True,
+        )
+        waiter.start()
+
+        assert jm.delete_job(job.id)
+        waiter.join(timeout=10)
+
+        assert admitted == [False]
+
+    @pytest.mark.parametrize("removal", ["delete", "clear", "retention"])
+    def test_nothing_about_a_removed_job_stays_in_memory(self, config_dir, removal):
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X")
+        jm.request_pause(job.id)
+        jm.request_cancellation(job.id)
+        job.status = JobStatus.COMPLETED
+        job.completed_at = (datetime.now(UTC) - timedelta(days=400)).isoformat()
+
+        if removal == "delete":
+            jm.delete_job(job.id)
+        elif removal == "clear":
+            jm.clear_completed_jobs()
+        else:
+            with jm._lock:
+                jm._enforce_log_retention()
+
+        assert jm.get_job(job.id) is None
+        assert job.id not in jm._pause_flags
+        assert job.id not in jm._cancellation_flags
+
+    def test_cancelling_a_retried_job_releases_its_retrys_worker_pool(self, config_dir):
+        jm = JobManager(config_dir=config_dir)
+        head = jm.create_job(library_name="X", config={"is_retry_chain": True})
+        retry = jm.create_job(library_name="X", config={"is_retry": True, "parent_job_id": head.id})
+        jm.set_active_worker_pool(retry.id, object())
+
+        jm.cancel_job(head.id)
+
+        assert jm.get_job(retry.id).status is JobStatus.CANCELLED
+        assert jm.get_active_worker_pool(retry.id) is None
+
+
+class TestJobsDatabaseColumnsAddedLater:
+    @staticmethod
+    def _database_without_them(config_dir):
+        os.makedirs(config_dir)
+        path = os.path.join(config_dir, "jobs.db")
+        with sqlite3.connect(path) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(
+                "CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at TEXT NOT NULL, "
+                "started_at TEXT, completed_at TEXT, library_id TEXT, library_name TEXT, server_id TEXT, "
+                "server_name TEXT, server_type TEXT, priority INTEGER NOT NULL DEFAULT 2, "
+                "paused INTEGER NOT NULL DEFAULT 0, error TEXT, progress_json TEXT NOT NULL DEFAULT '{}', "
+                "config_json TEXT NOT NULL DEFAULT '{}', publishers_json TEXT NOT NULL DEFAULT '[]')"
+            )
+        return path
+
+    def test_both_are_added_and_a_job_can_be_saved(self, config_dir):
+        self._database_without_them(config_dir)
+
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X", parent_schedule_id="s1")
+        jm.close()
+
+        saved = JobManager(config_dir=config_dir).get_job(job.id)
+        assert (saved.parent_schedule_id, saved.kind) == ("s1", "previews")
+
+    def test_a_database_that_is_locked_while_they_are_added_is_reported(self, config_dir, monkeypatch, records):
+        path = self._database_without_them(config_dir)
+        real_connect = sqlite3.connect
+        monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: real_connect(*a, **{**kw, "timeout": 0.1}))
+        holder = real_connect(path, isolation_level=None)
+        holder.execute("BEGIN IMMEDIATE")
+
+        try:
+            jm = JobManager(config_dir=config_dir)
+        finally:
+            holder.close()
+
+        assert jm._storage is None
+        assert [message for level, message in records if level == "ERROR" and "locked" in message]

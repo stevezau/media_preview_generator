@@ -2,12 +2,11 @@
 Tests for job queue priority feature.
 
 Covers: Job model priority field, backward compatibility with old jobs.json,
-priority-aware dispatcher scheduling, and the priority update API.
+and priority-aware dispatcher scheduling.
 """
 
 import os
 import threading
-import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -22,18 +21,7 @@ from media_preview_generator.web.jobs import (
     JobManager,
     parse_priority,
 )
-
-
-@pytest.fixture(autouse=True)
-def _reset_job_manager():
-    """Reset global job manager so tests can create their own."""
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    yield
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
+from tests.conftest import _pi
 
 
 @pytest.fixture
@@ -161,7 +149,7 @@ class TestJobTrackerPriority:
     def test_default_priority(self):
         tracker = JobTracker(
             job_id="j1",
-            items=[("k1", "t1", "movie")],
+            items=[_pi("k1", "t1")],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -170,7 +158,7 @@ class TestJobTrackerPriority:
     def test_explicit_priority(self):
         tracker = JobTracker(
             job_id="j2",
-            items=[("k1", "t1", "movie")],
+            items=[_pi("k1", "t1")],
             config=_make_config(),
             registry=MagicMock(),
             priority=PRIORITY_HIGH,
@@ -180,13 +168,13 @@ class TestJobTrackerPriority:
     def test_submission_order_increases(self):
         t1 = JobTracker(
             job_id="j1",
-            items=[("k1", "t1", "movie")],
+            items=[_pi("k1", "t1")],
             config=_make_config(),
             registry=MagicMock(),
         )
         t2 = JobTracker(
             job_id="j2",
-            items=[("k1", "t1", "movie")],
+            items=[_pi("k1", "t1")],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -230,8 +218,8 @@ class TestDispatcherPriority:
         (priority, submission_order) sort the processing picker uses.
         """
         dispatcher = self._make_dispatcher()
-        self._add_tracker(dispatcher, "low-job", [("k1", "Low Item", "movie")], PRIORITY_LOW)
-        self._add_tracker(dispatcher, "high-job", [("k2", "High Item", "movie")], PRIORITY_HIGH)
+        self._add_tracker(dispatcher, "low-job", [_pi("k1", "Low Item")], PRIORITY_LOW)
+        self._add_tracker(dispatcher, "high-job", [_pi("k2", "High Item")], PRIORITY_HIGH)
 
         picked = dispatcher._get_next_check_item()
         assert picked is not None
@@ -244,8 +232,8 @@ class TestDispatcherPriority:
     def test_same_priority_fifo(self):
         """Within the same priority, earlier submissions should come first."""
         dispatcher = self._make_dispatcher()
-        self._add_tracker(dispatcher, "first", [("k1", "First", "movie")], PRIORITY_NORMAL)
-        self._add_tracker(dispatcher, "second", [("k2", "Second", "movie")], PRIORITY_NORMAL)
+        self._add_tracker(dispatcher, "first", [_pi("k1", "First")], PRIORITY_NORMAL)
+        self._add_tracker(dispatcher, "second", [_pi("k2", "Second")], PRIORITY_NORMAL)
 
         picked = dispatcher._get_next_check_item()
         assert picked is not None
@@ -254,8 +242,8 @@ class TestDispatcherPriority:
     def test_update_job_priority_reorders(self):
         """Changing a job's priority should affect subsequent dispatch order."""
         dispatcher = self._make_dispatcher()
-        self._add_tracker(dispatcher, "job-a", [("k1", "A1", "movie"), ("k2", "A2", "movie")], PRIORITY_NORMAL)
-        self._add_tracker(dispatcher, "job-b", [("k3", "B1", "movie")], PRIORITY_NORMAL)
+        self._add_tracker(dispatcher, "job-a", [_pi("k1", "A1"), _pi("k2", "A2")], PRIORITY_NORMAL)
+        self._add_tracker(dispatcher, "job-b", [_pi("k3", "B1")], PRIORITY_NORMAL)
 
         dispatcher.update_job_priority("job-b", PRIORITY_HIGH)
 
@@ -270,10 +258,8 @@ class TestDispatcherPriority:
     def test_check_pick_rotates_between_same_priority_jobs(self):
         """A later one-file job is checked 2nd, not after every file of an earlier big job."""
         dispatcher = self._make_dispatcher()
-        big = self._add_tracker(
-            dispatcher, "big-scan", [(f"k{i}", f"Item {i}", "movie") for i in range(5)], PRIORITY_NORMAL
-        )
-        self._add_tracker(dispatcher, "webhook", [("w1", "Webhook item", "movie")], PRIORITY_NORMAL)
+        big = self._add_tracker(dispatcher, "big-scan", [_pi(f"k{i}", f"Item {i}") for i in range(5)], PRIORITY_NORMAL)
+        self._add_tracker(dispatcher, "webhook", [_pi("w1", "Webhook item")], PRIORITY_NORMAL)
 
         order = []
         while (picked := dispatcher._get_next_check_item()) is not None:
@@ -284,8 +270,8 @@ class TestDispatcherPriority:
 
     def test_check_pick_still_lets_higher_priority_win_outright(self):
         dispatcher = self._make_dispatcher()
-        self._add_tracker(dispatcher, "big-scan", [(f"k{i}", f"Item {i}", "movie") for i in range(3)], PRIORITY_NORMAL)
-        self._add_tracker(dispatcher, "urgent", [(f"u{i}", f"Urgent {i}", "movie") for i in range(2)], PRIORITY_HIGH)
+        self._add_tracker(dispatcher, "big-scan", [_pi(f"k{i}", f"Item {i}") for i in range(3)], PRIORITY_NORMAL)
+        self._add_tracker(dispatcher, "urgent", [_pi(f"u{i}", f"Urgent {i}") for i in range(2)], PRIORITY_HIGH)
 
         order = []
         while (picked := dispatcher._get_next_check_item()) is not None:
@@ -330,142 +316,11 @@ class TestDispatcherPriority:
 
     def test_progress_says_waiting_for_a_free_worker_until_the_first_file_is_picked(self):
         dispatcher = self._make_dispatcher()
-        tracker = self._add_tracker(dispatcher, "job", [("k1", "Item", "movie")], PRIORITY_NORMAL)
+        tracker = self._add_tracker(dispatcher, "job", [_pi("k1", "Item")], PRIORITY_NORMAL)
 
         assert tracker.progress_message() == "Waiting for a free worker"
         dispatcher._get_next_check_item()
         assert tracker.progress_message() == "Checking existing previews… 0/1"
-
-
-class TestJobGateOnWait:
-    """``on_wait`` writes the job's queued state (a database upsert and a SocketIO emit), so it runs with the gate
-    lock released: every other acquire and release would otherwise queue behind that I/O."""
-
-    @staticmethod
-    def _gate(make_gate, slots, poll_s):
-        gate = make_gate(slots)
-        gate._POLL_SECONDS = poll_s
-        return gate
-
-    @staticmethod
-    def _another_thread_can_take(lock) -> bool:
-        took: list[bool] = []
-
-        def probe():
-            got = lock.acquire(blocking=False)
-            took.append(got)
-            if got:
-                lock.release()
-
-        # The gate's Condition wraps an RLock, which the waiting thread itself could always re-enter: only another
-        # thread shows whether the lock is really free.
-        prober = threading.Thread(target=probe)
-        prober.start()
-        prober.join(timeout=5)
-        return took == [True]
-
-    def test_on_wait_runs_with_the_gate_lock_released(self, make_gate):
-        gate = self._gate(make_gate, 1, poll_s=0.05)
-        assert gate.acquire(PRIORITY_NORMAL, cancel_check=lambda: False) is True
-        free_during_on_wait: list[bool] = []
-
-        def on_wait(active):
-            free_during_on_wait.append(self._another_thread_can_take(gate._cond))
-
-        admitted = gate.acquire(PRIORITY_NORMAL, cancel_check=lambda: bool(free_during_on_wait), on_wait=on_wait)
-
-        assert admitted is False
-        assert free_during_on_wait == [True]
-        assert gate.snapshot() == (1, 0, 1), "the cancelled waiter left the heap and took no slot"
-
-    def test_a_slot_freed_while_on_wait_runs_is_taken_without_waiting_out_the_poll(self, make_gate):
-        gate = self._gate(make_gate, 1, poll_s=5.0)
-        assert gate.acquire(PRIORITY_NORMAL, cancel_check=lambda: False) is True
-        calls: list[int] = []
-
-        def on_wait(active):
-            calls.append(active)
-            gate.release()  # the running job ends while the queued state is being written
-
-        started = time.monotonic()
-        admitted = gate.acquire(PRIORITY_NORMAL, cancel_check=lambda: False, on_wait=on_wait)
-
-        assert admitted is True
-        assert time.monotonic() - started < 2.0, "the freed slot's notify came before the wait; look again first"
-        assert calls == [1]
-        assert gate.snapshot() == (1, 0, 1)
-
-    def test_waiters_are_admitted_in_priority_then_submission_order(self, make_gate):
-        gate = self._gate(make_gate, 1, poll_s=0.05)
-        assert gate.acquire(PRIORITY_NORMAL, cancel_check=lambda: False) is True
-        admitted: list[str] = []
-        lock = threading.Lock()
-
-        def on_wait(active):
-            time.sleep(0.01)  # widen the window in which the gate lock is down
-
-        def wait_for_slot(name, priority):
-            if gate.acquire(priority, cancel_check=lambda: False, on_wait=on_wait):
-                with lock:
-                    admitted.append(name)
-
-        threads = []
-        for name, priority in [("low", PRIORITY_LOW), ("normal-1", PRIORITY_NORMAL), ("high", PRIORITY_HIGH)]:
-            threads.append(threading.Thread(target=wait_for_slot, args=(name, priority)))
-            threads[-1].start()
-            _wait_until(lambda n=len(threads): gate.snapshot()[1] == n)
-        threads.append(threading.Thread(target=wait_for_slot, args=("normal-2", PRIORITY_NORMAL)))
-        threads[-1].start()
-        _wait_until(lambda: gate.snapshot()[1] == 4)
-
-        # Each release settles the slot of the job admitted before it: the first holder, then each waiter in turn.
-        for count in range(1, 5):
-            gate.release()
-            _wait_until(lambda n=count: len(admitted) == n)
-        for thread in threads:
-            thread.join(timeout=5)
-
-        assert admitted == ["high", "normal-1", "normal-2", "low"]
-
-    def test_a_cancelled_waiter_leaves_and_the_next_one_takes_the_slot(self, make_gate):
-        gate = self._gate(make_gate, 1, poll_s=0.05)
-        assert gate.acquire(PRIORITY_NORMAL, cancel_check=lambda: False) is True
-        cancel_first = threading.Event()
-        results: dict[str, bool] = {}
-
-        def wait_for_slot(name, cancel_check):
-            results[name] = gate.acquire(PRIORITY_NORMAL, cancel_check=cancel_check, on_wait=lambda *_: None)
-
-        first = threading.Thread(target=wait_for_slot, args=("first", cancel_first.is_set))
-        first.start()
-        _wait_until(lambda: gate.snapshot()[1] == 1)
-        second = threading.Thread(target=wait_for_slot, args=("second", lambda: False))
-        second.start()
-        _wait_until(lambda: gate.snapshot()[1] == 2)
-
-        cancel_first.set()
-        first.join(timeout=5)
-        gate.release()
-        second.join(timeout=5)
-
-        assert results == {"first": False, "second": True}
-        assert gate.snapshot() == (1, 0, 1)
-
-
-def _wait_until(condition, timeout_s: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout_s
-    while not condition():
-        assert time.monotonic() < deadline, "timed out waiting for the gate"
-        time.sleep(0.005)
-
-
-class TestFormatWaitMessage:
-    """The queued-job status line says how many start-up places are taken."""
-
-    def test_message_names_the_start_up_slots(self):
-        from media_preview_generator.web.job_gate import format_wait_message
-
-        assert format_wait_message(3) == "Queued: waiting to start (3 of 3 jobs starting up)"
 
 
 class TestIncomingJobPriority:

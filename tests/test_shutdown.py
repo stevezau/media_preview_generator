@@ -21,14 +21,16 @@ from media_preview_generator.web.jobs import JobManager, JobStatus
 from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.conftest import _ms, _pi
 
+JOB_ID = "job-1"
+
 
 @pytest.fixture
 def file_results():
-    """Collects the rows the scope-less file-result callback is given."""
+    """Collects the rows job ``JOB_ID``'s file-result callback is given."""
     rows = []
-    set_file_result_callback(lambda path, outcome, reason, worker, servers: rows.append((path, outcome)))
+    set_file_result_callback(lambda path, outcome, reason, worker, servers: rows.append((path, outcome)), job_id=JOB_ID)
     yield rows
-    set_file_result_callback(None)
+    set_file_result_callback(None, job_id=JOB_ID)
 
 
 def _run_preview_worker(process_side_effect) -> Worker:
@@ -36,7 +38,7 @@ def _run_preview_worker(process_side_effect) -> Worker:
     with patch(
         "media_preview_generator.processing.multi_server.process_canonical_path", side_effect=process_side_effect
     ):
-        worker.assign_task(_pi("/m/a.mkv", title="A", media_type="movie"), MagicMock(), MagicMock())
+        worker.assign_task(_pi("/m/a.mkv", title="A", media_type="movie"), MagicMock(), MagicMock(), job_id=JOB_ID)
         worker.current_thread.join(timeout=5)
     return worker
 
@@ -149,6 +151,7 @@ class TestPreviewJobRunnerWhileShuttingDown:
     @pytest.mark.real_job_async
     def test_job_whose_files_were_killed_by_the_stop_stays_running_and_is_revived(self, app):
         from media_preview_generator.web.jobs import get_job_manager
+        from media_preview_generator.web.routes import job_runner
         from media_preview_generator.web.routes.job_runner import _start_job_async
 
         ran = []
@@ -167,10 +170,11 @@ class TestPreviewJobRunnerWhileShuttingDown:
             jm = get_job_manager()
             job = jm.create_job(library_name="Movies", config={"webhook_retry_count": 2})
             _start_job_async(job.id, None)
-            deadline = time.time() + 5
-            while not ran and time.time() < deadline:
+            # Taking the id out of the in-flight set is the runner's last step, after it has handled the result.
+            deadline = time.monotonic() + 10
+            while job.id in job_runner._inflight_jobs and time.monotonic() < deadline:
                 time.sleep(0.02)
-            time.sleep(0.5)  # let the runner finish handling the result
+            assert job.id not in job_runner._inflight_jobs, "the runner did not finish"
 
             assert ran
             assert jm.get_file_results(job.id) == []
@@ -194,8 +198,11 @@ class TestShutdownHooks:
         monkeypatch.setattr(shutdown, "_callbacks_ran", False)
         monkeypatch.setattr(shutdown, "_wake_fd", None)
         monkeypatch.setattr(shutdown, "_exit_hook_registered", True)
+        handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
         before = set(threading.enumerate())
         yield
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
         if shutdown._wake_fd is not None:
             os.close(shutdown._wake_fd)  # its thread reads the end of the pipe and stops
         for thread in set(threading.enumerate()) - before:
@@ -204,32 +211,23 @@ class TestShutdownHooks:
 
     def test_sigterm_sets_the_flag_then_runs_the_previous_handler(self):
         calls = []
-        saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
         signal.signal(signal.SIGTERM, lambda signum, frame: calls.append(signum))
-        try:
-            with patch("media_preview_generator.shutdown.atexit.register"):
-                shutdown.install_shutdown_hooks()
-            assert not shutdown.is_shutting_down()
+        with patch("media_preview_generator.shutdown.atexit.register"):
+            shutdown.install_shutdown_hooks()
+        assert not shutdown.is_shutting_down()
 
-            signal.raise_signal(signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
 
-            assert shutdown.is_shutting_down()
-            assert calls == [signal.SIGTERM]
-        finally:
-            for sig, handler in saved.items():
-                signal.signal(sig, handler)
+        assert shutdown.is_shutting_down()
+        assert calls == [signal.SIGTERM]
 
     def test_sigterm_keeps_restarting_interrupted_syscalls(self):
-        saved = signal.getsignal(signal.SIGTERM)
-        try:
-            with (
-                patch("media_preview_generator.shutdown.atexit.register"),
-                patch.object(shutdown.signal, "siginterrupt") as siginterrupt,
-            ):
-                shutdown.install_shutdown_hooks()
-            siginterrupt.assert_any_call(signal.SIGTERM, False)
-        finally:
-            signal.signal(signal.SIGTERM, saved)
+        with (
+            patch("media_preview_generator.shutdown.atexit.register"),
+            patch.object(shutdown.signal, "siginterrupt") as siginterrupt,
+        ):
+            shutdown.install_shutdown_hooks()
+        siginterrupt.assert_any_call(signal.SIGTERM, False)
 
     def test_sigterm_with_the_default_action_still_ends_the_process(self):
         code = (
@@ -247,28 +245,44 @@ class TestShutdownHooks:
     def test_sigterm_runs_the_stop_steps_at_once_in_order_on_their_own_thread_and_only_once(self):
         ran: list[tuple[str, bool]] = []
         done = threading.Event()
-        saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
         signal.signal(signal.SIGTERM, lambda signum, frame: None)  # gunicorn's: its worker only stops taking requests
-        try:
-            with patch("media_preview_generator.shutdown.atexit.register"):
-                shutdown.install_shutdown_hooks()
-            shutdown.on_shutdown(
-                lambda: ran.append(("scheduler", threading.current_thread() is threading.main_thread()))
-            )
-            shutdown.on_shutdown(lambda: 1 / 0)  # a step that fails stops none of the next
-            shutdown.on_shutdown(
-                lambda: ran.append(("node tasks", threading.current_thread() is threading.main_thread()))
-            )
-            shutdown.on_shutdown(done.set)
+        with patch("media_preview_generator.shutdown.atexit.register"):
+            shutdown.install_shutdown_hooks()
+        shutdown.on_shutdown(lambda: ran.append(("scheduler", threading.current_thread() is threading.main_thread())))
+        shutdown.on_shutdown(lambda: 1 / 0)  # a step that fails stops none of the next
+        shutdown.on_shutdown(lambda: ran.append(("node tasks", threading.current_thread() is threading.main_thread())))
+        shutdown.on_shutdown(done.set)
 
-            signal.raise_signal(signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
 
-            assert done.wait(5)
-            shutdown.run_shutdown_callbacks()  # the exit hook, once the process exits
-            assert ran == [("scheduler", False), ("node tasks", False)]
-        finally:
-            for sig, handler in saved.items():
-                signal.signal(sig, handler)
+        assert done.wait(5)
+        shutdown.run_shutdown_callbacks()  # the exit hook, once the process exits
+        assert ran == [("scheduler", False), ("node tasks", False)]
+
+    def test_the_stop_steps_run_once_when_the_process_exits_without_a_signal(self, tmp_path):
+        marker = tmp_path / "stopped"
+        code = (
+            "from media_preview_generator import shutdown\n"
+            "shutdown.install_shutdown_hooks()\n"
+            f"shutdown.on_shutdown(lambda: open({str(marker)!r}, 'a').write('ran\\n'))\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, timeout=30, cwd=Path(__file__).resolve().parents[1]
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert marker.read_text() == "ran\n"
+
+    def test_off_the_main_thread_only_the_exit_hook_is_registered(self):
+        handlers = [signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)]
+        with patch("media_preview_generator.shutdown.atexit.register") as register:
+            thread = threading.Thread(target=shutdown.install_shutdown_hooks)
+            thread.start()
+            thread.join(5)
+
+        register.assert_called_once_with(shutdown.request_shutdown)
+        assert [signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)] == handlers
+        assert shutdown._wake_fd is None
 
     def test_the_stop_steps_run_while_the_process_waits_to_exit(self, tmp_path):
         """gunicorn's worker waits for a browser tab's websocket before it exits, and s6 kills it a few seconds after

@@ -15,12 +15,13 @@ Matrix coverage per .claude/rules/testing.md:
   * first mutation (originating Job hasn't been chain-ified yet)
     vs. subsequent mutations
   * server attribution: late-arriving wins over empty
-  * title-cleanup heuristic (extension-aware)
+  * the job keeps its title; an untitled one takes the retry's
   * source persistence (first-writer-wins)
   * CANCELLED is sticky (TOCTOU race guard)
-  * legacy ``retry-<hash>`` rows are dropped at load
-  * chain Job (regular UUID with is_retry_chain config) survives
-    restart with mark-failed for non-terminal interruption
+  * restart: a chain interrupted while PENDING or RUNNING loads as PENDING.
+    Start-up fails it only when no retry child survived or it is over 24
+    hours old. Interrupted per-attempt rows (``is_retry_attempt``) load as
+    FAILED.
 """
 
 from __future__ import annotations
@@ -31,17 +32,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from media_preview_generator.web.jobs import Job, JobManager, JobStatus, JobStorage
-
-
-@pytest.fixture(autouse=True)
-def _reset_job_manager():
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    yield
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
 
 
 @pytest.fixture
@@ -101,7 +91,6 @@ class TestUpsertMutatesOriginatingJob:
         # SAME UUID — no new row was created
         assert job.id == original.id
         assert job.config["is_retry_chain"] is True
-        assert job.config["retry_chain_for"] == path
         assert "retry_started_at" in job.config
         assert job.config["retry_attempt"] == 1
         assert job.config["retry_max_attempts"] == 5
@@ -691,13 +680,11 @@ class TestPersistenceAndRestart:
 
         Chains in PENDING (waiting on backoff) keep their
         PENDING state + retry_eta, and the JobManager collects them
-        into ``interrupted_retry_chains()`` so the boot reconciler
+        into ``consume_interrupted_retry_chains()`` so the boot reconciler
         can check whether a living retry child Job survived. Retry
         children are revived by the generic requeue path; chains
         without a living child are marked FAILED with attribution.
         """
-        import media_preview_generator.web.jobs as jobs_mod
-
         original = _seed_originating_job(jm)
         eta = (datetime.now(UTC) + timedelta(seconds=120)).isoformat()
         jm.upsert_retry_chain_job(
@@ -719,8 +706,6 @@ class TestPersistenceAndRestart:
         assert live.config["is_retry_chain"] is True
 
         # Restart simulation
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
         jm2 = JobManager(config_dir=jm.config_dir)
         recovered = jm2.get_job(original.id)
         assert recovered is not None
@@ -737,10 +722,10 @@ class TestPersistenceAndRestart:
 
         # The interrupted-chains collection MUST contain it so the
         # boot-time resume callback can pick it up.
-        interrupted = jm2.interrupted_retry_chains()
+        interrupted = jm2.consume_interrupted_retry_chains()
         ids = [j.id for j in interrupted]
         assert original.id in ids, (
-            f"Chain Job {original.id} must be in interrupted_retry_chains() so the app's "
+            f"Chain Job {original.id} must be in consume_interrupted_retry_chains() so the app's "
             f"post-config-load resume path can re-arm it; got {ids}"
         )
 
@@ -749,8 +734,6 @@ class TestPersistenceAndRestart:
         process died) should also be picked up by the resume path
         rather than left dead. Restart converts RUNNING → PENDING
         so the same re-arm logic applies."""
-        import media_preview_generator.web.jobs as jobs_mod
-
         original = _seed_originating_job(jm)
         # Force the chain into RUNNING — emulates "worker had just
         # picked up attempt #2 when the container restarted"
@@ -769,8 +752,6 @@ class TestPersistenceAndRestart:
         )
         assert jm.get_job(original.id).status == JobStatus.RUNNING
 
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
         jm2 = JobManager(config_dir=jm.config_dir)
         recovered = jm2.get_job(original.id)
         assert recovered is not None
@@ -778,15 +759,11 @@ class TestPersistenceAndRestart:
         assert recovered.status == JobStatus.PENDING, (
             f"RUNNING chain must be recovered as PENDING for resume; got {recovered.status}"
         )
-        assert original.id in [j.id for j in jm2.interrupted_retry_chains()]
+        assert original.id in [j.id for j in jm2.consume_interrupted_retry_chains()]
 
     def test_terminal_chain_job_loads_as_is(self, tmp_path):
         """A chain Job that COMPLETED before restart must load
         unchanged. Its history is the user's record."""
-        import media_preview_generator.web.jobs as jobs_mod
-
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
         config_dir = tmp_path / "config"
         config_dir.mkdir()
         storage = JobStorage(str(config_dir / "jobs.db"))
@@ -808,37 +785,6 @@ class TestPersistenceAndRestart:
         recovered = jm.get_job("abc-original-uuid")
         assert recovered is not None
         assert recovered.status == JobStatus.COMPLETED
-
-    def test_legacy_retry_hash_rows_dropped_at_load(self, tmp_path):
-        """Pre-rewrite chain rows had IDs like
-        ``retry-deadbeef00000000``. These are obsolete after the
-        rewrite — the chain identity is now the originating UUID.
-        ``_load_jobs`` must drop them at startup AND remove them
-        from disk so they don't re-appear on the next graceful exit.
-        """
-        import media_preview_generator.web.jobs as jobs_mod
-
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
-        config_dir = tmp_path / "legacy_config"
-        config_dir.mkdir()
-        storage = JobStorage(str(config_dir / "jobs.db"))
-
-        legacy_chain = Job(
-            id="retry-deadbeef00000000",
-            library_name="Old Schema",
-            status=JobStatus.COMPLETED,
-            config={"is_retry_chain": True},
-        )
-        normal_job = Job(id="normal-uuid", library_name="Normal")
-        storage.upsert(legacy_chain)
-        storage.upsert(normal_job)
-        storage.close()
-
-        jm = JobManager(config_dir=str(config_dir))
-        loaded_ids = [j.id for j in jm.get_all_jobs()]
-        assert "retry-deadbeef00000000" not in loaded_ids, f"Legacy retry-<hash> row survived load; got {loaded_ids}"
-        assert "normal-uuid" in loaded_ids, "Cleanup is over-aggressive — non-retry rows must survive."
 
 
 class TestCompleteJobChainActiveGuard:
@@ -1003,39 +949,13 @@ class TestCancelledIsSticky:
         )
 
 
-class TestTitleHeuristic:
-    def test_extension_bearing_basename_loses_to_clean(self, jm):
-        """Originating Job's clean title must NOT be clobbered by a
-        shorter raw-.mkv basename arriving in a later upsert
-        (heuristic: extension-bearing titles always lose)."""
-        # Create with the clean Sonarr title
-        original = jm.create_job(library_name="Ruqyah The Exorcism (2017)", config={})
+class TestTitle:
+    def test_a_retry_does_not_rename_a_job_that_has_a_title(self, jm):
+        original = jm.create_job(library_name="333 files", config={})
         jm.complete_job(original.id)
 
         job = jm.upsert_retry_chain_job(
-            canonical_path="/data/Foo.mkv",
-            basename="Foo.mkv",  # shorter but dirty
-            attempt=2,
-            max_attempts=5,
-            next_run_at=None,
-            wait_seconds=120,
-            outcome="scheduled",
-            originating_job_id=original.id,
-        )
-        assert job.library_name == "Ruqyah The Exorcism (2017)", (
-            f"Extension-bearing basename must not win; got {job.library_name!r}"
-        )
-
-    def test_clean_basename_wins_over_dirty_existing(self, jm):
-        """Inverse: if the originating dispatch happened to be created
-        with a raw .mkv title (rare but possible), and a later chain
-        upsert has a clean title, the clean one must win."""
-        original = jm.create_job(library_name="Foo.mkv", config={})
-        jm.complete_job(original.id)
-
-        job = jm.upsert_retry_chain_job(
-            canonical_path="/data/Foo.mkv",
-            basename="A Very Long Clean Movie Title (2024)",
+            basename="Some Other Title",
             attempt=1,
             max_attempts=5,
             next_run_at=None,
@@ -1043,7 +963,25 @@ class TestTitleHeuristic:
             outcome="scheduled",
             originating_job_id=original.id,
         )
-        assert job.library_name == "A Very Long Clean Movie Title (2024)"
+
+        assert job.library_name == "333 files"
+        assert job.config["retry_basename"] == "333 files"
+
+    def test_a_job_with_no_title_is_retried_under_the_given_one(self, jm):
+        original = jm.create_job(library_name="", config={})
+        jm.complete_job(original.id)
+
+        job = jm.upsert_retry_chain_job(
+            basename="Foo.mkv",
+            attempt=1,
+            max_attempts=5,
+            next_run_at=None,
+            wait_seconds=30,
+            outcome="scheduled",
+            originating_job_id=original.id,
+        )
+
+        assert job.config["retry_basename"] == "Foo.mkv"
 
 
 class TestSource:
@@ -1089,99 +1027,6 @@ class TestSource:
             originating_job_id=original.id,
         )
         assert job.config["source"] == "radarr"
-
-
-class TestJobLevelRetryContract:
-    """Contract tests pinning the 2026-05-13 refactor's invariants.
-
-    These would have FAILED against the pre-refactor per-file retry
-    model (which produced N child Jobs per chain for N pending files)
-    and now PASS because retries are job-level.
-
-    The contract:
-      1. A chain head with multiple pending paths produces ONE chain
-         row, not N (the per-file model's collapse onto the dispatcher
-         once created 191 attempt-children from 61 distinct paths).
-      2. The chain head supports being called with ``canonical_path=""``
-         (the job-level caller passes no per-file scope) without
-         clobbering the title or breaking state machine transitions.
-      3. The job-level title is preserved across upserts when
-         canonical_path is empty — the heuristic that would otherwise
-         swap to a single-file basename short-circuits.
-    """
-
-    def test_chain_head_supports_empty_canonical_path(self, jm):
-        """The job-level caller (job_runner._spawn_retry_job) passes
-        ``canonical_path=""`` because the chain represents a multi-file
-        dispatch, not a single file. upsert_retry_chain_job must
-        accept this without crashing and without setting
-        retry_chain_for to a meaningless empty string on the chain row.
-        """
-        original = _seed_originating_job(jm, library_name="333 files")
-        job = jm.upsert_retry_chain_job(
-            canonical_path="",
-            basename="333 files",
-            attempt=1,
-            max_attempts=5,
-            next_run_at=None,
-            wait_seconds=60,
-            outcome="scheduled",
-            originating_job_id=original.id,
-        )
-        assert job is not None, "Job-level chain mutation must succeed with empty canonical_path"
-        assert job.config["is_retry_chain"] is True
-        assert job.config["retry_attempt"] == 1
-        assert job.status == JobStatus.PENDING
-        # The empty string must NOT be persisted to retry_chain_for —
-        # a downstream reader (legacy cancel-cascade, debug dump,
-        # support log line) seeing an empty path could misinterpret
-        # "chain is for this one file" as "no path scope."
-        assert job.config.get("retry_chain_for", None) in (
-            None,
-            False,
-        ), f"retry_chain_for must be absent/None for job-level chains; got {job.config.get('retry_chain_for')!r}"
-
-    def test_empty_canonical_path_preserves_batch_title(self, jm):
-        """When the caller is the job-level retry path (empty
-        canonical_path), the title heuristic in the job manager MUST
-        short-circuit. Without the guard, basename="333 files" would
-        get compared against an extension-bearing existing title and
-        could be incorrectly swapped.
-
-        Pin the contract so a regression that drops the
-        ``if canonical_path`` guard breaks this test loudly. The bug
-        shape: someone refactors the heuristic to "always run if
-        basename != current" and the job-level chain head's title
-        starts mutating per attempt.
-        """
-        original = jm.create_job(library_name="333 files", config={})
-        jm.complete_job(original.id)
-        # First mutation
-        jm.upsert_retry_chain_job(
-            canonical_path="",
-            basename="333 files",
-            attempt=1,
-            max_attempts=5,
-            next_run_at=None,
-            wait_seconds=60,
-            outcome="scheduled",
-            originating_job_id=original.id,
-        )
-        # Subsequent mutation with a different basename — should NOT swap
-        jm.upsert_retry_chain_job(
-            canonical_path="",
-            basename="Some Other Title",
-            attempt=2,
-            max_attempts=5,
-            next_run_at=None,
-            wait_seconds=120,
-            outcome="scheduled",
-            originating_job_id=original.id,
-        )
-        refreshed = jm.get_job(original.id)
-        assert refreshed.library_name == "333 files", (
-            f"Job-level chain title must not change when canonical_path is empty; got {refreshed.library_name!r}"
-        )
 
 
 class TestCancelJobCascadesToRetryChildren:
@@ -1425,8 +1270,8 @@ class TestDeleteJobCascadesToRetryChildren:
         assert jm.delete_job(head_id) is True
         # Its thread's backoff wait polls the flag and stops instead of running for a chain that's gone.
         assert jm.is_cancellation_requested(waiting.id) is True
-        # Finished children have no thread to stop.
-        assert jm.is_cancellation_requested(modern_id) is False
+        # A deleted job is cancelled for any thread still holding its id, finished or not.
+        assert jm.is_cancellation_requested(modern_id) is True
 
     def test_delete_chain_head_refuses_when_child_is_running(self, jm):
         head_id, modern_id, legacy_id = _seed_failed_chain_with_children(jm)

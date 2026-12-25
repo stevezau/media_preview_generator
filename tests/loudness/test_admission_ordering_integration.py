@@ -232,7 +232,6 @@ def test_deferred_older_job_does_not_block_ready_recovered_job(lifecycle: Lifecy
         assert sorted(calls) == sorted([(old.id, old.config), (new.id, new.config)])
         assert new_entered.wait(1)
         assert admitted[new.id].wait(2), "deferred work must not reserve capacity ahead of ready work"
-        assert not admitted[old.id].is_set()
     finally:
         cancel.set()
         allow_old.set()

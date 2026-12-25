@@ -58,14 +58,10 @@ def test_global_resume_starts_ordinary_and_unheld_child_but_never_summary(manage
     before = copy.deepcopy(head.config)
     with patch.object(job_runner.threading, "Thread") as thread:
         job_runner.resume_running_and_drain_pending()
-        started = []
-        for call in thread.call_args_list:
-            target = call.kwargs["target"]
-            closure = dict(
-                zip(target.__code__.co_freevars, (cell.cell_contents for cell in target.__closure__), strict=True)
-            )
-            started.append(closure["job_id"])
-    assert set(started) == {ordinary.id, child.id}
+    # ``Thread`` is mocked, so no runner has run to take its job id out of the in-flight set again.
+    started = {job.id for job in manager.get_all_jobs()} & job_runner._inflight_jobs
+    assert started == {ordinary.id, child.id}
+    assert thread.call_count == 2
     assert head.id not in job_runner._inflight_jobs
     assert held_child.id not in job_runner._inflight_jobs
     assert manager.is_pause_requested(held_child.id)
@@ -96,10 +92,14 @@ def test_summary_cannot_start_directly_even_during_child_terminal_transition(man
         job_runner._start_job_async(head.id)
     thread.assert_not_called()
     assert head.config == before
-    if kind == "intro_credits":
-        assert marker_runner._run_intro_credits_pass(head.id) is None
-    elif kind == "loudness":
-        assert audio_runner._run_kind_pass(head.id, loudness_runner.LOUDNESS_KIND) is None
+    status = head.status
+    with patch.object(manager, "start_job", wraps=manager.start_job) as start:
+        if kind == "intro_credits":
+            marker_runner._run_intro_credits_pass(head.id)
+        elif kind == "loudness":
+            audio_runner._run_kind_pass(head.id, loudness_runner.LOUDNESS_KIND)
+    start.assert_not_called()
+    assert head.status is status
     assert head.config == before
 
 

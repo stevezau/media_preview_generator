@@ -1,7 +1,7 @@
 """What the Jobs page shows about a job beyond its own fields: the libraries it covers and the files it lists.
 
-Both come from saved settings, job selections and file results. Large loudness
-selections are read from their private input manifests; media files are not opened.
+Both come from saved settings, job selections and file results. Large loudness and
+voice activity selections are read from their saved file lists; media files are not opened.
 """
 
 from __future__ import annotations
@@ -12,13 +12,15 @@ from collections.abc import Iterable, Sequence
 
 from loguru import logger
 
-from ..servers.base import ServerConfig
-from ..servers.ownership import OwnershipMatch, apply_path_mappings, find_library_matches, webhook_path_candidates
-from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
+from ..job_kinds import JOB_KIND_PREVIEWS
+from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig
+from ..servers.ownership import OwnershipMatch, apply_path_mappings, webhook_path_candidates
+from ..servers.registry import server_config_from_dict
 from .jobs import Job, JobStatus, is_user_visible_job
 
-# A job's files looked up for its libraries: a webhook batch is one show or film, so its first files name them all.
-_PATHS_FOR_LIBRARIES = 20
+# The files of a saved list (over 500) looked up for its library names. The Jobs page works out the job's scope beside
+# them, so naming every file's library would walk a list of thousands twice on every refresh.
+_SAVED_LIST_NAMED_FILES = 20
 LibraryIndex = list[list[tuple[str, OwnershipMatch]]]
 
 
@@ -31,7 +33,7 @@ def _chapter_warning_dismissed(job: Job) -> bool:
 def job_has_chapter_warning(job: Job) -> bool:
     """Identify finished preview heads that reported incomplete chapter outputs."""
     if (
-        job.kind != "previews"
+        job.kind != JOB_KIND_PREVIEWS
         or job.status not in (JobStatus.COMPLETED, JobStatus.FAILED)
         or not is_user_visible_job(job)
         or _chapter_warning_dismissed(job)
@@ -63,13 +65,14 @@ def job_file_paths(job: Job) -> list[str]:
 
     try:
         return read_file_paths(get_job_manager().config_dir, cfg)
-    except (OSError, ValueError):
-        logger.warning("Could not read the selected files for loudness job {}", job.id)
+    except (OSError, ValueError) as exc:
+        logger.warning("Couldn't read the selected files of {} job {}: {}", job.kind, job.id, exc)
         return []
 
 
 def saved_server_configs(entries: object) -> list[ServerConfig]:
-    """The server configs in the ``media_servers`` setting, skipping a server type this app can't run.
+    """The server configs in the ``media_servers`` setting, skipping an entry that can't be read, as a job does
+    (``ServerRegistry.from_settings``): one bad entry must not cost the other servers' jobs their libraries.
 
     Args:
         entries: The setting's value.
@@ -83,16 +86,16 @@ def saved_server_configs(entries: object) -> list[ServerConfig]:
             continue
         try:
             configs.append(server_config_from_dict(entry))
-        except UnsupportedServerTypeError:
-            continue
+        except Exception as exc:
+            # The Jobs page comes here on every refresh; the warning is the registry's, once per job.
+            logger.debug("Skipped media server {!r}: {}: {}", entry.get("name"), type(exc).__name__, exc)
     return configs
 
 
 def job_library_names(
     job: Job, configs: Sequence[ServerConfig], requested_paths: Sequence[str] | None = None
 ) -> list[str]:
-    """The names of the libraries a job covers, where its config says: the libraries it was started on, else the
-    libraries holding the files it lists.
+    """The names of the libraries in a job's :func:`job_library_scope`, for the library tag of its row.
 
     Args:
         job: The job.
@@ -101,23 +104,21 @@ def job_library_names(
 
     Returns:
         Distinct library names in the order found; empty when the job names neither libraries nor files (a whole-
-        server scan, a re-check that lists its files when it runs) or none of them is in a saved library.
+        server scan) or none of them is in a saved library.
     """
-    cfg = job.config or {}
-    pin = str(cfg.get("server_id") or "") or None
-    named = _started_on(cfg, job, configs, pin)
-    if named:
-        return _distinct(named)
-    given = job_file_paths(job) if requested_paths is None else requested_paths
-    paths = [str(p) for p in [*given, *(cfg.get("webhook_paths") or [])] if p]
-    index = _library_index(configs)
-    held = [
-        match.library_name
-        for path in paths[:_PATHS_FOR_LIBRARIES]
-        for match in _library_matches(path, list(configs), index)
-        if pin is None or match.server_id == pin
-    ]
-    return _distinct(held)
+    paths = job_file_paths(job) if requested_paths is None else requested_paths
+    if (job.config or {}).get("file_paths_ref"):
+        paths = paths[:_SAVED_LIST_NAMED_FILES]
+    return scope_library_names(job_library_scope(job, configs, requested_paths=paths), configs)
+
+
+def scope_library_names(scope: Iterable[dict[str, str]], configs: Sequence[ServerConfig]) -> list[str]:
+    """The distinct names of the saved libraries among :func:`job_library_scope` rows, in the rows' order.
+
+    A row for a library that is no longer saved carries its id where the name would be, so it gives no name.
+    """
+    saved = {(server.id, str(library.id)) for server in configs for library in server.libraries}
+    return _distinct(row["library_name"] for row in scope if (row["server_id"], row["library_id"]) in saved)
 
 
 def job_library_scope(
@@ -166,7 +167,8 @@ def job_library_scope(
     ids = [str(value) for value in cfg.get("selected_library_ids") or [] if value]
     if not ids and job.library_id:
         ids = [str(job.library_id)]
-    selected_names = cfg.get("selected_libraries") or []
+    # A webhook job also carries the whole library list of its server; the files it holds say which ones it covers.
+    selected_names = [] if cfg.get("webhook_paths") else cfg.get("selected_libraries") or []
     selection_server = pin or str(job.server_id or "")
     for library_id in ids:
         if selection_server:
@@ -227,12 +229,13 @@ def job_library_scope(
 
 
 def _library_index(configs: Sequence[ServerConfig]) -> LibraryIndex:
-    """Translate library roots once instead of repeating that work for every file."""
+    """Translate library roots once instead of repeating that work for every file, in the order
+    ``ownership.find_library_matches`` gives: by server, photo libraries last."""
     index: LibraryIndex = []
     for server in configs:
         if not server.enabled:
             continue
-        for library in server.libraries:
+        for library in sorted(server.libraries, key=lambda library: library.kind == PHOTO_LIBRARY_KIND):
             prefixes = []
             for remote in library.remote_paths:
                 if not (remote or "").strip():
@@ -245,16 +248,14 @@ def _library_index(configs: Sequence[ServerConfig]) -> LibraryIndex:
     return index
 
 
-def _library_matches(path: str, configs: list[ServerConfig], index: LibraryIndex | None = None) -> list[OwnershipMatch]:
+def _library_matches(path: str, configs: list[ServerConfig], index: LibraryIndex) -> list[OwnershipMatch]:
     """The libraries holding a file, whether the path is this app's or the sender's (Sonarr's ``/data/...``): the
     first of its local forms (``webhook_path_candidates``) that any library holds."""
-    if index is not None:
-        matches = _indexed_matches(path, index)
-        if matches:
-            return matches
-    candidates = webhook_path_candidates(path, configs)
-    for candidate in candidates if index is None else candidates[1:]:
-        matches = find_library_matches(candidate, configs) if index is None else _indexed_matches(candidate, index)
+    matches = _indexed_matches(path, index)
+    if matches:
+        return matches
+    for candidate in webhook_path_candidates(path, configs)[1:]:
+        matches = _indexed_matches(candidate, index)
         if matches:
             return matches
     return []
@@ -271,38 +272,6 @@ def _indexed_matches(path: str, index: LibraryIndex) -> list[OwnershipMatch]:
                 matches.append(match)
                 break
     return matches
-
-
-def _started_on(cfg: dict, job: Job, configs: Sequence[ServerConfig], pin: str | None) -> list[str]:
-    """Names of the libraries a job was started on: Intro & Credits ``libraries`` pairs, or a preview job's library
-    ids on its server. Library ids repeat across servers, so an id with no known server names a library only when one
-    server has it."""
-    names: list[str] = []
-    for pair in cfg.get("libraries") or []:
-        if isinstance(pair, dict):
-            names.extend(_names_of(configs, str(pair.get("library_id") or ""), str(pair.get("server_id") or "")))
-    if names:
-        return names
-    ids = [str(i) for i in cfg.get("selected_library_ids") or [] if i]
-    if not ids and job.library_id:
-        ids = [str(job.library_id)]
-    server_id = pin or str(job.server_id or "")
-    for library_id in ids:
-        names.extend(_names_of(configs, library_id, server_id))
-    return names
-
-
-def _names_of(configs: Sequence[ServerConfig], library_id: str, server_id: str) -> list[str]:
-    if not library_id:
-        return []
-    found = [
-        lib.name
-        for cfg in configs
-        if not server_id or cfg.id == server_id
-        for lib in cfg.libraries
-        if str(lib.id) == library_id and lib.name
-    ]
-    return found if server_id or len(found) == 1 else []
 
 
 def _distinct(names: Iterable[str]) -> list[str]:

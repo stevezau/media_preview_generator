@@ -65,6 +65,19 @@ class TestClearSelected:
         assert jm.get_job(queued.id) is not None
         assert jm.get_job(running.id) is not None
 
+    def test_keeps_a_finished_retry_of_a_waiting_chain(self, client):
+        jm = get_job_manager()
+        head = jm.create_job(library_name="chain", config={"is_retry_chain": True})
+        retry = jm.create_job(library_name="retry", config={"is_retry": True, "parent_job_id": head.id})
+        jm.start_job(retry.id)
+        jm.complete_job(retry.id)
+
+        data = _post(client, {"job_ids": [retry.id]}).get_json()
+
+        assert data["removed"] == []
+        assert data["skipped"] == [{"id": retry.id, "reason": "retry_in_progress"}]
+        assert jm.get_job(retry.id) is not None
+
     def test_rejects_non_list_job_ids(self, client):
         assert _post(client, {"job_ids": "abc"}).status_code == 400
 

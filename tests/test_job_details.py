@@ -8,15 +8,18 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
+from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
 from media_preview_generator.markers.titles import TITLE_CACHE
+from media_preview_generator.servers.base import PHOTO_LIBRARY_KIND
+from media_preview_generator.servers.ownership import find_library_matches, webhook_path_candidates
 from media_preview_generator.web.job_details import (
     job_file_list,
+    job_file_paths,
     job_library_names,
     job_library_scope,
     saved_server_configs,
 )
-from media_preview_generator.web.jobs import Job, JobProgress
+from media_preview_generator.web.jobs import Job, JobManager, JobProgress
 
 
 def _server(sid: str, stype: str, libraries: list[dict], enabled: bool = True) -> dict:
@@ -91,6 +94,20 @@ class TestJobLibraryNames:
         job = _job({"file_paths": ["/data/tv/Show/Season 01/e01.mkv"], "server_id": "emby-1"})
         assert job_library_names(job, configs) == ["Shows"]
 
+    def test_a_file_list_names_the_library_of_every_file(self, configs):
+        paths = [f"/data/movies/Film {i}/film.mkv" for i in range(25)] + ["/data/anime/Show/e01.mkv"]
+        assert job_library_names(_job({"webhook_paths": paths}), configs) == ["Movies", "Anime"]
+        assert job_library_names(_job({"file_paths": paths}), configs) == ["Movies", "Anime"]
+
+    def test_a_job_started_by_library_name_names_it(self, configs):
+        job = _job({"selected_libraries": ["Movies", "Not saved"], "server_id": "plex-1"})
+        assert job_library_names(job, configs) == ["Movies"]
+
+    def test_a_library_of_the_same_name_on_two_servers_is_named_once(self):
+        shared = {"id": "1", "name": "Movies", "remote_paths": ["/data/movies"]}
+        configs = saved_server_configs([_server("plex-1", "plex", [shared]), _server("emby-1", "emby", [shared])])
+        assert job_library_names(_job({"webhook_paths": ["/data/movies/a.mkv"]}), configs) == ["Movies"]
+
     def test_a_preview_webhook_names_the_library_of_its_paths(self, configs):
         job = _job({"webhook_paths": ["/data/movies/Heat (1995)/Heat (1995).mkv"]})
         assert job_library_names(job, configs) == ["Movies"]
@@ -119,8 +136,34 @@ class TestJobLibraryNames:
         configs = saved_server_configs([{**SERVERS[0], "type": "kodi"}, SERVERS[1], "not-a-server"])
         assert [c.id for c in configs] == ["jf-1"]
 
+    def test_a_server_entry_that_cannot_be_read_leaves_the_others_usable(self, loguru_caplog):
+        from media_preview_generator.web import job_details
+
+        read = job_details.server_config_from_dict
+
+        def read_all_but_emby(entry: dict):
+            if entry["id"] == "emby-1":
+                raise TypeError("bad output")
+            return read(entry)
+
+        with patch.object(job_details, "server_config_from_dict", side_effect=read_all_but_emby):
+            configs = saved_server_configs(SERVERS)
+
+        assert [c.id for c in configs] == ["plex-1", "jf-1"]
+        skipped = [r for r in loguru_caplog.records if "bad output" in r.message]
+        # The Jobs page reads the servers on every refresh, so this stays out of the default log.
+        assert [r.levelname for r in skipped] == ["DEBUG"]
+        assert "'EMBY-1'" in skipped[0].message
+
 
 class TestJobLibraryScope:
+    @pytest.mark.parametrize("saved_list", [["Movies"], ["1", "2"]], ids=["names", "ids"])
+    def test_a_webhook_jobs_paths_decide_whatever_library_list_it_also_carries(self, configs, saved_list):
+        # A started webhook job is saved with the server's whole library list; its files say which ones it covers.
+        job = _job({"webhook_paths": ["/data/tv/Show/a.mkv"], "selected_libraries": saved_list, "server_id": "plex-1"})
+        assert [(row["server_id"], row["library_id"]) for row in job_library_scope(job, configs)] == [("plex-1", "2")]
+        assert job_library_names(job, configs) == ["TV Shows"]
+
     def test_origin_is_not_a_target_pin(self, configs):
         job = _job({"webhook_paths": ["/data/tv/Show/a.mkv"]}, server_id="plex-1")
         assert [(row["server_id"], row["library_id"]) for row in job_library_scope(job, configs)] == [
@@ -202,6 +245,27 @@ class TestJobLibraryScope:
                 "library_name": "old-id",
             }
         ]
+
+
+class TestJobFilePaths:
+    @pytest.mark.parametrize("kind", [JOB_KIND_LOUDNESS, JOB_KIND_VOICE])
+    def test_an_unreadable_saved_list_is_logged_with_the_jobs_kind_and_the_reason(
+        self, tmp_path, monkeypatch, loguru_caplog, kind
+    ):
+        manager = JobManager(config_dir=str(tmp_path))
+        monkeypatch.setattr("media_preview_generator.web.jobs.get_job_manager", lambda: manager)
+        try:
+            job = manager.create_job(kind=kind, config={"file_paths": [f"/data/tv/{i}.mkv" for i in range(501)]})
+            for saved in (tmp_path / "loudness_inputs").iterdir():
+                saved.unlink()
+
+            assert job_file_paths(job) == []
+        finally:
+            manager.close()
+
+        (line,) = [r.message for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert f"{kind} job {job.id}" in line
+        assert "No such file or directory" in line
 
 
 class TestJobFileList:
@@ -472,13 +536,15 @@ class TestCompiledLibraryScope:
             "/",
         ],
     )
-    def test_compiled_matching_preserves_alias_overlap_unicode_and_server_semantics(self, path):
+    def test_compiled_matching_gives_what_the_ownership_rule_gives(self, path):
         from media_preview_generator.web import job_details
 
         server = _server(
             "plex",
             "plex",
             [
+                # Listed first, yet matched after the TV library on the same folder.
+                {"id": "5", "name": "Photos", "remote_paths": ["/plex/tv"], "kind": PHOTO_LIBRARY_KIND},
                 {"id": "1", "name": "TV", "remote_paths": ["/plex/tv", "D:\\TV"]},
                 {"id": "2", "name": "4K", "remote_paths": ["/plex/tv/4k"], "enabled": False},
                 {"id": "3", "name": "Unicode", "remote_paths": ["/media/café"]},
@@ -492,9 +558,9 @@ class TestCompiledLibraryScope:
         configs = saved_server_configs(
             [server, {**server, "id": "peer", "type": "jellyfin"}, {**server, "id": "off", "enabled": False}]
         )
-        assert job_details._library_matches(path, configs, job_details._library_index(configs)) == (
-            job_details._library_matches(path, configs)
-        )
+        held = (find_library_matches(candidate, configs) for candidate in webhook_path_candidates(path, configs))
+        expected = next((matches for matches in held if matches), [])
+        assert job_details._library_matches(path, configs, job_details._library_index(configs)) == expected
 
 
 class TestActiveJobsFilter:

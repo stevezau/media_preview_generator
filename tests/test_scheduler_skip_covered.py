@@ -163,7 +163,7 @@ class TestPreviewsSkip:
         own.parent_schedule_id = schedule["id"]
         env.jobs.append(own)
 
-        _fire(schedule, ["2"], "TV Shows", {"force": True})
+        _fire(schedule, ["2"], "TV Shows")
 
         env.callback.assert_called_once()
 

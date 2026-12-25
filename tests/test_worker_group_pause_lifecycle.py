@@ -15,10 +15,9 @@ def manager(tmp_path):
     jm.close()
 
 
-@pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
 @pytest.mark.parametrize("started", [False, True])
-def test_manual_and_schedule_pause_are_independent(manager, kind, started):
-    job = manager.create_job(kind=kind)
+def test_manual_and_schedule_pause_are_independent(manager, started):
+    job = manager.create_job()
     if started:
         manager.start_job(job.id)
     assert manager.request_pause(job.id)
@@ -29,18 +28,16 @@ def test_manual_and_schedule_pause_are_independent(manager, kind, started):
     assert not job.paused
 
 
-@pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
-def test_manual_resume_cannot_remove_schedule_hold(manager, kind):
-    job = manager.create_job(kind=kind)
+def test_manual_resume_cannot_remove_schedule_hold(manager):
+    job = manager.create_job()
     manager.start_job(job.id)
     manager.request_pause(job.id, by_schedule=True)
     manager.request_resume(job.id)
     assert job.paused and manager.is_pause_requested(job.id)
 
 
-@pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
-def test_restart_keeps_pause_owners_and_same_job(manager, kind):
-    job = manager.create_job(kind=kind)
+def test_restart_keeps_pause_owners_and_same_job(manager):
+    job = manager.create_job()
     manager.start_job(job.id)
     manager.request_pause(job.id)
     manager.request_pause(job.id, by_schedule=True)

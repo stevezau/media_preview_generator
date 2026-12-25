@@ -1,14 +1,8 @@
-"""Worker ETA (from ffmpeg) as sent to the page: serialised on WorkerStatus, formatted by ``_format_eta``."""
+"""Worker ETA (from ffmpeg) as formatted for the page by ``_format_eta``."""
 
 import pytest
 
-from media_preview_generator.web.jobs import WorkerStatus
 from media_preview_generator.web.routes.job_runner import _format_eta
-
-
-def test_worker_eta_is_sent_to_the_page_and_defaults_to_empty():
-    assert WorkerStatus(eta="2m 5s").to_dict()["eta"] == "2m 5s"
-    assert WorkerStatus().to_dict()["eta"] == ""
 
 
 @pytest.mark.parametrize(

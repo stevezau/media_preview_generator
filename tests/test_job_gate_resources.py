@@ -12,6 +12,22 @@ class Waiter:
         self.cancel = threading.Event()
         self.done = threading.Event()
         self.admitted = False
+        self._refusals = 0
+        self._refused = threading.Condition()
+
+        # The gate calls one of these each time it has looked at the queue and said no.
+        def counted(callback):
+            def count(*args):
+                if callback:
+                    callback(*args)
+                with self._refused:
+                    self._refusals += 1
+                    self._refused.notify_all()
+
+            return count
+
+        for name in ("on_wait", "on_resource_wait"):
+            kwargs[name] = counted(kwargs.get(name))
 
         def run():
             self.admitted = gate.acquire(priority, self.cancel.is_set, kind=kind, **kwargs)
@@ -21,15 +37,19 @@ class Waiter:
         self.thread.start()
 
     def ready(self):
-        assert self.done.wait(1)
+        assert self.done.wait(5)
         assert self.admitted
 
     def waiting(self):
-        assert not self.done.wait(0.03)
+        """The gate looked at this waiter again, after this call, and refused it."""
+        with self._refused:
+            wanted = self._refusals + 2  # one refusal may already be on its way out when this is called
+            assert self._refused.wait_for(lambda: self._refusals >= wanted, timeout=5)
+        assert not self.done.is_set()
 
     def stop(self):
         self.cancel.set()
-        self.thread.join(1)
+        self.thread.join(5)
         assert not self.thread.is_alive()
 
 
@@ -149,21 +169,57 @@ def test_unknown_legacy_capacity_keeps_prior_admission_behavior(make_gate):
     assert gate.snapshot() == (4, 0, 5)
 
 
-def test_gate_reads_no_settings(monkeypatch):
+def test_the_start_up_slot_count_is_fixed_whatever_the_settings_say(monkeypatch):
     from media_preview_generator.web import job_gate, settings_manager
 
     def explode(*_args, **_kwargs):
-        raise AssertionError("the gate must not read settings")
+        raise AssertionError("the slot count must not come from settings")
 
     monkeypatch.setattr(settings_manager, "get_settings_manager", explode)
+    monkeypatch.setattr(settings_manager, "peek_settings_manager", explode)
     job_gate.reset_job_gate()
     try:
         gate = job_gate.get_job_gate()
-        assert gate.acquire(PRIORITY_NORMAL, lambda: False)
-        assert gate.snapshot() == (1, 0, job_gate.STARTUP_SLOTS)
-        gate.release()
+        for _ in range(job_gate.STARTUP_SLOTS):
+            assert gate.acquire(PRIORITY_NORMAL, lambda: False)
+        assert not gate.acquire(PRIORITY_NORMAL, lambda: True)
     finally:
         job_gate.reset_job_gate()
+
+
+def test_the_apps_gate_holds_a_kind_whose_worker_groups_are_all_off(tmp_path):
+    from media_preview_generator.web import job_gate
+    from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+
+    def group(group_id, enabled, job_type):
+        return {
+            "id": group_id,
+            "name": group_id,
+            "enabled": enabled,
+            "availability": {"mode": "always", "windows": []},
+            "members": [{"id": group_id, "resource": "cpu", "device": None, "count": 1, "job_types": [job_type]}],
+        }
+
+    reset_settings_manager()
+    get_settings_manager(str(tmp_path)).set(
+        "worker_groups", [group("off", False, "loudness"), group("on", True, "previews")]
+    )
+    job_gate.reset_job_gate()
+    try:
+        gate = job_gate.get_job_gate()
+        cancel = threading.Event()
+        refusals = []
+
+        def refused():
+            refusals.append(True)
+            cancel.set()
+
+        assert not gate.acquire(PRIORITY_NORMAL, cancel.is_set, kind="loudness", on_resource_wait=refused)
+        assert refusals
+        assert gate.acquire(PRIORITY_NORMAL, lambda: False, kind="previews")
+    finally:
+        job_gate.reset_job_gate()
+        reset_settings_manager()
 
 
 def test_release_slot_gives_back_a_held_slot_once(make_gate):

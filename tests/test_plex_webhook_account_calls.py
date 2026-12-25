@@ -1,0 +1,143 @@
+"""What the webhook helpers send to plex.tv, and how they read its failures.
+
+The fake account keeps a list the way plexapi does: ``deleteWebhook`` needs the exact stored text.
+"""
+
+from __future__ import annotations
+
+from unittest.mock import patch
+
+import pytest
+from loguru import logger
+from plexapi.exceptions import BadRequest, Unauthorized
+
+from media_preview_generator.web import plex_webhook_registration as pwh
+
+BASE = "http://app:8080/api/webhooks/server/abc"
+
+
+class FakeAccount:
+    def __init__(self) -> None:
+        self.urls: list[str] = []
+        self.subscriptionActive: bool | None = True
+        self.errors: dict[str, Exception] = {}
+        self.added: list[str] = []
+
+    def _fail(self, call: str) -> None:
+        if call in self.errors:
+            raise self.errors[call]
+
+    def webhooks(self) -> list[str]:
+        self._fail("webhooks")
+        return list(self.urls)
+
+    def addWebhook(self, url: str) -> None:
+        self._fail("add")
+        self.added.append(url)
+        self.urls.append(url)
+
+    def deleteWebhook(self, url: str) -> None:
+        self._fail("delete")
+        if url not in self.urls:
+            raise BadRequest(f"Webhook does not exist: {url}")
+        self.urls.remove(url)
+
+
+@pytest.fixture
+def account():
+    fake = FakeAccount()
+    with patch("plexapi.myplex.MyPlexAccount", return_value=fake):
+        yield fake
+
+
+@pytest.fixture
+def log_lines():
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="DEBUG", format="{message}")
+    yield lines
+    logger.remove(sink)
+
+
+@pytest.mark.parametrize("call", ["list", "register_read", "register_add", "unregister_read", "unregister_delete"])
+@pytest.mark.parametrize(
+    ("error", "subscribed", "reason"),
+    [
+        pytest.param(BadRequest("(429) too_many_requests; u"), True, "unknown", id="429-with-pass"),
+        pytest.param(BadRequest("(503) service_unavailable; u"), True, "unknown", id="503-with-pass"),
+        pytest.param(BadRequest("(403) forbidden; u"), True, "unknown", id="403-with-pass"),
+        pytest.param(Unauthorized("(401) unauthorized; u"), True, "unauthorized", id="401-with-pass"),
+        pytest.param(BadRequest("(403) forbidden; u"), False, "plex_pass_required", id="403-without-pass"),
+        pytest.param(BadRequest("(403) forbidden; u"), None, "plex_pass_required", id="403-flag-missing"),
+        pytest.param(BadRequest("(500) internal_server_error; u"), None, "unknown", id="500-flag-missing"),
+    ],
+)
+def test_plex_tv_failure_reason_follows_the_account_and_status(account, call, error, subscribed, reason):
+    calls = {
+        "list": ([], "webhooks", lambda: pwh.list_webhooks("t")),
+        "register_read": ([], "webhooks", lambda: pwh.register("t", BASE, auth_token="s")),
+        "register_add": ([], "add", lambda: pwh.register("t", BASE, auth_token="s")),
+        "unregister_read": ([], "webhooks", lambda: pwh.unregister("t", BASE)),
+        "unregister_delete": ([BASE], "delete", lambda: pwh.unregister("t", BASE)),
+    }
+    urls, failing, run = calls[call]
+    account.subscriptionActive = subscribed
+    account.urls = list(urls)
+    account.errors[failing] = error
+
+    with pytest.raises(pwh.PlexWebhookError) as caught:
+        run()
+
+    assert caught.value.reason == reason
+
+
+def test_a_failed_add_keeps_the_old_entry(account):
+    old = f"{BASE}?token=OLD"
+    other = "https://elsewhere.example/hook/"
+    account.urls = [old, other]
+    account.errors["add"] = BadRequest("(503) service_unavailable; u")
+
+    with pytest.raises(pwh.PlexWebhookError):
+        pwh.register("t", BASE, auth_token="NEW")
+
+    assert account.urls == [old, other]
+
+
+def test_register_replaces_the_old_entry_and_leaves_others_as_stored(account):
+    other = "https://elsewhere.example/hook/"
+    account.urls = [f"{BASE}?token=OLD", other]
+
+    assert pwh.register("t", BASE, auth_token="NEW") == [other, f"{BASE}?token=NEW"]
+
+
+def test_register_does_not_add_an_entry_that_is_already_there(account):
+    current = f"{BASE}?token=NEW"
+    account.urls = [f"{BASE}?token=OLD", current]
+
+    assert pwh.register("t", BASE, auth_token="NEW") == [current]
+    assert account.added == []
+
+
+@pytest.mark.parametrize("operation", ["register", "unregister"])
+def test_an_entry_stored_with_a_trailing_slash_is_removed(account, operation):
+    account.urls = [f"{BASE}/"]
+
+    if operation == "register":
+        assert pwh.register("t", BASE, auth_token="s") == [f"{BASE}?token=s"]
+    else:
+        assert pwh.unregister("t", BASE) == []
+
+
+def test_the_secret_is_in_no_log_line_or_error(account, log_lines):
+    account.urls = [f"{BASE}?token=OLDSECRET"]
+    account.errors["delete"] = BadRequest(f"Webhook does not exist: {BASE}?token=OLDSECRET")
+
+    pwh.register("t", BASE, auth_token="NEWSECRET")
+    pwh.register("t", BASE, auth_token="NEWSECRET")
+    with pytest.raises(pwh.PlexWebhookError) as caught:
+        pwh.unregister("t", BASE)
+    del account.errors["delete"]
+    pwh.unregister("t", BASE)
+
+    text = "".join(log_lines) + str(caught.value)
+    assert "Removed Plex webhook" in text
+    assert "SECRET" not in text
