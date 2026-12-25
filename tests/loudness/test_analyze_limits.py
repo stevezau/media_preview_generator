@@ -37,5 +37,5 @@ def test_no_ffmpeg_starts_while_earlier_ones_are_stuck_on_a_stalled_mount(monkey
         analyze.run("ffmpeg", "/m/a.mkv", 1, duration_ms=1000)
 
     assert popen.called is started
-    # A timeout isn't recorded against the file in Library Health.
-    assert isinstance(raised.value, analyze.LoudnessTimeout) is not started
+    # A stall isn't recorded against the file in Library Health, and the job reports the file as waiting.
+    assert isinstance(raised.value, analyze.LoudnessStalled) is not started

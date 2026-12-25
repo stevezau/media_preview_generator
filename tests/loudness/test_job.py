@@ -868,6 +868,23 @@ def test_worker_does_not_retry_cancelled_or_timed_out_batches(ctx, db, media, er
     assert not any(json.loads(value or "{}").get("ln:loudness") for value in _streams(db).values())
 
 
+@pytest.mark.parametrize("stalled_at", ["batch", "single track"])
+def test_a_stalled_mount_leaves_the_file_waiting(ctx, db, media, stalled_at):  # noqa: F811
+    stalled = job.analyze.LoudnessStalled("Not analyzing it: 2 earlier ffmpegs are still stuck reading their files")
+    batch = stalled if stalled_at == "batch" else job.analyze.LoudnessError("batch failed")
+    with (
+        patch.object(job.analyze, "run_many", side_effect=batch),
+        patch.object(job.analyze, "run", side_effect=stalled) as run,
+        patch.object(job, "record_failure") as record_failure,
+    ):
+        outcome = job.process_item(_item(media), ctx=ctx)
+
+    assert run.call_count == (0 if stalled_at == "batch" else 1)
+    assert outcome.outcome_key == job.WAITING
+    assert "still stuck reading their files" in outcome.message
+    record_failure.assert_not_called()
+
+
 def test_worker_does_not_retry_an_ordinary_batch_error_if_cancelled_during_failure(ctx, db, media):  # noqa: F811
     cancelled = False
 

@@ -738,7 +738,7 @@ class TestVideoPackets:
 
     def test_none_is_started_while_earlier_ffprobes_are_stuck(self, monkeypatch):
         # The same cap as the duration probe's: they share the count of ffprobes left stuck on a stalled mount.
-        monkeypatch.setitem(probe._stuck, probe.FFPROBE_REAPER, probe.MAX_STUCK_FFPROBES)
+        monkeypatch.setitem(probe._stuck, probe.FFPROBE_REAPER, probe.MAX_STUCK_PROCESSES)
         with patch(RUN) as run:
             with pytest.raises(ProbeStalledError, match="Not reading /m/a.mkv: 2 earlier ffprobes are still stuck"):
                 video_packets("/m/a.mkv", ffprobe="ffprobe", packets=24)

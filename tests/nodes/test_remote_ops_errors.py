@@ -99,8 +99,15 @@ LOUDNESS_ERRORS = (
     loudness.LoudnessTooManyDropped,
     loudness.LoudnessCancelled,
     loudness.LoudnessTimeout,
+    loudness.LoudnessStalled,
 )
-VOICE_ERRORS = (voice.VoiceError, voice.VoiceNoDecoder, voice.VoiceCancelled, voice.VoiceTimeout)
+VOICE_ERRORS = (
+    voice.VoiceError,
+    voice.VoiceNoDecoder,
+    voice.VoiceCancelled,
+    voice.VoiceTimeout,
+    voice.VoiceStalled,
+)
 FINGERPRINT_ERRORS = (fingerprint.FingerprintError, fingerprint.FingerprintStalledError, fingerprint._NoDecoderError)
 FRAME_ERRORS = (
     frames.FrameDecodeError,
