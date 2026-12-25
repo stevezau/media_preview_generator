@@ -251,6 +251,11 @@ def _apply_job_config(config, job, config_overrides: dict | None, settings) -> N
         elif key == "regenerated_paths":
             if isinstance(value, list | tuple):
                 config.regenerated_paths = frozenset(str(path) for path in value if path) or None
+        elif key == "regenerate_only_on":
+            if isinstance(value, dict):
+                config.regenerate_only_on = {
+                    str(path): frozenset(str(server_id) for server_id in ids) for path, ids in value.items() if ids
+                } or None
         elif key == "webhook_deleted_paths":
             # Radarr/Sonarr deletedFiles[] from upgrade events.
             # Forwarded to process_canonical_path so cleanup +
@@ -1714,12 +1719,17 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     chain_successes = 0
                     chain_failed = 0
                     chain_partly = 0
+                    # Per partly failed file, the servers it failed on.
+                    failed_servers: dict[str, list[str]] = {}
                     for fr in job_manager.get_file_results(_retry_scan_target, dedup_by_path=True):
                         file_path = fr.get("file")
                         if not file_path:
                             continue
                         if fr.get("outcome") == "partly_failed":
                             chain_partly += 1
+                            failed_servers[file_path] = [
+                                s["id"] for s in fr.get("servers") or [] if s.get("status") == "failed" and s.get("id")
+                            ]
                         if fr.get("outcome") in SUCCESS_OUTCOME_KEYS:
                             chain_successes += 1
                         elif fr.get("outcome") == "failed":
@@ -1761,24 +1771,25 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         if wp and wp not in stale_inputs:
                             stale_inputs.append(wp)
                     retry_paths = list(unresolved_paths)
-                    for wp in stale_inputs:
+                    for wp in (*stale_inputs, *failed_paths, *node_failed):
                         if wp not in retry_paths:
                             retry_paths.append(wp)
-                    for pp in pending_registration_paths:
-                        if pp not in retry_paths:
-                            retry_paths.append(pp)
-                    for np_ in (*failed_paths, *node_failed):
-                        if np_ not in retry_paths:
-                            retry_paths.append(np_)
-                    # A Regenerate job's retry regenerates only the files that never got output this run. A file that
-                    # only waits on a server or on chapters was already regenerated, so its retry checks it normally.
-                    # Pending paths are the canonical paths a retry's items carry; the others are webhook inputs.
-                    no_output = {*unresolved_paths, *stale_inputs, *failed_paths, *node_failed}
-                    regenerated_paths = [
+                    # Pending paths are the canonical paths a retry's items carry; the others are webhook inputs. A file
+                    # retried as its input already covers the servers it waits on, so it isn't listed a second time.
+                    waiting_only = [
                         pp
                         for pp in pending_registration_paths
-                        if pp not in no_output and input_by_canonical.get(pp, pp) not in no_output
+                        if pp not in retry_paths and input_by_canonical.get(pp, pp) not in retry_paths
                     ]
+                    retry_paths.extend(waiting_only)
+                    # A Regenerate job's retry regenerates only what never got output this run. A file that only waits
+                    # on a server or on chapters was already regenerated, so its retry checks it normally; a partly
+                    # failed one is regenerated on the servers it failed on.
+                    regenerate_only_on = {
+                        path: ids
+                        for path, ids in failed_servers.items()
+                        if ids and input_by_canonical.get(path, path) in failed_paths
+                    }
 
                     def _spawn_retry_job(paths, attempt, retry_reason=None):
                         """Create and start a retry job for unresolved webhook paths.
@@ -1868,8 +1879,11 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         for key in ("force_generate", "regenerate_thumbnails", "webhook_deleted_paths", "redo_older"):
                             if job_config.get(key):
                                 retry_async_config[key] = job_config[key]
-                        if regenerated_paths and asks_to_regenerate(retry_async_config):
-                            retry_async_config["regenerated_paths"] = regenerated_paths
+                        if asks_to_regenerate(retry_async_config):
+                            if waiting_only:
+                                retry_async_config["regenerated_paths"] = waiting_only
+                            if regenerate_only_on:
+                                retry_async_config["regenerate_only_on"] = regenerate_only_on
                         # Thread server_id through so the retry's worker
                         # builds Config from the right per-server view.
                         # CRITICAL: only inherit the publish-pin when the

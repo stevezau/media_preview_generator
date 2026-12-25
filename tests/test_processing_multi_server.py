@@ -1949,6 +1949,39 @@ class TestSkipIfExists:
         assert result.publishers[0].frame_source == "extracted"
         assert existing_sidecar.read_bytes() != b"placeholder"
 
+    def test_regenerate_can_be_limited_to_one_server(self, mock_config, tmp_path):
+        folders, configs, sidecars = [], [], []
+        for server_id in ("emby-1", "emby-2"):
+            folders.append(tmp_path / server_id / "movies")
+            media_file = _seed_canonical_file(folders[-1])
+            sidecars.append(folders[-1] / "Test (2024)-320-10.bif")
+            sidecars[-1].write_bytes(b"placeholder")
+        for server_id, width in (("emby-1", 320), ("emby-2", 480)):
+            config = _server_config(
+                server_id=server_id,
+                server_type=ServerType.EMBY,
+                libraries=[Library(id="1", name="Movies", remote_paths=(str(folders[0]),), enabled=True)],
+            )
+            config["output"]["width"] = width
+            configs.append(config)
+        media_file = folders[0] / media_file.name
+        kept, redone = folders[0] / "Test (2024)-320-10.bif", folders[0] / "Test (2024)-480-10.bif"
+        redone.write_bytes(b"placeholder")
+
+        with patch(
+            "media_preview_generator.processing.multi_server.generate_images",
+            side_effect=_fake_extract(3),
+        ):
+            process_canonical_path(
+                canonical_path=str(media_file),
+                registry=ServerRegistry.from_settings(configs),
+                config=mock_config,
+                regenerate=frozenset({"emby-2"}),
+            )
+
+        assert kept.read_bytes() == b"placeholder"
+        assert redone.read_bytes() != b"placeholder"
+
 
 class TestCopiesSharingOnePlexBundle:
     """Two byte-identical files that Plex gives the same part hash — so one
@@ -3713,3 +3746,20 @@ class TestJellyfinDownWithCurrentPreviews:
 
         assert status is PublisherStatus.SKIPPED_OUTPUT_EXISTS
         assert sent == ["/MediaPreviewBridge/Ping"]
+
+
+def test_a_retry_regenerates_a_partly_failed_file_only_where_it_failed():
+    from media_preview_generator.jobs.worker import resolve_per_item_regenerate
+    from media_preview_generator.processing.types import ProcessableItem
+
+    config = SimpleNamespace(
+        regenerate_thumbnails=True,
+        regenerated_paths=frozenset({"/data/waiting.mkv"}),
+        regenerate_only_on={"/data/partly.mkv": frozenset({"emby-1"})},
+    )
+    decided = {
+        name: resolve_per_item_regenerate(config, ProcessableItem(canonical_path=f"/data/{name}.mkv", server_id=""))
+        for name in ("waiting", "partly", "other")
+    }
+
+    assert decided == {"waiting": False, "partly": frozenset({"emby-1"}), "other": True}

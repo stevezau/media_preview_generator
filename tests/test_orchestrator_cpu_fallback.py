@@ -36,6 +36,7 @@ def _config(tmp_path, cpu_threads: int = 1, gpu_threads: int = 1):
         regenerate_thumbnails=False,
         library_ids_by_server=None,
         regenerated_paths=None,
+        regenerate_only_on=None,
         webhook_source=None,
         webhook_deleted_paths=None,
         routing_rules={},

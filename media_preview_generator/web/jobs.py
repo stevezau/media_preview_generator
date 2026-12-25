@@ -117,6 +117,7 @@ RETRY_STATE_CONFIG_KEYS: tuple[str, ...] = (
     *RUNNER_STATE_CONFIG_KEYS,
     "file_counts_from_retry",
     "regenerated_paths",
+    "regenerate_only_on",
     "files_sealed",
     "force_fire_now",
     "slot_wait_since",

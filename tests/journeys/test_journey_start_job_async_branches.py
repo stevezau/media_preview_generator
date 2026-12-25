@@ -2424,3 +2424,44 @@ class TestARegenerateRetryRegeneratesOnlyFilesWithoutOutput:
     @pytest.mark.parametrize("asked", [{"force_generate": False}, {}])
     def test_a_job_that_did_not_regenerate_never_regenerates_on_retry(self, app, owned_movies, no_retry_wait, asked):
         assert self._regenerate_flags(app, asked) == {path: [(False, False)] * 3 for path in self.ENDS}
+
+
+@pytest.mark.parametrize("asked", [{"force_generate": True}, {}], ids=["regenerate", "normal"])
+def test_a_partly_failed_files_retry_names_it_once_and_regenerates_only_the_failed_server(app, asked):
+    sent, local = "/sender/tv/a.mkv", "/data/tv/a.mkv"
+    rows = [
+        {"server_id": sid, "server_name": sid, "server_type": kind, "status": status, "message": ""}
+        for sid, kind, status in (
+            ("plex-1", "plex", "published"),
+            ("emby-1", "emby", "failed"),
+            ("jelly-1", "jellyfin", "published_pending_registration"),
+        )
+    ]
+    runs: list = []
+
+    def fake_run_processing(config, selected_gpus, **kwargs):
+        runs.append(config)
+        jm = get_job_manager()
+        head = _chain_head_id(jm, kwargs["job_id"])
+        if len(runs) == 1:
+            jm.record_file_result(head, local, "partly_failed", "", "[GPU 0]", servers=rows)
+            resolution = {**_all_resolved(1, {local: sent}), "failed_paths": [sent]}
+            return {"outcome": {"partly_failed": 1}, "webhook_resolution": resolution}
+        fixed = [{**row, "status": "published"} for row in rows]
+        jm.record_file_result(head, local, "generated", "", "[GPU 0]", servers=fixed)
+        return {"outcome": {"generated": 1}, "webhook_resolution": _all_resolved(1, {local: sent})}
+
+    with _chain_env(app, fake_run_processing):
+        jm = get_job_manager()
+        job = jm.create_job(library_name="A", config={"source": "sonarr"})
+        _start_job_async(
+            job.id,
+            config_overrides={"webhook_paths": [sent], "webhook_retry_count": 3, "webhook_retry_delay": 30, **asked},
+        )
+
+    assert len(runs) == 2
+    assert runs[1].webhook_paths == [sent]
+    expected = {local: frozenset({"emby-1"})} if asked else None
+    assert runs[1].regenerate_only_on == expected
+    assert jm.get_job(job.id).status is JobStatus.COMPLETED
+    assert [row["outcome"] for row in jm.get_file_results(job.id)] == ["generated"]

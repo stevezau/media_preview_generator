@@ -1607,6 +1607,11 @@ def _publish_one(
     )
 
 
+def _regenerates(regenerate: bool | Collection[str], server_id: str) -> bool:
+    """Whether this run makes ``server_id``'s previews again: every server's (True) or the listed servers'."""
+    return regenerate if isinstance(regenerate, bool) else server_id in regenerate
+
+
 def _pin_includes(server_id_filter: str | Collection[str] | None, server_id: str) -> bool:
     """Whether a dispatch pin lets ``server_id`` publish: no pin = every server, a string = that server, a set of
     ids = those servers (a multi-server job's picks)."""
@@ -1634,7 +1639,7 @@ def _process_canonical_path_previews(
     ffmpeg_threads_override: int | None = None,
     cancel_check=None,
     pause_check=None,
-    regenerate: bool = False,
+    regenerate: bool | Collection[str] = False,
     server_id_filter: str | Collection[str] | None = None,
     phase_callback=None,
     deleted_paths: list[str] | None = None,
@@ -1656,7 +1661,7 @@ def _process_canonical_path_previews(
         item_id_by_server: Optional ``{server_id: item_id}`` hint —
             avoids a per-server lookup when the dispatcher already
             knows the id (typical for Plex / Emby / Jellyfin webhooks).
-        regenerate: When True, publish even if all output paths already
+        regenerate: When True (or for the server ids listed), publish even if all output paths already
             exist on disk.
         source_fingerprint: The caller's own recent stat of ``canonical_path``
             (a regular file), which saves stating it again.
@@ -2348,7 +2353,7 @@ def _process_canonical_path_previews(
                 adapter,
                 _bundle_for_server(server),
                 item_id,
-                skip_if_exists=not forced_regenerate and server.id not in older_server_ids,
+                skip_if_exists=not _regenerates(forced_regenerate, server.id) and server.id not in older_server_ids,
                 frame_source=upstream_frame_source,
                 deleted_paths=deleted_paths,
                 lookup_error=lookup_errors.get(server.id),
@@ -2425,7 +2430,7 @@ def process_canonical_path(
     ffmpeg_threads_override: int | None = None,
     cancel_check=None,
     pause_check=None,
-    regenerate: bool = False,
+    regenerate: bool | Collection[str] = False,
     server_id_filter: str | Collection[str] | None = None,
     phase_callback=None,
     chapter_progress_callback=None,
@@ -2510,7 +2515,7 @@ def process_canonical_path(
                 item_id_hint=item_id,
                 cancel_check=cancel_check,
                 trust_server_hash=_is_bulk_scan(source, config),
-                regenerate=regenerate,
+                regenerate=_regenerates(regenerate, server.id),
                 source_fingerprint=fingerprint,
                 reuse_recent_checks=True,
             )
@@ -2569,8 +2574,8 @@ def process_canonical_path(
         preparing_chapters()
     redo_chapters_older = "chapter_thumbnails" in getattr(config, "redo_older", ())
     needs_chapters = any(
-        chapter_work_needed(plan, regenerate=regenerate, redo_older=redo_chapters_older)
-        for item_plans in plans.values()
+        chapter_work_needed(plan, regenerate=_regenerates(regenerate, server_id), redo_older=redo_chapters_older)
+        for server_id, item_plans in plans.items()
         for _item_id, plan in item_plans
     )
     if check_only and not needs_chapters:
@@ -2611,7 +2616,7 @@ def process_canonical_path(
                 item_id_hint=item_id,
                 cancel_check=cancel_check,
                 trust_server_hash=_is_bulk_scan(source, config),
-                regenerate=regenerate,
+                regenerate=_regenerates(regenerate, server_id),
             )
 
         published = []
@@ -2628,7 +2633,7 @@ def process_canonical_path(
                 published.append((_failure(exc), False))
                 continue
             for _each, fresh_plan in fresh:
-                forced = regenerate and not regenerated
+                forced = _regenerates(regenerate, server_id) and not regenerated
                 # Items sharing a folder see its manifest at the new version once the first one has redone it.
                 redo = forced or (redo_chapters_older and chapters_older(fresh_plan))
                 try:

@@ -167,7 +167,7 @@ def resolve_per_item_pin(config: Any, item: ProcessableItem, registry: Any) -> s
     return allow_list
 
 
-def resolve_per_item_regenerate(config: Config, item: ProcessableItem) -> bool:
+def resolve_per_item_regenerate(config: Config, item: ProcessableItem) -> bool | frozenset[str]:
     """Decide whether a dispatch regenerates this item's previews.
 
     Shared by the processing path and the dispatcher's checking stage, like
@@ -175,18 +175,21 @@ def resolve_per_item_regenerate(config: Config, item: ProcessableItem) -> bool:
     except the ones its retry chain already regenerated
     (``config.regenerated_paths``): those only wait on a server indexing them
     or on Plex chapters, so each retry checks them like a normal run instead of
-    re-running FFmpeg on them.
+    re-running FFmpeg on them. A file that failed on some servers only is
+    regenerated on those (``config.regenerate_only_on``).
 
     Args:
         config: The job's Config.
         item: The :class:`ProcessableItem` being dispatched.
 
     Returns:
-        True when the item's previews and chapters must be made again.
+        True when the item's previews and chapters must be made again, or the ids of the servers where they must.
     """
     if not config.regenerate_thumbnails:
         return False
-    return item.canonical_path not in (config.regenerated_paths or ())
+    if item.canonical_path in (config.regenerated_paths or ()):
+        return False
+    return (config.regenerate_only_on or {}).get(item.canonical_path) or True
 
 
 def _extracted_frames(ms_result: "MultiServerResult") -> bool:
