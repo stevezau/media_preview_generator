@@ -34,7 +34,7 @@ from media_preview_generator.nodes.registry import (
     NodeView,
     set_registry,
 )
-from media_preview_generator.processing import CodecNotSupportedError
+from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.processing.types import ProcessableItem
 from tests.conftest import _ms, _pi
 from tests.helpers import worker_groups as shapes

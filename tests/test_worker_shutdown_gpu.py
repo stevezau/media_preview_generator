@@ -5,8 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.jobs.worker import Worker
-from media_preview_generator.processing import CodecNotSupportedError
-from media_preview_generator.processing.generator import _gpu_hand_off
+from media_preview_generator.processing.generator import CodecNotSupportedError, _gpu_hand_off
 from media_preview_generator.processing.types import ProcessableItem
 from tests.conftest import _pi
 

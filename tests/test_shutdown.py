@@ -15,8 +15,12 @@ import pytest
 from media_preview_generator import shutdown
 from media_preview_generator.jobs import admission
 from media_preview_generator.jobs.worker import Worker
-from media_preview_generator.processing import set_file_result_callback
-from media_preview_generator.processing.generator import ProcessingResult, _notify_file_result, record_failure
+from media_preview_generator.processing.generator import (
+    ProcessingResult,
+    _notify_file_result,
+    record_failure,
+    set_file_result_callback,
+)
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.jobs import JobManager, JobStatus
 from media_preview_generator.web.settings_manager import reset_settings_manager

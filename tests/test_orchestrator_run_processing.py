@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.jobs.orchestrator import _build_path_mapping_mismatch_hints, run_processing
-from media_preview_generator.processing import ProcessingResult
+from media_preview_generator.processing.generator import ProcessingResult
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.web.settings_manager import reset_settings_manager
 

@@ -17,13 +17,14 @@ from media_preview_generator.jobs.gpu_fallback import (
 )
 from media_preview_generator.jobs.worker import Worker, WorkerPool
 from media_preview_generator.markers.credits.textdet_helper import CREDITS_KEPT_ON_CPU_PREFIX, CREDITS_VULKAN_UNKNOWN
-from media_preview_generator.processing import CancellationError, CodecNotSupportedError
 from media_preview_generator.processing.generator import (
     FALLBACK_IO_ERROR,
     FALLBACK_STALL,
     GPU_LACKS_FORMAT,
     GPU_LOST_COLORS,
     GPU_MISDECODES_GRAYSCALE,
+    CancellationError,
+    CodecNotSupportedError,
 )
 from media_preview_generator.processing.multi_server import PublisherResult, PublisherStatus
 from media_preview_generator.processing.types import ProcessableItem

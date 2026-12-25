@@ -16,9 +16,7 @@ from media_preview_generator.jobs.dispatcher import (
     JobTracker,
 )
 from media_preview_generator.jobs.worker import WorkerPool
-from media_preview_generator.processing import (
-    CodecNotSupportedError,
-)
+from media_preview_generator.processing.generator import CodecNotSupportedError
 from tests.conftest import _ms, _pi_list_or_passthrough
 
 pytest_plugins = ("tests.helpers.dispatcher",)

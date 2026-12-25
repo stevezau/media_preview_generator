@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.jobs.worker import Worker
-from media_preview_generator.processing import ProcessingResult
+from media_preview_generator.processing.generator import ProcessingResult
 from media_preview_generator.web.jobs import JobManager, JobProgress
 from tests.conftest import _ms, _pi, _pi_list_or_passthrough  # noqa: F401
 
