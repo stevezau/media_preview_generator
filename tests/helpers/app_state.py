@@ -9,7 +9,7 @@ def reset_app_state() -> None:
     A schedule manager left behind is the worst of them: ``get_schedule_manager`` ignores a new config folder once one
     exists, so the next app would run on a scheduler bound to an earlier test's deleted folder.
     """
-    from media_preview_generator.library_health import store as health_store
+    from media_preview_generator.library_health.store import reset_health_store
     from media_preview_generator.markers.store import reset_marker_store
     from media_preview_generator.web import jobs, scheduler, webhooks
     from media_preview_generator.web.notifications import reset_session
@@ -30,6 +30,5 @@ def reset_app_state() -> None:
     reset_session()
     clear_gpu_cache()
     reset_marker_store()
-    with health_store._default_lock:
-        health_store._default = None
+    reset_health_store()
     reset_settings_manager()
