@@ -17,7 +17,7 @@ Run Media Preview Generator in Docker with your GPU passed through. It decodes e
 2. Mount the media folder read-write. The BIF is written beside each video, so a `:ro` mount makes every write fail with "Read-only file system". Set `PUID` and `PGID` to a user that can write there, or writes fail with "permission denied". Emby doesn't need the `/plex` mount.
 3. Add the Emby server in the setup wizard or under **Servers**, with the server URL plus a username and password, or an API key.
 4. Add path mappings if Emby and the container see the media at different paths ([Path mappings](reference.md#path-mappings)).
-5. Open the server's **Setup Health** tab. It recommends turning off Emby's own scan-time thumbnail extraction and chapter-image extraction, so Emby doesn't repeat the work, and turning on real-time monitoring, so new files are noticed quickly. Each is one click ([details](guides/previews-readiness.md#vendor-extraction)).
+5. Open the server's **Setup Health** tab. It recommends turning off Emby's own chapter-image extraction, so Emby doesn't spend CPU on images during scans, and turning on real-time monitoring, so new files are noticed quickly. Each is one click ([details](guides/previews-readiness.md#chapter-extraction)).
 
 Before a full library, use **Process a file or folder** on the Dashboard to process one movie or episode, check the server's result in **Job details**, and scrub the video in Emby. For a separate GPU machine, check the mounts in [Offload preview generation](multi-server.md#offload-preview-generation-to-another-machine) first.
 

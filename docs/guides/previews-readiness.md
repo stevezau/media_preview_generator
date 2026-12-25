@@ -205,7 +205,7 @@ Jellyfin's server-wide trickplay options (tile width, tile height, interval and 
 
 Checks whether Plex also makes its own previews, which wastes CPU and can overwrite this app's. **Apply recommended** turns it off for that library. A library with a custom agent shows **Change in Plex**: in Plex, open the library's **Edit → Advanced** and untick **Generate video preview thumbnails**.
 
-For Emby and Jellyfin, the [scan-time extraction rows](#scan-extraction) cover this.
+For Jellyfin, the [scan-time extraction rows](#scan-extraction) cover this. For Emby, the [chapter-image extraction rows](#chapter-extraction) do.
 
 ---
 
