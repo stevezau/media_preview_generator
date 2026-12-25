@@ -276,7 +276,7 @@
                     </div>
                     <div class="r">
                         <div class="form-check form-switch m-0 p-0">
-                            <input class="form-check-input m-0" type="checkbox" id="webhookEnabled" checked>
+                            <input class="form-check-input m-0" type="checkbox" id="webhookEnabled" checked disabled>
                         </div>
                     </div>
                 </div>
@@ -296,7 +296,7 @@
                         <p class="help">Default wait for every webhook URL before it is processed.</p>
                     </div>
                     <div class="r">
-                        <input type="range" class="form-range" id="webhookDelay" min="10" max="300" step="10" value="60">
+                        <input type="range" class="form-range" id="webhookDelay" min="10" max="300" step="10" value="60" disabled>
                         <strong class="val"><span id="delayValue">60</span>s</strong>
                     </div>
                 </div>
@@ -334,14 +334,17 @@
     <p>Changing the secret also updates your registered Plex webhooks. Update the other senders yourself.</p>
 </template>
                     </div>
-                    <div class="r">
+                    <div class="r" data-no-autosave>
                         <div class="input-group">
-                            <input type="password" class="form-control" id="webhookSecret" placeholder="Optional">
-                            <button class="btn btn-outline-secondary" type="button" onclick="toggleSecretVisibility()" aria-label="Show or hide secret" title="Show or hide secret">
-                                <i class="bi bi-eye" id="secretToggleIcon"></i>
+                            <input type="password" class="form-control" id="webhookSecret" placeholder="Optional" disabled>
+                            <button class="btn btn-outline-secondary" type="button" id="webhookSecretToggle" onclick="setSecretShown(this, this.getAttribute('aria-pressed') !== 'true')" aria-pressed="false" aria-label="Show or hide secret" title="Show or hide secret">
+                                <i class="bi bi-eye"></i>
                             </button>
                         </div>
-                        <button class="btn btn-sm btn-outline-secondary" type="button" onclick="generateSecret()">
+                        <button class="btn btn-sm btn-outline-secondary" type="button" id="webhookSecretSave" onclick="saveWebhookSecret()" disabled>
+                            <i class="bi bi-check me-1"></i>Save secret
+                        </button>
+                        <button class="btn btn-sm btn-outline-secondary" type="button" id="webhookSecretGenerate" onclick="generateSecret()" disabled>
                             <i class="bi bi-magic me-1"></i>Generate
                         </button>
                     </div>
@@ -414,23 +417,37 @@ document.addEventListener('DOMContentLoaded', function() {
     _refreshWebhookUrls();
     _populateWebhookServerPicker();
 
-    loadWebhookSettings();
-
     document.getElementById('webhookDelay').addEventListener('input', function() {
+        _webhookTouched.add(this.id);
         document.getElementById('delayValue').textContent = this.value;
     });
-    document.getElementById('webhookEnabled').addEventListener('change', _syncWebhookHeaderPill);
+    document.getElementById('webhookEnabled').addEventListener('change', function() {
+        _webhookTouched.add(this.id);
+        _syncWebhookHeaderPill();
+    });
+    const secret = document.getElementById('webhookSecret');
+    secret.addEventListener('input', _syncWebhookSecretSave);
+    secret.addEventListener('keydown', function(event) {
+        if (event.key === 'Enter') document.getElementById('webhookSecretSave').click();
+    });
 
-    // Auto-save: any control inside #pane-triggers without data-no-autosave
-    // saves through saveWebhookSettings.
-    if (typeof window.bindAutoSave === 'function') {
+    // Auto-save: any control inside #pane-triggers without data-no-autosave saves through saveWebhookSettings.
+    // Bound only once the stored values are on the page, so the form's defaults are never saved over them.
+    loadWebhookSettings().then(function(loaded) {
+        if (!loaded || typeof window.bindAutoSave !== 'function') return;
         window.bindAutoSave({
             containerSelector: '#pane-triggers',
             saveFn: saveWebhookSettings,
             indicatorId: 'saveStatusIndicator',
         });
-    }
+    });
 });
+
+// The switch and slider the user changed. Only those are saved: the slider can't show every delay the API takes
+// (1 to 3600 seconds), so sending it untouched would change a stored one.
+const _webhookTouched = new Set();
+// The stored secret as the settings answer gave it: "****" when there is one, "" when there is none.
+let _webhookSecret = '';
 
 // The page header's pill mirrors the master switch, so the state is visible without scrolling.
 function _syncWebhookHeaderPill() {
@@ -445,6 +462,10 @@ function _syncWebhookHeaderPill() {
 async function loadWebhookSettings() {
     try {
         const data = await apiGet('/api/settings');
+        ['webhookEnabled', 'webhookDelay', 'webhookSecret', 'webhookSecretGenerate'].forEach(function(id) {
+            document.getElementById(id).disabled = false;
+        });
+        _webhookSecret = data.webhook_secret || '';
         document.getElementById('webhookEnabled').checked = data.webhook_enabled !== false;
         _syncWebhookHeaderPill();
         document.getElementById('webhookDelay').value = data.webhook_delay || 60;
@@ -458,27 +479,57 @@ async function loadWebhookSettings() {
         try {
             if (window._triggersScrollSpy) window._triggersScrollSpy.refresh();
         } catch (_e) { }
+        return true;
     } catch (e) {
         console.error('Failed to load webhook settings:', e);
+        showFailure('load the webhook settings', e);
+        return false;
     }
 }
 
 async function saveWebhookSettings() {
-    const payload = {
-        webhook_enabled: document.getElementById('webhookEnabled').checked,
-        webhook_delay: parseInt(document.getElementById('webhookDelay').value, 10),
-    };
+    const payload = {};
+    if (_webhookTouched.has('webhookEnabled')) payload.webhook_enabled = document.getElementById('webhookEnabled').checked;
+    if (_webhookTouched.has('webhookDelay')) payload.webhook_delay = parseInt(document.getElementById('webhookDelay').value, 10);
+    if (Object.keys(payload).length) await apiPost('/api/settings', payload);
+}
 
-    const secretVal = document.getElementById('webhookSecret').value;
-    if (secretVal && secretVal !== '****') {
-        payload.webhook_secret = secretVal;
+// The secret has its own save: every change of it locks out senders using the old one, so a half-typed value must
+// never go live.
+function _syncWebhookSecretSave() {
+    const value = document.getElementById('webhookSecret').value;
+    document.getElementById('webhookSecretSave').disabled = !value || value === _webhookSecret;
+}
+
+async function _mayReplaceWebhookSecret() {
+    if (!_webhookSecret) return true;
+    return window.appConfirm('Senders using the old secret stop working until you give them the new one.',
+        { title: 'Replace the webhook secret', confirmText: 'Replace secret' });
+}
+
+async function _storeWebhookSecret(secret) {
+    const button = document.getElementById('webhookSecretSave');
+    button.disabled = true;
+    let result;
+    try {
+        result = await apiPost('/api/settings', { webhook_secret: secret });
+    } catch (e) {
+        button.disabled = false;
+        showFailure('save the webhook secret', e);
+        return;
     }
-
-    const result = await apiPost('/api/settings', payload);
+    _webhookSecret = secret;
     const reregistered = (result && result.plex_webhooks_reregistered) || [];
     if (reregistered.length) {
         showToast('Plex webhook updated', 'Re-registered on plex.tv with the new secret: ' + reregistered.join(', ') + '.', 'info');
+    } else {
+        showToast('Saved', 'Webhook secret saved.', 'success');
     }
+}
+
+async function saveWebhookSecret() {
+    const secret = document.getElementById('webhookSecret').value;
+    if (await _mayReplaceWebhookSecret()) await _storeWebhookSecret(secret);
 }
 
 async function copyUrl(elementId) {
@@ -490,25 +541,13 @@ async function copyUrl(elementId) {
     setTimeout(function() { button.classList.remove('copied'); }, 1200);
 }
 
-function generateSecret() {
+async function generateSecret() {
+    if (!await _mayReplaceWebhookSecret()) return;
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     const hex = Array.from(bytes, function(b) { return b.toString(16).padStart(2, '0'); }).join('');
     const input = document.getElementById('webhookSecret');
     input.value = hex;
-    input.type = 'text';
-    document.getElementById('secretToggleIcon').classList.replace('bi-eye', 'bi-eye-slash');
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-}
-
-function toggleSecretVisibility() {
-    const input = document.getElementById('webhookSecret');
-    const icon = document.getElementById('secretToggleIcon');
-    if (input.type === 'password') {
-        input.type = 'text';
-        icon.classList.replace('bi-eye', 'bi-eye-slash');
-    } else {
-        input.type = 'password';
-        icon.classList.replace('bi-eye-slash', 'bi-eye');
-    }
+    setSecretShown(document.getElementById('webhookSecretToggle'), true);
+    await _storeWebhookSecret(hex);
 }
 </script>

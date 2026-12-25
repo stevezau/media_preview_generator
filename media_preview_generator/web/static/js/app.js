@@ -396,6 +396,13 @@ async function copyToClipboard(text, successMessage = 'Copied to clipboard', err
     return copied;
 }
 
+// Show or hide the secret in the input beside a reveal button, and keep the button's eye and pressed state with it.
+function setSecretShown(button, shown) {
+    button.parentElement.querySelector('input').type = shown ? 'text' : 'password';
+    button.querySelector('i').className = `bi ${shown ? 'bi-eye-slash' : 'bi-eye'}`;
+    button.setAttribute('aria-pressed', String(shown));
+}
+
 // Initialize dashboard
 function initDashboard() {
     connectSocket();
