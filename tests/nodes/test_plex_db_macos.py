@@ -12,12 +12,14 @@ import ctypes
 import fcntl
 import os
 import plistlib
+import runpy
 import shutil
 import sqlite3
 import struct
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -367,6 +369,33 @@ class TestTheMacEntryPoint:
         monkeypatch.setattr(resource, "setrlimit", lambda _which, limits: calls.append(limits))
         entry_point()._raise_open_file_limit()
         assert calls == ([] if raised_to is None else [(raised_to, hard)])
+
+
+@pytest.mark.parametrize(("system", "module"), [("windows", "winplatform"), ("macos", "macplatform")])
+def test_a_package_spec_bundles_the_shared_lists_and_its_own_platform_module(system, module, monkeypatch):
+    """Both packages hold the same program: what one leaves out or pulls in, the other does too."""
+    analysed: dict = {}
+
+    def analysis(scripts, **kwargs):
+        analysed.update(kwargs, scripts=scripts)
+        return types.SimpleNamespace(pure=[], scripts=[], binaries=[], datas=[])
+
+    def built(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(sys, "path", list(sys.path))  # the spec adds nodes/standalone
+    spec = REPO_ROOT / "nodes" / system / "plex-db-node.spec"
+    runpy.run_path(
+        str(spec),
+        init_globals={"SPECPATH": str(spec.parent), "Analysis": analysis, "PYZ": built, "EXE": built, "COLLECT": built},
+    )
+    bundle = runpy.run_path(str(REPO_ROOT / "nodes" / "standalone" / "bundle.py"))
+
+    assert analysed["excludes"] == bundle["EXCLUDES"]
+    assert analysed["hiddenimports"] == [*bundle["HIDDEN"], f"media_preview_generator.nodes.server.{module}"]
+    assert [os.path.realpath(path) for path in analysed["scripts"]] == [
+        str(REPO_ROOT / "nodes" / "standalone" / "plex_db_node.py")
+    ]
 
 
 class TestTheInstaller:
