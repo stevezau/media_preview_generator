@@ -416,9 +416,22 @@ class _FileRun:
 
         return report
 
-    def _record_write(self, cfg: ServerConfig, part: VoicePart, blob: bytes) -> None:
-        self.ctx.note_written(cfg, part, hashlib.sha256(blob).hexdigest())
-        self.ctx.note_blob(cfg, part.part_id)
+    def _settle_records(
+        self,
+        cfg: ServerConfig,
+        wrote: list[tuple[VoicePart, bytes]],
+        refused: list[VoicePart],
+        unredone: set[str | None],
+    ) -> None:
+        """Record what was written and drop what Plex refused, per part hash. A hash with a copy still to redo
+        (``unredone``) keeps its record as it is: it has to keep naming the old blob that copy holds."""
+        for part, blob in wrote:
+            if part.part_hash not in unredone:
+                self.ctx.note_written(cfg, part, hashlib.sha256(blob).hexdigest())
+        settled = unredone | {part.part_hash for part, _blob in wrote}
+        for part in refused:
+            if part.part_hash not in settled:
+                self.ctx.forget_record(cfg, part)
 
     def serve(self, cfg: ServerConfig, todo: list[VoicePart]) -> tuple[dict, bool]:
         """Analyse and write the server's parts that need it.
@@ -436,51 +449,61 @@ class _FileRun:
         errors: list[str] = []
         waiting: list[str] = []
         unanalysable = False
-        wrote = 0
         handled: list[VoicePart] = []
-        for part in todo:
-            if self.cancel_check and self.cancel_check():
-                errors.append(f"cancelled before part {part.part_id}")
-                break
-            try:
-                bits = self.speech_map(part, cfg.name)
-                blob = voice_blob.encode(bits)
-                replace_own = ctx.replace_own(cfg, part)
-                with cancellable_waits(self.cancel_check):
-                    did_write = write_voice_part(
-                        db,
-                        part.part_id,
-                        blob,
-                        deadline=time.monotonic() + BUSY_TIMEOUT_S,
-                        expected=part,
-                        source=source,
-                        cancel_check=self.cancel_check,
-                        replace_own=replace_own,
-                    )
-                if did_write:
-                    wrote += 1
-                    self._record_write(cfg, part, blob)
-                elif replace_own is not None:
-                    ctx.forget_record(cfg, part)
-                handled.append(part)
-            except WrittenUnconfirmed as exc:
-                # Committed in Plex: kept on record, and the problem reported.
-                self._record_write(cfg, part, blob)
-                errors.append(str(exc))
-            except (DatabaseBusyError, SourceChangedError) as exc:
-                waiting.append(str(exc))
-                break
-            except (analyze.VoiceCancelled, analyze.VoiceTimeout) as exc:
-                errors.append(str(exc))
-                break
-            except analyze.VoiceError as exc:
-                errors.append(str(exc))
-                unanalysable = True
-            except PublishError as exc:
-                if exc.state is Capability.UNREACHABLE:
+        # Copies of one file share a record, so what each may replace is decided before the first write changes it.
+        replacing = {part.part_id: ctx.replace_own(cfg, part) for part in todo}
+        unanswered = {part.part_id for part in todo if replacing[part.part_id] is not None}
+        wrote: list[tuple[VoicePart, bytes]] = []
+        refused: list[VoicePart] = []
+        try:
+            for part in todo:
+                if self.cancel_check and self.cancel_check():
+                    errors.append(f"cancelled before part {part.part_id}")
+                    break
+                try:
+                    bits = self.speech_map(part, cfg.name)
+                    blob = voice_blob.encode(bits)
+                    with cancellable_waits(self.cancel_check):
+                        did_write = write_voice_part(
+                            db,
+                            part.part_id,
+                            blob,
+                            deadline=time.monotonic() + BUSY_TIMEOUT_S,
+                            expected=part,
+                            source=source,
+                            cancel_check=self.cancel_check,
+                            replace_own=replacing[part.part_id],
+                        )
+                    unanswered.discard(part.part_id)
+                    if did_write:
+                        wrote.append((part, blob))
+                        ctx.note_blob(cfg, part.part_id)
+                    elif replacing[part.part_id] is not None:
+                        refused.append(part)
+                    handled.append(part)
+                except WrittenUnconfirmed as exc:
+                    # Committed in Plex: kept on record, and the problem reported.
+                    unanswered.discard(part.part_id)
+                    wrote.append((part, blob))
+                    ctx.note_blob(cfg, part.part_id)
+                    errors.append(str(exc))
+                except (DatabaseBusyError, SourceChangedError) as exc:
                     waiting.append(str(exc))
                     break
-                errors.append(str(exc))
+                except (analyze.VoiceCancelled, analyze.VoiceTimeout) as exc:
+                    errors.append(str(exc))
+                    break
+                except analyze.VoiceError as exc:
+                    errors.append(str(exc))
+                    unanalysable = True
+                except PublishError as exc:
+                    if exc.state is Capability.UNREACHABLE:
+                        waiting.append(str(exc))
+                        break
+                    errors.append(str(exc))
+        finally:
+            # Also after an unexpected error: a written blob without its record could never be redone.
+            self._settle_records(cfg, wrote, refused, {p.part_hash for p in todo if p.part_id in unanswered})
         if not errors and not waiting and handled:
             try:
                 db.verify_parts(handled)
@@ -497,9 +520,8 @@ class _FileRun:
             return server_row(cfg, WAITING, "; ".join(waiting)), False
         if wrote:
             self.say(f"[{cfg.name}] Wrote voice activity")
-            return server_row(
-                cfg, WRITTEN, "Voice activity written" + (f" for {wrote} parts" if wrote > 1 else "")
-            ), False
+            parts = f" for {len(wrote)} parts" if len(wrote) > 1 else ""
+            return server_row(cfg, WRITTEN, f"Voice activity written{parts}"), False
         self.say(f"[{cfg.name}] Voice activity was already in Plex")
         return server_row(cfg, UP_TO_DATE, "Voice activity was already in Plex"), False
 
