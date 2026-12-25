@@ -4043,55 +4043,30 @@ class TestLibrariesAPI:
     """Test /api/libraries endpoint."""
 
     @patch("requests.get")
-    def test_get_libraries_with_settings(self, mock_get, client):
-        """Libraries are fetched with the saved plex_url and plex_token.
+    def test_typed_url_and_token_are_what_plex_is_asked_with(self, mock_get, client):
+        mock_get.return_value.json.return_value = {
+            "MediaContainer": {"Directory": [{"key": "1", "title": "Movies", "type": "movie"}]}
+        }
 
-        Mocked at ``requests.get``, so the URL, headers and parsing of ``_fetch_libraries_via_http`` run too.
-        """
+        resp = client.get("/api/libraries?url=http://typed:32400&token=typed-token", headers=_api_headers())
+
+        assert [lib["name"] for lib in resp.get_json()["libraries"]] == ["Movies"]
+        assert mock_get.call_args.args[0] == "http://typed:32400/library/sections"
+        assert mock_get.call_args.kwargs["headers"]["X-Plex-Token"] == "typed-token"
+
+    @patch("requests.get")
+    def test_the_flat_plex_settings_of_a_removed_server_list_nothing(self, mock_get, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
         sm.set("plex_url", "http://plex:32400")
         sm.set("plex_token", "test-token")
+        sm.set("media_servers", [])
 
-        captured: list[tuple] = []
-
-        def fake_requests_get(url, **kwargs):
-            captured.append((url, kwargs))
-            response = MagicMock()
-            response.status_code = 200
-            # Real Plex /library/sections returns JSON when Accept is JSON; the
-            # helper parses MediaContainer.Directory entries.
-            response.json.return_value = {
-                "MediaContainer": {
-                    "Directory": [
-                        {
-                            "key": "1",
-                            "title": "Movies",
-                            "type": "movie",
-                            "agent": "tv.plex.agents.movie",
-                        }
-                    ]
-                }
-            }
-            response.raise_for_status = MagicMock()
-            return response
-
-        mock_get.side_effect = fake_requests_get
         resp = client.get("/api/libraries", headers=_api_headers())
 
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert len(data["libraries"]) == 1
-        assert data["libraries"][0]["name"] == "Movies"
-        # Verify the helper actually hit Plex at the right URL with the right token.
-        # A regression that hit the wrong endpoint, omitted the token, or doubled
-        # the URL prefix would now fail loudly here.
-        assert any(url.endswith("/library/sections") for url, _ in captured), (
-            f"_fetch_libraries_via_http didn't query /library/sections; called: {[u for u, _ in captured]}"
-        )
-        token_seen = any(kwargs.get("headers", {}).get("X-Plex-Token") == "test-token" for _, kwargs in captured)
-        assert token_seen, f"_fetch_libraries_via_http didn't pass X-Plex-Token; calls: {captured!r}"
+        assert (resp.status_code, resp.get_json()) == (200, {"libraries": []})
+        mock_get.assert_not_called()
 
     def test_get_libraries_filters_out_disabled_libraries(self, client):
         """/api/libraries hides libraries turned off in Edit server: the job picker must not offer one that the
@@ -4551,62 +4526,6 @@ class TestParamToBool:
 
         for val in ("false", "0", "no", "off", "anything", ""):
             assert _param_to_bool(val, True) is False, f"Expected False for {val!r}"
-
-
-# ---------------------------------------------------------------------------
-# Library cache
-# ---------------------------------------------------------------------------
-
-
-class TestLibraryCache:
-    """Test Plex library caching behaviour."""
-
-    @staticmethod
-    def _plex_directory_response():
-        resp = MagicMock()
-        resp.json.return_value = {"MediaContainer": {"Directory": [{"key": "1", "title": "Movies", "type": "movie"}]}}
-        resp.raise_for_status = MagicMock()
-        return resp
-
-    @patch("requests.get")
-    def test_libraries_cached_on_second_call(self, mock_get, client):
-        """Second call to /api/libraries returns cached data without re-fetching."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://plex:32400")
-        sm.set("plex_token", "test-token")
-        mock_get.return_value = self._plex_directory_response()
-
-        resp1 = client.get("/api/libraries", headers=_api_headers())
-        resp2 = client.get("/api/libraries", headers=_api_headers())
-
-        assert resp1.status_code == 200
-        assert resp2.status_code == 200
-        assert resp2.get_json()["libraries"][0]["name"] == "Movies"
-        # Only one HTTP fetch — second call served from cache.
-        assert mock_get.call_count == 1
-
-    @patch("requests.get")
-    def test_cache_bypassed_with_explicit_url(self, mock_get, client):
-        """Explicit url/token query params bypass the library cache."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://plex:32400")
-        sm.set("plex_token", "test-token")
-        mock_get.side_effect = lambda *a, **kw: self._plex_directory_response()
-
-        # First call populates cache
-        client.get("/api/libraries", headers=_api_headers())
-        # Second call with explicit overrides should bypass cache
-        client.get(
-            "/api/libraries?url=http://other:32400&token=tok",
-            headers=_api_headers(),
-        )
-        assert mock_get.call_count == 2
-        # Second call should have hit the override URL, not the cached one.
-        assert mock_get.call_args_list[1].args[0].startswith("http://other:32400")
 
 
 # ---------------------------------------------------------------------------
