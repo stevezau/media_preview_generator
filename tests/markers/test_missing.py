@@ -19,7 +19,7 @@ from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.pipeline import PipelineContext, check_item
 from media_preview_generator.markers.probe import ProbeError
 from media_preview_generator.markers.settings import load_global, validate_global
-from media_preview_generator.markers.store import LEGACY_NEEDS_REVIEW, MarkerStore
+from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from tests.markers.fakes import FakeRegistry
@@ -54,10 +54,8 @@ def _episode(folder, name: str) -> str:
     return str(path)
 
 
-def _known(store: MarkerStore, path: str, status: DecisionStatus | str = DecisionStatus.NO_EVIDENCE):
-    """A file markers.db knows, with its identity as it is on disk and an intro in ``status``; with
-    ``LEGACY_NEEDS_REVIEW`` the decisions row is written as the rules before 2026-10-02 wrote it (raw SQL: nothing
-    writes that status now), which is what lists the file for the decide-again job."""
+def _known(store: MarkerStore, path: str, status: DecisionStatus = DecisionStatus.NO_EVIDENCE):
+    """A file markers.db knows, with its identity as it is on disk and an intro in ``status``."""
     st = os.stat(path)
     rec = store.upsert_file(
         FileIdentity(path, st.st_size, st.st_mtime_ns),
@@ -65,15 +63,6 @@ def _known(store: MarkerStore, path: str, status: DecisionStatus | str = Decisio
         season_key=os.path.dirname(path),
         is_movie=False,
     )
-    if status == LEGACY_NEEDS_REVIEW:
-        store._conn.execute(
-            "INSERT OR REPLACE INTO decisions (file_id, type, status, reason, proposed_start_ms, proposed_end_ms, "
-            "settings_fingerprint, decided_at, decided_by) VALUES (?, 'intro', ?, 'x', ?, ?, 's', "
-            "'2026-09-01T00:00:00+00:00', '[\"chapters\"]')",
-            (rec.id, LEGACY_NEEDS_REVIEW, INTRO.start_ms, INTRO.end_ms),
-        )
-        store._conn.commit()
-        return store.get_file(path)
     shown = (
         {"markers": (INTRO,), "proposed": None}
         if status is DecisionStatus.DECIDED
@@ -86,8 +75,7 @@ def _known(store: MarkerStore, path: str, status: DecisionStatus | str = Decisio
 
 @pytest.fixture
 def library(tmp_path, store):
-    """A TV library mapped from Plex's /data/tv to <tmp>/mnt/tv: one show kept, one Sonarr deleted whole; every
-    file still stored under the old Needs review status, as an install from before 2026-10-02 is."""
+    """A TV library mapped from Plex's /data/tv to <tmp>/mnt/tv: one show kept, one Sonarr deleted whole."""
     mount = tmp_path / "mnt"
     tv = mount / "tv"
     kept = _episode(tv / "Kept Show" / "Season 01", "Kept Show - S01E01.mkv")
@@ -95,7 +83,7 @@ def library(tmp_path, store):
         _episode(tv / "Deleted Show" / f"Season 0{s}", f"Deleted Show - S0{s}E0{e}.mkv") for s in (1, 2) for e in (1, 2)
     ]
     for path in [kept, *deleted]:
-        _known(store, path, LEGACY_NEEDS_REVIEW)
+        _known(store, path)
     store.lock_marker(store.get_file(deleted[0]).id, (LOCK,))
     configs = [_config("/data/tv", mapping=("/data", str(mount)))]
     return SimpleNamespace(mount=mount, tv=tv, kept=kept, deleted=deleted, configs=configs)

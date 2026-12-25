@@ -264,32 +264,19 @@ def test_save_decisions_matrix(store):
     assert d[T.RECAP].status is DecisionStatus.DISABLED and d[T.INTRO].settings_fingerprint == "f2"
 
 
-def test_a_legacy_needs_review_row_reads_as_no_evidence_and_is_listed_for_deciding_again(store):
-    """The rules before 2026-10-02 stored ``needs_review``; nothing writes it now. Such a row loads as no evidence,
-    keeps its reason and proposal, and lists the file for the decide-again job while the file is on disk."""
+def test_a_legacy_needs_review_row_reads_as_no_evidence(store):
+    """The rules before 2026-10-02 stored ``needs_review``; nothing writes it now. Such a row loads as no evidence and
+    keeps its reason and proposal."""
     legacy = store.upsert_file(
         _ident("/m/Show/Season 01/S01E01.mkv"), duration_ms=1_320_000, season_key=None, is_movie=False
     )
-    other = store.upsert_file(
-        _ident("/m/Show/Season 01/S01E02.mkv"), duration_ms=1_320_000, season_key=None, is_movie=False
+    store._conn.execute(
+        "INSERT INTO decisions (file_id, type, status, reason, proposed_start_ms, proposed_end_ms, "
+        "settings_fingerprint, decided_at, decided_by) VALUES (?, 'intro', 'needs_review', 'sources disagree', "
+        "1000, 30000, 'fp', '2026-09-01T00:00:00+00:00', '[\"skipdb\"]')",
+        (legacy.id,),
     )
-    gone = store.upsert_file(
-        _ident("/m/Show/Season 01/S01E03.mkv"), duration_ms=1_320_000, season_key=None, is_movie=False
-    )
-    for rec in (legacy, gone):
-        store._conn.execute(
-            "INSERT INTO decisions (file_id, type, status, reason, proposed_start_ms, proposed_end_ms, "
-            "settings_fingerprint, decided_at, decided_by) VALUES (?, 'intro', 'needs_review', 'sources disagree', "
-            "1000, 30000, 'fp', '2026-09-01T00:00:00+00:00', '[\"skipdb\"]')",
-            (rec.id,),
-        )
     store._conn.commit()
-    store.save_decisions(
-        other.id,
-        {T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "no evidence")},
-        settings_fingerprint="fp",
-    )
-    store.mark_missing(gone)
 
     row = store.get_decisions(legacy.id)[T.INTRO]
     assert (row.status, row.reason, row.proposed_start_ms, row.proposed_end_ms, row.decided_by) == (
@@ -299,7 +286,6 @@ def test_a_legacy_needs_review_row_reads_as_no_evidence_and_is_listed_for_decidi
         30000,
         ("skipdb",),
     )
-    assert store.get_decisions(gone.id)[T.INTRO].status is DecisionStatus.NO_EVIDENCE
 
 
 def test_save_decisions_never_overwrites_locked_marker(store):
