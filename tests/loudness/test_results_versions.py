@@ -179,7 +179,7 @@ def test_a_retry_carries_redo_older_and_the_redo_marker(monkeypatch):
     assert created[1]["results_versions_redo"] == "loudness"
 
 
-def test_api_accepts_redo_older(client, monkeypatch):
+def test_api_accepts_redo_older(client, configured_servers, monkeypatch):
     from tests.loudness.test_api import api_headers
 
     calls = []

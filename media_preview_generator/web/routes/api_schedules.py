@@ -11,7 +11,7 @@ from werkzeug.exceptions import HTTPException
 from ...library_health.runner import CATCH_UP_MAX_FILES, get_runner
 from ...quiet_hours import DAYS
 from ...scan_filters import normalize_scan_filter_config
-from ...time_of_day import parse_hhmm
+from ...time_of_day import pad_hhmm, parse_hhmm
 from ..auth import api_token_required
 from ..builtin_jobs import (
     CHECK_SERVERS_ID,
@@ -378,10 +378,11 @@ def _validate_window(raw: object, idx: int) -> dict:
         times[field] = str(raw.get(field) or "").strip()
         if not times[field]:
             raise ValueError(f"{label}: start and end are required")
-        try:
-            parsed[field] = parse_hhmm(times[field])
-        except ValueError:
-            raise ValueError(f"{label}: {field} must be a time from 00:00 to 23:59, got {times[field]!r}") from None
+        padded = pad_hhmm(times[field])
+        if padded is None:
+            raise ValueError(f"{label}: {field} must be a time from 00:00 to 23:59, got {times[field]!r}")
+        times[field] = padded
+        parsed[field] = parse_hhmm(padded)
     # An empty window would be dropped on the next read, so it must not be accepted.
     if parsed["start"] == parsed["end"]:
         raise ValueError(f"{label}: start and end can't be the same time")

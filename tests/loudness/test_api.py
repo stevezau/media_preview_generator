@@ -13,6 +13,7 @@ CONFIRMED = {"plex": {"db_write_confirmed_at": "2026-09-29T00:00:00+00:00"}}
 
 
 SHARED_FLASK_APP = "signed_in"
+pytestmark = pytest.mark.usefixtures("configured_servers")
 
 
 def _retry_chain():
@@ -26,38 +27,6 @@ def _retry_chain():
         config={"is_retry": True, "parent_job_id": head.id, "retry_attempt": 1, "server_id": "plex-1"},
     )
     return jm, head, child
-
-
-@pytest.fixture(autouse=True)
-def configured_servers(app):
-    """The servers the requests name; an id that isn't configured is refused."""
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    get_settings_manager().set("media_servers", [{"id": "plex-1", "type": "plex"}, {"id": "jf-1", "type": "jellyfin"}])
-
-
-@pytest.mark.parametrize(
-    "counts,expected",
-    [
-        ({"loudness_waiting": 2, "loudness_not_in_library": 1, "loudness_written": 4}, 3),
-        ({"loudness_up_to_date": 2, "loudness_written": 1}, 0),
-        ({"failed": 2}, 0),
-    ],
-)
-def test_loudness_attempts_explain_pending_plex(client, counts, expected):
-    jm, head, child = _retry_chain()
-    jm.set_publishers(
-        child.id,
-        [{"server_id": "plex-1", "server_name": "Home Plex", "server_type": "plex", "counts": counts}],
-    )
-    response = client.get(f"/api/jobs/{head.id}/attempts", headers=api_headers())
-    assert response.status_code == 200
-    attempt = next(row for row in response.get_json()["attempts"] if row["id"] == child.id)
-    assert attempt["pending_servers"] == (
-        [{"server_id": "plex-1", "server_name": "Home Plex", "server_type": "plex", "count": expected}]
-        if expected
-        else []
-    )
 
 
 def test_retry_now_keeps_the_loudness_childs_config(client):

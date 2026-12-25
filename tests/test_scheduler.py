@@ -467,6 +467,14 @@ class TestScheduleStopTime:
                 stop_time="25:99",
             )
 
+    def test_a_stop_time_typed_without_leading_zeros_is_saved_padded(self, scheduler_manager):
+        created = scheduler_manager.create_schedule(name="Night", cron_expression="0 1 * * *", stop_time="6:5")
+        assert created["stop_time"] == "06:05"
+
+        updated = scheduler_manager.update_schedule(created["id"], stop_time="7:00")
+
+        assert updated["stop_time"] == "07:00"
+
     @pytest.mark.parametrize(("saved", "parsed"), [("06:00", (6, 0)), ("6:00", (6, 0)), ("24:00", None), ("", None)])
     def test_a_saved_stop_time_is_read_leniently(self, saved, parsed):
         from media_preview_generator.web.scheduler import _saved_stop_hm

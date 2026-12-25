@@ -156,6 +156,12 @@ def plex_connection(monkeypatch):
         yield connection
 
 
+@pytest.fixture
+def configured_servers(seed_servers):
+    """The servers the "start a job" requests name; an id that isn't configured is refused."""
+    seed_servers({"id": "plex-1", "type": "plex"}, {"id": "jf-1", "type": "jellyfin"})
+
+
 class _CreatedJob:
     id = "job-123"
 

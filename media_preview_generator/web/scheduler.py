@@ -53,6 +53,16 @@ def _saved_stop_hm(schedule: dict) -> tuple[int, int] | None:
     return parse_hhmm(saved) if saved else None
 
 
+def _stop_time_to_save(stop_time: str) -> str:
+    """``stop_time`` as it is saved: ``HH:MM``, or empty for no stop time. Raises ``ValueError`` for anything else."""
+    if not stop_time:
+        return ""
+    padded = pad_hhmm(stop_time)
+    if padded is None:
+        raise ValueError(f"stop_time must be a time from 00:00 to 23:59, got {stop_time!r}")
+    return padded
+
+
 def normalise_quiet_hours(raw: dict | None) -> dict:
     """Read or migrate quiet hours to explicit start-day intervals."""
     from ..quiet_hours import migrate_quiet_hours
@@ -1997,8 +2007,7 @@ class ScheduleManager:
         config = normalize_schedule_config(config)
         # Validate stop_time and the trigger up front so callers see the ValueError
         # before any partial side-effects (jobstore add, json save).
-        if stop_time:
-            parse_hhmm(stop_time, field="stop_time")
+        stop_time = _stop_time_to_save(stop_time)
 
         if cron_expression:
             trigger_type = "cron"
@@ -2035,7 +2044,7 @@ class ScheduleManager:
             "last_run": None,
             "next_run": None,
             "priority": priority,
-            "stop_time": stop_time or "",
+            "stop_time": stop_time,
         }
 
         with self._lock:
@@ -2142,9 +2151,7 @@ class ScheduleManager:
                 # Empty string means "clear the pin", null means "leave alone".
                 schedule["server_id"] = server_id or None
             if stop_time is not None:
-                if stop_time:
-                    parse_hhmm(stop_time, field="stop_time")  # raises ValueError, surfaced as a 400
-                schedule["stop_time"] = stop_time or ""
+                schedule["stop_time"] = _stop_time_to_save(stop_time)  # a ValueError is surfaced as a 400
 
             if cron_expression is not None:
                 schedule["trigger_type"] = "cron"

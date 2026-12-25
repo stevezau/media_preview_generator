@@ -9,6 +9,7 @@ from media_preview_generator.web.routes.api_markers import PATH_OUTSIDE_MEDIA_RO
 from tests.markers.conftest import api_headers
 
 SHARED_FLASK_APP = "signed_in"
+pytestmark = pytest.mark.usefixtures("configured_servers")
 
 
 @pytest.fixture(autouse=True)

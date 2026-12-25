@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from media_preview_generator.web.routes import api_markers
-from tests.markers.conftest import api_headers, app, client  # noqa: F401 - fixtures
+from tests.markers.conftest import api_headers, app, client, configured_servers, seed_servers  # noqa: F401 - fixtures
 
 KINDS = [
     pytest.param(
@@ -22,6 +22,7 @@ LIBRARY = {"server_id": "plex-1", "library_id": "4"}
 
 
 SHARED_FLASK_APP = "signed_in"
+pytestmark = pytest.mark.usefixtures("configured_servers")
 
 
 @pytest.fixture(params=KINDS)

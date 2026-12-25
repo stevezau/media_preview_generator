@@ -30,7 +30,11 @@ def parse_hhmm(value: object, *, field: str = "time") -> tuple[int, int]:
 
 
 def pad_hhmm(value: object) -> str | None:
-    """A time already saved, such as ``"6:0"`` from an earlier version, as ``HH:MM``; None when it isn't a time."""
+    """A hand-typed time, such as ``"6:0"``, as ``HH:MM``; None when it isn't a time.
+
+    For times saved by an earlier version, and for the API fields that have always taken them unpadded (schedule stop
+    times, Pause schedule windows), which are then saved padded.
+    """
     try:
         hour, minute = str(value).split(":")
         h, m = int(hour), int(minute)

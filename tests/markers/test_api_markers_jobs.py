@@ -8,6 +8,7 @@ from tests.markers.conftest import api_headers as _api_headers
 from tests.sign_in import sign_in
 
 SHARED_FLASK_APP = "signed_in"
+pytestmark = pytest.mark.usefixtures("configured_servers")
 
 
 @pytest.fixture(autouse=True)
