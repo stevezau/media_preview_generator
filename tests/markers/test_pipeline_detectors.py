@@ -700,7 +700,9 @@ class TestAnotherJobsRunOfTheFile:
         self._given_back(out, media, self.NEXT_RUN_ROW)
         assert broken_check.call_count > 1
         said = [r for r in loguru_caplog.records if "Couldn't tell whether the job running" in r.getMessage()]
-        assert [(r.levelname, r.getMessage().endswith(": RuntimeError")) for r in said] == [("DEBUG", True)]
+        assert [(r.levelname, r.getMessage().endswith(": RuntimeError('tracker gone')")) for r in said] == [
+            ("DEBUG", True)
+        ]
 
     def test_a_frozen_holder_with_a_retry_gets_the_file_back_at_once_with_the_retry(self, store, media, scene):
         scene.hold(frozen=True)
@@ -1054,5 +1056,5 @@ def test_a_node_name_that_cant_be_read_is_left_out_of_the_line_and_the_reason_lo
     (record,) = [r for r in loguru_caplog.records if "node" in r.getMessage()]
     assert (record.levelname, record.getMessage()) == (
         "DEBUG",
-        "Couldn't name the node for a job log line: RuntimeError",
+        "Couldn't name the node for a job log line: RuntimeError('no placement')",
     )
