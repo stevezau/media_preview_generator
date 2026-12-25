@@ -1059,6 +1059,8 @@ def _start_scheduled_previews_job(
         separators=(",", ":"),
     )
     cfg["schedule_scope"] = signature
+    # The tick creates each ticked job type itself (execute_scheduled_job), so this scan queues no follow-ups.
+    cfg["follow_up_kinds"] = []
     from .jobs import JobStatus, get_job_manager
 
     # Library ids without a server belong to the one server that has them all, as in Start new job; the job is pinned
