@@ -78,6 +78,9 @@ def test_same_size_replacement_with_preserved_mtime_invalidates_hash(tmp_path: P
     os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
     if replace_inode:
         target.replace(source)
+    else:
+        # Only the change time tells the rewrite apart, and a coarse clock can give both writes the same one.
+        change_ctime_only(source, "same_times")
 
     assert plex_hash.calculate_plex_hash(source) != previous
 
