@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from unittest.mock import MagicMock, patch
 
-from media_preview_generator.servers._mediabrowser_auth import mediabrowser_authorization_header
+from media_preview_generator.servers._mediabrowser_auth import _AUTH_DEVICE_ID, mediabrowser_authorization_header
 from media_preview_generator.servers.jellyfin_auth import (
     QuickConnectInitiation,
     authenticate_jellyfin_with_password,
@@ -111,11 +111,11 @@ class TestInitiateQuickConnect:
             response.json.return_value = {"Code": "ABC123", "Secret": "abc-secret"}
             post.return_value = response
 
-            initiation, message = initiate_quick_connect(base_url="http://jellyfin:8096/", device_id_override="dev-1")
+            initiation, message = initiate_quick_connect(base_url="http://jellyfin:8096/")
 
         post.assert_called_once_with(
             "http://jellyfin:8096/QuickConnect/Initiate",
-            headers=_headers("dev-1"),
+            headers=_headers(_AUTH_DEVICE_ID),
             timeout=30,
             verify=True,
         )
@@ -187,13 +187,12 @@ class TestPollQuickConnect:
             authenticated, _ = poll_quick_connect(
                 base_url="http://jellyfin:8096",
                 secret="abc",
-                device_id_override="dev-1",
             )
 
         get.assert_called_once_with(
             "http://jellyfin:8096/QuickConnect/Connect",
             params={"secret": "abc"},
-            headers=_headers("dev-1"),
+            headers=_headers(_AUTH_DEVICE_ID),
             timeout=30,
             verify=True,
         )
@@ -226,13 +225,12 @@ class TestExchangeQuickConnect:
             result = exchange_quick_connect(
                 base_url="http://jellyfin:8096",
                 secret="abc",
-                device_id_override="dev-1",
             )
 
         post.assert_called_once_with(
             "http://jellyfin:8096/Users/AuthenticateWithQuickConnect",
             json={"Secret": "abc"},
-            headers={**_headers("dev-1"), "Content-Type": "application/json"},
+            headers=_headers(_AUTH_DEVICE_ID),
             timeout=30,
             verify=True,
         )
