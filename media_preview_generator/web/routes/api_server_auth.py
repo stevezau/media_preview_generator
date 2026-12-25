@@ -14,11 +14,15 @@ POSTs to ``/api/servers`` to save.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 from flask import jsonify
 from loguru import logger
 
 from ...servers.emby_auth import authenticate_emby_with_password
 from ...servers.jellyfin_auth import (
+    JellyfinAuthResult,
     authenticate_jellyfin_with_password,
     exchange_quick_connect,
     initiate_quick_connect,
@@ -35,6 +39,63 @@ def _required_string(payload: dict, key: str) -> tuple[str | None, str]:
     if not value:
         return None, f"{key} is required"
     return value, ""
+
+
+def _sign_in_step(vendor: str, fields: tuple[str, ...], run: Callable[..., Any]) -> Any:
+    """Run one sign-in call against the server named in the request body.
+
+    The helpers report what the server answers, but raise on an address they can't parse or an answer of an
+    unexpected shape; both become a JSON message with the reason, which the Add server window shows.
+
+    Args:
+        vendor: ``"Emby"`` or ``"Jellyfin"``, for the log.
+        fields: The required body fields after ``url``.
+        run: Called with the body and the keyword arguments every helper takes; returns the route's answer.
+    """
+    payload = json_object()
+    values: dict[str, str] = {}
+    for key in ("url", *fields):
+        value, err = _required_string(payload, key)
+        if err:
+            return jsonify({"ok": False, "message": err}), 400
+        values[key] = value
+    url = values.pop("url")
+    try:
+        return run(payload, base_url=url, verify_ssl=bool(payload.get("verify_ssl", True)), **values)
+    except Exception as exc:
+        logger.warning(
+            "{} sign-in failed for {} ({}: {}). Check the URL and that the server is reachable.",
+            vendor,
+            url,
+            type(exc).__name__,
+            exc,
+        )
+        return jsonify({"ok": False, "message": f"Couldn't sign in: {exc}"}), 500
+
+
+def _auth_result_response(result: JellyfinAuthResult) -> Any:
+    """The answer the wizard reads the new access token from."""
+    return jsonify(
+        {
+            "ok": result.ok,
+            "access_token": result.access_token,
+            "user_id": result.user_id,
+            "server_id": result.server_id,
+            "server_name": result.server_name,
+            "message": result.message,
+        }
+    )
+
+
+def _password_auth(vendor: str, authenticate: Callable[..., JellyfinAuthResult]) -> Any:
+    """Exchange the body's username and password for an access token."""
+    return _sign_in_step(
+        vendor,
+        ("username",),
+        lambda payload, **kwargs: _auth_result_response(
+            authenticate(password=str(payload.get("password") or ""), **kwargs)
+        ),
+    )
 
 
 @api.route("/servers/auth/emby/password", methods=["POST"])
@@ -56,43 +117,7 @@ def emby_password_auth():
     drops it into the ``auth`` field of the subsequent
     ``POST /api/servers`` call.
     """
-    payload = json_object()
-    url, err = _required_string(payload, "url")
-    if err:
-        return jsonify({"ok": False, "message": err}), 400
-    username, err = _required_string(payload, "username")
-    if err:
-        return jsonify({"ok": False, "message": err}), 400
-    password = str(payload.get("password") or "")
-    verify_ssl = bool(payload.get("verify_ssl", True))
-
-    try:
-        result = authenticate_emby_with_password(
-            base_url=url,
-            username=username,
-            password=password,
-            verify_ssl=verify_ssl,
-        )
-    except Exception as exc:
-        logger.warning(
-            "Emby username+password sign-in failed for {} ({}: {}). "
-            "Check the URL, username and password, and that the Emby server is reachable.",
-            url,
-            type(exc).__name__,
-            exc,
-        )
-        return jsonify({"ok": False, "message": f"Couldn't sign in: {exc}"}), 500
-
-    return jsonify(
-        {
-            "ok": result.ok,
-            "access_token": result.access_token,
-            "user_id": result.user_id,
-            "server_id": result.server_id,
-            "server_name": result.server_name,
-            "message": result.message,
-        }
-    )
+    return _password_auth("Emby", authenticate_emby_with_password)
 
 
 @api.route("/servers/auth/jellyfin/password", methods=["POST"])
@@ -104,44 +129,7 @@ def jellyfin_password_auth():
     ``/Users/AuthenticateByName``. Wizard chooses one based on the
     server type the user picked.
     """
-    payload = json_object()
-    url, err = _required_string(payload, "url")
-    if err:
-        return jsonify({"ok": False, "message": err}), 400
-    username, err = _required_string(payload, "username")
-    if err:
-        return jsonify({"ok": False, "message": err}), 400
-    password = str(payload.get("password") or "")
-    verify_ssl = bool(payload.get("verify_ssl", True))
-
-    try:
-        result = authenticate_jellyfin_with_password(
-            base_url=url,
-            username=username,
-            password=password,
-            verify_ssl=verify_ssl,
-        )
-    except Exception as exc:
-        logger.warning(
-            "Jellyfin username+password sign-in failed for {} ({}: {}). "
-            "Check the URL, username and password, and that the Jellyfin server is reachable. "
-            "If you'd rather use Quick Connect, switch the auth method on the previous step.",
-            url,
-            type(exc).__name__,
-            exc,
-        )
-        return jsonify({"ok": False, "message": f"Couldn't sign in: {exc}"}), 500
-
-    return jsonify(
-        {
-            "ok": result.ok,
-            "access_token": result.access_token,
-            "user_id": result.user_id,
-            "server_id": result.server_id,
-            "server_name": result.server_name,
-            "message": result.message,
-        }
-    )
+    return _password_auth("Jellyfin", authenticate_jellyfin_with_password)
 
 
 @api.route("/servers/auth/jellyfin/quick-connect/initiate", methods=["POST"])
@@ -160,24 +148,14 @@ def jellyfin_quick_connect_initiate():
     means the admin needs to enable it under Server → Quick Connect.
     The error message surfaces that hint.
     """
-    payload = json_object()
-    url, err = _required_string(payload, "url")
-    if err:
-        return jsonify({"ok": False, "message": err}), 400
-    verify_ssl = bool(payload.get("verify_ssl", True))
 
-    initiation, message = initiate_quick_connect(base_url=url, verify_ssl=verify_ssl)
-    if initiation is None:
-        return jsonify({"ok": False, "message": message}), 200
+    def initiate(_payload: dict, **kwargs: Any) -> Any:
+        initiation, message = initiate_quick_connect(**kwargs)
+        if initiation is None:
+            return jsonify({"ok": False, "message": message}), 200
+        return jsonify({"ok": True, "code": initiation.code, "secret": initiation.secret, "message": message})
 
-    return jsonify(
-        {
-            "ok": True,
-            "code": initiation.code,
-            "secret": initiation.secret,
-            "message": message,
-        }
-    )
+    return _sign_in_step("Jellyfin", (), initiate)
 
 
 @api.route("/servers/auth/jellyfin/quick-connect/poll", methods=["POST"])
@@ -192,21 +170,12 @@ def jellyfin_quick_connect_poll():
     seconds) until ``authenticated`` becomes ``true``, then exchanges
     via :func:`jellyfin_quick_connect_exchange`.
     """
-    payload = json_object()
-    url, err = _required_string(payload, "url")
-    if err:
-        return jsonify({"ok": False, "message": err}), 400
-    secret, err = _required_string(payload, "secret")
-    if err:
-        return jsonify({"ok": False, "message": err}), 400
-    verify_ssl = bool(payload.get("verify_ssl", True))
 
-    authenticated, message = poll_quick_connect(
-        base_url=url,
-        secret=secret,
-        verify_ssl=verify_ssl,
-    )
-    return jsonify({"ok": True, "authenticated": authenticated, "message": message})
+    def poll(_payload: dict, **kwargs: Any) -> Any:
+        authenticated, message = poll_quick_connect(**kwargs)
+        return jsonify({"ok": True, "authenticated": authenticated, "message": message})
+
+    return _sign_in_step("Jellyfin", ("secret",), poll)
 
 
 @api.route("/servers/auth/jellyfin/quick-connect/exchange", methods=["POST"])
@@ -219,27 +188,8 @@ def jellyfin_quick_connect_exchange():
     Returns the same shape as the password-auth endpoint — wizard uses
     it identically.
     """
-    payload = json_object()
-    url, err = _required_string(payload, "url")
-    if err:
-        return jsonify({"ok": False, "message": err}), 400
-    secret, err = _required_string(payload, "secret")
-    if err:
-        return jsonify({"ok": False, "message": err}), 400
-    verify_ssl = bool(payload.get("verify_ssl", True))
-
-    result = exchange_quick_connect(
-        base_url=url,
-        secret=secret,
-        verify_ssl=verify_ssl,
-    )
-    return jsonify(
-        {
-            "ok": result.ok,
-            "access_token": result.access_token,
-            "user_id": result.user_id,
-            "server_id": result.server_id,
-            "server_name": result.server_name,
-            "message": result.message,
-        }
+    return _sign_in_step(
+        "Jellyfin",
+        ("secret",),
+        lambda _payload, **kwargs: _auth_result_response(exchange_quick_connect(**kwargs)),
     )

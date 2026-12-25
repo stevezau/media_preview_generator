@@ -266,3 +266,26 @@ class TestSignInFollowsVerifySsl:
         assert response.status_code < 500
         assert len(seen) == 1
         assert seen[0]["verify_ssl"] is expected
+
+
+@pytest.mark.parametrize(
+    ("route", "body"),
+    [
+        ("emby/password", {"username": "admin"}),
+        ("jellyfin/password", {"username": "admin"}),
+        ("jellyfin/quick-connect/initiate", {}),
+        ("jellyfin/quick-connect/poll", {"secret": "s"}),
+        ("jellyfin/quick-connect/exchange", {"secret": "s"}),
+    ],
+)
+@pytest.mark.parametrize("url", ["http://nas..lan:8096", "http://[::1"])
+def test_an_address_that_cannot_be_parsed_is_a_json_answer_on_every_sign_in_route(
+    client, auth_headers, route, body, url
+):
+    response = client.post(f"/api/servers/auth/{route}", headers=auth_headers, json={"url": url, **body})
+
+    assert response.is_json
+    answer = response.get_json()
+    assert any(reason in answer["message"] for reason in ("Failed to parse", "InvalidURL"))
+    assert not answer.get("access_token")
+    assert not answer.get("authenticated")
