@@ -1820,18 +1820,11 @@ def _schedule_webhook_files(
     """
     kwargs = _webhook_job_kwargs(server_id)
     ids = file_ids or {}
-    queued = [
-        path
-        for path in paths
-        if _schedule_webhook_job(
-            source,
-            title,
-            path,
-            early_scan=False,
-            **kwargs,
-            **({"file_id": ids[path]} if path in ids else {}),
-        )
-    ]
+    queued: list[str] = []
+    for path in paths:
+        options: dict[str, Any] = {**kwargs, "file_id": ids[path]} if path in ids else kwargs
+        if _schedule_webhook_job(source, title, path, early_scan=False, **options):
+            queued.append(path)
     if queued:
         _nudge_once_per_folder(queued, source, server_id)
     return queued
