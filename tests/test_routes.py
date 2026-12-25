@@ -8,8 +8,8 @@ Uses Flask's test client with an in-memory config dir.
 
 import json
 import os
-import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1446,8 +1446,6 @@ class TestJobsAPI:
 
     def test_job_not_started_when_processing_paused(self, client):
         """When global processing is paused, new job remains pending (not started)."""
-        import time
-
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().processing_paused = True
@@ -1455,7 +1453,6 @@ class TestJobsAPI:
             create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
             assert create_resp.status_code == 201
             job_id = create_resp.get_json()["id"]
-            time.sleep(0.3)
             job_resp = client.get(f"/api/jobs/{job_id}", headers=_api_headers())
             assert job_resp.status_code == 200
             assert job_resp.get_json()["status"] == "pending"
@@ -2362,74 +2359,60 @@ class TestSettingsAPI:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.real_job_async
 class TestJobConfigPathMappings:
     """Test _start_job_async applies settings path_mappings and config_overrides correctly."""
 
-    def test_start_job_applies_settings_path_mappings(self, client, tmp_path):
-        """Settings-provided path_mappings are applied to config when starting a job."""
-        settings_path_mappings = [
-            {
-                "plex_prefix": "/plex",
-                "local_prefix": "/local",
-                "webhook_prefixes": ["/webhook"],
-            }
-        ]
-        client.post(
-            "/api/settings",
-            headers=_api_headers(),
-            json={"path_mappings": settings_path_mappings},
-        )
+    @pytest.fixture()
+    def job_run(self, tmp_path):
+        """Everything around ``run_processing`` stubbed; the job runs inline when it is created.
 
-        captured_configs = []
-        done = threading.Event()
+        ``configs`` collects the Config of each run. A test may set ``on_run`` to act inside the run.
+        """
+        config = MagicMock()
+        config.path_mappings = []
+        config.tmp_folder = str(tmp_path)
+        config.working_tmp_folder = str(tmp_path / "work")
+        config.plex_url = "http://test"
+        config.plex_token = "token"
+        config.plex_library_ids = None
+        config.plex_libraries = []
+        run = SimpleNamespace(configs=[], on_run=None)
 
-        def capture_run_processing(config, *args, **kwargs):
-            captured_configs.append(config)
-            done.set()
-
-        mock_config = MagicMock()
-        mock_config.path_mappings = []
-        mock_config.tmp_folder = str(tmp_path)
-        mock_config.plex_url = "http://test"
-        mock_config.plex_token = "token"
+        def run_processing(config, *args, **kwargs):
+            run.configs.append(config)
+            return run.on_run(**kwargs) if run.on_run else None
 
         with (
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=capture_run_processing,
-            ),
-            patch("media_preview_generator.config.load_config", return_value=mock_config),
-            patch(
-                "media_preview_generator.processing.generator._verify_tmp_folder_health",
-                return_value=(True, []),
-            ),
-            patch(
-                "media_preview_generator.utils.setup_working_directory",
-                return_value=str(tmp_path / "work"),
-            ),
+            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=run_processing),
+            patch("media_preview_generator.config.load_config", return_value=config),
+            patch("media_preview_generator.processing.generator._verify_tmp_folder_health", return_value=(True, [])),
+            patch("media_preview_generator.utils.setup_working_directory", return_value=str(tmp_path / "work")),
             patch("media_preview_generator.gpu.detect.detect_all_gpus", return_value=[]),
         ):
-            resp = client.post("/api/jobs", headers=_api_headers(), json={})
-            assert resp.status_code == 201
-            assert done.wait(timeout=2.0), "run_processing was not called"
-        assert len(captured_configs) == 1
-        expected = normalize_path_mappings({"path_mappings": settings_path_mappings})
-        assert captured_configs[0].path_mappings == expected
+            yield run
 
-    def test_worker_callback_carries_the_cpu_fallback_state_to_the_workers_api(self, client, tmp_path):
-        """Mid-job the Workers panel reads ``job_manager`` rows, not the dispatcher's
-        dicts. Dropping the fallback fields there meant the browser first saw
-        ``fallback_active`` after the job ended, when the title was already blank.
+    def test_start_job_applies_settings_path_mappings(self, client, job_run):
+        """Settings-provided path_mappings are applied to config when starting a job."""
+        settings_path_mappings = [{"plex_prefix": "/plex", "local_prefix": "/local", "webhook_prefixes": ["/webhook"]}]
+        client.post("/api/settings", headers=_api_headers(), json={"path_mappings": settings_path_mappings})
+
+        resp = client.post("/api/jobs", headers=_api_headers(), json={})
+
+        assert resp.status_code == 201
+        (config,) = job_run.configs
+        assert config.path_mappings == normalize_path_mappings({"path_mappings": settings_path_mappings})
+
+    def test_worker_callback_carries_the_cpu_fallback_state_to_the_workers_api(self, client, job_run):
+        """Mid-job the Workers panel reads ``job_manager`` rows, not the dispatcher's dicts, so the fallback fields
+        must reach them while the title is still set.
         """
         from media_preview_generator.web.jobs import get_job_manager
 
         other_job = get_job_manager().create_job(kind="loudness")
         get_job_manager().request_pause(other_job.id)
         seen: list[dict] = []
-        done = threading.Event()
 
-        def capture_run_processing(config, *args, **kwargs):
+        def report_a_fallback(**kwargs):
             kwargs["worker_callback"](
                 [
                     {
@@ -2447,34 +2430,12 @@ class TestJobConfigPathMappings:
                 ]
             )
             seen.extend(w.to_dict() for w in get_job_manager().get_worker_statuses())
-            done.set()
 
-        mock_config = MagicMock()
-        mock_config.path_mappings = []
-        mock_config.tmp_folder = str(tmp_path)
-        mock_config.plex_url = "http://test"
-        mock_config.plex_token = "token"
+        job_run.on_run = report_a_fallback
 
-        with (
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=capture_run_processing,
-            ),
-            patch("media_preview_generator.config.load_config", return_value=mock_config),
-            patch(
-                "media_preview_generator.processing.generator._verify_tmp_folder_health",
-                return_value=(True, []),
-            ),
-            patch(
-                "media_preview_generator.utils.setup_working_directory",
-                return_value=str(tmp_path / "work"),
-            ),
-            patch("media_preview_generator.gpu.detect.detect_all_gpus", return_value=[]),
-        ):
-            resp = client.post("/api/jobs", headers=_api_headers(), json={})
-            assert resp.status_code == 201
-            assert done.wait(timeout=2.0), "run_processing was not called"
+        resp = client.post("/api/jobs", headers=_api_headers(), json={})
 
+        assert resp.status_code == 201
         assert len(seen) == 1, seen
         assert seen[0]["worker_name"] == "GPU Worker 1 (Test GPU)"
         assert seen[0]["fallback_active"] is True
@@ -2486,68 +2447,17 @@ class TestJobConfigPathMappings:
         assert seen[0]["job_paused"] is True
         assert seen[0]["paused"] is False
 
-    def test_start_job_library_ids_override_sets_plex_library_ids(self, client, tmp_path):
+    def test_start_job_library_ids_override_sets_plex_library_ids(self, client, job_run):
         """library_ids request field should filter by Plex section IDs."""
-        captured_configs = []
-        done = threading.Event()
+        resp = client.post("/api/jobs", headers=_api_headers(), json={"library_ids": ["1", "2"]})
 
-        def capture_run_processing(config, *args, **kwargs):
-            captured_configs.append(config)
-            done.set()
+        assert resp.status_code == 201
+        (config,) = job_run.configs
+        assert config.plex_library_ids == ["1", "2"]
+        assert config.plex_libraries == []
 
-        mock_config = MagicMock()
-        mock_config.path_mappings = []
-        mock_config.tmp_folder = str(tmp_path)
-        mock_config.plex_url = "http://test"
-        mock_config.plex_token = "token"
-        mock_config.plex_library_ids = None
-        mock_config.plex_libraries = []
-
-        with (
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=capture_run_processing,
-            ),
-            patch("media_preview_generator.config.load_config", return_value=mock_config),
-            patch(
-                "media_preview_generator.processing.generator._verify_tmp_folder_health",
-                return_value=(True, []),
-            ),
-            patch(
-                "media_preview_generator.utils.setup_working_directory",
-                return_value=str(tmp_path / "work"),
-            ),
-            patch("media_preview_generator.gpu.detect.detect_all_gpus", return_value=[]),
-        ):
-            resp = client.post(
-                "/api/jobs",
-                headers=_api_headers(),
-                json={"library_ids": ["1", "2"]},
-            )
-            assert resp.status_code == 201
-            assert done.wait(timeout=2.0), "run_processing was not called"
-        assert len(captured_configs) == 1
-        cfg = captured_configs[0]
-        assert cfg.plex_library_ids == ["1", "2"]
-        assert cfg.plex_libraries == []
-
-    def test_start_job_libraries_override_sets_library_ids_by_server(self, client, tmp_path):
+    def test_start_job_libraries_override_sets_library_ids_by_server(self, client, job_run):
         """A multi-server job's ``libraries`` pairs reach the Config grouped per server, with no Plex id filter."""
-        captured_configs = []
-        done = threading.Event()
-
-        def capture_run_processing(config, *args, **kwargs):
-            captured_configs.append(config)
-            done.set()
-
-        mock_config = MagicMock()
-        mock_config.path_mappings = []
-        mock_config.tmp_folder = str(tmp_path)
-        mock_config.plex_url = "http://test"
-        mock_config.plex_token = "token"
-        mock_config.plex_library_ids = None
-        mock_config.plex_libraries = []
-
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().set(
@@ -2562,114 +2472,34 @@ class TestJobConfigPathMappings:
             {"server_id": "plex-2", "library_id": "f1"},
             {"server_id": "plex-2", "library_id": "f2"},
         ]
-        with (
-            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=capture_run_processing),
-            patch("media_preview_generator.config.load_config", return_value=mock_config),
-            patch(
-                "media_preview_generator.processing.generator._verify_tmp_folder_health",
-                return_value=(True, []),
-            ),
-            patch("media_preview_generator.utils.setup_working_directory", return_value=str(tmp_path / "work")),
-            patch("media_preview_generator.gpu.detect.detect_all_gpus", return_value=[]),
-        ):
-            resp = client.post("/api/jobs", headers=_api_headers(), json={"libraries": pairs})
-            assert resp.status_code == 201
-            assert done.wait(timeout=2.0), "run_processing was not called"
-        cfg = captured_configs[0]
-        assert cfg.library_ids_by_server == {"plex-1": ["1"], "plex-2": ["f1", "f2"]}
-        assert cfg.plex_library_ids is None
 
-    def test_run_processing_returning_none_marks_job_failed(self, client, tmp_path):
-        """When orchestrator returns None (e.g. ConnectionError to Plex), the
-        job must land as FAILED with an actionable error — not silently as
-        a green 'completed' that masks the upstream outage."""
-        done = threading.Event()
+        resp = client.post("/api/jobs", headers=_api_headers(), json={"libraries": pairs})
 
-        def boom(*args, **kwargs):
-            done.set()
-            return None  # mirrors run_processing's ConnectionError path
+        assert resp.status_code == 201
+        (config,) = job_run.configs
+        assert config.library_ids_by_server == {"plex-1": ["1"], "plex-2": ["f1", "f2"]}
+        assert config.plex_library_ids is None
 
-        mock_config = MagicMock()
-        mock_config.path_mappings = []
-        mock_config.tmp_folder = str(tmp_path)
-        mock_config.plex_url = "http://test"
-        mock_config.plex_token = "token"
-        mock_config.working_tmp_folder = str(tmp_path / "work")
+    def test_run_processing_returning_none_marks_job_failed(self, client, job_run):
+        """When orchestrator returns None (e.g. ConnectionError to Plex), the job must land as FAILED with an
+        actionable error, not as a green 'completed' that hides the outage.
+        """
+        resp = client.post("/api/jobs", headers=_api_headers(), json={})
 
-        with (
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=boom,
-            ),
-            patch("media_preview_generator.config.load_config", return_value=mock_config),
-            patch(
-                "media_preview_generator.processing.generator._verify_tmp_folder_health",
-                return_value=(True, []),
-            ),
-            patch(
-                "media_preview_generator.utils.setup_working_directory",
-                return_value=str(tmp_path / "work"),
-            ),
-            patch("media_preview_generator.gpu.detect.detect_all_gpus", return_value=[]),
-        ):
-            resp = client.post("/api/jobs", headers=_api_headers(), json={})
-            assert resp.status_code == 201
-            job_id = resp.get_json()["id"]
-            assert done.wait(timeout=2.0), "run_processing was not called"
-            # Allow job_runner's post-call code to update job state.
-            for _ in range(20):
-                state = client.get(f"/api/jobs/{job_id}", headers=_api_headers()).get_json()
-                if state["status"] in ("failed", "completed"):
-                    break
-                time.sleep(0.05)
-
+        assert resp.status_code == 201
+        assert len(job_run.configs) == 1
+        state = client.get(f"/api/jobs/{resp.get_json()['id']}", headers=_api_headers()).get_json()
         assert state["status"] == "failed", state
         assert "stopped before it processed any file" in (state.get("error") or "").lower()
 
-    def test_start_job_selected_libraries_ids_map_to_id_scope(self, client, tmp_path):
+    def test_start_job_selected_libraries_ids_map_to_id_scope(self, client, job_run):
         """selected_libraries values that are IDs should populate plex_library_ids."""
-        captured_configs = []
-        done = threading.Event()
+        resp = client.post("/api/jobs", headers=_api_headers(), json={"library_names": ["1", "2"]})
 
-        def capture_run_processing(config, *args, **kwargs):
-            captured_configs.append(config)
-            done.set()
-
-        mock_config = MagicMock()
-        mock_config.path_mappings = []
-        mock_config.tmp_folder = str(tmp_path)
-        mock_config.plex_url = "http://test"
-        mock_config.plex_token = "token"
-        mock_config.plex_library_ids = None
-        mock_config.plex_libraries = []
-
-        with (
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=capture_run_processing,
-            ),
-            patch("media_preview_generator.config.load_config", return_value=mock_config),
-            patch(
-                "media_preview_generator.processing.generator._verify_tmp_folder_health",
-                return_value=(True, []),
-            ),
-            patch(
-                "media_preview_generator.utils.setup_working_directory",
-                return_value=str(tmp_path / "work"),
-            ),
-            patch("media_preview_generator.gpu.detect.detect_all_gpus", return_value=[]),
-        ):
-            resp = client.post(
-                "/api/jobs",
-                headers=_api_headers(),
-                json={"library_names": ["1", "2"]},
-            )
-            assert resp.status_code == 201
-            assert done.wait(timeout=2.0), "run_processing was not called"
-        assert len(captured_configs) == 1
-        cfg = captured_configs[0]
-        assert cfg.plex_library_ids == ["1", "2"]
-        assert cfg.plex_libraries == []
+        assert resp.status_code == 201
+        (config,) = job_run.configs
+        assert config.plex_library_ids == ["1", "2"]
+        assert config.plex_libraries == []
 
 
 # ---------------------------------------------------------------------------
@@ -3026,8 +2856,6 @@ class TestSystemAPI:
 
     @pytest.mark.parametrize("on_node", [True, False], ids=["on-a-node", "none-anywhere"])
     def test_the_no_workers_warning_counts_workers_on_nodes(self, client, on_node):
-        from types import SimpleNamespace
-
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         member = {"id": "g", "resource": "gpu", "device": "cuda:0", "count": 2, "node": "nuc1"}
@@ -3675,7 +3503,6 @@ class TestReprocessJob:
             library_name="Season 1",
             config={
                 "webhook_paths": ["/data/e01.mkv", "/data/e02.mkv"],
-                "webhook_basenames": ["e01.mkv", "e02.mkv"],
                 "path_count": 2,
             },
         )
@@ -3692,7 +3519,6 @@ class TestReprocessJob:
         assert resp.get_json()["library_name"] == "Season 1"
         assert jm.get_job(resp.get_json()["id"]).config == {
             "webhook_paths": ["/data/e01.mkv", "/data/e02.mkv"],
-            "webhook_basenames": ["e01.mkv", "e02.mkv"],
             "path_count": 2,
         }
 
