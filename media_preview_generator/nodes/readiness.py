@@ -18,8 +18,9 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from ..markers.readiness import CRITICAL, RECOMMENDED
+from ..markers.readiness import CRITICAL, RECOMMENDED, _envelope
 from ..markers.readiness import _row as readiness_row
+from ..servers._readiness import has_no_critical_failure
 from . import protocol
 from .registry import (
     ACCESS_EMPTY,
@@ -29,6 +30,7 @@ from .registry import (
     ACCESS_UNMAPPED,
     ACCESS_UNREADABLE,
     HEALTH_INTERVAL_S,
+    OFFLINE_BACKOFF_S,
     OFFLINE_NOT_A_NODE,
     OFFLINE_RATE_LIMITED,
     OFFLINE_RESTARTING,
@@ -72,7 +74,10 @@ _last_reports: dict[tuple[str, str, str], Any] = {}
 _last_reports_lock = threading.Lock()
 # The Linux Plex database node's image, still published under the Plex marker agent's name (nodes/plex-db/README.md).
 PLEX_DB_IMAGE = "ghcr.io/stevezau/plex-marker-agent"
-_HEALTH_CHECKS = f"The app checks every node every {HEALTH_INTERVAL_S:g} seconds."
+_HEALTH_CHECKS = (
+    f"The app checks every node every {HEALTH_INTERVAL_S:g} seconds, less often while a node is offline "
+    f"(up to {minutes_text(OFFLINE_BACKOFF_S[-1])})."
+)
 # Node-only row keys; the shared row builder doesn't know them.
 _NODE_KEYS = ("fix_tab", "fix_field", "suggestion", "help_url", "help_label", "docs_url")
 # An offline node that answered at its address: (row label, where the fix is). A restart ends by itself, and a node
@@ -118,17 +123,7 @@ def _note(check_id: str, label: str, *, explanation: str, **extra: Any) -> dict[
 
 
 def _section(section_id: str, title: str, checks: list[dict[str, Any]]) -> dict[str, Any] | None:
-    if not checks:
-        return None
-    failing_critical = any(c["ok"] is False and c["severity"] == CRITICAL for c in checks)
-    return {
-        "id": section_id,
-        "title": title,
-        "docs_anchor": DOCS_ANCHOR,
-        "ok": all(c["ok"] for c in checks),
-        "severity": CRITICAL if failing_critical else RECOMMENDED,
-        "checks": checks,
-    }
+    return _envelope(checks, section_id=section_id, title=title, docs_anchor=DOCS_ANCHOR) if checks else None
 
 
 def _connection(
@@ -685,8 +680,7 @@ def node_readiness(
             rows += _plex_db(view, key, node_uid, file_checks)
         sections.append(_section("node_plex_db", "Plex database", rows))
     kept = [s for s in sections if s is not None]
-    overall_ok = not any(c["severity"] == CRITICAL and c["ok"] is False for s in kept for c in s["checks"])
-    return {"overall_ok": overall_ok, "sections": kept}
+    return {"overall_ok": has_no_critical_failure(kept), "sections": kept}
 
 
 def to_fix(envelope: dict[str, Any]) -> dict[str, int]:

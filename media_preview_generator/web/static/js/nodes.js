@@ -230,6 +230,8 @@
         const hardware = factsAreCurrent(node) ? hardwareChips(node) : '';
         // A turned-off node's reason ("Turned off on the Nodes page") only repeats its chip.
         const reason = node.reason && node.state !== 'disabled' ? `<span class="nd-faint">${esc(node.reason)}</span>` : '';
+        // An offline node is checked less and less often: someone who just fixed it needn't wait.
+        const atOnce = node.state === 'offline' ? '<span class="nd-faint">Check now checks it at once.</span>' : '';
         const version = versionLine(node);
         const name = esc(node.name || node.id);
         return `
@@ -240,7 +242,7 @@
                     <div class="nd-url" title="${esc(node.url)}">${esc(node.url)}</div>
                 </div>
                 <div class="nd-chips">${roleChips(node)}${hardware}${busy ? `<span class="nd-faint nd-busy">${esc(busy)}</span>` : ''}${used.length ? `<span class="nd-faint">used by ${esc(used.join(', '))}</span>` : ''}</div>
-                <div class="nd-status">${pill(tone, text)}${badge ? `<span class="pill ${badge.tone} nd-to-fix" title="Open Setup Health to see what to fix">${badge.count} to fix</span>` : ''}${reason}${version ? `<span class="nd-faint nd-version">${esc(version)}</span>` : ''}</div>
+                <div class="nd-status">${pill(tone, text)}${badge ? `<span class="pill ${badge.tone} nd-to-fix" title="Open Setup Health to see what to fix">${badge.count} to fix</span>` : ''}${reason}${atOnce}${version ? `<span class="nd-faint nd-version">${esc(version)}</span>` : ''}</div>
                 <div class="nd-acts">
                     <button type="button" class="btn btn-sm ${fixTab ? 'btn-warning' : 'btn-outline-secondary'} nd-open" data-id="${esc(node.id)}" data-tab="${openTab}" aria-label="${fixTab ? 'Fix' : 'Open'} ${name}">${fixTab ? 'Fix' : 'Open'}</button>
                 </div>

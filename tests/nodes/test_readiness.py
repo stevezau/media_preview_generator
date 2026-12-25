@@ -674,6 +674,15 @@ def test_a_plex_database_node_ahead_of_this_app_says_to_update_this_app():
     assert (row["label"], row.get("fix_where")) == ("This app needs an update", None)
 
 
+def test_the_check_interval_says_an_offline_node_is_checked_less_often():
+    """ "Checked every 30 seconds" was shown to someone who had just fixed a node checked every 5 minutes."""
+    row = _check(_envelope(_offline(reg.OFFLINE_UNREACHABLE)), "node_reachable")
+
+    assert row["explanation"] == (
+        "The app checks every node every 30 seconds, less often while a node is offline (up to 5 minutes)."
+    )
+
+
 def test_an_answer_this_app_cant_read_isnt_labelled_as_no_answer():
     assert _check(_envelope(_offline(reg.OFFLINE_UNREADABLE)), "node_reachable")["label"] == (
         "This app can't read nuc's answer"
