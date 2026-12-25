@@ -655,9 +655,9 @@ def error_from_json(raw: Any) -> PublishError:
         except ValueError:
             state = None
     if raw.get("kind") == "chapter":
-        from .plex_chapters import ChapterError
+        from .plex_chapters import ChapterCode, ChapterError
 
-        return ChapterError(message, code=str(raw.get("code") or "registration"), state=state)
+        return ChapterError(message, code=ChapterCode.from_wire(raw.get("code")), state=state)
     if raw.get("kind") == "source_changed":
         from ...loudness.plex_db import SourceChangedError
 

@@ -17,6 +17,7 @@ from PIL import Image
 from media_preview_generator.markers.publishers import plex_chapters, plex_db
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, DatabaseBusyError
 from media_preview_generator.markers.publishers.plex_chapters import (
+    ChapterCode,
     ChapterError,
     LocalChapters,
     _remote,
@@ -952,3 +953,14 @@ def test_node_logs_why_it_refused_a_registration(backend, monkeypatch, loguru_ca
         and "isn't the image the app wrote" in r.getMessage()
         for r in loguru_caplog.records
     )
+
+
+@pytest.mark.parametrize("sent", [None, "", "a_code_from_a_newer_node"])
+def test_a_code_this_app_doesnt_know_is_a_registration_failure(sent):
+    raw = {"kind": "chapter", "message": "refused", "code": sent, "state": None}
+    assert error_from_json(raw).code is ChapterCode.REGISTRATION
+
+
+def test_a_mistyped_code_is_refused_when_raised():
+    with pytest.raises(ValueError):
+        ChapterError("refused", code="pending-index")
