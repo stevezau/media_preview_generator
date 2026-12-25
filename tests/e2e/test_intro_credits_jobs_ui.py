@@ -27,6 +27,13 @@ from ._mocks import _fulfill_json, capture_posts, pick_job_kind
 
 # Runs the dashboard's 1 s countdown ticker once and reads the element straight after, before any re-render.
 _TICK_AND_READ = "(selector) => { _updateElapsedTimers(); return document.querySelector(selector).textContent.trim(); }"
+# The same, with the countdown's time already past.
+_EXPIRE_AND_READ = """(selector) => {
+    const el = document.querySelector(selector);
+    el.dataset.scheduledAt = new Date(0).toISOString();
+    _updateElapsedTimers();
+    return el.textContent.trim();
+}"""
 
 
 def _open_start_modal(page: Page) -> None:
@@ -85,6 +92,22 @@ def test_loudness_retry_row_explains_automatic_retry_without_preview_instruction
         expect(modal_chip).to_contain_text("retry 1 of 3")
     elif not active:
         expect(modal_chip).not_to_contain_text("Next attempt")
+
+
+@pytest.mark.e2e
+def test_a_running_first_retry_is_the_second_attempt(dashboard):
+    job = _markers_job(
+        "bbbbbbbb-0000-4000-8000-00000000000a",
+        status="running",
+        completed_at=None,
+        config={"kind": "intro_credits", "is_retry_chain": True, "retry_attempt": 1, "retry_max_attempts": 5},
+    )
+    page = dashboard([job])
+    expect(page.locator(f"#job-row-{job['id']}")).to_be_visible()
+
+    page.evaluate("id => _renderChainStateChip(id)", job["id"])
+
+    expect(page.locator("#attemptsHint")).to_have_text("Attempt 2/6 running")
 
 
 @pytest.mark.e2e
@@ -646,6 +669,38 @@ class TestQueueRows:
         ticked = page.evaluate(_TICK_AND_READ, f"#job-row-{soon['id']} [data-scheduled-at]")
         assert re.fullmatch(r"Checking again in [5-7]\d s", ticked), ticked
         expect(row).not_to_contain_text("Retry starting")
+
+    @pytest.mark.parametrize(
+        ("retry", "label", "ended"),
+        [
+            pytest.param({}, "Starting in", "Pending", id="webhook-start"),
+            pytest.param({"retry_attempt": 1, "is_retry": True}, "Retry starting in", "Waiting to retry", id="retry"),
+        ],
+    )
+    def test_a_countdown_that_reaches_zero_says_what_the_job_is(
+        self, dashboard, retry: dict, label: str, ended: str
+    ) -> None:
+        eta = (datetime.now(UTC) + timedelta(seconds=80)).isoformat()
+        job = _markers_job(
+            "bbbbbbbb-0000-4000-8000-000000000009",
+            status="pending",
+            completed_at=None,
+            publishers=[],
+            config={
+                "kind": "intro_credits",
+                "source": "sonarr",
+                "file_paths": ["/a.mkv"],
+                "retry_not_before": eta,
+                "scheduled_at": eta,
+                **retry,
+            },
+            progress={"percent": 0, "outcome": None, "retry_eta": eta, "retry_wait_total": 80},
+        )
+        page = dashboard([job])
+        countdown = f"#job-row-{job['id']} [data-scheduled-at]"
+        expect(page.locator(countdown)).to_contain_text(label)
+
+        assert page.evaluate(_EXPIRE_AND_READ, countdown) == ended
 
     def test_running_verify_card_checks_again_without_the_retry_wording(self, dashboard) -> None:
         eta = (datetime.now(UTC) + timedelta(minutes=10)).isoformat()
