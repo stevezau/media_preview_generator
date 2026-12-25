@@ -43,6 +43,8 @@ def clean_node_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def no_container_marker(monkeypatch: pytest.MonkeyPatch) -> None:
     """Whatever box the tests run on, no Docker or Podman marker file: the mount table a test hands the node alone
     decides whether its undo record would survive an update."""
-    from media_preview_generator.nodes.server import plex_db
+    from media_preview_generator import utils
 
-    monkeypatch.setattr(plex_db, "_CONTAINER_MARKERS", ())
+    monkeypatch.setattr(utils, "_CONTAINER_MARKERS", ())
+    monkeypatch.delenv("DOCKER_CONTAINER", raising=False)
+    monkeypatch.delenv("container", raising=False)

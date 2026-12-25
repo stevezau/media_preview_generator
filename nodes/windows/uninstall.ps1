@@ -19,58 +19,13 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$InstallDir = Join-Path $env:LOCALAPPDATA "Programs\MediaPreviewGenerator\PlexDbNode"
-$NodeDir = Join-Path $env:LOCALAPPDATA "MediaPreviewGenerator\node"
+$Common = Join-Path $PSScriptRoot "_common.ps1"
+if (-not (Test-Path -LiteralPath $Common)) {
+    throw "Couldn't find _common.ps1 next to this script, so nothing was changed. Unzip the whole download."
+}
+. $Common
+
 $UndoRecord = "loudness-writes.jsonl"
-$RunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
-$RunValue = "MediaPreviewGeneratorPlexDbNode"
-# Per user: each user's node is a program of its own, and one user mustn't replace or remove another user's.
-$RuleName = "Media Preview Generator Plex database node ($env:USERNAME)"
-$TaskName = "Media Preview Generator Plex database node ($env:USERNAME)"
-$TaskMarker = Join-Path $InstallDir "starts-at-boot"
-
-function ConvertTo-Literal([string]$Value) {
-    # A single-quoted PowerShell string. PowerShell also ends one at a typographic quote (U+2018 to U+201B),
-    # so this escapes those too, not only the plain quote.
-    "'" + [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Value) + "'"
-}
-
-function Invoke-Elevated([string]$Command, [string]$LogFile) {
-    # Encoded: the elevated PowerShell gets the command intact, whatever spaces and quotes the names hold. Its window
-    # closes when it ends, so a failure is written to $LogFile and shown here.
-    $wrapped = "`$ErrorActionPreference = 'Stop'; try { $Command } catch { " +
-        "`$_ | Out-File -Encoding utf8 -LiteralPath $(ConvertTo-Literal $LogFile); exit 1 }"
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wrapped))
-    $arguments = "-NoProfile -NonInteractive -EncodedCommand $encoded"
-    Remove-Item -LiteralPath $LogFile -ErrorAction SilentlyContinue
-    $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-    if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        $process = Start-Process -FilePath "powershell.exe" -Wait -PassThru -WindowStyle Hidden -ArgumentList $arguments
-    } else {
-        $process = Start-Process -FilePath "powershell.exe" -Verb RunAs -Wait -PassThru -ArgumentList $arguments
-    }
-    if ($process.ExitCode) {
-        $why = if (Test-Path -LiteralPath $LogFile) { (Get-Content -Raw -LiteralPath $LogFile).Trim() } else { "" }
-        throw "The administrator step failed (exit $($process.ExitCode)). $why Run this again from a normal PowerShell window."
-    }
-}
-
-function Wait-TaskStopped {
-    # Stop-ScheduledTask returns before the process has gone, and a normal window can't even read that process's path.
-    for ($i = 0; $i -lt 20; $i++) {
-        $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-        if (-not $task -or $task.State -ne "Running") { return }
-        Start-Sleep -Milliseconds 500
-    }
-    # Its files would stay locked, and only Task Scheduler can stop it from here.
-    throw "The node's start-at-boot task didn't stop within 10 seconds, so nothing was changed. Run this again."
-}
-
-function Get-OwnNode {
-    # Only this user's copy: another Windows user's node isn't ours to stop, and its path can't even be read here.
-    Get-Process -Name "PlexDbNode", "PlexDbNode-debug" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and $_.Path.StartsWith("$InstallDir\", [StringComparison]::OrdinalIgnoreCase) }
-}
 
 # This script may run from the program folder it deletes, and Windows can't delete a process's working folder.
 Set-Location $env:USERPROFILE
@@ -82,8 +37,7 @@ if ((Test-Path $TaskMarker) -or (Get-ScheduledTask -TaskName $TaskName -ErrorAct
     $elevated += "Unregister-ScheduledTask -TaskName $(ConvertTo-Literal $TaskName) -Confirm:`$false " +
         "-ErrorAction SilentlyContinue"
 }
-# Get-NetFirewallRule is "Access is denied" in a normal window; the firewall's COM object still lists the rules.
-if ((New-Object -ComObject HNetCfg.FwPolicy2).Rules | Where-Object { $_.Name -eq $RuleName }) {
+if (Test-FirewallRule) {
     $elevated += "Remove-NetFirewallRule -DisplayName $(ConvertTo-Literal $RuleName)"
 }
 

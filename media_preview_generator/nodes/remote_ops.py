@@ -379,7 +379,8 @@ def compute_fingerprint(
     """``markers.audio.fingerprint.compute_fingerprint`` on the node (its own chromaprint FFmpeg and time limit).
 
     Raises:
-        FingerprintError: ffmpeg failed, timed out or the job was cancelled (a ``FingerprintStalledError`` too).
+        FingerprintError: ffmpeg failed, timed out or the job was cancelled.
+        FingerprintStartError: The node couldn't start an ffmpeg (a ``FingerprintStalledError`` too).
     """
     import time
 
@@ -550,14 +551,10 @@ def read_opening(
 
 
 def _rows(raw: Sequence) -> tuple:
-    """Rule J rows back from JSON: ``(pts, box count, luma[, boxes])`` tuples, boxes as tuples of int tuples."""
-    rows = []
-    for row in raw:
-        fields: list[Any] = [float(row[0]), int(row[1]), float(row[2])]
-        if len(row) > 3:
-            fields.append(tuple(tuple(int(v) for v in box) for box in row[3]))
-        rows.append(tuple(fields))
-    return tuple(rows)
+    """Rule J rows back from JSON: ``(pts, box count, luma, boxes)`` tuples, boxes as tuples of int tuples."""
+    return tuple(
+        (float(row[0]), int(row[1]), float(row[2]), tuple(tuple(int(v) for v in box) for box in row[3])) for row in raw
+    )
 
 
 def credits_result(raw: dict) -> CreditsTextResult:

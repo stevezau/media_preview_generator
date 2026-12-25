@@ -146,6 +146,32 @@ class TestLogSwallowed:
         assert (message["function"], trace["function"]) == (caller, caller)
 
 
+class TestIsInside:
+    @pytest.mark.parametrize(
+        ("path", "folder", "inside"),
+        [
+            ("/plex", "/plex", True),
+            ("/plex/a/b", "/plex", True),
+            ("/plex", "/", True),
+            ("/plex2/a", "/plex", False),
+            ("/other", "/plex", False),
+            ("/media", "/media/tv", False),
+            ("plex/a", "/plex", False),
+        ],
+        ids=["itself", "below", "under-root", "same-prefix", "elsewhere", "parent", "relative"],
+    )
+    def test_whether_a_path_is_in_a_folder(self, path, folder, inside):
+        assert is_inside(path, folder) is inside
+
+    def test_neither_path_has_to_exist_or_be_resolved(self, tmp_path):
+        """The node compares a mapped path with a row's folder that isn't there."""
+        (tmp_path / "real").mkdir()
+        (tmp_path / "link").symlink_to(tmp_path / "real")
+
+        assert is_inside(str(tmp_path / "link" / "missing"), str(tmp_path / "link")) is True
+        assert is_inside(str(tmp_path / "link" / "missing"), str(tmp_path / "real")) is False
+
+
 class TestSanitizePath:
     """Test path sanitization."""
 
@@ -221,22 +247,6 @@ class TestSanitizePath:
         canonical = path_to_canonical_local(server_path, mappings)
         assert canonical == local_path
         assert sanitize_path(canonical) == expected
-
-
-class TestIsInside:
-    @pytest.mark.parametrize(
-        ("path", "folder", "inside"),
-        [
-            ("/media/tv/a.mkv", "/media/tv", True),
-            ("/media/tv", "/media/tv", True),
-            ("/media/tv-4k/a.mkv", "/media/tv", False),
-            ("/media", "/media/tv", False),
-            ("relative/a.mkv", "/media/tv", False),
-        ],
-        ids=["under", "the-folder", "name-prefix", "parent", "relative"],
-    )
-    def test_whether_a_path_lies_in_a_folder(self, path, folder, inside):
-        assert is_inside(path, folder) is inside
 
 
 class TestNodeHints:

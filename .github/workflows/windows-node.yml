@@ -126,7 +126,7 @@ jobs:
           if (Test-Path $package) { Remove-Item -Recurse -Force $package }
           New-Item -ItemType Directory $package | Out-Null
           Copy-Item -Recurse dist/PlexDbNode (Join-Path $package "PlexDbNode")
-          Copy-Item nodes/windows/install.ps1, nodes/windows/uninstall.ps1, nodes/windows/README.md $package
+          Copy-Item nodes/windows/install.ps1, nodes/windows/uninstall.ps1, nodes/windows/_common.ps1, nodes/windows/README.md $package
       - name: Install for this user, call it, log on again, uninstall
         shell: pwsh
         run: |
@@ -153,6 +153,21 @@ jobs:
           $ping = Invoke-RestMethod http://127.0.0.1:9495/v1/ping -Headers @{ Authorization = "Bearer $key" }
           if (-not $ping.ok) { throw "the installed node didn't answer /v1/ping" }
           "ok   the installed node answers /v1/ping"
+          # A key the node won't use is refused before anything changes.
+          $nodeJson = Join-Path $env:LOCALAPPDATA "MediaPreviewGenerator\node\node.json"
+          $before = Get-Content -Raw $nodeJson
+          $env:NODE_KEY = "short"
+          $refused = $false
+          try {
+            ./dist/PlexDbNode-windows/install.ps1 -Port 9495 -PlexConfigDir "$plex\"
+          } catch { $refused = $true }
+          $env:NODE_KEY = $key
+          $global:LASTEXITCODE = 0
+          if (-not $refused) { throw "install.ps1 took a 5 character NODE_KEY" }
+          if ((Get-Content -Raw $nodeJson) -cne $before) { throw "a refused NODE_KEY changed node.json" }
+          $ping = Invoke-RestMethod http://127.0.0.1:9495/v1/ping -Headers @{ Authorization = "Bearer $key" }
+          if (-not $ping.ok) { throw "a refused NODE_KEY stopped the running node" }
+          "ok   a short NODE_KEY is refused and the running node is left as it was"
           $info = Invoke-RestMethod http://127.0.0.1:9495/v1/info -Headers @{
             Authorization = "Bearer $key"; "X-MPG-Node-Protocol" = "1"
           }
@@ -276,6 +291,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: PlexDbNode-windows
-          # One folder: the zip holds install.ps1, uninstall.ps1, README.md and PlexDbNode\ side by side.
+          # One folder: the zip holds the install scripts, README.md and PlexDbNode\ side by side.
           path: dist/PlexDbNode-windows
           retention-days: 7

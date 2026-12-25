@@ -146,7 +146,7 @@ def _cannot_see_media():
 
 def _gpu_lost():
     h, node_id = _checked(_info(gpus=[GPU_OK]))
-    h.client().rescans = [{"gpus": [GPU_BAD]}]
+    h.client().rescans = [{"worker": {"gpus": [GPU_BAD], "gpu_error": None}}]
     h.registry.report_gpu_error(node_id, "cuda:0")
     assert wait_for(lambda: h.registry.view(node_id).state == reg.STATE_GPU_LOST)
     return h, node_id
@@ -270,9 +270,16 @@ def test_an_offline_node_that_stops_answering_another_way_keeps_its_dismissed_of
     assert notif.build_active_notifications([]) == []
 
 
-def test_the_node_card_kinds_are_the_alert_states_and_the_causes_with_a_card_of_their_own():
+def test_the_node_card_kinds_are_the_states_that_alert_and_the_causes_with_a_card_of_their_own():
     assert set(notif.NODE_CARD_KINDS) == {
-        *reg.ALERT_STATES,
+        reg.STATE_OFFLINE,
+        reg.STATE_UPDATE_NEEDED,
+        reg.STATE_KEY_REFUSED,
+        reg.STATE_ACCESS_PROBLEM,
+        reg.STATE_GPU_LOST,
+        reg.STATE_NO_FFMPEG,
+        reg.STATE_DUPLICATE,
+        reg.STATE_TEMP_PROBLEM,
         reg.OFFLINE_RESTARTING,
         reg.OFFLINE_RATE_LIMITED,
         reg.UPDATE_APP_BEHIND,

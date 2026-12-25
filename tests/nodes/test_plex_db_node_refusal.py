@@ -11,7 +11,6 @@ import json
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
-from xml.etree.ElementTree import Element
 
 import pytest
 import requests
@@ -46,7 +45,7 @@ from tests.loudness.test_plex_db import FIELDS
 from tests.markers.pipeline_helpers import _ctx
 from tests.markers.test_plex_db_publisher import _make_db, _mountinfo
 from tests.nodes.fake_answers import fake_answer
-from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app
+from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app, plex_server
 from tests.nodes.test_registry import Harness, _info, _record
 
 NODE = {
@@ -154,10 +153,7 @@ def test_loudness(node, tmp_path, monkeypatch, enabled, refused):
     sent = MagicMock(side_effect=AssertionError("nothing may be sent"))
     monkeypatch.setattr("requests.Session.post", sent)
     monkeypatch.setattr("requests.Session.get", sent)
-    server = MagicMock()
-    server.connect.return_value.query.return_value = Element(
-        "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
-    )
+    server = plex_server()
     cfg = _cfg(tmp_path)
     db = create_loudness_db(cfg, server)
     assert isinstance(db, RemoteLoudnessDb)
@@ -217,10 +213,7 @@ class TestLoudnessWithoutANode:
 
         node(enabled=True)
         get_settings_manager().set("nodes", [])
-        server = MagicMock()
-        server.connect.return_value.query.return_value = Element(
-            "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
-        )
+        server = plex_server()
         report = loudness_capability(server, _cfg(tmp_path))
         assert report.state is Capability.AGENT_UNAVAILABLE
         assert report.message.startswith("This server has no Plex database node on the Nodes page.")
@@ -258,10 +251,7 @@ class TestTurnedOffAfterTheDatabaseWasOpened:
 
     def test_loudness(self, node, nothing_sent, tmp_path):
         node(enabled=True)
-        server = MagicMock()
-        server.connect.return_value.query.return_value = Element(
-            "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
-        )
+        server = plex_server()
         db = create_loudness_db(_cfg(tmp_path), server)
         node(enabled=False)
         with pytest.raises(PublishError) as caught:
@@ -376,14 +366,6 @@ class TestServerRepointedAfterTheDatabaseWasOpened:
 
         return load_server(get_settings_manager().get("media_servers")[0]["markers"], "plex")
 
-    @staticmethod
-    def _loudness_server() -> MagicMock:
-        server = MagicMock()
-        server.connect.return_value.query.return_value = Element(
-            "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
-        )
-        return server
-
     @pytest.mark.parametrize("agent", CHOICES)
     def test_markers(self, repoint, tmp_path, agent):
         from media_preview_generator.markers.publishers.factory import publisher_for
@@ -431,7 +413,7 @@ class TestServerRepointedAfterTheDatabaseWasOpened:
         monkeypatch.setattr("requests.Session.post", sent)
         monkeypatch.setattr("requests.Session.get", sent)
         registry = MagicMock()
-        registry.get.return_value = self._loudness_server()
+        registry.get.return_value = plex_server()
         db, _why = LoudnessContext(registry=registry, ffmpeg="ffmpeg").db(_cfg(tmp_path))
         assert sent.call_args.args[0].startswith(NODE["url"])
         before = sent.call_count

@@ -51,7 +51,7 @@ def _closest_first(names: list[str], node_path: str) -> list[str]:
     def key(name: str) -> str:
         return unicodedata.normalize("NFD", name).casefold()
 
-    wanted = {key(part) for part in node_path.replace("\\", "/").split("/") if part}
+    wanted = {key(part) for part in node_path.split("/") if part}
     return sorted(names, key=lambda name: (key(name) not in wanted, name))[:NEARBY_MAX_NAMES]
 
 
@@ -80,7 +80,7 @@ def resolve(app_path: str, size: int | None, mtime_ns: int | None, mappings: lis
     Raises:
         NotVisible: Unmapped, outside the mapped roots, missing, a different file, or unreadable.
     """
-    mapped = map_app_path(app_path, mappings, node_sep=os.sep)
+    mapped = map_app_path(app_path, mappings)
     if mapped is None:
         raise NotVisible(NOT_VISIBLE_UNMAPPED, f"No path mapping covers {app_path}")
     real = os.path.realpath(mapped)

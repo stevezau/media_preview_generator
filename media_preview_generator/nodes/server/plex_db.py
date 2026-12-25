@@ -40,7 +40,6 @@ import json
 import math
 import os
 import re
-import secrets
 import sqlite3
 import tempfile
 import threading
@@ -77,6 +76,7 @@ from ...markers.publishers.plex_db import (
     plex_machine_identifier,
     publish_error_from_sqlite,
 )
+from ...utils import is_docker_environment
 from ...voice import plex_db as voice_db
 from ...voice.guard import VoicePlexDb
 from ..protocol import (
@@ -86,12 +86,11 @@ from ..protocol import (
     KIND_REQUEST,
     KIND_WRONG_NODE,
     NODE_UID_HEADER,
-    sendable_key,
     whole_number,
 )
 from . import winplatform
-from .app import SERVER_THREADS
-from .identity import WrongKeyLimit, wrong_key_limit
+from .app import MAX_REQUEST_BODY_BYTES, SERVER_THREADS
+from .identity import WrongKeyLimit, check_key, key_accepted, wrong_key_limit
 
 # This build's version. The app refuses a node older than its ``plex_remote.MIN_AGENT_VERSION`` and says both
 # numbers, so an image left behind on the Plex host is a message, never a wrong write.
@@ -109,8 +108,6 @@ CAPABILITIES = [
     REMOVE_OWN_CAPABILITY,
     voice_db.VOICE_CAPABILITY,
 ]
-# A request body is a marker set and one item's parts: kilobytes. Anything larger is refused before it is parsed.
-MAX_BODY_BYTES = 2 * 1024 * 1024
 # The longest any one request may make this process wait for the database locks, whatever the caller asks for.
 MAX_DEADLINE_S = 120.0
 # The longest one read-back request keeps reading before answering with what it has.
@@ -121,8 +118,10 @@ LOUDNESS_MAX_PATHS = 64
 MAX_PATH_CHARS = 32768
 LOUDNESS_OPERATIONS = frozenset({"file_checks", "check", "streams", "snapshot", "write", "mark"})
 VOICE_OPERATIONS = ("file_checks", "check", "parts", "blob_ids", "write")
-# A speech map is one bit per second of audio, a few kilobytes; Plex's own are no larger than this by a wide margin.
-VOICE_MAX_BLOB_BYTES = 1024 * 1024
+# A speech map is one bit per second of audio, a few kilobytes. This holds the longest one voice.blob decodes, and as
+# base64 it fits in a request (app.MAX_REQUEST_BODY_BYTES) with room for the rest of the body.
+VOICE_MAX_BLOB_BYTES = 320 * 1024
+_VOICE_TOO_BIG = f"blob_b64 must be base64 text of at most {VOICE_MAX_BLOB_BYTES // 1024} KiB"
 # Each request here can wait minutes for Plex's database on one of the server's threads (a nightly Optimize or a big
 # scan holds its write lock), so at most half the threads run them. A request that finds them all taken waits for one
 # only while the longest-running has run under SLOT_WAIT_S (a burst of quick ones); past that they are stuck on the
@@ -143,8 +142,7 @@ ROWS_KEEPALIVE_S = 1.0
 _TIME_LIMITS_S = {"deadline_s": MAX_DEADLINE_S, "budget_s": MAX_BUDGET_S, "timeout_s": MAX_DEADLINE_S}
 
 _ON_WINDOWS = winplatform.IS_WINDOWS
-# How undo_record_problem tells it runs in a container.
-_CONTAINER_MARKERS = ("/.dockerenv", "/run/.containerenv")
+# How undo_record_problem tells a container's image layers from the machine's own disk.
 _IMAGE_ROOT_FS = frozenset({"overlay", "fuse.fuse-overlayfs"})
 # Filesystems in memory: gone at every restart of the container (or the machine).
 _MEMORY_FS = frozenset({"tmpfs", "ramfs"})
@@ -172,9 +170,9 @@ def machine_identifier(config_dir: str) -> str:
 
 
 def _in_container(root_fs: str | None) -> bool:
-    # Docker and Podman leave a marker file; an overlay root is some other runtime's image layers. An LXC container
-    # has neither, and keeps its root across updates.
-    return root_fs in _IMAGE_ROOT_FS or any(os.path.exists(marker) for marker in _CONTAINER_MARKERS)
+    # An overlay root is image layers whatever runs them. An LXC container has neither that nor anything
+    # is_docker_environment reads, and keeps its root across updates.
+    return root_fs in _IMAGE_ROOT_FS or is_docker_environment()
 
 
 def undo_record_problem(*, mountinfo_path: str = PROC_MOUNTINFO) -> str:
@@ -577,13 +575,13 @@ def _voice_args(operation: str, body: dict) -> dict[str, Any]:
         raw = body.get("blob_b64")
         # Four characters carry three bytes: refuse an oversize text before decoding it.
         if not isinstance(raw, str) or len(raw) > 4 * ((VOICE_MAX_BLOB_BYTES + 2) // 3):
-            raise ValueError("blob_b64 must be base64 text of at most 1 MiB")
+            raise ValueError(_VOICE_TOO_BIG)
         try:
             blob = base64.b64decode(raw, validate=True)
         except (binascii.Error, ValueError) as exc:
             raise ValueError("blob_b64 isn't valid base64") from exc
         if not blob or len(blob) > VOICE_MAX_BLOB_BYTES:
-            raise ValueError("blob_b64 must be base64 text of at most 1 MiB")
+            raise ValueError(_VOICE_TOO_BIG)
         args["blob"] = blob
         replace_own = body.get("replace_own")
         if replace_own is not None and not isinstance(replace_own, str):
@@ -601,14 +599,7 @@ def _check_key(key: str) -> bytes:
             "The Plex database role was started without a key. Start it through the node server, which uses NODE_KEY "
             "(or AGENT_TOKEN) or generates a key and prints it once, then paste that key into the app."
         )
-    # The app refuses to store a key outside printable ASCII without spaces (``nodes.protocol.sendable_key``), so
-    # such a key could never match one the app sends: every request would be refused with a 401 that looks like a
-    # typo on the app's side. Said here once, at start, instead.
-    if not sendable_key(shared_key):
-        raise SystemExit(
-            "The shared key must be printable ASCII with no spaces: the app can't send a key with any other character."
-        )
-    return shared_key.encode("utf-8", "surrogateescape")
+    return check_key(shared_key, "The shared key").encode("utf-8", "surrogateescape")
 
 
 @dataclass
@@ -628,17 +619,6 @@ class PlexDbRole:
 def _add_guard(bp: Blueprint, role: PlexDbRole) -> None:
     """What every route checks first, and the slot a request holds until it is answered."""
 
-    def authorised(caller: str) -> bool:
-        header = request.headers.get("Authorization", "")
-        offered = header[7:].strip() if header.startswith("Bearer ") else ""
-        # compare_digest: the same constant-time check the app's own API does for its token (web/auth.py). The
-        # BYTES, not the str: werkzeug decodes headers as latin-1, and compare_digest raises TypeError on a str
-        # holding anything above U+007F -- a key with one non-ASCII byte would 500 on the auth path, not 401.
-        ok = bool(offered) and secrets.compare_digest(offered.encode("utf-8", "surrogateescape"), role.shared_key)
-        if not ok:
-            role.wrong_keys.note_wrong(caller)
-        return ok
-
     def speaks_our_protocol() -> bool:
         return whole_number(request.headers.get(plex_remote.PROTOCOL_HEADER, "")) in PROTOCOLS
 
@@ -649,7 +629,7 @@ def _add_guard(bp: Blueprint, role: PlexDbRole) -> None:
         if wait_s:
             error = {"kind": KIND_RATE_LIMITED}
             return jsonify({"ok": False, "agent": agent_block(), "error": error}), 429, {"Retry-After": str(wait_s)}
-        if not authorised(caller):
+        if not key_accepted(request.headers.get("Authorization", ""), role.shared_key, role.wrong_keys, caller):
             # No detail: an unauthenticated caller learns nothing about this Plex.
             return jsonify({"ok": False, "agent": agent_block(), "error": {"kind": KIND_AUTH}}), 401
         # /v1/ping is exempt from the protocol check on purpose: when the two sides disagree about the protocol,
@@ -688,10 +668,10 @@ def _add_guard(bp: Blueprint, role: PlexDbRole) -> None:
             message = "This node isn't the one the app saved at this address: it has another id."
             error = {"kind": KIND_WRONG_NODE, "message": message}
             return jsonify({"ok": False, "agent": agent_block(), "error": error}), 409
-        # The node app's own body limit is its business; these routes keep the old helper's, before anything is parsed.
-        if (request.content_length or 0) > MAX_BODY_BYTES:
+        # The node app's limit, kept here too for a role registered on another app: before anything is parsed.
+        if (request.content_length or 0) > MAX_REQUEST_BODY_BYTES:
             abort(413)
-        request.max_content_length = MAX_BODY_BYTES
+        request.max_content_length = MAX_REQUEST_BODY_BYTES
         try:
             body = request.get_json(silent=True) if request.method == "POST" else {}
         except RecursionError:  # silent=True only covers ValueError; a deeply nested body raises this instead

@@ -121,7 +121,7 @@ class FingerprintError(Exception):
     try it again sooner."""
 
 
-class _NoDecoderError(FingerprintError):
+class NoAudioDecoderError(FingerprintError):
     """ffmpeg has no decoder for the audio stream it read; another stream of the file may have one."""
 
 
@@ -365,7 +365,7 @@ def compute_fingerprint(
 
     try:
         return run(None)
-    except _NoDecoderError as exc:
+    except NoAudioDecoderError as exc:
         picked_error = exc
     # The audio stream ffmpeg picks itself can be one it has no decoder for (AV3A ahead of an EAC3 in some web
     # releases). Every audio stream is tried in ffmpeg's own order until one decodes; the one that just failed, listed
@@ -386,7 +386,7 @@ def compute_fingerprint(
         before_the_next_run()
         try:
             points = run(stream.index)
-        except _NoDecoderError:
+        except NoAudioDecoderError:
             continue
         logger.info(
             "{}: ffmpeg can't decode the audio track it picks itself; fingerprinted track {} ({}) instead",
@@ -416,7 +416,7 @@ def _run_fingerprint(
     call's ``deadline`` on ``freeze``'s clock (``timeout_s`` from its start).
 
     Raises:
-        _NoDecoderError: ffmpeg has no decoder for the audio stream it read.
+        NoAudioDecoderError: ffmpeg has no decoder for the audio stream it read.
         FingerprintError: ffmpeg failed otherwise, timed out or the job was cancelled.
         FingerprintStartError: This machine couldn't start ffmpeg or open its progress pipe.
         FingerprintStalledError: A pause before the start outlasted a mount stall.
@@ -483,7 +483,7 @@ def _run_fingerprint(
         if any(hint in text for hint in _NO_AUDIO_HINTS):
             return np.zeros(0, dtype="<u4")
         if any(hint in text for hint in NO_DECODER_HINTS):
-            raise _NoDecoderError(f"ffmpeg exited {proc.returncode} fingerprinting {name}: {text.strip()[-200:]}")
+            raise NoAudioDecoderError(f"ffmpeg exited {proc.returncode} fingerprinting {name}: {text.strip()[-200:]}")
         raise FingerprintError(f"ffmpeg exited {proc.returncode} fingerprinting {name}: {text.strip()[-200:]}")
     usable = len(out) - len(out) % 4
     return np.frombuffer(out[:usable], dtype="<u4").copy()

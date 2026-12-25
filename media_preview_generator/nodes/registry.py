@@ -71,18 +71,6 @@ ACCESS_EMPTY = "empty"
 # This app can't open its folder, or can't read it in time, so the node was never asked.
 ACCESS_SKIPPED = "skipped"
 
-# States that raise a bell notification (``web.notifications``).
-ALERT_STATES = (
-    STATE_OFFLINE,
-    STATE_UPDATE_NEEDED,
-    STATE_KEY_REFUSED,
-    STATE_ACCESS_PROBLEM,
-    STATE_GPU_LOST,
-    STATE_NO_FFMPEG,
-    STATE_DUPLICATE,
-    STATE_TEMP_PROBLEM,
-)
-
 HEALTH_INTERVAL_S = 30.0
 # Delay before the next check after the 1st, 2nd, 3rd and later offline checks in a row.
 OFFLINE_BACKOFF_S = (30.0, 60.0, 120.0, 300.0)
@@ -289,7 +277,8 @@ class _Live:
     reported_at_check: int = 0
 
 
-def _app_version() -> str:
+def app_version() -> str:
+    """This app's version."""
     from .. import __version__
 
     return str(__version__)
@@ -309,11 +298,16 @@ def _default_nodes() -> list[dict]:
     return get_settings_manager().nodes
 
 
+def make_client(url: str, key: str) -> NodeClient:
+    """A client for the node at ``url``."""
+    return NodeClient(NodeAddress(url, key))
+
+
 def _default_client(record: dict) -> NodeClient:
-    return NodeClient(NodeAddress(str(record.get("url") or ""), str(record.get("key") or "")))
+    return make_client(str(record.get("url") or ""), str(record.get("key") or ""))
 
 
-def _default_legacy_ping(url: str, key: str) -> tuple[str, str]:
+def legacy_ping(url: str, key: str) -> tuple[str, str]:
     """Ask an address the Plex helper's own ``/v1/ping``; answers ``(agent state, agent version)``."""
     from ..markers.publishers.base import PublishError
     from ..markers.publishers.plex_remote import AgentClient
@@ -546,11 +540,9 @@ def _node_answer(raw: object) -> Any:
 
 
 def _gpus_in(answer: object) -> tuple[dict, ...]:
-    """The GPU list in an ``/v1/info`` or ``/v1/gpus/rescan`` answer (``worker.gpus``, or a bare ``gpus``)."""
+    """The GPU list (``worker.gpus``) in an ``/v1/info`` or ``/v1/gpus/rescan`` answer."""
     if not isinstance(answer, dict):
         return ()
-    if isinstance(answer.get("gpus"), list):
-        return _clean_gpus(answer["gpus"])
     worker = answer.get("worker")
     return _clean_gpus(worker.get("gpus")) if isinstance(worker, dict) else ()
 
@@ -612,12 +604,12 @@ class NodeRegistry:
         revision_provider: Callable[[], object] = _default_revision,
         nodes_provider: Callable[[], list[dict]] = _default_nodes,
         client_factory: Callable[[dict], NodeClient] = _default_client,
-        legacy_ping: Callable[[str, str], tuple[str, str]] = _default_legacy_ping,
+        legacy_ping: Callable[[str, str], tuple[str, str]] = legacy_ping,
         record_uid: Callable[[str, str, str], None] = _default_record_uid,
         quick_access: Callable[[NodeClient, list[PathMapping], list[str]], bool] = _default_quick_access,
         library_names: Callable[[list[str]], list[str]] = _default_library_names,
         served_plex_ids: Callable[[str], list[str]] = _default_served_plex_ids,
-        app_version: Callable[[], str] = _app_version,
+        app_version: Callable[[], str] = app_version,
         app_build: Callable[[], str] = protocol.build_sha,
         attempt_gap_s: float = ATTEMPT_GAP_S,
         clock: Callable[[], float] = time.monotonic,
@@ -923,7 +915,7 @@ class NodeRegistry:
         with self._lock:
             if node_id not in self._nodes:
                 return
-        self._submit(self._gpu_check, node_id, device)
+        self._submit(self._background_gpu_check, node_id, device)
 
     def record_access_result(
         self, node_id: str, result: dict, *, tested_mappings: list[dict], tested_url: str | None = None
@@ -1090,7 +1082,7 @@ class NodeRegistry:
         for node_id in due_checks:
             self._submit(self._run_check, node_id, False, True)
         for node_id in due_gpus:
-            self._submit(self._gpu_check, node_id, None)
+            self._submit(self._background_gpu_check, node_id, None)
 
     # ------------------------------------------------------------------ settings
 
@@ -1693,7 +1685,7 @@ class NodeRegistry:
             return _Outcome(
                 STATE_NO_FFMPEG,
                 f"{name} can't find FFmpeg, so every file sent to it would fail. Install FFmpeg on that machine "
-                "(or put it on its PATH), then restart the node.",
+                "(or put it on its PATH).",
                 **outcome,
             )
         # The node answers a path with no version when the FFmpeg it found won't run (wrong architecture, a missing
@@ -1702,7 +1694,7 @@ class NodeRegistry:
             return _Outcome(
                 STATE_NO_FFMPEG,
                 f"{name} found FFmpeg at {ffmpeg.get('path')}, but it doesn't run, so every file sent to it would "
-                "fail. Reinstall FFmpeg on that machine, then restart the node.",
+                "fail. Reinstall FFmpeg on that machine.",
                 **outcome,
             )
         temp = worker.get("temp") if isinstance(worker, dict) else None
@@ -1748,13 +1740,7 @@ class NodeRegistry:
     def _probe_legacy(self, record: dict) -> _Outcome:
         """A node that doesn't know ``/v1/info``: an old Plex helper keeps working as a Plex database node, unless an id
         was saved for the node (``no_id_reason``)."""
-        from ..markers.publishers.plex_remote import (
-            AGENT_CONNECTED,
-            AGENT_INCOMPATIBLE,
-            AGENT_REJECTED,
-            MIN_AGENT_VERSION,
-            agent_too_old,
-        )
+        from ..markers.publishers.plex_remote import AGENT_CONNECTED, AGENT_REJECTED
 
         name = str(record.get("name") or "The node")
         state, version = self._legacy_ping(str(record.get("url") or ""), str(record.get("key") or ""))
@@ -1767,20 +1753,6 @@ class NodeRegistry:
             return _Outcome(STATE_READY, **legacy)
         if state == AGENT_REJECTED:
             return _Outcome(STATE_KEY_REFUSED, f"{name} refused the key. Set the same key on both sides.", **legacy)
-        if state == AGENT_INCOMPATIBLE:
-            if agent_too_old(version):
-                reason = (
-                    f"{name} is a Plex database node, version {version}; this app needs {MIN_AGENT_VERSION} or "
-                    "newer. Update it."
-                )
-            else:
-                return _Outcome(
-                    STATE_UPDATE_NEEDED,
-                    f"{name} speaks a newer protocol than this app. Update this app to match it.",
-                    cause=UPDATE_APP_BEHIND,
-                    **legacy,
-                )
-            return _Outcome(STATE_UPDATE_NEEDED, reason, **legacy)
         return _Outcome(
             STATE_OFFLINE,
             "Something answered at this address, but not as a node this app can use. Check the address.",
@@ -1795,8 +1767,12 @@ class NodeRegistry:
             unseen = sorted({path for _, path in live.not_visible})
         try:
             passed = self._quick_access(client, mappings, unseen)
-        except Exception as exc:
+        except NodeError as exc:
             logger.debug("Quick access check on node {} failed: {}", node_id, exc)
+            return
+        except Exception:
+            # Not the node's answer: a fault here would keep it paused for good.
+            logger.opt(exception=True).warning("The quick access check on node {} failed", node_id)
             return
         if not passed:
             return
@@ -1809,6 +1785,16 @@ class NodeRegistry:
             live.not_visible.clear()
             self._touch()
         logger.info("Node {} can see your media again; its workers resume", live.record.get("name") or node_id)
+
+    def _background_gpu_check(self, node_id: str, device: str | None) -> None:
+        """:meth:`_gpu_check` for the health loop and job reports, where nobody reads what it raises."""
+        try:
+            self._gpu_check(node_id, device)
+        except Exception:
+            with self._lock:
+                live = self._nodes.get(node_id)
+                name = live.record.get("name") if live else None
+            logger.exception("The GPU check of node {} failed", name or node_id)
 
     def _gpu_check(self, node_id: str, device: str | None, raise_unreachable: bool = False) -> None:
         with self._lock:

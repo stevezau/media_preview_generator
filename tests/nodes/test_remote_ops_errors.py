@@ -110,7 +110,12 @@ VOICE_ERRORS = (
     voice.VoiceTimeout,
     voice.VoiceStalled,
 )
-FINGERPRINT_ERRORS = (fingerprint.FingerprintError, fingerprint.FingerprintStalledError, fingerprint._NoDecoderError)
+FINGERPRINT_ERRORS = (
+    fingerprint.FingerprintError,
+    fingerprint.FingerprintStartError,
+    fingerprint.FingerprintStalledError,
+    fingerprint.NoAudioDecoderError,
+)
 FRAME_ERRORS = (
     frames.FrameDecodeError,
     frames.ReadStalledError,

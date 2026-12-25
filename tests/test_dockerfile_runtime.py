@@ -137,6 +137,15 @@ def test_the_main_images_healthcheck_follows_the_same_mode_rule(monkeypatch, mod
     assert _url(MAIN, MODE=mode) == expected
 
 
+@pytest.mark.parametrize("dockerfile", [MAIN, PLEX_DB], ids=["main", "plex-db"])
+def test_the_image_says_it_is_a_container(dockerfile):
+    # utils.is_docker_environment reads it where an engine leaves no marker file.
+    instructions = _instructions(dockerfile)
+    last_from = max(i for i, line in enumerate(instructions) if line.startswith("FROM "))
+    env = [pair for line in instructions[last_from:] if line.startswith("ENV ") for pair in shlex.split(line)[1:]]
+    assert "DOCKER_CONTAINER=true" in env
+
+
 def test_the_main_image_exposes_only_the_web_ui_port():
     # nginx-proxy given only VIRTUAL_HOST routes to a container's one exposed port; with two it picks 80 (502).
     exposed = [line.split()[1:] for line in _instructions(MAIN) if line.startswith("EXPOSE ")]

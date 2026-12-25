@@ -215,23 +215,6 @@ def resolve_plex_credentials(url: str | None, token: str | None, settings) -> tu
     return url, token
 
 
-def _is_within_base(base_path: str, candidate_path: str) -> bool:
-    """Return True if candidate_path is inside (or equal to) base_path.
-
-    Both paths are resolved via os.path.realpath before comparison.
-    Uses a trailing-separator check to avoid prefix collisions
-    (e.g. /plex2 should not match /plex).
-    """
-    base_real = os.path.realpath(base_path)
-    candidate_real = os.path.realpath(candidate_path)
-    if base_real == candidate_real:
-        return True
-    if base_real == os.sep:
-        return True
-    base_with_sep = base_real if base_real.endswith(os.sep) else base_real + os.sep
-    return candidate_real.startswith(base_with_sep)
-
-
 def _safe_resolve_within(user_path: str, allowed_root: str) -> str | None:
     """Resolve a user-provided path and verify it stays within *allowed_root*.
 

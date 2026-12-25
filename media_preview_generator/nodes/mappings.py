@@ -20,7 +20,7 @@ from loguru import logger
 
 from ..utils import VIDEO_EXTENSIONS
 from .client import NodeClient, NodeError
-from .protocol import NOT_VISIBLE_MISSING, PathMapping, map_app_path
+from .protocol import NOT_VISIBLE_MISSING, PathMapping, app_folder, covering_row, map_app_path
 from .settings import MAX_MAPPINGS
 
 SAMPLES_PER_ROOT = 3
@@ -214,10 +214,10 @@ def _rows_inside(app_root: str, mappings: list[PathMapping]) -> list[str]:
 
     The node runs those folders' files (a file is matched by its own path), so they are the ones to test.
     """
-    if _covering_row(app_root, mappings):
+    if covering_row(app_root, mappings):
         return []
     base = app_root.rstrip("/") + "/"
-    return sorted({row.app_prefix.rstrip("/") for row in mappings if row.app_prefix.rstrip("/").startswith(base)})
+    return sorted({app_folder(row) for row in mappings if app_folder(row).startswith(base)})
 
 
 def _inner_row_problem(folder: str, sampling: _Sampling) -> str | None:
@@ -244,35 +244,17 @@ def _interleave(lists: list[list[dict]], limit: int) -> list[dict]:
     return list(picked.values())
 
 
-def _covering_row(app_root: str, mappings: list[PathMapping]) -> PathMapping | None:
-    best: PathMapping | None = None
-    for row in mappings:
-        prefix = row.app_prefix.rstrip("/") or "/"
-        covers = app_root == prefix or app_root.startswith(prefix.rstrip("/") + "/")
-        if covers and (best is None or len(prefix) > len(best.app_prefix.rstrip("/"))):
-            best = row
-    return best
-
-
-def _node_sep(path: str) -> str:
-    return "\\" if "\\" in path or (len(path) >= 2 and path[1] == ":") else "/"
-
-
 def _join(folder: str, name: str) -> str:
-    sep = _node_sep(folder)
-    return folder if not name else (folder if folder.endswith(sep) else folder + sep) + name
+    return folder if not name else (folder if folder.endswith("/") else folder + "/") + name
 
 
 def _parent(path: str, levels: int) -> str:
-    sep = _node_sep(path)
     for _ in range(levels):
-        trimmed = path.rstrip(sep)
-        cut = trimmed.rfind(sep)
+        trimmed = path.rstrip("/")
+        cut = trimmed.rfind("/")
         if cut <= 0:
             return trimmed[: cut + 1] if cut == 0 else trimmed
         path = trimmed[:cut]
-        if len(path) == 2 and path[1] == ":":
-            path += sep
     return path
 
 
@@ -293,16 +275,8 @@ def _closest_name(wanted: str, names: list) -> str | None:
 
 
 def _same_node_path(a: str, b: str) -> bool:
-    """Whether two node paths name one folder (Windows ignores case)."""
-    sep = _node_sep(a)
-    a, b = a.rstrip("/\\") or a, b.rstrip("/\\") or b
-    return a.casefold() == b.casefold() if sep == "\\" else a == b
-
-
-def _node_root(app_root: str, mappings: list[PathMapping]) -> str | None:
-    """Where the rows put ``app_root`` on the node."""
-    row = _covering_row(app_root, mappings)
-    return None if row is None else map_app_path(app_root, mappings, node_sep=_node_sep(row.node_prefix))
+    """Whether two node paths name one folder."""
+    return (a.rstrip("/") or a) == (b.rstrip("/") or b)
 
 
 def suggest_row(
@@ -313,7 +287,7 @@ def suggest_row(
     When a listing on the node holds a folder named like the app root's last component (ignoring case and Unicode
     form), that folder is where the node sees the root, so the row's ``node_prefix`` moves to match. The moved row
     must then put ``app_root`` exactly on that folder: when the root sits below the row's folder, the folders between
-    keep the app's names (and their case, except on Windows), or the row would point the library somewhere else.
+    keep the app's names (and their case), or the row would point the library somewhere else.
 
     Args:
         app_root: The library folder as this app sees it.
@@ -324,10 +298,10 @@ def suggest_row(
     Returns:
         ``{"from", "to"}`` (the row's current and suggested ``node_prefix``), or None.
     """
-    row = _covering_row(app_root, mappings)
+    row = covering_row(app_root, mappings)
     if row is None or not isinstance(nearby, dict):
         return None
-    prefix = row.app_prefix.rstrip("/") or "/"
+    prefix = app_folder(row)
     rest = [part for part in app_root[len(prefix) :].split("/") if part]
     last = rest[-1] if rest else app_root.rstrip("/").rsplit("/", 1)[-1]
     if not last:
@@ -348,15 +322,14 @@ def suggest_row(
             mapped = _join(mapped, part)
         if not _same_node_path(mapped, seen_root):
             continue
-        if new_prefix.rstrip("/\\") != row.node_prefix.rstrip("/\\"):
+        if new_prefix.rstrip("/") != row.node_prefix.rstrip("/"):
             return {"from": row.node_prefix, "to": new_prefix}
     return None
 
 
 def _under(path: str, folder: str) -> bool:
-    sep = _node_sep(folder)
-    base = folder.rstrip(sep)
-    return path == base or path.startswith(base + sep)
+    base = folder.rstrip("/")
+    return path == base or path.startswith(base + "/")
 
 
 def _nearby_for(rows: list[dict], nearby: dict) -> dict[str, list]:
@@ -387,8 +360,8 @@ def _suggest_for(
     lacks this library's folder.
     """
     app_root = library["app_root"]
-    row = _covering_row(app_root, mappings)
-    passed_rows = {id(_covering_row(lib["app_root"], mappings)) for lib in libraries if lib["ok"]}
+    row = covering_row(app_root, mappings)
+    passed_rows = {id(covering_row(lib["app_root"], mappings)) for lib in libraries if lib["ok"]}
     if row is not None and id(row) in passed_rows:
         if all(f["kind"] == NOT_VISIBLE_MISSING for f in library["files"] if not f["ok"]):
             return None, (
@@ -399,7 +372,7 @@ def _suggest_for(
     taken = {
         node_root
         for lib in libraries
-        if lib["app_root"] != app_root and (node_root := _node_root(lib["app_root"], mappings)) is not None
+        if lib["app_root"] != app_root and (node_root := map_app_path(lib["app_root"], mappings)) is not None
     }
     return suggest_row(app_root, mappings, library["nearby"], taken=taken), None
 
@@ -453,7 +426,7 @@ def run_test_access(
         )
 
     def covered(root: LibraryRoot) -> bool:
-        return root in inside or _covering_row(root.app_root, mappings) is not None
+        return root in inside or covering_row(root.app_root, mappings) is not None
 
     # A copy: a thread that timed out may still be adding to its list.
     samples = {root: list(samplings[root].found) for root in roots}
@@ -556,7 +529,7 @@ def quick_access_check(client: NodeClient, mappings: list[PathMapping], servers:
     """
     roots = library_roots(servers)
     inner = list(dict.fromkeys(folder for root in roots for folder in _rows_inside(root.app_root, mappings)))
-    whole = [root.app_root for root in roots if _covering_row(root.app_root, mappings)]
+    whole = [root.app_root for root in roots if covering_row(root.app_root, mappings)]
     folders = list(dict.fromkeys(whole + inner))
     samplings = _sample_folders(folders, SAMPLE_BUDGET_S, limit=1)
     by_folder = dict(zip(folders, samplings, strict=True))

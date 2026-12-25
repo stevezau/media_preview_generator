@@ -8,9 +8,9 @@ file on a real Windows machine too.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -29,7 +29,7 @@ from media_preview_generator.nodes.server import winplatform
 from media_preview_generator.servers.ownership import apply_inverse_path_mappings
 from tests.loudness.test_plex_db import BEFORE, FIELDS, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
 from tests.markers.test_plex_db_publisher import _mountinfo
-from tests.nodes.plex_db_harness import AUTH, FlaskSession, node_app
+from tests.nodes.plex_db_harness import AUTH, FlaskSession, entry_point, node_app
 from tests.nodes.test_plex_db_loudness import _extra, _remote
 from tests.nodes.test_plex_db_role import _publisher_through
 
@@ -198,15 +198,6 @@ class TestLibraryHealthReadsOnlyALocalDrive:
         assert response.status_code == 200
 
 
-def _entry_point():
-    spec = importlib.util.spec_from_file_location(
-        "plex_db_node", REPO_ROOT / "nodes" / "standalone" / "plex_db_node.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 @pytest.mark.usefixtures("clean_node_env")  # main() assigns to os.environ
 class TestTheWindowsEntryPoint:
     @pytest.fixture
@@ -237,7 +228,7 @@ class TestTheWindowsEntryPoint:
         monkeypatch.setattr(waitress, "create_server", create_server)
         monkeypatch.setattr(node_app_module, "create_node_app", create_node_app)
         monkeypatch.setattr(plex_db_role, "_ON_WINDOWS", True)
-        entry = _entry_point()
+        entry = entry_point()
         monkeypatch.setattr(entry, "_log_to", lambda d: os.path.join(d, "node.log"))
         node_dir = tmp_path / "LocalAppData" / "MediaPreviewGenerator" / "node"
         plex_dir = tmp_path / "Plex Media Server"
@@ -287,7 +278,7 @@ class TestTheWindowsEntryPoint:
         monkeypatch.setattr(waitress, "create_server", create_server)
         monkeypatch.setattr(node_app_module, "create_node_app", lambda **kwargs: object())
         monkeypatch.setattr(plex_db_role, "_ON_WINDOWS", True)
-        entry = _entry_point()
+        entry = entry_point()
         monkeypatch.setattr(entry, "_log_to", lambda d: os.path.join(d, "node.log"))
         plex_dir = tmp_path / "Plex Media Server"
         plex_dir.mkdir()
@@ -313,7 +304,7 @@ class TestTheWindowsEntryPoint:
         assert "CONFIG_DIR" in plex_db_role.undo_record_problem()
 
     def test_log_sinks_never_print_a_tracebacks_variables(self, tmp_path, monkeypatch):
-        entry = _entry_point()
+        entry = entry_point()
         sinks: list[dict] = []
         monkeypatch.setattr(entry.logger, "remove", lambda *_a: None)
         monkeypatch.setattr(entry.logger, "add", lambda _sink, **kwargs: sinks.append(kwargs))
@@ -336,7 +327,7 @@ class TestTheWindowsEntryPoint:
             (node_dir / "node.json").write_text(
                 json.dumps({"id": "a" * 32, "key": secrets.token_hex(24), "announced": False})
             )
-        entry = _entry_point()
+        entry = entry_point()
         assert entry.CONSOLE_ONLY == nodelog.SECRET_EXTRA
         monkeypatch.setattr(entry.logging, "basicConfig", lambda **_kw: None)
         # _log_to drops every sink first: keep the process's own, and take away only the ones it adds.
@@ -365,7 +356,7 @@ class TestTheWindowsEntryPoint:
         calls: list[list[str]] = []
         monkeypatch.setattr(undo, "main", lambda argv: calls.append(argv) or 0)
         monkeypatch.delenv("CONFIG_DIR", raising=False)
-        entry = _entry_point()
+        entry = entry_point()
         argv = ["--config-dir", str(node_dir), "--plex-config-dir", str(plex_dir), "--undo-loudness", "--dry-run"]
         assert entry.main(argv) == 0
         assert calls == [
@@ -392,7 +383,7 @@ class TestTheWindowsEntryPoint:
         calls: list[list[str]] = []
         monkeypatch.setattr(undo, "main", lambda argv: calls.append(argv) or 0)
         monkeypatch.delenv("CONFIG_DIR", raising=False)
-        code = _entry_point().main(["--config-dir", str(node_dir), "--undo-loudness", *extra])
+        code = entry_point().main(["--config-dir", str(node_dir), "--undo-loudness", *extra])
         return code, calls
 
     def test_undo_loudness_finds_the_database_its_record_names(self, tmp_path, monkeypatch):
@@ -416,7 +407,7 @@ class TestTheWindowsEntryPoint:
 
     def test_undo_loudness_without_a_record_says_so(self, tmp_path, capsys, monkeypatch):
         monkeypatch.delenv("CONFIG_DIR", raising=False)
-        entry = _entry_point()
+        entry = entry_point()
         argv = ["--config-dir", str(tmp_path / "node"), "--plex-config-dir", str(tmp_path), "--undo-loudness"]
         assert entry.main(argv) == 1
         assert "No loudness undo record" in capsys.readouterr().err
@@ -426,7 +417,10 @@ def test_the_windows_node_serves_with_as_many_threads_as_any_node():
     # With 4, an app's workers queued their requests, and the node's health check behind them.
     from media_preview_generator.nodes.server import wsgi
 
-    assert _entry_point().THREADS == wsgi.DEFAULT_THREADS
+    assert entry_point().THREADS == wsgi.DEFAULT_THREADS
+
+
+COMMON = (REPO_ROOT / "nodes" / "windows" / "_common.ps1").read_text()
 
 
 class TestTheInstaller:
@@ -434,9 +428,10 @@ class TestTheInstaller:
 
     SCRIPT = (REPO_ROOT / "nodes" / "windows" / "install.ps1").read_text()
 
-    def test_the_key_it_prints_is_kept_as_already_shown(self):
-        # Kept as not shown, the node announces it again at its next start.
-        assert "-NotePropertyName announced -NotePropertyValue $true" in self.SCRIPT
+    def test_the_node_writes_and_reads_its_key_not_the_script(self):
+        # Writing node.json itself, the script accepted keys every other install refuses.
+        assert "ConvertTo-Json" not in self.SCRIPT and "WriteAllText" not in self.SCRIPT
+        assert "--config-dir $NodeDir --print-key" in self.SCRIPT
 
     def test_it_never_recreates_the_run_key(self):
         # New-Item -Force on an existing registry key deletes it: every other program's logon entry with it.
@@ -444,12 +439,13 @@ class TestTheInstaller:
 
     def test_it_installs_the_uninstaller_with_the_program(self):
         # The unzipped download may be long gone when the node is removed.
-        assert "Copy-Item -Force $Uninstaller $InstallDir" in self.SCRIPT
+        assert "Copy-Item -Force $Uninstaller, $Common $InstallDir" in self.SCRIPT
 
-    def test_the_key_is_kept_before_the_node_starts(self):
-        # Neither the logon entry nor the boot task passes this session's NODE_KEY: a node started before node.json
-        # holds it would expect a key nobody was shown.
-        kept = self.SCRIPT.index("WriteAllText($identityFile")
+    def test_the_key_is_kept_before_the_running_node_is_stopped(self):
+        # A refused key must change nothing. And neither the logon entry nor the boot task passes this session's
+        # NODE_KEY: a node started before node.json holds it would expect a key nobody was shown.
+        kept = self.SCRIPT.index("--config-dir $NodeDir --store-key")
+        assert kept < self.SCRIPT.index("Stop-Process -Force")
         assert kept < self.SCRIPT.index("Start-Process -FilePath $Exe")
         assert kept < self.SCRIPT.index("Start-ScheduledTask")
 
@@ -478,7 +474,7 @@ class TestTheInstaller:
         kept = self.SCRIPT.split("if ($failure -and $HadTask) {", 1)[1].split("$BootTask =", 1)[0]
         assert "Start-ScheduledTask -TaskName $TaskName" in kept and "$KeptTask = $true" in kept
         marker = self.SCRIPT.split("if ($BootTask -or ($failure -and $HadTask)) {", 1)[1].split("}", 1)[0]
-        assert "Set-Content -LiteralPath (Join-Path $InstallDir $TaskMarker)" in marker
+        assert "Set-Content -LiteralPath $TaskMarker" in marker
 
 
 class TestTheUninstaller:
@@ -502,9 +498,9 @@ class TestTheUninstaller:
         assert "[Environment]::CurrentDirectory = $env:USERPROFILE" in self.SCRIPT
 
     def test_it_removes_the_boot_task_install_marked(self):
+        # One name, from _common.ps1: the installer writes the file the uninstaller looks for.
         installer = (REPO_ROOT / "nodes" / "windows" / "install.ps1").read_text()
-        marker = '"starts-at-boot"'
-        assert marker in installer and marker in self.SCRIPT
+        assert "Set-Content -LiteralPath $TaskMarker" in installer
         assert self.SCRIPT.index("Test-Path $TaskMarker") < self.SCRIPT.index("Remove-Item -Recurse -Force $InstallDir")
         assert "Unregister-ScheduledTask" in self.SCRIPT
 
@@ -514,22 +510,36 @@ class TestTheUninstaller:
     def test_a_normal_window_still_finds_the_firewall_rule(self):
         # Get-NetFirewallRule is "Access is denied" without elevation, so the rule was left behind.
         assert "if (Get-NetFirewallRule" not in self.SCRIPT
-        assert "HNetCfg.FwPolicy2" in self.SCRIPT
+        assert "if (Test-FirewallRule) {" in self.SCRIPT and "HNetCfg.FwPolicy2" in COMMON
+
+
+def test_the_wait_is_for_the_task_not_for_a_process_it_cannot_see():
+    # A normal window can't read the path of the task's elevated node, so a wait on it ended at once and the copy
+    # hit files the node still held.
+    wait = COMMON[COMMON.index("function Wait-TaskStopped") :]
+    wait = wait[: wait.index("\n}\n")]
+    assert 'if (-not $task -or $task.State -ne "Running") { return }' in wait
 
 
 @pytest.mark.parametrize("name", ["install.ps1", "uninstall.ps1"])
-def test_it_waits_for_the_task_not_for_a_process_it_cannot_see(name):
-    # A normal window can't read the path of the task's elevated node, so a wait on it ended at once and the copy
-    # hit files the node still held.
+def test_it_waits_for_the_task_before_it_stops_the_processes(name):
     script = (REPO_ROOT / "nodes" / "windows" / name).read_text()
-    wait = script[script.index("function Wait-TaskStopped") :]
-    wait = wait[: wait.index("\n}\n")]
-    assert 'if (-not $task -or $task.State -ne "Running") { return }' in wait
     stop = script.index("Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue")
     assert script.index("Wait-TaskStopped", stop) < script.index("Get-OwnNode | Stop-Process", stop)
 
 
 @pytest.mark.parametrize("name", ["install.ps1", "uninstall.ps1"])
+def test_it_loads_the_shared_helpers_before_it_uses_them(name):
+    script = (REPO_ROOT / "nodes" / "windows" / name).read_text()
+    loaded = script.index("\n. $Common\n")
+    assert "Couldn't find _common.ps1 next to this script" in script[:loaded]
+    shared = re.findall(r"^(?:function )?(\$?[A-Za-z][\w-]*)(?: =|\(| \{)", COMMON, re.M)
+    assert "Wait-TaskStopped" in shared and "$TaskName" in shared
+    # One definition: a second copy is what let the two scripts drift apart.
+    assert [n for n in shared if re.search(rf"^(function {re.escape(n)}\b|{re.escape(n)} =)", script, re.M)] == []
+
+
+@pytest.mark.parametrize("name", ["install.ps1", "uninstall.ps1", "_common.ps1"])
 def test_it_never_reads_a_property_of_a_task_that_may_not_exist(name):
     # Strict mode stops the script there when there's no task: every plain logon install failed to uninstall.
     script = (REPO_ROOT / "nodes" / "windows" / name).read_text()

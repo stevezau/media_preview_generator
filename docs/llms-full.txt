@@ -3914,7 +3914,7 @@ to it. A Plex database node opens Plex's database for a Plex on another machine,
 | `url` | `http` or `https` address, for example `http://nuc.lan:9494`. A trailing `/` is dropped and the scheme and host are lower-cased. `400` for a query string, fragment, user name, password or an unusable host name. |
 | `key` | The node's key: its `NODE_KEY`, or the key it printed in its log on first start. Up to 200 printable ASCII characters, no spaces. Never returned or logged. Posting `****`, or leaving it out, keeps the stored key. |
 | `enabled` | Boolean. A node that is off is never checked and gets no work. |
-| `path_mappings` | Up to 50 rows of `{"app_prefix", "node_prefix"}`: a folder as this app sees it (starts with `/`) and the same folder as the node sees it (a Windows path such as `D:\Media` is allowed). |
+| `path_mappings` | Up to 50 rows of `{"app_prefix", "node_prefix"}`: a folder as this app sees it (starts with `/`) and the same folder as the node sees it. |
 | `added_at` | When the node was added. |
 
 `nodes_revision` goes up by one on every change. A node used by a worker group member or a Plex server can't be removed
@@ -5878,7 +5878,7 @@ Example `job_progress` payload:
 }
 ```
 
-Loudness jobs include `progress.current_files` in events and job snapshots: the canonical local paths currently being
+Loudness and voice activity jobs include `progress.current_files` in events and job snapshots: the canonical local paths currently being
 checked or processed, at most one per active slot (a path can appear twice while two slots use it). The Inspector uses them
 to follow library jobs and webhook jobs whose sender paths differ from local paths, and refreshes results when the job
 ends.

@@ -26,6 +26,7 @@ from media_preview_generator.nodes.client import (
     NodeUnreachableError,
 )
 from media_preview_generator.nodes.protocol import ROLE_PLEX_DB, ROLE_WORKER
+from media_preview_generator.web.notifications import NODE_CARD_KINDS
 from tests.markers.fakes import SettableClock, wait_for
 
 from .node_http import direct_session, serve_app, stub_node_host
@@ -51,6 +52,11 @@ GPU_OK = {"type": "NVIDIA", "device": "cuda:0", "name": "RTX", "status": "ok", "
 GPU_BAD = {**GPU_OK, "status": "failed", "error": "driver gone"}
 
 
+def _rescan_answer(*gpus):
+    """A node's answer to a GPU rescan."""
+    return {"ok": True, "worker": {"gpus": list(gpus), "gpu_error": None}}
+
+
 class FakeClient:
     """Answers ``info`` / ``rescan_gpus`` from scripted queues; an exception instance in a queue is raised."""
 
@@ -71,7 +77,7 @@ class FakeClient:
 
     def rescan_gpus(self):
         self.rescan_calls += 1
-        answer = self.rescans.pop(0) if self.rescans else {"gpus": [GPU_OK]}
+        answer = self.rescans.pop(0) if self.rescans else _rescan_answer(GPU_OK)
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -171,7 +177,7 @@ def _ready_with_gpu(h: Harness) -> None:
 def _gpu_lost(h: Harness) -> None:
     """Lose the ready node's GPU: a job reports an error and the rescan finds it failed."""
     _ready_with_gpu(h)
-    h.client().rescans = [{"gpus": [GPU_BAD]}]
+    h.client().rescans = [_rescan_answer(GPU_BAD)]
     h.registry.report_gpu_error("n1", "cuda:0")
     assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_GPU_LOST)
 
@@ -438,8 +444,10 @@ class TestStates:
         h.client().default_info = info
         view = h.registry.check_now("n1")
         assert view.state == reg.STATE_NO_FFMPEG and "can't find FFmpeg" in view.reason
+        # The node notices a repaired FFmpeg by itself.
+        assert view.reason.endswith("(or put it on its PATH).")
         assert h.registry.capacity("n1") == reg.NodeCapacity(False, False, "FFmpeg missing on node")
-        assert reg.STATE_NO_FFMPEG in reg.ALERT_STATES
+        assert reg.STATE_NO_FFMPEG in NODE_CARD_KINDS
 
     def test_a_worker_node_whose_ffmpeg_doesnt_run_is_not_ready_and_gets_no_work(self, h):
         info = _info()
@@ -447,6 +455,7 @@ class TestStates:
         h.client().default_info = info
         view = h.registry.check_now("n1")
         assert view.state == reg.STATE_NO_FFMPEG and "/usr/bin/ffmpeg, but it doesn't run" in view.reason
+        assert view.reason.endswith("Reinstall FFmpeg on that machine.")
         assert h.registry.capacity("n1") == reg.NodeCapacity(False, False, "FFmpeg missing on node")
 
     def test_a_worker_node_with_ffmpeg_is_ready(self, h):
@@ -464,7 +473,7 @@ class TestStates:
 
         view = h.registry.check_now("n1")
 
-        assert view.state == reg.STATE_TEMP_PROBLEM and reg.STATE_TEMP_PROBLEM in reg.ALERT_STATES
+        assert view.state == reg.STATE_TEMP_PROBLEM and reg.STATE_TEMP_PROBLEM in NODE_CARD_KINDS
         assert view.reason.startswith("nuc's temp folder can't be used, so it gets no files: the node can't write")
         assert "/node-tmp (Permission denied)" in view.reason and "NODE_TEMP_DIR" in view.reason
         assert h.registry.capacity("n1") == reg.NodeCapacity(False, False, "node's temp folder can't be used")
@@ -647,12 +656,12 @@ class TestLegacyHelper:
     @pytest.mark.parametrize(
         ("ping", "state"),
         [
-            (("incompatible", "0.5.0"), reg.STATE_UPDATE_NEEDED),
-            (("incompatible", "3.0.0"), reg.STATE_UPDATE_NEEDED),
+            # No released Plex helper speaks anything but this app's protocol.
+            (("incompatible", "3.0.0"), reg.STATE_OFFLINE),
             (("rejected", ""), reg.STATE_KEY_REFUSED),
             (("unreachable", ""), reg.STATE_OFFLINE),
         ],
-        ids=["too-old", "newer-protocol", "key-refused", "not-a-helper"],
+        ids=["another-protocol", "key-refused", "not-a-helper"],
     )
     def test_what_the_ping_says_decides_the_state(self, h, ping, state):
         h.client().default_info = NodeProtocolError("404")
@@ -875,6 +884,33 @@ class TestAccessProblem:
 
         assert (view.state, view.reason) == (reg.STATE_ACCESS_PROBLEM, "a newer pause")
 
+    @pytest.mark.parametrize(
+        ("error", "level"),
+        [(NodeUnreachableError("gone"), "DEBUG"), (KeyError("results"), "WARNING")],
+        ids=["node-error", "programming-error"],
+    )
+    def test_a_quick_check_that_raises_leaves_the_node_paused_and_says_how_badly(self, h, error, level):
+        """A bug in the check left the node paused for good with only a debug line that had no traceback."""
+        from loguru import logger
+
+        _access_problem(h)
+
+        def failing(client, mappings, unseen):
+            raise error
+
+        h.registry._quick_access = failing
+        records: list = []
+        sink = logger.add(lambda message: records.append(message.record), level="DEBUG")
+        try:
+            view = h.registry.check_now("n1")
+        finally:
+            logger.remove(sink)
+
+        assert view.state == reg.STATE_ACCESS_PROBLEM
+        (line,) = [r for r in records if "uick access check" in r["message"]]
+        assert line["level"].name == level
+        assert (line["exception"] is not None) is (level == "WARNING")
+
     def test_a_library_no_row_covers_is_not_judged_but_a_covered_one_that_is_missing_still_fails(self):
         movies = {"library": "Movies", "checked": 3, "ok": True}
         unmapped = {"library": "Anime", "mapped": False, "checked": 0, "ok": False}
@@ -907,6 +943,23 @@ class TestGpuLost:
         h.registry.report_gpu_error("n1", "cuda:0")
         assert h.client().rescan_calls == 1
         assert h.registry.view("n1").state == reg.STATE_READY
+
+    def test_a_background_recheck_that_breaks_is_logged(self, h):
+        """The pool keeps an exception nobody reads: the node's GPUs stopped being re-checked without a line."""
+        from loguru import logger
+
+        _ready_with_gpu(h)
+        h.registry._submit = lambda fn, *args: fn(*args)
+        h.client().rescans = [KeyError("gpus")]
+        records: list = []
+        sink = logger.add(lambda message: records.append(message.record), level="ERROR")
+        try:
+            h.registry.report_gpu_error("n1", "cuda:0")
+        finally:
+            logger.remove(sink)
+
+        (line,) = records
+        assert "GPU check of node nuc failed" in line["message"] and line["exception"] is not None
 
     def test_it_clears_when_the_gpu_is_back(self, h):
         _gpu_lost(h)

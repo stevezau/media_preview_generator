@@ -439,6 +439,63 @@ class TestTitleText:
         assert raised.value.extra["error_type"] == type(error).__name__
 
 
+@pytest.mark.parametrize(
+    ("op", "params", "module", "function", "error"),
+    [
+        (
+            ops.intro_fingerprint,
+            {"duration_ms": 1000},
+            fingerprint,
+            "compute_fingerprint",
+            fingerprint.FingerprintError("cancelled"),
+        ),
+        (
+            ops.intro_end_picture,
+            TestEndPicture.PARAMS,
+            end_picture,
+            "decode_frames",
+            frames.DecodeCancelledError("cancelled"),
+        ),
+        (
+            ops.intro_title_text,
+            TestTitleText.PARAMS,
+            title_text,
+            "read_opening",
+            textdet_helper.TextDetCancelledError("cancelled"),
+        ),
+        (
+            ops.credits_find,
+            {
+                "duration_ms": 2_400_000,
+                "is_episode": True,
+                "tail_s": None,
+                "earliest_start_s": 2100.0,
+                "ffmpeg_threads": 4,
+                "gpu_worker": True,
+                "read_text": True,
+                "progress": True,
+            },
+            detector,
+            "find_credits",
+            frames.DecodeCancelledError("cancelled"),
+        ),
+    ],
+    ids=["fingerprint", "end-picture", "title-text", "credits"],
+)
+def test_an_op_stopped_by_a_cancel_is_a_cancelled_task(ctx, monkeypatch, op, params, module, function, error):
+    def fake(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(fingerprint, "chromaprint_ffmpeg", lambda configured: "chroma")
+    monkeypatch.setattr(module, function, fake)
+    ctx.cancelled = True
+
+    with pytest.raises(OpError) as raised:
+        op(ctx, NODE_PATH, params)
+
+    assert raised.value.kind == protocol.KIND_CANCELLED
+
+
 class _Pool:
     def __init__(self):
         self.calls = []
@@ -476,7 +533,7 @@ class TestCredits:
             end_rows=(),
             overlays=((9, 9, 9, 9),),
             scale=2,
-            run_rows=((2200.0, 4, 30.25),),
+            run_rows=((2200.0, 4, 30.25, ((1, 2, 3, 4),)),),
             prose_start_s=None,
             sections=(detector.Section(2100.0, 2150.0, ("directed by",)), detector.Section(2200.5, None, ())),
         )
@@ -673,7 +730,9 @@ class TestANodeWithoutASystemTempFolder:
         monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-system-temp"))  # what gettempdir() answers
         return node_temp
 
-    def test_ffmpegs_log_is_written_to_the_nodes_temp_folder(self, read_only_node, monkeypatch):
+    @pytest.fixture
+    def run_ffmpeg(self, read_only_node, monkeypatch):
+        """Run the preview FFmpeg runner with FFmpeg faked; returns the log files it opened."""
         from types import SimpleNamespace
         from unittest.mock import MagicMock
 
@@ -709,7 +768,21 @@ class TestANodeWithoutASystemTempFolder:
         monkeypatch.setattr(ffmpeg_runner.time, "sleep", lambda _s: None)
         monkeypatch.setattr(ffmpeg_runner, "dies_with_caller", lambda args: (args, None))  # no setpriv lookup
 
-        runner(use_skip=False)
+        def run() -> list[str]:
+            runner(use_skip=False)
+            return logs
+
+        return run
+
+    def test_ffmpegs_log_is_written_to_the_nodes_temp_folder(self, read_only_node, run_ffmpeg):
+        logs = run_ffmpeg()
+
+        assert len(logs) == 1 and os.path.dirname(logs[0]) == str(read_only_node)
+
+    def test_a_node_temp_folder_removed_under_it_does_not_fail_the_file(self, read_only_node, run_ffmpeg):
+        read_only_node.rmdir()
+
+        logs = run_ffmpeg()
 
         assert len(logs) == 1 and os.path.dirname(logs[0]) == str(read_only_node)
 

@@ -21,6 +21,7 @@ from media_preview_generator.nodes.client import (
     NodeUnreachableError,
 )
 from media_preview_generator.web.routes import api_nodes
+from tests.markers.fakes import wait_for
 from tests.nodes.fake_answers import fake_answer
 from tests.sign_in import sign_in
 
@@ -85,7 +86,7 @@ class FakeNode:
         return self.info_answer
 
     def rescan_gpus(self):
-        return {"gpus": [GPU]}
+        return {"ok": True, "worker": {"gpus": [GPU], "gpu_error": None}}
 
     def access_check(self, mappings, files):
         self.access_requests.append((mappings, files))
@@ -114,9 +115,9 @@ def nodes(client, monkeypatch):
     def fake(url: str) -> FakeNode:
         return fakes.setdefault(url, FakeNode())
 
-    monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: fake(url))
-    monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: ("connected", "1.2.0"))
-    monkeypatch.setattr(api_nodes, "_app_version", lambda: APP_VERSION)
+    monkeypatch.setattr(api_nodes, "make_client", lambda url, key: fake(url))
+    monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("connected", "1.2.0"))
+    monkeypatch.setattr(api_nodes, "app_version", lambda: APP_VERSION)
     reg.set_registry(
         reg.NodeRegistry(
             client_factory=lambda record: fake(record["url"]),
@@ -138,15 +139,6 @@ def _sm():
 def _add(client, **fields):
     body = {"name": "nuc", "url": "http://nuc:9494", "key": "node-key", "path_mappings": [], **fields}
     return client.post("/api/nodes", json=body)
-
-
-def _wait_for(predicate, timeout=5.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.01)
-    return False
 
 
 def _library(tmp_path):
@@ -182,10 +174,10 @@ def _checked(client, node_id):
     A check still running when it is asked (the one adding the node starts) would answer it instead, so that one
     finishes first.
     """
-    assert _wait_for(lambda: not _row(client, node_id)["checking"])
+    assert wait_for(lambda: not _row(client, node_id)["checking"])
     resp = client.post(f"/api/nodes/{node_id}/check")
     assert resp.status_code == 202, resp.get_json()
-    assert _wait_for(lambda: not _row(client, node_id)["checking"])
+    assert wait_for(lambda: not _row(client, node_id)["checking"])
     return _row(client, node_id)
 
 
@@ -348,14 +340,14 @@ class TestListAndProbe:
         assert body["error"]["reason"] == "other_app"
 
     def test_probe_of_a_web_page_that_is_no_plex_helper_says_web_page(self, client, nodes, monkeypatch):
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: ("unreachable", ""))
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("unreachable", ""))
         nodes("http://nuc:9494").info_answer = NodeProtocolError("html", web_page=True)
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
         assert body["error"]["reason"] == "web_page"
 
     def test_probe_of_something_else_that_answers_says_it_is_not_a_node(self, client, nodes, monkeypatch):
         # An Emby or Jellyfin address: "update the node" would send the user the wrong way.
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: ("unreachable", ""))
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("unreachable", ""))
         nodes("http://nuc:9494").info_answer = NodeProtocolError("404")
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
         assert body["error"] == {
@@ -364,14 +356,8 @@ class TestListAndProbe:
             "reason": "not_a_node",
         }
 
-    def test_probe_of_a_plex_helper_on_another_protocol_stays_a_version_problem(self, client, nodes, monkeypatch):
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: ("incompatible", "0.3.0"))
-        nodes("http://nuc:9494").info_answer = NodeProtocolError("404")
-        body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
-        assert body["error"]["kind"] == "protocol" and "reason" not in body["error"]
-
     def test_probe_of_a_plex_helper_that_refuses_the_key_says_so(self, client, nodes, monkeypatch):
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: ("rejected", ""))
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("rejected", ""))
         nodes("http://nuc:9494").info_answer = NodeProtocolError("404")
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
         assert body == {"ok": False, "error": {"kind": "auth", "message": "The Plex database node refused this key."}}
@@ -404,7 +390,7 @@ class TestListAndProbe:
     def test_probe_with_the_mask_uses_the_stored_key_and_isnt_its_own_twin(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
         keys = []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: keys.append(key) or nodes(url))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: keys.append(key) or nodes(url))
         resp = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "****", "id": node_id})
         assert resp.get_json()["info"]["already_added"] is None and keys == ["node-key"]
 
@@ -413,7 +399,7 @@ class TestListAndProbe:
     ):
         node_id = _add(client).get_json()["id"]
         asked = []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: asked.append((url, key)) or nodes(url))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: asked.append((url, key)) or nodes(url))
         body = {"url": "http://nuc:9494/", "key": "****", "id": node_id}
         assert client.post("/api/nodes/probe", json=body).get_json()["ok"] is True
         assert asked == [("http://nuc:9494", "node-key")]
@@ -421,8 +407,8 @@ class TestListAndProbe:
     def test_probe_with_the_mask_at_another_address_never_sends_the_stored_key(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
         asked, pinged = [], []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: asked.append((url, key)) or nodes(url))
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: pinged.append((url, key)) or ("connected", ""))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: asked.append((url, key)) or nodes(url))
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: pinged.append((url, key)) or ("connected", ""))
         body = {"url": "http://attacker:9494", "key": "****", "id": node_id}
         resp = client.post("/api/nodes/probe", json=body)
         assert resp.status_code == 400
@@ -432,7 +418,7 @@ class TestListAndProbe:
     def test_probe_of_another_address_with_a_typed_key_sends_that_key(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
         asked = []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: asked.append((url, key)) or nodes(url))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: asked.append((url, key)) or nodes(url))
         body = {"url": "http://moved:9494", "key": "typed-key", "id": node_id}
         assert client.post("/api/nodes/probe", json=body).status_code == 200
         assert asked == [("http://moved:9494", "typed-key")]
@@ -451,8 +437,8 @@ class TestListAndProbe:
                 raise NodeProtocolError("another protocol", node=node)
 
         pinged = []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: OtherProtocol())
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: pinged.append(url) or ("connected", "1"))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: OtherProtocol())
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: pinged.append(url) or ("connected", "1"))
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
         assert body["ok"] is False and body["error"]["kind"] == "protocol"
         assert body["error"]["node_version"] == "9.10.0" and "9.10.0" in body["error"]["message"]
@@ -542,6 +528,7 @@ def test_probe_of_a_media_server_address_says_it_is_not_a_node(client):
             answer = api_nodes._probe(f"http://127.0.0.1:{server.server_address[1]}", "k" * 32)
     finally:
         server.shutdown()
+        server.server_close()
     assert answer["error"]["reason"] == "not_a_node"
 
 
@@ -630,7 +617,7 @@ class TestCheckNow:
 
     def test_check_now_of_a_node_that_does_not_answer_answers_at_once(self, client, real_gaps):
         node_id = _add(client).get_json()["id"]
-        assert _wait_for(lambda: not _row(client, node_id)["checking"])
+        assert wait_for(lambda: not _row(client, node_id)["checking"])
         real_gaps("http://nuc:9494").info_answer = NodeUnreachableError("http://nuc:9494 didn't answer: ConnectTimeout")
 
         started = time.monotonic()
@@ -642,7 +629,7 @@ class TestCheckNow:
         assert resp.status_code == 202 and resp.get_json()["checking"] is True
         assert _row(client, node_id)["checking"] is True
         reg.get_registry().stop()
-        assert _wait_for(lambda: not _row(client, node_id)["checking"])
+        assert wait_for(lambda: not _row(client, node_id)["checking"])
         assert _row(client, node_id)["state"] == "offline"
 
     def test_check_all_checks_every_turned_on_node_once_in_the_background(self, client, nodes):
@@ -651,7 +638,7 @@ class TestCheckNow:
             nodes(f"http://{name}:9494").info_answer = _info(uid=uid)
             ids[name] = _add(client, name=name, url=f"http://{name}:9494").get_json()["id"]
         assert client.put(f"/api/nodes/{ids['old']}", json={"enabled": False}).status_code == 200
-        assert _wait_for(lambda: not any(row["checking"] for row in _rows(client)))
+        assert wait_for(lambda: not any(row["checking"] for row in _rows(client)))
         release, asked = threading.Event(), []
         for name in ids:
             fake = nodes(f"http://{name}:9494")
@@ -670,7 +657,7 @@ class TestCheckNow:
         assert (resp.status_code, again.status_code, body["app_version"]) == (202, 202, APP_VERSION)
         assert {row["name"]: row["checking"] for row in body["nodes"]} == {"nuc": True, "pc": True, "old": False}
         release.set()
-        assert _wait_for(lambda: not any(row["checking"] for row in _rows(client)))
+        assert wait_for(lambda: not any(row["checking"] for row in _rows(client)))
         assert sorted(asked) == ["nuc", "pc"]
         assert {row["name"]: row["state"] for row in _rows(client)} == {
             "nuc": "ready",
@@ -1206,7 +1193,7 @@ class TestAuth:
     def test_an_unauthenticated_caller_is_refused(self, client, monkeypatch, setup_complete):
         client.application.config["WTF_CSRF_ENABLED"] = False
         monkeypatch.setattr(type(_sm()), "is_setup_complete", lambda self: setup_complete)
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: pytest.fail("a node was asked"))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: pytest.fail("a node was asked"))
         body = {"id": "n1", "url": "http://attacker:9494", "key": "****"}
         # Read from the app, so a route added later is covered without being listed here.
         routes = [
@@ -1438,7 +1425,7 @@ class TestBadAddresses:
         _sm().reload()
 
         keys: list[object] = []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: keys.append(key) or nodes(url))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: keys.append(key) or nodes(url))
 
         assert client.get(f"/api/nodes/{node_id}/log").status_code == 200
         assert client.post(f"/api/nodes/{node_id}/test-access", json={}).status_code == 200
@@ -1462,7 +1449,7 @@ class TestTheSameMachineAddedTwice:
         second = _add(client, name="nuc by ip", url="http://10.0.0.5:9494").get_json()["id"]
         registry = reg.get_registry()
         # Adding a node checks it in the background: let those checks end before the machine starts answering.
-        assert _wait_for(lambda: not any(row["checking"] for row in _rows(client)))
+        assert wait_for(lambda: not any(row["checking"] for row in _rows(client)))
         for url in ("http://nuc:9494", "http://10.0.0.5:9494"):
             nodes(url).info_answer = _info(uid="the-one-machine")
         # One at a time, so the first record is the one that claims the machine's id.

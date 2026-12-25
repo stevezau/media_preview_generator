@@ -149,19 +149,6 @@ class TestStatuses:
 
         assert _finished(table, table.start(_spec(media)))["status"] == protocol.STATUS_CANCELLED
 
-    def test_the_apps_cancellation_error_is_status_cancelled(self, make_table, media):
-        from media_preview_generator.processing.generator import CancellationError
-
-        def op(ctx, node_path, params):
-            raise CancellationError("cancelled by user")
-
-        table = make_table({"test.op": op})
-
-        state = _finished(table, table.start(_spec(media)))
-
-        assert state["status"] == protocol.STATUS_CANCELLED
-        assert state["error"]["kind"] == protocol.KIND_CANCELLED
-
     def test_non_dict_result_fails(self, make_table, media):
         table = make_table({"test.op": lambda *a: ["not", "a", "dict"]})
 

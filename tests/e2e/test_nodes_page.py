@@ -547,6 +547,13 @@ class TestNodeList:
         expect(tip).to_contain_text("checked every 30 seconds")
         expect(tip).to_contain_text("Checks every node now")
 
+    def test_an_offline_card_says_check_now_doesnt_wait(self, authed_page: Page, app_url: str) -> None:
+        nodes = [_node("n-off", "off-box", "offline", reason="Nothing answered."), _node("n-ok", "ok-box")]
+        _open_nodes(authed_page, app_url, nodes)
+
+        expect(authed_page.locator("#node-n-off .nd-status")).to_contain_text("Check now checks it at once.")
+        expect(authed_page.locator("#node-n-ok .nd-status")).not_to_contain_text("Check now")
+
     def test_list_is_polled(self, authed_page: Page, app_url: str) -> None:
         authed_page.clock.install()
         nodes = _four_nodes()
@@ -1729,7 +1736,7 @@ class TestNodeDialog:
         expect(authed_page.locator("#nodeHealthSummary")).to_have_text("✓ All good")
 
     def test_a_node_that_needs_an_update_links_the_steps(self, authed_page: Page, app_url: str) -> None:
-        docs = "https://github.com/stevezau/media_preview_generator/blob/main/docs/guides.md#updating-a-node"
+        docs = "https://mediapreviewgenerator.dev/guides/#updating-a-node"
         api = _open_nodes(authed_page, app_url, [_node("n-old", "old", "update_needed")])
         api.health_answer = {
             "overall_ok": False,

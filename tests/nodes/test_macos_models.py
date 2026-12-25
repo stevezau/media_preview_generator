@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-from tests.nodes.macos_sh import MACOS, function_source, run_bash
+from tests.nodes.macos_sh import MACOS, function_source, needs_bash, run_bash
 
 INSTALLER = MACOS / "install-worker.sh"
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="needs a POSIX bash")
+pytestmark = needs_bash
 
 
 def _at_least(version: str) -> int:
@@ -32,7 +30,7 @@ def test_version_at_least_refuses(version):
     assert _at_least(version) != 0
 
 
-@pytest.mark.parametrize(("version", "installs"), [("5.5.0", False), ("5.5.1", True)])
+@pytest.mark.parametrize(("version", "installs"), [("5.5.0", False), ("5.6.0", True)])
 def test_the_installer_refuses_an_older_app(version, installs):
     text = INSTALLER.read_text(encoding="utf-8")
     minimum = re.search(r'^readonly min_version="[^"]+"\n', text, re.M)

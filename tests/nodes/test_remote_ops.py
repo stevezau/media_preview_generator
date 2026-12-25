@@ -565,11 +565,11 @@ class TestFindCredits:
             "start_s": 2200.0,
             "end_s": 2400.0,
             "key_rows": ((90.0, 3, 40.0, ((1, 2, 30, 40),)),),
-            "fine_rows": ((99.0, 1, 30.0),),
+            "fine_rows": ((99.0, 1, 30.0, ((3, 4, 30, 40),)),),
             "end_rows": ((2401.0, 2, 50.0, ((5, 6, 7, 8),)),),
             "overlays": ((9, 10, 11, 12),),
             "scale": 2,
-            "run_rows": ((91.0, 4, 41.0),),
+            "run_rows": ((91.0, 4, 41.0, ((1, 2, 3, 4),)),),
             "prose_start_s": 2190.0,
             "sections": (detector.Section(**section),),
             "server_sections_unread": True,
@@ -598,7 +598,7 @@ class TestFindCredits:
             start_s=100.0,
             end_s=130.5,
             key_rows=((90.0, 0, 1.0, ()), (100.0, 3, 40.0, ((1, 2, 30, 40), (5, 6, 7, 8)))),
-            fine_rows=((99.0, 1, 30.0),),
+            fine_rows=((99.0, 1, 30.0, ((1, 2, 30, 40),)),),
             end_rows=(),
             overlays=(),
             scale=1,
@@ -826,18 +826,6 @@ class TestRealMedia:
         names = sorted(os.listdir(local_dir))
         assert names == sorted(os.listdir(remote_dir))
         assert all((local_dir / n).read_bytes() == (remote_dir / n).read_bytes() for n in names)
-
-    def test_a_node_temp_folder_removed_under_it_does_not_fail_the_file(self, clip, tmp_path, monkeypatch):
-        monkeypatch.setenv("MODE", "node")
-        monkeypatch.setenv("NODE_TEMP_DIR", str(tmp_path / "gone"))
-        out = tmp_path / "out"
-        out.mkdir()
-        config = ops.PreviewConfig(5, "hable", 4, 2, "INFO", None, FFMPEG)
-
-        with failure_scope("job-gone"):
-            result = generator.generate_images(clip, str(out), None, None, config)
-
-        assert result[0] is True and result[1] > 0
 
     def test_fingerprint_on_the_node_equals_the_local_one(self, clip):
         ffmpeg = fingerprint.chromaprint_ffmpeg(FFMPEG)

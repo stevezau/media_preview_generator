@@ -158,7 +158,8 @@ jobs:
           tar -C "$work" -xzf dist/PlexDbNode-macos.tar.gz
           xattr -r -w com.apple.quarantine "0083;00000000;Safari;" "$work/PlexDbNode-macos"
 
-          NODE_KEY="$key" "$work/PlexDbNode-macos/install.sh" --port 9495 | tee install.out
+          firewall=/usr/libexec/ApplicationFirewall/socketfilterfw
+          NODE_KEY="$key" "$work/PlexDbNode-macos/install.sh" --port 9495 --allow-firewall | tee install.out
           grep -q "Key:     $key" install.out || { echo "::error::install.sh didn't print the NODE_KEY it kept"; exit 1; }
           [[ -f "$agent" ]] || { echo "::error::install.sh left no launchd agent"; exit 1; }
           launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.plexdbnode" >/dev/null
@@ -167,6 +168,9 @@ jobs:
             echo "::error::install.sh left the quarantine flag on the program"; exit 1
           fi
           echo "ok   the quarantine flag is gone"
+          "$firewall" --listapps | grep -F "$install_dir/PlexDbNode" >/dev/null \
+            || { echo "::error::--allow-firewall added no entry"; exit 1; }
+          echo "ok   --allow-firewall added the node"
           info="$(curl -fsS http://127.0.0.1:9495/v1/info -H "Authorization: Bearer $key" -H "X-MPG-Node-Protocol: 1")"
           [[ "$(jq -r .plex_db.config_dir <<<"$info")" == "$plex" ]] || { echo "::error::serves $(jq -r .plex_db.config_dir <<<"$info")"; exit 1; }
           [[ "$(jq -r .plex_db.machine_identifier <<<"$info")" == "ci-mac-machine" ]] || { echo "::error::Plex's id: $(jq -r .plex_db.machine_identifier <<<"$info")"; exit 1; }
@@ -193,6 +197,9 @@ jobs:
           "$install_dir/uninstall.sh" --remove-data
           [[ ! -e "$agent" ]] || { echo "::error::uninstall.sh left the agent"; exit 1; }
           [[ ! -e "$install_dir" ]] || { echo "::error::uninstall.sh left the program"; exit 1; }
+          if "$firewall" --listapps | grep -F "$install_dir/PlexDbNode" >/dev/null; then
+            echo "::error::uninstall.sh left the firewall entry"; exit 1
+          fi
           if curl -fsS --max-time 2 http://127.0.0.1:9495/v1/health >/dev/null 2>&1; then
             echo "::error::uninstall.sh left the node running"; exit 1
           fi

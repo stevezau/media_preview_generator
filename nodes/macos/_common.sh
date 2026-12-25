@@ -1,6 +1,6 @@
 #!/bin/bash
-# Helpers shared by install.sh, install-worker.sh and uninstall-worker.sh: the startup checks, the launchd agent, the
-# firewall and the address the installers print. Sourced, never run; it must sit next to the script that sources it.
+# Helpers shared by install.sh, install-worker.sh, uninstall.sh and uninstall-worker.sh: the startup checks, the launchd
+# agent, the firewall and the address the installers print. Sourced, never run; it must sit next to the script that sources it.
 
 readonly firewall="/usr/libexec/ApplicationFirewall/socketfilterfw"
 

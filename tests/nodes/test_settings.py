@@ -221,9 +221,9 @@ class TestValidateNode:
 
 
 class TestMappings:
-    def test_a_windows_node_folder_is_fine(self):
-        rows, err = ns.normalise_mappings([{"app_prefix": "/data/movies", "node_prefix": "D:\\Movies"}])
-        assert err == "" and rows == [{"app_prefix": "/data/movies", "node_prefix": "D:\\Movies"}]
+    def test_a_node_folder_is_kept_as_typed(self):
+        rows, err = ns.normalise_mappings([{"app_prefix": "/data/movies", "node_prefix": "/Volumes/My Movies"}])
+        assert err == "" and rows == [{"app_prefix": "/data/movies", "node_prefix": "/Volumes/My Movies"}]
 
     @pytest.mark.parametrize(
         ("row", "says"),

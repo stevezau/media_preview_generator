@@ -9,7 +9,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from tests.nodes.slow_answers import _listening
+from tests.nodes.slow_answers import listening
 
 # A 200's headers promising a 10 MB tar, and its first 64 KB: what arrived before the answer broke off.
 _PART = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 10000000\r\n\r\n" + b"\0" * 65536
@@ -44,5 +44,5 @@ def broken_answer_server(*, sends: str, then: str) -> Iterator[tuple[str, list[f
             elif then == "stall":
                 stop.wait()
 
-    with _listening(handle) as url:
+    with listening(handle) as url:
         yield url, requests_at

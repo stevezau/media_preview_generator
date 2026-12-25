@@ -14,7 +14,6 @@ import math
 import os
 import re
 import shutil
-import sys
 import tempfile
 import threading
 import time
@@ -62,16 +61,6 @@ DELETED_IDS_MAX = 1024
 STOP_TELL_WAIT_S = 3.0
 _STOP_TELL_POLL_S = 0.05
 _LEVELS = frozenset({"TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"})
-
-# The app's own "cancelled" exceptions, by module: an op that stops because cancel_check() fired raises one of these
-# from deep inside the app's code. Looked up in sys.modules rather than imported, so the table never loads FFmpeg,
-# numpy or ONNX code itself (an op that raised one has already loaded its module).
-_CANCELLATION_CLASSES = (
-    ("media_preview_generator.processing.generator", "CancellationError"),
-    ("media_preview_generator.loudness.analyze", "LoudnessCancelled"),
-    ("media_preview_generator.markers.credits.frames", "DecodeCancelledError"),
-    ("media_preview_generator.markers.credits.textdet_helper", "TextDetCancelledError"),
-)
 
 
 class TaskSpecError(ValueError):
@@ -178,15 +167,6 @@ def blames_temp_folder(temp_root: str, code: int | None, written: str | None) ->
     if blamed and code in _TEMP_PERMISSION_ERRNOS:
         blamed = probe_temp_folder(temp_root) is not None
     return blamed
-
-
-def _is_cancellation(exc: BaseException) -> bool:
-    for module_name, class_name in _CANCELLATION_CLASSES:
-        module = sys.modules.get(module_name)
-        cls = getattr(module, class_name, None) if module is not None else None
-        if isinstance(cls, type) and isinstance(exc, cls):
-            return True
-    return False
 
 
 def _json_value(value: object) -> object:
@@ -615,8 +595,8 @@ class TaskTable:
                 quiet.info("Task {} ({}) ended: {}: {}", task.id[:8], task.op, exc.kind, exc.message)
                 task.finish(STATUS_FAILED, error=exc.to_json())
             return
-        except Exception as exc:  # every failure must end as a task status the app can read
-            if task.cancel_check() or _is_cancellation(exc):
+        except Exception as exc:  # noqa: BLE001 - every failure must end as a task status the app can read
+            if task.cancel_check():
                 task.finish(STATUS_CANCELLED, error={"kind": KIND_CANCELLED, "message": "Cancelled"})
                 return
             temp_failure = self._temp_folder_failure(exc)

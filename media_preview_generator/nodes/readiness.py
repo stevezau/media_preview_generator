@@ -20,6 +20,7 @@ from typing import Any
 
 from ..markers.readiness import CRITICAL, RECOMMENDED, readiness_row
 from ..markers.readiness import _envelope as readiness_envelope
+from ..servers._readiness import has_no_critical_failure
 from . import protocol
 from .registry import (
     ACCESS_EMPTY,
@@ -29,6 +30,7 @@ from .registry import (
     ACCESS_UNMAPPED,
     ACCESS_UNREADABLE,
     HEALTH_INTERVAL_S,
+    OFFLINE_BACKOFF_S,
     OFFLINE_NOT_A_NODE,
     OFFLINE_RATE_LIMITED,
     OFFLINE_RESTARTING,
@@ -71,7 +73,10 @@ _last_reports: dict[tuple[str, str, str], Any] = {}
 _last_reports_lock = threading.Lock()
 # The Linux Plex database node's image, still published under the Plex marker agent's name (nodes/plex-db/README.md).
 PLEX_DB_IMAGE = "ghcr.io/stevezau/plex-marker-agent"
-_HEALTH_CHECKS = f"The app checks every node every {HEALTH_INTERVAL_S:g} seconds."
+_HEALTH_CHECKS = (
+    f"The app checks every node every {HEALTH_INTERVAL_S:g} seconds, less often while a node is offline "
+    f"(up to {minutes_text(OFFLINE_BACKOFF_S[-1])})."
+)
 # Node-only row keys; the shared row builder doesn't know them.
 _NODE_KEYS = ("fix_tab", "fix_field", "suggestion", "help_url", "help_label", "docs_url")
 # An offline node that answered at its address: (row label, where the fix is). A restart ends by itself, and a node
@@ -208,8 +213,6 @@ def _connection(
             )
         )
         return rows
-    from ..markers.publishers.plex_remote import MIN_AGENT_VERSION
-
     # A saved id means a node that gives one answered here before: an older release that gives none is refused.
     rolled_back = view.legacy and bool(node_uid)
     version_ok = view.state != STATE_UPDATE_NEEDED and not rolled_back
@@ -222,10 +225,7 @@ def _connection(
         explanation = "A worker node runs this app's own code, so it must be the same version."
     else:
         passing = "The node's version is new enough"
-        explanation = (
-            f"A Plex database node needs version {MIN_AGENT_VERSION} or newer of its Plex database role. It doesn't "
-            "have to match this app's version."
-        )
+        explanation = "This is the version of the node's Plex database role. It doesn't have to match this app's."
     shown = protocol.node_version(details.info) if details.info else ""
     current = shown or view.version or "unknown"
     recommended = app_version if protocol.ROLE_WORKER in view.roles and not app_behind else None
@@ -679,8 +679,7 @@ def node_readiness(
             rows += _plex_db(view, key, node_uid, file_checks)
         sections.append(_section("node_plex_db", "Plex database", rows))
     kept = [s for s in sections if s is not None]
-    overall_ok = not any(c["severity"] == CRITICAL and c["ok"] is False for s in kept for c in s["checks"])
-    return {"overall_ok": overall_ok, "sections": kept}
+    return {"overall_ok": has_no_critical_failure(kept), "sections": kept}
 
 
 def to_fix(envelope: dict[str, Any]) -> dict[str, int]:

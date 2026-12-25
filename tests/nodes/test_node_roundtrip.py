@@ -8,7 +8,6 @@ import threading
 import time
 
 import pytest
-import requests
 
 from media_preview_generator import __version__
 from media_preview_generator.nodes import protocol
@@ -31,9 +30,10 @@ from media_preview_generator.nodes.protocol import PathMapping
 from media_preview_generator.nodes.registry import NodeRegistry, set_registry
 from media_preview_generator.nodes.server import app as node_app
 from media_preview_generator.nodes.server import tasks
+from tests.markers.fakes import wait_for
 
 from .executor_fakes import NODE_ID, NODE_NAME, identity_registry, write_file
-from .live_server import serve
+from .node_http import direct_session, serve_app
 
 KEY = "round-trip-key"
 
@@ -79,15 +79,13 @@ def node(tmp_path, monkeypatch, clean_node_env):
         ops={protocol.OP_PREVIEW_FRAMES: _frames_op, "test.slow": _slow_op, "test.watched": _watched_op,
              "test.fills_temp": _fills_temp_op},
     )  # fmt: skip
-    with serve(app) as url:
+    with serve_app(app) as url:
         yield url, app
     app.extensions[node_app.EXTENSION].close()
 
 
 def _client(url: str, key: str = KEY) -> NodeClient:
-    session = requests.Session()
-    session.trust_env = False  # a proxy from the environment must not sit between the test and 127.0.0.1
-    return NodeClient(NodeAddress(url, key), session=session)
+    return NodeClient(NodeAddress(url, key), session=direct_session())
 
 
 @pytest.fixture
@@ -437,7 +435,7 @@ class TestANodeRecreatedWithANewKeyMidJob:
             for which, key in (("old", KEY), ("new", "the-key-the-recreated-node-made"))
         }
         answering = {"app": apps["old"]}
-        with serve(lambda env, start: answering["app"](env, start)) as url:
+        with serve_app(lambda env, start: answering["app"](env, start)) as url:
             yield url, answering, apps
         for app in apps.values():
             app.extensions[node_app.EXTENSION].close()
@@ -462,7 +460,8 @@ class TestANodeRecreatedWithANewKeyMidJob:
         workers = [threading.Thread(target=work, daemon=True) for _ in range(2)]
         for worker in workers:
             worker.start()
-        assert _wait_until_running(apps["old"], 2)
+        tasks_table = apps["old"].extensions[node_app.EXTENSION].tasks
+        assert wait_for(lambda: tasks_table.busy() >= 2, 5.0)
         answering["app"] = apps["new"]  # recreated: the same address, a new key, none of the old tasks
         for worker in workers:
             worker.join(10)
@@ -475,15 +474,6 @@ class TestANodeRecreatedWithANewKeyMidJob:
         check = NodeRegistry(client_factory=lambda record: _client(record["url"], record["key"]), attempt_gap_s=0.0)
         record = {"id": NODE_ID, "name": "gpu-box", "url": url, "key": KEY, "enabled": True, "path_mappings": []}
         assert check._probe(record, _client(url)).state == STATE_KEY_REFUSED
-
-
-def _wait_until_running(app, count: int) -> bool:
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        if app.extensions[node_app.EXTENSION].tasks.busy() >= count:
-            return True
-        time.sleep(0.01)
-    return False
 
 
 class TestAPlexDatabaseNodeSwappedAtItsAddress:
@@ -506,7 +496,7 @@ class TestAPlexDatabaseNodeSwappedAtItsAddress:
             app = node_app.create_node_app(config_dir=str(tmp_path / f"node-{name}"), roles=["plex_db"], key=KEY)
             machines[name] = (app, folder)
         answering = {"app": machines["a"][0]}
-        with serve(lambda env, start: answering["app"](env, start)) as url:
+        with serve_app(lambda env, start: answering["app"](env, start)) as url:
             reset_settings_manager()
             uid_a = machines["a"][0].extensions[node_app.EXTENSION].identity.id
             get_settings_manager(str(tmp_path / "app")).set(
@@ -543,9 +533,7 @@ class TestAPlexDatabaseNodeSwappedAtItsAddress:
              "node_id": "n1"}}},
             "plex",
         )  # fmt: skip
-        session = requests.Session()
-        session.trust_env = False
-        db = plex_database(settings, path_provider=lambda: "", label="Home", session=session)
+        db = plex_database(settings, path_provider=lambda: "", label="Home", session=direct_session())
         write = write_request_from_json(_write_body(rating_key=7, wanted=[INTRO])["write"])
 
         assert get_registry().plex_db_hold("n1") is None  # a check heard the saved id

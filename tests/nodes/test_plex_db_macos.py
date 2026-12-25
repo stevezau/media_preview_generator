@@ -10,14 +10,16 @@ from __future__ import annotations
 
 import ctypes
 import fcntl
-import importlib.util
 import os
 import plistlib
+import runpy
 import shutil
 import sqlite3
 import struct
+import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -29,6 +31,7 @@ from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.server import identity, macplatform
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from tests.nodes.macos_sh import run_bash
+from tests.nodes.plex_db_harness import entry_point
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MACHINE = "mac-machine-id-0123"
@@ -142,8 +145,6 @@ class TestTheLockProbeLayout:
         assert plex_db._FLOCK_FORMAT == ("qqihh" if ON_MACOS else "hhqqi")
 
     def test_the_probe_sees_another_process_holding_the_database(self, tmp_path):
-        import subprocess
-
         db = tmp_path / "com.plexapp.plugins.library.db"
         conn = sqlite3.connect(db, isolation_level=None)
         conn.execute("PRAGMA journal_mode=WAL")
@@ -296,30 +297,42 @@ class TestTheInstallersKey:
         assert identity.node_user() == "the macOS user running the node"
 
 
-def _entry_point():
-    spec = importlib.util.spec_from_file_location(
-        "plex_db_node", REPO_ROOT / "nodes" / "standalone" / "plex_db_node.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 class TestTheMacEntryPoint:
+    def test_the_self_test_loads_the_database_role(self):
+        """Both package builds run it, so a module missing from a package fails there. create_node_app imports the
+        role only when it mounts it, so importing the node's app alone would not load it, or voice activity with it."""
+        # The platform checks need Windows or a Mac, so they are stood in for: the imports are what's under test.
+        script = (
+            "import importlib.util, sys, types\n"
+            "spec = importlib.util.spec_from_file_location('plex_db_node', sys.argv[1])\n"
+            "entry = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(entry)\n"
+            "entry.IS_MACOS = False\n"
+            "entry._platform = lambda: types.SimpleNamespace(is_local_drive=lambda path: True)\n"
+            "assert entry.self_test() == 0\n"
+            "print('media_preview_generator.voice.plex_db' in sys.modules)\n"
+        )
+        entry = REPO_ROOT / "nodes" / "standalone" / "plex_db_node.py"
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(entry)], capture_output=True, text=True, cwd=REPO_ROOT, check=False
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines()[-1] == "True"
+
     def test_it_listens_on_the_port_every_node_uses(self, monkeypatch):
         """The entry point spells the port out, so the two must be changed together."""
         monkeypatch.delenv("NODE_PORT", raising=False)
-        assert _entry_point()._parse([]).port == protocol.DEFAULT_PORT
+        assert entry_point()._parse([]).port == protocol.DEFAULT_PORT
 
     def test_the_nodes_folder_is_in_application_support(self, monkeypatch, tmp_path):
         monkeypatch.setenv("HOME", str(tmp_path))
-        entry = _entry_point()
+        entry = entry_point()
         monkeypatch.setattr(entry, "IS_MACOS", True)
         expected = tmp_path / "Library" / "Application Support" / "MediaPreviewGenerator" / "node"
         assert entry.node_config_dir() == str(expected)
 
     def test_plexs_folder_comes_from_macplatform(self, monkeypatch, home):
-        entry = _entry_point()
+        entry = entry_point()
         monkeypatch.setattr(entry, "IS_MACOS", True)
         args = entry._parse(["--config-dir", str(home / "node")])
         args.plex_config_dir = None
@@ -328,7 +341,7 @@ class TestTheMacEntryPoint:
     def test_store_then_print_key(self, monkeypatch, tmp_path, capsys):
         monkeypatch.delenv("CONFIG_DIR", raising=False)
         monkeypatch.setenv("NODE_KEY", "m" * 32)
-        entry = _entry_point()
+        entry = entry_point()
         assert entry.main(["--config-dir", str(tmp_path), "--store-key"]) == 0
         monkeypatch.delenv("NODE_KEY")
         assert entry.main(["--config-dir", str(tmp_path), "--print-key"]) == 0
@@ -337,7 +350,7 @@ class TestTheMacEntryPoint:
     def test_store_key_without_a_key_says_so(self, monkeypatch, tmp_path, capsys):
         monkeypatch.delenv("CONFIG_DIR", raising=False)
         monkeypatch.delenv("NODE_KEY", raising=False)
-        entry = _entry_point()
+        entry = entry_point()
         assert entry.main(["--config-dir", str(tmp_path), "--store-key"]) == 1
         assert "NODE_KEY isn't set" in capsys.readouterr().err
         assert not (tmp_path / identity.IDENTITY_FILE).exists()
@@ -354,8 +367,35 @@ class TestTheMacEntryPoint:
         calls = []
         monkeypatch.setattr(resource, "getrlimit", lambda _which: (soft, hard))
         monkeypatch.setattr(resource, "setrlimit", lambda _which, limits: calls.append(limits))
-        _entry_point()._raise_open_file_limit()
+        entry_point()._raise_open_file_limit()
         assert calls == ([] if raised_to is None else [(raised_to, hard)])
+
+
+@pytest.mark.parametrize(("system", "module"), [("windows", "winplatform"), ("macos", "macplatform")])
+def test_a_package_spec_bundles_the_shared_lists_and_its_own_platform_module(system, module, monkeypatch):
+    """Both packages hold the same program: what one leaves out or pulls in, the other does too."""
+    analysed: dict = {}
+
+    def analysis(scripts, **kwargs):
+        analysed.update(kwargs, scripts=scripts)
+        return types.SimpleNamespace(pure=[], scripts=[], binaries=[], datas=[])
+
+    def built(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(sys, "path", list(sys.path))  # the spec adds nodes/standalone
+    spec = REPO_ROOT / "nodes" / system / "plex-db-node.spec"
+    runpy.run_path(
+        str(spec),
+        init_globals={"SPECPATH": str(spec.parent), "Analysis": analysis, "PYZ": built, "EXE": built, "COLLECT": built},
+    )
+    bundle = runpy.run_path(str(REPO_ROOT / "nodes" / "standalone" / "bundle.py"))
+
+    assert analysed["excludes"] == bundle["EXCLUDES"]
+    assert analysed["hiddenimports"] == [*bundle["HIDDEN"], f"media_preview_generator.nodes.server.{module}"]
+    assert [os.path.realpath(path) for path in analysed["scripts"]] == [
+        str(REPO_ROOT / "nodes" / "standalone" / "plex_db_node.py")
+    ]
 
 
 class TestTheInstaller:

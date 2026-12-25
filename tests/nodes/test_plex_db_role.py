@@ -229,6 +229,10 @@ class TestTheGuards:
         with pytest.raises(SystemExit, match="ASCII"):
             node_app(str(tmp_path), key=token)
 
+    def test_the_example_key_from_the_docs_refuses_to_start(self, tmp_path):
+        with pytest.raises(SystemExit, match="example key"):
+            node_app(str(tmp_path), key="change-me-to-a-long-random-string")
+
     def test_a_key_with_a_space_refuses_to_start(self, tmp_path):
         with pytest.raises(SystemExit, match="no spaces"):
             node_app(str(tmp_path), key="two words")
@@ -1164,9 +1168,9 @@ class TestADatabaseTheNodeDoesntFindIsSaidToBeOnTheNode:
     @staticmethod
     def _loudness_setup_health(db: RemotePlexDb):
         from media_preview_generator.loudness.guard import RemoteLoudnessDb
-        from tests.nodes.test_plex_db_loudness import _plex
+        from tests.nodes.plex_db_harness import plex_server
 
-        return RemoteLoudnessDb(_plex(), db, server_name="Plex").capability(deadline=time.monotonic() + 5)
+        return RemoteLoudnessDb(plex_server(), db, server_name="Plex").capability(deadline=time.monotonic() + 5)
 
     @pytest.mark.parametrize("feature", ["_markers", "_loudness_job", "_loudness_setup_health"])
     @pytest.mark.parametrize(("name", "called"), [("Plex box", "Plex box"), ("", f"at {NODE_URL}")])

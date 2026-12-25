@@ -10,7 +10,7 @@ from contextlib import contextmanager
 
 
 @contextmanager
-def _listening(handle: Callable[[socket.socket, threading.Event], None], *, scheme: str = "http") -> Iterator[str]:
+def listening(handle: Callable[[socket.socket, threading.Event], None], *, scheme: str = "http") -> Iterator[str]:
     """Run ``handle(conn, stop)`` on a thread per connection to a loopback listener; yield its URL.
 
     ``stop`` is set when the block ends, so a handler mid-wait ends then. Leaving the block closes the listener and joins
@@ -84,7 +84,7 @@ def dripping_server(body: bytes, *, drip_s: float, gap_s: float, sent_at_once: i
             except OSError:
                 return  # the app hung up
 
-    with _listening(handle) as url:
+    with listening(handle) as url:
         yield url
 
 
@@ -117,7 +117,7 @@ def answering_late(*, wait_s: float, pieces: list[bytes], gap_s: float = 0.0) ->
             except OSError:
                 pass  # the app gave up
 
-    with _listening(handle) as url:
+    with listening(handle) as url:
         yield url
 
 
@@ -165,5 +165,5 @@ def headers_dripping_server(
         except OSError:
             return  # the app hung up
 
-    with _listening(handle, scheme="https" if tls is not None else "http") as url:
+    with listening(handle, scheme="https" if tls is not None else "http") as url:
         yield url

@@ -7,11 +7,11 @@ Flask app, and the app's ``RemoteVoiceDb`` reaching it through ``AgentClient`` (
 from __future__ import annotations
 
 import base64
+import random
 import sqlite3
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
-from xml.etree.ElementTree import Element
 
 import pytest
 
@@ -20,10 +20,12 @@ from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
+from media_preview_generator.nodes.server.app import MAX_REQUEST_BODY_BYTES
+from media_preview_generator.voice import blob as voice_blob
 from media_preview_generator.voice import plex_db as voice_db
 from media_preview_generator.voice.guard import RemoteVoiceDb, VoicePlexDb
 from tests.markers.test_plex_db_publisher import _mountinfo
-from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
+from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app, plex_server
 from tests.voice.conftest import FILE, build_plex_folder, make_blob, query
 
 MACHINE = "plex-a"
@@ -32,8 +34,6 @@ IDENTITY = {"machine_identifier": MACHINE, "pms_version": VERSION}
 
 
 def _deadline() -> float:
-    import time
-
     return time.monotonic() + 10
 
 
@@ -58,17 +58,9 @@ def node(folder, tmp_path):
     return node_app(str(folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
 
 
-def _plex() -> MagicMock:
-    server = MagicMock()
-    server.connect.return_value.query.return_value = Element(
-        "MediaContainer", machineIdentifier=MACHINE, version=VERSION
-    )
-    return server
-
-
 def _remote(node) -> tuple[RemoteVoiceDb, FlaskSession]:
     session = FlaskSession(node)
-    return RemoteVoiceDb(_plex(), RemotePlexDb(NODE_URL, TOKEN, session=session)), session
+    return RemoteVoiceDb(plex_server(MACHINE, VERSION), RemotePlexDb(NODE_URL, TOKEN, session=session)), session
 
 
 def _local(folder: Path, tmp_path: Path) -> VoicePlexDb:
@@ -162,6 +154,22 @@ def test_oversize_blob_refused(node, folder):
         answer = _post(node, "write", body)
         assert answer.status_code == status, size
     assert query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT count(*) FROM blobs") == [(0,)]
+
+
+def test_the_largest_map_fits_in_a_request():
+    """The node promised 1 MiB while the server refused any body over 512 KB."""
+    week = random.Random(8).choices((False, True), k=voice_blob.MAX_SECONDS)
+
+    assert len(voice_blob.encode(week)) <= voice_db_max()
+    assert 4 * ((voice_db_max() + 2) // 3) < MAX_REQUEST_BODY_BYTES - 64 * 1024
+
+
+def test_the_refusal_names_the_limit(node):
+    body = _write_body(node, blob_b64=base64.b64encode(b"\0" * (voice_db_max() + 4)).decode())
+
+    answer = _post(node, "write", body)
+
+    assert "at most 320 KiB" in answer.get_data(as_text=True)
 
 
 def voice_db_max() -> int:

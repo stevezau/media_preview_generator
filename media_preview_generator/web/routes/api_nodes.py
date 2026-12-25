@@ -21,9 +21,7 @@ from loguru import logger
 from ...nodes import protocol
 from ...nodes.client import (
     UNREACHABLE_RATE_LIMITED,
-    NodeAddress,
     NodeAuthError,
-    NodeClient,
     NodeError,
     NodeProtocolError,
     NodeRateLimitedError,
@@ -34,7 +32,7 @@ from ...nodes.client import (
 )
 from ...nodes.mappings import default_mappings_for, library_roots, run_test_access
 from ...nodes.readiness import cached_file_checks, node_readiness, to_fix
-from ...nodes.registry import NodeDetails, _default_legacy_ping, get_registry
+from ...nodes.registry import NodeDetails, app_version, get_registry, legacy_ping, make_client
 from ...nodes.settings import (
     KEY_MASK,
     find_node,
@@ -67,20 +65,6 @@ NODE_DEPTH_MAX = 4
 KEY_FOR_NEW_ADDRESS = "Type the node's key again: a saved key is only sent to the address it was saved with."
 CHANGED_ELSEWHERE = "This node was changed in another tab. Reload the page, then make your change again."
 NODE_REMOVED = "This node was removed in another tab."
-
-
-def _app_version() -> str:
-    from ... import __version__
-
-    return str(__version__)
-
-
-def _make_client(url: str, key: str) -> NodeClient:
-    return NodeClient(NodeAddress(url, key))
-
-
-def _legacy_ping(url: str, key: str) -> tuple[str, str]:
-    return _default_legacy_ping(url, key)
 
 
 def _used_by(node_id: str) -> dict[str, list[dict[str, str]]]:
@@ -171,7 +155,7 @@ def _to_fix(record: dict, details: NodeDetails | None) -> dict[str, int]:
         details,
         key=str(record.get("key") or ""),
         worker_groups=sm.get("worker_groups"),
-        app_version=_app_version(),
+        app_version=app_version(),
         node_uid=str(record.get("node_uid") or ""),
         file_checks=cached_file_checks,
     )
@@ -271,7 +255,7 @@ def _probe_info(info: dict) -> dict[str, Any]:
             },
             "plex_db": plex_db if isinstance(plex_db, dict) else None,
             "version_match": (
-                version == _app_version() and protocol.same_build(str(block.get("build") or ""), protocol.build_sha())
+                version == app_version() and protocol.same_build(str(block.get("build") or ""), protocol.build_sha())
                 if protocol.ROLE_WORKER in roles
                 else None
             ),
@@ -281,10 +265,10 @@ def _probe_info(info: dict) -> dict[str, Any]:
 
 def _probe(url: str, key: str) -> dict[str, Any]:
     """Ask an address what it is, without saving anything: ``{"ok", "info"}`` or ``{"ok": False, "error"}``."""
-    from ...markers.publishers.plex_remote import AGENT_CONNECTED, AGENT_INCOMPATIBLE, AGENT_REJECTED
+    from ...markers.publishers.plex_remote import AGENT_CONNECTED, AGENT_REJECTED
 
     try:
-        info = _make_client(url, key).info()
+        info = make_client(url, key).info()
     except NodeAuthError:
         return _probe_error(protocol.KIND_AUTH, "The node refused this key.")
     except NodeRequestError as exc:
@@ -294,7 +278,7 @@ def _probe(url: str, key: str) -> dict[str, Any]:
             node_version = str(exc.node.get("version") or "")[:NODE_TEXT_MAX] or "unknown"
             answer = _probe_error(
                 protocol.KIND_PROTOCOL,
-                f"This node runs version {node_version} and this app runs {_app_version()}, and they don't speak the "
+                f"This node runs version {node_version} and this app runs {app_version()}, and they don't speak the "
                 "same node protocol. Update the older one so both run the same version.",
             )
             answer["error"]["node_version"] = node_version
@@ -302,14 +286,9 @@ def _probe(url: str, key: str) -> dict[str, Any]:
         not_a_node = _not_a_node(exc)
         if exc.app_instance and not_a_node is not None:
             return not_a_node
-        state, version = _legacy_ping(url, key)
+        state, version = legacy_ping(url, key)
         if state == AGENT_REJECTED:
             return _probe_error(protocol.KIND_AUTH, "The Plex database node refused this key.")
-        if state == AGENT_INCOMPATIBLE:
-            # A Plex database node from before /v1/info that doesn't speak this app's protocol: a version problem.
-            return _probe_error(
-                protocol.KIND_PROTOCOL, "Something answered at this address, but not as a node this app can use."
-            )
         if state != AGENT_CONNECTED:
             return _not_a_node(exc) or _probe_error(
                 protocol.KIND_PROTOCOL, "Something else answers at this address, not a node.", PROBE_NOT_A_NODE
@@ -400,7 +379,7 @@ def _list_body() -> dict[str, Any]:
     rows = [
         _node_row(record, registry.details(record["id"])) for record in get_settings_manager().nodes if record.get("id")
     ]
-    return {"nodes": rows, "this_app": _this_app(), "app_version": _app_version()}
+    return {"nodes": rows, "this_app": _this_app(), "app_version": app_version()}
 
 
 @api.route("/nodes", methods=["GET"])
@@ -644,7 +623,7 @@ def test_node_access(node_id: str):
         mappings = node_mappings(record)
     try:
         result = run_test_access(
-            _make_client(record["url"], record["key"]),
+            make_client(record["url"], record["key"]),
             mappings,
             sm.get("media_servers") or [],
             node_name=str(record.get("name") or "This node"),
@@ -684,7 +663,7 @@ def node_health(node_id: str):
         details,
         key=str(record.get("key") or ""),
         worker_groups=sm.get("worker_groups"),
-        app_version=_app_version(),
+        app_version=app_version(),
         app_build=protocol.build_sha(),
         node_uid=str(record.get("node_uid") or ""),
     )
@@ -706,7 +685,7 @@ def node_log(node_id: str):
     except ValueError:
         return jsonify({"error": "lines must be a number"}), 400
     try:
-        answer = _make_client(record["url"], record["key"]).log(lines)
+        answer = make_client(record["url"], record["key"]).log(lines)
     except NodeError as exc:
         if isinstance(exc, NodeProtocolError) and exc.node is None:
             # An older Plex helper (the check found one here) has no log to share, which is how it is, not a failure
