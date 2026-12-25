@@ -86,8 +86,8 @@
 </template>
 
 <template id="infoRetryEmbyTpl">
-    <p><strong>Emby</strong> has to add a new file to its library before this app can finish with it. This app asks Emby to scan the file.</p>
-    <p>If every job runs out of retries, check that an Emby library covers the file's folder and that the path mappings on the Servers page are right.</p>
+    <p><strong>Emby</strong> previews don't wait for an Emby scan. They're written from the file to the folder next to the video, and Emby shows them once it has scanned it.</p>
+    <p>If every job runs out of retries, check that the path mappings on the Servers page lead to the file and that this app can write to the video's folder.</p>
 </template>
 
 <template id="infoRetryJellyfinTpl">
