@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from tests import module_app
+from tests.docs_toolchain import DOCS_BUILD_TIMEOUT_S
 from tests.helpers.app_state import reset_app_state
 from tests.helpers.ram_temp import ram_temp_root
 from tests.helpers.vcr_scrub import _scrub_request_uri, _scrub_response_body
@@ -183,6 +184,17 @@ def _grouped_by_folder(args: list[str], invocation_dir: Path) -> list[str]:
         chains.append([first_seen.setdefault(part, len(first_seen)) for part in chain])
     order = sorted(range(len(args)), key=lambda i: chains[i])
     return [args[i] for i in order]
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Give every test that needs the built docs site the time a Jekyll build may take.
+
+    The build runs inside whichever test asks first (tests/test_docs_site.py ``site``), and a Docker build installs
+    the gems first; under the 30 s default a slow one ends the whole run.
+    """
+    for item in items:
+        if "site" in getattr(item, "fixturenames", ()) and item.get_closest_marker("timeout") is None:
+            item.add_marker(pytest.mark.timeout(DOCS_BUILD_TIMEOUT_S))
 
 
 def pytest_configure(config: pytest.Config) -> None:
