@@ -502,6 +502,7 @@ class TestJobsApi:
 
 class TestCompiledLibraryScope:
     def test_large_selection_translates_library_roots_once(self):
+        from media_preview_generator.servers import ownership
         from media_preview_generator.web import job_details
 
         server = _server("plex", "plex", [{"id": "1", "name": "TV", "remote_paths": ["/plex/tv"]}])
@@ -511,7 +512,7 @@ class TestCompiledLibraryScope:
         configs = saved_server_configs([server])
         paths = [f"/media/tv/show{i}/episode.mkv" for i in range(10000)]
         with (
-            patch.object(job_details, "apply_path_mappings", wraps=job_details.apply_path_mappings) as mapping,
+            patch.object(ownership, "apply_path_mappings", wraps=ownership.apply_path_mappings) as mapping,
             patch.object(job_details, "webhook_path_candidates", wraps=job_details.webhook_path_candidates) as aliases,
         ):
             scope = job_library_scope(_job({"file_paths": paths}), configs)
@@ -558,9 +559,11 @@ class TestCompiledLibraryScope:
         configs = saved_server_configs(
             [server, {**server, "id": "peer", "type": "jellyfin"}, {**server, "id": "off", "enabled": False}]
         )
+        from media_preview_generator.servers.ownership import library_index
+
         held = (find_library_matches(candidate, configs) for candidate in webhook_path_candidates(path, configs))
         expected = next((matches for matches in held if matches), [])
-        assert job_details._library_matches(path, configs, job_details._library_index(configs)) == expected
+        assert job_details._library_matches(path, configs, library_index(configs)) == expected
 
 
 class TestActiveJobsFilter:

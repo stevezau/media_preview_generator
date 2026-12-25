@@ -27,6 +27,8 @@ from media_preview_generator.servers.ownership import (
     apply_path_mappings,
     apply_webhook_prefixes,
     find_library_matches,
+    indexed_matches,
+    library_index,
     library_local_folders,
     only_in_photo_libraries,
     path_mapping_candidates,
@@ -412,6 +414,23 @@ class TestFindLibraryMatches:
             ("a", "1"),
             ("jf", "9"),
         ]
+
+    def test_a_compiled_index_matches_as_the_per_file_rule_does(self):
+        """Photo libraries last, a folder mapped below a library, a disabled server left out."""
+        server = _server(
+            libraries=[
+                Library(id="1", name="Phone", remote_paths=("/srv/home",), kind="photo"),
+                Library(id="2", name="Home Videos", remote_paths=("/srv/home",), kind="movie"),
+            ],
+            path_mappings=[{"remote_prefix": "/srv/home/disk2", "local_prefix": "/disk2"}],
+        )
+        off = _server(server_id="off", enabled=False, libraries=server.libraries)
+        index = library_index([server, off])
+
+        matches = indexed_matches("/disk2/a.mp4", index)
+
+        assert [(m.server_id, m.library_id) for m in matches] == [("s1", "2"), ("s1", "1")]
+        assert matches == find_library_matches("/disk2/a.mp4", [server, off])
 
     def test_library_with_several_covering_folders_matches_once(self):
         server = _server(libraries=[Library(id="1", name="TV", remote_paths=("/data", "/data/tv"))])

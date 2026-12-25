@@ -258,15 +258,11 @@ def server_owns_path(
 
 def _normalize_file(canonical_path: str) -> str:
     """A file's path in the form :func:`_normalize` gives a folder, to compare the two."""
-    # NFC-normalise the canonical path *before* splitting; the basename
-    # may be the bit that differs (NFD vs NFC) when the parent dir is
-    # ASCII but the filename has accented characters.
-    #
-    # Also convert backslashes to forward slashes — on Linux, posixpath
+    # Convert backslashes to forward slashes — on Linux, posixpath
     # treats ``\`` as a regular character, so ``dirname("F:\\X\\Y.mkv")``
     # returns ``""`` and the whole Windows path leaks into the basename,
     # which then can never match a forward-slash local_prefix. See #236.
-    canonical_path = unicodedata.normalize("NFC", canonical_path).replace("\\", "/")
+    canonical_path = canonical_path.replace("\\", "/")
     return _normalize(os.path.dirname(canonical_path)) + os.path.basename(canonical_path)
 
 
@@ -281,23 +277,58 @@ def _local_folders(server: ServerConfig, library: Library) -> Iterator[str]:
                     yield local_candidate
 
 
-def _library_matches(canonical_path: str, server: ServerConfig, libraries: list[Library]) -> Iterator[OwnershipMatch]:
-    """Yield a match for each of ``libraries`` whose mapped folder covers ``canonical_path``.
+# Per library, in match order: its folders as :func:`_normalize` gives them, each with the match it stands for.
+LibraryIndex = list[list[tuple[str, OwnershipMatch]]]
 
-    In order, but photo libraries last: a caller that takes the first match gets the movie or TV library, the one Plex
-    runs its own jobs on and every other feature works with.
-    """
-    norm_path = _normalize_file(canonical_path)
+
+def _folder_matches(server: ServerConfig, library: Library) -> Iterator[tuple[str, OwnershipMatch]]:
+    """``(normalised folder, match)`` for each of a library's folders on this machine."""
+    for folder in _local_folders(server, library):
+        yield _normalize(folder), OwnershipMatch(server.id, library.id, library.name, folder)
+
+
+def _by_library(server: ServerConfig, libraries: list[Library]) -> Iterator[Iterator[tuple[str, OwnershipMatch]]]:
+    """:func:`_folder_matches` of each library, photo libraries last: a caller that takes the first match gets the
+    movie or TV library, the one Plex runs its own jobs on and every other feature works with."""
     for library in sorted(libraries, key=lambda lib: lib.kind == PHOTO_LIBRARY_KIND):
-        for folder in _local_folders(server, library):
-            if norm_path.startswith(_normalize(folder)):
-                yield OwnershipMatch(
-                    server_id=server.id,
-                    library_id=library.id,
-                    library_name=library.name,
-                    local_prefix=folder,
-                )
-                break
+        yield _folder_matches(server, library)
+
+
+def _covering(norm_path: str, libraries: Iterable[Iterable[tuple[str, OwnershipMatch]]]) -> Iterator[OwnershipMatch]:
+    """Each library's first folder that holds ``norm_path`` (a :func:`_normalize_file` form)."""
+    for folders in libraries:
+        match = next((match for prefix, match in folders if norm_path.startswith(prefix)), None)
+        if match is not None:
+            yield match
+
+
+def _library_matches(canonical_path: str, server: ServerConfig, libraries: list[Library]) -> Iterator[OwnershipMatch]:
+    """Yield a match for each of ``libraries`` whose mapped folder covers ``canonical_path``, photo libraries last.
+
+    Lazy: a caller that takes the first match translates no folder beyond it.
+    """
+    return _covering(_normalize_file(canonical_path), _by_library(server, libraries))
+
+
+def library_index(servers: Iterable[ServerConfig]) -> LibraryIndex:
+    """Every enabled server's library folders, translated once, for matching many files with :func:`indexed_matches`.
+
+    Args:
+        servers: Server configs in registry order.
+    """
+    return [
+        list(folders) for server in servers if server.enabled for folders in _by_library(server, list(server.libraries))
+    ]
+
+
+def indexed_matches(path: str, index: LibraryIndex) -> list[OwnershipMatch]:
+    """:func:`find_library_matches` over a :func:`library_index`.
+
+    Args:
+        path: Local path of the file.
+        index: The servers' translated library folders.
+    """
+    return list(_covering(_normalize_file(path), index))
 
 
 def find_library_matches(canonical_path: str, servers: list[ServerConfig]) -> list[OwnershipMatch]:
