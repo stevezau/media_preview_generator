@@ -400,10 +400,12 @@ class TestEndPictureCheck:
             audio.compared.clear()
             if bumped == "check":
                 monkeypatch.setattr(season.end_picture, "CHECK_VERSION", season.end_picture.CHECK_VERSION + 1)
-                monkeypatch.setattr(season, "SEASON_AUDIO_ANSWER_VERSION", season.SEASON_AUDIO_ANSWER_VERSION + 1_000)
+                raised = season.season_answer_version(season.SEASON_AUDIO_VERSION, season.end_picture.CHECK_VERSION)
+                monkeypatch.setattr(season, "SEASON_AUDIO_ANSWER_VERSION", raised)
             else:
                 _store_as_run_by(store, _season_ctx(store, e1), e1, season.SEASON_AUDIO_VERSION - 1)
-                monkeypatch.setattr(season, "SEASON_AUDIO_ANSWER_VERSION", season.SEASON_AUDIO_ANSWER_VERSION + 1)
+                raised = season.season_answer_version(season.SEASON_AUDIO_VERSION + 1, season.end_picture.CHECK_VERSION)
+                monkeypatch.setattr(season, "SEASON_AUDIO_ANSWER_VERSION", raised)
             held = _season_ctx(store, e1)
             assert pipeline._answer_from_another_version(held, store.get_file(e1), season_spec()) is False
             # A normal run holds it: the season's files are the same, only the code is newer.

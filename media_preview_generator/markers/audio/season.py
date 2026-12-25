@@ -134,7 +134,14 @@ PAIR_RUNS_VERSION = 9
 # from an older version (``markers.versions``): a change to the check alone needs only the check's version. The check's
 # first version adds nothing: answers stored before it counted stay current.
 _CHECK_VERSION_STEP = 1_000
-SEASON_AUDIO_ANSWER_VERSION = SEASON_AUDIO_VERSION + (end_picture.CHECK_VERSION - 1) * _CHECK_VERSION_STEP
+
+
+def season_answer_version(season_version: int, check_version: int) -> int:
+    """What a season audio answer made at these two versions is stored under."""
+    return season_version + (check_version - 1) * _CHECK_VERSION_STEP
+
+
+SEASON_AUDIO_ANSWER_VERSION = season_answer_version(SEASON_AUDIO_VERSION, end_picture.CHECK_VERSION)
 # A pair's runs are cached under a version naming the speed each side was matched at (its own, or retimed to film or
 # to 25 fps), so runs matched from one pair of fingerprints never stand in for another pair's. A file's cached pairs
 # also go when its stored frame rate changes (``MarkerStore.set_frame_rate``).
