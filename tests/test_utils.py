@@ -796,6 +796,18 @@ class TestAtomicJsonSaveWithBackup:
 
         assert utils._backup_retention() == expected
 
+    def test_a_backup_limit_that_cannot_be_read_is_warned_about(self, monkeypatch, loguru_caplog):
+        from media_preview_generator import utils
+
+        manager = MagicMock(get=MagicMock(side_effect=OSError("disk")))
+        monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: manager)
+        monkeypatch.delenv("CONFIG_BACKUP_KEEP", raising=False)
+
+        assert utils._backup_retention() == 10
+
+        (record,) = [r for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert "config_backup_keep" in record.getMessage()
+
     def test_legacy_single_bak_is_not_disturbed(self, tmp_path):
         """A legacy plain .bak from an older app version stays alongside the new
         timestamped backups so users can still restore from it."""

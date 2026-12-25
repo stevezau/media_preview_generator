@@ -984,6 +984,13 @@ class TestConfigurableFrameReuse:
         # 45 min < 60 min default TTL → still a hit.
         assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is not None
 
+    def test_a_settings_read_that_fails_is_warned_about(self, loguru_caplog):
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager", side_effect=OSError("disk")):
+            _read_frame_reuse_setting()
+
+        (record,) = [r for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert "frame reuse" in record.getMessage() and "disk" in record.getMessage()
+
     def test_legacy_ten_minute_ttl_when_disabled(self):
         """When the user disables frame_reuse, TTL falls back to legacy 600s."""
         with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:

@@ -887,6 +887,8 @@ def _migrate_to_v4(sm) -> list:
     Raises:
         _StepUnfinished: The schedules couldn't be made; the old keys are kept for the next start.
     """
+    from apscheduler.jobstores.base import JobLookupError
+
     notes: list[str] = []
     legacy_keys = [
         "recently_added_enabled",
@@ -953,8 +955,10 @@ def _migrate_to_v4(sm) -> list:
             # the persistent APScheduler jobstore.
             try:
                 manager.scheduler.remove_job("system_recently_added_scan")
-            except Exception:
+            except JobLookupError:
                 pass
+            except Exception as exc:
+                logger.warning("Couldn't remove the old 'Recently Added' system job: {}", exc)
         except Exception as exc:
             logger.warning(
                 "Could not migrate your old 'Recently Added' scanner settings into the new schedules system: {}. "

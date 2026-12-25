@@ -468,7 +468,7 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
         if ui_settings:
             logger.debug("Loaded {} settings from settings.json", len(ui_settings))
     except Exception as e:
-        logger.debug("Could not load settings.json: {}", e)
+        logger.warning("Could not load settings.json, so default settings are used: {}", e)
 
     # Overlay the derived per-server Plex view on top of the legacy flat keys
     # so reads prefer the server's own entry when it exists (without the legacy keys

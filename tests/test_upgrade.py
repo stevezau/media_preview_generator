@@ -938,6 +938,33 @@ class TestMigrateToV4:
             assert settings_manager.get(key) is None
         assert any("v4: created" in n for n in notes)
 
+    @pytest.mark.parametrize(("error", "warnings"), [("JobLookupError", 0), ("RuntimeError", 1)])
+    def test_only_a_missing_old_system_job_is_ignored(
+        self, settings_manager, _fresh_schedule_manager, loguru_caplog, error, warnings
+    ):
+        from apscheduler.jobstores.base import JobLookupError
+
+        from media_preview_generator.upgrade import _migrate_to_v4
+        from media_preview_generator.web.scheduler import get_schedule_manager
+
+        raised = JobLookupError("system_recently_added_scan") if error == "JobLookupError" else RuntimeError("locked")
+        settings_manager.apply_changes(updates={"recently_added_enabled": True})
+        manager = get_schedule_manager(config_dir=_fresh_schedule_manager)
+
+        real_remove = manager.scheduler.remove_job
+
+        def remove_job(job_id, *args, **kwargs):
+            if job_id == "system_recently_added_scan":
+                raise raised
+            return real_remove(job_id, *args, **kwargs)
+
+        with patch.object(manager.scheduler, "remove_job", side_effect=remove_job):
+            _migrate_to_v4(settings_manager)
+
+        assert len([r for r in loguru_caplog.records if r.levelname == "WARNING"]) == warnings
+        assert len(manager.get_all_schedules()) == 1
+        assert settings_manager.get("recently_added_enabled") is None
+
     def test_no_schedule_when_scanner_was_disabled(self, settings_manager, _fresh_schedule_manager):
         """Legacy keys present but disabled → legacy keys still cleaned up, no schedule."""
         from media_preview_generator.upgrade import _migrate_to_v4
