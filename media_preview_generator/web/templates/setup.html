@@ -1530,6 +1530,10 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     });
 
+    // Setting the token and finishing are two requests: a retry after the second failed must not set it again,
+    // because the app refuses a token that is already current.
+    let tokenAlreadySet = '';
+
     document.getElementById('finishSetup').addEventListener('click', async function() {
         this.disabled = true;
         this.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Saving…';
@@ -1550,7 +1554,7 @@ document.addEventListener('DOMContentLoaded', function() {
             const newToken = document.getElementById('newToken').value;
             const confirmToken = document.getElementById('confirmToken').value;
 
-            if (!envControlled) {
+            if (!envControlled && !(tokenAlreadySet && newToken === tokenAlreadySet && confirmToken === tokenAlreadySet)) {
                 if (!newToken || !confirmToken) {
                     tokenError.textContent = 'Set a new access token to finish.';
                     tokenError.classList.remove('d-none');
@@ -1580,6 +1584,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     return;
                 }
 
+                tokenAlreadySet = newToken;
                 tokenSuccess.classList.remove('d-none');
             }
 
