@@ -336,19 +336,16 @@ def _clean_outputs():
 
 
 @pytest.fixture(autouse=True)
-def _reset_singletons():
-    """Reset the frame-cache and webhook de-duplication state between tests in this directory.
+def _reset_webhook_dedup():
+    """Reset webhook de-duplication between tests in this directory.
 
-    Without the webhook reset, a second test posting the same file within the
-    dedup window is silently dropped as a duplicate of the first.
+    Without it, a second test posting the same file within the dedup window is silently dropped as a duplicate of the
+    first.
     """
-    from media_preview_generator.processing.frame_cache import reset_frame_cache
     from media_preview_generator.web.webhooks import reset_webhook_debounce
 
-    reset_frame_cache()
     reset_webhook_debounce()
     yield
-    reset_frame_cache()
     reset_webhook_debounce()
 
 
