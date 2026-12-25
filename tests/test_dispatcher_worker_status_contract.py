@@ -1,23 +1,8 @@
 """Contract tests for ``JobDispatcher._build_worker_statuses``.
 
-The dispatcher's worker-status dict is the source of every worker row
-that reaches the UI — both via the live ``worker_callback`` and the
-``GET /api/jobs/workers`` polling fallback. Its key set is a hard
-contract with two consumers:
-
-* ``web/jobs.py:WorkerStatus`` (dataclass that mirrors the JSON sent
-  to the browser).
-* ``web/static/js/app.js:updateWorkerCard`` (renders the worker row).
-
-The user-flagged regression "I never saw worker showing ffmpeg %
-and speed" was caused by this method silently dropping
-``ffmpeg_started`` + ``current_phase``. Without ``ffmpeg_started``
-the UI stays in its pre-FFmpeg "Working…" branch *forever* and
-hides the speed/ETA chips even though FFmpeg is actively encoding.
-
-These contract tests pin both fields on the busy AND idle branch so
-any future field drop fails fast at unit-test time, not as a
-"stuck Working…" UI bug shipped to prod.
+Its dicts are every worker row the UI gets, over the live ``worker_callback`` and ``GET /api/jobs/workers``. The
+whole payload is compared, so a field dropped or zeroed fails here. Without ``ffmpeg_started`` the card stays on
+"Working…" and hides speed and ETA while FFmpeg encodes.
 """
 
 import threading
@@ -31,7 +16,57 @@ from media_preview_generator.jobs.dispatcher import (
     reset_dispatcher,
 )
 from media_preview_generator.jobs.worker import WorkerPool
+from media_preview_generator.jobs.worker_naming import cpu_worker_label
 from media_preview_generator.web.jobs import JobManager, WorkerStatus
+
+
+def _leave_task_fields(worker) -> None:
+    """Fill every field a task sets on a worker."""
+    worker.current_job_id = "preview-job"
+    worker.media_file = "/media/Test Movie.mkv"
+    worker.current_task = worker.media_file
+    worker.media_title = "Test Movie"
+    worker.library_name = "Movies"
+    worker.progress_percent = 42.5
+    worker.speed = "5.2x"
+    worker.remaining_time = 30.0
+    worker.ffmpeg_started = True
+    worker.current_phase = "Encoding frames"
+    worker.chapter_progress = {"stage": "extracting", "processed": 2, "total": 5, "ready": 1, "failed": 1}
+
+
+def _cpu_row(worker, **busy) -> dict:
+    """The whole row of an ungrouped CPU worker on this app: idle, with ``busy`` overriding what a task fills in."""
+    return {
+        "worker_id": worker.worker_id,
+        "slot_number": 1,
+        "worker_type": "CPU",
+        "group_id": None,
+        "member_id": None,
+        "group_name": None,
+        "group_resource": "cpu",
+        "retiring": False,
+        "worker_name": cpu_worker_label(1),
+        "status": "idle",
+        "job_id": None,
+        "current_file": "",
+        "current_title": "",
+        "library_name": "",
+        "progress_percent": 0,
+        "speed": "0.0x",
+        "remaining_time": 0.0,
+        "fallback_active": False,
+        "fallback_reason": None,
+        "fallback_title": "",
+        "fallback_until": None,
+        "ffmpeg_started": False,
+        "current_phase": "",
+        "chapter_progress": None,
+        "node": None,
+        "node_state": None,
+        "node_cause": None,
+        **busy,
+    }
 
 
 class TestBuildWorkerStatusesContract:
@@ -41,112 +76,43 @@ class TestBuildWorkerStatusesContract:
         yield
         reset_dispatcher()
 
-    def test_busy_worker_payload_has_all_ui_required_fields(self):
-        """A busy worker's status dict must contain every key the UI
-        relies on, including the two fields the regression dropped.
-
-        Using a key-presence assertion (not just a value match) so the
-        test fails both ways:
-        * Field omitted from the dict literal → ``"ffmpeg_started" in d``
-          fails clearly.
-        * Field renamed (e.g. ``ffmpegStarted``) → same failure surface.
-        """
+    def test_busy_worker_payload_carries_the_workers_progress(self):
         pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
         try:
             worker = pool._snapshot_workers()[0]
+            _leave_task_fields(worker)
             worker.is_busy = True
-            worker.current_job_id = "preview-job"
-            worker.media_file = "/media/Test Movie.mkv"
-            worker.current_task = worker.media_file
-            worker.media_title = "Test Movie"
-            worker.library_name = "Movies"
-            worker.progress_percent = 42.5
-            worker.speed = "5.2x"
-            worker.remaining_time = 30.0
-            worker.ffmpeg_started = True
-            worker.current_phase = "Encoding frames"
-            worker.chapter_progress = {"stage": "extracting", "processed": 2, "total": 5, "ready": 1, "failed": 1}
 
-            statuses = dispatcher._build_worker_statuses()
-            assert len(statuses) == 1
-            payload = statuses[0]
-
-            # Every key the WorkerStatus dataclass + UI consume.
-            required_keys = {
-                "worker_id",
-                "worker_type",
-                "worker_name",
-                "status",
-                "current_title",
-                "library_name",
-                "progress_percent",
-                "speed",
-                "remaining_time",
-                "fallback_active",
-                "fallback_reason",
-                "fallback_title",
-                "fallback_until",
-                "ffmpeg_started",
-                "current_phase",
-                "chapter_progress",
-            }
-            missing = required_keys - payload.keys()
-            assert not missing, (
-                f"_build_worker_statuses() dropped {missing!r} from busy-worker payload. "
-                f"Without ffmpeg_started the UI stays in its pre-FFmpeg 'Working…' branch "
-                f"forever and never renders progress %/speed (user-flagged regression). "
-                f"Got payload keys={sorted(payload.keys())!r}"
-            )
-
-            # Value contract on the regression-class fields: when the
-            # underlying worker has ffmpeg_started=True + a phase string,
-            # the dispatcher must propagate them — not hard-code False/"".
-            assert payload["ffmpeg_started"] is True, (
-                f"ffmpeg_started must reflect worker.ffmpeg_started; got {payload['ffmpeg_started']!r}"
-            )
-            assert payload["current_phase"] == "Encoding frames", (
-                f"current_phase must reflect worker.current_phase; got {payload['current_phase']!r}"
-            )
-            assert payload["chapter_progress"] == worker.chapter_progress
-            assert payload["job_id"] == "preview-job"
-            assert payload["current_file"] == "/media/Test Movie.mkv"
+            assert dispatcher._build_worker_statuses() == [
+                _cpu_row(
+                    worker,
+                    status="processing",
+                    job_id="preview-job",
+                    current_file="/media/Test Movie.mkv",
+                    current_title="Test Movie",
+                    library_name="Movies",
+                    progress_percent=42.5,
+                    speed="5.2x",
+                    remaining_time=30.0,
+                    ffmpeg_started=True,
+                    current_phase="Encoding frames",
+                    chapter_progress=worker.chapter_progress,
+                )
+            ]
         finally:
+            worker.is_busy = False
             dispatcher.shutdown()
 
-    def test_idle_worker_payload_clears_phase_and_ffmpeg_started(self):
-        """Inverse cell: idle worker must report ffmpeg_started=False
-        and an empty current_phase so a stale phase string from the
-        previous task can't bleed through and mis-render an idle row.
-        """
+    def test_idle_worker_payload_drops_what_the_last_task_left(self):
         pool = WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
         try:
             worker = pool._snapshot_workers()[0]
-            # Simulate the residue of a finished task: the fields are
-            # still set on the Worker object but is_busy is False.
+            _leave_task_fields(worker)
             worker.is_busy = False
-            worker.current_job_id = "finished-job"
-            worker.media_file = "/media/previous.mkv"
-            worker.ffmpeg_started = True  # leftover from prior task
-            worker.current_phase = "Encoding frames"  # leftover
-            worker.chapter_progress = {"stage": "complete", "processed": 5, "total": 5, "ready": 5, "failed": 0}
 
-            statuses = dispatcher._build_worker_statuses()
-            assert len(statuses) == 1
-            payload = statuses[0]
-
-            assert payload["status"] == "idle"
-            assert payload["ffmpeg_started"] is False, (
-                "Idle workers must report ffmpeg_started=False — otherwise "
-                "the row inherits the previous task's pre-FFmpeg 'Working…' branch."
-            )
-            assert payload["current_phase"] == "", (
-                f"Idle workers must clear current_phase; got {payload['current_phase']!r}"
-            )
-            assert payload["chapter_progress"] is None
-            assert payload["job_id"] is None
-            assert payload["current_file"] == ""
+            assert dispatcher._build_worker_statuses() == [_cpu_row(worker)]
         finally:
             dispatcher.shutdown()
 
@@ -391,29 +357,18 @@ class TestMemberIdOnStatusRows:
         )
         assert {s.member_id for s in sent.values()} == {"g1", "c1"}
 
-    def test_previews_job_runner_forwards_member_id_to_the_status(self, tmp_path):
-        import json
-        import os
-        import threading
+    def test_previews_job_runner_forwards_each_row_to_the_status(self, flask_app, tmp_path):
         from unittest.mock import MagicMock, patch
 
-        from media_preview_generator.web.app import create_app
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.routes.job_runner import _start_job_async
-        from media_preview_generator.web.settings_manager import reset_settings_manager
 
-        config_dir = str(tmp_path / "config")
-        os.makedirs(config_dir)
-        with open(os.path.join(config_dir, "auth.json"), "w") as f:
-            json.dump({"token": "test-token-12345678"}, f)
-        with open(os.path.join(config_dir, "settings.json"), "w") as f:
-            json.dump({"setup_complete": True}, f)
-        reset_settings_manager()
-        import media_preview_generator.web.jobs as jobs_mod
-
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
-        rows = _status_rows(_two_member_pool())
+        pool = _two_member_pool()
+        busy = next(w for w in pool.workers if w.member_id == "c1")
+        _leave_task_fields(busy)
+        busy.is_busy = True
+        busy.remaining_time = 125.0
+        rows = _status_rows(pool)
         seen: list = []
         done = threading.Event()
 
@@ -427,22 +382,27 @@ class TestMemberIdOnStatusRows:
         config.path_mappings = []
         config.tmp_folder = str(tmp_path)
         with (
-            patch.dict(os.environ, {"CONFIG_DIR": config_dir, "WEB_AUTH_TOKEN": "test-token-12345678"}),
-            patch("media_preview_generator.web.auth.AUTH_FILE", os.path.join(config_dir, "auth.json")),
-            patch("media_preview_generator.web.auth.CONFIG_DIR", config_dir),
-            patch("media_preview_generator.web.auth.get_config_dir", lambda: config_dir),
             patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=run_processing),
             patch("media_preview_generator.config.load_config", return_value=config),
             patch("media_preview_generator.processing.generator._verify_tmp_folder_health", return_value=(True, [])),
             patch("media_preview_generator.utils.setup_working_directory", return_value=str(tmp_path / "work")),
             patch("media_preview_generator.gpu.detect.detect_all_gpus", return_value=[]),
         ):
-            app = create_app(config_dir=config_dir)
-            with app.app_context():
+            with flask_app.app_context():
                 job = get_job_manager().create_job(library_name="Movies")
                 _start_job_async(job.id, {})
             assert done.wait(timeout=5), "run_processing was not called"
 
+        (sent,) = [s for s in seen if s.status == "processing"]
+        assert (sent.job_id, sent.current_file, sent.current_title, sent.library_name) == (
+            "preview-job",
+            "/media/Test Movie.mkv",
+            "Test Movie",
+            "Movies",
+        )
+        assert (sent.progress_percent, sent.speed, sent.eta) == (42.5, "5.2x", "2m 5s")
+        assert (sent.ffmpeg_started, sent.current_phase) == (True, "Encoding frames")
+        assert {(s.progress_percent, s.speed, s.eta) for s in seen if s.status == "idle"} == {(0, "0.0x", "")}
         assert sorted((s.group_id, s.member_id, s.slot_number) for s in seen) == sorted(
             (r["group_id"], r["member_id"], r["slot_number"]) for r in rows
         )
