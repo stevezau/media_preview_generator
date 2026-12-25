@@ -70,18 +70,12 @@ def job_pause_reasons(job: "Job") -> set[str]:
     return set()
 
 
-# Every key ``upsert_retry_chain_job`` and ``_spawn_retry_job`` write
-# onto a Job's config to mark it as part of a retry chain. Single
-# source of truth — imported by ``reprocess_job`` to strip stale
-# chain state from a re-run's config so the new dispatch starts
-# fresh. Issue #242: a missing key here let stale ``is_retry_chain``
-# leak into a manually-rerun job's config, routing ``complete_job``
-# into the chain-active branch and stranding the dispatch in
-# RUNNING. Adding a new chain-state config key? Append it here.
+# The config keys that record what a job's own run did (its retry chain, waits, holds and saved progress), as
+# opposed to what it was asked to do. ``reprocess_job`` strips them, so a Re-run starts fresh: a copied
+# ``is_retry_chain`` once left the new job RUNNING for good (issue #242). A new per-run key goes here.
 RETRY_STATE_CONFIG_KEYS: tuple[str, ...] = (
     "is_retry",
     "is_retry_chain",
-    "retry_chain_for",
     "retry_started_at",
     "retry_basename",
     "retry_delay",
@@ -104,6 +98,19 @@ RETRY_STATE_CONFIG_KEYS: tuple[str, ...] = (
     "resource_wait",
     "pause_reasons",
     "paused_by_schedule",
+    "file_counts_from_retry",
+    "regenerated_paths",
+    "files_sealed",
+    "force_fire_now",
+    "slot_wait_since",
+    "last_active_at",
+    "chapter_warning_dismissed",
+    "webhook_debounce_pending",
+    "webhook_delay_mode",
+    "webhook_fire_at",
+    "webhook_server_id",
+    "webhook_batch_opened_at",
+    "webhook_batch_max_wait",
 )
 
 # ``last_outcome`` values that mean a retry chain is actively firing

@@ -1009,3 +1009,61 @@ class TestAttemptsRetryReason:
         assert child2_resp["retry_reason"] is None, (
             f"Reconstruction must SKIP retry_attempt>1; got {child2_resp['retry_reason']!r}"
         )
+
+
+class TestRerunStartsFresh:
+    """A Re-run keeps what the job was asked to do and nothing its last run left on it.
+
+    The configs are what the runners store, spelled out here: read from ``RETRY_STATE_CONFIG_KEYS``, a key missing
+    from that list would go unnoticed.
+    """
+
+    @pytest.mark.parametrize(
+        ("kind", "asked", "left_by_the_run"),
+        [
+            pytest.param(
+                "loudness",
+                {"source": "manual", "file_paths": ["/data/tv/a.mkv"]},
+                {"file_counts_from_retry": True, "is_retry_chain": True, "last_outcome": "exhausted"},
+                id="loudness-job-that-showed-its-retrys-counts",
+            ),
+            pytest.param(
+                "previews",
+                {"webhook_paths": ["/data/tv/a.mkv", "/data/tv/b.mkv"], "regenerate_thumbnails": True},
+                {"regenerated_paths": ["/data/tv/a.mkv"], "is_retry": True, "retry_attempt": 1},
+                id="retry-of-a-regenerate-job",
+            ),
+            pytest.param(
+                "previews",
+                {"webhook_paths": ["/data/tv/a.mkv"], "source": "sonarr"},
+                {
+                    "webhook_debounce_pending": True,
+                    "webhook_delay_mode": "vendor",
+                    "webhook_fire_at": "2026-01-01T00:00:00+00:00",
+                    "webhook_server_id": "plex-1",
+                    "webhook_batch_opened_at": 1.0,
+                    "webhook_batch_max_wait": 60.0,
+                    "files_sealed": True,
+                    "slot_wait_since": "2026-01-01T00:00:00+00:00",
+                    "last_active_at": "2026-01-01T00:00:00+00:00",
+                    "force_fire_now": True,
+                    "chapter_warning_dismissed": "2026-01-01T00:00:00+00:00",
+                },
+                id="webhook-job",
+            ),
+        ],
+    )
+    def test_a_rerun_carries_the_request_only(self, client, monkeypatch, kind, asked, left_by_the_run):
+        from media_preview_generator.web.jobs import get_job_manager
+        from media_preview_generator.web.routes import api_jobs
+
+        monkeypatch.setattr(api_jobs, "_start_job_async", lambda *args, **kwargs: None)
+        jm = get_job_manager()
+        job = jm.create_job(library_name="Shows", kind=kind, config=dict(asked))
+        jm.merge_job_config(job.id, left_by_the_run)
+        jm.complete_job(job.id)
+
+        resp = client.post(f"/api/jobs/{job.id}/reprocess", headers=_headers())
+
+        assert resp.status_code == 201, resp.get_data(as_text=True)
+        assert jm.get_job(resp.get_json()["id"]).config == asked
