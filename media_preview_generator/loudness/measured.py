@@ -131,7 +131,9 @@ def record(
     try:
         with _lock, closing(_connect(path)) as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO measured_streams_by_server VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO measured_streams_by_server "
+                "(server_id, part_hash, stream_index, codec, results_version, recorded_at, fingerprint) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (server_id, part_hash, stream_index, codec, version, datetime.now(UTC).isoformat(), fingerprint),
             )
             conn.commit()

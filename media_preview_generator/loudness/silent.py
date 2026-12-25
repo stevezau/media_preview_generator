@@ -50,7 +50,7 @@ def record(part_hash: str | None, stream_index: int, codec: str, path: str | Non
         with _lock, closing(sqlite3.connect(path or db_path(), timeout=_TIMEOUT_S)) as conn:
             conn.execute(_SCHEMA)
             conn.execute(
-                "INSERT OR REPLACE INTO silent_streams VALUES (?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO silent_streams (part_hash, stream_index, codec, recorded_at) VALUES (?, ?, ?, ?)",
                 (part_hash, stream_index, codec, datetime.now(UTC).isoformat()),
             )
             conn.commit()

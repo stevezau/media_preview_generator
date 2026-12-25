@@ -75,7 +75,8 @@ def record(
         with _lock, closing(sqlite3.connect(path or db_path(), timeout=_TIMEOUT_S)) as conn:
             conn.execute(_SCHEMA)
             conn.execute(
-                "INSERT OR REPLACE INTO undecodable_streams VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO undecodable_streams "
+                "(part_hash, stream_index, codec, ffmpeg, reason, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
                 (part_hash, stream_index, codec, ffmpeg, reason, datetime.now(UTC).isoformat()),
             )
             conn.commit()
