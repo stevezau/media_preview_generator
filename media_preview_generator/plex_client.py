@@ -5,8 +5,8 @@ import os
 import threading
 import time
 import xml.etree.ElementTree
-from collections.abc import Callable, MutableMapping
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import Any
 
 import requests
 import urllib3
@@ -19,9 +19,6 @@ from .config import (
     Config,
     expand_path_mapping_candidates,
 )
-
-if TYPE_CHECKING:
-    from requests.sessions import _Settings  # only in the type stubs
 
 # Plex URLs already warned about in this process: the warning is for a choice the user made, so once per start.
 _unchecked_certificate_warned: set[str] = set()
@@ -105,10 +102,9 @@ class _PlexSession(requests.Session):
         self.mount("http://", adapter)
         self.mount("https://", adapter)
 
-    def request(self, method: str | bytes, url: str | bytes, *args: Any, **kwargs: Any) -> requests.Response:
+    def request(self, method: str, url: str | bytes, *args: Any, **kwargs: Any) -> requests.Response:
         """Send a request: once inside :func:`retry_plex_call`, else a read gets a short retry of its own."""
-        verb = method.decode() if isinstance(method, bytes) else method
-        if not _plex_call.running and verb.upper() in _READ_METHODS:
+        if not _plex_call.running and method.upper() in _READ_METHODS:
             return retry_plex_call(
                 self.request, method, url, *args, retry_delay=_UNWRAPPED_READ_RETRY_DELAY_S, **kwargs
             )
@@ -121,12 +117,12 @@ class _PlexSession(requests.Session):
 
     def merge_environment_settings(
         self,
-        url: str | bytes | None,
-        proxies: MutableMapping[str, str] | None,
+        url: str,
+        proxies: dict[str, str] | None,
         stream: bool | None,
         verify: bool | str | None,
         cert: str | tuple[str, str] | None,
-    ) -> "_Settings":
+    ) -> dict[str, Any]:
         """Merge request and environment settings, keeping the session's ``verify = False``."""
         settings = super().merge_environment_settings(url, proxies, stream, verify, cert)
         if self.verify is False and verify is None:
