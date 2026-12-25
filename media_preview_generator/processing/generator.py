@@ -67,6 +67,7 @@ from ..utils import (
     is_node_mode,
     working_folder_hint,
 )
+from .exit_signals import CRASH_SIGNALS, exit_signal, signal_label
 from .ffmpeg_runner import (
     GPU_CANT_DECODE_LINE,
     GPU_CANT_DECODE_VERDICT,
@@ -244,16 +245,6 @@ _OUTPUT_SIDE_RE = re.compile(r"^\[(?:out#|vost#|image2 )|av_interleaved_write_fr
 _FRAME_FILE_NOT_CREATED_RE = re.compile(r"^\[image2 @ [^\]]*\] Could not open file")
 # What the check that asks the folder why writes: a few thumbnails' worth.
 _WRITE_CHECK_BYTES = 1 << 16
-# The signals FFmpeg dies of on the file itself. A crash is deterministic: the same file crashes the same way on every
-# scan. Any other signal (SIGTERM, SIGINT, SIGHUP, the stall watchdog's or an OOM kill's SIGKILL) stopped it from
-# outside, wherever it was. Popen reports a signal as -n; a wrapper shell as 128+n.
-# By name: Windows has no SIGBUS, and the Plex database tests import this module there too (windows-node.yml).
-_CRASH_SIGNALS = frozenset(
-    getattr(signal, name) for name in ("SIGSEGV", "SIGABRT", "SIGBUS", "SIGFPE", "SIGILL") if hasattr(signal, name)
-)
-# SIGHUP, SIGINT, SIGKILL and SIGTERM, which stop a run from outside. By number: Windows names only two of them.
-_STOP_SIGNALS = frozenset({1, 2, 9, 15})
-
 # FFmpeg's statement that it has no decoder at all for the stream it was asked to decode (previews decode only video).
 # Not "unknown codec": FFmpeg also prints that for audio and subtitle streams of files whose video decodes fine.
 NO_DECODER_PHRASE = "no decoder found for"
@@ -894,7 +885,7 @@ def _diagnose_ffmpeg_exit_code(
 
     ended_by = exit_signal(returncode)
     if ended_by is not None:
-        return f"signal:{_signal_label(ended_by)}"
+        return f"signal:{signal_label(ended_by)}"
 
     if stderr_lines and video_has_no_decoder(stderr_lines):
         return "no_decoder"
@@ -913,33 +904,6 @@ def _diagnose_ffmpeg_exit_code(
     return "error"
 
 
-def exit_signal(returncode: int) -> int | None:
-    """The number of the signal that ended FFmpeg, raw as Popen reports it (-n) or as a wrapper shell does (128 + n).
-
-    Only the stop and crash signals are read from 128 + n. FFmpeg's own errors exit with 256 - errno, so 140 is a stale
-    network share (ESTALE), not a signal. 134 stands for both a SIGABRT and a full quota (EDQUOT): a caller that has
-    the stderr asks :func:`_folder_write_errno` first.
-
-    Args:
-        returncode: FFmpeg exit code.
-
-    Returns:
-        The signal's number, or None when the code reports no signal.
-    """
-    if returncode < 0:
-        return -returncode
-    number = returncode - 128
-    return number if number in _STOP_SIGNALS or number in _CRASH_SIGNALS else None
-
-
-def _signal_label(number: int) -> str:
-    """The signal's name (``SIGTERM``), or its number when this platform doesn't name it."""
-    try:
-        return signal.Signals(number).name
-    except ValueError:
-        return str(number)
-
-
 def _is_signal_killed(returncode: int) -> bool:
     """Whether a signal ended FFmpeg. 134 doesn't count: without the stderr it may be a full quota."""
     return exit_signal(returncode) is not None and returncode != 128 + signal.SIGABRT
@@ -955,7 +919,7 @@ def _crash_signal(returncode: int) -> signal.Signals | None:
         The crash signal, or None when the code reports no crash.
     """
     number = exit_signal(returncode)
-    return signal.Signals(number) if number is not None and number in _CRASH_SIGNALS else None
+    return signal.Signals(number) if number is not None and number in CRASH_SIGNALS else None
 
 
 def _was_interrupted(returncode: int, stderr_lines: list[str]) -> bool:
@@ -1092,7 +1056,7 @@ def _fails_on_every_device(rc: int, stderr_lines: list[str], *, stopped_part_way
     )
 
 
-def _gpu_hand_off(
+def gpu_hand_off(
     rc: int, stderr_lines: list[str], stderr_lines_all: list[str], *, stopped_part_way: bool, hwaccel: str | None
 ) -> tuple[str, str] | None:
     """Whether a failed GPU run goes to the CPU, and why.
@@ -1245,7 +1209,7 @@ def _without_metadata_tags(stderr_lines: list[str]) -> list[str]:
     return kept
 
 
-def _extract_ffmpeg_error_summary(stderr_lines: list[str]) -> str:
+def extract_ffmpeg_error_summary(stderr_lines: list[str]) -> str:
     """Extract a concise, human-readable error summary from FFmpeg stderr.
 
     Scans the last lines for the most informative error messages (e.g.
@@ -2994,7 +2958,7 @@ def generate_images(
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
         did_sw_libplacebo_retry = True
-        cause = _extract_ffmpeg_error_summary(stderr_lines) or f"exit code {rc}"
+        cause = extract_ffmpeg_error_summary(stderr_lines) or f"exit code {rc}"
         if any("No matching devices found" in line for line in stderr_lines):
             cause += " (OpenCL found no GPU, usually a conflict between the container runtime and the GPU driver)"
         logger.warning(
@@ -3082,7 +3046,7 @@ def generate_images(
             image_count = _count_usable_frames(rc, stderr_lines)
 
             if rc != 0 and image_count == 0:
-                cut_off = _gpu_hand_off(
+                cut_off = gpu_hand_off(
                     rc, stderr_lines, stderr_lines_all, stopped_part_way=False, hwaccel=hwaccel_in(last_command)
                 )
                 disk = cut_off if cut_off and cut_off[0] in (FALLBACK_STALL, FALLBACK_IO_ERROR) else None
@@ -3119,7 +3083,7 @@ def generate_images(
     if rc != 0 and image_count == 0 and gpu is not None:
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
-        hand_off = _gpu_hand_off(
+        hand_off = gpu_hand_off(
             rc, stderr_lines, stderr_lines_all, stopped_part_way=partial_discarded, hwaccel=hwaccel_in(last_command)
         )
         if (
@@ -3216,7 +3180,7 @@ def generate_images(
         else:
             fallback_suffix = " after retry" if did_retry else ""
         # The FFmpeg run already logged the one line for a video no device can decode; any other file gets its one here.
-        error_summary = NO_DECODER_SUMMARY if no_decoder else _extract_ffmpeg_error_summary(stderr_lines_all)
+        error_summary = NO_DECODER_SUMMARY if no_decoder else extract_ffmpeg_error_summary(stderr_lines_all)
         # A file that went away under FFmpeg isn't a failed file: the caller ends it as replaced or not found. A node
         # can't tell (its disk may differ from the app's), so it reports the failure and the app decides.
         source_gone = (

@@ -18,10 +18,10 @@ from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runne
 from media_preview_generator.processing.generator import (
     NO_DECODER_SUMMARY,
     _diagnose_ffmpeg_exit_code,
-    _extract_ffmpeg_error_summary,
-    _gpu_hand_off,
     _save_ffmpeg_failure_log,
     _without_metadata_tags,
+    extract_ffmpeg_error_summary,
+    gpu_hand_off,
     video_has_no_decoder,
     video_input_unreadable,
 )
@@ -215,11 +215,11 @@ class TestExtractFfmpegErrorSummary:
         ids=["error-before-stats", "decode-error-before-stats", "prefix-stripped", "stats-only", "no-error", "empty"],
     )
     def test_skips_the_stats_lines(self, stderr, expected):
-        assert _extract_ffmpeg_error_summary(stderr) == expected
+        assert extract_ffmpeg_error_summary(stderr) == expected
 
     @pytest.mark.parametrize("line", STATS_LINES)
     def test_a_stats_line_is_never_the_reason_even_with_an_error_keyword_in_it(self, line):
-        assert _extract_ffmpeg_error_summary([line]) == ""
+        assert extract_ffmpeg_error_summary([line]) == ""
 
 
 class TestBadInputIsNotTheGpusFault:
@@ -278,7 +278,7 @@ class TestBadInputIsNotTheGpusFault:
         ids=["ebml", "gone"],
     )
     def test_a_file_that_wont_open_is_not_handed_to_another_device(self, rc, stderr):
-        assert _gpu_hand_off(rc, stderr, stderr, stopped_part_way=False, hwaccel="cuda") is None
+        assert gpu_hand_off(rc, stderr, stderr, stopped_part_way=False, hwaccel="cuda") is None
         assert _diagnose_ffmpeg_exit_code(rc, stderr) == "bad_input"
 
     @pytest.mark.parametrize(
@@ -305,7 +305,7 @@ class TestBadInputIsNotTheGpusFault:
         ],
     )
     def test_a_file_that_opened_still_goes_to_another_device(self, rc, stderr, part_way):
-        assert _gpu_hand_off(rc, stderr, stderr, stopped_part_way=part_way, hwaccel="cuda") is not None
+        assert gpu_hand_off(rc, stderr, stderr, stopped_part_way=part_way, hwaccel="cuda") is not None
 
     @pytest.mark.parametrize("keyframe_gap", [1.0, None], ids=["keyframe", "full-decode"])
     @pytest.mark.parametrize(
@@ -325,7 +325,7 @@ class TestBadInputIsNotTheGpusFault:
         # The app log has the file's one ERROR with the reason; the job log goes on to show the run's own line.
         app_errors = [line for line in outcome.app_log if line.startswith(("ERROR|", "WARNING|"))]
         assert len(app_errors) == 1 and app_errors[0].startswith("ERROR|"), outcome.app_log
-        assert "(bad_input)" in app_errors[0] and _extract_ffmpeg_error_summary(stderr) in app_errors[0]
+        assert "(bad_input)" in app_errors[0] and extract_ffmpeg_error_summary(stderr) in app_errors[0]
         assert any(f"exit code {rc}: bad_input" in line for line in outcome.job_log), outcome.job_log
         assert not any(f"exit code {rc}: bad_input" in line for line in outcome.app_log), outcome.app_log
 
@@ -406,7 +406,7 @@ class TestVideoNoDeviceCanDecode:
 
     @pytest.mark.parametrize("stderr", [NO_DECODER_STDERR, NO_DECODER_KEYFRAME_STDERR], ids=["full", "keyframe"])
     def test_is_not_handed_to_the_cpu(self, stderr):
-        assert _gpu_hand_off(NO_DECODER_EXIT, stderr, stderr, stopped_part_way=False, hwaccel="cuda") is None
+        assert gpu_hand_off(NO_DECODER_EXIT, stderr, stderr, stopped_part_way=False, hwaccel="cuda") is None
 
     @pytest.mark.parametrize(
         ("rc", "stderr"),
@@ -414,7 +414,7 @@ class TestVideoNoDeviceCanDecode:
         ids=["plain-234", "69", "unknown-audio-codec"],
     )
     def test_other_codec_failures_still_go_to_the_cpu(self, rc, stderr):
-        assert _gpu_hand_off(rc, stderr, stderr, stopped_part_way=False, hwaccel="cuda") == ("codec", "codec error")
+        assert gpu_hand_off(rc, stderr, stderr, stopped_part_way=False, hwaccel="cuda") == ("codec", "codec error")
 
     @pytest.mark.parametrize("keyframe_gap", [1.0, None], ids=["keyframe", "full-decode"])
     @pytest.mark.parametrize("gpu", ["NVIDIA", "INTEL", "AMD", None], ids=["nvidia", "intel", "amd", "cpu"])

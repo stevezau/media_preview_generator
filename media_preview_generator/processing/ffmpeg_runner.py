@@ -49,6 +49,7 @@ from ..utils import (
     scratch_dir,
     working_folder_hint,
 )
+from .exit_signals import signal_name
 from .filter_chain import (
     DV5_PATH_APPLE_VIDEOTOOLBOX,
     DV5_PATH_INTEL_OPENCL,
@@ -62,7 +63,7 @@ if TYPE_CHECKING:
     from ..config import Config
 
 # Added to the stderr lines a run returns when the stall watchdog stopped it: the exit code (-9) alone reads like an OOM
-# kill, and the retry cascade words its CPU hand-off by the real cause (``generator._gpu_hand_off``).
+# kill, and the retry cascade words its CPU hand-off by the real cause (``generator.gpu_hand_off``).
 STALL_WATCHDOG_LINE = "[media_preview_generator] FFmpeg stopped making progress and was stopped by the stall watchdog"
 ACTIVE_TIMEOUT_LINE = "[media_preview_generator] FFmpeg exceeded its active attempt time limit"
 PROCESS_EXIT_PENDING_LINE = "[media_preview_generator] FFmpeg did not exit after termination; cleanup is pending"
@@ -126,7 +127,7 @@ def has_hevc_parameter_failure(lines: list[str]) -> bool:
 
 
 # Added to the stderr lines of a GPU run stopped at the decoder's own verdict that it can't decode the file on this
-# GPU; the retry cascade hands the file to the CPU as an unsupported codec (``generator._gpu_hand_off``).
+# GPU; the retry cascade hands the file to the CPU as an unsupported codec (``generator.gpu_hand_off``).
 GPU_CANT_DECODE_LINE = "[media_preview_generator] The GPU can't decode this video's codec; the GPU run was stopped"
 
 # Printed by FFmpeg decoders that have no software path (its AV1 decoder for GPUs) when the GPU can't decode the file:
@@ -135,22 +136,6 @@ GPU_CANT_DECODE_LINE = "[media_preview_generator] The GPU can't decode this vide
 GPU_CANT_DECODE_VERDICT = "Your platform doesn't support hardware accelerated"
 
 _PROGRESS_FRAME_RE = re.compile(r"^frame=\s*(\d+)")
-
-
-def _signal_name(returncode: int) -> str:
-    """The name of the signal an exit code reports, raw (-n) or as a shell's 128+n, e.g. ``SIGTERM``.
-
-    Args:
-        returncode: FFmpeg exit code of a signalled run.
-
-    Returns:
-        The signal's name, or ``signal <n>`` for a number this platform doesn't name.
-    """
-    number = -returncode if returncode < 0 else returncode - 128
-    try:
-        return signal.Signals(number).name
-    except ValueError:
-        return f"signal {number}"
 
 
 @dataclass(frozen=True)
@@ -1114,7 +1099,7 @@ def create_ffmpeg_runner(
                     crash.name,
                     returncode,
                 )
-            elif _is_signal_killed(returncode) and _signal_name(returncode) == "SIGKILL":
+            elif _is_signal_killed(returncode) and signal_name(returncode) == "SIGKILL":
                 per_file_logger.info(
                     "FFmpeg was killed with SIGKILL (exit code {}) while processing {}. This is usually the "
                     "out-of-memory killer: the system or the container ran out of memory. Check container memory "
@@ -1126,7 +1111,7 @@ def create_ffmpeg_runner(
                 per_file_logger.info(
                     "FFmpeg was stopped by {} (exit code {}) while processing {}: something outside this file "
                     "stopped it, such as the container stopping or restarting, or someone ending the process.",
-                    _signal_name(returncode),
+                    signal_name(returncode),
                     returncode,
                     video_file,
                 )

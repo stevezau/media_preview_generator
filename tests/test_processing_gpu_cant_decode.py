@@ -846,13 +846,13 @@ class TestTheHandOffJudgesTheDecoderTheRunAskedFor:
     def test_frames_a_run_decoded_in_software_on_purpose_are_refused_by_the_gpu_filters(self):
         """No GPU decoder was asked for, so the GPU can't have lacked one: the hand-off says to check the GPU, not that
         it can't decode the codec."""
-        from media_preview_generator.processing.generator import _gpu_hand_off
+        from media_preview_generator.processing.generator import gpu_hand_off
 
         stderr = [
             *_stream("hevc (Main 10)", "yuv420p10le(tv, bt2020nc), 3840x2160, 23.98 fps"),
             *_frames_refused("hwupload"),
         ]
-        assert _gpu_hand_off(SOFTWARE_FRAMES_EXIT, stderr, stderr, stopped_part_way=False, hwaccel=None) == (
+        assert gpu_hand_off(SOFTWARE_FRAMES_EXIT, stderr, stderr, stopped_part_way=False, hwaccel=None) == (
             "hwaccel",
             "the GPU's filters couldn't take the decoded frames",
         )

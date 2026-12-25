@@ -346,10 +346,10 @@ def _run_command(
     text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
     if returncode != 0:
         from ..processing.generator import (
-            _extract_ffmpeg_error_summary,  # lazy, as markers/credits/frames.py does: keeps the heavy module off this import path
+            extract_ffmpeg_error_summary,  # lazy: keeps the heavy module off this import path
         )
 
-        error = _extract_ffmpeg_error_summary(text.splitlines()) or text.strip()[-200:]
+        error = extract_ffmpeg_error_summary(text.splitlines()) or text.strip()[-200:]
         message = f"ffmpeg exited {returncode} analyzing {name} {description}: {error}"
         if any(hint in text for hint in NO_DECODER_HINTS):
             raise LoudnessNoDecoder(message)
