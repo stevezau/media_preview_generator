@@ -214,8 +214,6 @@ def _upsert_chain(
     """
     try:
         jm.upsert_retry_chain_job(
-            canonical_path="",
-            basename="",
             attempt=attempt,
             max_attempts=max_attempts,
             next_run_at=next_run_at,

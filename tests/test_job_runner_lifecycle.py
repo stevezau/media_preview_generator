@@ -287,7 +287,6 @@ class TestRetryChain:
         jm = get_job_manager()
         head = jm.create_job(library_name="Movies", config={})
         jm.upsert_retry_chain_job(
-            canonical_path="",
             basename="Movies",
             attempt=1,
             max_attempts=3,

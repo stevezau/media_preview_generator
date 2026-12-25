@@ -3428,7 +3428,6 @@ class TestReprocessJob:
         get_settings_manager().processing_paused = False
         head = jm.create_job(kind=kind, config={"file_paths": ["/test/original.mkv"]})
         chain = dict(
-            canonical_path="",
             basename="Original",
             attempt=1,
             max_attempts=3,
@@ -3485,7 +3484,6 @@ class TestReprocessJob:
         ).id
         # The one writer of the chain keys, so the job carries the set a real exhausted chain does.
         jm.upsert_retry_chain_job(
-            canonical_path="/data/movie.mkv",
             basename="movie.mkv",
             attempt=3,
             max_attempts=3,
@@ -3565,7 +3563,6 @@ class TestReprocessJob:
         # Land the old job in the post-chain-exhaustion state through
         # the production API path (the only writer of ``is_retry_chain``).
         jm.upsert_retry_chain_job(
-            canonical_path="",
             basename="The Neighborhood",
             attempt=3,
             max_attempts=3,

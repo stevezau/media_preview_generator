@@ -732,8 +732,6 @@ def _chain_state(jm, head_id: str, cfg: dict, state: str, **kwargs) -> None:
     kwargs.setdefault("next_run_at", None)
     kwargs.setdefault("wait_seconds", None)
     jm.upsert_retry_chain_job(
-        canonical_path="",
-        basename="",
         originating_job_id=head_id,
         attempt=int(cfg.get("retry_attempt") or 0),
         max_attempts=int(cfg.get("max_retries") or 0),

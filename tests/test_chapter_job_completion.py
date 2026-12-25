@@ -44,7 +44,6 @@ def test_chain_uses_latest_artifact_result_and_clears_warning_after_success(tmp_
     manager.set_job_outcome(job.id, {"generated": 1})
     manager.complete_job(job.id, warning="Chapters pending")
     completed = manager.upsert_retry_chain_job(
-        canonical_path="",
         basename="Movies",
         attempt=1,
         max_attempts=3,

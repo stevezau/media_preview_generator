@@ -1911,7 +1911,6 @@ class JobManager:
     def upsert_retry_chain_job(
         self,
         *,
-        canonical_path: str = "",
         basename: str = "",
         attempt: int,
         max_attempts: int,
@@ -1956,7 +1955,6 @@ class JobManager:
                                     is 0, else COMPLETED (a partial result, the amber badge)
 
         Args:
-            canonical_path: Ignored; a chain stands for the whole job, not one file.
             basename: The chain's title (``retry_basename``) when the job has no ``library_name``.
             attempt: Current attempt number (1-indexed).
             max_attempts: Backoff schedule's max attempts.

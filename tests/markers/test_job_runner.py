@@ -2478,8 +2478,6 @@ class TestRetryChain:
         assert chain_env.create.call_args.kwargs["max_retries"] == 3
         assert self._chain_calls(env) == [
             {
-                "canonical_path": "",
-                "basename": "",
                 "attempt": 1,
                 "max_attempts": 3,
                 "next_run_at": "2026-09-23T10:01:00+00:00",

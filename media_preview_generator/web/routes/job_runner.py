@@ -1010,7 +1010,6 @@ def settle_ended_retry_chain(job_manager, job_id: str) -> None:
         job_manager.cancel_job(head.id)
         return
     job_manager.upsert_retry_chain_job(
-        canonical_path="",
         basename=head.library_name or "",
         attempt=int(cfg.get("retry_attempt", 0)),
         max_attempts=int(cfg.get("max_retries", 0)),
@@ -1541,7 +1540,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                             _retry_attempt_val = int(job_manager.get_job(job_id).config.get("retry_attempt", 0))
                             _max_attempts_val = int(job_manager.get_job(job_id).config.get("max_retries", 0))
                             job_manager.upsert_retry_chain_job(
-                                canonical_path="",
                                 basename=_parent_library,
                                 attempt=_retry_attempt_val,
                                 max_attempts=_max_attempts_val,
@@ -2007,7 +2005,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         )
                         try:
                             job_manager.upsert_retry_chain_job(
-                                canonical_path="",
                                 basename=parent_library,
                                 attempt=attempt,
                                 max_attempts=effective_max,
@@ -2171,7 +2168,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
 
                                 try:
                                     job_manager.upsert_retry_chain_job(
-                                        canonical_path="",
                                         basename=(_chain_parent.library_name or ""),
                                         attempt=retry_attempt,
                                         max_attempts=effective_max,

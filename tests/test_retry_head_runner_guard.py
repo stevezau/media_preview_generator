@@ -36,7 +36,6 @@ def manager(tmp_path, monkeypatch):
 def make_chain(manager, kind="previews"):
     head = manager.create_job(kind=kind, config={"selected_library_ids": ["original-library"]})
     manager.upsert_retry_chain_job(
-        canonical_path="",
         basename="Original scan",
         attempt=1,
         max_attempts=3,

@@ -61,7 +61,6 @@ class TestUpsertMutatesOriginatingJob:
         deleted before retry fired), the method must NOT crash — it
         returns None and the caller falls through cleanly."""
         job = jm.upsert_retry_chain_job(
-            canonical_path="/data/Foo.mkv",
             basename="Foo.mkv",
             attempt=1,
             max_attempts=5,
@@ -74,12 +73,10 @@ class TestUpsertMutatesOriginatingJob:
 
     def test_first_mutation_stamps_chain_init_bits(self, jm):
         """First call to ``upsert_retry_chain_job`` for a Job that
-        hasn't been chain-ified yet must stamp the canonical-path,
-        is_retry_chain flag, retry_started_at, etc."""
+        hasn't been chain-ified yet must stamp the is_retry_chain
+        flag, retry_started_at, etc."""
         original = _seed_originating_job(jm, library_name="Foo")
-        path = "/data/Foo.mkv"
         job = jm.upsert_retry_chain_job(
-            canonical_path=path,
             basename="Foo",
             attempt=1,
             max_attempts=5,
@@ -109,7 +106,6 @@ class TestUpsertMutatesOriginatingJob:
         synthetic row gets caught."""
         original = _seed_originating_job(jm)
         jm.upsert_retry_chain_job(
-            canonical_path="/data/Foo.mkv",
             basename="Foo",
             attempt=1,
             max_attempts=5,
@@ -130,7 +126,6 @@ class TestUpsertMutatesOriginatingJob:
         3, ...) must mutate the SAME Job — not create a new one."""
         original = _seed_originating_job(jm)
         jm.upsert_retry_chain_job(
-            canonical_path="/data/Foo.mkv",
             basename="Foo",
             attempt=1,
             max_attempts=5,
@@ -140,7 +135,6 @@ class TestUpsertMutatesOriginatingJob:
             originating_job_id=original.id,
         )
         job_v2 = jm.upsert_retry_chain_job(
-            canonical_path="/data/Foo.mkv",
             basename="Foo",
             attempt=2,
             max_attempts=5,
@@ -159,7 +153,6 @@ class TestStateMachine:
         original = _seed_originating_job(jm)
         eta = (datetime.now(UTC) + timedelta(seconds=120)).isoformat()
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=2,
             max_attempts=5,
@@ -189,7 +182,6 @@ class TestStateMachine:
         # _seed_originating_job calls complete_job, so completed_at is set.
         assert original.completed_at is not None
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=1,
             max_attempts=5,
@@ -225,7 +217,6 @@ class TestStateMachine:
 
         eta = (datetime.now(UTC) + timedelta(seconds=120)).isoformat()
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=2,
             max_attempts=5,
@@ -247,7 +238,6 @@ class TestStateMachine:
         jm.update_progress(original.id, current_item="[Webhook Targets] 1/1 completed")
 
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=5,
             max_attempts=5,
@@ -264,7 +254,6 @@ class TestStateMachine:
     def test_outcome_running_clears_countdown(self, jm):
         original = _seed_originating_job(jm)
         jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=1,
             max_attempts=5,
@@ -274,7 +263,6 @@ class TestStateMachine:
             originating_job_id=original.id,
         )
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=1,
             max_attempts=5,
@@ -290,7 +278,6 @@ class TestStateMachine:
     def test_outcome_completed_sets_terminal_green(self, jm):
         original = _seed_originating_job(jm)
         jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=1,
             max_attempts=5,
@@ -300,7 +287,6 @@ class TestStateMachine:
             originating_job_id=original.id,
         )
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=2,
             max_attempts=5,
@@ -317,7 +303,6 @@ class TestStateMachine:
     def test_outcome_exhausted_sets_failed_with_reason(self, jm):
         original = _seed_originating_job(jm)
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=5,
             max_attempts=5,
@@ -344,7 +329,6 @@ class TestStateMachine:
         original = _seed_originating_job(jm)
         reason = "1 file(s) still weren't indexed by the media server after 3 retries"
         job = jm.upsert_retry_chain_job(
-            canonical_path="",
             basename="TV Shows",
             attempt=3,
             max_attempts=3,
@@ -378,7 +362,6 @@ class TestStateMachine:
         A clean finish passes no reason and is green whatever the count (the Intro & Credits chain passes none)."""
         original = _seed_originating_job(jm)
         job = jm.upsert_retry_chain_job(
-            canonical_path="",
             basename="TV Shows",
             attempt=1,
             max_attempts=3,
@@ -440,7 +423,6 @@ class TestStateMachine:
         ]
 
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=3,
             max_attempts=5,
@@ -499,7 +481,6 @@ class TestStateMachine:
         ]
 
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=5,
             max_attempts=5,
@@ -530,7 +511,6 @@ class TestStateMachine:
         ]
         jm.set_publishers(original.id, seed)
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=2,
             max_attempts=5,
@@ -556,7 +536,6 @@ class TestStateMachine:
         jm.set_publishers(original.id, seed)
 
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=2,
             max_attempts=5,
@@ -579,7 +558,6 @@ class TestCreatedAtStable:
         first_created = jm.get_job(original.id).created_at
         for attempt, outcome in ((1, "scheduled"), (1, "queued_for_slot"), (2, "scheduled")):
             job = jm.upsert_retry_chain_job(
-                canonical_path="/x.mkv",
                 basename="x",
                 attempt=attempt,
                 max_attempts=5,
@@ -599,7 +577,6 @@ class TestServerAttribution:
         original = _seed_originating_job(jm)
         assert original.server_id is None
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=1,
             max_attempts=5,
@@ -630,7 +607,6 @@ class TestServerAttribution:
         jm.complete_job(original.id)
 
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=1,
             max_attempts=5,
@@ -653,7 +629,6 @@ class TestUIAliases:
         ``config.max_retries``. The mutation must stamp both."""
         original = _seed_originating_job(jm)
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=2,
             max_attempts=6,
@@ -688,7 +663,6 @@ class TestPersistenceAndRestart:
         original = _seed_originating_job(jm)
         eta = (datetime.now(UTC) + timedelta(seconds=120)).isoformat()
         jm.upsert_retry_chain_job(
-            canonical_path="/data/Foo.mkv",
             basename="Foo",
             attempt=1,
             max_attempts=5,
@@ -738,7 +712,6 @@ class TestPersistenceAndRestart:
         # Force the chain into RUNNING — emulates "worker had just
         # picked up attempt #2 when the container restarted"
         jm.upsert_retry_chain_job(
-            canonical_path="/data/Foo.mkv",
             basename="Foo",
             attempt=2,
             max_attempts=5,
@@ -799,7 +772,6 @@ class TestCompleteJobChainActiveGuard:
         original = _seed_originating_job(jm)
         # Chain mutates the Job to PENDING (mid-chain re-arm)
         jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=2,
             max_attempts=5,
@@ -890,7 +862,6 @@ class TestCompleteJobChainActiveGuard:
         jm.request_cancellation(original.id)
         # Chain mutation
         jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=1,
             max_attempts=5,
@@ -920,7 +891,6 @@ class TestCancelledIsSticky:
         overwrite that terminal state."""
         original = _seed_originating_job(jm)
         jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=1,
             max_attempts=5,
@@ -935,7 +905,6 @@ class TestCancelledIsSticky:
 
         # Late callback tries to mark "completed" — must be ignored
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=2,
             max_attempts=5,
@@ -988,7 +957,6 @@ class TestSource:
     def test_source_persisted_on_first_mutation(self, jm):
         original = _seed_originating_job(jm)
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=1,
             max_attempts=5,
@@ -1005,7 +973,6 @@ class TestSource:
         upsert's source value."""
         original = _seed_originating_job(jm)
         jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=1,
             max_attempts=5,
@@ -1016,7 +983,6 @@ class TestSource:
             originating_job_id=original.id,
         )
         job = jm.upsert_retry_chain_job(
-            canonical_path="/x.mkv",
             basename="x",
             attempt=2,
             max_attempts=5,
@@ -1052,7 +1018,6 @@ class TestCancelJobCascadesToRetryChildren:
         """
         original = _seed_originating_job(jm, library_name="Foo")
         jm.upsert_retry_chain_job(
-            canonical_path="",
             basename="Foo",
             attempt=1,
             max_attempts=5,
@@ -1098,7 +1063,6 @@ class TestCancelJobCascadesToRetryChildren:
         """
         original = _seed_originating_job(jm, library_name="Foo")
         jm.upsert_retry_chain_job(
-            canonical_path="",
             basename="Foo",
             attempt=2,
             max_attempts=5,
@@ -1141,7 +1105,6 @@ class TestCancelJobCascadesToRetryChildren:
         chain_b = _seed_originating_job(jm, library_name="B")
         for chain in (chain_a, chain_b):
             jm.upsert_retry_chain_job(
-                canonical_path="",
                 basename=chain.library_name,
                 attempt=1,
                 max_attempts=5,
@@ -1180,7 +1143,6 @@ def _seed_failed_chain_with_children(jm, library_name="Foo"):
     """
     head = _seed_originating_job(jm, library_name=library_name)
     jm.upsert_retry_chain_job(
-        canonical_path=f"/data/{library_name}.mkv",
         basename=library_name,
         attempt=2,
         max_attempts=2,
@@ -1294,7 +1256,7 @@ class TestChainHeadPause:
     def _running_head(self, jm):
         head = _seed_originating_job(jm)
         jm.upsert_retry_chain_job(
-            canonical_path="", basename="", attempt=1, max_attempts=3, next_run_at=None, wait_seconds=None,
+            basename="", attempt=1, max_attempts=3, next_run_at=None, wait_seconds=None,
             outcome="running", originating_job_id=head.id,
         )  # fmt: skip
         assert jm.get_job(head.id).status == JobStatus.RUNNING
@@ -1316,7 +1278,7 @@ class TestChainHeadPause:
             jm._jobs[head_id].config["paused_by_schedule"] = True
             jm._pause_flags[head_id] = True
         jm.upsert_retry_chain_job(
-            canonical_path="", basename="", attempt=1, max_attempts=3, next_run_at=None, wait_seconds=None,
+            basename="", attempt=1, max_attempts=3, next_run_at=None, wait_seconds=None,
             outcome=outcome, originating_job_id=head_id,
         )  # fmt: skip
         head = jm.get_job(head_id)
@@ -1366,7 +1328,6 @@ class TestChainHeadWaitingOnRetries:
         jm.update_progress(head.id, percent=100, processed_items=3, total_items=3, current_item="Done")
         eta = (datetime.now(UTC) + timedelta(seconds=eta_s)).isoformat()
         jm.upsert_retry_chain_job(
-            canonical_path="",
             basename="",
             attempt=2,
             max_attempts=5,
