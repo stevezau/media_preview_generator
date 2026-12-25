@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
@@ -159,11 +161,9 @@ class TestJellyfinDeletedPaths:
 
 
 class TestDeletedPathNotificationDedup:
-    """Regression: a webhook batch forwards ONE job-wide deletedFiles[] list to
-    EVERY imported item, so the same deleted path used to be re-announced once
-    per file — an O(files × deletions) POST storm (observed live: 987 deletions
-    × 988 files → 350k+ POSTs). The adapter is rebuilt per job-run, so each path
-    must be announced at most once across all of a job's items."""
+    """A webhook batch hands the job-wide deletedFiles[] list to every imported item, so without this each deletion
+    would be announced once per file (hundreds of thousands of POSTs on a large batch). The adapter is rebuilt per
+    job, so each path is announced at most once across a job's items."""
 
     def test_same_paths_announced_once_across_repeated_calls(self):
         jelly = _jelly()
@@ -202,56 +202,62 @@ class TestEmbyDeletedPaths:
             )
 
         assert req.call_count == 1
+        assert req.call_args_list[0].args == ("POST", "/Library/Media/Updated")
         body = req.call_args_list[0].kwargs.get("json_body") or {}
         assert body == {"Updates": [{"Path": "/movies/X/OLD.mkv", "UpdateType": "Deleted"}]}
 
 
 # ---------------------------------------------------------------------------
-# Plex — no-op (default base class implementation)
+# A file that is still on disk
 # ---------------------------------------------------------------------------
 
 
-class TestPlexDeletedPathsNoop:
-    def test_plex_does_not_call_anything_for_deleted_paths(self):
-        """Plex has no deletion endpoint; the partial-scan on the new
-        path naturally re-checks the surrounding folder. Default base
-        ``_trigger_path_deleted`` no-op MUST NOT issue a request.
-        """
-        plex = _plex()
-        # Patch _trigger_path_refresh too so the test can assert that
-        # ONLY the new-path refresh fires, not anything for deleted_paths.
-        with (
-            patch.object(plex, "_trigger_path_refresh") as path_refresh,
-            patch.object(plex, "_trigger_path_deleted") as path_deleted,
-            patch.object(plex, "_trigger_item_refresh") as item_refresh,
-        ):
-            plex.trigger_refresh(
-                item_id=None,
-                remote_path="/movies/X/NEW.mkv",
-                deleted_paths=["/movies/X/OLD.mkv"],
-            )
+def _announced(request: MagicMock) -> list[str]:
+    return [c.kwargs["json_body"]["Updates"][0]["Path"] for c in request.call_args_list]
 
-        # New-path refresh fired (Plex has its targeted partial scan).
-        path_refresh.assert_called_once_with("/movies/X/NEW.mkv")
-        # Deletion nudge invoked the BASE no-op (default impl).
-        # The override doesn't exist on Plex, so what we patched here
-        # is the inherited default. It IS called by trigger_refresh's
-        # base-class fan-out — verify it ran but issued no actual request.
-        path_deleted.assert_called_once_with("/movies/X/OLD.mkv")
-        # Item refresh not called (no item_id supplied).
-        item_refresh.assert_not_called()
 
-    def test_plex_default_path_deleted_is_inherited_base_noop(self):
-        """Plex inherits the base class's no-op _trigger_path_deleted —
-        it does NOT override it, so calling it MUST return None silently
-        without touching any HTTP layer."""
-        from media_preview_generator.servers.base import MediaServer
+@pytest.mark.parametrize("build", [_emby, _jelly], ids=["emby", "jellyfin"])
+class TestLiveFilesAreNeverReportedDeleted:
+    """Sonarr and Radarr list an overwritten file in deletedFiles for an in-place upgrade. Reporting it deleted could
+    drop the library entry of a file that is there."""
 
-        plex = _plex()
-        # Verify we're using the base class's implementation — if a
-        # future change adds a Plex override, the test will catch it.
-        assert type(plex)._trigger_path_deleted is MediaServer._trigger_path_deleted, (
-            "Plex must NOT override _trigger_path_deleted (no equivalent endpoint)"
-        )
-        # And the actual call returns None without raising.
-        assert plex._trigger_path_deleted("/movies/X/OLD.mkv") is None
+    def test_a_path_that_still_exists_sends_nothing(self, build, tmp_path):
+        live = tmp_path / "a.mkv"
+        live.write_bytes(b"new content")
+        server = build()
+        with patch.object(type(server), "_request", return_value=_ok()) as req:
+            server.trigger_refresh(item_id=None, remote_path=None, deleted_paths=[str(live)])
+
+        req.assert_not_called()
+
+    def test_a_mapped_path_that_exists_is_skipped_and_the_others_are_announced(self, build, tmp_path):
+        live = tmp_path / "mount1" / "a.mkv"
+        live.parent.mkdir()
+        live.write_bytes(b"x")
+        old = str(tmp_path / "gone" / "a.mkv")
+        server = build()
+        server._config.path_mappings = [
+            {"remote_prefix": str(tmp_path / mount), "local_prefix": str(tmp_path / "gone")}
+            for mount in ("mount1", "mount2")
+        ]
+        with patch.object(type(server), "_request", return_value=_ok()) as req:
+            server.trigger_refresh(item_id=None, remote_path=None, deleted_paths=[old])
+
+        announced = _announced(req)
+        assert str(tmp_path / "mount2" / "a.mkv") in announced
+        assert str(live) not in announced
+
+
+# ---------------------------------------------------------------------------
+# Plex
+# ---------------------------------------------------------------------------
+
+
+class TestPlexDeletedPaths:
+    def test_only_the_new_path_is_scanned(self):
+        """Plex has no deletion request: scanning the new path's folder is enough."""
+        with patch("media_preview_generator.plex_client.trigger_plex_partial_scan") as scan:
+            _plex().trigger_refresh(item_id=None, remote_path="/movies/X/NEW.mkv", deleted_paths=["/movies/X/OLD.mkv"])
+
+        scan.assert_called_once()
+        assert scan.call_args.kwargs["unresolved_paths"] == ["/movies/X/NEW.mkv"]
