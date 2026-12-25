@@ -26,6 +26,7 @@ from media_preview_generator.inspector.previews import (
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.servers.ownership import OwnershipMatch
 from tests.conftest import write_bif
+from tests.inspector_lookup_fakes import fake_lookups
 
 MTIME = 1_780_000_000.0
 
@@ -452,8 +453,7 @@ class TestFilePreviews:
         assert rows[0]["kind"] == "trickplay"
         assert rows[1]["error"] == "" and rows[1]["server_id"] == "emby-1"
 
-    def test_several_hanging_servers_are_waited_for_together(self, video):
-        release = threading.Event()
+    def test_several_slow_servers_share_one_deadline(self, video, monkeypatch):
         owners = []
         for n in range(3):
             cfg = _config(
@@ -461,20 +461,16 @@ class TestFilePreviews:
                 ServerType.JELLYFIN,
                 output={"save_with_media": False, "jellyfin_config_folder": "/jfcfg", "frame_interval": 10},
             )
-            hanging = MagicMock()
-            hanging.resolve_remote_path_to_item_id.side_effect = lambda *a, **k: release.wait(5) and None
-            owners.append((cfg, hanging, _matches(cfg.id, "1")))
-        started = time.monotonic()
-        try:
-            rows = file_previews(video, owners, timeout_s=0.5)
-        finally:
-            release.set()
-        elapsed = time.monotonic() - started
+            server = MagicMock()
+            server.resolve_remote_path_to_item_id.return_value = ""
+            owners.append((cfg, server, _matches(cfg.id, "1")))
+        waited = fake_lookups(monkeypatch, [0.2, None, None])
 
-        assert [r["error"] != "" for r in rows] == [True, True, True]
-        # Waited together ≈ one timeout (0.5 s); one after another would be 1.5 s. The gap leaves room for a
-        # loaded CI runner (0.3 s / < 0.6 s measured 0.70 s there).
-        assert elapsed < 1.2
+        rows = file_previews(video, owners, timeout_s=0.5)
+
+        # Each wait gets what the ones before it left of the one deadline.
+        assert waited == pytest.approx([0.5, 0.3, 0.0])
+        assert [r["error"] != "" for r in rows] == [False, True, True]
 
     def test_previews_next_to_the_video_never_wait_behind_a_hung_server(self, video, monkeypatch):
         plex = _config("plex-1", ServerType.PLEX, name="Plex", output={"plex_config_folder": "/plexcfg"})
