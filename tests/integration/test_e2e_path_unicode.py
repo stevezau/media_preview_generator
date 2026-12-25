@@ -25,7 +25,7 @@ from media_preview_generator.processing.multi_server import (
     process_canonical_path,
 )
 from media_preview_generator.servers import ServerRegistry
-from tests.integration.conftest import BIF_MAGIC
+from tests.integration.conftest import BIF_MAGIC, emby_server
 
 # Unicode title with: Japanese, accented latin, emoji. Real-world worst
 # case — a user with a multi-language library.
@@ -71,32 +71,7 @@ def unicode_media(media_root: Path) -> Path:
 
 @pytest.fixture
 def unicode_registry(emby_credentials, media_root):
-    raw_servers = [
-        {
-            "id": "emby-unicode",
-            "type": "emby",
-            "name": "Test Emby (unicode)",
-            "enabled": True,
-            "url": emby_credentials["EMBY_URL"],
-            "auth": {
-                "method": "password",
-                "access_token": emby_credentials["EMBY_ACCESS_TOKEN"],
-                "user_id": emby_credentials["EMBY_USER_ID"],
-            },
-            "server_identity": emby_credentials["EMBY_SERVER_ID"],
-            "libraries": [
-                {
-                    "id": "movies",
-                    "name": "Movies",
-                    "remote_paths": ["/em-media/Movies"],
-                    "enabled": True,
-                }
-            ],
-            "path_mappings": [{"remote_prefix": "/em-media", "local_prefix": str(media_root)}],
-            "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 5},
-        }
-    ]
-    return ServerRegistry.from_settings(raw_servers)
+    return ServerRegistry.from_settings([emby_server(emby_credentials, media_root)])
 
 
 @pytest.mark.integration
@@ -105,30 +80,21 @@ class TestUnicodePathPublish:
         """Canonical path contains Japanese + accented + emoji chars; publish anyway."""
         canonical = str(unicode_media)
         sidecar = unicode_media.parent / f"{UNICODE_TITLE}-320-5.bif"
-        if sidecar.exists():
-            sidecar.unlink()
 
-        try:
-            result = process_canonical_path(
-                canonical_path=canonical,
-                registry=unicode_registry,
-                config=live_config,
-                gpu=None,
-                gpu_device_path=None,
-            )
-            # Ownership matched (NFC normalisation + library remote_paths
-            # all-ASCII so this just exercises the unicode-canonical path
-            # arriving at an ASCII-prefix library).
-            assert result.status is MultiServerStatus.PUBLISHED, result.message
-            assert all(p.status is PublisherStatus.PUBLISHED for p in result.publishers)
-            assert sidecar.exists()
-            # File on disk is the same Unicode title byte-for-byte.
-            assert UNICODE_TITLE in sidecar.name
-            # Valid BIF header.
-            head = sidecar.read_bytes()[:8]
-            assert head == BIF_MAGIC
-        finally:
-            if sidecar.exists():
-                sidecar.unlink()
-            for f in unicode_media.parent.glob("*.bif.meta"):
-                f.unlink()
+        result = process_canonical_path(
+            canonical_path=canonical,
+            registry=unicode_registry,
+            config=live_config,
+            gpu=None,
+            gpu_device_path=None,
+        )
+        # Ownership matched (NFC normalisation + library remote_paths
+        # all-ASCII so this just exercises the unicode-canonical path
+        # arriving at an ASCII-prefix library).
+        assert result.status is MultiServerStatus.PUBLISHED, result.message
+        assert all(p.status is PublisherStatus.PUBLISHED for p in result.publishers)
+        assert sidecar.exists()
+        # File on disk is the same Unicode title byte-for-byte.
+        assert UNICODE_TITLE in sidecar.name
+        # Valid BIF header.
+        assert sidecar.read_bytes()[:8] == BIF_MAGIC

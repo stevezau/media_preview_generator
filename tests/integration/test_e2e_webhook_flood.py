@@ -23,10 +23,9 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator.processing.frame_cache import reset_frame_cache
 from media_preview_generator.processing.multi_server import MultiServerStatus, process_canonical_path
 from media_preview_generator.servers import ServerRegistry
-from tests.integration.conftest import BIF_MAGIC
+from tests.integration.conftest import BIF_MAGIC, emby_server, movie_path
 
 _FLOOD_COUNT = 50
 
@@ -34,7 +33,7 @@ _FLOOD_COUNT = 50
 @pytest.fixture
 def flood_media_dir(media_root, tmp_path):
     """Generate ``_FLOOD_COUNT`` distinct test clips under tmp_path/Movies."""
-    src = media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv"
+    src = movie_path(media_root)
     movies = tmp_path / "Movies"
     movies.mkdir(parents=True)
     paths = []
@@ -55,32 +54,7 @@ def flood_media_dir(media_root, tmp_path):
 @pytest.fixture
 def flood_registry(emby_credentials, tmp_path):
     """Single-Emby registry whose library covers the per-test tmp media dir."""
-    raw_servers = [
-        {
-            "id": "emby-flood",
-            "type": "emby",
-            "name": "Test Emby (flood)",
-            "enabled": True,
-            "url": emby_credentials["EMBY_URL"],
-            "auth": {
-                "method": "password",
-                "access_token": emby_credentials["EMBY_ACCESS_TOKEN"],
-                "user_id": emby_credentials["EMBY_USER_ID"],
-            },
-            "server_identity": emby_credentials["EMBY_SERVER_ID"],
-            "libraries": [
-                {
-                    "id": "movies",
-                    "name": "Movies",
-                    "remote_paths": ["/em-media/Movies"],
-                    "enabled": True,
-                }
-            ],
-            "path_mappings": [{"remote_prefix": "/em-media", "local_prefix": str(tmp_path)}],
-            "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 5},
-        }
-    ]
-    return ServerRegistry.from_settings(raw_servers)
+    return ServerRegistry.from_settings([emby_server(emby_credentials, tmp_path)])
 
 
 @pytest.mark.integration
@@ -88,21 +62,9 @@ def flood_registry(emby_credentials, tmp_path):
 class TestFloodAcrossDistinctFiles:
     """50 different files dispatched simultaneously — verify per-path lock isn't global."""
 
-    def test_fifty_parallel_dispatches_each_run_ffmpeg(self, flood_registry, flood_media_dir, live_config, monkeypatch):
-        from media_preview_generator.processing import multi_server as ms_module
-
-        # Reset frame cache so previous tests can't shortcut us.
-        reset_frame_cache()
-
-        original_generate = ms_module.generate_images
-        ffmpeg_calls: list[str] = []
-
-        def _spy(*args, **kwargs):
-            ffmpeg_calls.append(args[0])
-            return original_generate(*args, **kwargs)
-
-        monkeypatch.setattr(ms_module, "generate_images", _spy)
-
+    def test_fifty_parallel_dispatches_each_run_ffmpeg(
+        self, flood_registry, flood_media_dir, live_config, ffmpeg_calls
+    ):
         def _dispatch(canonical_path: Path):
             return process_canonical_path(
                 canonical_path=str(canonical_path),
@@ -120,7 +82,7 @@ class TestFloodAcrossDistinctFiles:
 
         # 50 different files → 50 distinct FFmpeg invocations. If a
         # global lock crept in, this would be 1.
-        unique_ffmpeg_inputs = set(ffmpeg_calls)
+        unique_ffmpeg_inputs = {args[0] for args in ffmpeg_calls}
         assert len(unique_ffmpeg_inputs) == _FLOOD_COUNT, (
             f"expected {_FLOOD_COUNT} distinct FFmpeg invocations, got {len(unique_ffmpeg_inputs)}; "
             f"this means a global lock serialized unrelated work"

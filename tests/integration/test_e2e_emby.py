@@ -8,9 +8,9 @@ Verifies the multi-server stack against a real Emby Server (started by
 * :class:`ServerRegistry.find_owning_servers` correctly identifies
   which configured server owns a given canonical path after applying
   per-server path mappings.
-* :func:`process_canonical_path` runs FFmpeg once and publishes a
-  Emby-flavoured sidecar BIF next to the source media.
-* The frame cache prevents a second FFmpeg pass for a duplicate dispatch.
+* :func:`process_canonical_path` publishes a Emby-flavoured sidecar BIF
+  next to the source media (frame extraction replaced by synthetic frames).
+* The post-publish refresh nudge reaches the server.
 
 Run with::
 
@@ -24,12 +24,12 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.processing.frame_cache import get_frame_cache
 from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
     PublisherStatus,
     process_canonical_path,
 )
+from tests.integration.conftest import movie_path
 
 
 def _populate_synthetic_frames(directory: Path, count: int) -> None:
@@ -59,8 +59,7 @@ class TestEmbyConnection:
 class TestEmbyOwnershipResolution:
     def test_canonical_path_matches_emby_library(self, live_registry, media_root):
         """find_owning_servers translates remote_paths through path_mappings."""
-        canonical = str(media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv")
-        matches = live_registry.find_owning_servers(canonical)
+        matches = live_registry.find_owning_servers(str(movie_path(media_root)))
 
         assert len(matches) == 1
         match = matches[0]
@@ -78,120 +77,37 @@ class TestEmbyOwnershipResolution:
 class TestEmbyEndToEndPublish:
     """Full pipeline: extract frames (mocked) → publish sidecar BIF → verify."""
 
-    def test_publishes_sidecar_bif_next_to_media(self, live_registry, media_root, mock_config, tmp_path):
+    def test_publishes_sidecar_bif_next_to_media(self, live_registry, media_root, live_config):
         """process_canonical_path lands an Emby sidecar BIF on disk
         next to the source media file the live Emby container saw."""
-        # Use the H264 fixture (the docker volume mounts it as
-        # /em-media/Movies/Test Movie H264 (2024)/...).
-        canonical = str(media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv")
-
-        mock_config.working_tmp_folder = str(tmp_path / "work")
-        mock_config.plex_bif_frame_interval = 10
-        Path(mock_config.working_tmp_folder).mkdir(parents=True, exist_ok=True)
+        canonical = movie_path(media_root)
 
         # Synthetic frames: skip FFmpeg (saves a second of test runtime
         # and keeps the assertion strict — the BIF that lands is purely
-        # a function of these inputs).
+        # a function of these inputs). The result has generate_images' shape.
         def _fake_generate_images(media, tmp_path_, *_a, **_kw):
             _populate_synthetic_frames(Path(tmp_path_), count=5)
-            return ("h264", 5, "120fps", 320)
+            return True, 5, False, 0.1, "120x", ""
 
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",
             side_effect=_fake_generate_images,
         ):
             result = process_canonical_path(
-                canonical_path=canonical,
+                canonical_path=str(canonical),
                 registry=live_registry,
-                config=mock_config,
+                config=live_config,
             )
 
         assert result.status is MultiServerStatus.PUBLISHED, result.message
         assert result.published_count == 1
 
         # Sidecar exists at the documented location.
-        bundle_dir = Path(canonical).parent
-        sidecar = bundle_dir / "Test Movie H264 (2024)-320-10.bif"
-        try:
-            assert sidecar.exists()
-            # And the publisher result references it.
-            published = next(p for p in result.publishers if p.status is PublisherStatus.PUBLISHED)
-            assert any(str(sidecar) == str(p) for p in published.output_paths)
-        finally:
-            # Clean up so a re-run of the test starts from a clean state
-            # (the read-only docker mount means Emby never pushes its
-            # own; this BIF was written by us).
-            if sidecar.exists():
-                sidecar.unlink()
-
-    def test_frame_cache_prevents_second_ffmpeg_pass(self, live_registry, media_root, mock_config, tmp_path):
-        """A second dispatch for the same canonical path hits the cache."""
-        canonical = str(media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv")
-
-        # Cache anchors at config.tmp_folder (stable across jobs) — set both
-        # to the same per-test directory so the singleton's base_dir matches
-        # what the test inspects via get_frame_cache(base_dir=...) below.
-        mock_config.tmp_folder = str(tmp_path / "work")
-        mock_config.working_tmp_folder = str(tmp_path / "work")
-        mock_config.plex_bif_frame_interval = 10
-        Path(mock_config.working_tmp_folder).mkdir(parents=True, exist_ok=True)
-
-        bundle_dir = Path(canonical).parent
-        sidecar = bundle_dir / "Test Movie H264 (2024)-320-10.bif"
-        if sidecar.exists():
-            sidecar.unlink()
-
-        try:
-            ffmpeg_calls = 0
-
-            def _counting_generate_images(media, tmp_path_, *_a, **_kw):
-                nonlocal ffmpeg_calls
-                ffmpeg_calls += 1
-                _populate_synthetic_frames(Path(tmp_path_), count=5)
-                return ("h264", 5, "120fps", 320)
-
-            with patch(
-                "media_preview_generator.processing.multi_server.generate_images",
-                side_effect=_counting_generate_images,
-            ):
-                # First dispatch: cache miss → FFmpeg runs → publish.
-                first = process_canonical_path(
-                    canonical_path=canonical,
-                    registry=live_registry,
-                    config=mock_config,
-                )
-                assert first.status is MultiServerStatus.PUBLISHED
-
-                # Force regenerate=True so the publisher re-runs (otherwise
-                # it short-circuits via skip-if-exists). The cache check
-                # happens BEFORE the publisher, so cache hit still saves
-                # FFmpeg even on regenerate.
-                cache = get_frame_cache(base_dir=str(Path(mock_config.tmp_folder) / "frame_cache"))
-                settings = (
-                    mock_config.plex_bif_frame_interval,
-                    mock_config.thumbnail_quality,
-                    mock_config.tonemap_algorithm,
-                )
-                assert cache.get(canonical, extraction_key=settings) is not None  # populated
-
-                # Second dispatch: cache hit → no FFmpeg → re-publishes.
-                # Emby sidecar already exists, so PublisherStatus is
-                # SKIPPED_OUTPUT_EXISTS (regenerate=False default).
-                second = process_canonical_path(
-                    canonical_path=canonical,
-                    registry=live_registry,
-                    config=mock_config,
-                )
-                assert second.status in (
-                    MultiServerStatus.SKIPPED,
-                    MultiServerStatus.PUBLISHED,
-                )
-
-            # FFmpeg was invoked exactly once across both dispatches.
-            assert ffmpeg_calls == 1, f"expected 1 FFmpeg call, got {ffmpeg_calls}"
-        finally:
-            if sidecar.exists():
-                sidecar.unlink()
+        sidecar = canonical.parent / f"{canonical.stem}-320-5.bif"
+        assert sidecar.exists()
+        # And the publisher result references it.
+        published = next(p for p in result.publishers if p.status is PublisherStatus.PUBLISHED)
+        assert any(str(sidecar) == str(p) for p in published.output_paths)
 
 
 @pytest.mark.integration
@@ -199,7 +115,6 @@ class TestEmbyTriggerRefresh:
     def test_trigger_refresh_reaches_emby_for_the_mapped_path(self, live_registry, media_root, monkeypatch):
         """The post-publish refresh nudge succeeds against the live server for the Emby-side path."""
         server = live_registry.get("emby-int-1")
-        canonical = str(media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv")
 
         # trigger_refresh swallows per-path failures, so record only the calls that returned normally.
         succeeded: list[str] = []
@@ -210,7 +125,7 @@ class TestEmbyTriggerRefresh:
             succeeded.append(server_view_path)
 
         monkeypatch.setattr(server, "_trigger_path_refresh", _record)
-        server.trigger_refresh(item_id=None, remote_path=canonical)
+        server.trigger_refresh(item_id=None, remote_path=str(movie_path(media_root)))
 
         assert succeeded, "Emby rejected the refresh nudge (see the logged warning)"
         # The unmapped path is nudged too (multi-mount installs); what matters is that the mapped one landed.

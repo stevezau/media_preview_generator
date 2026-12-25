@@ -3,7 +3,7 @@
 Fires representative payloads from each source through the universal
 ``/api/webhooks/incoming`` endpoint and verifies each one is classified
 and queued as a Job for the right file. The Job itself is not run here
-(the full-pipeline tests cover publishing).
+(``test_e2e_full_pipeline.py`` follows a webhook to the published file).
 
 Sources covered:
 * Sonarr ``Download`` event (episodeFile.path nested in series envelope)
@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from tests.integration.conftest import assert_webhook_queued
+from tests.integration.conftest import WEBHOOK_SECRET, assert_webhook_queued, emby_server, post_webhook
 
 _EMBY_URL = "http://emby.invalid:8096"
 
@@ -34,81 +34,24 @@ def media_root(tmp_path):
 
 
 @pytest.fixture
-def webhook_app(media_root, tmp_path, monkeypatch):
-    """Flask app with one configured Emby server, ready for webhook tests. Nothing contacts the server."""
-    from media_preview_generator.web.app import create_app
-    from media_preview_generator.web.settings_manager import (
-        get_settings_manager,
-        reset_settings_manager,
-    )
-
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    reset_settings_manager()
-    monkeypatch.setenv("CONFIG_DIR", str(config_dir))
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "integration-test-token")
-
-    app = create_app(config_dir=str(config_dir))
-    app.config["TESTING"] = True
-
-    settings = get_settings_manager()
-    settings.set("webhook_secret", "integration-secret")
-    settings.set(
-        "media_servers",
-        [
-            {
-                "id": "emby-int-1",
-                "type": "emby",
-                "name": "Test Emby",
-                "enabled": True,
-                "url": _EMBY_URL,
-                "auth": {
-                    "method": "password",
-                    "access_token": "emby-test-token",
-                    "user_id": "emby-test-user",
-                },
-                "server_identity": "emby-test-server",
-                "libraries": [
-                    {
-                        "id": "movies",
-                        "name": "Movies",
-                        "remote_paths": ["/em-media/Movies"],
-                        "enabled": True,
-                    },
-                    {
-                        "id": "tv",
-                        "name": "TV Shows",
-                        "remote_paths": ["/em-media/TV Shows"],
-                        "enabled": True,
-                    },
-                ],
-                "path_mappings": [{"remote_prefix": "/em-media", "local_prefix": str(media_root)}],
-                "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 5},
-            }
-        ],
-    )
-    settings.complete_setup()
-
-    return app
+def webhook_app(media_root, make_webhook_app):
+    """The app with one configured Emby server. Nothing contacts the server."""
+    credentials = {
+        "EMBY_URL": _EMBY_URL,
+        "EMBY_SERVER_ID": "emby-test-server",
+        "EMBY_ACCESS_TOKEN": "emby-test-token",
+        "EMBY_USER_ID": "emby-test-user",
+    }
+    return make_webhook_app(emby_server(credentials, media_root, folders=("Movies", "TV Shows")))
 
 
-def _post(app, payload, headers=None, content_type="application/json"):
-    """Helper: post payload to /api/webhooks/incoming."""
-    base_headers = {"X-Auth-Token": "integration-secret"}
-    if headers:
-        base_headers.update(headers)
-    if content_type == "application/json":
-        base_headers["Content-Type"] = content_type
-        return app.test_client().post(
-            "/api/webhooks/incoming",
-            headers=base_headers,
-            data=json.dumps(payload),
-        )
+def _post_plex(app, plex_payload: dict):
+    """Post as Plex does: multipart form data with a JSON ``payload`` field."""
     return app.test_client().post(
         "/api/webhooks/incoming",
-        headers=base_headers,
-        data=payload,
-        content_type=content_type,
+        headers={"X-Auth-Token": WEBHOOK_SECRET},
+        data={"payload": json.dumps(plex_payload)},
+        content_type="multipart/form-data",
     )
 
 
@@ -140,7 +83,7 @@ class TestSonarrWebhook:
             },
             "release": {"releaseTitle": "Test.Show.S01E01.Pilot.x264"},
         }
-        assert_webhook_queued(_post(webhook_app, sonarr_payload), "sonarr", canonical)
+        assert_webhook_queued(post_webhook(webhook_app, sonarr_payload), "sonarr", canonical)
 
 
 class TestRadarrWebhook:
@@ -163,19 +106,19 @@ class TestRadarrWebhook:
             },
             "release": {"releaseTitle": "Test.Movie.H264.2024.1080p.x264"},
         }
-        assert_webhook_queued(_post(webhook_app, radarr_payload), "radarr", canonical)
+        assert_webhook_queued(post_webhook(webhook_app, radarr_payload), "radarr", canonical)
 
 
 class TestGenericPathWebhook:
     def test_path_only_payload_dispatches(self, webhook_app, media_root):
         """The simplest custom webhook shape: ``{"path": ...}``."""
         canonical = str(media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv")
-        response = _post(webhook_app, {"path": canonical, "trigger": "manual"})
+        response = post_webhook(webhook_app, {"path": canonical, "trigger": "manual"})
         assert_webhook_queued(response, "path", canonical)
 
     def test_unknown_payload_returns_400(self, webhook_app):
         """Random JSON should be rejected, not dispatched."""
-        response = _post(webhook_app, {"random": "noise", "no_path": True})
+        response = post_webhook(webhook_app, {"random": "noise", "no_path": True})
         assert response.status_code == 400
 
 
@@ -195,11 +138,7 @@ class TestPlexWebhookMultipart:
             "Player": {"title": "Browser"},
             "Metadata": {"ratingKey": "999", "type": "movie", "title": "X"},
         }
-        response = _post(
-            webhook_app,
-            {"payload": json.dumps(plex_payload)},
-            content_type="multipart/form-data",
-        )
+        response = _post_plex(webhook_app, plex_payload)
         assert response.status_code == 202, response.get_data(as_text=True)
         body = response.get_json()
         assert body["status"] == "ignored", body
@@ -210,17 +149,9 @@ class TestConcurrentWebhookCoalescing:
     def test_five_concurrent_webhooks_queue_one_job(self, webhook_app, media_root):
         """Five simultaneous webhooks for one file create a single Job; the rest are de-duplicated."""
         canonical = str(media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv")
-        client = webhook_app.test_client()
 
         def _fire(_):
-            return client.post(
-                "/api/webhooks/incoming",
-                headers={
-                    "X-Auth-Token": "integration-secret",
-                    "Content-Type": "application/json",
-                },
-                data=json.dumps({"path": canonical, "trigger": "concurrent"}),
-            )
+            return post_webhook(webhook_app, {"path": canonical, "trigger": "concurrent"})
 
         with ThreadPoolExecutor(max_workers=5) as pool:
             responses = list(pool.map(_fire, range(5)))
