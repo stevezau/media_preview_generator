@@ -18,11 +18,11 @@ from media_preview_generator.markers.models import FileIdentity, Marker, MarkerT
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.pipeline import PipelineContext, check_item
 from media_preview_generator.markers.probe import ProbeError
-from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
-from media_preview_generator.servers.base import Library, ServerConfig, ServerType
-from tests.markers.fakes import FakeRegistry
+from media_preview_generator.servers.base import ServerConfig, ServerType
+from tests.markers import pipeline_helpers
+from tests.markers.fakes import FakeRegistry, server_config
 
 INTRO = Marker(MarkerType.INTRO, 10_000, 40_000, ("chapters",))
 LOCK = Marker(MarkerType.CREDITS, 1_400_000, 1_500_000, ("user",), locked=True)
@@ -30,21 +30,10 @@ MISSING_4 = "4 files are missing from disk; they're left out of Intro & Credits 
 
 
 def _config(library_root: str, *, mapping: tuple[str, str] | None = None, enabled: bool = True) -> ServerConfig:
-    return ServerConfig(
-        id="plex-1",
-        type=ServerType.PLEX,
-        name="Plex",
-        enabled=enabled,
-        url="http://plex",
-        auth={},
-        libraries=[Library("1", "TV Shows", (library_root,))],
-        path_mappings=[{"remote_prefix": mapping[0], "local_prefix": mapping[1]}] if mapping else [],
-        markers={
-            "enabled": True,
-            "library_ids": None,
-            "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00", "on_plex_redetect": "restore"},
-        },
-    )
+    cfg = server_config("plex-1", ServerType.PLEX, root=library_root, enabled=enabled)
+    if mapping:
+        cfg.path_mappings = [{"remote_prefix": mapping[0], "local_prefix": mapping[1]}]
+    return cfg
 
 
 def _episode(folder, name: str) -> str:
@@ -98,14 +87,7 @@ def _marked(store: MarkerStore, paths) -> list[bool]:
 
 
 def _ctx(store, configs) -> PipelineContext:
-    return PipelineContext(
-        registry=FakeRegistry({"plex-1": configs[0]}),
-        config=MagicMock(),
-        settings=load_global(validate_global({"sources": [{"id": "theintrodb", "enabled": True}]}, None)[0]),
-        store=store,
-        priority=lambda: 2,
-        ffprobe="ffprobe",
-    )
+    return pipeline_helpers._ctx(store, FakeRegistry({"plex-1": configs[0]}))
 
 
 class TestDiskRoots:
