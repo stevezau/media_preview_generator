@@ -972,6 +972,26 @@ class TestTestAccess:
         assert (lib["library"], lib["app_root"], lib["checked"], lib["ok"]) == ("Movies", str(movies), 1, True)
         assert reg.get_registry().details(node_id).access_result == body
 
+    @pytest.mark.parametrize(
+        ("facts", "outcome"),
+        [
+            ({"checked": 1, "ok": True}, "ok"),
+            ({"checked": 1, "ok": False}, "failed"),
+            ({"checked": 0, "ok": False, "unreadable": True}, "unreadable"),
+            ({"checked": 0, "ok": False, "mapped": False}, "unmapped"),
+            ({"checked": 0, "ok": False, "empty": True}, "empty"),
+            ({"checked": 0, "ok": False}, "skipped"),
+        ],
+    )
+    def test_every_library_says_what_was_found(self, client, nodes, monkeypatch, facts, outcome):
+        node_id = _add(client).get_json()["id"]
+        result = {"libraries": [{"library": "Movies", **facts}]}
+        monkeypatch.setattr(api_nodes, "run_test_access", lambda *args, **kwargs: result)
+
+        body = client.post(f"/api/nodes/{node_id}/test-access", json={}).get_json()
+
+        assert [lib["outcome"] for lib in body["libraries"]] == [outcome]
+
     def test_unsaved_mappings_are_tested_but_not_remembered(self, client, nodes, tmp_path):
         _library(tmp_path)
         node_id = _add(client).get_json()["id"]

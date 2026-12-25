@@ -35,7 +35,7 @@ from ...nodes.client import (
 )
 from ...nodes.mappings import default_mappings_for, library_roots, run_test_access
 from ...nodes.readiness import cached_file_checks, node_readiness, to_fix
-from ...nodes.registry import NodeDetails, _default_legacy_ping, get_registry
+from ...nodes.registry import NodeDetails, _default_legacy_ping, get_registry, library_outcome
 from ...nodes.settings import (
     KEY_MASK,
     find_node,
@@ -659,6 +659,9 @@ def test_node_access(node_id: str):
     except NodeError as exc:
         return jsonify({"error": f"Couldn't ask {record.get('name')}: {exc}"}), 502
     result["media_setup"] = _media_setup(sm.get("media_servers") or [])
+    # The page sorts and words the libraries by this, so it can't disagree with the node's status.
+    for library in result["libraries"]:
+        library["outcome"] = library_outcome(library)
     # The registry keeps a test of rows not saved yet aside, for when exactly those rows are saved.
     get_registry().record_access_result(node_id, result, tested_mappings=rows, tested_url=record["url"])
     return jsonify(result)

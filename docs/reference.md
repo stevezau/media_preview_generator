@@ -1413,7 +1413,7 @@ plain `reason`, `version`, `roles`, `legacy` (a Plex database node that only ans
 | POST | `/api/nodes/check` | Check every node that is on, in the background. `202` at once. Each row's `checking` is `true` until its check ends. |
 | POST | `/api/nodes/{id}/check` | Check it in the background. `202` at once. Its row's `checking` is `true` until the check ends. |
 | POST | `/api/nodes/{id}/rescan-gpus` | Ask it to detect its GPUs again. Answers with the fresh row. |
-| POST | `/api/nodes/{id}/test-access` | Sample every enabled library and ask the node to find each file, with its saved `path_mappings` or posted ones. |
+| POST | `/api/nodes/{id}/test-access` | Sample every enabled library and ask the node to find each file, with its saved `path_mappings` or posted ones. Each library has an `outcome`: `ok`, `failed`, `unreadable`, `unmapped`, `empty` or `skipped`. |
 | GET | `/api/nodes/{id}/suggested-mappings` | Rows to pre-fill for a node with none saved: one per library folder, the same path on the node. |
 | GET | `/api/nodes/{id}/health` | Its Setup Health. |
 | GET | `/api/nodes/{id}/log` | Its last `lines` (1-2000, default 200) log lines, oldest first, as `{time, level, message}`. |
