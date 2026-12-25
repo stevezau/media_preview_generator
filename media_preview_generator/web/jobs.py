@@ -1031,7 +1031,7 @@ class JobManager:
             if job.status == JobStatus.RUNNING:
                 logger.warning(
                     "Job {} was still running when the app last shut down: marking it as failed. "
-                    "If auto-requeue-on-restart is enabled (Settings → Processing options → Restart recovery), it will be revived shortly; "
+                    "If Restart interrupted jobs is on (Settings → Processing options → Restart recovery), it starts again shortly; "
                     "otherwise re-run it from the Dashboard when you're ready.",
                     job.id,
                 )

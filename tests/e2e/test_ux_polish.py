@@ -62,7 +62,7 @@ def test_mobile_settings_picker_has_a_nodes_entry_that_opens_the_nodes_page(sett
 
 
 def test_settings_extra_guidance_can_be_opened_and_closed_with_keyboard(settings_page: Page) -> None:
-    info = settings_page.get_by_role("button", name="Explain auto-requeue interrupted jobs")
+    info = settings_page.get_by_role("button", name="Explain restart interrupted jobs")
     hint = settings_page.locator("label[for='autoRequeueOnRestart'] + .sr-hint")
     assert len(hint.inner_text()) <= 90, "the row keeps one short line; the rest lives in the (i)"
     modal = settings_page.locator("#globalInfoModal")
@@ -72,7 +72,7 @@ def test_settings_extra_guidance_can_be_opened_and_closed_with_keyboard(settings
     settings_page.keyboard.press("Enter")
     expect_modal_shown(settings_page, "globalInfoModal")
     expect(settings_page.locator("#globalInfoBody")).to_contain_text("Use Re-run job to run a failed job again")
-    expect(settings_page.locator("#globalInfoBody")).to_contain_text("Max requeue age")
+    expect(settings_page.locator("#globalInfoBody")).to_contain_text("Max restart age")
     expect(settings_page.locator("#globalInfoBody")).to_contain_text("Paused jobs are exempt")
     settings_page.keyboard.press("Escape")
     expect(modal).to_be_hidden()

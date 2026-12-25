@@ -137,8 +137,8 @@ To choose your own token instead, set `WEB_AUTH_TOKEN` on the container. See [Ac
 2. Follow the wizard. Its steps are **Server type**, **Connect**, **Paths**, **Options** and **Security**:
    - **Server type:** click **Plex**, **Emby** or **Jellyfin**.
      - **Plex:** click **Sign in with Plex**, then **Next**. If plex.tv is blocked, open **Can't reach plex.tv? Enter server details manually**, enter the URL and token, and click **Test connection**.
-     - **Emby:** enter the server URL, then choose **Username + Password** or **API Key**. Click **Test connection**, then **Save server**.
-     - **Jellyfin:** enter the server URL, then choose **Quick Connect**, **Username + Password** or **API Key**. For Quick Connect, a Jellyfin admin must first turn it on under **Server → Quick Connect** in Jellyfin. Click **Start Quick Connect** and enter the code it shows in your Jellyfin profile menu. Then click **Test connection** and **Save server**.
+     - **Emby:** enter the server URL, then choose **Username and password** or **API key**. Click **Test connection**, then **Save server**.
+     - **Jellyfin:** enter the server URL, then choose **Quick Connect**, **Username and password** or **API key**. For Quick Connect, a Jellyfin admin must first turn it on under **Server → Quick Connect** in Jellyfin. Click **Start Quick Connect** and enter the code it shows in your Jellyfin profile menu. Then click **Test connection** and **Save server**.
      - **Skip for now** ends the wizard and takes you to **Servers**, where you can add servers later.
    - **Connect** (Plex only): pick the Plex server, then tick the libraries to monitor. For Emby and Jellyfin, choose libraries later in **Servers → Edit → Libraries**.
    - **Paths:** for Plex, confirm the Plex config folder (usually `/plex` in this container). **Check a real file** confirms this container can read a media file at the path your server reports. Under **Advanced**, add path mappings and excluded paths if you need them.

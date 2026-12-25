@@ -143,15 +143,15 @@
 
                 <div class="setting-row">
                     <div class="sr-label">
-                        <label for="autoRequeueOnRestart" class="sr-title">Auto-requeue interrupted jobs
+                        <label for="autoRequeueOnRestart" class="sr-title">Restart interrupted jobs
                             <button type="button" class="info-icon info-icon-more ms-1" tabindex="0"
                                     data-bs-toggle="tooltip" data-bs-placement="top"
                                     title="What happens to running and Pending jobs when the app restarts."
-                                    data-explain-title="Auto-requeue interrupted jobs"
+                                    data-explain-title="Restart interrupted jobs"
                                     data-explain-template="infoAutoRequeueTpl"
-                                    aria-label="Explain auto-requeue interrupted jobs"><i class="bi bi-info-circle"></i></button>
+                                    aria-label="Explain restart interrupted jobs"><i class="bi bi-info-circle"></i></button>
                         </label>
-                        <div class="sr-hint">Re-queue interrupted jobs after a restart. Older ones are marked failed.</div>
+                        <div class="sr-hint">Starts interrupted jobs again after the app restarts. Older ones are marked failed.</div>
                     </div>
                     <div class="sr-control">
                         <div class="form-check form-switch">
@@ -162,8 +162,8 @@
 
                 <div class="setting-row" id="requeueMaxAgeGroup">
                     <div class="sr-label">
-                        <label for="requeueMaxAge" class="sr-title">Max requeue age
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How old an interrupted job can be and still restart." data-explain-title="Max requeue age" data-explain-template="infoRequeueMaxAgeTpl"><i class="bi bi-info-circle"></i></button>
+                        <label for="requeueMaxAge" class="sr-title">Max restart age
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How old an interrupted job can be and still restart." data-explain-title="Max restart age" data-explain-template="infoRequeueMaxAgeTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
                         <div class="sr-hint">Jobs last active more than this long before the app stopped aren't restarted.</div>
                     </div>
@@ -976,7 +976,7 @@
         keep their place regardless of age and wait for the hold to clear. With this off,
         interrupted jobs are marked failed; saved waits for worker capacity still survive.
         Use Re-run job to run a failed job again.</p>
-    <p>Max requeue age is how old the last activity of unpaused interrupted work can be (5 minutes to 24 hours). Paused jobs are exempt.</p>
+    <p>Max restart age is how old the last activity of unpaused interrupted work can be (5 minutes to 24 hours). Paused jobs are exempt.</p>
 </template>
 <template id="infoScanWorkersTpl">
     <p>During a job, how many files are checked in parallel for an existing preview.</p>
@@ -1129,7 +1129,7 @@ function _refreshThumbnailIntervalNotice() {
 }
 
 // Format a minute count as a short human-readable string (45 → "45m",
-// 720 → "12h"). Used by the Max requeue age slider so the live value reads
+// 720 → "12h"). Used by the Max restart age slider so the live value reads
 // in user-friendly units instead of raw minutes.
 function _formatMinutesShort(mins) {
     var n = Math.max(0, Math.round(Number(mins) || 0));
