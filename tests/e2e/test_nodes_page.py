@@ -579,6 +579,25 @@ class TestNodeList:
         expect(tip).to_contain_text("checked every 30 seconds")
         expect(tip).to_contain_text("Checks every node now")
 
+    def test_a_poll_under_way_does_not_undo_a_save(self, authed_page: Page, app_url: str) -> None:
+        page = authed_page
+        api = _open_nodes(page, app_url, _four_nodes())
+        _open_node(page, "n-tower")
+        held = Held(page, "GET", "/api/nodes")
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        route = held.wait(page)
+        old = {"nodes": [dict(n) for n in api.nodes], "app_version": APP_VERSION, "this_app": api.this_app}
+        _node_tab(page, "settings")
+        page.locator("#nodeSetName").fill("renamed")
+        with page.expect_response(lambda r: r.request.method == "PUT"):
+            page.locator("#nodeSettingsSave").click()
+        expect(page.locator("#node-n-tower .nd-name")).to_have_text("renamed")
+
+        _fulfill_json(route, old)
+
+        page.wait_for_timeout(400)
+        expect(page.locator("#node-n-tower .nd-name")).to_have_text("renamed", timeout=100)
+
     def test_list_is_polled(self, authed_page: Page, app_url: str) -> None:
         authed_page.clock.install()
         nodes = _four_nodes()
@@ -895,17 +914,26 @@ class TestAddNode:
         page.locator("#addNodeNext").click()
         expect(page.locator("#addNodeStep2")).to_be_visible()
 
-    def test_finish_later_that_cannot_save_the_folders_says_so(self, authed_page: Page, app_url: str) -> None:
+    @pytest.mark.parametrize("close", ["finish_later", "escape"])
+    def test_finish_later_that_cannot_save_the_folders_says_so(
+        self, authed_page: Page, app_url: str, close: str
+    ) -> None:
         page = authed_page
-        _open_nodes(page, app_url, [])
+        api = _open_nodes(page, app_url, [])
         open_add_node(page)
         self._to_step_2(page)
-        page.route("**/api/nodes/n-new", lambda r: _fulfill_json(r, {"error": "Disk full"}, 500))
+        node = api.nodes[-1]
+        node["edit_tag"] = "changed-elsewhere"
 
-        page.locator("#addNodeCancel").click()
+        if close == "escape":
+            page.keyboard.press("Escape")
+        else:
+            page.locator("#addNodeCancel").click()
 
-        expect(page.locator("#toastTitle")).to_contain_text("Couldn't save the folder mappings")
-        expect(page.locator("#toastBody")).to_contain_text("Disk full. The node is saved")
+        expect(page.locator("#toastTitle")).to_contain_text(f"Couldn't save the folder mappings for {node['name']}")
+        expect(page.locator("#toastBody")).to_contain_text(
+            f"{CHANGED_ELSEWHERE.rstrip('.')}. The node is saved: add the folders on its Media tab."
+        )
 
     def test_editing_the_address_drops_the_check_under_way(self, authed_page: Page, app_url: str) -> None:
         page = authed_page
@@ -1247,6 +1275,44 @@ class TestNodeDialog:
         expect(link).to_be_focused()
         authed_page.keyboard.press("Escape")
         expect(authed_page.locator("#nodeModal")).to_be_hidden(timeout=5000)
+
+    @pytest.mark.parametrize(
+        ("status", "toast"),
+        [(404, "tower was removed"), (502, "tower didn't answer")],
+        ids=["removed", "unreachable"],
+    )
+    def test_a_late_rescan_answer_stays_out_of_the_next_nodes_dialog(
+        self, authed_page: Page, app_url: str, status: int, toast: str
+    ) -> None:
+        page = authed_page
+        _open_nodes(page, app_url, _four_nodes())
+        held = Held(page, "POST", "/n-tower/rescan-gpus")
+        _open_node(page, "n-tower")
+        page.locator("#nodeRescanGpus").click()
+        route = held.wait(page)
+        page.locator("#nodeModal .btn-close").first.click()
+        expect(page.locator("#nodeModal")).to_be_hidden()
+        _open_node(page, "n-nuc")
+
+        _fulfill_json(route, {"error": "tower didn't answer"}, status)
+
+        expect(page.locator("#toastBody")).to_contain_text(toast)
+        expect(page.locator("#nodeModal")).to_be_visible()
+        expect(page.locator("#nodeRescanResult")).to_have_text("")
+        expect(page.locator("#nodeRescanGpus")).to_be_enabled()
+
+    def test_a_shown_rescan_result_is_gone_on_the_next_node(self, authed_page: Page, app_url: str) -> None:
+        page = authed_page
+        _open_nodes(page, app_url, _four_nodes())
+        _open_node(page, "n-tower")
+        page.locator("#nodeRescanGpus").click()
+        expect(page.locator("#nodeRescanResult")).to_have_text("Found 1 working GPU")
+        page.locator("#nodeModal .btn-close").first.click()
+        expect(page.locator("#nodeModal")).to_be_hidden()
+
+        _open_node(page, "n-nuc")
+
+        expect(page.locator("#nodeRescanResult")).to_have_text("")
 
     def test_rescan_of_a_node_that_does_not_answer_says_so_in_red(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
@@ -2173,6 +2239,15 @@ class TestNodeDialog:
 
 @pytest.mark.e2e
 class TestNodesFailuresAndShortcuts:
+    def test_an_unreachable_app_says_what_to_do(self, authed_page: Page, app_url: str) -> None:
+        authed_page.route("**/api/nodes**", lambda r: r.abort())
+
+        authed_page.goto(f"{app_url}/nodes")
+
+        expect(authed_page.locator("#nodeList .alert-danger")).to_have_text(
+            "The app didn't answer. Check that it's running and that you can reach it."
+        )
+
     def test_a_first_load_that_fails_says_so(self, authed_page: Page, app_url: str) -> None:
         api = NodesApi(authed_page, _four_nodes())
         api.failures["list"] = (500, {})
