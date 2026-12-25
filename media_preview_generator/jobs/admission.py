@@ -49,7 +49,7 @@ def _policy(manager: JobManager, job_id: str, preflight_complete: bool) -> tuple
             deadline = cfg.get("scheduled_at")
             if not deadline and not cfg.get("parked_checkpoint"):
                 return priority, False
-        if _future(deadline) or _future(job.progress.retry_eta) or _future(cfg.get("webhook_fire_at")):
+        if _future(deadline) or _future(cfg.get("webhook_fire_at")):
             return priority, False
     return priority, True
 

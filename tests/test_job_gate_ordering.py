@@ -1,11 +1,13 @@
 """Named admission requests preserve queue order without reserving capacity."""
 
 import threading
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
-from media_preview_generator.web.jobs import PRIORITY_LOW, PRIORITY_NORMAL
+from media_preview_generator.jobs import admission
+from media_preview_generator.web.jobs import PRIORITY_LOW, PRIORITY_NORMAL, JobStatus
 from tests.job_gate_waiter import Waiter
 
 
@@ -83,6 +85,47 @@ def test_actual_backoff_wait_remains_ineligible_until_runner_finishes_preflight(
     gate.complete_preflight("old")
     assert gate.acquire(3, lambda: False, request_id="old", kind="loudness")
     gate.release()
+
+
+_LATER = "2999-01-01T00:00:00+00:00"
+
+
+def _ready(config: dict, *, kind: str = "loudness", retry_eta: str = "") -> bool:
+    job = SimpleNamespace(
+        status=JobStatus.PENDING,
+        priority=2,
+        config=config,
+        kind=kind,
+        paused=False,
+        progress=SimpleNamespace(retry_eta=retry_eta),
+    )
+    manager = MagicMock()
+    manager.get_job.return_value = job
+    manager.is_pause_requested.return_value = False
+    manager.is_cancellation_requested.return_value = False
+    with patch("media_preview_generator.web.settings_manager.get_settings_manager") as settings:
+        settings.return_value.processing_paused = False
+        _priority, ready = admission._policy(manager, "job", False)
+    return ready
+
+
+@pytest.mark.parametrize("forced", [False, True], ids=["waits", "fire-now"])
+@pytest.mark.parametrize(
+    ("kind", "config"),
+    [
+        ("loudness", {"retry_not_before": _LATER}),
+        ("previews", {"is_retry": True, "scheduled_at": _LATER}),
+        ("previews", {"webhook_fire_at": _LATER}),
+    ],
+    ids=["retry-not-before", "preview-retry-schedule", "webhook-delay"],
+)
+def test_a_deadline_still_ahead_holds_a_job_unless_it_was_told_to_fire_now(kind, config, forced):
+    assert _ready({**config, "force_fire_now": forced}, kind=kind) is forced
+
+
+def test_the_countdown_shown_on_the_page_alone_holds_nothing():
+    """A pause moves the shown countdown; after a restart the runner goes by the job's own deadline."""
+    assert _ready({"retry_not_before": "2000-01-01T00:00:00+00:00"}, retry_eta=_LATER) is True
 
 
 def test_refresh_coalesces_waiters_and_reads_capacity_once_per_kind(monkeypatch, make_gate):
