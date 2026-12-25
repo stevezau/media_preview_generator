@@ -123,9 +123,7 @@ def _quiet_hours_recompute_and_apply(*, drain: bool = True) -> None:
                 "Could not emit processing_paused_changed on quiet-hours flip",
                 exc_info=True,
             )
-        if effective:
-            logger.info("Pause schedule: processing paused, jobs wait until it ends")
-        elif drain:
+        if not effective and drain:
             # Start the PENDING backlog the same way the manual/auto resume
             # paths do — otherwise jobs revived PENDING-while-paused at boot
             # (pause now survives restarts) sit forever when a quiet window
@@ -133,7 +131,6 @@ def _quiet_hours_recompute_and_apply(*, drain: bool = True) -> None:
             from .routes.job_runner import resume_running_and_drain_pending
 
             resume_running_and_drain_pending()
-            logger.info("Pause schedule ended: processing resumed")
     except Exception:
         logger.exception("Quiet-hours recompute hit an unexpected error")
 

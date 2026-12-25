@@ -1434,7 +1434,6 @@ def pause_processing():
     job_manager = get_job_manager()
     sm.processing_paused = True
     job_manager.emit_processing_paused_changed(True)
-    logger.info("Global processing paused")
     return jsonify({"paused": True})
 
 
@@ -1461,12 +1460,9 @@ def _clear_manual_pause() -> list[str]:
 
     sm = get_settings_manager()
     job_manager = get_job_manager()
-    was_manual = "manual" in sm.processing_pause_reasons
     prepare_admissions(job_manager, job_manager.get_pending_jobs())
     sm.processing_paused = False
     job_manager.emit_processing_paused_changed(sm.processing_paused)
-    if was_manual:
-        logger.info("Manual global pause cleared")
     if not sm.processing_paused:
         resume_running_and_drain_pending()
     return sm.processing_pause_reasons
