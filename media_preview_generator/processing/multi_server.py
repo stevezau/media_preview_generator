@@ -85,6 +85,7 @@ from .generator import (
     CodecNotSupportedError,
     WorkingFolderError,
     _clean_output_images,
+    first_in_job,
     generate_images,
     gpu_fallback_announcement,
     working_folder_failure,
@@ -324,12 +325,9 @@ def cleanup_orphaned_outputs(
                 # A Mac or ZFS disk can list the video's name decomposed and its preview's composed.
                 if unicodedata.normalize("NFC", adapter.source_stem(orphan)) in live_composed:
                     continue
-                if _safe_remove(orphan):
-                    removed.append(orphan)
-                    logger.info(
-                        "Cleanup: removed the preview {} (its video is gone)",
-                        orphan,
-                    )
+                for path in _remove_own(adapter, orphan):
+                    removed.append(path)
+                    logger.info("Cleanup: removed the preview {} (its video is gone)", path)
         except OSError as exc:
             logger.warning("Cleanup: couldn't look for leftover previews in {}: {}", media_dir, exc)
 
@@ -393,13 +391,39 @@ def _remove_previews_of_deleted(
             try:
                 for orphan in adapter.list_orphans_in_folder(folder, stems):
                     # Other orphans of the folder are the sweep's business, where the sweep runs.
-                    if _name_key(adapter.source_stem(orphan)) == name and _safe_remove(orphan):
-                        removed.append(orphan)
+                    if _name_key(adapter.source_stem(orphan)) != name:
+                        continue
+                    for path in _remove_own(adapter, orphan):
+                        removed.append(path)
                         logger.info(
-                            "Cleanup: removed the old preview {} (Radarr or Sonarr replaced {!r})", orphan, deleted_path
+                            "Cleanup: removed the old preview {} (Radarr or Sonarr replaced {!r})", path, deleted_path
                         )
             except OSError as exc:
                 logger.warning("Cleanup: couldn't remove the old previews of {!r}: {}", deleted_path, exc)
+    return removed
+
+
+def _remove_own(adapter: OutputAdapter, orphan: Path) -> list[Path]:
+    """Delete what of ``orphan`` carries this app's note; return what went (``orphan`` itself when all of it did).
+
+    What stays is said in the job log once per job: a preview without a note may be Emby's or Jellyfin's own, or one
+    this app made before it wrote notes.
+    """
+    parts = adapter.made_here(orphan)
+    removed = [part for part in parts if _safe_remove(part)]
+    if removed and orphan not in parts:
+        try:
+            orphan.rmdir()  # only when nothing else was in it
+            return [orphan]
+        except OSError:
+            pass
+    if orphan not in parts and first_in_job("kept previews without a note"):
+        logger.info(
+            "Cleanup: previews of videos that are gone are kept when they carry no note from this app, for example "
+            "{}. They may be Emby's or Jellyfin's own, or from an earlier version of this app. Delete them by hand "
+            "if you don't want them.",
+            orphan,
+        )
     return removed
 
 

@@ -416,6 +416,7 @@ def _io_error_places() -> str:
 
 _failure_lock = threading.Lock()
 _failures_by_job: dict[str, list[dict]] = {}
+_notes_by_job: dict[str, set[str]] = {}
 _failure_job_id_var: contextvars.ContextVar[str | None] = contextvars.ContextVar("failure_job_id", default=None)
 
 
@@ -475,6 +476,18 @@ def record_failure(file_path: str, exit_code: int, reason: str, worker_type: str
         )
 
 
+def first_in_job(note: str) -> bool:
+    """True the first time ``note`` is asked about in the current job's scope (always, outside one)."""
+    job_id = _failure_job_id_var.get()
+    if job_id is None:
+        return True
+    with _failure_lock:
+        noted = _notes_by_job.setdefault(job_id, set())
+        first = note not in noted
+        noted.add(note)
+    return first
+
+
 def get_failures() -> list[dict]:
     """Return a copy of the current scope's failure list (thread-safe)."""
     job_id = _failure_job_id_var.get()
@@ -485,7 +498,7 @@ def get_failures() -> list[dict]:
 
 
 def clear_failures() -> None:
-    """Drop the current scope's failure list.
+    """Drop the current scope's failure list, and what ``first_in_job`` remembers.
 
     Call at the start of a job to reset stale state and at the end
     once the summary has been consumed to release memory.  Calls made
@@ -496,6 +509,7 @@ def clear_failures() -> None:
         return
     with _failure_lock:
         _failures_by_job.pop(job_id, None)
+        _notes_by_job.pop(job_id, None)
 
 
 # ---------------------------------------------------------------------------

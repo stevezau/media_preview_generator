@@ -193,6 +193,14 @@ class OutputAdapter(ABC):
         del artifact
         return ""
 
+    def made_here(self, artifact: Path) -> list[Path]:
+        """The parts of ``artifact``, one of :meth:`list_orphans_in_folder`'s, that carry this app's note.
+
+        Only those may be deleted: the rest may be the server's own previews. ``[artifact]`` when all of it does.
+        """
+        del artifact
+        return []
+
     def list_orphans_in_folder(self, folder: Path, live_basenames: set[str]) -> list[Path]:
         """Return adapter-owned artifact paths in ``folder`` whose source
         media basename is no longer in ``live_basenames``.

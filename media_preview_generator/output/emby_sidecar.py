@@ -192,6 +192,11 @@ class EmbyBifAdapter(OutputAdapter):
         parsed = parse_sidecar_name(artifact.name.removesuffix(".meta"))
         return parsed[0] if parsed else ""
 
+    def made_here(self, artifact: Path) -> list[Path]:
+        """A sidecar with its ``.meta`` note beside it, or the note itself."""
+        note = artifact if artifact.suffix == ".meta" else meta_path_for(artifact)
+        return [artifact] if note.is_file() else []
+
     def list_orphans_in_folder(self, folder: Path, live_basenames: set[str]) -> list[Path]:
         """Enumerate ``<basename>-<W>-<I>.bif`` (and ``.bif.meta``) sidecars
         whose source video is gone.

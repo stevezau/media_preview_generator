@@ -960,7 +960,7 @@ To shorten the wait, make sure the server notices new files quickly:
 
 ## Upgrades
 
-On an upgrade, Sonarr and Radarr send the new file along with the file it replaced. The app makes previews for the new file. It also removes the old file's sidecar output next to the media (the Emby BIF and the Jellyfin trickplay folder), so stale previews don't pile up.
+On an upgrade, Sonarr and Radarr send the new file along with the file it replaced. The app makes previews for the new file. It also removes the previews it made for the old file next to the media (the Emby BIF and the Jellyfin trickplay folder), so stale previews don't pile up. Previews that Emby or Jellyfin made themselves stay, and so do previews from early versions of this app that carry none of its notes (the `.meta` file beside them).
 
 The Plex direct webhook and the Recently added scan only see new library items, not in-place upgrades. For upgrades, the Sonarr/Radarr webhook is the trigger that works ([why](https://mediapreviewgenerator.dev/guides/#auto-trigger-from-plex-no-sonarrradarr)).
 

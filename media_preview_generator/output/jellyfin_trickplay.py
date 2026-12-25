@@ -65,6 +65,7 @@ from PIL import Image
 from ..config import DEFAULT_PREVIEW_WIDTH
 from ..servers.base import MediaServer
 from .base import BifBundle, OutputAdapter, log_write_denied
+from .journal import meta_path_for
 from .temp_files import remove_stale_temps
 
 # Jellyfin's native format groups thumbnails into 10x10 sheets. The
@@ -353,6 +354,15 @@ class JellyfinTrickplayAdapter(OutputAdapter):
     def source_stem(self, artifact: Path) -> str:
         """Return ``<basename>`` of a ``<basename>.trickplay`` folder, ``""`` for any other name."""
         return artifact.stem if artifact.suffix == ".trickplay" else ""
+
+    def made_here(self, artifact: Path) -> list[Path]:
+        """The sheet folders of a ``.trickplay`` folder whose ``0.jpg.meta`` note says this app packed them."""
+        try:
+            with os.scandir(artifact) as entries:
+                folders = [Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False)]
+        except OSError:
+            return []
+        return [folder for folder in folders if meta_path_for(folder / "0.jpg").is_file()]
 
     def list_orphans_in_folder(self, folder: Path, live_basenames: set[str]) -> list[Path]:
         """Enumerate ``<stem>.trickplay/`` directories whose source video is gone.
