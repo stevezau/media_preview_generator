@@ -310,14 +310,14 @@ def shm_lock_held_elsewhere(db_path: str, *, deadline: float | None = None) -> b
 
 def load_winplatform() -> ModuleType:
     # Imported on Windows only: the node server package never loads in the app's (Linux) web process.
-    from ...nodes.server import winplatform
+    from ..nodes.server import winplatform
 
     return winplatform
 
 
 def _macplatform() -> ModuleType:
     # Imported on macOS only, like load_winplatform.
-    from ...nodes.server import macplatform
+    from ..nodes.server import macplatform
 
     return macplatform
 
