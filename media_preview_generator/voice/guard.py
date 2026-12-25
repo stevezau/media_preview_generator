@@ -291,7 +291,7 @@ def create_voice_db(
         live_node_id: A job's: the node the saved server uses now (``plex_remote.node_refusal``).
     """
     from ..markers.publishers.plex_db import PlexMarkerPublisher
-    from ..markers.publishers.plex_remote import NO_NODE_REFUSAL, plex_database
+    from ..markers.publishers.plex_remote import plex_database
     from ..markers.settings import load_server
     from ..servers.base import ServerType
 
@@ -306,12 +306,6 @@ def create_voice_db(
             live_node_id=live_node_id,
         )
         return RemoteVoiceDb(server, cast("RemotePlexDb", db), server_name=cfg.name or "")
-    plex = (cfg.markers or {}).get("plex") or {}
-    agent = plex.get("agent") if isinstance(plex, dict) else None
-    if isinstance(agent, dict) and agent.get("enabled"):
-        # Switched on in a block that doesn't load (no node chosen): never fall back to a local folder the user
-        # meant not to use.
-        raise PublishError(NO_NODE_REFUSAL.message, state=Capability.MISCONFIGURED)
     return GuardedVoiceDb(cfg, server)
 
 
