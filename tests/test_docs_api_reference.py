@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from flask import Flask
 
-pytestmark = pytest.mark.tooling
+pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 
 REFERENCE = (Path(__file__).parents[1] / "docs" / "reference.md").read_text(encoding="utf-8")
 METHOD = r"(?:GET|POST|PUT|PATCH|DELETE)"

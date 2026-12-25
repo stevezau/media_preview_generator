@@ -9,7 +9,7 @@ import pytest
 
 from media_preview_generator.markers.publishers.plex_db import NODE_FOR_PMS
 
-pytestmark = pytest.mark.tooling
+pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "media_preview_generator"

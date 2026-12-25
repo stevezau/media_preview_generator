@@ -201,10 +201,10 @@ def _literal_strings(node: ast.expr) -> list[str]:
 def _readiness_row_labels() -> set[str]:
     """Every Setup Health row label written out in servers/*.py, in each of its states.
 
-    A label is a ``"label"`` entry, a ``label...`` keyword or variable, the second argument of ``RecommendedSetting``
-    or the third of ``app_check``. Labels put together at run time (a library's name, a version) aren't covered.
+    A label is a ``"label"`` entry, a ``label...`` keyword or variable, or the second argument of
+    ``RecommendedSetting`` or ``app_check``. Labels put together at run time aren't covered.
     """
-    positions = {"RecommendedSetting": 1, "app_check": 2}
+    positions = {"RecommendedSetting": 1, "app_check": 1}
     found: set[str] = set()
     for path in SERVERS.glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
