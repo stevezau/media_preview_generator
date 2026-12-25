@@ -9,10 +9,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
-from media_preview_generator.jobs import dispatcher as dispatcher_module
-from media_preview_generator.jobs import parking
-from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
+from media_preview_generator.jobs import dispatch_progress, parking
+from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.group_runtime import capacity_wait_message, refresh_worker_groups
+from media_preview_generator.jobs.job_tracker import JobTracker
 from media_preview_generator.jobs.node_members import NODE_GPU_FFMPEG_THREADS, read_node_hardware, worker_node_id
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.nodes.executor import FileNotVisibleError, current_placement
@@ -480,13 +480,13 @@ class TestWaitingForAnAwayNode:
             ProcessableItem(canonical_path=f"/m/{i}.mkv", server_id="s1", title=str(i)) for i in range(len(excluded))
         ]
         tracker.item_queue = deque(items)
-        tracker.excluded_nodes = {
-            item.canonical_path: nodes for item, nodes in zip(items, excluded, strict=True) if nodes
-        }
+        for item, nodes in zip(items, excluded, strict=True):
+            if nodes:
+                tracker.node_record(item.canonical_path).excluded_nodes = nodes
         return tracker
 
     def test_the_banner_names_the_offline_node_the_job_waits_for_then_runs_the_file_there(self, registry, monkeypatch):
-        monkeypatch.setattr(dispatcher_module, "PROGRESS_EMIT_INTERVAL_S", 0.2)
+        monkeypatch.setattr(dispatch_progress, "PROGRESS_EMIT_INTERVAL_S", 0.2)
         registry.put("tower")
         registry.put("nuc", state=STATE_OFFLINE, reason="node offline")
         groups = _two_node_groups()

@@ -12,8 +12,9 @@ import pytest
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
 from media_preview_generator.jobs import worker as worker_module
-from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker, StartWait
+from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.file_results import set_file_result_callback
+from media_preview_generator.jobs.job_tracker import JobTracker, StartWait
 from media_preview_generator.processing.generator import failure_scope
 from media_preview_generator.processing.publish_results import MultiServerResult, MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
@@ -75,25 +76,14 @@ def test_a_file_found_on_a_sibling_mount_is_recorded_under_its_queued_path(dispa
 
 
 def _give_history(tracker, path):
-    tracker.node_drops[path] = ["NAS"]
-    tracker.node_start_failures[path] = 1
-    tracker.start_waits[path] = {"n1": StartWait("NAS", 1, 0.0)}
-    tracker.dropped_on[path] = "n1"
-    tracker.excluded_nodes[path] = {"n2": "Other"}
-    tracker.sent_back[path] = "n1"
-    tracker.stays_off[path] = "n1"
-
-
-def _history(tracker):
-    return [
-        tracker.node_drops,
-        tracker.node_start_failures,
-        tracker.start_waits,
-        tracker.dropped_on,
-        tracker.excluded_nodes,
-        tracker.sent_back,
-        tracker.stays_off,
-    ]
+    record = tracker.node_record(path)
+    record.node_drops = ["NAS"]
+    record.node_start_failures = 1
+    record.start_waits = {"n1": StartWait("NAS", 1, 0.0)}
+    record.dropped_on = "n1"
+    record.excluded_nodes = {"n2": "Other"}
+    record.sent_back = "n1"
+    record.stays_off = "n1"
 
 
 def test_a_finished_file_leaves_no_node_history_behind(dispatcher):
@@ -106,10 +96,10 @@ def test_a_finished_file_leaves_no_node_history_behind(dispatcher):
         dispatcher._ensure_dispatch_running()
         dispatcher._has_work.set()
         assert tracker.wait(timeout=10)
-        wait_for(lambda: tracker.active_processing == 0 and not tracker.dropped_on)
+        wait_for(lambda: tracker.active_processing == 0 and not tracker.files)
 
     assert tracker.successful == 1
-    assert _history(tracker) == [{}] * 7
+    assert (tracker.files, tracker.node_limited) == ({}, set())
 
 
 def test_a_file_the_dispatcher_fails_leaves_no_node_history_behind(dispatcher):
@@ -119,7 +109,7 @@ def test_a_file_the_dispatcher_fails_leaves_no_node_history_behind(dispatcher):
     with patch(NOTIFY):
         dispatcher._record_failed_item(tracker, _items("/m/a.mkv")[0], "", "not visible on Other", node_failure=True)
 
-    assert _history(tracker) == [{}] * 7
+    assert (tracker.files, tracker.node_limited) == ({}, set())
 
 
 class _ThreadThatWontStart:

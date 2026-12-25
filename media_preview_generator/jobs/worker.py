@@ -1481,7 +1481,7 @@ class WorkerPool:
         Args:
             kind: The job kind.
             exclude_gpus: GPUs (``group_resource``) that couldn't run the file.
-            exclude_nodes: Nodes the file can't go to (``dispatcher._nodes_off``): a GPU there can't take it.
+            exclude_nodes: Nodes the file can't go to (``job_tracker.nodes_off``): a GPU there can't take it.
             frozen_jobs: Jobs whose running files are frozen until their schedule's window opens again.
         """
         with self._workers_lock:

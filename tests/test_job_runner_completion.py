@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from media_preview_generator.jobs.dispatcher import CHECK_STAGE_WORKER_NAME
+from media_preview_generator.jobs.job_tracker import CHECK_STAGE_WORKER_NAME
 from media_preview_generator.web.routes.job_runner import (
     _chain_leftover_warning,
     _classify_job_completion,

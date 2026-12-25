@@ -10,7 +10,8 @@ from unittest.mock import MagicMock, patch
 from loguru import logger
 
 from media_preview_generator.job_kinds import KindHandlers
-from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker, reset_dispatcher
+from media_preview_generator.jobs.dispatcher import JobDispatcher, reset_dispatcher
+from media_preview_generator.jobs.job_tracker import JobTracker
 from media_preview_generator.jobs.worker import Worker, WorkerPool, is_job_thread_for, unregister_job_thread
 from media_preview_generator.nodes.registry import STATE_OFFLINE, STATE_READY, NodeRegistry, NodeView, set_registry
 from media_preview_generator.processing.types import ProcessableItem

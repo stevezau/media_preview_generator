@@ -10,7 +10,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
+from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.jobs.job_tracker import JobTracker
 from media_preview_generator.jobs.worker import Worker
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherResult, PublisherStatus

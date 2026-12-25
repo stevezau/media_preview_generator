@@ -9,7 +9,8 @@ import pytest
 from pymediainfo import MediaInfo
 
 from media_preview_generator.jobs import routing
-from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
+from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.jobs.job_tracker import JobTracker
 from media_preview_generator.jobs.routing import (
     Requirement,
     dolby_vision_reason,

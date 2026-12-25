@@ -17,8 +17,9 @@ from media_preview_generator.jobs.checkpoints import (
     read_checkpoint,
     write_checkpoint,
 )
-from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
+from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.group_runtime import capacity_wait_message, refresh_worker_groups
+from media_preview_generator.jobs.job_tracker import JobTracker
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing.types import ProcessableItem
 from tests.helpers.pools import counted_pool

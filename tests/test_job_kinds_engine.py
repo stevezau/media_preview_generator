@@ -11,8 +11,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
-from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
+from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.file_results import set_file_result_callback
+from media_preview_generator.jobs.job_tracker import JobTracker
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.markers.credits.textdet_helper import CREDITS_ON_CPU_PREFIX
 from media_preview_generator.processing.generator import CancellationError, CodecNotSupportedError
@@ -398,7 +399,7 @@ def test_an_item_whose_worker_cannot_start_it_fails_on_its_row_and_frees_the_wor
 
 def test_while_threads_cannot_start_each_tick_fails_one_item_not_the_whole_queue(make_dispatcher):
     from media_preview_generator.jobs import worker as worker_module
-    from media_preview_generator.jobs.dispatcher import JobTracker
+    from media_preview_generator.jobs.job_tracker import JobTracker
 
     pool = counted_pool(cpu_workers=2, gpu_workers=0, selected_gpus=[])
     dispatcher = make_dispatcher(pool)
@@ -671,7 +672,7 @@ def test_custom_item_cancel_and_fallback_failures_count_once_as_failed(
 @pytest.mark.parametrize("kind", ["previews", "intro_credits"])
 def test_check_thread_raising_still_releases_global_and_kind_slots(kind, make_dispatcher):
     """A leaked per-kind count would cap that kind below its share forever (or at zero once it hits the cap)."""
-    from media_preview_generator.jobs.dispatcher import JobTracker
+    from media_preview_generator.jobs.job_tracker import JobTracker
 
     pool = counted_pool(cpu_workers=1)
     dispatcher = make_dispatcher(pool)
@@ -692,7 +693,7 @@ def test_check_thread_raising_still_releases_global_and_kind_slots(kind, make_di
 
 
 def test_failed_check_thread_start_releases_slots_keeps_the_item_and_backs_off(loguru_caplog, make_dispatcher):
-    from media_preview_generator.jobs.dispatcher import JobTracker
+    from media_preview_generator.jobs.job_tracker import JobTracker
 
     pool = counted_pool(cpu_workers=1)
     dispatcher = make_dispatcher(pool)
@@ -713,7 +714,7 @@ def test_failed_check_thread_start_releases_slots_keeps_the_item_and_backs_off(l
             starts.append(None)
             super().start()
 
-    with patch("media_preview_generator.jobs.dispatcher.threading", SimpleNamespace(Thread=_CountedThread)):
+    with patch("media_preview_generator.jobs.dispatch_checks.threading", SimpleNamespace(Thread=_CountedThread)):
         dispatcher._submit_checks()  # no raise: the rest of the dispatch loop's pass must still run
         dispatcher._submit_checks()  # nothing is tried again until the back-off is over
         assert len(starts) == 1
@@ -735,7 +736,7 @@ def test_failed_check_thread_start_releases_slots_keeps_the_item_and_backs_off(l
 
 
 def test_no_file_is_handed_to_a_worker_while_check_threads_cannot_start(make_dispatcher):
-    from media_preview_generator.jobs.dispatcher import JobTracker
+    from media_preview_generator.jobs.job_tracker import JobTracker
 
     pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
     dispatcher = make_dispatcher(pool)
@@ -975,7 +976,7 @@ def test_previews_tracker_without_handlers_still_calls_process_canonical_path_wi
 )  # fmt: skip
 def test_the_periodic_banner_says_what_each_completion_says(handlers, checking, make_dispatcher):
     """The 3 s progress emit and each completion's emit give the job banner one text, not two taking turns."""
-    from media_preview_generator.jobs.dispatcher import JobTracker
+    from media_preview_generator.jobs.job_tracker import JobTracker
 
     pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
     dispatcher = make_dispatcher(pool)

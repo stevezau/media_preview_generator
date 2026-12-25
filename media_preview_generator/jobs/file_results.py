@@ -19,7 +19,7 @@ from ..shutdown import is_shutting_down
 #
 # Dispatch reads the active ``job_id`` from ``failure_job_id()``, the scope ``failure_scope`` sets. Every
 # call site of ``notify_file_result`` runs inside ``failure_scope(job_id)`` (worker.py:_process_item for generation,
-# dispatcher.py:_run_check and _record_failed_item for the dispatcher's own rows).
+# dispatch_checks.py:_run_check and dispatch_state.py:_record_failed_item for the dispatcher's own rows).
 # ---------------------------------------------------------------------------
 
 _file_result_callback_lock = threading.Lock()

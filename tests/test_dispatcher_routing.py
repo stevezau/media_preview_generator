@@ -17,15 +17,9 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
-from media_preview_generator.jobs import dispatcher as dispatcher_module
-from media_preview_generator.jobs import routing
-from media_preview_generator.jobs.dispatcher import (
-    EXCLUDED_SCAN_LIMIT,
-    JobDispatcher,
-    JobTracker,
-    _forget_file_limits,
-    _nodes_off,
-)
+from media_preview_generator.jobs import dispatch_claim, routing
+from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.jobs.job_tracker import EXCLUDED_SCAN_LIMIT, JobTracker, nodes_off
 from media_preview_generator.jobs.routing import NEEDS, PREFERS, Requirement, Rule, file_requirement
 from media_preview_generator.jobs.worker import Worker, WorkerPool
 from media_preview_generator.processing.generator import CodecNotSupportedError
@@ -45,6 +39,12 @@ from tests.helpers.waiting import wait_for
 
 MEDIAINFO = "media_preview_generator.processing.generator.MediaInfo"
 PROCESS = "media_preview_generator.processing.multi_server.process_canonical_path"
+
+
+def _refuse(tracker, path, refused):
+    """Leave a file as ``_requeue_for_another_gpu`` does: waiting for a GPU none of ``refused`` is."""
+    tracker.file_record(path).gpus_refused = refused
+    tracker.refused_keys[path] = frozenset(refused)
 
 
 def _av1_reason(media_info) -> str | None:
@@ -179,8 +179,7 @@ class TestClaim:
         pool = named_pool("quadro", "cpu")
         pool.workers[0].is_busy = True
         tracker = _job("/m/dune.mkv", labelled=("/m/dune.mkv",))
-        tracker.gpus_refused["/m/dune.mkv"] = {f"gpu:{QUADRO}": "Quadro M1200"}
-        tracker.refused_keys["/m/dune.mkv"] = frozenset({f"gpu:{QUADRO}"})
+        _refuse(tracker, "/m/dune.mkv", {f"gpu:{QUADRO}": "Quadro M1200"})
 
         worker, item = JobDispatcher(pool)._claim_worker(tracker, [])
 
@@ -191,8 +190,7 @@ class TestClaim:
         intel = pool.workers[1]
         intel.is_busy = True
         tracker = _job("/m/dune.mkv", "/m/news.mkv", labelled=("/m/dune.mkv",))
-        tracker.gpus_refused["/m/dune.mkv"] = {f"gpu:{QUADRO}": "Quadro M1200"}
-        tracker.refused_keys["/m/dune.mkv"] = frozenset({f"gpu:{QUADRO}"})
+        _refuse(tracker, "/m/dune.mkv", {f"gpu:{QUADRO}": "Quadro M1200"})
         dispatcher = JobDispatcher(pool)
 
         first = dispatcher._claim_worker(tracker, [])
@@ -211,7 +209,9 @@ class TestClaim:
         pool = named_pool("quadro", "cpu")
         pool.workers[0].is_busy = True
         tracker = _job("/m/dune.mkv", "/m/news.mkv", labelled=("/m/dune.mkv",))
-        tracker.excluded_nodes["/m/elsewhere.mkv"] = {"n1": "NAS"}  # another file's: the job is checked file by file
+        tracker.node_record("/m/elsewhere.mkv").excluded_nodes = {
+            "n1": "NAS"
+        }  # another file's: the job is checked file by file
 
         worker, item = JobDispatcher(pool)._claim_worker(tracker, [])
 
@@ -219,7 +219,7 @@ class TestClaim:
         assert [i.canonical_path for i in tracker.item_queue] == ["/m/dune.mkv"]
 
     def test_a_gpu_freeing_up_is_seen_on_the_next_pass(self, monkeypatch):
-        monkeypatch.setattr(dispatcher_module, "GPU_WAIT_RECHECK_S", 3600)
+        monkeypatch.setattr(dispatch_claim, "GPU_WAIT_RECHECK_S", 3600)
         pool = named_pool("quadro", "cpu")
         quadro = pool.workers[0]
         quadro.is_busy = True
@@ -262,7 +262,7 @@ class TestNodes:
         quadro = pool.workers[0]
         quadro.is_busy = True
         tracker = _job("/m/dune.mkv", labelled=("/m/dune.mkv",))
-        tracker.excluded_nodes["/m/dune.mkv"] = {"n1": "NAS"}
+        tracker.node_record("/m/dune.mkv").excluded_nodes = {"n1": "NAS"}
         dispatcher = JobDispatcher(pool)
 
         assert dispatcher._claim_worker(tracker, []) is None
@@ -274,7 +274,7 @@ class TestNodes:
     def test_it_goes_to_the_cpu_when_the_only_gpu_is_on_a_node_that_cant_see_it(self):
         pool = add_node_gpu(named_pool("cpu"))
         tracker = _job("/m/dune.mkv", labelled=("/m/dune.mkv",))
-        tracker.excluded_nodes["/m/dune.mkv"] = {"n1": "NAS"}
+        tracker.node_record("/m/dune.mkv").excluded_nodes = {"n1": "NAS"}
 
         worker, item = JobDispatcher(pool)._claim_worker(tracker, [])
 
@@ -284,7 +284,7 @@ class TestNodes:
         pool = add_node_gpu(named_pool("cpu"))
         pool.workers[1].is_busy = True  # the NAS's GPU, the only one
         tracker = _job("/m/dune.mkv", labelled=("/m/dune.mkv",))
-        tracker.excluded_nodes["/m/dune.mkv"] = {"n1": "NAS"}
+        tracker.node_record("/m/dune.mkv").excluded_nodes = {"n1": "NAS"}
 
         worker, item = JobDispatcher(pool)._claim_worker(tracker, [])
 
@@ -620,13 +620,13 @@ class TestClaimCost:
 
         with (
             patch.object(pool, "runs_kind_on_other_gpu", wraps=pool.runs_kind_on_other_gpu) as check,
-            patch("media_preview_generator.jobs.dispatcher._nodes_off", wraps=_nodes_off) as nodes_off,
+            patch("media_preview_generator.jobs.dispatch_claim.nodes_off", wraps=nodes_off) as off_calls,
         ):
             worker, item = dispatcher._claim_worker(tracker, [])
 
         assert (worker, item.canonical_path) == (pool.workers[1], "/m/news.mkv")
         assert check.call_args_list == [call("previews", frozenset(), (), ())]
-        assert nodes_off.call_count == 0  # the 2,000 waiting files are swept past in one go
+        assert off_calls.call_count == 0  # the 2,000 waiting files are swept past in one go
         assert len(tracker.item_queue) == 2000
 
     def test_a_job_whose_labelled_files_finished_takes_the_fast_path_again(self):
@@ -634,7 +634,7 @@ class TestClaimCost:
         dispatcher = JobDispatcher(pool)
         tracker = _job("/m/news.mkv", labelled=("/m/dune.mkv",))
         with dispatcher._trackers_lock:
-            _forget_file_limits(tracker, "/m/dune.mkv")
+            tracker.forget_file("/m/dune.mkv")
 
         with patch.object(dispatcher, "_first_free_file") as sweep:
             worker, item = dispatcher._claim_worker(tracker, [])
@@ -845,7 +845,7 @@ class TestNodeLimits:
         pool.workers[0].is_busy = True
         waiting = [f"/m/av1{n}.mkv" for n in range(EXCLUDED_SCAN_LIMIT + 36)]
         tracker = _job(*waiting, "/m/news.mkv", labelled=tuple(waiting))
-        tracker.excluded_nodes["/m/elsewhere.mkv"] = {"n1": "NAS"}  # another file's, long finished
+        tracker.node_record("/m/elsewhere.mkv").excluded_nodes = {"n1": "NAS"}  # another file's, long finished
 
         worker, item = JobDispatcher(pool)._claim_worker(tracker, [])
 
@@ -857,17 +857,17 @@ class TestNodeLimits:
         dispatcher = JobDispatcher(pool)
         waiting = [f"/m/av1{n}.mkv" for n in range(2000)]
         tracker = _job(*waiting, "/m/hidden.mkv", "/m/news.mkv", labelled=tuple(waiting))
-        tracker.excluded_nodes["/m/hidden.mkv"] = {"n1": "NAS"}  # queued, and the node can't see it
+        tracker.node_record("/m/hidden.mkv").excluded_nodes = {"n1": "NAS"}  # queued, and the node can't see it
 
         with (
             patch.object(pool, "runs_kind_on_other_gpu", wraps=pool.runs_kind_on_other_gpu) as check,
-            patch("media_preview_generator.jobs.dispatcher._nodes_off", wraps=_nodes_off) as nodes_off,
+            patch("media_preview_generator.jobs.dispatch_claim.nodes_off", wraps=nodes_off) as off_calls,
         ):
             worker, item = dispatcher._claim_worker(tracker, [])
 
         assert (worker, item.canonical_path) == (pool.workers[1], "/m/hidden.mkv")  # this app's CPU can see it
         assert check.call_args_list == [call("previews", frozenset(), (), ())]
-        assert nodes_off.call_count == 0  # the 2,000 waiting files are swept past in one go
+        assert off_calls.call_count == 0  # the 2,000 waiting files are swept past in one go
 
     def test_with_no_free_worker_a_file_no_worker_can_see_still_fails(self):
         pool = WorkerPool(selected_gpus=[])
@@ -876,7 +876,7 @@ class TestNodeLimits:
         nas.is_busy = True
         join(pool, nas)
         tracker = _job("/m/hidden.mkv", "/m/dune.mkv", labelled=("/m/dune.mkv",))
-        tracker.excluded_nodes["/m/hidden.mkv"] = {"n1": "NAS"}
+        tracker.node_record("/m/hidden.mkv").excluded_nodes = {"n1": "NAS"}
         stranded: list = []
 
         assert JobDispatcher(pool)._claim_worker(tracker, stranded) is None
@@ -1089,7 +1089,7 @@ class TestPrefers:
         assert self._assign(self._busy_gpu_pool(), tracker) == {}
 
     def test_the_idle_pass_remembers_that_every_queued_file_still_waits(self, monkeypatch):
-        monkeypatch.setattr(dispatcher_module, "GPU_WAIT_RECHECK_S", 3600)
+        monkeypatch.setattr(dispatch_claim, "GPU_WAIT_RECHECK_S", 3600)
         pool = self._busy_gpu_pool()
         tracker = self._tracker(
             "j1", *(f"/m/av1-{n}.mkv" for n in range(50)), needs=tuple(f"/m/av1-{n}.mkv" for n in range(50))
@@ -1105,7 +1105,7 @@ class TestPrefers:
 
     def test_an_idle_cpu_takes_a_preferred_file_some_node_cant_see(self):
         tracker = self._tracker("j1", "/m/hdr.mkv", prefers=("/m/hdr.mkv",))
-        tracker.excluded_nodes["/m/hdr.mkv"] = {"nas": "NAS"}
+        tracker.node_record("/m/hdr.mkv").excluded_nodes = {"nas": "NAS"}
 
         assert self._assign(self._busy_gpu_pool(), tracker) == {"Worker 2": "/m/hdr.mkv"}
 
@@ -1114,8 +1114,7 @@ class TestPrefers:
         pool.workers[1].is_busy = True
         tracker = self._tracker("j1", "/m/hdr.mkv", prefers=("/m/hdr.mkv",))
         quadro = f"gpu:{QUADRO}"
-        tracker.gpus_refused["/m/hdr.mkv"] = {quadro: "Quadro M1200"}
-        tracker.refused_keys["/m/hdr.mkv"] = frozenset({quadro})
+        _refuse(tracker, "/m/hdr.mkv", {quadro: "Quadro M1200"})
         pool.workers[0].is_busy = True  # the Quadro is busy too, but it refused the file anyway
 
         assert self._assign(pool, tracker) == {}  # the CPU waits: Intel can still take it
@@ -1123,7 +1122,7 @@ class TestPrefers:
     def test_a_finished_file_drops_its_needed_entry_too(self):
         tracker = self._tracker("j1", "/m/av1.mkv", needs=("/m/av1.mkv",))
 
-        _forget_file_limits(tracker, "/m/av1.mkv")
+        tracker.forget_file("/m/av1.mkv")
 
         assert (tracker.requirements, tracker.needed) == ({}, {})
 

@@ -56,7 +56,8 @@ Inside `media_preview_generator/`:
   whether files join one job or get their own), `routes/` (one `api_*.py` module per area), `templates/`, `static/`.
 - `config/`: the `Config` dataclass, `load_config()`, paths and validation.
 - `upgrade.py`: first-start migration of env vars and the settings schema steps (`_migrate_schema`).
-- `jobs/`: `orchestrator.py` (`run_processing`), `dispatcher.py` (`JobDispatcher`, several jobs at once),
+- `jobs/`: `orchestrator.py` (`run_processing`), `dispatcher.py` (`JobDispatcher`, several jobs at once; its
+  parts are `job_tracker.py` and the `dispatch_*.py` files),
   `worker.py` (`Worker`, `WorkerPool`, `resolve_per_item_pin`), `gpu_fallback.py` (files in a row
   that needed the CPU, per GPU), `file_results.py` (each file's outcome to its job's Files panel).
 - `servers/`: one client per server type (`plex.py`, `emby.py`, `jellyfin.py`) behind `MediaServer` in `base.py`;

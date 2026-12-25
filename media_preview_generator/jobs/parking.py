@@ -20,7 +20,8 @@ _monotonic = time.monotonic
 
 if TYPE_CHECKING:
     from ..web.jobs import JobManager
-    from .dispatcher import JobDispatcher, JobTracker
+    from .dispatcher import JobDispatcher
+    from .job_tracker import JobTracker
 
 
 class JobParked(Exception):

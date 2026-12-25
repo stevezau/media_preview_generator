@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
-from media_preview_generator.jobs import dispatcher as dispatcher_module
+from media_preview_generator.jobs import job_tracker
 from media_preview_generator.jobs import worker as worker_module
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.processing.publish_results import MultiServerResult, MultiServerStatus
@@ -87,7 +87,7 @@ def test_error_before_another_kinds_check(monkeypatch):
 
 
 def test_error_recording_a_checks_outcome(monkeypatch):
-    monkeypatch.setattr(dispatcher_module, "normalize_outcome", _boom)
+    monkeypatch.setattr(job_tracker, "normalize_outcome", _boom)
 
     _assert_failed_once(*_run(_custom(check_fn=lambda item, *, cancel_check: ItemOutcome("markers_published"))))
 

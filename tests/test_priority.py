@@ -11,7 +11,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
+from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.jobs.job_tracker import JobTracker
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.web.jobs import (
     PRIORITY_HIGH,

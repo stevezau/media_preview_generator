@@ -6,7 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
+from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.jobs.job_tracker import JobTracker
 from media_preview_generator.web.jobs import PAUSED_BY_SCHEDULE, JobManager, WorkerStatus
 from media_preview_generator.web.routes.job_runner import job_freeze_check
 

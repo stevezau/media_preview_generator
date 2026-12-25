@@ -655,7 +655,7 @@ def _log_item_complete(display_name: str, title: str, success: bool) -> None:
         title: The file's title.
         success: Whether it succeeded.
     """
-    from ...jobs.dispatcher import CHECK_STAGE_WORKER_NAME
+    from ...jobs.job_tracker import CHECK_STAGE_WORKER_NAME
 
     level = "DEBUG" if success and display_name == CHECK_STAGE_WORKER_NAME else "INFO"
     logger.log(level, "{} completed: {!r} ({})", display_name, title, "success" if success else "failed")

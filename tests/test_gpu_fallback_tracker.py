@@ -8,13 +8,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.job_kinds import ItemOutcome
-from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
+from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.gpu_fallback import (
     GPU_FALLBACK_STREAK,
     GpuFallbackTracker,
     get_gpu_fallback_tracker,
     notification_id,
 )
+from media_preview_generator.jobs.job_tracker import JobTracker
 from media_preview_generator.jobs.worker import Worker
 from media_preview_generator.markers.credits.textdet_helper import (
     CREDITS_GPU_UNSUPPORTED,
