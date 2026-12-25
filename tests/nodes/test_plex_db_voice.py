@@ -16,19 +16,18 @@ from xml.etree.ElementTree import Element
 import pytest
 
 from media_preview_generator.loudness.plex_db import SourceChangedError
-from media_preview_generator.markers.publishers import plex_db, plex_remote
+from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.voice import plex_db as voice_db
 from media_preview_generator.voice.guard import RemoteVoiceDb, VoicePlexDb
 from tests.markers.test_plex_db_publisher import _mountinfo
-from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app
+from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
 from tests.voice.conftest import FILE, FIXTURES, _build, make_blob, query
 
 MACHINE = "plex-a"
 VERSION = "1.43.6.11212-abc123"
-AUTH = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL)}
 IDENTITY = {"machine_identifier": MACHINE, "pms_version": VERSION}
 
 

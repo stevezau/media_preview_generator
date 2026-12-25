@@ -7,9 +7,11 @@ from urllib.parse import urlsplit
 import requests
 from flask import Flask, jsonify
 
+from media_preview_generator.markers.publishers import plex_remote
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 
 TOKEN = "lab-shared-key-0123456789"
+AUTH = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL)}
 NODE_URL = "http://plex-host.lan:9494"
 
 
