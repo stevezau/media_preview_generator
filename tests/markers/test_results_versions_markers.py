@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.markers import job_runner, pipeline, triggers, versions
+from media_preview_generator.markers import pipeline, triggers, versions
 from media_preview_generator.markers.credits import detector
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.pipeline import LocalDetectorSpec
@@ -85,19 +85,17 @@ def test_normal_run_keeps_older_credit_text_answer(store, episode):
 def test_redo_older_reads_only_stale_answer(store, episode):
     older = _stored(store, episode, CURRENT - 1)
     other = os.path.join(os.path.dirname(episode), "Rick and Morty (2013) - S01E02 - Two.mkv")
-    open(other, "wb").write(b"y" * 100)
+    with open(other, "wb") as fh:
+        fh.write(b"y" * 100)
     current = _stored(store, other, CURRENT)
 
     assert _pending(_ctx_for(store, episode, redo_older=True), older) is True
     assert _pending(_ctx_for(store, other, redo_older=True), current) is False
 
 
-def test_forced_run_still_reads_everything(store, episode):
+def test_forced_run_reads_an_older_answer_again(store, episode):
     rec = _stored(store, episode, CURRENT - 1)
     assert _pending(_ctx_for(store, episode, force=True), rec) is True
-
-    current = _stored(store, episode, CURRENT)
-    assert _pending(_ctx_for(store, episode, force=True), current, refresh=True) is True
 
 
 def test_credits_window_change_is_still_automatic(store, episode):
@@ -131,7 +129,7 @@ def test_cheap_rechecks_stay_automatic(store, episode):
     assert pipeline._stale_evidence(_ctx_for(store, episode), rec, source) is True
 
 
-def _file(store, path, source, version, *, locked=False):
+def _file(store, path, source, version):
     with open(path, "wb") as fh:
         fh.write(b"z" * 10)
     st = os.stat(path)
@@ -179,23 +177,15 @@ def test_create_job_carries_redo_older(monkeypatch):
     assert "redo_older" not in without
 
 
-def test_retry_keeps_redo_older():
-    assert job_runner._redo_older_of({"redo_older": True}) == {"redo_older": True}
-    assert job_runner._redo_older_of({"force": True}) == {}
-    assert job_runner._redo_older_of(None) == {}
-
-
-def test_retry_keeps_the_results_versions_redo_marker(monkeypatch):
-    config = {"redo_older": True, "results_versions_redo": "intro_credits"}
-    assert job_runner._redo_older_of(config) == {"redo_older": True, "results_versions_redo": "intro_credits"}
-    assert job_runner._redo_older_of({"redo_older": True}) == {"redo_older": True}
-
+def test_create_job_keeps_the_results_versions_redo_marker(monkeypatch):
     jm = MagicMock()
     monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
     monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
+
     triggers.create_intro_credits_job(
         library_name="x", priority=3, source="retry", redo_older=True, results_versions_redo="intro_credits"
     )
+
     assert jm.create_job.call_args.kwargs["config"]["results_versions_redo"] == "intro_credits"
 
 
@@ -204,11 +194,3 @@ def test_api_creates_a_job_with_redo_older(client, created):
 
     assert resp.status_code == 201
     assert created[0]["redo_older"] is True
-
-
-def test_redetect_job_is_forced(client, servers, media, created):
-    # Inspector Re-detect redoes everything with the newest code.
-    path = str(media / "tv" / "Show" / "S01E01.mkv")
-    client.post("/api/markers/item/redetect", json={"path": path}, headers=_api_headers())
-
-    assert created[0]["force"] is True

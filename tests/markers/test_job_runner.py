@@ -1951,9 +1951,11 @@ class TestLibraryRetry:
 
     def test_retry_of_a_redo_older_job_redoes_older_answers_too(self, env, retry_env):
         env.job.config["redo_older"] = True
+        env.job.config["results_versions_redo"] = "intro_credits"  # the last job of the chain records the redo done
         retry_env.results.append(("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
         self._run()
         assert retry_env.create.call_args.kwargs["redo_older"] is True
+        assert retry_env.create.call_args.kwargs["results_versions_redo"] == "intro_credits"
 
     def test_retry_carries_the_jobs_priority_at_the_end(self, env, retry_env):
         retry_env.results.append(("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
