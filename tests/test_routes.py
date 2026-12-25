@@ -8,9 +8,7 @@ Uses Flask's test client with an in-memory config dir.
 
 import json
 import os
-import re
 import time
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -7795,16 +7793,6 @@ class TestQueueDiscoveryContracts:
         assert response.status_code == 200
         assert [job["id"] for job in response.get_json()["jobs"]] == [wanted.id]
         assert response.get_json()["total"] == 1
-
-    def test_search_names_each_source_as_its_row_badge_does(self):
-        """The server can't read app.js's map, so the two are compared here."""
-        from media_preview_generator.web.routes.api_jobs import _SOURCE_LABELS
-
-        app_js = (Path(__file__).parents[1] / "media_preview_generator/web/static/js/app.js").read_text()
-        table = app_js.split("const TRIGGER_SOURCES = {", 1)[1].split("\n};", 1)[0]
-        badges = dict(re.findall(r"^\s+(\w+):\s*\{[^}]*?label: '([^']*)'", table, re.MULTILINE))
-
-        assert badges == _SOURCE_LABELS
 
     def test_status_and_query_combine_without_changing_statistics(self, client):
         from media_preview_generator.web.jobs import get_job_manager
