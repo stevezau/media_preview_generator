@@ -418,7 +418,6 @@ OUTCOMES = [
     ("folder-full-228", FOLDER_FULL, 2, "refused", "refused", *FOLDER_FULL_STDERR),
     ("folder-full-228-99pct", FOLDER_FULL, NEARLY_ALL, "refused", "refused", *FOLDER_FULL_STDERR),
     ("folder-full-228-stderr-cut-off", FOLDER_FULL, 40, "refused", "refused"),
-    ("folder-full-windows-exit", 2**32 - errno.ENOSPC, 40, "refused", "refused"),
     ("folder-full-old-ffmpeg-exit-1", SELF_EXIT, 40, "refused", "refused", OLD_FFMPEG_FULL_LINE),
     ("folder-read-only-226", FOLDER_READ_ONLY, 0, "refused", "refused", *FOLDER_READ_ONLY_STDERR),
     ("folder-over-quota-134", SHELL_SIGABRT, 40, "refused", "refused", OVER_QUOTA_LINE),

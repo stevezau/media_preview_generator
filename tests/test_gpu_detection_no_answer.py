@@ -57,7 +57,7 @@ def detection(monkeypatch):
     _helpers.clear_gpu_cache()
 
 
-@pytest.mark.parametrize("system", ["Linux", "Windows", "Darwin"])
+@pytest.mark.parametrize("system", ["Linux", "Darwin"])
 @pytest.mark.parametrize(
     "answer",
     [subprocess.TimeoutExpired("ffmpeg", 30), subprocess.CompletedProcess("ffmpeg", 1, "", "no libfoo.so")],
@@ -71,7 +71,6 @@ def test_detection_raises_when_ffmpeg_does_not_list_its_accelerators(monkeypatch
 
     monkeypatch.setattr(detect.platform, "system", lambda: system)
     monkeypatch.setattr(detect, "_log_system_info", lambda: None)
-    monkeypatch.setattr(detect, "is_windows", lambda: system == "Windows")
     monkeypatch.setattr(detect, "is_macos", lambda: system == "Darwin")
     monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(FFmpegNoAnswerError):

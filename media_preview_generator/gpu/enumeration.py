@@ -503,9 +503,6 @@ def get_gpu_name(gpu_type: str, gpu_device: str) -> str:
         elif gpu_type == "APPLE":
             return _get_apple_gpu_name()
 
-        elif gpu_type == "WINDOWS_GPU":
-            return "Windows GPU"
-
         elif gpu_type in ("AMD", "INTEL") and gpu_device.startswith("/dev/dri/"):
             # Prefer per-device PCI lookup to avoid duplicate names when multiple GPUs exist.
             pci_address = drm_pci_bus_id(gpu_device)

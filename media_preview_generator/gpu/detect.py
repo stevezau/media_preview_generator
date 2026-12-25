@@ -14,7 +14,7 @@ import subprocess
 
 from loguru import logger
 
-from ..utils import gpu_details_hint, gpu_settings_hint, is_macos, is_windows
+from ..utils import gpu_details_hint, gpu_settings_hint, is_macos
 from .enumeration import (
     _NVIDIA_CONTROL_NODE,
     _detect_gpu_type_from_lspci,
@@ -28,7 +28,6 @@ from .enumeration import (
     get_gpu_name,
 )
 from .ffmpeg_capabilities import (
-    _get_ffmpeg_hwaccels,
     _is_hwaccel_available,
     ffmpeg_binary,
     hwaccels_asked_once,
@@ -65,7 +64,6 @@ GPU_ACCELERATION_MAP: dict[str, str] = {
     "ARM": "VAAPI",
     "VIDEOCORE": "VAAPI",
     "APPLE": "VIDEOTOOLBOX",
-    "WINDOWS_GPU": "D3D11VA",
 }
 
 
@@ -207,32 +205,17 @@ def _test_hwaccel_functionality(
                 cmd += ["-hwaccel_device", cuda_device_index]
         elif hwaccel == "vaapi" and device_path:
             cmd += ["-hwaccel", "vaapi", "-vaapi_device", device_path]
-        elif hwaccel == "d3d11va":
-            cmd += ["-hwaccel", "d3d11va"]
         elif hwaccel == "videotoolbox":
             cmd += ["-hwaccel", "videotoolbox"]
         else:
             cmd += ["-hwaccel", hwaccel]
-
-        # Choose OS-appropriate null sink
-        null_sink = "NUL" if is_windows() else "/dev/null"
-
-        # Filters: D3D11VA requires downloading frames from GPU memory
-        if hwaccel == "d3d11va":
-            # Ensure frames are brought back to system memory before software filters
-            # Also set explicit output format for d3d11
-            if "-hwaccel_output_format" not in cmd:
-                cmd += ["-hwaccel_output_format", "d3d11"]
-            video_filter = "hwdownload,format=nv12,select=eq(n\\,0),scale=320:240"
-        else:
-            video_filter = "select=eq(n\\,0),scale=320:240"
 
         # Add input file and JPEG extraction
         cmd += [
             "-i",
             test_video,
             "-vf",
-            video_filter,
+            "select=eq(n\\,0),scale=320:240",
             "-frames:v",
             "1",
             "-f",
@@ -242,7 +225,7 @@ def _test_hwaccel_functionality(
             "-q:v",
             "2",
             "-y",
-            null_sink,
+            "/dev/null",
         ]
 
         logger.debug("Testing {} functionality: {}", hwaccel, " ".join(cmd))
@@ -321,7 +304,7 @@ def _test_acceleration_method(vendor: str, acceleration: str, device_path: str |
 
     Args:
         vendor: GPU vendor ('NVIDIA', 'AMD', 'INTEL', etc.)
-        acceleration: Acceleration method ('CUDA', 'VAAPI', 'D3D11VA', etc.)
+        acceleration: Acceleration method ('CUDA', 'VAAPI', 'VIDEOTOOLBOX', etc.)
         device_path: Device path for VAAPI (e.g., '/dev/dri/renderD128'), or 'cuda' for NVIDIA
 
     Returns:
@@ -348,8 +331,6 @@ def _test_acceleration_method(vendor: str, acceleration: str, device_path: str |
             logger.debug("VAAPI requires device_path")
             return False
         test_passed = _test_hwaccel_functionality("vaapi", device_path)
-    elif acceleration == "D3D11VA":
-        test_passed = _test_hwaccel_functionality("d3d11va")
     elif acceleration == "VIDEOTOOLBOX":
         test_passed = _test_hwaccel_functionality("videotoolbox")
     else:
@@ -664,54 +645,6 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
     return detected_gpus
 
 
-def _detect_windows_gpus() -> list[tuple[str, str, dict]]:
-    """Detect Windows GPUs using CUDA (NVIDIA) or D3D11VA fallback.
-
-    Returns:
-        List[Tuple[str, str, dict]]: List of (gpu_type, gpu_device, gpu_info_dict)
-
-    """
-    detected_gpus = []
-
-    hwaccels = _get_ffmpeg_hwaccels()
-    logger.debug("Windows platform detected; FFmpeg hwaccels: {}", hwaccels)
-
-    # Try NVIDIA CUDA first
-    if "cuda" in hwaccels and _detect_nvidia_via_nvidia_smi() == "NVIDIA":
-        logger.info("  Checking Windows NVIDIA CUDA GPU...")
-        logger.info("    Testing CUDA acceleration...")
-        if _test_hwaccel_functionality("cuda"):
-            gpu_name = get_gpu_name("NVIDIA", "cuda")
-            gpu_info = {
-                "name": gpu_name,
-                "acceleration": "CUDA",
-                "device_path": "cuda",
-            }
-            detected_gpus.append(("NVIDIA", "cuda", gpu_info))
-            logger.info("  Windows NVIDIA CUDA working: {}", gpu_name)
-            return detected_gpus
-        else:
-            logger.debug("  CUDA functionality test failed, falling back to D3D11VA")
-
-    # Fall back to D3D11VA
-    if "d3d11va" in hwaccels:
-        logger.info("  Checking Windows D3D11VA GPU...")
-        logger.info("    Testing D3D11VA acceleration...")
-        if _test_acceleration_method("WINDOWS_GPU", "D3D11VA", "d3d11va"):
-            gpu_name = "Windows GPU"
-            gpu_info = {
-                "name": gpu_name,
-                "acceleration": "D3D11VA",
-                "device_path": "d3d11va",
-            }
-            detected_gpus.append(("WINDOWS_GPU", "d3d11va", gpu_info))
-            logger.info("  Windows D3D11VA working")
-    else:
-        logger.debug("d3d11va not reported by FFmpeg; skipping Windows D3D11VA probe")
-
-    return detected_gpus
-
-
 def _detect_macos_gpus() -> list[tuple[str, str, dict]]:
     """Detect macOS GPUs using VideoToolbox.
 
@@ -754,7 +687,7 @@ def detect_all_gpus() -> list[tuple[str, str, dict]]:
 
     Returns:
         List[Tuple[str, str, dict]]: List of (gpu_type, gpu_device, gpu_info_dict)
-            - gpu_type: 'NVIDIA', 'AMD', 'INTEL', 'APPLE', 'WINDOWS_GPU'
+            - gpu_type: 'NVIDIA', 'AMD', 'INTEL', 'APPLE'
             - gpu_device: Device path or info string
             - gpu_info_dict: Dictionary with GPU details (name, acceleration, status, etc.)
 
@@ -771,12 +704,10 @@ def detect_all_gpus() -> list[tuple[str, str, dict]]:
         # Detect GPUs based on platform
         if platform.system() == "Linux":
             detected_gpus.extend(_detect_linux_gpus())
-        elif is_windows():
-            detected_gpus.extend(_detect_windows_gpus())
         elif is_macos():
             detected_gpus.extend(_detect_macos_gpus())
 
-    # macOS and Windows entries carry no status, so count what isn't marked failed.
+    # macOS entries carry no status, so count what isn't marked failed.
     working = sum(info.get("status") != "failed" for _, _, info in detected_gpus)
     logger.debug("=== Multi-GPU Detection Complete: Found {} working GPU(s) ===", working)
     return detected_gpus

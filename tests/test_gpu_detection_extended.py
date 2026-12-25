@@ -15,7 +15,6 @@ import pytest
 
 from media_preview_generator.gpu import (
     _build_gpu_error_detail,
-    _detect_windows_gpus,
     _format_driver_label,
     _get_ffmpeg_hwaccels,
     _get_gpu_devices,
@@ -331,22 +330,6 @@ class TestHwaccelFunctionality:
         assert f"vainfo --display drm --device {NODE}" in warnings[-1]
 
     @patch("subprocess.run")
-    def test_test_hwaccel_functionality_d3d11va_error(self, mock_run):
-        """Test D3D11VA error handling (generic hwaccel path)."""
-        mock_run.return_value = MagicMock(returncode=1, stderr=b"Failed to initialize D3D11VA\nError creating device")
-
-        result = _test_hwaccel_functionality("d3d11va")
-        assert result is False
-
-        cmd = mock_run.call_args.args[0]
-        assert cmd[0].endswith("ffmpeg")
-        assert "-hwaccel" in cmd and cmd[cmd.index("-hwaccel") + 1] == "d3d11va"
-        # D3D11VA needs to download frames from GPU mem; the SUT injects
-        # -hwaccel_output_format d3d11 to keep that pipeline stable.
-        assert "-hwaccel_output_format" in cmd
-        assert cmd[cmd.index("-hwaccel_output_format") + 1] == "d3d11"
-
-    @patch("subprocess.run")
     def test_test_hwaccel_functionality_sigpipe(self, mock_run):
         """Test SIGPIPE handling (exit code 141 is acceptable)."""
         mock_run.return_value = MagicMock(returncode=141)
@@ -427,13 +410,6 @@ class TestGetGPUName:
         name = get_gpu_name("NVIDIA", "cuda")
 
         assert "NVIDIA" in name
-        assert "GPU" in name
-
-    def test_get_gpu_name_windows(self):
-        """Test Windows GPU name."""
-        name = get_gpu_name("WINDOWS_GPU", "d3d11va")
-
-        assert "Windows" in name
         assert "GPU" in name
 
     @patch("media_preview_generator.gpu.enumeration.drm_pci_bus_id", return_value="0000:00:02.0")
@@ -1031,7 +1007,6 @@ class TestDetectAllGPUsEdgeCases:
     """Test edge cases in detect_all_gpus."""
 
     @patch("media_preview_generator.gpu.detect.is_macos")
-    @patch("media_preview_generator.gpu.detect.is_windows")
     @patch("media_preview_generator.gpu.detect.platform.system")
     @patch("media_preview_generator.gpu.detect._test_acceleration_method")
     @patch("media_preview_generator.gpu.detect.get_gpu_name")
@@ -1040,12 +1015,10 @@ class TestDetectAllGPUsEdgeCases:
         mock_gpu_name,
         mock_test,
         mock_platform_system,
-        mock_is_windows,
         mock_is_macos,
     ):
         """Test macOS VideoToolbox detection."""
         mock_is_macos.return_value = True
-        mock_is_windows.return_value = False
         mock_platform_system.return_value = "Darwin"
         mock_test.return_value = True
         mock_gpu_name.return_value = "Apple M1 Max"
@@ -1164,7 +1137,6 @@ class TestRenderNodeFallback:
     """Containers with /dev/dri passed in but no /sys/class/drm."""
 
     @patch("media_preview_generator.gpu.detect.is_macos", return_value=False)
-    @patch("media_preview_generator.gpu.detect.is_windows", return_value=False)
     @patch("platform.system", return_value="Linux")
     @patch("media_preview_generator.gpu.detect._get_gpu_devices", return_value=[])
     @patch("media_preview_generator.gpu.detect._is_wsl2", return_value=False)
@@ -1198,7 +1170,6 @@ class TestRenderNodeFallback:
         _mock_wsl2,
         _mock_devices,
         _mock_platform,
-        _mock_windows,
         _mock_macos,
     ):
         """Container with /dev/dri passthrough but no sysfs -> VAAPI GPU detected."""
@@ -1211,7 +1182,6 @@ class TestRenderNodeFallback:
         assert info["name"] == "Intel Arc A770"
 
     @patch("media_preview_generator.gpu.detect.is_macos", return_value=False)
-    @patch("media_preview_generator.gpu.detect.is_windows", return_value=False)
     @patch("platform.system", return_value="Linux")
     @patch("media_preview_generator.gpu.detect._get_gpu_devices", return_value=[])
     @patch("media_preview_generator.gpu.detect._is_wsl2", return_value=False)
@@ -1240,7 +1210,6 @@ class TestRenderNodeFallback:
         _mock_wsl2,
         _mock_devices,
         _mock_platform,
-        _mock_windows,
         _mock_macos,
     ):
         """Container fallback with unknown vendor -> GPU detected with generic name."""
@@ -1253,7 +1222,6 @@ class TestRenderNodeFallback:
         assert info["name"] == "GPU"
 
     @patch("media_preview_generator.gpu.detect.is_macos", return_value=False)
-    @patch("media_preview_generator.gpu.detect.is_windows", return_value=False)
     @patch("platform.system", return_value="Linux")
     @patch("media_preview_generator.gpu.detect._get_gpu_devices", return_value=[])
     @patch("media_preview_generator.gpu.detect._is_wsl2", return_value=False)
@@ -1282,7 +1250,6 @@ class TestRenderNodeFallback:
         _mock_wsl2,
         _mock_devices,
         _mock_platform,
-        _mock_windows,
         _mock_macos,
     ):
         """Container with render device but VAAPI test fails -> failed GPU entry."""
@@ -1294,7 +1261,6 @@ class TestRenderNodeFallback:
         assert info["acceleration"] == "VAAPI"
 
     @patch("media_preview_generator.gpu.detect.is_macos", return_value=False)
-    @patch("media_preview_generator.gpu.detect.is_windows", return_value=False)
     @patch("platform.system", return_value="Linux")
     @patch("media_preview_generator.gpu.detect._get_gpu_devices", return_value=[])
     @patch("media_preview_generator.gpu.detect._is_wsl2", return_value=False)
@@ -1328,7 +1294,6 @@ class TestRenderNodeFallback:
         _mock_wsl2,
         _mock_devices,
         _mock_platform,
-        _mock_windows,
         _mock_macos,
     ):
         """Container with multiple render devices -> all working ones detected."""
@@ -1338,107 +1303,6 @@ class TestRenderNodeFallback:
         assert gpus[1][1] == "/dev/dri/renderD129"
         for _, _, info in gpus:
             assert info["acceleration"] == "VAAPI"
-
-
-class TestDetectWindowsGPUs:
-    """Tests for _detect_windows_gpus().
-
-    Covers the priority order: NVIDIA CUDA first, D3D11VA fallback.
-    """
-
-    @patch(
-        "media_preview_generator.gpu.detect._get_ffmpeg_hwaccels",
-        return_value=["cuda", "d3d11va"],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._detect_nvidia_via_nvidia_smi",
-        return_value="NVIDIA",
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._test_hwaccel_functionality",
-        return_value=True,
-    )
-    @patch(
-        "media_preview_generator.gpu.detect.get_gpu_name",
-        return_value="NVIDIA GeForce RTX 5080",
-    )
-    def test_nvidia_cuda_detected(self, _mock_name, _mock_test, _mock_smi, _mock_hwaccels):
-        """NVIDIA confirmed by nvidia-smi + CUDA functional test passes -> NVIDIA/cuda GPU."""
-        gpus = _detect_windows_gpus()
-        assert len(gpus) == 1
-        gpu_type, device, info = gpus[0]
-        assert gpu_type == "NVIDIA"
-        assert device == "cuda"
-        assert info["acceleration"] == "CUDA"
-        assert "RTX 5080" in info["name"]
-
-    @patch(
-        "media_preview_generator.gpu.detect._get_ffmpeg_hwaccels",
-        return_value=["cuda", "d3d11va"],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._detect_nvidia_via_nvidia_smi",
-        return_value="NVIDIA",
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._test_hwaccel_functionality",
-        return_value=False,
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._test_acceleration_method",
-        return_value=True,
-    )
-    def test_cuda_test_fails_falls_back_to_d3d11va(self, _mock_accel, _mock_test, _mock_smi, _mock_hwaccels):
-        """nvidia-smi confirms NVIDIA but CUDA functional test fails -> falls back to D3D11VA."""
-        gpus = _detect_windows_gpus()
-        assert len(gpus) == 1
-        gpu_type, device, info = gpus[0]
-        assert gpu_type == "WINDOWS_GPU"
-        assert device == "d3d11va"
-        assert info["acceleration"] == "D3D11VA"
-
-    @patch(
-        "media_preview_generator.gpu.detect._get_ffmpeg_hwaccels",
-        return_value=["cuda", "d3d11va"],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._detect_nvidia_via_nvidia_smi",
-        return_value="",
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._test_acceleration_method",
-        return_value=True,
-    )
-    def test_no_nvidia_smi_falls_back_to_d3d11va(self, _mock_accel, _mock_smi, _mock_hwaccels):
-        """nvidia-smi finds no NVIDIA GPU -> skips CUDA and uses D3D11VA."""
-        gpus = _detect_windows_gpus()
-        assert len(gpus) == 1
-        assert gpus[0][0] == "WINDOWS_GPU"
-        assert gpus[0][1] == "d3d11va"
-
-    @patch(
-        "media_preview_generator.gpu.detect._get_ffmpeg_hwaccels",
-        return_value=["d3d11va"],
-    )
-    @patch(
-        "media_preview_generator.gpu.detect._test_acceleration_method",
-        return_value=True,
-    )
-    def test_no_cuda_hwaccel_uses_d3d11va(self, _mock_accel, _mock_hwaccels):
-        """CUDA not in FFmpeg hwaccels -> goes straight to D3D11VA."""
-        gpus = _detect_windows_gpus()
-        assert len(gpus) == 1
-        assert gpus[0][0] == "WINDOWS_GPU"
-        assert gpus[0][1] == "d3d11va"
-
-    @patch(
-        "media_preview_generator.gpu.detect._get_ffmpeg_hwaccels",
-        return_value=[],
-    )
-    def test_no_hwaccels_returns_empty(self, _mock_hwaccels):
-        """No hwaccels available at all -> empty list."""
-        gpus = _detect_windows_gpus()
-        assert gpus == []
 
 
 class TestProbeVulkanDevice:

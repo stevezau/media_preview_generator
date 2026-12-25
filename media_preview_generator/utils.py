@@ -202,11 +202,6 @@ def is_docker_environment() -> bool:
     )
 
 
-def is_windows() -> bool:
-    """Check if running on Windows operating system."""
-    return os.name == "nt"
-
-
 def is_macos() -> bool:
     """Check if running on macOS operating system."""
     import platform

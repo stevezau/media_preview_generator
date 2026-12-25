@@ -22,7 +22,6 @@ from media_preview_generator.utils import (
     format_display_title,
     get_config_dir,
     is_docker_environment,
-    is_windows,
     niced,
     parse_bool,
     redact_secrets,
@@ -538,22 +537,6 @@ class TestDiesWithParent:
             os.kill(pid, signal.SIGKILL)
 
         assert not still_running
-
-
-class TestIsWindows:
-    """Test Windows platform detection."""
-
-    @patch("os.name", "nt")
-    def test_is_windows_on_windows(self):
-        """Test detection on Windows platform."""
-        result = is_windows()
-        assert result is True
-
-    @patch("os.name", "posix")
-    def test_is_windows_on_posix(self):
-        """Test detection on POSIX platform (Linux/macOS)."""
-        result = is_windows()
-        assert result is False
 
 
 class TestGetConfigDir:
