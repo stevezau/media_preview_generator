@@ -9,23 +9,23 @@ from urllib.parse import quote
 import pytest
 from playwright.sync_api import Page, expect
 
-from tests.test_inspector_loudness import (  # noqa: F401 - use the native XML fixture and real routes
-    _reset_singletons,
-    app,
-    authed_client,
-    client,
-    film,
-    media,
-    native,
-)
+from tests.test_inspector_loudness import film, media, native  # noqa: F401 - use the native XML fixture
 
 from ._helpers import serve_flask, sign_in
 
 
+@pytest.fixture
+def app(served_app):
+    """The name the borrowed ``native`` fixture asks for."""
+    return served_app
+
+
 @pytest.mark.e2e
-def test_native_xml_reaches_browser_through_real_inspector_route(page: Page, app, authed_client, film, native) -> None:
+def test_native_xml_reaches_browser_through_real_inspector_route(
+    page: Page, app, signed_in_client, film, native
+) -> None:
     with serve_flask(app) as url:
-        sign_in(page, app, authed_client, url)
+        sign_in(page, app, signed_in_client, url)
         page.goto(f"{url}/inspector?path={quote(film)}")
         card = page.locator("#inspLoudness [data-server-id='plex-loudness']")
         expect(card).to_contain_text("Available in Plex")

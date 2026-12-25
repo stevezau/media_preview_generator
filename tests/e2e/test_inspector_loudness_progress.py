@@ -19,7 +19,6 @@ from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.app import socketio
 from media_preview_generator.web.jobs import JobStatus
 from tests.loudness.conftest import lifecycle  # noqa: F401
-from tests.test_api_inspector import _reset_singletons, app, authed_client, client  # noqa: F401
 
 from ._helpers import serve_flask, sign_in
 
@@ -28,7 +27,7 @@ from ._helpers import serve_flask, sign_in
 @pytest.mark.parametrize("source", ["library", "mapped_sender"])
 @pytest.mark.parametrize("open_during_work", [False, True])
 def test_real_worker_paths_drive_live_inspector(
-    page: Page, app, authed_client, lifecycle, monkeypatch, source: str, open_during_work: bool
+    page: Page, served_app, signed_in_client, lifecycle, monkeypatch, source: str, open_during_work: bool
 ) -> None:
     from media_preview_generator.web.routes import api_inspector, api_markers
 
@@ -105,8 +104,8 @@ def test_real_worker_paths_drive_live_inspector(
         config = {"source": "sonarr", "file_paths": ["/sender/first.mkv", "/sender/second.mkv"]}
     parent = env.manager.create_job(library_name="Live loudness", kind="loudness", config=config)
     runner = threading.Thread(target=job.run_loudness_job, args=(parent.id,), daemon=True)
-    with serve_flask(app) as url:
-        sign_in(page, app, authed_client, url)
+    with serve_flask(served_app) as url:
+        sign_in(page, served_app, signed_in_client, url)
         try:
             if open_during_work:
                 runner.start()

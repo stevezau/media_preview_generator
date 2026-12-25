@@ -4,10 +4,8 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 from xml.etree.ElementTree import Element
@@ -19,7 +17,6 @@ from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.loudness.test_guard import guarded  # noqa: F401
 from tests.markers.test_plex_detection_route import _plex
-from tests.test_api_inspector import _reset_singletons, app, authed_client, client  # noqa: F401
 
 from ._helpers import serve_flask, sign_in
 
@@ -27,7 +24,7 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.fixture
-def native_server(app, authed_client, guarded, monkeypatch):
+def native_server(served_app, signed_in_client, guarded, monkeypatch):
     """Real local WAL schema/identity gates and HTTP routes, with remote prefs kept in memory."""
     db, guarded_cfg, remote = guarded
     state = SimpleNamespace(mode="scheduled", puts=[], prefs={}, cfg=_plex(enabled=False), db=db)
@@ -80,9 +77,9 @@ def native_server(app, authed_client, guarded, monkeypatch):
     monkeypatch.setattr("media_preview_generator.servers.plex.requests.get", get)
     get_settings_manager().set("media_servers", [state.cfg])
     try:
-        with serve_flask(app) as url:
+        with serve_flask(served_app) as url:
             state.url = url
-            state.sign_in = lambda page: sign_in(page, app, authed_client, url)
+            state.sign_in = lambda page: sign_in(page, served_app, signed_in_client, url)
             yield state
     finally:
         holder.communicate(timeout=5)
@@ -186,17 +183,11 @@ def test_native_setting_and_warning_fit_desktop_and_mobile(page: Page, native_se
     action.scroll_into_view_if_needed()
     expect(action).to_be_in_viewport()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-    screenshot_dir = os.environ.get("PR362_SCREENSHOTS")
-    if screenshot_dir:
-        Path(screenshot_dir).mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=str(Path(screenshot_dir) / f"health-{width}-{theme}.png"))
     action.click()
     modal = page.locator("#readinessConfirmModal")
     expect(modal.get_by_role("button", name="Confirm", exact=True)).to_be_in_viewport()
     expect(modal).to_contain_text("unselected movie and TV libraries")
     assert modal.locator(".modal-body").evaluate("el => el.scrollWidth <= el.clientWidth")
-    if screenshot_dir:
-        page.screenshot(path=str(Path(screenshot_dir) / f"confirm-{width}-{theme}.png"))
     modal.get_by_role("button", name="Cancel", exact=True).click()
     assert native_server.puts == []
 

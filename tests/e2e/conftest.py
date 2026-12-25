@@ -29,6 +29,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
+from flask import Flask
+from flask.testing import FlaskClient
 from playwright.sync_api import BrowserContext, Page, Route, expect
 
 from ._backend import TOKEN
@@ -278,6 +280,63 @@ def shared_backend_page(page: Page, context: BrowserContext, shared_backend_app,
     """Authenticated page for ``shared_backend_app``, no API mocks installed."""
     context.add_cookies([_shared_backend_cookie])
     return page
+
+
+# ---------------------------------------------------------------------------
+# The app inside the test process, for tests that patch what it talks to
+# ---------------------------------------------------------------------------
+
+
+def _reset_app_singletons() -> None:
+    """Forget the settings, jobs, schedules and caches an app built in this process leaves behind."""
+    from media_preview_generator.markers.store import reset_marker_store
+    from media_preview_generator.web import jobs, scheduler
+    from media_preview_generator.web.routes import api_inspector, clear_gpu_cache
+    from media_preview_generator.web.settings_manager import reset_settings_manager
+
+    reset_settings_manager()
+    reset_marker_store()
+    with jobs._job_lock:
+        jobs._job_manager = None
+    with scheduler._schedule_lock:
+        if scheduler._schedule_manager is not None:
+            scheduler._schedule_manager.stop()
+            scheduler._schedule_manager = None
+    clear_gpu_cache()
+    with api_inspector._known_lock:
+        api_inspector._known_paths.clear()
+
+
+@pytest.fixture
+def served_app(tmp_path, monkeypatch) -> Iterator[Flask]:
+    """The app built in the test process with setup complete. Serve it with ``_helpers.serve_flask``."""
+    from media_preview_generator.web.app import create_app
+    from media_preview_generator.web.routes._helpers import limiter
+
+    _reset_app_singletons()
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "settings.json").write_text(
+        json.dumps({"setup_complete": True, "plex_config_folder": str(tmp_path / "plex")})
+    )
+    monkeypatch.setenv("CONFIG_DIR", str(config_dir))
+    monkeypatch.setenv("WEB_AUTH_TOKEN", TOKEN)
+    app = create_app(config_dir=str(config_dir))
+    app.config["TESTING"] = True
+    app.config["WTF_CSRF_ENABLED"] = False
+    # The rate limits count across apps in one process; each test starts with none used.
+    limiter.reset()
+    yield app
+    _reset_app_singletons()
+
+
+@pytest.fixture
+def signed_in_client(served_app: Flask) -> FlaskClient:
+    """A test client of ``served_app`` whose session is signed in; ``_helpers.sign_in`` hands it to the browser."""
+    client = served_app.test_client()
+    with client.session_transaction() as session:
+        session["authenticated"] = True
+    return client
 
 
 # ---------------------------------------------------------------------------
