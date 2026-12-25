@@ -70,6 +70,8 @@
                 <h2 class="setup-step-title">Server type</h2>
                 <p class="setup-lead">Pick your first server. More can be added on the Servers page.</p>
 
+                <p class="setup-helper d-none" id="addedServerNote" role="status"></p>
+
                 <!-- Vendor picker (visible by default) -->
                 <div id="vendorPicker" class="setup-vendors">
                     <button type="button" class="wizard-vendor-btn" data-vendor="plex">
@@ -690,6 +692,9 @@ document.addEventListener('DOMContentLoaded', function() {
             loadOptions();
         } else if (step === 5) {
             loadTokenInfo();
+        } else if (chosenEjServerId) {
+            // Back on step 1 with a server already added: offer Next, so it isn't added a second time.
+            _showVendorPicker();
         }
     }
 
@@ -736,7 +741,7 @@ document.addEventListener('DOMContentLoaded', function() {
         document.getElementById('authStatus').classList.remove('d-none');
         document.getElementById('authStatus').classList.add('authenticated');
         document.getElementById('authError').classList.add('d-none');
-        document.getElementById('step1Next').disabled = false;
+        updateStep1Next();
         // Explicit Next click: a previous 600 ms ``setTimeout`` auto-advance
         // raced Playwright's stability check on ``#step1Next`` (CI flake on
         // shards 2/3 — every wizard-driving test went amber). The Next
@@ -754,7 +759,21 @@ document.addEventListener('DOMContentLoaded', function() {
         document.getElementById('authError').classList.remove('d-none');
     }
 
-    document.getElementById('step1Next').addEventListener('click', () => goToStep(2));
+    // Next is offered for a picked Plex sign-in panel, and beside the picker once an Emby or Jellyfin server is added.
+    function updateStep1Next() {
+        const next = document.getElementById('step1Next');
+        const plexOpen = !document.getElementById('plexSignInPanel').classList.contains('d-none');
+        const added = !!chosenEjServerId && !document.getElementById('vendorPicker').classList.contains('d-none');
+        next.classList.toggle('d-none', !(plexOpen || added));
+        next.disabled = plexOpen ? !isAuthenticated : !added;
+        const note = document.getElementById('addedServerNote');
+        note.textContent = added
+            ? `${chosenEjServerName} is added. Choose Next to continue, or pick a server type to add another.`
+            : '';
+        note.classList.toggle('d-none', !added);
+    }
+
+    document.getElementById('step1Next').addEventListener('click', () => goToStep(chosenEjServerId ? 3 : 2));
 
     // Vendor picker on Step 1:
     //   * Plex → reveal the existing OAuth panel in-place.
@@ -765,20 +784,11 @@ document.addEventListener('DOMContentLoaded', function() {
     //     primes the form for the chosen vendor.
     function _showVendorPicker() {
         navigationSequence++;
-        chosenVendor = null;
-        // Clear E/J wizard state too — without this, an "Emby add then
-        // Back then switch to Plex" sequence leaves chosenEjServerId set,
-        // which makes Step 3 hide the Plex config folder and PATCH the
-        // orphan Emby record with the Plex user's path mappings. Same goes
-        // for the Plex config block visibility, which the E/J path hides.
-        chosenEjServerId = '';
-        chosenEjServerName = '';
         if (selectedServer?.manual) selectedServer = null;
         document.getElementById('plexSignInPanel').classList.add('d-none');
         document.getElementById('ejConnectPanel').classList.add('d-none');
         document.getElementById('vendorPicker').classList.remove('d-none');
-        document.getElementById('step1Next').classList.add('d-none');
-        document.getElementById('step3PlexConfigSection')?.classList.remove('d-none');
+        updateStep1Next();
         if (window.MPGShared && window.MPGShared.resetServerWizard) {
             window.MPGShared.resetServerWizard();
         }
@@ -797,13 +807,14 @@ document.addEventListener('DOMContentLoaded', function() {
             document.getElementById('vendorPicker').classList.add('d-none');
             if (vendor === 'plex') {
                 document.getElementById('plexSignInPanel').classList.remove('d-none');
-                document.getElementById('step1Next').classList.remove('d-none');
+                updateStep1Next();
                 return;
             }
             // E/J inline panel — reveal it then ask servers.js to set up
             // the form state for this vendor (vendor label + auth-method
             // visibility + step-connect view).
             document.getElementById('ejConnectPanel').classList.remove('d-none');
+            updateStep1Next();
             if (window.MPGShared && window.MPGShared.pickVendor) {
                 window.MPGShared.pickVendor(vendor);
             }
@@ -835,7 +846,6 @@ document.addEventListener('DOMContentLoaded', function() {
             // the existing happy path.)
             return;
         }
-        isAuthenticated = true;
         chosenVendor = t;
         const added = event.detail && event.detail.server;
         if (added && added.id) {
@@ -898,7 +908,7 @@ document.addEventListener('DOMContentLoaded', function() {
             document.getElementById('authStatus').classList.remove('d-none');
             document.getElementById('authStatus').classList.add('authenticated');
             document.getElementById('authError').classList.add('d-none');
-            document.getElementById('step1Next').disabled = false;
+            updateStep1Next();
 
             const libraryCount = Array.isArray(data.libraries) ? data.libraries.length : 0;
             resultEl.className = 'small mt-2 text-success';
@@ -1687,7 +1697,6 @@ document.addEventListener('DOMContentLoaded', function() {
                 chosenVendor = server.type;
                 chosenEjServerId = server.id;
                 chosenEjServerName = server.name || server.type;
-                isAuthenticated = true;
                 document.getElementById('step3PlexConfigSection').classList.add('d-none');
                 showSetupResumeMessage(`Continuing setup for ${chosenEjServerName}.`);
                 goToStep(requestedStep === 2 ? 3 : requestedStep);
@@ -1698,7 +1707,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 isAuthenticated = true;
                 document.getElementById('authStatus').classList.remove('d-none');
                 document.getElementById('authStatus').classList.add('authenticated');
-                document.getElementById('step1Next').disabled = false;
+                updateStep1Next();
             }
 
             if (requestedStep > 1) {
