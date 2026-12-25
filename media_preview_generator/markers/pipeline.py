@@ -3208,313 +3208,442 @@ def _publish_to(
     notes: RunNotes | None = None,
     cancellable: bool = False,
 ) -> dict:
-    # cancellable: the caller's job can be cancelled (``cancellable_waits``), which ends the wait for the item's lock.
-    # kept_own: types left undecided while every server keeps its own and shows one. The row's wording names them, and
-    # the file is recorded on its item even with nothing to send; what is sent is exactly what an undecided type sends.
-    # brief_db_wait: a worker whose job retries a busy write waits for Plex's database only
-    # ``plex_db.WORKER_BUSY_TIMEOUT_S`` (the retry comes a few minutes later), also for another thread's check of it.
-    # notes: so the job log's "Sent to" line can say "our last sent" (see the ``sent_before`` assignment below) --
-    # None: unknown, the manual "publish now" path logs nothing.
-    cfg = owner.config
-    path = rec.canonical_path
-    db_timeout_s = ctx.db_timeout_s
-    if db_timeout_s is None and brief_db_wait:
-        db_timeout_s = WORKER_BUSY_TIMEOUT_S
-    store = ctx.store
-    if store.is_use_ours(rec.id):
-        # A lock already beats "Keep Plex's" / "Keep Emby's" in every publisher, so the file's markers go out as locked
-        # copies. The stored ones stay unlocked: this is a choice about sending, not a user's edit.
-        # Only the publisher is sent them: what is recorded of the send (below) keeps the markers' real lock state.
-        locked_types = frozenset(mtype for mtype, spans in markers.items() if any(m.locked for m in spans))
-        markers = {mtype: tuple(replace(m, locked=True) for m in spans) for mtype, spans in markers.items()}
-    else:
-        locked_types = None
-    last = store.get_publish_state(rec.id, cfg.id)
+    """Send a file's decided markers to one server and record the result (``_ServerPublish``).
+
+    Args:
+        owner: The server and its client.
+        rec: The file.
+        markers: The file's stored markers by type.
+        servers: The file's item ids on its servers.
+        ctx: The job's context.
+        phase: Told what the run is doing.
+        kept_own: Types left undecided while every server keeps its own and shows one. The row's wording names them,
+            and the file is recorded on its item even with nothing to send; what is sent is exactly what an undecided
+            type sends.
+        brief_db_wait: A worker whose job retries a busy write waits for Plex's database only
+            ``plex_db.WORKER_BUSY_TIMEOUT_S`` (the retry comes a few minutes later), also for another thread's check of
+            it.
+        notes: So the job log's "Sent to" line can say "our last sent" (``RunNotes.sent_before``); None: unknown, the
+            manual "publish now" path logs nothing.
+        cancellable: The caller's job can be cancelled (``cancellable_waits``), which ends the wait for the item's
+            lock.
+
+    Returns:
+        The server's row.
+
+    Raises:
+        _FileChangedError: The file changed on disk before it was written.
+    """
+    return _ServerPublish(
+        owner,
+        rec,
+        markers,
+        servers,
+        ctx,
+        phase,
+        kept_own=kept_own,
+        brief_db_wait=brief_db_wait,
+        notes=notes,
+        cancellable=cancellable,
+    ).run()
+
+
+class _ServerPublish:
+    """One file's publish to one server (``_publish_to`` documents the arguments): check the server takes markers, find
+    the item, and under the item's lock decide whether it needs a write, write and record."""
+
+    # Set by ``_check_server``, ``run`` and ``_read_records``.
+    publisher: MarkerPublisher
+    item_id: str
+    wanted: list[Marker]
+    decided_hash: str
+    basis: tuple[str, int] | None
+    own_previous: list[Marker] | None
+    attempted_item: str
+
+    def __init__(
+        self,
+        owner: _Owning,
+        rec: FileRecord,
+        markers: dict[MarkerType, tuple[Marker, ...]],
+        servers: _ItemServers,
+        ctx: PipelineContext,
+        phase: Callable[[str], None],
+        *,
+        kept_own: frozenset[MarkerType],
+        brief_db_wait: bool,
+        notes: RunNotes | None,
+        cancellable: bool,
+    ) -> None:
+        self.owner = owner
+        self.rec = rec
+        self.servers = servers
+        self.ctx = ctx
+        self.phase = phase
+        self.kept_own = kept_own
+        self.brief_db_wait = brief_db_wait
+        self.notes = notes
+        self.cancellable = cancellable
+        self.cfg = cfg = owner.config
+        self.path = rec.canonical_path
+        self.vendor = cfg.type.value.capitalize()
+        self.db_timeout_s = ctx.db_timeout_s
+        if self.db_timeout_s is None and brief_db_wait:
+            self.db_timeout_s = WORKER_BUSY_TIMEOUT_S
+        self.store = store = ctx.store
+        if store.is_use_ours(rec.id):
+            # A lock already beats "Keep Plex's" / "Keep Emby's" in every publisher, so the file's markers go out as
+            # locked copies. The stored ones stay unlocked: this is a choice about sending, not a user's edit.
+            # Only the publisher is sent them: what is recorded of the send keeps the markers' real lock state.
+            self.locked_types = frozenset(mtype for mtype, spans in markers.items() if any(m.locked for m in spans))
+            markers = {mtype: tuple(replace(m, locked=True) for m in spans) for mtype, spans in markers.items()}
+        else:
+            self.locked_types = None
+        self.markers = markers
+        self.publisher_name = ""  # until ``_check_server`` builds the publisher
+        self.last = store.get_publish_state(rec.id, cfg.id)
+
+    def run(self) -> dict:
+        refused = self._check_server()
+        if refused is not None:
+            return refused
+        item_id = self.servers.item_id(self.owner)
+        if not item_id:
+            message = "Not in this server's library yet"
+            return self._not_written(ServerStatus.WAITING, message, reason_code=NOT_IN_LIBRARY)
+        self.item_id = item_id
+        self._read_records()
+        return self._under_item_lock()
 
     def _not_written(
-        status: ServerStatus, message: str, *, name: str, item_id: str | None = None, reason_code: str | None = None
+        self, status: ServerStatus, message: str, *, item_id: str | None = None, reason_code: str | None = None
     ) -> dict:
         return _record_not_written(
-            store, rec, cfg, status, message, name=name, item_id=item_id, reason_code=reason_code
+            self.store,
+            self.rec,
+            self.cfg,
+            status,
+            message,
+            name=self.publisher_name,
+            item_id=item_id,
+            reason_code=reason_code,
         )
 
-    publisher = publisher_for(
-        owner.server,
-        cfg,
-        sibling_markers=lambda p: markers_for_path(store, p),
-        item_record=lambda other: item_record_for(store, cfg.id, other),
-        settings_provider=lambda: _live_markers_settings(ctx, cfg),
-        ui_details=False,  # Plex's own detection settings are for the Edit dialog: one more Plex request per check
-        db_timeout_s=db_timeout_s,
-    )
-    if publisher is None:
-        return _not_written(ServerStatus.SKIPPED, "Not supported for this server type yet", name="")
-    # Another thread's check of the same Plex server can itself wait minutes for its busy database.
-    capability_wait_s = db_timeout_s if brief_db_wait and cfg.type is ServerType.PLEX else None
-    try:
-        report = _cached_capability(ctx, cfg, publisher, wait_s=capability_wait_s)
-    except Exception as exc:
-        logger.warning("Couldn't check whether {} can receive markers: {}", cfg.name, type(exc).__name__)
-        message = f"Couldn't check this server: {type(exc).__name__}"
-        return _not_written(ServerStatus.FAILED, message, name=publisher.name)
-    if report is None:
-        if wait_cancelled():
-            return _not_written(ServerStatus.FAILED, WAIT_CANCELLED, name=publisher.name)
-        message = _busy_wording(
-            ctx, f"Another Intro & Credits task is still checking this Plex server; {NEXT_RUN}", path
-        )
-        return _not_written(ServerStatus.FAILED, message, name=publisher.name, reason_code=PLEX_DB_BUSY)
-    if report.details.get("db_busy"):
-        # The check gave up on a busy database: the file fails as a busy write does, and the job retries it.
-        return _not_written(
-            ServerStatus.FAILED,
-            _busy_wording(ctx, report.message, path),
-            name=publisher.name,
-            reason_code=PLEX_DB_BUSY,
-        )
-    if not report.ready:
-        return _not_written(ServerStatus.SKIPPED, report.message or report.state.value, name=publisher.name)
-    if _plex_pass_unknown(report):
-        # Plex serves no markers without a Pass. Usually Plex is restarting: a file a few seconds later
-        # asks again and the job retries this one.
-        return _not_written(
-            ServerStatus.WAITING,
-            "Can't reach Plex to confirm Plex Pass",
-            name=publisher.name,
-            reason_code=PLEX_PASS_UNKNOWN,
-        )
-    item_id = servers.item_id(owner)
-    if not item_id:
-        message = "Not in this server's library yet"
-        return _not_written(ServerStatus.WAITING, message, name=publisher.name, reason_code=NOT_IN_LIBRARY)
-    if notes is not None:
-        # A row's own ``markers`` field is trustworthy as what the server was last sent whenever it's non-empty (a
-        # WAITING row can still store ``published=ours``; a FAILED row keeps the last WRITTEN set, per ``_finish``
-        # below: "rows that don't know the item keep the last one") or when the status really is ``written`` (which
-        # can itself carry an empty tuple -- markers we deliberately cleared, still a known answer). A merge or
-        # split can move the file to a different item since that row was stored, whose markers we've never sent.
-        known = last is not None and last.item_id == item_id and (last.status == "written" or last.markers)
-        notes.sent_before[cfg.id] = tuple(last.markers) if last is not None and known else None
+    def _check_server(self) -> dict | None:
+        """Build the publisher and check the server can take markers now.
 
-    wanted = publisher.project([m for spans in markers.values() for m in spans])
-    decided_hash = MarkerStore.markers_hash(wanted)
-    basis = store.get_publish_basis(rec.id, cfg.id)
-    # After a merge or split the file's part still carries what it published on its old item.
-    moved = last is not None and last.item_id is not None and last.item_id != item_id and bool(last.markers)
-    own_previous = list(last.markers) if last is not None and moved else None
-    # Until the write lands, the old item is where this file's markers are: a failed attempt keeps pointing there
-    # so the next run offers them again.
-    attempted_item = last.item_id if last is not None and moved else item_id
+        Returns:
+            None to go on, else the server's row saying why nothing was sent.
+        """
+        ctx, cfg, path, store = self.ctx, self.cfg, self.path, self.store
+        owner, brief_db_wait, db_timeout_s = self.owner, self.brief_db_wait, self.db_timeout_s
+        publisher = publisher_for(
+            owner.server,
+            cfg,
+            sibling_markers=lambda p: markers_for_path(store, p),
+            item_record=lambda other: item_record_for(store, cfg.id, other),
+            settings_provider=lambda: _live_markers_settings(ctx, cfg),
+            ui_details=False,  # Plex's own detection settings are for the Edit dialog: one more Plex request per check
+            db_timeout_s=db_timeout_s,
+        )
+        if publisher is None:
+            return self._not_written(ServerStatus.SKIPPED, "Not supported for this server type yet")
+        self.publisher, self.publisher_name = publisher, publisher.name
+        # Another thread's check of the same Plex server can itself wait minutes for its busy database.
+        capability_wait_s = db_timeout_s if brief_db_wait and cfg.type is ServerType.PLEX else None
+        try:
+            report = _cached_capability(ctx, cfg, publisher, wait_s=capability_wait_s)
+        except Exception as exc:
+            logger.warning("Couldn't check whether {} can receive markers: {}", cfg.name, type(exc).__name__)
+            message = f"Couldn't check this server: {type(exc).__name__}"
+            return self._not_written(ServerStatus.FAILED, message)
+        if report is None:
+            if wait_cancelled():
+                return self._not_written(ServerStatus.FAILED, WAIT_CANCELLED)
+            message = _busy_wording(
+                ctx, f"Another Intro & Credits task is still checking this Plex server; {NEXT_RUN}", path
+            )
+            return self._not_written(ServerStatus.FAILED, message, reason_code=PLEX_DB_BUSY)
+        if report.details.get("db_busy"):
+            # The check gave up on a busy database: the file fails as a busy write does, and the job retries it.
+            return self._not_written(
+                ServerStatus.FAILED,
+                _busy_wording(ctx, report.message, path),
+                reason_code=PLEX_DB_BUSY,
+            )
+        if not report.ready:
+            return self._not_written(ServerStatus.SKIPPED, report.message or report.state.value)
+        if _plex_pass_unknown(report):
+            # Plex serves no markers without a Pass. Usually Plex is restarting: a file a few seconds later
+            # asks again and the job retries this one.
+            return self._not_written(
+                ServerStatus.WAITING,
+                "Can't reach Plex to confirm Plex Pass",
+                reason_code=PLEX_PASS_UNKNOWN,
+            )
+        return None
 
-    def _unchanged(item_version: int) -> bool:
+    def _read_records(self) -> None:
+        """What is sent, what this file last sent here and the item that sending it is recorded against."""
+        cfg, rec, last, item_id, publisher = self.cfg, self.rec, self.last, self.item_id, self.publisher
+        if self.notes is not None:
+            # A row's own ``markers`` field is trustworthy as what the server was last sent whenever it's non-empty (a
+            # WAITING row can still store ``published=ours``; a FAILED row keeps the last WRITTEN set, per
+            # ``_record_not_written``: "rows that don't know the item keep the last one") or when the status really is
+            # ``written`` (which can itself carry an empty tuple -- markers we deliberately cleared, still a known
+            # answer). A merge or split can move the file to a different item since that row was stored, whose markers
+            # we've never sent.
+            known = last is not None and last.item_id == item_id and (last.status == "written" or last.markers)
+            self.notes.sent_before[cfg.id] = tuple(last.markers) if last is not None and known else None
+
+        self.wanted = publisher.project([m for spans in self.markers.values() for m in spans])
+        self.decided_hash = MarkerStore.markers_hash(self.wanted)
+        self.basis = self.store.get_publish_basis(rec.id, cfg.id)
+        # After a merge or split the file's part still carries what it published on its old item.
+        moved = last is not None and last.item_id is not None and last.item_id != item_id and bool(last.markers)
+        self.own_previous = list(last.markers) if last is not None and moved else None
+        # Until the write lands, the old item is where this file's markers are: a failed attempt keeps pointing there
+        # so the next run offers them again.
+        self.attempted_item = last.item_id if last is not None and moved else item_id
+
+    def _unchanged(self, item_version: int) -> bool:
         # Neither this file's decided set nor the item changed since this file last published there: another
         # version's publish (or failure) on the same Plex item changes the item row's version, and this file's own
         # failed attempts clear its basis.
         return (
-            last is not None
-            and last.item_id == item_id
-            and last.status == "written"
-            and basis == (decided_hash, item_version)
+            self.last is not None
+            and self.last.item_id == self.item_id
+            and self.last.status == "written"
+            and self.basis == (self.decided_hash, item_version)
         )
 
-    vendor = cfg.type.value.capitalize()
-
-    def _shown_differently(ours: list[Marker]) -> str:
+    def _shown_differently(self, ours: list[Marker]) -> str:
         # How the server shows some of ours other than decided (Emby: credits that end before the file does).
-        return publisher.projection_note(ours, duration_ms=rec.duration_ms)
+        return self.publisher.projection_note(ours, duration_ms=self.rec.duration_ms)
 
-    def _up_to_date(kept_types: frozenset[MarkerType]) -> dict:
-        message = with_kept_note("", kept_note(kept_types, wanted, vendor, not_decided=kept_own)) or "Up to date"
-        message = with_kept_note(message, _shown_differently([m for m in wanted if m.type not in kept_types]))
-        return _row(cfg, publisher.name, ServerStatus.UP_TO_DATE, message, path, kept_types=kept_types)
+    def _up_to_date(self, kept_types: frozenset[MarkerType]) -> dict:
+        kept = kept_note(kept_types, self.wanted, self.vendor, not_decided=self.kept_own)
+        message = with_kept_note("", kept) or "Up to date"
+        shown = self._shown_differently([m for m in self.wanted if m.type not in kept_types])
+        message = with_kept_note(message, shown)
+        return _row(self.cfg, self.publisher.name, ServerStatus.UP_TO_DATE, message, self.path, kept_types=kept_types)
 
-    # The holder writes under this lock and may sit out its own database wait there, so waiting for it is bounded like
-    # that wait. A worker's brief wait ends it for Plex only: just a busy Plex write is retried by the job.
-    item_wait_s = db_timeout_s if cfg.type is ServerType.PLEX else ctx.db_timeout_s
-    give_up_at = None if item_wait_s is None else time.monotonic() + item_wait_s
+    def _under_item_lock(self) -> dict:
+        """Hold the item's lock from reading what is ours on it until the result is recorded (lock order: see
+        ``KeyedLocks``)."""
+        ctx, cfg = self.ctx, self.cfg
+        # The holder writes under this lock and may sit out its own database wait there, so waiting for it is bounded
+        # like that wait. A worker's brief wait ends it for Plex only: just a busy Plex write is retried by the job.
+        item_wait_s = self.db_timeout_s if cfg.type is ServerType.PLEX else ctx.db_timeout_s
+        give_up_at = None if item_wait_s is None else time.monotonic() + item_wait_s
 
-    def _stop_waiting() -> None:
-        if wait_cancelled() or (give_up_at is not None and time.monotonic() >= give_up_at):
-            raise _ItemBusyError
+        def _stop_waiting() -> None:
+            if wait_cancelled() or (give_up_at is not None and time.monotonic() >= give_up_at):
+                raise _ItemBusyError
 
-    # Nothing ends the wait of a run that can't be cancelled and has no database bound.
-    while_waiting = _stop_waiting if cancellable or give_up_at is not None else None
-    # Held from reading what is ours on the item until the result is recorded (lock order: see _KeyedLocks).
-    try:
-        with _ITEM_LOCKS.hold((cfg.id, item_id), while_waiting=while_waiting):
-            # The job's registry is a snapshot: switching Intro & Credits (or the server, or a library) off must stop
-            # a running or paused job's very next write.
-            try:
-                refused = _consent_problem(ctx, cfg, path)
-            except Exception as exc:
-                logger.warning("Couldn't read the saved settings of {}: {}", cfg.name, type(exc).__name__)
-                ctx._capabilities.pop(cfg.id, None)
-                message = f"Couldn't read this server's saved settings ({type(exc).__name__})"
-                return _not_written(ServerStatus.FAILED, message, name=publisher.name)
-            if refused:
-                ctx._capabilities.pop(cfg.id, None)
-                return _not_written(ServerStatus.SKIPPED, refused, name=publisher.name)
-            item_row = store.get_item_publish_state(cfg.id, item_id)
-            # A forced re-detect and a waiting row always look at the item again: a version may have been added (never
-            # decided) or removed without this file's decision or the item row changing.
-            if not ctx.force and item_row is not None and _unchanged(item_row.version):
-                # Our records can't see the server: its own detection, or a rescan of the file, can drop or replace ours.
-                # Whether a type is kept as the server's own (Keep Plex's) is the publisher's call, so any difference
-                # goes through its write; so does a kept type once the server is set to restore ours.
-                if not item_row.markers and not item_row.kept_types:
-                    return _up_to_date(item_row.kept_types)  # nothing of ours there to look for
-                if item_row.markers and item_row.item_files is None and cfg.type is ServerType.PLEX:
-                    # Recorded before this app kept a Plex item's versions, so a version added since can't be seen: one
-                    # write records them (it changes nothing, and takes no write lock, while the item is as recorded).
-                    reason = "the item's versions aren't recorded yet"
-                elif _one_version_shows_other_times(cfg, item_row, wanted):
-                    reason = "it shows other times than decided"
-                else:
-                    shown = _shown_on_server(
-                        publisher, cfg, item_id, list(item_row.markers), item_row.kept_types, item_row.item_files
-                    )
-                    if shown is None:
-                        return {**_up_to_date(item_row.kept_types), READ_BACK_FAILED: True}
-                    # A kept type goes back to ours once the server is set to use ours — and once the user locks it, since
-                    # a marker the user adjusted or locked wins over "Keep Plex's" / "Keep Emby's".
-                    # A lock alone doesn't change the decided times, so without this the unchanged test above would leave
-                    # the server showing its own markers for a type the user just took over.
-                    # The other episodes of a multi-episode file have their own kept types, and only this file runs.
-                    kept = item_row.kept_types | publisher.sibling_kept_types(item_id)
-                    released = bool(kept) and (
-                        not _live_markers_settings(ctx, cfg).keeps_server_markers
-                        or bool(kept & {m.type for m in wanted if m.locked})
-                    )
-                    if shown is Shown.OURS and not released:
-                        return _up_to_date(item_row.kept_types)
-                    reason = {
-                        Shown.OURS: "set to restore this app's markers",
-                        Shown.VERSIONS_CHANGED: "the item's versions changed since last run",
-                        Shown.GONE: "the server no longer has this item",
-                    }.get(shown, f"markers {shown.value} since last run")
-                logger.info("{} item {}: {}; publishing again", cfg.name, item_id, reason)
-            previous = _previous_on_item(item_row, publisher)
-            # A kept type is released by the write alone: Emby's plugin still stores ours for it out of sight, and a Plex
-            # record left holding one would be read back as drift on every Check servers run. Plex sends nothing then.
-            holds_kept = item_row is not None and bool(item_row.kept_types)
-            # A type left to the server's own marker goes through the write too, which sends nothing (no markers, nothing
-            # of ours before) but records the file on its item, so Check servers reads the server's own marker back.
-            nothing_to_send = not wanted and previous == [] and own_previous is None and not holds_kept
-            if nothing_to_send and not kept_own:
-                message = "This server can't show the markers found for this file" if markers else "No markers found"
-                return _row(cfg, publisher.name, ServerStatus.NONE, message, path)
+        # Nothing ends the wait of a run that can't be cancelled and has no database bound.
+        while_waiting = _stop_waiting if self.cancellable or give_up_at is not None else None
+        try:
+            with _ITEM_LOCKS.hold((cfg.id, self.item_id), while_waiting=while_waiting):
+                return self._publish_item()
+        except _ItemBusyError:
+            if wait_cancelled():
+                return self._not_written(ServerStatus.FAILED, ITEM_WAIT_CANCELLED)
+            message = f"Another Intro & Credits task is still publishing this item; {NEXT_RUN}"
+            busy = None
+            if cfg.type is ServerType.PLEX:
+                message, busy = _busy_wording(ctx, message, self.path), PLEX_DB_BUSY
+            return self._not_written(ServerStatus.FAILED, message, item_id=self.attempted_item, reason_code=busy)
 
-            if identity_changed(rec):
-                raise _FileChangedError(path)
-            phase(f"Publishing to {cfg.name}…")
-            try:
-                ours = sorted(
-                    publisher.write(
-                        item_id,
-                        wanted,
-                        previous=previous,
-                        own_previous=own_previous,
-                        duration_ms=rec.duration_ms,
-                        canonical_path=path,
-                        kept_types=item_row.kept_types if item_row is not None else frozenset(),
-                        limits=_file_limits(rec),
-                    ),
-                    key=lambda m: (m.start_ms, m.type.value),
-                )
-            except ItemNotFoundError as exc:
-                return _not_written(
-                    ServerStatus.WAITING,
-                    str(exc),
-                    name=publisher.name,
-                    item_id=attempted_item,
-                    reason_code=NOT_IN_LIBRARY,
-                )
-            except PublishError as exc:
-                if exc.state not in (None, Capability.READY):
-                    # The server stopped being able to take markers (DB moved, Plex down, schema changed): check it again.
-                    # Per-item failures carry no state and say nothing about the server.
-                    ctx._capabilities.pop(cfg.id, None)
-                store.set_item_publish_state(cfg.id, item_id, None, "failed")
-                # A database locked past the wait is usually free again within minutes: the job retries the file, and
-                # only then does the row say so.
-                busy = PLEX_DB_BUSY if isinstance(exc, DatabaseBusyError) else None
-                message = _busy_wording(ctx, str(exc), path) if busy else str(exc)
-                return _not_written(
-                    ServerStatus.FAILED, message, name=publisher.name, item_id=attempted_item, reason_code=busy
-                )
-            except Exception as exc:
-                logger.exception("Publishing markers to {} failed for {}", cfg.name, path)
-                store.set_item_publish_state(cfg.id, item_id, None, "failed")
-                message = f"{type(exc).__name__}: {exc}"
-                return _not_written(ServerStatus.FAILED, message, name=publisher.name, item_id=attempted_item)
+    def _publish_item(self) -> dict:
+        ctx, cfg, path = self.ctx, self.cfg, self.path
+        # The job's registry is a snapshot: switching Intro & Credits (or the server, or a library) off must stop
+        # a running or paused job's very next write.
+        try:
+            refused = _consent_problem(ctx, cfg, path)
+        except Exception as exc:
+            logger.warning("Couldn't read the saved settings of {}: {}", cfg.name, type(exc).__name__)
+            ctx._capabilities.pop(cfg.id, None)
+            message = f"Couldn't read this server's saved settings ({type(exc).__name__})"
+            return self._not_written(ServerStatus.FAILED, message)
+        if refused:
+            ctx._capabilities.pop(cfg.id, None)
+            return self._not_written(ServerStatus.SKIPPED, refused)
+        item_row = self.store.get_item_publish_state(cfg.id, self.item_id)
+        # A forced re-detect and a waiting row always look at the item again: a version may have been added (never
+        # decided) or removed without this file's decision or the item row changing.
+        if not ctx.force and item_row is not None and self._unchanged(item_row.version):
+            reason = self._why_send_again(item_row)
+            if isinstance(reason, dict):
+                return reason
+            logger.info("{} item {}: {}; publishing again", cfg.name, self.item_id, reason)
+        return self._send(item_row)
 
-            if locked_types is not None:
-                # The use-ours locking was for this send only: recorded as locked, the copies would read back as the user's
-                # lock (``previous``, and the removal of a server's own row of that type).
-                ours = [m if m.type in locked_types else replace(m, locked=False) for m in ours]
-            changed = publisher.last_write_changed
-            kept = publisher.last_kept_types
-            replaced_own = publisher.last_replaced_own_types
-            if nothing_to_send and item_row is not None and item_row.status != "written":
-                # Nothing was sent: another version's failed write stays on record for its retry (files_of_failed_items).
-                version = item_row.version
-            else:
-                version = store.set_item_publish_state(
-                    cfg.id, item_id, ours, "written", kept_types=kept, item_files=publisher.last_item_files
-                )
-                # The other episodes of a multi-episode file were written with it: each keeps its own record, read back and
-                # passed to the next write like the item's.
-                for other, (other_ours, other_kept) in publisher.last_siblings.items():
-                    store.set_item_publish_state(
-                        cfg.id,
-                        other,
-                        sorted(other_ours, key=lambda m: (m.start_ms, m.type.value)),
-                        "written",
-                        kept_types=other_kept,
-                        item_files=publisher.last_item_files,
-                    )
-            if not changed and _unchanged(version):
-                return _up_to_date(kept)  # a forced run whose write changed nothing
-            store.set_publish_basis(rec.id, cfg.id, decided_hash=decided_hash, item_version=version)
-            note = with_kept_note(kept_note(kept, wanted, vendor, not_decided=kept_own), _shown_differently(ours))
-            # Ours replaced markers the server keeps: the user's lock, or the server's markers were made for an earlier
-            # file.
-            override = with_sentence(
-                replaced_own_note(replaced_own, vendor),
-                replaced_stale_note(publisher.last_replaced_stale_types, vendor),
+    def _why_send_again(self, item_row: ItemPublishStateRow) -> str | dict:
+        """Read back an item whose records say it is up to date.
+
+        Returns:
+            Why it is written again, else the up-to-date row.
+        """
+        ctx, cfg, publisher, item_id, wanted = self.ctx, self.cfg, self.publisher, self.item_id, self.wanted
+        # Our records can't see the server: its own detection, or a rescan of the file, can drop or replace ours.
+        # Whether a type is kept as the server's own (Keep Plex's) is the publisher's call, so any difference
+        # goes through its write; so does a kept type once the server is set to restore ours.
+        if not item_row.markers and not item_row.kept_types:
+            return self._up_to_date(item_row.kept_types)  # nothing of ours there to look for
+        if item_row.markers and item_row.item_files is None and cfg.type is ServerType.PLEX:
+            # Recorded before this app kept a Plex item's versions, so a version added since can't be seen: one
+            # write records them (it changes nothing, and takes no write lock, while the item is as recorded).
+            reason = "the item's versions aren't recorded yet"
+        elif _one_version_shows_other_times(cfg, item_row, wanted):
+            reason = "it shows other times than decided"
+        else:
+            shown = _shown_on_server(
+                publisher, cfg, item_id, list(item_row.markers), item_row.kept_types, item_row.item_files
             )
-
-            def _says_override(row: dict) -> dict:
-                # The user's lock took the server's own markers off it although the server keeps its own: the row names
-                # the types so the Inspector and the editor can say which servers that happened on.
-                if not replaced_own:
-                    return row
-                return {**row, REPLACED_OWN: [t.value for t in MarkerType if t in replaced_own]}
-
-            if ours:
-                message = f"{len(ours)} marker(s)"
-            else:
-                message = "Cleared this app's markers from this server" if changed or not note else ""
-            message = with_sentence(with_kept_note(message, note), override)
-            store.set_publish_state(
-                rec.id,
-                cfg.id,
-                item_id=item_id,
-                markers=ours,
-                status=STATE_BY_STATUS[ServerStatus.WRITTEN],
-                message=message,
+            if shown is None:
+                return {**self._up_to_date(item_row.kept_types), READ_BACK_FAILED: True}
+            # A kept type goes back to ours once the server is set to use ours — and once the user locks it, since
+            # a marker the user adjusted or locked wins over "Keep Plex's" / "Keep Emby's".
+            # A lock alone doesn't change the decided times, so without this the unchanged test above would leave
+            # the server showing its own markers for a type the user just took over.
+            # The other episodes of a multi-episode file have their own kept types, and only this file runs.
+            kept = item_row.kept_types | publisher.sibling_kept_types(item_id)
+            released = bool(kept) and (
+                not _live_markers_settings(ctx, cfg).keeps_server_markers
+                or bool(kept & {m.type for m in wanted if m.locked})
             )
-            written = _row(cfg, publisher.name, ServerStatus.WRITTEN, message, path, kept_types=kept)
-            # Recorded either way, but only a write that changed the server says so: it already showed this.
-            return _says_override(written) if changed else _up_to_date(kept)
-    except _ItemBusyError:
-        if wait_cancelled():
-            return _not_written(ServerStatus.FAILED, ITEM_WAIT_CANCELLED, name=publisher.name)
-        message = f"Another Intro & Credits task is still publishing this item; {NEXT_RUN}"
-        busy = None
-        if cfg.type is ServerType.PLEX:
-            message, busy = _busy_wording(ctx, message, path), PLEX_DB_BUSY
-        return _not_written(ServerStatus.FAILED, message, name=publisher.name, item_id=attempted_item, reason_code=busy)
+            if shown is Shown.OURS and not released:
+                return self._up_to_date(item_row.kept_types)
+            reason = {
+                Shown.OURS: "set to restore this app's markers",
+                Shown.VERSIONS_CHANGED: "the item's versions changed since last run",
+                Shown.GONE: "the server no longer has this item",
+            }.get(shown, f"markers {shown.value} since last run")
+        return reason
+
+    def _send(self, item_row: ItemPublishStateRow | None) -> dict:
+        """Write the item (when there is anything to send or record) and record the result."""
+        ctx, cfg, rec, path, store = self.ctx, self.cfg, self.rec, self.path, self.store
+        publisher, item_id, wanted, markers = self.publisher, self.item_id, self.wanted, self.markers
+        own_previous, kept_own, phase = self.own_previous, self.kept_own, self.phase
+        attempted_item = self.attempted_item
+        previous = _previous_on_item(item_row, publisher)
+        # A kept type is released by the write alone: Emby's plugin still stores ours for it out of sight, and a Plex
+        # record left holding one would be read back as drift on every Check servers run. Plex sends nothing then.
+        holds_kept = item_row is not None and bool(item_row.kept_types)
+        # A type left to the server's own marker goes through the write too, which sends nothing (no markers, nothing
+        # of ours before) but records the file on its item, so Check servers reads the server's own marker back.
+        nothing_to_send = not wanted and previous == [] and own_previous is None and not holds_kept
+        if nothing_to_send and not kept_own:
+            message = "This server can't show the markers found for this file" if markers else "No markers found"
+            return _row(cfg, publisher.name, ServerStatus.NONE, message, path)
+
+        if identity_changed(rec):
+            raise _FileChangedError(path)
+        phase(f"Publishing to {cfg.name}…")
+        try:
+            ours = sorted(
+                publisher.write(
+                    item_id,
+                    wanted,
+                    previous=previous,
+                    own_previous=own_previous,
+                    duration_ms=rec.duration_ms,
+                    canonical_path=path,
+                    kept_types=item_row.kept_types if item_row is not None else frozenset(),
+                    limits=_file_limits(rec),
+                ),
+                key=lambda m: (m.start_ms, m.type.value),
+            )
+        except ItemNotFoundError as exc:
+            return self._not_written(
+                ServerStatus.WAITING,
+                str(exc),
+                item_id=attempted_item,
+                reason_code=NOT_IN_LIBRARY,
+            )
+        except PublishError as exc:
+            if exc.state not in (None, Capability.READY):
+                # The server stopped being able to take markers (DB moved, Plex down, schema changed): check it again.
+                # Per-item failures carry no state and say nothing about the server.
+                ctx._capabilities.pop(cfg.id, None)
+            store.set_item_publish_state(cfg.id, item_id, None, "failed")
+            # A database locked past the wait is usually free again within minutes: the job retries the file, and
+            # only then does the row say so.
+            busy = PLEX_DB_BUSY if isinstance(exc, DatabaseBusyError) else None
+            message = _busy_wording(ctx, str(exc), path) if busy else str(exc)
+            return self._not_written(ServerStatus.FAILED, message, item_id=attempted_item, reason_code=busy)
+        except Exception as exc:
+            logger.exception("Publishing markers to {} failed for {}", cfg.name, path)
+            store.set_item_publish_state(cfg.id, item_id, None, "failed")
+            message = f"{type(exc).__name__}: {exc}"
+            return self._not_written(ServerStatus.FAILED, message, item_id=attempted_item)
+
+        return self._record(item_row, ours, nothing_to_send=nothing_to_send)
+
+    def _record(self, item_row: ItemPublishStateRow | None, ours: list[Marker], *, nothing_to_send: bool) -> dict:
+        """Record a write that went through, and build its row."""
+        cfg, rec, store, publisher = self.cfg, self.rec, self.store, self.publisher
+        item_id, wanted, vendor = self.item_id, self.wanted, self.vendor
+        if self.locked_types is not None:
+            # The use-ours locking was for this send only: recorded as locked, the copies would read back as the user's
+            # lock (``previous``, and the removal of a server's own row of that type).
+            ours = [m if m.type in self.locked_types else replace(m, locked=False) for m in ours]
+        changed = publisher.last_write_changed
+        kept = publisher.last_kept_types
+        replaced_own = publisher.last_replaced_own_types
+        if nothing_to_send and item_row is not None and item_row.status != "written":
+            # Nothing was sent: another version's failed write stays on record for its retry (files_of_failed_items).
+            version = item_row.version
+        else:
+            version = store.set_item_publish_state(
+                cfg.id, item_id, ours, "written", kept_types=kept, item_files=publisher.last_item_files
+            )
+            # The other episodes of a multi-episode file were written with it: each keeps its own record, read back and
+            # passed to the next write like the item's.
+            for other, (other_ours, other_kept) in publisher.last_siblings.items():
+                store.set_item_publish_state(
+                    cfg.id,
+                    other,
+                    sorted(other_ours, key=lambda m: (m.start_ms, m.type.value)),
+                    "written",
+                    kept_types=other_kept,
+                    item_files=publisher.last_item_files,
+                )
+        if not changed and self._unchanged(version):
+            return self._up_to_date(kept)  # a forced run whose write changed nothing
+        store.set_publish_basis(rec.id, cfg.id, decided_hash=self.decided_hash, item_version=version)
+        note = with_kept_note(kept_note(kept, wanted, vendor, not_decided=self.kept_own), self._shown_differently(ours))
+        # Ours replaced markers the server keeps: the user's lock, or the server's markers were made for an earlier
+        # file.
+        override = with_sentence(
+            replaced_own_note(replaced_own, vendor),
+            replaced_stale_note(publisher.last_replaced_stale_types, vendor),
+        )
+
+        if ours:
+            message = f"{len(ours)} marker(s)"
+        else:
+            message = "Cleared this app's markers from this server" if changed or not note else ""
+        message = with_sentence(with_kept_note(message, note), override)
+        store.set_publish_state(
+            rec.id,
+            cfg.id,
+            item_id=item_id,
+            markers=ours,
+            status=STATE_BY_STATUS[ServerStatus.WRITTEN],
+            message=message,
+        )
+        written = _row(cfg, publisher.name, ServerStatus.WRITTEN, message, self.path, kept_types=kept)
+        # Recorded either way, but only a write that changed the server says so: it already showed this.
+        if not changed:
+            return self._up_to_date(kept)
+        # The user's lock took the server's own markers off it although the server keeps its own: the row names the
+        # types so the Inspector and the editor can say which servers that happened on.
+        if replaced_own:
+            written[REPLACED_OWN] = [t.value for t in MarkerType if t in replaced_own]
+        return written
 
 
 class FileNotAnalysedError(Exception):
