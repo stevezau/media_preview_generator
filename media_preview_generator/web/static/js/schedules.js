@@ -915,6 +915,7 @@ function showBuiltinJobModal(jobId) {
     document.getElementById('builtinJobCheckServersSection').hidden = isHealth;
     if (isHealth) {
         document.getElementById('builtinJobCatchUp').checked = !!job.catch_up;
+        document.getElementById('builtinJobCatchUpMax').textContent = job.catch_up_max_files;
     }
     document.getElementById('builtinJobEnabled').checked = !!job.enabled;
     _updateBuiltinOffHint();
