@@ -1662,6 +1662,7 @@ class TestDV5NvidiaTonemapCuda:
         assert len(runs) == 1
         args, _ = runs[0]
         assert _after(args, "-hwaccel") == "cuda"
+        assert "-skip_frame:v" not in args, "Dolby Vision metadata depends on the frames between keyframes"
         assert "-hwaccel_output_format" not in args
         assert _after(args, "-init_hw_device") == "vulkan=vk"
         assert _after(args, "-filter_hw_device") == "vk"
