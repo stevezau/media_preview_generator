@@ -12,7 +12,7 @@ from flask import Response, jsonify, request
 from loguru import logger
 
 from ...servers import ServerRegistry
-from ...servers.base import PLEX_SECTION_KINDS
+from ...servers.base import PLEX_SECTION_KINDS, scan_unsupported_note
 from ...servers.connection_messages import (
     NOT_PLEX_DATA,
     NotPlexDataError,
@@ -183,6 +183,7 @@ def _enabled_libraries(registry: ServerRegistry, entry: dict) -> tuple[list[dict
                     "type": _PLAIN_TYPES.get(display_type, ""),
                     "agent": lib.agent,
                     "display_type": display_type,
+                    "scan_note": scan_unsupported_note(server.type, lib.kind),
                     "server_id": server_id,
                     "server_name": entry.get("name") or "",
                     "server_type": (entry.get("type") or "").lower(),

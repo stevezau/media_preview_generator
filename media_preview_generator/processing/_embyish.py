@@ -61,6 +61,9 @@ class _EmbyishProcessor(_MediaServerProcessor):
         cutoff = datetime.now(UTC) - timedelta(hours=lookback_hours)
 
         names = {str(library.id): library.name for library in server_config.libraries or []}
+        for library in server_config.libraries or []:
+            if wanted is None or str(library.id) in wanted:
+                self._warn_if_unscannable(server_config, library.name, library.kind)
 
         def recent(parent_id: str | None) -> Iterator[ProcessableItem]:
             query = {**params, "ParentId": parent_id} if parent_id else params

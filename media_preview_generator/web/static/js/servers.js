@@ -1841,7 +1841,7 @@
             if (typeof loadRecentlyAddedScanners === 'function') loadRecentlyAddedScanners();
         } catch (_e) { }
 
-        renderEditLibraries(server.libraries || []);
+        renderEditLibraries(server.libraries || [], server.library_notes);
         renderEditPathMappings(server.path_mappings || []);
         renderEditExcludePaths(server.exclude_paths || []);
         if (window.loadMarkersTab) window.loadMarkersTab(server);
@@ -1857,7 +1857,7 @@
 
     // Each row's Intro & Credits cell is left empty and hidden: markers_server_tab.js fills it
     // (window.renderMarkersLibraryColumn) and shows the column while that tab's switch is on.
-    function renderEditLibraries(libraries, previewChoices = new Map()) {
+    function renderEditLibraries(libraries, notes = {}, previewChoices = new Map()) {
         const list = $('#editLibraryList');
         if (!libraries.length) {
             list.innerHTML = '<tr><td colspan="4" class="text-muted">No libraries yet. Click Refresh libraries on the server card.</td></tr>';
@@ -1873,6 +1873,7 @@
                 <td class="text-break" data-l="Library">
                     ${escapeHtml(label)}
                     <span class="badge bg-secondary ms-1">${escapeHtml(lib.kind || 'unknown')}</span>
+                    ${notes[lib.id] ? `<div class="form-text text-warning-emphasis">${escapeHtml(notes[lib.id])}</div>` : ''}
                 </td>
                 <td class="text-center sm-lib-sw" data-l="Previews">
                     <div class="form-check form-switch edit-lib-switch">
@@ -2923,7 +2924,7 @@
                 // Previews switches flipped but not saved yet stay as they are on screen.
                 const saved = new Map((_editState.server.libraries || []).map((lib) => [String(lib.id), !!lib.enabled]));
                 const unsaved = readEnabledLibraryIds().filter((t) => saved.has(t.id) && saved.get(t.id) !== t.enabled);
-                renderEditLibraries(fresh.data.libraries || [], new Map(unsaved.map((t) => [t.id, t.enabled])));
+                renderEditLibraries(fresh.data.libraries || [], fresh.data.library_notes, new Map(unsaved.map((t) => [t.id, t.enabled])));
                 if (window.renderMarkersLibraryColumn) window.renderMarkersLibraryColumn();
                 if (window.renderLoudnessLibraryColumn) window.renderLoudnessLibraryColumn();
                 if (window.renderVoiceLibraryColumn) window.renderVoiceLibraryColumn();

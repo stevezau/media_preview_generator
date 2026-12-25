@@ -30,6 +30,7 @@ from ...servers import (
     server_config_from_dict,
     server_config_to_dict,
 )
+from ...servers.base import scan_unsupported_note
 from ...utils import parse_bool, redact_secrets
 from ..auth import setup_or_auth_required
 from ..settings_manager import get_settings_manager, saved_server
@@ -213,8 +214,10 @@ def _probe_for_identity(entry: dict) -> str | None:
 def _server_view(entry: dict, cfg: ServerConfig | None = None) -> dict:
     """A saved entry as it is sent to the browser: every credential masked."""
     cfg = cfg or server_config_from_dict(entry)
+    notes = {lib.id: scan_unsupported_note(cfg.type, lib.kind) for lib in cfg.libraries}
     return {
         **server_config_to_dict(cfg),
+        "library_notes": {lib_id: note for lib_id, note in notes.items() if note},
         "auth": _redact_auth(entry),
         "markers": mask_server(entry.get("markers"), cfg.type.value),
     }

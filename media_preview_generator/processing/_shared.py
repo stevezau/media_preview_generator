@@ -21,7 +21,7 @@ from typing import Any
 from loguru import logger
 
 from ..scan_filters import ScanFilters
-from ..servers.base import Library, MediaServer, ServerConfig
+from ..servers.base import Library, MediaServer, ServerConfig, scan_unsupported_note
 from ..servers.ownership import apply_path_mappings
 from ..servers.registry import ServerRegistry
 from ..utils import redact_secrets
@@ -87,6 +87,10 @@ class _MediaServerProcessor:
         """
         return apply_path_mappings(remote_path, server_config.path_mappings or [])
 
+    def _warn_if_unscannable(self, server_config: ServerConfig, name: str, kind: str | None) -> None:
+        if note := scan_unsupported_note(server_config.type, kind):
+            logger.warning("{!r}: {}", name, note)
+
     # -------------------------------------------------------- VendorProcessor
     def list_canonical_paths(
         self,
@@ -130,6 +134,7 @@ class _MediaServerProcessor:
             )
             if progress_callback is not None:
                 progress_callback(position, len(targets), f"Querying {library.name} ({position}/{len(targets)})…")
+            self._warn_if_unscannable(server_config, library.name, library.kind)
 
             media_items = client.list_items(library.id, sort_by=sort_by, cancel_check=cancel_check)
             excluded: Counter[str] = Counter()
