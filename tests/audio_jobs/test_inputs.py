@@ -123,24 +123,44 @@ def test_failed_durable_deletion_retains_input_for_record_on_disk(tmp_path, monk
     assert inputs.read_file_paths(tmp_path, restored.config) == _selection()
 
 
-@pytest.mark.parametrize("damage", ["missing", "changed", "count", "reference", "symlink"])
-def test_invalid_input_never_falls_back_to_all_libraries(tmp_path, damage):
+@pytest.mark.parametrize(
+    ("damage", "error", "message"),
+    [
+        ("missing", FileNotFoundError, "No such file"),
+        ("changed", ValueError, "was changed on disk"),
+        ("count", ValueError, "doesn't match the job"),
+        ("reference", ValueError, "name this app didn't give it"),
+        ("symlink", OSError, "symbolic links"),
+    ],
+)
+def test_invalid_input_never_falls_back_to_all_libraries(tmp_path, damage, error, message):
     config = inputs.store_file_paths(tmp_path, {"file_paths": _selection()})
     stored = tmp_path / "loudness_inputs" / config["file_paths_ref"]
     if damage == "missing":
         stored.unlink()
     elif damage == "changed":
-        stored.write_text('{"version":1,"paths":["/other/file.mkv"]}')
+        # As many paths as the job says, so only the content hash can tell.
+        stored.write_text(json.dumps({"version": 1, "paths": [f"/other{path}" for path in _selection()]}))
     elif damage == "count":
         config["file_paths_count"] -= 1
     elif damage == "reference":
+        # A file that would read fine, reached by a path, so only the name check refuses it.
+        (tmp_path / "settings.json").write_bytes(stored.read_bytes())
         config["file_paths_ref"] = "../settings.json"
     else:
         other = tmp_path / "other.json"
         stored.rename(other)
         stored.symlink_to(other)
-    with pytest.raises((OSError, ValueError)):
+    with pytest.raises(error, match=message):
         inputs.read_file_paths(tmp_path, config)
+
+
+def test_a_job_that_saved_earlier_results_fails_when_its_input_has_none(tmp_path):
+    config = inputs.store_file_paths(tmp_path, {"file_paths": _selection()})
+    config["retry_baseline_in_input"] = True
+
+    with pytest.raises(ValueError, match="saved results from earlier attempts"):
+        inputs.load_file_input(tmp_path, config)
 
 
 def _settings_beside_the_inputs(tmp_path) -> Path:

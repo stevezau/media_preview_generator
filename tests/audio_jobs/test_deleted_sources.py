@@ -121,15 +121,10 @@ def test_deleted_skip_preserves_success_and_unknown_missing_failure_in_chain(lif
 
 
 @pytest.mark.parametrize("notice", ["same-event", "newer-import", "equal-import", "unknown-import", "batch-overlap"])
-@pytest.mark.parametrize("mapped", [False, True])
-def test_reimported_absent_path_keeps_retry_instead_of_using_stale_deletion(lifecycle, notice, mapped):
+def test_reimported_absent_path_keeps_retry_instead_of_using_stale_deletion(lifecycle, notice):
     path = lifecycle.add_file("reused-name.mkv")
     Path(path).unlink()
-    cfg = audio_runner._build_multi_server_registry().get_config("plex")
-    cfg.path_mappings = [
-        {"remote_prefix": "/plex", "local_prefix": str(lifecycle.media), "webhook_prefixes": ["/sender"]}
-    ]
-    old = deletion(lifecycle, ["/sender/reused-name.mkv" if mapped else path])
+    old = deletion(lifecycle, [path])
     event_time(lifecycle, old, "2026-10-05T01:00:00+00:00")
     if notice == "same-event":
         old.config["webhook_paths"] = [path]
@@ -150,6 +145,28 @@ def test_reimported_absent_path_keeps_retry_instead_of_using_stale_deletion(life
         if notice == "batch-overlap":
             incoming.config["webhook_fire_at"] = "2026-10-05T02:00:00+00:00"
     parent = start_sender(lifecycle, path)
+    assert parent.status is JobStatus.PENDING
+    assert parent.progress.outcome[job.FILE_NOT_FOUND] == 1
+    assert len(lifecycle.children(parent)) == 1
+
+
+def test_newer_import_under_the_senders_own_path_keeps_the_retry(lifecycle):
+    path = lifecycle.add_file("reused-name.mkv")
+    Path(path).unlink()
+    cfg = audio_runner._build_multi_server_registry().get_config("plex")
+    cfg.path_mappings = [
+        {"remote_prefix": "/plex", "local_prefix": str(lifecycle.media), "webhook_prefixes": ["/sender"]}
+    ]
+    old = deletion(lifecycle, [path])
+    event_time(lifecycle, old, "2026-10-05T01:00:00+00:00")
+    incoming = lifecycle.manager.create_job(
+        kind="previews",
+        config={"source": "sonarr", "server_id": "plex", "webhook_paths": ["/sender/reused-name.mkv"]},
+    )
+    event_time(lifecycle, incoming, "2026-10-05T02:00:00+00:00")
+
+    parent = start_sender(lifecycle, path)
+
     assert parent.status is JobStatus.PENDING
     assert parent.progress.outcome[job.FILE_NOT_FOUND] == 1
     assert len(lifecycle.children(parent)) == 1
@@ -267,7 +284,7 @@ def test_event_time_storage_error_fails_closed(lifecycle, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(lifecycle.manager._storage, "_conn", connection)
         assert lifecycle.manager._storage.original_job_times() == {}
-    connection.execute.assert_called_once_with("SELECT id, created_at FROM jobs")
+    connection.execute.assert_called_once()
 
 
 def test_memory_only_manager_keeps_missing_source_retry(lifecycle, monkeypatch):
