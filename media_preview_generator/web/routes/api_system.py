@@ -1,12 +1,16 @@
 """System, health, config, library, and log-history API routes."""
 
+import glob
+import gzip
 import json as _json
 import os
 import pathlib
 import re as _re
 import threading
 import time
-from collections.abc import Iterator
+import zlib
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 from flask import current_app, jsonify, request
@@ -704,10 +708,54 @@ def _parse_log_entry(raw: str) -> dict | None:
     return entry
 
 
+def _iter_rotated_lines(path: str) -> Iterator[str]:
+    """Yield the lines of one rotated log, first to last, as a stream. Stops at whatever can't be read."""
+    try:
+        with (gzip.open if path.endswith(".gz") else open)(path, "rt", encoding="utf-8", errors="replace") as f:
+            yield from f
+    except (OSError, EOFError, zlib.error):
+        return
+
+
+def _rotated_logs_newest_first(app_log: str) -> list[str]:
+    """The rotated files of app.log, newest first. Their names carry the time each one was rotated."""
+    stem = glob.escape(os.path.splitext(app_log)[0])
+    plain = glob.glob(f"{stem}.*.log")
+    # While a file is being compressed both exist: the plain one is the complete one.
+    compressed = [path for path in glob.glob(f"{stem}.*.log.gz") if path.removesuffix(".gz") not in plain]
+    return sorted(plain + compressed, reverse=True)
+
+
+def _newest_of(entries: Iterator[dict], limit: int) -> Iterator[dict]:
+    """The newest *limit* entries of an oldest-first stream, with all that share the oldest one's timestamp, newest
+    first; then one older entry, if there is one, so the caller can tell. Holds no more than that in memory."""
+    kept: deque[dict] = deque()
+    older = None
+    for entry in entries:
+        kept.append(entry)
+        while len(kept) > limit and kept[0]["ts"] != kept[-limit]["ts"]:
+            older = kept.popleft()
+    yield from reversed(kept)
+    if older is not None:
+        yield older
+
+
+def _iter_history(wanted: Callable[[dict], bool], limit: int) -> Iterator[dict]:
+    """The log entries *wanted* accepts, newest first, from app.log and then its rotated files."""
+
+    def matching(lines: Iterable[str]) -> Iterator[dict]:
+        return (entry for entry in map(_parse_log_entry, lines) if entry is not None and wanted(entry))
+
+    app_log = get_app_log_path()
+    yield from matching(_iter_lines_newest_first(app_log))
+    for path in _rotated_logs_newest_first(app_log):
+        yield from _newest_of(matching(_iter_rotated_lines(path)), limit)
+
+
 @api.route("/logs/history")
 @setup_or_auth_required
 def get_log_history() -> Any:
-    """Return log entries from the persistent app.log file, newest page first.
+    """Return log entries from app.log and its rotated files, newest page first.
 
     Query params:
         limit: Entries to return (default 500, max 2000). A page also takes every further entry that shares its
@@ -732,16 +780,14 @@ def get_log_history() -> Any:
 
     min_level_val = LEVEL_ORDER.get(min_level, 0)
 
+    def wanted(entry: dict) -> bool:
+        if min_level_val and LEVEL_ORDER.get(entry["level"], 0) < min_level_val:
+            return False
+        return not before or entry["ts"] < before
+
     newest_first: list[dict] = []
     has_more = False
-    for raw in _iter_lines_newest_first(get_app_log_path()):
-        entry = _parse_log_entry(raw)
-        if entry is None:
-            continue
-        if min_level_val and LEVEL_ORDER.get(entry["level"], 0) < min_level_val:
-            continue
-        if before and entry["ts"] >= before:
-            continue
+    for entry in _iter_history(wanted, limit):
         if len(newest_first) >= limit and entry["ts"] != newest_first[-1]["ts"]:
             has_more = True
             break

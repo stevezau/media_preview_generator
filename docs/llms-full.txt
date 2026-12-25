@@ -5981,7 +5981,7 @@ What an upgrade can redo ([After an upgrade, will files be redone?](https://medi
 | POST | `/api/system/notifications/reset-dismissed` | Clear all permanent dismissals. |
 | GET | `/api/system/whats-new` | Release notes since the version you last saw: `{has_new, entries}`. |
 | POST | `/api/system/whats-new/dismiss` | Mark the current version's notes as seen. |
-| GET | `/api/logs/history` | Saved log history: `?limit=` (default 500, max 2000), `?level=` (minimum level) and `?before=` (an ISO-8601 timestamp, to page back). |
+| GET | `/api/logs/history` | Saved log history: `?limit=` (default 500, max 2000), `?level=` (minimum level) and `?before=` (an ISO-8601 timestamp, to page back). Reads `app.log` and its rotated files; `has_more` says whether an older matching line exists. |
 
 ---
 

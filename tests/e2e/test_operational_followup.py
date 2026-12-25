@@ -149,6 +149,24 @@ def test_older_logs_failure_remains_visible_after_filtering(authed_page, app_url
     expect(authed_page.locator("#loadOlderBtn")).to_be_enabled()
 
 
+def test_an_empty_older_page_says_there_is_nothing_older(authed_page, app_url):
+    _logs(authed_page)
+
+    def history(route):
+        if "before=" in route.request.url:
+            _fulfill_json(route, {"lines": [], "has_more": True})
+        else:
+            line = {"ts": "2026-10-04 10:00:00.000", "msg": "Existing message"}
+            _fulfill_json(route, {"lines": [line], "has_more": True, "oldest_ts": line["ts"]})
+
+    authed_page.route("**/api/logs/history**", history)
+    authed_page.goto(app_url + "/logs")
+    expect(authed_page.locator("#logOldestNote")).to_be_hidden()
+    authed_page.locator("#loadOlderBtn").click()
+    expect(authed_page.locator("#loadOlderBtn")).to_be_hidden()
+    expect(authed_page.locator("#logOldestNote")).to_be_visible()
+
+
 def test_pending_resume_cannot_override_new_vendor_choice(wizard_page, app_url_wizard):
     _resume(wizard_page, "emby")
     pending = []

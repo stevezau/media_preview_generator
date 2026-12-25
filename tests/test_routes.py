@@ -4047,6 +4047,68 @@ class TestLogHistoryAPI:
         # 20 entries on disk and limit=5: has_more is what offers the "older logs" button.
         assert data["has_more"] is True, data
 
+    @staticmethod
+    def _entry(second, level="INFO"):
+        return {"ts": f"2026-03-22 09:10:{second:02d}.000", "level": level, "msg": f"line{second}"}
+
+    def _write_rotated(self, tmp_path):
+        """app.log plus two rotated files, the older one compressed: seconds 1-9, newest in app.log."""
+        import gzip as _gzip
+        import json as _json
+
+        live = str(tmp_path / "logs" / "app.log")
+        self._write_log(live, [self._entry(7), self._entry(8), self._entry(9)])
+        newer = str(tmp_path / "logs" / "app.2026-03-22_09-10-06_000000.log")
+        self._write_log(newer, [self._entry(4), self._entry(5, "ERROR"), self._entry(6)])
+        with _gzip.open(tmp_path / "logs" / "app.2026-03-22_09-10-03_000000.log.gz", "wt") as f:
+            for second in (1, 2, 3):
+                f.write(_json.dumps(self._entry(second, "ERROR" if second == 2 else "INFO")) + "\n")
+        return live
+
+    def _page_back(self, client, path, query):
+        pages, before = [], ""
+        with patch("media_preview_generator.web.routes.api_system.get_app_log_path", return_value=path):
+            while True:
+                data = client.get(
+                    "/api/logs/history", headers=_api_headers(), query_string={**query, "before": before}
+                ).get_json()
+                pages.append(([line["msg"] for line in data["lines"]], data["has_more"]))
+                if not data["has_more"]:
+                    return pages
+                before = data["oldest_ts"]
+
+    def test_log_history_pages_back_through_rotated_files(self, app, authed_client, tmp_path):
+        live = self._write_rotated(tmp_path)
+
+        assert self._page_back(authed_client, live, {"limit": 4}) == [
+            (["line6", "line7", "line8", "line9"], True),
+            (["line2", "line3", "line4", "line5"], True),
+            (["line1"], False),
+        ]
+
+    def test_log_history_finds_matching_lines_older_than_app_log(self, app, authed_client, tmp_path):
+        live = self._write_rotated(tmp_path)
+
+        assert self._page_back(authed_client, live, {"limit": 1, "level": "ERROR"}) == [
+            (["line5"], True),
+            (["line2"], False),
+        ]
+
+    def test_log_history_keeps_one_timestamp_together_in_a_rotated_file(self, app, authed_client, tmp_path):
+        import gzip as _gzip
+        import json as _json
+
+        live = str(tmp_path / "logs" / "app.log")
+        self._write_log(live, [self._entry(9)])
+        rows = [self._entry(1), *[{**self._entry(2), "msg": f"same{i}"} for i in range(3)]]
+        with _gzip.open(tmp_path / "logs" / "app.2026-03-22_09-10-03_000000.log.gz", "wt") as f:
+            f.writelines(_json.dumps(row) + "\n" for row in rows)
+
+        assert self._page_back(authed_client, live, {"limit": 2}) == [
+            (["same0", "same1", "same2", "line9"], True),
+            (["line1"], False),
+        ]
+
 
 # ---------------------------------------------------------------------------
 # Libraries API
