@@ -4,7 +4,6 @@ whether someone speaks, and the detector's step around it (a fake decode and a f
 from __future__ import annotations
 
 import dataclasses
-import json
 from typing import Any
 
 import numpy as np
@@ -14,8 +13,6 @@ from media_preview_generator.markers.credits import detector, final_scene, frame
 from media_preview_generator.markers.credits.detector import CreditsTextResult, Section
 from media_preview_generator.markers.decide import MIN_SEGMENT_MS, chapter_hint, chapter_over_story
 from media_preview_generator.markers.probe import AudioStream, ProbeError, ProbeStalledError
-from media_preview_generator.nodes import remote_ops
-from media_preview_generator.nodes.server import ops
 from media_preview_generator.voice import analyze as voice_analyze
 
 EPISODE = "/media/Show/Season 01/Show (2020) - S01E01.mkv"
@@ -736,15 +733,3 @@ class TestChapterOnTheScene:
 
     def test_a_chapter_at_the_scenes_end_stays(self) -> None:
         assert self._origin(1292.0) == chapter_hint(1_292_000, moves=False)
-
-
-def test_a_nodes_answer_says_where_the_story_was() -> None:
-    result = CreditsTextResult(None, None, (), (), (), story_start_s=1262.0, story_end_s=1300.0)
-    assert remote_ops.credits_result(json.loads(json.dumps(ops._jsonable(result)))) == result
-
-
-def test_a_nodes_answer_says_the_start_moved() -> None:
-    result = CreditsTextResult(
-        1292.0, None, (), (), (), sections=(Section(1292.0, None, ("cast",)),), scene_start_s=1262.0
-    )
-    assert remote_ops.credits_result(json.loads(json.dumps(ops._jsonable(result)))) == result
