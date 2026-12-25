@@ -285,7 +285,7 @@ _ROTATION_SIZE_MB_RANGE = (1, 100)  # the limits of the Rotation size box
 _KEPT_WHEN_UNCHANGED = ("job_history_days", "log_rotation_size")
 
 
-def _whole_number(value: object) -> int | None:
+def _whole_number(value: Any) -> int | None:
     """``value`` as a whole number; None for a boolean, a fraction, infinity or anything that isn't a number."""
     if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
         return None
@@ -507,7 +507,7 @@ def _merge_frame_reuse(stored: object, posted: object) -> tuple[dict | None, str
     merged = {**_FRAME_REUSE_DEFAULTS, **(stored if isinstance(stored, dict) else {}), **posted}
     if not isinstance(merged["enabled"], bool):
         return None, "frame_reuse enabled must be true or false"
-    block = {"enabled": merged["enabled"]}
+    block: dict[str, bool | int] = {"enabled": merged["enabled"]}
     for key, least in (("ttl_minutes", 1), ("max_cache_disk_mb", 64)):
         number = _whole_number(merged[key] or _FRAME_REUSE_DEFAULTS[key])
         if number is None:
