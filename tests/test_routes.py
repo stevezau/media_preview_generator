@@ -498,6 +498,25 @@ class TestTokenEndpoints:
 
         assert load_auth_config()["token"] == "supersecret-12345"
 
+    @pytest.mark.parametrize("token", [123456789012, ["newtoken123"]], ids=["number", "list"])
+    def test_set_custom_token_rejects_what_is_not_text(self, client, monkeypatch, token):
+        monkeypatch.setattr("media_preview_generator.web.auth.is_token_env_controlled", lambda: False)
+
+        resp = client.post("/api/token/set", headers=_api_headers(), json={"token": token, "confirm_token": token})
+
+        assert resp.status_code == 400
+        assert resp.get_json()["error"] == "Token must be text."
+
+    def test_set_custom_token_answers_no_more_of_a_short_token_than_the_logs_show(self, client, monkeypatch):
+        monkeypatch.setattr("media_preview_generator.web.auth.is_token_env_controlled", lambda: False)
+
+        resp = client.post(
+            "/api/token/set", headers=_api_headers(), json={"token": " nine-char ", "confirm_token": "nine-char"}
+        )
+
+        assert resp.status_code == 200, resp.get_json()
+        assert resp.get_json()["token"] == "****"
+
     def test_set_custom_token_rejects_mismatch(self, client, monkeypatch):
         # Keep WEB_AUTH_TOKEN in env (auth still works) but lie about
         # env-control so the endpoint reaches its real validation paths.

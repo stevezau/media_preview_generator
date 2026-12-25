@@ -19,6 +19,7 @@ from ..auth import (
     api_token_required,
     get_auth_method,
     is_authenticated,
+    mask_token,
     regenerate_token,
     start_signed_in_session,
     validate_token,
@@ -187,11 +188,15 @@ def api_set_token():
         return refused
 
     data = read_json_object()
-    new_token = str(data.get("token") or "").strip()
-    confirm_token = str(data.get("confirm_token") or "").strip()
+    new_token = data.get("token") or ""
+    confirm_token = data.get("confirm_token") or ""
 
     if not new_token:
         return jsonify({"success": False, "error": "Access token is required."}), 400
+    # Compared without the spaces around them, which the saved token loses. Anything but text is left as it is,
+    # for set_auth_token to refuse.
+    if isinstance(new_token, str) and isinstance(confirm_token, str):
+        new_token, confirm_token = new_token.strip(), confirm_token.strip()
     if new_token != confirm_token:
         return jsonify({"success": False, "error": "Access tokens do not match."}), 400
 
@@ -200,8 +205,7 @@ def api_set_token():
         return jsonify(result), 400
 
     session.clear()
-    masked = "****" + new_token[-4:] if len(new_token) > 4 else "****"
-    return jsonify({"success": True, "token": masked})
+    return jsonify({"success": True, "token": mask_token(new_token)})
 
 
 # ============================================================================
@@ -298,7 +302,7 @@ def _filter_jobs_by_query(
         for pair in scopes[job.id]:
             labels.extend((pair["server_name"], pair["library_name"]))
         labels.append(server_names.get(job.server_id, ""))
-        labels.extend(cfg.get(key, "") for key in ("source", "webhook_source", "title"))
+        labels.extend(cfg.get(key, "") for key in ("source", "title"))
         for pair in cfg.get("libraries") or []:
             if isinstance(pair, dict):
                 labels.append(server_names.get(str(pair.get("server_id") or ""), ""))
@@ -1301,6 +1305,7 @@ def fire_webhook_now(job_id):
         404 when the Job exists but has no live pending batch (already
             fired, never had one, or container restart cleared the
             in-memory dict — the user just needs to refresh).
+        500 when the batch's job couldn't be started; the job is then failed and its log says why.
     """
     from ..webhooks import _fire_pending_batch_now, find_pending_batch_key_for_job
 
@@ -1324,12 +1329,15 @@ def fire_webhook_now(job_id):
             404,
         )
 
-    if not _fire_pending_batch_now(debounce_key, job_id=job_id):
+    started = _fire_pending_batch_now(debounce_key, job_id=job_id)
+    if started is None:
         # Race: another caller fired between the lookup and the
         # cancel. Return 404 so the frontend re-fetches.
         return jsonify({"error": "Batch already fired"}), 404
+    if not started:
+        return api_error("Couldn't start the job. Its log on the Dashboard says why.", 500)
 
-    job_manager.add_log(job_id, "INFO - Webhook batch started by you (Fire now)")
+    job_manager.add_log(job_id, "INFO - Webhook batch started by you (Start now)")
     return jsonify({"fired": True, "job_id": job_id, "debounce_key": debounce_key}), 202
 
 
