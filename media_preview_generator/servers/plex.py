@@ -437,6 +437,17 @@ class PlexServer(MediaServer):
         path = f"/library/sections/{quote(str(library_id), safe='')}/prefs"
         return self._write_prefs(partial(self._put_through_plexapi, path, prefs), action)
 
+    def server_prefs(self) -> dict[str, Any]:
+        """Plex's server-wide preferences by id, read fresh.
+
+        Raises:
+            requests.RequestException: Plex couldn't be reached, or refused.
+            ValueError: Plex's answer wasn't JSON.
+        """
+        from .plex_scheduled_jobs import prefs_by_id
+
+        return prefs_by_id(self._fetch_prefs())
+
     def test_connection(self) -> ConnectionResult:
         """Probe the Plex server identity via ``GET /``.
 
@@ -760,28 +771,20 @@ class PlexServer(MediaServer):
         per mis-set preference. Server-wide flags get
         ``library_id=None`` / ``library_name=""`` — the UI groups
         these as "Server settings" rather than under any one library.
+
+        Raises:
+            requests.RequestException: The preferences couldn't be read (an empty list means all is well).
+            ValueError: Plex's answer wasn't JSON.
         """
         if not self._has_credentials():
             return []
 
-        try:
-            settings = self._fetch_prefs()
-        except Exception as exc:
-            logger.warning(
-                "Could not load Plex preferences for health check on {!r}: {}. "
-                "Setup Health will report 'unavailable' until Plex is reachable.",
-                self.name,
-                exc,
-            )
-            return []
-
-        # Index settings by id for cheap lookups.
-        current_by_id = {str(s.get("id") or ""): s.get("value") for s in settings if isinstance(s, dict)}
+        current_by_id = self.server_prefs()
 
         issues: list[HealthCheckIssue] = []
         for pref_id, label, recommended, severity, rationale in self._PLEX_RECOMMENDED_PREFS:
             current = current_by_id.get(pref_id)
-            if current == recommended:
+            if _pref_bool(current) is recommended:
                 continue
             issues.append(
                 HealthCheckIssue(
@@ -816,11 +819,9 @@ class PlexServer(MediaServer):
         # way; this saves the user a confusing "applied 3" message when
         # in reality only 1 actually changed).
         try:
-            settings = self._fetch_prefs()
+            current_by_id = self.server_prefs()
         except Exception as exc:
             return {"_global": f"failed to fetch preferences: {redact_secrets(str(exc))}"}
-
-        current_by_id = {str(s.get("id") or ""): s.get("value") for s in settings if isinstance(s, dict)}
 
         target_flags = set(flags) if flags is not None else None
         results: dict[str, str] = {}
@@ -828,7 +829,7 @@ class PlexServer(MediaServer):
         for pref_id, _label, recommended, _sev, _rationale in self._PLEX_RECOMMENDED_PREFS:
             if target_flags is not None and pref_id not in target_flags:
                 continue
-            if current_by_id.get(pref_id) == recommended:
+            if _pref_bool(current_by_id.get(pref_id)) is recommended:
                 continue
             # Plex's bool prefs accept "true"/"false" strings on the
             # query string. Ints go as their string form. The API
@@ -916,8 +917,7 @@ class PlexServer(MediaServer):
         """
         meta = self._PLEX_FLAG_METADATA.get(flag, {})
         actions: dict[str, Any] = {}
-        # Plex prefs return bool values; normalise for comparison.
-        current_bool = bool(current) if not isinstance(current, str) else current.lower() == "true"
+        current_bool = _pref_bool(current) is True
         if not current_bool:
             actions["enable"] = {
                 "action": "apply_flag",
@@ -987,6 +987,27 @@ class PlexServer(MediaServer):
         except Exception as exc:
             logger.debug("Plex job settings probe failed for {!r}: {}", self.name, exc)
             return None
+
+    @staticmethod
+    def _unread_settings_check(reason: str) -> dict[str, Any]:
+        """The one Library settings row when Plex's server-wide settings couldn't be read."""
+        return {
+            "id": "library_settings_read",
+            "label": "Couldn't read this server's settings",
+            "docs_anchor": "library-settings",
+            "tooltip": "This app couldn't read Plex's server-wide settings",
+            "explanation": (
+                "<p>This app reads Plex's library scan settings to check that new files are picked up. Check the "
+                "reason below, then click Check again.</p>"
+            ),
+            "ok": False,
+            "severity": "recommended",
+            "current": "unknown",
+            "recommended": None,
+            "actions": {},
+            "reason": f"Couldn't read this server's settings: {reason}",
+            "meta": {},
+        }
 
     def previews_readiness(self) -> dict[str, Any]:
         """Unified readiness payload for the Previews readiness card.
@@ -1090,12 +1111,15 @@ class PlexServer(MediaServer):
         library_severity = "info"
 
         current_by_id: dict[str, Any] = {}
-        if self._has_credentials():
+        prefs_error: str | None = None
+        if not self._has_credentials():
+            prefs_error = "Enter the Plex URL and token."
+        else:
             try:
-                settings = self._fetch_prefs()
-                current_by_id = {str(s.get("id") or ""): s.get("value") for s in settings if isinstance(s, dict)}
+                current_by_id = self.server_prefs()
             except Exception as exc:
-                logger.debug("Plex prefs probe failed for {!r}: {}", self.name, exc)
+                prefs_error = redact_secrets(str(exc))
+                logger.debug("Plex prefs probe failed for {!r}: {}", self.name, prefs_error)
 
         from .chapter_readiness import chapter_readiness_section
 
@@ -1122,9 +1146,16 @@ class PlexServer(MediaServer):
             if library_severity != "critical":
                 library_severity = "recommended"
 
-        for pref_id, label, recommended, severity, rationale in self._PLEX_RECOMMENDED_PREFS:
+        if prefs_error is not None:
+            # Nothing was read, so no setting is called right or wrong.
+            library_checks.append(self._unread_settings_check(prefs_error))
+            library_section_ok = False
+            library_severity = "recommended"
+        for pref_id, label, recommended, severity, rationale in (
+            self._PLEX_RECOMMENDED_PREFS if prefs_error is None else ()
+        ):
             current = current_by_id.get(pref_id)
-            row_ok = current == recommended
+            row_ok = _pref_bool(current) is recommended
             if not row_ok:
                 library_section_ok = False
                 if severity == "critical":
@@ -2514,23 +2545,12 @@ class PlexServer(MediaServer):
 
     def get_marker_detection_prefs(self) -> dict[str, str | None]:
         """Plex's own intro/credits detection prefs, read fresh (Plex hides them on servers without Plex Pass)."""
-        from plexapi.exceptions import NotFound
-        from plexapi.settings import Settings
-
-        out: dict[str, str | None] = {"intro": None, "credits": None}
         try:
-            conn = self._connect()
-            # A new Settings object: plexapi caches server.settings for the connection's lifetime.
-            settings = Settings(conn, conn.query(Settings.key))
+            prefs = self.server_prefs()
         except Exception as exc:
             logger.debug("Plex marker prefs unavailable for {}: {}", self.name, exc)
-            return out
-        for key, pref in SERVER_MARKER_DETECTION_PREFS.items():
-            try:
-                out[key] = str(settings.get(pref).value)
-            except NotFound:
-                out[key] = None
-        return out
+            prefs = {}
+        return {key: str(prefs[pref]) if pref in prefs else None for key, pref in SERVER_MARKER_DETECTION_PREFS.items()}
 
     def get_library_marker_detection(self, library_ids: Collection[str]) -> dict[str, dict[str, Any]] | None:
         """Each library's own intro/credits detection switch (Edit library → Advanced), read fresh.

@@ -1168,10 +1168,23 @@ class TestPlexSettingsHealth:
             "ScheduledLibraryUpdatesEnabled",
         }
 
-    def test_empty_on_request_failure(self, plex_wrapper):
-        # Plex unreachable → empty list (UI renders "unavailable", not "all good").
-        with patch("media_preview_generator.servers.plex.requests.get", side_effect=RuntimeError("offline")):
-            assert plex_wrapper.check_settings_health() == []
+    def test_a_failed_read_raises_instead_of_answering_all_good(self, plex_wrapper):
+        with patch(
+            "media_preview_generator.servers.plex.requests.get", side_effect=requests.ConnectionError("offline")
+        ):
+            with pytest.raises(requests.ConnectionError):
+                plex_wrapper.check_settings_health()
+
+    def test_text_values_count_as_the_booleans_they_spell(self, plex_wrapper):
+        with patch("media_preview_generator.servers.plex.requests.get") as get:
+            get.return_value = self._prefs_response(
+                FSEventLibraryUpdatesEnabled="1",
+                FSEventLibraryPartialScanEnabled="true",
+                ScheduledLibraryUpdatesEnabled="0",
+            )
+            issues = plex_wrapper.check_settings_health()
+
+        assert [i.flag for i in issues] == ["ScheduledLibraryUpdatesEnabled"]
 
 
 class TestPlexApplyRecommended:
@@ -1448,6 +1461,26 @@ class TestPlexPreviewsReadiness:
             else:
                 vs.return_value = self._NO_EXTRACTION if extraction is None else extraction
             return plex_wrapper.previews_readiness()
+
+    def test_unreadable_settings_give_one_row_and_no_verdicts(self, plex_wrapper, tmp_path):
+        plex_wrapper._config.plex_config_folder = str(tmp_path)
+        failure = requests.ConnectionError("no route to http://bob:hunter2@plex")
+
+        with (
+            patch.object(PlexServer, "test_connection", return_value=ConnectionResult(ok=True, message="Connected")),
+            patch("media_preview_generator.servers.plex.requests.get", side_effect=failure),
+            patch.object(PlexServer, "get_vendor_extraction_status", return_value=self._NO_EXTRACTION),
+        ):
+            payload = plex_wrapper.previews_readiness()
+
+        section = next(s for s in payload["sections"] if s["id"] == "library_settings")
+        assert section["ok"] is False
+        assert section["severity"] == "recommended"
+        [row] = section["checks"]
+        assert row["id"] == "library_settings_read"
+        assert row["reason"].startswith("Couldn't read this server's settings: no route to")
+        assert "hunter2" not in row["reason"]
+        assert row["actions"] == {}
 
     def test_library_name_is_html_escaped_in_confirm_bodies(self, plex_wrapper, tmp_path):
         """The frontend renders confirm.body with innerHTML, so a hostile library name must not pass through raw."""
@@ -2179,30 +2212,26 @@ class TestPlexMarkerHelpers:
 
     @staticmethod
     def _prefs(**values):
-        import xml.etree.ElementTree as ET
-
-        settings = "".join(f'<Setting id="{k}" type="text" default="asap" value="{v}"/>' for k, v in values.items())
-        return ET.fromstring(f"<MediaContainer>{settings}</MediaContainer>")
+        return [{"id": key, "value": value} for key, value in values.items()]
 
     def test_marker_detection_prefs_are_read_fresh(self, plex_server_under_test):
-        conn = plex_server_under_test._connect.return_value
-        conn.query.side_effect = [
+        reads = [
             self._prefs(GenerateIntroMarkerBehavior="asap", GenerateCreditsMarkerBehavior="never"),
             self._prefs(GenerateIntroMarkerBehavior="never", GenerateCreditsMarkerBehavior="scheduled"),
         ]
-        assert plex_server_under_test.get_marker_detection_prefs() == {"intro": "asap", "credits": "never"}
-        assert plex_server_under_test.get_marker_detection_prefs() == {"intro": "never", "credits": "scheduled"}
-        assert [c.args[0] for c in conn.query.call_args_list] == ["/:/prefs", "/:/prefs"]
+        with patch.object(plex_server_under_test, "_fetch_prefs", side_effect=reads):
+            assert plex_server_under_test.get_marker_detection_prefs() == {"intro": "asap", "credits": "never"}
+            assert plex_server_under_test.get_marker_detection_prefs() == {"intro": "never", "credits": "scheduled"}
 
     def test_marker_detection_prefs_hidden_pref_is_none(self, plex_server_under_test):
         # Plex hides these prefs on servers without Plex Pass, so a missing one reads as None.
-        conn = plex_server_under_test._connect.return_value
-        conn.query.return_value = self._prefs(GenerateIntroMarkerBehavior="asap")
-        assert plex_server_under_test.get_marker_detection_prefs() == {"intro": "asap", "credits": None}
+        read = self._prefs(GenerateIntroMarkerBehavior="asap")
+        with patch.object(plex_server_under_test, "_fetch_prefs", return_value=read):
+            assert plex_server_under_test.get_marker_detection_prefs() == {"intro": "asap", "credits": None}
 
     def test_marker_detection_prefs_unreachable(self, plex_server_under_test):
-        plex_server_under_test._connect.side_effect = RuntimeError("down")
-        assert plex_server_under_test.get_marker_detection_prefs() == {"intro": None, "credits": None}
+        with patch.object(plex_server_under_test, "_fetch_prefs", side_effect=requests.ConnectionError("down")):
+            assert plex_server_under_test.get_marker_detection_prefs() == {"intro": None, "credits": None}
 
     @staticmethod
     def _section(key: str, section_type: str, settings: dict | Exception | None = None):

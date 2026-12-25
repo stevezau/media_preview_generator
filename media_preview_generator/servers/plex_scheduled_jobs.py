@@ -68,6 +68,11 @@ _cache: dict[str, tuple[float, PlexJobSettings]] = {}
 _cache_lock = threading.Lock()
 
 
+def prefs_by_id(entries: list[Any]) -> dict[str, Any]:
+    """The entries of ``GET /:/prefs`` as ``{pref id: value}``."""
+    return {str(entry.get("id") or ""): entry.get("value") for entry in entries if isinstance(entry, dict)}
+
+
 def _hour(value: Any) -> int | None:
     try:
         hour = int(value)
@@ -161,8 +166,7 @@ def read_settings(server: PlexServer, *, fresh: bool = False) -> PlexJobSettings
         if cached is not None:
             return cached
     try:
-        prefs = {str(p.get("id") or ""): p.get("value") for p in server._fetch_prefs() if isinstance(p, dict)}
-        settings = _settings_from_prefs(prefs, read_library_prefs(server))
+        settings = _settings_from_prefs(prefs_by_id(server._fetch_prefs()), read_library_prefs(server))
     except Exception as exc:
         logger.debug("Plex job settings unavailable for {}: {}", server.name, exc)
         return None
@@ -348,9 +352,8 @@ def wanted_prefs(server: PlexServer, config: ServerConfig) -> dict[str, str]:
     """
     if chapter_thumbnails_on(config):
         return {}
-    prefs = {str(p.get("id") or ""): p.get("value") for p in server._fetch_prefs() if isinstance(p, dict)}
     check = readiness_check(
-        prefs,
+        prefs_by_id(server._fetch_prefs()),
         read_library_prefs(server),
         [lib.id for lib in config.libraries if lib.enabled],
         app_jobs(config),
