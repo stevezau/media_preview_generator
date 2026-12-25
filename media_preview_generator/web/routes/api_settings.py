@@ -282,6 +282,9 @@ _INT_SETTING_RANGES = {
     "config_backup_max_age_days": (0, 365),
 }
 
+# What logging is built with when a value has never been saved.
+_LOG_DEFAULTS = {"log_level": "INFO", "log_rotation_size": "10 MB", "log_retention_count": 5}
+
 _ROTATION_SIZE_RE = re.compile(r"\s*([0-9]+)\s*MB\s*", re.IGNORECASE)
 _ROTATION_SIZE_MB_RANGE = (1, 100)  # the limits of the Rotation size box
 
@@ -756,7 +759,9 @@ def _reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
     return reregistered
 
 
-def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str]) -> dict:
+def _apply_post_save_hooks(
+    settings, updates: dict, incoming_field_keys: set[str], *, log_settings_changed: bool = False
+) -> dict:
     """Run side-effects that fire after settings.update() persists the change.
 
     Hooks (in apply order):
@@ -823,15 +828,11 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
         if reregistered:
             response_fields["plex_webhooks_reregistered"] = reregistered
 
-    log_fields = {"log_level", "log_rotation_size", "log_retention_count"}
-    if log_fields & updates.keys():
+    if log_settings_changed:
         from ...logging_config import setup_logging
 
-        setup_logging(
-            log_level=settings.get("log_level", "INFO"),
-            rotation=settings.get("log_rotation_size", "10 MB"),
-            retention=settings.get("log_retention_count", 5),
-        )
+        level, rotation, retention = (settings.get(key, default) for key, default in _LOG_DEFAULTS.items())
+        setup_logging(log_level=level, rotation=rotation, retention=retention)
 
     # Propagate thumbnail_interval into every server's output.frame_interval.
     if "thumbnail_interval" in updates:
@@ -992,10 +993,16 @@ def save_settings():
                 updates = _translate_legacy_worker_updates(settings, updates)
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
+            # The page posts the log fields on every autosave, and only the values before the save can tell.
+            log_settings_changed = any(
+                key in updates and updates[key] != settings.get(key, default) for key, default in _LOG_DEFAULTS.items()
+            )
             settings.update(updates)
     if updates:
         logger.info("Settings updated: {}", list(updates.keys()))
-        result.update(_apply_post_save_hooks(settings, updates, incoming_field_keys))
+        result.update(
+            _apply_post_save_hooks(settings, updates, incoming_field_keys, log_settings_changed=log_settings_changed)
+        )
     return jsonify(result)
 
 

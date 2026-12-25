@@ -3206,7 +3206,7 @@ to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan pr
 
 ### Debug logging
 
-For a persistent problem, open **Settings → Logging**, set **Log level** to `DEBUG` and click **Apply now**. You can
+For a persistent problem, open **Settings → Logging**, set **Log level** to `DEBUG`. It applies at once. You can
 also set `LOG_LEVEL=DEBUG` as an environment variable (it is read once, on first start).
 
 ---

@@ -2226,6 +2226,18 @@ class TestSettingsAPI:
         assert body["log_retention_count"] == 4
 
     @patch("media_preview_generator.logging_config.setup_logging")
+    def test_logging_is_rebuilt_only_when_a_log_value_changes(self, mock_setup_logging, client):
+        """The Settings page posts the log fields on every autosave."""
+        same = {"log_level": "INFO", "log_rotation_size": "10 MB", "log_retention_count": 5}
+
+        assert client.post("/api/settings", headers=_api_headers(), json=same).status_code == 200
+        mock_setup_logging.assert_not_called()
+
+        changed = {**same, "log_retention_count": 7}
+        assert client.post("/api/settings", headers=_api_headers(), json=changed).status_code == 200
+        mock_setup_logging.assert_called_once_with(log_level="INFO", rotation="10 MB", retention=7)
+
+    @patch("media_preview_generator.logging_config.setup_logging")
     def test_update_log_level(self, mock_setup_logging, client):
         """PUT /api/settings/log-level saves the level and applies it with the saved rotation and retention."""
         from media_preview_generator.web.settings_manager import get_settings_manager
