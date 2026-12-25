@@ -750,6 +750,30 @@ class _FakeJellyfin:
             yield self
 
 
+def _one_sheet(_video, output_folder, *_args, **_kwargs):
+    Image.new("RGB", (320, 240)).save(Path(output_folder) / "00000.jpg")
+    return generate_images_result(1)
+
+
+def _jellyfins(folders: list[str], *ids: str, path_mappings: list[dict] | None = None) -> ServerRegistry:
+    return ServerRegistry.from_settings(
+        [
+            {
+                "id": server_id,
+                "type": "jellyfin",
+                "name": server_id,
+                "enabled": True,
+                "url": "http://jelly:8096" if len(ids) == 1 else f"http://{server_id}:8096",
+                "auth": {"method": "api_key", "api_key": "k"},
+                "libraries": [{"id": "1", "name": "Movies", "remote_paths": folders, "enabled": True}],
+                "path_mappings": path_mappings or [],
+                "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
+            }
+            for server_id in ids
+        ]
+    )
+
+
 class TestWaitingForJellyfinToRegister:
     """A new preview is added to Jellyfin by whichever attempt first reaches it, and waits until then."""
 
@@ -757,31 +781,14 @@ class TestWaitingForJellyfinToRegister:
     def library(self, tmp_path, mock_config, monkeypatch):
         """One registry and config for a job's attempts; ``run(name)`` processes a file of it."""
 
-        def one_sheet(_video, output_folder, *_args, **_kwargs):
-            Image.new("RGB", (320, 240)).save(Path(output_folder) / "00000.jpg")
-            return generate_images_result(1)
-
-        monkeypatch.setattr(ms, "generate_images", one_sheet)
-        registry = ServerRegistry.from_settings(
-            [
-                {
-                    "id": "jelly-1",
-                    "type": "jellyfin",
-                    "name": "JellyTest",
-                    "enabled": True,
-                    "url": "http://jelly:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "libraries": [{"id": "1", "name": "Movies", "remote_paths": [str(tmp_path)], "enabled": True}],
-                    "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10},
-                }
-            ]
-        )
+        monkeypatch.setattr(ms, "generate_images", _one_sheet)
+        registry = _jellyfins([str(tmp_path)], "jelly-1")
 
         def run(name: str, *, waiting: bool = False, **kwargs):
             path = tmp_path / f"{name}.mkv"
             if not path.exists():
                 path.write_bytes(name.encode())
-            mock_config.awaiting_registration = frozenset({str(path)}) if waiting else frozenset()
+            mock_config.retry_owed = {str(path): {"jelly-1": "published_pending_registration"}} if waiting else {}
             result = ms.process_canonical_path(str(path), registry, mock_config, **kwargs)
             (row,) = result.publishers
             return row
@@ -810,19 +817,6 @@ class TestWaitingForJellyfinToRegister:
         assert third.status is PublisherStatus.SKIPPED_OUTPUT_EXISTS
         assert jellyfin.registered == ["id-a"]
 
-    def test_a_scan_of_current_files_with_jellyfin_down_asks_once_and_doesnt_wait(self, library):
-        jellyfin = _FakeJellyfin()
-        with jellyfin.answering():
-            library("a")
-            library("b")
-            jellyfin.state = "down"
-            library.server.forget_silence()
-            jellyfin.sent.clear()
-            rows = [library("a"), library("b")]
-
-        assert [row.status for row in rows] == [PublisherStatus.SKIPPED_OUTPUT_EXISTS] * 2
-        assert len(jellyfin.sent) == 1
-
     def test_a_deletion_notice_that_times_out_doesnt_lose_the_registration(self, library, tmp_path):
         jellyfin = _FakeJellyfin()
         jellyfin.slow.add("/Library/Media/Updated")
@@ -847,3 +841,52 @@ class TestWaitingForJellyfinToRegister:
 
         assert row.status in {PublisherStatus.PUBLISHED, PublisherStatus.SKIPPED_OUTPUT_EXISTS}
         assert jellyfin.registered == ["id-b"]
+
+    def test_a_waiting_file_found_on_another_disk_keeps_waiting(self, mock_config, tmp_path, monkeypatch):
+        monkeypatch.setattr(ms, "generate_images", _one_sheet)
+        old, new = tmp_path / "disk1", tmp_path / "disk2"
+        old.mkdir()
+        new.mkdir()
+        (new / "a.mkv").write_bytes(b"a")
+        maps = [{"remote_prefix": "/data", "local_prefix": str(disk)} for disk in (old, new)]
+        registry = _jellyfins(["/data"], "jelly-1", path_mappings=maps)
+        listed = str(old / "a.mkv")
+        jellyfin = _FakeJellyfin()
+        jellyfin.state = "down"
+
+        with jellyfin.answering():
+            ms.process_canonical_path(listed, registry, mock_config)
+            registry.get("jelly-1").forget_silence()
+            mock_config.retry_owed = {listed: {"jelly-1": "published_pending_registration"}}
+            retry = ms.process_canonical_path(listed, registry, mock_config)
+
+        assert [row.status for row in retry.publishers] == [PublisherStatus.PUBLISHED_PENDING_REGISTRATION]
+
+    def test_a_server_that_already_has_the_preview_registered_doesnt_start_waiting(
+        self, mock_config, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(ms, "generate_images", _one_sheet)
+        path = tmp_path / "a.mkv"
+        path.write_bytes(b"a")
+        registry = _jellyfins([str(tmp_path)], "jelly-a", "jelly-b")
+        down: set[str] = set()
+        jellyfin = _FakeJellyfin()
+
+        def request(server, method, url, **kwargs):
+            if server.id in down:
+                raise requests.ConnectionError("refused")
+            return jellyfin.request(method, url, **kwargs)
+
+        with patch.object(JellyfinServer, "_request", autospec=True, side_effect=request):
+            down.add("jelly-a")
+            ms.process_canonical_path(str(path), registry, mock_config)
+            down.clear()
+            down.add("jelly-b")
+            registry.get("jelly-a").forget_silence()
+            mock_config.retry_owed = {str(path): {"jelly-a": "published_pending_registration"}}
+            retry = ms.process_canonical_path(str(path), registry, mock_config)
+
+        assert {row.server_id: row.status for row in retry.publishers} == {
+            "jelly-a": PublisherStatus.SKIPPED_OUTPUT_EXISTS,
+            "jelly-b": PublisherStatus.SKIPPED_OUTPUT_EXISTS,
+        }

@@ -44,7 +44,6 @@ from ..jobs import (
     is_live_retry_chain,
     parse_priority,
 )
-from ..scheduler import asks_to_regenerate
 
 _recently_added_creation_lock = threading.RLock()
 
@@ -249,17 +248,17 @@ def _apply_job_config(config, job, config_overrides: dict | None, settings) -> N
             config.redo_previews_since = _previews_since_epoch() if "previews" in config.redo_older else None
         elif key == "webhook_paths":
             config.webhook_paths = [str(path).strip() for path in value if str(path).strip()]
-        elif key == "regenerated_paths":
-            if isinstance(value, list | tuple):
-                config.regenerated_paths = frozenset(str(path) for path in value if path) or None
-        elif key == "awaiting_registration":
-            if isinstance(value, list | tuple):
-                config.awaiting_registration = frozenset(str(path) for path in value if path)
-        elif key == "regenerate_only_on":
+        elif key == "retry_owed":
             if isinstance(value, dict):
-                config.regenerate_only_on = {
-                    str(path): frozenset(str(server_id) for server_id in ids) for path, ids in value.items() if ids
-                } or None
+                config.retry_owed = {
+                    str(path): {str(server_id): str(status) for server_id, status in owed.items()}
+                    for path, owed in value.items()
+                    if isinstance(owed, dict)
+                }
+        elif key == "regenerated_paths":
+            # A retry queued by an earlier version: the files it had already regenerated.
+            if isinstance(value, list | tuple):
+                config.retry_owed = {str(path): {} for path in value if path}
         elif key == "webhook_deleted_paths":
             # Radarr/Sonarr deletedFiles[] from upgrade events.
             # Forwarded to process_canonical_path so cleanup +
@@ -1691,8 +1690,8 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                     # All three go through one job-level retry, so a dispatch stays one row however many files wait.
                     not_found_on_disk: list[str] = []
                     pending_registration_paths: list[str] = []
-                    # Of those, the files whose preview a server has saved and not registered.
-                    unregistered_paths: list[str] = []
+                    # Per file with a result from any server, the servers that aren't finished with it.
+                    owed_by_path: dict[str, dict[str, str]] = {}
 
                     # Chapters distinguish the attempt's outcome from retry eligibility. Older publisher rows
                     # retain their status-based policy through the same helper used by the attempts API.
@@ -1725,23 +1724,20 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                     chain_successes = 0
                     chain_failed = 0
                     chain_partly = 0
-                    # Per partly failed file, the servers it failed on.
-                    failed_servers: dict[str, list[str]] = {}
-                    # Files that got their output on every server they have.
-                    done_paths: list[str] = []
                     for fr in job_manager.get_file_results(_retry_scan_target, dedup_by_path=True):
                         file_path = fr.get("file")
                         if not file_path:
                             continue
                         if fr.get("outcome") == "partly_failed":
                             chain_partly += 1
-                            failed_servers[file_path] = [
-                                s["id"] for s in fr.get("servers") or [] if s.get("status") == "failed" and s.get("id")
-                            ]
+                        if servers := fr.get("servers"):
+                            owed_by_path[file_path] = {
+                                s["id"]: s["status"]
+                                for s in servers
+                                if s.get("id") and (publisher_needs_retry(s) or s.get("status") == "failed")
+                            }
                         if fr.get("outcome") in SUCCESS_OUTCOME_KEYS:
                             chain_successes += 1
-                            if fr.get("outcome") != "partly_failed":
-                                done_paths.append(file_path)
                         elif fr.get("outcome") == "failed":
                             chain_failed += 1
                         if fr.get("outcome") == "skipped_file_not_found":
@@ -1751,8 +1747,6 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                             pending_servers = [s for s in servers if publisher_needs_retry(s)]
                             if pending_servers:
                                 pending_registration_paths.append(file_path)
-                                if any(s.get("status") == "published_pending_registration" for s in pending_servers):
-                                    unregistered_paths.append(file_path)
                                 for _server in pending_servers:
                                     _name = _server.get("name") or "?"
                                     pending_by_server[_name] = pending_by_server.get(_name, 0) + 1
@@ -1794,14 +1788,6 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                         if pp not in retry_paths and input_by_canonical.get(pp, pp) not in retry_paths
                     ]
                     retry_paths.extend(waiting_only)
-                    # A Regenerate job's retry regenerates only what never got output this run. A file that only waits
-                    # on a server or on chapters was already regenerated, so its retry checks it normally; a partly
-                    # failed one is regenerated on the servers it failed on.
-                    regenerate_only_on = {
-                        path: ids
-                        for path, ids in failed_servers.items()
-                        if ids and input_by_canonical.get(path, path) in failed_paths
-                    }
 
                     def _spawn_retry_job(paths, attempt, retry_reason=None):
                         """Create and start a retry job for unresolved webhook paths.
@@ -1886,21 +1872,19 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                         }
                         if current_job and (current_job.config or {}).get("source"):
                             retry_async_config["source"] = current_job.config["source"]
-                        # What the job asked for: a Regenerate job's retry regenerates too (bar the files it already
+                        # What the job asked for: a Regenerate job's retry regenerates too (bar what it already
                         # regenerated), and an upgrade's retry still removes the replaced release's previews.
                         for key in ("force_generate", "regenerate_thumbnails", "webhook_deleted_paths", "redo_older"):
                             if job_config.get(key):
                                 retry_async_config[key] = job_config[key]
-                        if unregistered_paths:
-                            retry_async_config["awaiting_registration"] = unregistered_paths
-                        if asks_to_regenerate(retry_async_config):
-                            # A sent path can stand for several files (each server's folder for it): the ones that are
-                            # done are checked, not made again.
-                            done = [path for path in done_paths if input_by_canonical.get(path, path) in paths]
-                            if waiting_only or done:
-                                retry_async_config["regenerated_paths"] = list(dict.fromkeys([*waiting_only, *done]))
-                            if regenerate_only_on:
-                                retry_async_config["regenerate_only_on"] = regenerate_only_on
+                        # A sent path can stand for several files (each server's folder for it): each is listed here.
+                        owed = {
+                            path: servers
+                            for path, servers in owed_by_path.items()
+                            if path in paths or input_by_canonical.get(path, path) in paths
+                        }
+                        if owed:
+                            retry_async_config["retry_owed"] = owed
                         # Thread server_id through so the retry's worker
                         # builds Config from the right per-server view.
                         # CRITICAL: only inherit the publish-pin when the

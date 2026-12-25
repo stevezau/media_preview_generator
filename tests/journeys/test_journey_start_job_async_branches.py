@@ -764,11 +764,11 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
             {"server_id": "emby-1", "library_id": "e1"},
         ]
         run_calls: list[str] = []
-        awaiting: list[frozenset] = []
+        owed: list[dict] = []
 
         def fake_run_processing(config, selected_gpus, **kwargs):
             run_calls.append(kwargs.get("job_id"))
-            awaiting.append(config.awaiting_registration)
+            owed.append(config.retry_owed)
             jm = get_job_manager()
             target = (jm.get_job(kwargs.get("job_id")).config or {}).get("parent_job_id") or kwargs.get("job_id")
             status = "published_pending_registration" if len(run_calls) == 1 else "published"
@@ -812,7 +812,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
         assert retry_config.get("libraries") == pairs
         assert "server_id" not in retry_config
         # The retry is told which of its files still have a preview to register.
-        assert awaiting == [frozenset(), frozenset({"/data/tv/Show S01E01.mkv"})]
+        assert owed == [{}, {"/data/tv/Show S01E01.mkv": {"emby-1": "published_pending_registration"}}]
 
     def test_a_regenerate_retry_leaves_the_form_of_the_file_that_succeeded(self, app, tmp_path):
         """One sent path, two servers that see it under different folders: only the server that failed is redone."""
@@ -853,7 +853,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                 },
             )
 
-        assert regenerate == [{on_plex: True, on_emby: True}, {on_plex: False, on_emby: True}]
+        assert regenerate == [{on_plex: True, on_emby: True}, {on_plex: False, on_emby: frozenset({"emby-1"})}]
 
     def test_only_success_status_does_not_trigger_retry(self, app, tmp_path):
         """Negative case: a row whose publishers all reported
@@ -2491,7 +2491,77 @@ def test_a_partly_failed_files_retry_names_it_once_and_regenerates_only_the_fail
 
     assert len(runs) == 2
     assert runs[1].webhook_paths == [sent]
-    expected = {local: frozenset({"emby-1"})} if asked else None
-    assert runs[1].regenerate_only_on == expected
+    assert runs[1].retry_owed == {local: {"emby-1": "failed", "jelly-1": "published_pending_registration"}}
+    assert _regenerates_on_retry(runs[1], local) == (frozenset({"emby-1"}) if asked else False)
     assert jm.get_job(job.id).status is JobStatus.COMPLETED
     assert [row["outcome"] for row in jm.get_file_results(job.id)] == ["generated"]
+
+
+def _regenerates_on_retry(config, path: str):
+    from media_preview_generator.jobs.worker import resolve_per_item_regenerate
+    from media_preview_generator.processing.types import ProcessableItem
+
+    return resolve_per_item_regenerate(config, ProcessableItem(canonical_path=path, server_id=""))
+
+
+@pytest.mark.parametrize("missed", ["skipped_not_in_library", "skipped_not_indexed"])
+@pytest.mark.parametrize("outcome", ["generated", "partly_failed"])
+def test_a_regenerate_retry_makes_the_preview_of_a_server_that_got_none(app, missed, outcome):
+    path = "/data/tv/a.mkv"
+    statuses = {"plex-1": "published", "jelly-1": missed}
+    if outcome == "partly_failed":
+        statuses["emby-1"] = "failed"
+    rows = [
+        {"server_id": sid, "server_name": sid, "server_type": "emby", "status": status, "message": ""}
+        for sid, status in statuses.items()
+    ]
+    runs: list = []
+
+    def fake_run_processing(config, selected_gpus, **kwargs):
+        runs.append(config)
+        jm = get_job_manager()
+        head = _chain_head_id(jm, kwargs["job_id"])
+        first = len(runs) == 1
+        done = rows if first else [{**row, "status": "published"} for row in rows]
+        jm.record_file_result(head, path, outcome if first else "generated", "", "[GPU 0]", servers=done)
+        resolution = _all_resolved(1)
+        if first and outcome == "partly_failed":
+            resolution["failed_paths"] = [path]
+        return {"outcome": {"generated": 1}, "webhook_resolution": resolution}
+
+    with _chain_env(app, fake_run_processing):
+        jm = get_job_manager()
+        job = jm.create_job(library_name="A", config={"source": "sonarr"})
+        start_job_async(
+            job.id,
+            config_overrides={
+                "webhook_paths": [path],
+                "webhook_retry_count": 3,
+                "webhook_retry_delay": 30,
+                "force_generate": True,
+            },
+        )
+
+    assert len(runs) == 2
+    assert _regenerates_on_retry(runs[1], path) == frozenset(statuses) - {"plex-1"}
+
+
+def test_a_retry_queued_by_an_earlier_version_leaves_the_files_it_had_regenerated(app):
+    runs: list = []
+
+    def fake_run_processing(config, selected_gpus, **kwargs):
+        runs.append(config)
+        return {"outcome": {}, "webhook_resolution": _all_resolved(2)}
+
+    with _chain_env(app, fake_run_processing):
+        job = get_job_manager().create_job(library_name="A", config={})
+        start_job_async(
+            job.id,
+            config_overrides={
+                "webhook_paths": ["/data/a.mkv", "/data/b.mkv"],
+                "force_generate": True,
+                "regenerated_paths": ["/data/a.mkv"],
+            },
+        )
+
+    assert [_regenerates_on_retry(runs[0], path) for path in ("/data/a.mkv", "/data/b.mkv")] == [False, True]

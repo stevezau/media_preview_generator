@@ -776,6 +776,23 @@ def test_waiting_chapters_preserve_bif_success_and_request_retry(chapter_plan, m
     assert publisher.status.value in PENDING_PUBLISHER_STATUSES
 
 
+def test_a_regenerate_retry_remakes_chapters_that_waited_and_keeps_the_preview(
+    chapter_plan, mock_config, chapter_extraction, monkeypatch
+):
+    registry = _registry(chapter_plan)
+    bif = existing_bif(chapter_plan, registry)
+    before = bif.stat().st_mtime_ns
+    _with_thumbs(chapter_plan, PLEX_THUMB, PLEX_THUMB)
+    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: chapter_plan)
+    mock_config.regenerate_thumbnails = True
+    mock_config.retry_owed = {chapter_plan.canonical_path: {"plex": "published_pending_chapters"}}
+
+    process_canonical_path(chapter_plan.canonical_path, registry, mock_config)
+
+    assert chapter_extraction[0].call_count == len(chapter_plan.target.chapters)
+    assert bif.stat().st_mtime_ns == before
+
+
 @pytest.mark.parametrize("source_chapters, expected", [((), "none"), ((object(),), "waiting")])
 def test_empty_plex_rows_require_positive_source_chapter_check(
     chapter_plan, chapter_config, monkeypatch, source_chapters, expected

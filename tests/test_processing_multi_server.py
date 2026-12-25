@@ -3754,12 +3754,15 @@ def test_a_retry_regenerates_a_partly_failed_file_only_where_it_failed():
 
     config = SimpleNamespace(
         regenerate_thumbnails=True,
-        regenerated_paths=frozenset({"/data/waiting.mkv"}),
-        regenerate_only_on={"/data/partly.mkv": frozenset({"emby-1"})},
+        retry_owed={
+            "/data/waiting.mkv": {"jelly-1": "published_pending_registration", "plex-1": "published_pending_chapters"},
+            "/data/partly.mkv": {"emby-1": "failed", "jelly-1": "published_pending_registration"},
+            "/data/done.mkv": {},
+        },
     )
     decided = {
         name: resolve_per_item_regenerate(config, ProcessableItem(canonical_path=f"/data/{name}.mkv", server_id=""))
-        for name in ("waiting", "partly", "other")
+        for name in ("waiting", "partly", "done", "other")
     }
 
-    assert decided == {"waiting": False, "partly": frozenset({"emby-1"}), "other": True}
+    assert decided == {"waiting": False, "partly": frozenset({"emby-1"}), "done": False, "other": True}
