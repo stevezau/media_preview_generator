@@ -846,10 +846,10 @@ class TestEmbyTab:
         _open_tab(authed_page, app_url, server)
         block = authed_page.locator("#markersStatusBlock")
         authed_page.locator("#markersInstallPluginBtn").click()
-        expect(block).to_contain_text("is restarting. Checking again in 20 s", timeout=5000)
+        expect(block).to_contain_text("is restarting. Checking until it answers", timeout=5000)
         captured["state"]["status"] = _status(server, "ready", "", {"plugin_version": "9.9.0.0"})
         if reopened:
-            # The new dialog reads the status itself; the old one's timer must not read it too.
+            # The new dialog reads the status itself; the old one's wait must not read it too.
             authed_page.locator("#editServerModal .btn-close").first.click()
             expect(authed_page.locator("#editServerModal")).to_be_hidden()
             authed_page.locator(f".edit-server-btn[data-id='{server['id']}']").click()
@@ -857,12 +857,13 @@ class TestEmbyTab:
             wait_until(authed_page, lambda: captured["status_calls"] == 2)
         calls_before = captured["status_calls"]
 
-        authed_page.clock.run_for(20_500)
+        authed_page.clock.run_for(3_500)
         settle(authed_page)
 
         expect(block).to_contain_text("9.9.0.0")
         expect(authed_page.locator("#markersInstallPluginBtn")).to_have_count(0)
-        assert captured["status_calls"] == calls_before + (0 if reopened else 1)
+        # The wait's own probe, then the status block's read.
+        assert captured["status_calls"] == calls_before + (0 if reopened else 2)
 
     def test_needs_plugin_not_in_the_catalog_links_the_manual_install_guide(
         self, authed_page: Page, app_url: str
