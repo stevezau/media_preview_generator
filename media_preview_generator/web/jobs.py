@@ -1651,13 +1651,9 @@ class JobManager:
             }
             followers: dict[str, list[Job]] = {}
             for job in pending.values():
-                cfg = job.config or {}
-                dependencies = cfg.get("follows_job_ids")
-                dependencies = list(dependencies) if isinstance(dependencies, list) else []
-                dependencies.append(cfg.get("follows_job_id"))
-                for parent in dependencies:
-                    if isinstance(parent, str) and parent in pending:
-                        followers.setdefault(parent, []).append(job)
+                parent = (job.config or {}).get("follows_job_id")
+                if isinstance(parent, str) and parent in pending:
+                    followers.setdefault(parent, []).append(job)
             queue = deque(restored)
             while queue:
                 for follower in followers.get(queue.popleft(), []):
