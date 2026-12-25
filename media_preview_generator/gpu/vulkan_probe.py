@@ -163,7 +163,7 @@ def _sentences(*parts: str) -> str:
 # A node has no dashboard and its diagnostic bundle isn't shown anywhere; its console has the loader's lines at DEBUG.
 _NODE_VULKAN_HELP = (
     "The dashboard's Nodes page says why this node's GPU can't use Vulkan; for more help, file a GitHub issue with "
-    "this node's docker logs taken at LOG_LEVEL=DEBUG."
+    "this node's console output taken at LOG_LEVEL=DEBUG (docker logs, or the node's log files on a Mac)."
 )
 
 _DASHBOARD_VULKAN_HELP = (

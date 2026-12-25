@@ -176,6 +176,14 @@ class TestProbeLogs:
         _assert_describes_wrong_colours(hit)
         assert "NVIDIA_DRIVER_CAPABILITIES=all" in hit
 
+    def test_on_a_node_the_help_names_the_console_output_of_docker_and_a_mac(
+        self, monkeypatch: pytest.MonkeyPatch, loguru_caplog
+    ) -> None:
+        monkeypatch.setenv("MODE", "node")
+        hit = _first_probe_line(loguru_caplog, SOFTWARE_DEVICE, logging.WARNING)
+
+        assert "console output taken at LOG_LEVEL=DEBUG (docker logs, or the node's log files on a Mac)" in hit
+
     @pytest.mark.parametrize(
         ("device", "level"),
         [
