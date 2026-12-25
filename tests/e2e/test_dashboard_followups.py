@@ -224,8 +224,6 @@ class TestQueuedProgressText:
         [
             (WAIT_SLOT, "Waiting to start"),
             ("Queued: waiting for preview worker capacity", "waiting for preview worker capacity"),
-            # Jobs written by older versions separate with a dash.
-            ("Queued \u2014 waiting for preview worker capacity", "waiting for preview worker capacity"),
             ("Retrying now", "Retrying now"),
         ],
     )

@@ -6,8 +6,8 @@ patched to report one NVIDIA GPU (the only fake: no machine running the suite is
 sees the same files through "NAS" folders of hard links, so size and mtime match exactly as on a real share.
 
 The Plex server's database selector is fed by a real Plex database node (``create_node_app(roles=["plex_db"])`` over a
-tmp Plex folder holding an empty database file) and by an older Plex helper: a tiny in-process Flask app that answers
-the helper's ``/v1/ping`` and nothing else, which the app probes, stores and lists exactly as it would a real one.
+tmp Plex folder holding an empty database file). One older than this app takes is a tiny in-process Flask app that
+answers ``/v1/ping`` as version 1.2.0 did and nothing else.
 
 Screenshots are saved only when ``MPG_UX_EVIDENCE_DIR`` is set.
 """
@@ -22,12 +22,14 @@ import pytest
 from flask import Flask, jsonify, request
 from playwright.sync_api import BrowserContext, Locator, Page, expect
 
+from media_preview_generator.markers.publishers.plex_remote import MIN_AGENT_VERSION
+
 from ._helpers import _switch_tab, expect_modal_shown, open_add_node, serve_flask, watch_modal_shown
 from ._mocks import save_evidence
 from .conftest import _capture_session_cookie, accept_app_confirm, reset_shared_backend
 
 NODE_KEY = "e2e-node-key-0123456789"
-HELPER_KEY = "e2e-helper-key-0123456789"
+OLD_NODE_KEY = "e2e-old-node-key-0123456789"
 NODE_NAME = "e2e-node"
 PLEX_DB_NODE_NAME = "plex-box"
 FAKE_GPU = ("NVIDIA", "cuda", {"name": "NVIDIA RTX 4000 (fake)"})
@@ -146,14 +148,14 @@ def plex_db_node_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
 
 
 @pytest.fixture
-def helper_url() -> Iterator[str]:
-    """An older Plex helper: answers its own ``/v1/ping`` with the agent block and 404s every node route."""
-    app = Flask("e2e-plex-helper")
+def old_node_url() -> Iterator[str]:
+    """A Plex database node that only has ``/v1/ping`` (the agent block); every node route is a 404."""
+    app = Flask("e2e-old-plex-db-node")
 
     @app.get("/v1/ping")
     def ping():
         agent = {"version": "1.2.0", "protocols": [1], "capabilities": []}
-        if request.headers.get("Authorization") != f"Bearer {HELPER_KEY}":
+        if request.headers.get("Authorization") != f"Bearer {OLD_NODE_KEY}":
             return jsonify({"ok": False, "agent": agent}), 401
         return jsonify({"ok": True, "agent": agent, "result": {}})
 
@@ -161,10 +163,14 @@ def helper_url() -> Iterator[str]:
         yield url
 
 
-def _connect(page: Page, url: str, key: str) -> Locator:
+def _fill_and_connect(page: Page, url: str, key: str) -> None:
     page.locator("#addNodeUrl").fill(url)
     page.locator("#addNodeKey").fill(key)
     page.locator("#addNodeConnect").click()
+
+
+def _connect(page: Page, url: str, key: str) -> Locator:
+    _fill_and_connect(page, url, key)
     probe = page.locator("#addNodeProbe")
     expect(probe).to_contain_text("✓ Connected", timeout=30000)
     return probe
@@ -366,7 +372,7 @@ def test_a_tab_opened_before_another_tabs_save_cant_undo_it(
 
 @pytest.mark.e2e
 def test_plex_database_nodes_are_added_and_offered_to_the_plex_server(
-    real_page: Page, real_app: str, plex_db_node_url: str, helper_url: str, tmp_path: Path
+    real_page: Page, real_app: str, plex_db_node_url: str, old_node_url: str, tmp_path: Path
 ) -> None:
     page = real_page
     page.goto(f"{real_app}/nodes")
@@ -386,21 +392,21 @@ def test_plex_database_nodes_are_added_and_offered_to_the_plex_server(
     page.locator("#addNodeNext").click()
     expect(modal).to_be_hidden(timeout=10000)
 
-    # An older Plex helper: it has no name of its own, so its host stands in.
+    # A Plex database node older than this app takes: refused, with the version it needs.
     modal = open_add_node(page)
-    probe = _connect(page, helper_url, HELPER_KEY)
-    expect(probe).to_contain_text("version 1.2.0")
-    expect(probe).to_contain_text("Older Plex database node")
-    page.locator("#addNodeNext").click()
+    _fill_and_connect(page, old_node_url, OLD_NODE_KEY)
+    expect(page.locator("#addNodeError")).to_contain_text(
+        f"is version 1.2.0; this app needs {MIN_AGENT_VERSION} or newer. Update the node.", timeout=30000
+    )
+    expect(page.locator("#addNodeNext")).to_be_hidden()
+    page.locator("#addNodeCancel").click()
     expect(modal).to_be_hidden(timeout=10000)
 
     page.locator("#nodesCheckNow").click()
     plex_box = page.locator("#nodeList .nd-row", has_text=PLEX_DB_NODE_NAME)
-    helper = page.locator("#nodeList .nd-row", has_text="127.0.0.1").filter(has_not_text=PLEX_DB_NODE_NAME)
     expect(plex_box.locator(".nd-status .pill:not(.nd-to-fix)")).to_have_text("✓ Ready", timeout=20000)
     expect(plex_box.locator(".nd-ico i")).to_have_class("bi bi-database")
-    expect(helper.locator(".nd-status .pill:not(.nd-to-fix)")).to_have_text("✓ Ready", timeout=20000)
-    expect(helper.locator(".nd-chips")).to_contain_text("Older Plex database node")
+    expect(page.locator("#nodeList .nd-row")).to_have_count(1)
 
     page.goto(f"{real_app}/servers")
     edit = page.locator(".edit-server-btn[data-id='plex-home']")
@@ -410,10 +416,5 @@ def test_plex_database_nodes_are_added_and_offered_to_the_plex_server(
     expect_modal_shown(page, "editServerModal")
     _switch_tab(page, "general")
     expect(page.locator("#markersPlexDatabase option")).to_have_text(
-        [
-            "Open it from this app",
-            f"Through a Plex database node: {PLEX_DB_NODE_NAME}",
-            "Through a Plex database node: 127.0.0.1",
-        ],
-        timeout=10000,
+        ["Open it from this app", f"Through a Plex database node: {PLEX_DB_NODE_NAME}"], timeout=10000
     )

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import fcntl
 import json
 import os
 import sqlite3
@@ -2680,6 +2679,8 @@ class TestLockSerialisation:
 
     @pytest.mark.skipif(ON_WINDOWS, reason="fcntl; Windows has its own lock query (the test below)")
     def test_a_failing_lock_query_is_not_a_holder(self, tmp_path, monkeypatch):
+        import fcntl
+
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder, journal_mode="wal")
 

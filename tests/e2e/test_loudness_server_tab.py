@@ -9,6 +9,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from media_preview_generator.markers.publishers.plex_remote import MIN_AGENT_VERSION
+
 from ._helpers import (
     _AGENT_BLOCKS,
     _mock_server_page,
@@ -100,7 +102,7 @@ class TestLoudnessTab:
         hint = authed_page.locator("#loudnessHelperHint")
         if through_a_node:
             expect(hint).to_be_visible()
-            expect(hint).to_contain_text("1.2.2 or newer")
+            expect(hint).to_contain_text(f"{MIN_AGENT_VERSION} or newer")
         else:
             expect(hint).to_be_hidden()
 
