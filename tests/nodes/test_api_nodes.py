@@ -23,6 +23,7 @@ from media_preview_generator.nodes.client import (
 from media_preview_generator.web.routes import api_nodes
 from tests.helpers.waiting import wait_for
 from tests.nodes.fake_answers import fake_answer
+from tests.nodes.registry_harness import check_now
 from tests.sign_in import sign_in
 
 APP_VERSION = "9.9.9"
@@ -703,7 +704,7 @@ class TestRowState:
 
     def test_each_row_counts_its_setup_health_rows_to_fix(self, client, nodes):
         node_id = _add(client).get_json()["id"]
-        reg.get_registry().check_now(node_id)
+        check_now(reg.get_registry(), node_id)
         row = next(n for n in client.get("/api/nodes").get_json()["nodes"] if n["id"] == node_id)
         assert row["state"] == "ready"
         # Not tested and in no worker group: two recommendations, nothing that stops it working.

@@ -17,7 +17,7 @@ from media_preview_generator.nodes.client import (
 from media_preview_generator.web import notifications as notif
 from tests.bell import silence_bell_sources
 from tests.helpers.waiting import wait_for
-from tests.nodes.registry_harness import GPU_BAD, GPU_OK, Harness, _info, _record
+from tests.nodes.registry_harness import GPU_BAD, GPU_OK, Harness, _info, _record, check_now
 
 
 def _view(state, *, node_id="abc123", name="old-laptop", reason="It went quiet."):
@@ -113,7 +113,7 @@ def _checked(answer):
     """A registry whose one node, "nuc", answered its check with ``answer``."""
     h = Harness()
     h.client().default_info = answer
-    h.registry.check_now("n1")
+    check_now(h.registry, "n1")
     return h, "n1"
 
 
@@ -156,7 +156,7 @@ def _added_twice():
         nodes=[_record(node_uid="uid-1"), _record(id="n2", name="nuc-b", url="http://b:9494", node_uid="uid-b")]
     )
     h.client("n2").default_info = _info(uid="uid-1")
-    h.registry.check_now("n2")
+    check_now(h.registry, "n2")
     return h, "n2"
 
 
@@ -426,7 +426,7 @@ def test_a_plex_database_node_rolled_back_to_an_older_release_gets_a_card(saved_
     h = Harness(nodes=[_record(node_uid=saved_uid)])
     try:
         h.client().default_info = NodeProtocolError("404")  # an older Plex helper doesn't know /v1/info
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         reg.set_registry(h.registry)
         cards = notif._build_node_notifications()
     finally:

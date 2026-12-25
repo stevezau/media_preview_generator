@@ -40,7 +40,7 @@ from tests.dispatcher_helpers import (
     run_dispatch,
 )
 from tests.helpers import worker_groups as shapes
-from tests.nodes.registry_harness import Harness
+from tests.nodes.registry_harness import Harness, check_now
 
 
 def _outcome(row) -> str:
@@ -91,15 +91,15 @@ def _node() -> str | None:
 def _offline_on_its_back_off() -> Harness:
     """A real registry whose node "n1" dropped a file and then stayed down for minutes: next checked 300 s out."""
     h = Harness()
-    h.registry.check_now("n1")
+    check_now(h.registry, "n1")
     h.client().default_info = NodeUnreachableError("http://nuc:9494 didn't answer (no connection)")
     h.registry._run_check = lambda *args, **kwargs: None  # keep the report's own check out of it
     h.registry.report_unavailable("n1")
     del h.registry._run_check
     for _ in range(len(reg.OFFLINE_BACKOFF_S)):
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         h.clock.now = h.registry._nodes["n1"].next_check
-    h.registry.check_now("n1")
+    check_now(h.registry, "n1")
     assert h.registry._nodes["n1"].next_check - h.clock.now == reg.OFFLINE_BACKOFF_S[-1]
     set_registry(h.registry)
     return h

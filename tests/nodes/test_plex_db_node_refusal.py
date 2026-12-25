@@ -45,7 +45,7 @@ from tests.nodes import plex_db_refusal_harness
 from tests.nodes.fake_answers import fake_answer
 from tests.nodes.plex_db_harness import plex_server
 from tests.nodes.plex_db_refusal_harness import CELLS, MARKERS, MESSAGES, NODE, OTHER_NODE, REPOINTED, _cfg
-from tests.nodes.registry_harness import Harness, _info
+from tests.nodes.registry_harness import Harness, _info, check_now
 
 held = plex_db_refusal_harness.held
 node = plex_db_refusal_harness.node
@@ -421,7 +421,7 @@ class TestAHeldNodeIsUsedOnceACheckConfirmsIt:
         harness, config, publisher, _session = held
         client = harness.client()
         client.default_info = NodeUnreachableError("down")
-        harness.registry.check_now("n1")  # the Plex host rebooted: no answer, the node's next check is backed off
+        check_now(harness.registry, "n1")  # the Plex host rebooted: no answer, the node's next check is backed off
         back = _info(uid="uid-1", roles=(ROLE_PLEX_DB,))
         back["plex_db"] = {"machine_identifier": ""}
         client.default_info = back  # it answers again, with the saved id
@@ -432,7 +432,7 @@ class TestAHeldNodeIsUsedOnceACheckConfirmsIt:
         assert "nothing is lost" in first.message
 
         harness.clock.now += reg.WAITING_RECHECK_S
-        harness.registry.check_now("n1")  # the check the hold brought forward hears the saved id
+        check_now(harness.registry, "n1")  # the check the hold brought forward hears the saved id
         assert harness.registry.plex_db_hold("n1") is None
 
         again = pipeline.cached_capability(ctx, config, publisher)  # the job's next file
@@ -440,7 +440,7 @@ class TestAHeldNodeIsUsedOnceACheckConfirmsIt:
 
     def test_a_node_that_did_not_answer_is_asked_again_for_the_job_s_next_file(self, held):
         harness, config, publisher, session = held
-        harness.registry.check_now("n1")  # heard with its saved id: nothing held
+        check_now(harness.registry, "n1")  # heard with its saved id: nothing held
         session.stopped = True  # the node's host is unplugged
         ctx = _ctx(MagicMock(), MagicMock())
         down = pipeline.cached_capability(ctx, config, publisher)
@@ -486,7 +486,7 @@ def _refuse(harness: Harness, refusal: str) -> None:
         harness.legacy = ("connected", "1.1.2")
     else:  # another machine took the address with the same key, or the node lost its /config: a new id
         client.default_info = _plex_db_info("uid-2", "plex-b")
-    harness.registry.check_now("n1")
+    check_now(harness.registry, "n1")
 
 
 def _lift(harness: Harness, refusal: str) -> None:
@@ -498,7 +498,7 @@ def _lift(harness: Harness, refusal: str) -> None:
     else:
         client.default_info = _plex_db_info("uid-1", "plex-a")  # the saved machine answers there again
         harness.clock.now += reg.WAITING_RECHECK_S
-    harness.registry.check_now("n1")
+    check_now(harness.registry, "n1")
 
 
 class TestARefusalLiftedWhileAJobRunsReachesItsNextFile:
@@ -510,7 +510,7 @@ class TestARefusalLiftedWhileAJobRunsReachesItsNextFile:
     def refused(self, held, request):
         harness, config, publisher, _session = held
         harness.client().default_info = _plex_db_info("uid-1", "plex-a")
-        harness.registry.check_now("n1")
+        check_now(harness.registry, "n1")
         assert harness.registry.plex_db_hold("n1") is None
         _refuse(harness, request.param)
         return harness, config, publisher, request.param

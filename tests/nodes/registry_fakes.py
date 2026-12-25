@@ -8,6 +8,7 @@ from typing import Any
 
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes import registry as reg
+from tests.nodes.registry_harness import check_now
 
 APP_VERSION = "9.9.9"
 
@@ -114,6 +115,6 @@ class Nodes:
         """Run a health check, of ``answer`` when one is given."""
         if answer is not None:
             self.node(node_id).answer = answer
-        view = self.registry.check_now(node_id)
+        view = check_now(self.registry, node_id)
         assert view is not None
         return view

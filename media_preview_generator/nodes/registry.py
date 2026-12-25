@@ -780,7 +780,7 @@ class NodeRegistry:
                     if live.next_check <= now:
                         live.checking = True
                         started = True
-                        self._submit(self._run_check, node_id, False, True)
+                        self._submit(self._run_check, node_id, True)
                     else:
                         # One that didn't answer keeps its back-off (a check per request ran them back to back),
                         # brought forward as for a job waiting on it.
@@ -956,25 +956,9 @@ class NodeRegistry:
 
     # ------------------------------------------------------------------ checks on demand
 
-    def check_now(self, node_id: str) -> NodeView | None:
-        """Run a health check now (blocking). When the node has an access problem, a passing quick access check
-        (one file per library) clears it.
-
-        Returns:
-            The view after the check, or None for an unknown node.
-        """
-        self._sync()
-        with self._lock:
-            live = self._nodes.get(node_id)
-            if live is None:
-                return None
-            if not live.record.get("enabled", True):
-                return self._view(live)
-        self._run_check(node_id, access=True)
-        return self.view(node_id)
-
     def request_check(self, node_id: str) -> NodeView | None:
-        """Start the check :meth:`check_now` runs on the health checks' pool, and return at once.
+        """Start a health check on the checks' pool, and return at once. When the node has an access problem, a
+        passing quick access check (one file per library) clears it.
 
         A node that doesn't answer takes up to ~40 s to check (three attempts 4 s apart), far too long to hold a
         web server thread for. A check already running or queued for the node answers this request too, so asking
@@ -995,7 +979,7 @@ class NodeRegistry:
                 return self._view(live)
             live.checking = True
             view = self._view(live)
-        self._submit(self._run_check, node_id, False, True)
+        self._submit(self._run_check, node_id, True)
         return view
 
     def rescan_gpus(self, node_id: str) -> NodeView | None:
@@ -1072,7 +1056,7 @@ class NodeRegistry:
                     live.next_gpu_check = now + GPU_LOST_RECHECK_S
                     due_gpus.append(node_id)
         for node_id in due_checks:
-            self._submit(self._run_check, node_id, False, True)
+            self._submit(self._run_check, node_id, True)
         for node_id in due_gpus:
             self._submit(self._background_gpu_check, node_id, None)
 
@@ -1300,7 +1284,7 @@ class NodeRegistry:
 
     # ------------------------------------------------------------------ the checks
 
-    def _run_check(self, node_id: str, access: bool = False, claimed: bool = False) -> None:
+    def _run_check(self, node_id: str, claimed: bool = False) -> None:
         with self._lock:
             live = self._nodes.get(node_id)
             if live is None:
@@ -1359,7 +1343,7 @@ class NodeRegistry:
                         # keeps what ``_tie_new_uid`` decided: hearing it again says nothing about its Plex.
                         live.unconfirmed_uid = "" if outcome.uid == record.get("node_uid") else outcome.uid
                     has_access_problem = bool(live.access_problem)
-                    access = access or live.access_wanted or live.next_access_check <= self._clock()
+                    access = live.access_wanted or live.next_access_check <= self._clock()
                     live.access_wanted = False
                 if new_uid:
                     self._new_uid(node_id, live, record, outcome)

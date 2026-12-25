@@ -43,6 +43,7 @@ from media_preview_generator.nodes.client import (
 from tests.nodes.broken_answers import broken_answer_server
 from tests.nodes.fake_answers import fake_answer
 from tests.nodes.node_http import direct_session
+from tests.nodes.registry_harness import check_now
 from tests.nodes.slow_answers import answering_late, dripping_server, headers_dripping_server
 
 
@@ -218,9 +219,9 @@ class TestAnAnswerSentSlowlyIsGivenUpOn:
                 attempt_gap_s=0.1,
             )
             try:
-                assert registry.check_now("n1").state == reg.STATE_READY
+                assert check_now(registry, "n1").state == reg.STATE_READY
                 started = time.monotonic()
-                view = registry.check_now("n1")
+                view = check_now(registry, "n1")
                 took = time.monotonic() - started
             finally:
                 registry.stop()

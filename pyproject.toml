@@ -98,6 +98,8 @@ dev = [
     # The one ruff pin: CI installs this line, and .pre-commit-config.yaml names the same version.
     "ruff==0.9.6",
     "mypy==2.4.1",
+    # Without them mypy sees every requests call as untyped (ignore_missing_imports hides that they're missing).
+    "types-requests>=2.32",
     "pre-commit>=3.6.0",
 ]
 
@@ -183,6 +185,9 @@ git_describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--mat
 [tool.mypy]
 python_version = "3.11"
 files = ["media_preview_generator"]
+# `mypy .` checks the same as plain `mypy`: only the package is mypy-clean. Without this it stops at once, because it
+# finds each file in scripts/ under two module names.
+exclude = ["^(?!media_preview_generator/)"]
 ignore_missing_imports = true
 warn_unused_ignores = true
 show_error_codes = true
