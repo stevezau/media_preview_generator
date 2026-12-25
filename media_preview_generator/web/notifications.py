@@ -193,7 +193,7 @@ def _build_vulkan_software_fallback_notification() -> dict[str, Any] | None:
     ``api_vulkan._get_vulkan_info``.
     """
     # Deferred import to avoid circular import (api_vulkan imports from
-    # gpu_detection which imports loguru which... keep it lazy).
+    # the gpu package, which imports loguru, which... keep it lazy).
     from .routes.api_vulkan import _get_vulkan_info
 
     info = _get_vulkan_info()

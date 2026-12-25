@@ -67,7 +67,7 @@ def get_path_mapping_pairs(plex_mapping: str, local_mapping: str) -> list[tuple[
 
 
 def _normalize_prefix(p: str) -> str:
-    """Return path with consistent trailing slash for prefix matching.
+    """Return path with forward slashes and no trailing slash (``/`` stays ``/``), for prefix matching.
 
     Also Unicode-NFC-normalises the path. Filesystems on Linux store
     bytes; macOS HFS+ canonicalises to NFD on write. A user on Linux
