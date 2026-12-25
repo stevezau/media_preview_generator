@@ -28,7 +28,6 @@
     --insp-muted-2: var(--faint);
     --insp-faint: var(--faint);
     --insp-amber: var(--accent);
-    --insp-amber-hover: #f0b02a;
     --insp-amber-fg: var(--accent);
     --insp-amber-ink: var(--accent-ink);
     --insp-amber-tint: rgba(229, 160, 13, 0.3);
@@ -82,7 +81,6 @@ html[data-bs-theme="light"] .insp {
     --insp-text: #1b1d2a;
     --insp-text-2: #2e3144;
     --insp-text-3: #3e4256;
-    --insp-amber-hover: #cf8a00;
     --insp-amber-text: #7a4f00;
     --insp-amber-fg: #8a5a00;
     --insp-amber-line: #e0b35f;
@@ -204,15 +202,15 @@ html[data-bs-theme="light"] .insp {
 
 .insp .btn.insp-btn-primary {
     padding: 0 16px;
-    background: var(--insp-amber);
+    background: var(--accent-fill);
     color: var(--insp-amber-ink);
-    border: 1px solid var(--insp-amber);
+    border: 1px solid var(--accent-fill);
 }
 
 .insp .btn.insp-btn-primary:hover,
 .insp .btn.insp-btn-primary:focus-visible {
-    background: var(--insp-amber-hover);
-    border-color: var(--insp-amber-hover);
+    background: var(--accent-fill-hover);
+    border-color: var(--accent-fill-hover);
     color: var(--insp-amber-ink);
 }
 

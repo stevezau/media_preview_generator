@@ -207,6 +207,52 @@ class TestAmberButtons:
         assert red > 150 and blue < 60 and red > green, (red, green, blue)
 
 
+# Puts a button of the page's own kind into the page, so no dialog or wizard step has to be opened to reach one.
+_PROBE_FILL = """([classes, wrapper, theme]) => {
+    document.documentElement.setAttribute('data-bs-theme', theme);
+    const host = document.body.appendChild(document.createElement('div'));
+    host.className = wrapper;
+    const button = host.appendChild(document.createElement('button'));
+    button.type = 'button';
+    button.className = classes;
+    button.style.transition = 'none';
+    const fill = getComputedStyle(button).backgroundColor;
+    button.disabled = true;
+    const disabled = getComputedStyle(button).backgroundColor;
+    host.remove();
+    return [fill, disabled];
+}"""
+
+
+@pytest.mark.e2e
+class TestOnePrimaryFill:
+    @pytest.mark.parametrize("theme", ["dark", "light"])
+    @pytest.mark.parametrize(
+        ("path", "classes", "wrapper"),
+        [("/settings", "btn btn-primary", "settings-page"), ("/inspector", "btn insp-btn-primary", "insp")],
+    )
+    def test_a_page_primary_button_has_the_shared_fill(
+        self, authed_page: Page, app_url: str, theme: str, path: str, classes: str, wrapper: str
+    ) -> None:
+        authed_page.goto(f"{app_url}/servers", wait_until="domcontentloaded")
+        shared, shared_disabled = authed_page.evaluate(_PROBE_FILL, ["btn btn-primary", "", theme])
+        authed_page.goto(f"{app_url}{path}", wait_until="domcontentloaded")
+
+        fill, disabled = authed_page.evaluate(_PROBE_FILL, [classes, wrapper, theme])
+
+        assert fill == shared
+        assert "rgb(13, 110, 253)" not in (disabled, shared_disabled)
+
+    @pytest.mark.parametrize("theme", ["dark", "light"])
+    def test_plex_sign_in_button_has_the_shared_fill(self, wizard_page: Page, app_url_wizard: str, theme: str) -> None:
+        wizard_page.goto(f"{app_url_wizard}/setup", wait_until="domcontentloaded")
+        shared, _ = wizard_page.evaluate(_PROBE_FILL, ["btn btn-primary", "", theme])
+
+        fill, _ = wizard_page.evaluate(_PROBE_FILL, ["btn plex-sign-in-btn", "", theme])
+
+        assert fill == shared
+
+
 @pytest.mark.e2e
 class TestTableFills:
     def test_scrolled_files_header_hides_the_rows_under_it(self, dashboard: Callable[..., Page]) -> None:

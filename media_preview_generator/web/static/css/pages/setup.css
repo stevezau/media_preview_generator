@@ -227,15 +227,15 @@ body:has(.setup-container) > .navbar { display: none; }
 .vendor-text small { color: var(--muted); font-size: 0.75rem; line-height: 1.35; }
 
 .plex-sign-in-btn {
-    background-color: var(--accent);
-    border-color: var(--accent);
+    background-color: var(--accent-fill);
+    border-color: var(--accent-fill);
     color: var(--accent-ink);
     padding: 0.6rem 1.5rem;
 }
 .plex-sign-in-btn:hover,
 .plex-sign-in-btn:focus-visible {
-    background-color: var(--accent);
-    border-color: var(--accent);
+    background-color: var(--accent-fill);
+    border-color: var(--accent-fill);
     color: var(--accent-ink);
     filter: brightness(1.08);
 }
