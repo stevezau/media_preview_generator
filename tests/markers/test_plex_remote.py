@@ -6,6 +6,7 @@ containers' round trip.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import threading
@@ -16,6 +17,8 @@ from unittest.mock import MagicMock
 
 import pytest
 import requests
+from urllib3.exceptions import ProtocolError
+from urllib3.response import HTTPResponse
 
 from media_preview_generator.markers.decide import FileLimits
 from media_preview_generator.markers.models import Marker, MarkerType
@@ -84,11 +87,12 @@ class FakeResponse:
         self.closed = False
         if body is None:
             body = b"not json" if isinstance(payload, Exception) else json.dumps(payload).encode()
-        self._body = body
+        self.body = body
+        self.raw = HTTPResponse(body=io.BytesIO(body), preload_content=False)
 
-    def iter_content(self, chunk_size=1):
-        for start in range(0, len(self._body), chunk_size):
-            yield self._body[start : start + chunk_size]
+    def unread(self) -> FakeResponse:
+        """The same answer not yet read, for a test that shares one between cases: a body is read once."""
+        return FakeResponse(self.status_code, None, headers=self.headers, body=self.body)
 
     def close(self) -> None:
         self.closed = True
@@ -428,7 +432,7 @@ class TestOneClientForAJobsThreads:
     def test_an_answer_that_isnt_the_nodes_keeps_what_the_node_last_said(self):
         node = _envelope({}, version="1.2.0")
         remote, session = _remote(
-            FakeResponse(200, {**json.loads(node._body), "agent": {"version": "1.2.0", "capabilities": ["x_v1"]}}),
+            FakeResponse(200, {**json.loads(node.body), "agent": {"version": "1.2.0", "capabilities": ["x_v1"]}}),
             FakeResponse(502, {}),
         )
         remote._client.ping(timeout=1)
@@ -947,12 +951,10 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
             assert remote.node_machine_identifier(timeout=1.5) == "m1"
 
     def test_a_connection_cut_mid_answer_is_unreachable(self):
-        class _Cut(FakeResponse):
-            def iter_content(self, chunk_size=1):
-                yield b'{"ok": '
-                raise requests.exceptions.ChunkedEncodingError("cut")
-
-        remote, _ = _remote(_Cut(200, {}))
+        cut = FakeResponse(200, {})
+        cut.raw = MagicMock()
+        cut.raw.read1.side_effect = [b'{"ok": ', ProtocolError("cut")]
+        remote, _ = _remote(cut)
         report = remote.file_checks(deadline=_deadline())
         assert report.state is Capability.AGENT_UNAVAILABLE and "Can't reach" in report.message
 
@@ -1217,6 +1219,8 @@ class TestARefusalCallsTheNodeByItsName:
     )
     @pytest.mark.parametrize("name", ["plex-box", ""], ids=["named", "no-name"])
     def test_a_refusal_says_the_nodes_name(self, answer, named, unnamed, name):
+        if isinstance(answer, FakeResponse):
+            answer = answer.unread()
         remote = RemotePlexDb(URL, TOKEN, name=name, session=FakeSession(answer), node_uid=lambda: "uid-a")
 
         with pytest.raises(PublishError) as ei:

@@ -24,7 +24,6 @@ from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from urllib3.exceptions import HTTPError, NameResolutionError, NewConnectionError, ProtocolError, ReadTimeoutError
 from urllib3.poolmanager import PoolManager
-from urllib3.response import BaseHTTPResponse
 
 from .. import __version__
 from . import protocol
@@ -419,11 +418,7 @@ def answer_pieces(
         AnswerTooSlowError: The deadline passed before the answer ended.
         requests.RequestException: The connection timed out, dropped or broke mid-answer.
     """
-    raw = getattr(response, "raw", None)
-    if isinstance(raw, BaseHTTPResponse):
-        pieces: Iterator[bytes] = iter(partial(raw.read1, chunk_bytes), b"")
-    else:
-        pieces = iter(response.iter_content(chunk_size=chunk_bytes))  # a test's stand-in answer
+    pieces: Iterator[bytes] = iter(partial(response.raw.read1, chunk_bytes), b"")
     while True:
         try:
             piece = next(pieces, b"")

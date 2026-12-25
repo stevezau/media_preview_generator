@@ -21,6 +21,7 @@ from media_preview_generator.nodes.client import (
     NodeUnreachableError,
 )
 from media_preview_generator.web.routes import api_nodes
+from tests.nodes.fake_answers import fake_answer
 
 APP_VERSION = "9.9.9"
 NODE_ROW_KEYS = {
@@ -1049,7 +1050,6 @@ class TestHealthAndLog:
         self, client, nodes, monkeypatch
     ):
         """Another machine given the node's address and key showed its own Plex database as this node's."""
-        from unittest.mock import MagicMock
 
         from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
         from media_preview_generator.markers.publishers.plex_remote import report_to_json
@@ -1064,9 +1064,7 @@ class TestHealthAndLog:
             else:
                 report = CapabilityReport(Capability.READY, "", {"db_path": "/b/db", "fs_type": "ext4"})
                 status, body = 200, {"ok": True, "agent": agent, "result": {"report": report_to_json(report)}}
-            answer = MagicMock(status_code=status, headers={})
-            answer.iter_content.return_value = [json.dumps(body).encode()]
-            return answer
+            return fake_answer(status, json.dumps(body).encode())
 
         monkeypatch.setattr(readiness, "_last_reports", {})
         monkeypatch.setattr("requests.Session.post", other_machine)

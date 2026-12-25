@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 from xml.etree.ElementTree import Element
 
 import pytest
+import requests
 
 from media_preview_generator.loudness import guard as loudness_guard
 from media_preview_generator.markers.publishers.base import Capability, PublishError
@@ -19,6 +20,7 @@ from media_preview_generator.markers.publishers.plex_remote import AGENT_UNREACH
 from media_preview_generator.voice import guard as voice_guard
 from media_preview_generator.voice.guard import RemoteVoiceDb, create_voice_db, voice_capability
 from media_preview_generator.voice.plex_db import VoicePart
+from tests.nodes.fake_answers import fake_answer
 from tests.nodes.test_plex_db_node_refusal import (
     CELLS,
     MARKERS,
@@ -32,12 +34,10 @@ from tests.nodes.test_plex_db_node_refusal import (
 from tests.voice.conftest import FILE, make_blob
 
 
-def _voice_node_answer() -> MagicMock:
+def _voice_node_answer() -> requests.Response:
     """What a node new enough for voice activity answers."""
     agent = {"version": "1.3.0", "protocols": [1, 2], "capabilities": ["voice_v1"]}
-    answer = MagicMock(status_code=200, headers={})
-    answer.iter_content.return_value = [json.dumps({"ok": True, "agent": agent, "result": {}}).encode()]
-    return answer
+    return fake_answer(200, json.dumps({"ok": True, "agent": agent, "result": {}}).encode())
 
 
 def _server(machine: str = "plex-a") -> MagicMock:

@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 from xml.etree.ElementTree import Element
 
 import pytest
+import requests
 
 from media_preview_generator.library_health import plex as health_plex
 from media_preview_generator.loudness import plex_db as loudness_db
@@ -44,6 +45,7 @@ from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.loudness.test_plex_db import FIELDS
 from tests.markers.pipeline_helpers import _ctx
 from tests.markers.test_plex_db_publisher import _make_db, _mountinfo
+from tests.nodes.fake_answers import fake_answer
 from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app
 from tests.nodes.test_registry import Harness, _info, _record
 
@@ -283,12 +285,10 @@ class TestTurnedOffAfterTheDatabaseWasOpened:
         assert db._client.refusal() is None
 
 
-def _ok_answer(capabilities: tuple[str, ...] = ()) -> MagicMock:
-    answer = MagicMock(status_code=200, headers={})
+def _ok_answer(capabilities: tuple[str, ...] = ()) -> requests.Response:
     agent = {"version": "1.2.0", "protocols": [1, 2], "capabilities": list(capabilities)}
     body = {"ok": True, "agent": agent, "result": {}}
-    answer.iter_content.return_value = [json.dumps(body).encode()]
-    return answer
+    return fake_answer(200, json.dumps(body).encode())
 
 
 class TestNodeEditedAfterTheDatabaseWasOpened:
@@ -471,11 +471,9 @@ def test_a_node_still_to_be_checked_is_refused_as_not_answering_so_the_work_wait
     session.post.assert_not_called()
 
 
-def _wrong_node_answer() -> MagicMock:
-    answer = MagicMock(status_code=409, headers={})
+def _wrong_node_answer() -> requests.Response:
     body = {"ok": False, "agent": {"version": "1.2.0", "protocols": [1, 2]}, "error": {"kind": KIND_WRONG_NODE}}
-    answer.iter_content.return_value = [json.dumps(body).encode()]
-    return answer
+    return fake_answer(409, json.dumps(body).encode())
 
 
 def test_markers_name_the_saved_id_and_another_machine_there_has_the_node_checked_again(node):

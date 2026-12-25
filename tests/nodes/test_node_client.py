@@ -7,6 +7,7 @@ import threading
 import requests
 
 from media_preview_generator.nodes.client import NodeAddress, NodeClient
+from tests.nodes.fake_answers import fake_answer
 
 
 def test_requests_from_two_threads_go_through_two_sessions(monkeypatch):
@@ -14,11 +15,7 @@ def test_requests_from_two_threads_go_through_two_sessions(monkeypatch):
 
     def request(self, method, url, **kwargs):
         used.append(id(self))
-        response = requests.Response()
-        response.status_code = 200
-        response._content = b'{"ok": true}'
-        response._content_consumed = True
-        return response
+        return fake_answer(200, b'{"ok": true}')
 
     monkeypatch.setattr(requests.Session, "request", request)
     client = NodeClient(NodeAddress("http://nuc:9494", "k"))

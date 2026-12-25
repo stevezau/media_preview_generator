@@ -19,6 +19,7 @@ from media_preview_generator.loudness.guard import create_loudness_db, loudness_
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, PublishError
 from media_preview_generator.markers.publishers.plex_db import plex_db_path
 from media_preview_generator.servers.base import ServerType
+from tests.nodes.fake_answers import fake_answer
 
 
 @pytest.fixture
@@ -513,9 +514,7 @@ class _NodeSaying:
                 "result": {"report": self.report, "capability": "loudness_v1"},
             }
         ).encode()
-        return SimpleNamespace(
-            status_code=200, headers={}, iter_content=lambda chunk_size=1: iter([body]), close=lambda: None
-        )
+        return fake_answer(200, body)
 
     get = post
 
