@@ -2,10 +2,7 @@
 
 Hosts the ``/system/vulkan`` and ``/system/vulkan/debug`` endpoints used by
 the dashboard's "Dolby Vision Profile 5 wrong colours" warning banner and
-the GitHub-issue-bundle copy button. Split out of ``api_system.py`` because
-~640 lines of NVIDIA-ICD-path probing and loader-debug capture are
-unrelated to the rest of the system endpoints (status / config / health /
-log history) and were drowning them in a single 1.8K-LOC file.
+the GitHub-issue-bundle copy button.
 
 Talks to :mod:`media_preview_generator.gpu.vulkan_probe` for the actual
 Vulkan device probe; everything in this module is presentation +
@@ -349,24 +346,23 @@ def _get_vulkan_info() -> dict:
     (green-and-purple-tinted Dolby Vision Profile 5 thumbnails), then branches on
     what the user can actually do about it:
 
-    - **Pure NVIDIA** (regardless of ``/dev/dri``): upstream version
-      skew between linuxserver/ffmpeg's Vulkan loader and the NVIDIA
-      driver. Mounting ``/dev/dri`` on a pure-NVIDIA host *does not
-      help*, because there is no Mesa ICD to fall back to — so this
-      branch fires whether or not the render node is mapped.
-    - **NVIDIA + Intel/AMD, no render node mapped:** mount
-      ``/dev/dri`` so the container can reach the Mesa driver.
+    - **NVIDIA only** (whether or not ``/dev/dri`` is mapped, as there is no
+      Mesa driver to fall back to): the cause ``nvidia_cause`` finds in this
+      container.
+    - **NVIDIA + Intel/AMD, no render node mapped:** mount ``/dev/dri`` so the
+      container can reach the Mesa driver.
     - **Intel/AMD only, no render node mapped:** mount ``/dev/dri``.
     - **Intel/AMD (with or without NVIDIA), render node mapped but
       still llvmpipe:** host drivers or render-node permissions issue.
+    - **NVIDIA passed in without its driver.**
     - **No GPU detected at all:** no hardware visible to the container.
 
     The shared header avoids jargon like "Vulkan driver misconfigured"
     or "software rasterizer" and explains the mechanism in plain
-    English. Per-case bodies name the user's actual GPU. Technical
-    details (``VK_ERROR_INCOMPATIBLE_DRIVER``, loader versions, etc.)
-    live in a muted footer so curious users can google them without
-    cluttering the main message.
+    English. Per-case bodies name the user's actual GPU.
+
+    None of this is shown when every GPU tone maps Profile 5 with CUDA and
+    no CPU worker makes previews.
     """
     from ...gpu.vulkan_probe import get_vulkan_device_info
 
