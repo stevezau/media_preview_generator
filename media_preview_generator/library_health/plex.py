@@ -24,7 +24,12 @@ from ..loudness.plex_db import has_analysis
 from ..loudness.undecodable import ffmpeg_identity, skipped_count_by_part_hash
 from ..markers.fs import filesystem_type, is_network_filesystem
 from ..markers.publishers.base import PublishError
-from ..markers.publishers.plex_chapters import other_version_refusal, own_chapter_starts
+from ..markers.publishers.plex_chapters import (
+    CHAPTER_MANIFEST_NAME,
+    chapter_images_folder,
+    other_version_refusal,
+    own_chapter_starts,
+)
 from ..markers.publishers.plex_db import LocalPlexDb, PlexMarkerPublisher
 from ..markers.publishers.plex_remote import RemotePlexDb, plex_database
 from ..markers.settings import load_server
@@ -351,12 +356,9 @@ def _chapter_manifest_state(folder: str, part: _Part, missing: set[int]) -> str:
     """
     if not part.bundle_hash:
         return "todo"
-    manifest_path = (
-        PlexBundleAdapter.bundle_bif_path(folder, part.bundle_hash).parent.parent
-        / "Chapters"
-        / "chapter-thumbnails.mpg.json"
-    )
     try:
+        # ValueError from the folder: Plex's row holds no bundle hash, so there is no bundle to look in.
+        manifest_path = chapter_images_folder(folder, part.bundle_hash) / CHAPTER_MANIFEST_NAME
         manifest = json.loads(manifest_path.read_text())
         if not isinstance(manifest, dict):
             return "todo"

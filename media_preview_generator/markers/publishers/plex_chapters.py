@@ -253,6 +253,10 @@ def is_our_chapter_url(url: str, media_id: int) -> bool:
     return url.startswith(f"/library/media/{media_id}/chapterImages/") and _OUR_URL_MARK in url
 
 
+# The app's record, beside the images, of what it made and gave up on (``processing/chapters.py`` writes it).
+CHAPTER_MANIFEST_NAME = "chapter-thumbnails.mpg.json"
+
+
 def chapter_images_folder(plex_config_folder: str | Path, bundle_hash: str) -> Path:
     """Where Plex reads the chapter images of one bundle.
 
