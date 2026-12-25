@@ -1806,3 +1806,23 @@ class TestMetadataOnlySourceChange:
         assert chapters._fresh_images(rescanned) != {}
         assert chapters.publish_chapters(rescanned, chapter_config).status == "ready"
         assert run.call_count == 0
+
+
+@pytest.mark.parametrize("output", [{}, {"plex_config_folder": ""}], ids=["no-key", "empty"])
+def test_a_plex_server_without_a_config_folder_fails_only_its_chapters(
+    chapter_plan, chapter_config, monkeypatch, output
+):
+    chapter_plan.server.path_mappings = []
+    monkeypatch.setattr(
+        "media_preview_generator.servers.plex_chapters.resolve_chapter_target",
+        lambda *_a, **_kw: chapter_plan.target,
+    )
+    monkeypatch.setattr(chapters, "calculate_plex_hash", lambda _path: chapter_plan.target.bundle_hash)
+
+    prepared = chapters.prepare_chapters(
+        chapter_plan.server, SimpleNamespace(output=output), chapter_plan.canonical_path, chapter_config
+    )
+
+    assert prepared.target is None
+    assert prepared.outcome.status == "failed"
+    assert "Plex config folder" in prepared.outcome.message
