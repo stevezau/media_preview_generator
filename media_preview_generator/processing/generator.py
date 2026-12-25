@@ -63,6 +63,7 @@ from ..utils import (
     JOB_CONTINUES,
     cpu_workers_hint,
     debug_logging_hint,
+    get_config_dir,
     gpu_details_hint,
     is_node_mode,
     working_folder_hint,
@@ -1317,7 +1318,7 @@ def _save_ffmpeg_failure_log(video_file: str, returncode: int | None, stderr_lin
         stderr_lines: Complete FFmpeg stderr output lines.
 
     """
-    log_dir = os.path.join(os.environ.get("CONFIG_DIR", "/config"), "logs", "ffmpeg_failures")
+    log_dir = os.path.join(get_config_dir(), "logs", "ffmpeg_failures")
     try:
         os.makedirs(log_dir, exist_ok=True)
     except OSError:

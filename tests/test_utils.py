@@ -570,6 +570,17 @@ class TestGetConfigDir:
 
         assert get_config_dir() == folder
 
+    def test_every_store_treats_a_blank_variable_as_the_default_folder(self, monkeypatch):
+        # Taken as it is, a blank value put these files in whatever folder the app was started from.
+        from media_preview_generator.loudness import plex_db, undecodable
+        from media_preview_generator.voice import written
+        from media_preview_generator.web import webhooks
+
+        monkeypatch.setenv("CONFIG_DIR", " ")
+
+        paths = [written.db_path(), undecodable.db_path(), plex_db.write_log_path(), webhooks._history_file_path()]
+        assert [os.path.dirname(str(path)) for path in paths] == ["/config"] * len(paths)
+
 
 class TestParseBool:
     @pytest.mark.parametrize("default", [True, False])

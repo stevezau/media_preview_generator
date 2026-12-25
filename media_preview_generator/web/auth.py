@@ -14,9 +14,12 @@ from flask import jsonify, redirect, request, session, url_for
 from loguru import logger
 
 from ..utils import atomic_json_save, backup_file
+from ..utils import get_config_dir as read_config_dir
 
 # Default config directory
-CONFIG_DIR = os.environ.get("CONFIG_DIR", "/config")
+# Read once, unlike every other reader of the config folder: AUTH_FILE and the token remembered for it stay on one
+# file for the life of the process.
+CONFIG_DIR = read_config_dir()
 AUTH_FILE = os.path.join(CONFIG_DIR, "auth.json")
 
 # Auth method constants (mirrors *arr ecosystem AuthenticationMethod convention)

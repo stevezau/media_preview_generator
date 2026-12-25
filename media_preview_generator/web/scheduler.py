@@ -28,6 +28,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
 from ..quiet_hours import DAYS
+from ..utils import get_config_dir
 from .builtin_jobs import CHECK_SERVERS_ID, LIBRARY_HEALTH_ID, load_builtin_jobs, parse_time
 
 
@@ -2309,7 +2310,7 @@ def get_schedule_manager(config_dir: str | None = None, run_job_callback: Callab
     with _schedule_lock:
         if _schedule_manager is None:
             _schedule_manager = ScheduleManager(
-                config_dir=config_dir or os.environ.get("CONFIG_DIR", "/config"),
+                config_dir=config_dir or get_config_dir(),
                 run_job_callback=run_job_callback,
             )
         elif run_job_callback and _schedule_manager.run_job_callback is None:

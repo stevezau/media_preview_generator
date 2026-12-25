@@ -28,6 +28,7 @@ from ..markers.publishers.plex_db import (
     encode_extra_data,
     publish_error_from_sqlite,
 )
+from ..utils import get_config_dir
 from .analyze import ANALYSIS_VERSION, LoudnessError, ln_fields
 
 if TYPE_CHECKING:
@@ -297,7 +298,7 @@ def snapshot_from_json(raw: Any) -> tuple:
 
 def write_log_path() -> str:
     """Where each write's before/after is kept (the undo record): ``<CONFIG_DIR>/loudness-writes.jsonl``."""
-    return os.path.join(os.environ.get("CONFIG_DIR", "/config"), "loudness-writes.jsonl")
+    return os.path.join(get_config_dir(), "loudness-writes.jsonl")
 
 
 def needs_analysis(stream: AudioStream) -> bool:

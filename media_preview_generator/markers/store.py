@@ -25,6 +25,7 @@ from typing import Any, NamedTuple, cast
 
 from loguru import logger
 
+from ..utils import get_config_dir
 from .decide import (
     KNOWN_PICTURES_REASON,
     KNOWN_TITLES_REASON,
@@ -3900,7 +3901,7 @@ def get_marker_store(config_dir: str | None = None) -> MarkerStore:
     global _store
     with _store_lock:
         if _store is None:
-            base = config_dir or os.environ.get("CONFIG_DIR", "/config")
+            base = config_dir or get_config_dir()
             db_path = os.path.join(base, "markers.db")
             apply_pending_restore(db_path)
             try:

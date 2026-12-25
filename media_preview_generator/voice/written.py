@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from loguru import logger
 
 from ..results_versions import registry, store
+from ..utils import get_config_dir
 
 LEGACY_SERVER = ""
 _TABLE = "written_by_server"
@@ -48,7 +49,7 @@ Key = tuple[str, str]
 
 def db_path() -> str:
     """Where the store lives: ``<CONFIG_DIR>/voice.db``."""
-    return os.path.join(os.environ.get("CONFIG_DIR", "/config"), "voice.db")
+    return os.path.join(get_config_dir(), "voice.db")
 
 
 def _connect(path: str | None) -> sqlite3.Connection:
