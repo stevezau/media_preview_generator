@@ -26,6 +26,7 @@ from typing import Any, Optional, cast
 from loguru import logger
 
 from ..job_kinds import JOB_KIND_PREVIEWS, JOB_KIND_VOICE, LEDGER_KINDS, parse_job_kind
+from ..results_versions.registry import REDO_MARKER
 from ..shutdown import is_shutting_down
 from ..sqlite_maintenance import ensure_incremental_autovacuum, reclaim_space
 from ..utils import redact_secrets
@@ -2598,7 +2599,7 @@ class JobManager:
 
         if log_msg:
             getattr(logger, log_level)(log_msg)
-        if job is not None and job.status == JobStatus.COMPLETED and (job.config or {}).get("results_versions_redo"):
+        if job is not None and job.status == JobStatus.COMPLETED and (job.config or {}).get(REDO_MARKER):
             try:
                 from ..results_versions.actions import mark_redone_if_clean
 
