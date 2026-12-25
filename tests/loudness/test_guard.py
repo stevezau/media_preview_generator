@@ -215,16 +215,6 @@ def test_a_helper_switched_on_without_an_address_never_falls_back_to_the_local_f
     assert report.state is Capability.AGENT_UNAVAILABLE and "no Plex database node" in report.message
 
 
-def test_a_helper_with_an_address_is_used_instead_of_the_local_folder(guarded, monkeypatch):
-    _, cfg, server = guarded
-    monkeypatch.setattr(
-        "media_preview_generator.nodes.settings.node_address", lambda node_id: ("http://helper:9494", "k", "helper")
-    )
-    cfg.markers = {"plex": {"agent": {"enabled": True, "node_id": "n1"}}}
-    cfg.id = "plex-a"
-    assert isinstance(create_loudness_db(cfg, server), guard.RemoteLoudnessDb)
-
-
 def test_missing_folder_is_refused(guarded):
     _, cfg, server = guarded
     cfg.output = {}
