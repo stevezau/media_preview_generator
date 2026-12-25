@@ -771,7 +771,7 @@ def _holder_frozen(path: str, logged: set[str]) -> bool:
         frozen = _FILE_RUN_HOLDERS.get(path)
     try:
         return bool(frozen is not None and frozen())
-    except Exception as exc:  # noqa: BLE001 - another job's check failing must not end this job's run
+    except Exception as exc:  # another job's check failing must not end this job's run
         error = type(exc).__name__
         if error not in logged:
             logged.add(error)

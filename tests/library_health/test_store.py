@@ -139,7 +139,7 @@ def test_concurrent_use_from_threads(store):
             for _ in range(20):
                 store.replace_server(_result(f"s{n}", todo=[TodoFile(Feature.PREVIEWS, "/a", "A", library_id="1")]))
                 store.load()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             errors.append(exc)
 
     threads = [threading.Thread(target=work, args=(n,)) for n in range(4)]

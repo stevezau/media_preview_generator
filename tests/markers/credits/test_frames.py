@@ -957,7 +957,7 @@ class TestRunDecode:
                     cancel_check=cancelled.is_set,
                     chunk_frames=4,
                 )
-            except BaseException as exc:  # noqa: BLE001 - the test reads what ended the decode
+            except BaseException as exc:  # the test reads what ended the decode
                 outcome["error"] = exc
 
         worker = threading.Thread(target=decode, daemon=True)

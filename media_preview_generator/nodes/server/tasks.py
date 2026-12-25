@@ -593,7 +593,7 @@ class TaskTable:
             if task.error and task.error.get("kind") == KIND_GPU_FAILED and self._on_gpu_failed is not None:
                 try:
                     self._on_gpu_failed()
-                except Exception:  # noqa: BLE001 - a re-check failing must not take the task thread's report with it
+                except Exception:  # a re-check failing must not take the task thread's report with it
                     logger.opt(exception=True).warning("Couldn't schedule a GPU re-check after task {}", task.id[:8])
 
     def _run_op(self, task: NodeTask) -> None:
@@ -617,7 +617,7 @@ class TaskTable:
                 quiet.info("Task {} ({}) ended: {}: {}", task.id[:8], task.op, exc.kind, exc.message)
                 task.finish(STATUS_FAILED, error=exc.to_json())
             return
-        except Exception as exc:  # noqa: BLE001 - every failure must end as a task status the app can read
+        except Exception as exc:  # every failure must end as a task status the app can read
             if task.cancel_check() or _is_cancellation(exc):
                 task.finish(STATUS_CANCELLED, error={"kind": KIND_CANCELLED, "message": "Cancelled"})
                 return
@@ -780,7 +780,7 @@ class TaskTable:
         while not self._stop.wait(interval_s):
             try:
                 self.reap()
-            except Exception:  # noqa: BLE001 - the reaper must outlive one bad pass
+            except Exception:  # the reaper must outlive one bad pass
                 logger.opt(exception=True).warning("The node's task reaper failed one pass")
 
     def close(self, wait_s: float = 0.0) -> None:

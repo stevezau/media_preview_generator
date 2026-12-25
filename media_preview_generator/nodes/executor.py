@@ -724,7 +724,7 @@ def _send_delete(client: NodeClient, task_id: str, prefix: str) -> bool:
         return True
     except NodeError as exc:
         logger.debug("{}couldn't free the task: {}", prefix, exc)
-    except Exception:  # noqa: BLE001 - nothing waits on this thread to see it fail
+    except Exception:  # nothing waits on this thread to see it fail
         logger.opt(exception=True).debug("{}freeing the task failed", prefix)
     return False
 
@@ -778,7 +778,7 @@ def _free_for_stop(run: _TaskRun, read_timeout: float) -> None:
         run._client.delete_task(run._task_id or run._start_id, read_timeout=read_timeout)
     except NodeError as exc:
         logger.debug("{}couldn't free the task as the app stops: {}", run._prefix, exc)
-    except Exception:  # noqa: BLE001 - nothing waits on this thread to see it fail
+    except Exception:  # nothing waits on this thread to see it fail
         logger.opt(exception=True).debug("{}freeing the task as the app stops failed", run._prefix)
 
 
