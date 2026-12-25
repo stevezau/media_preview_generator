@@ -25,18 +25,6 @@ from media_preview_generator.web.jobs import (
 )
 
 
-@pytest.fixture(autouse=True)
-def _reset_job_manager():
-    """Reset global job manager so tests can create their own with custom config_dir."""
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    yield
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-
-
 @pytest.fixture
 def config_dir(tmp_path):
     """Temporary config directory for job logs."""
@@ -1155,11 +1143,6 @@ class TestSqliteJobsBackend:
         jm.start_job(job.id)
         jm.complete_job(job.id)
 
-        # Force the singleton reset so a "fresh" manager is rebuilt.
-        import media_preview_generator.web.jobs as jobs_mod
-
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
         jm._storage.close()
 
         jm2 = JobManager(config_dir=config_dir)
@@ -1243,11 +1226,7 @@ class TestSqliteJobsBackend:
         with open(os.path.join(config_dir, "jobs.json"), "w") as f:
             _json.dump({"jobs": [{"id": "stale", "library_name": "Should not appear"}]}, f)
 
-        # Reset singleton + reopen.
-        import media_preview_generator.web.jobs as jobs_mod
-
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
+        # Reopen.
         jm2 = JobManager(config_dir=config_dir)
         assert jm2._storage.row_count() == baseline
         assert jm2.get_job("stale") is None

@@ -33,17 +33,6 @@ import pytest
 from media_preview_generator.web.jobs import Job, JobManager, JobStatus, JobStorage
 
 
-@pytest.fixture(autouse=True)
-def _reset_job_manager():
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    yield
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-
-
 @pytest.fixture
 def jm(tmp_path):
     config_dir = tmp_path / "config"
@@ -695,8 +684,6 @@ class TestPersistenceAndRestart:
         children are revived by the generic requeue path; chains
         without a living child are marked FAILED with attribution.
         """
-        import media_preview_generator.web.jobs as jobs_mod
-
         original = _seed_originating_job(jm)
         eta = (datetime.now(UTC) + timedelta(seconds=120)).isoformat()
         jm.upsert_retry_chain_job(
@@ -718,8 +705,6 @@ class TestPersistenceAndRestart:
         assert live.config["is_retry_chain"] is True
 
         # Restart simulation
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
         jm2 = JobManager(config_dir=jm.config_dir)
         recovered = jm2.get_job(original.id)
         assert recovered is not None
@@ -748,8 +733,6 @@ class TestPersistenceAndRestart:
         process died) should also be picked up by the resume path
         rather than left dead. Restart converts RUNNING → PENDING
         so the same re-arm logic applies."""
-        import media_preview_generator.web.jobs as jobs_mod
-
         original = _seed_originating_job(jm)
         # Force the chain into RUNNING — emulates "worker had just
         # picked up attempt #2 when the container restarted"
@@ -768,8 +751,6 @@ class TestPersistenceAndRestart:
         )
         assert jm.get_job(original.id).status == JobStatus.RUNNING
 
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
         jm2 = JobManager(config_dir=jm.config_dir)
         recovered = jm2.get_job(original.id)
         assert recovered is not None
@@ -782,10 +763,6 @@ class TestPersistenceAndRestart:
     def test_terminal_chain_job_loads_as_is(self, tmp_path):
         """A chain Job that COMPLETED before restart must load
         unchanged. Its history is the user's record."""
-        import media_preview_generator.web.jobs as jobs_mod
-
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
         config_dir = tmp_path / "config"
         config_dir.mkdir()
         storage = JobStorage(str(config_dir / "jobs.db"))

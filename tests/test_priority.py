@@ -24,18 +24,6 @@ from media_preview_generator.web.jobs import (
 )
 
 
-@pytest.fixture(autouse=True)
-def _reset_job_manager():
-    """Reset global job manager so tests can create their own."""
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    yield
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-
-
 @pytest.fixture
 def config_dir(tmp_path):
     return str(tmp_path / "config")
