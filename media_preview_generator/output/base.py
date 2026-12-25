@@ -134,7 +134,7 @@ class OutputAdapter(ABC):
         """Return the absolute paths this adapter will write.
 
         Implementations may return more than one path when the format is
-        multi-file (e.g. Jellyfin tile sheets plus a manifest).
+        multi-file (e.g. Jellyfin tile sheets).
 
         ``server`` is ``None`` when the caller (e.g. the diagnostics
         ``output-status`` endpoint) only needs path computation and

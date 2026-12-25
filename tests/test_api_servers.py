@@ -1445,6 +1445,46 @@ class TestOutputStatus:
         assert data["exists"] is False
         assert any("S01E01.trickplay" in p for p in data["missing_paths"])
 
+    @pytest.mark.parametrize("layout", ["next-to-media", "jellyfin-config-folder"])
+    def test_jellyfin_output_status_finds_the_first_sheet(self, client, auth_headers, tmp_path, layout):
+        media_file = tmp_path / "Show" / "S01E01.mkv"
+        media_file.parent.mkdir(parents=True)
+        media_file.write_bytes(b"")
+        item_id = "01234567-89ab-cdef-0123-456789abcdef"
+        output = {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 10}
+        if layout == "next-to-media":
+            sheet = media_file.parent / "S01E01.trickplay" / "320 - 10x10" / "0.jpg"
+        else:
+            config_folder = tmp_path / "jellyfin-config"
+            output |= {"save_with_media": False, "jellyfin_config_folder": str(config_folder)}
+            sheet = config_folder / "data" / "trickplay" / "01" / item_id / "320 - 10x10" / "0.jpg"
+        sheet.parent.mkdir(parents=True)
+        sheet.write_bytes(b"sheet")
+        _seed_media_servers(
+            [
+                {
+                    "id": "jelly-1",
+                    "type": "jellyfin",
+                    "name": "Jelly",
+                    "enabled": True,
+                    "url": "http://jellyfin:8096",
+                    "auth": {"method": "api_key", "api_key": "k"},
+                    "output": output,
+                }
+            ]
+        )
+
+        response = client.get(
+            "/api/servers/jelly-1/output-status",
+            headers=auth_headers,
+            query_string={"path": str(media_file), "item_id": item_id},
+        )
+
+        data = response.get_json()
+        assert data["paths"] == [str(sheet)]
+        assert data["exists"] is True
+        assert data["missing_paths"] == []
+
     def test_404_when_server_missing(self, client, auth_headers):
         _seed_media_servers([])
         response = client.get(

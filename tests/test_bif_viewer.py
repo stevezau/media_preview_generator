@@ -1064,7 +1064,7 @@ class TestBifSearchShowHubUsesRatingKey:
 
 
 class TestMultiServerTrickplayInfo:
-    """``/api/bif/trickplay/info`` — Jellyfin manifest parser."""
+    """``/api/bif/trickplay/info`` — Jellyfin sheet folders."""
 
     def test_unknown_server_returns_404(self, client):
         resp = client.get(

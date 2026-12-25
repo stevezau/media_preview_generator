@@ -651,8 +651,8 @@ class TestFileResultBifPath:
         assert r["bif_path"] == "/plex/Media/localhost/a/bcd.bundle/Contents/Indexes/index-sd.bif"
 
     def test_bif_path_skips_non_bif_outputs(self, jm):
-        """Jellyfin trickplay manifests aren't openable in the BIF viewer —
-        the picker must skip past the .json/.jpg sidecars and pick a .bif."""
+        """Jellyfin trickplay sheets aren't openable in the BIF viewer —
+        the picker must skip past them and pick a .bif."""
         job = jm.create_job(library_name="Test")
 
         jm.record_file_result(
@@ -668,8 +668,8 @@ class TestFileResultBifPath:
                     "server_type": "jellyfin",
                     "status": "published",
                     "output_paths": [
-                        "/jelly/data/trickplay/abc/manifest.json",
-                        "/jelly/data/trickplay/abc/320.jpg",
+                        "/jelly/data/trickplay/abc/320 - 10x10/0.jpg",
+                        "/jelly/data/trickplay/abc/320 - 10x10/1.jpg",
                     ],
                 },
                 {
@@ -703,7 +703,7 @@ class TestFileResultBifPath:
                     "server_name": "Jellyfin",
                     "server_type": "jellyfin",
                     "status": "published",
-                    "output_paths": ["/jelly/data/trickplay/abc/manifest.json"],
+                    "output_paths": ["/jelly/data/trickplay/abc/320 - 10x10/0.jpg"],
                 },
             ],
         )

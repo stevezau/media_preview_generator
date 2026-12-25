@@ -3109,8 +3109,8 @@ class JobManager:
                 # Files-panel inspector button is per-file, not per-server,
                 # and the BIF viewer only needs one valid path. Plex bundle
                 # outputs are always single-file `index-sd.bif`; Jellyfin
-                # trickplay manifests have a sidecar that's not openable
-                # here so we filter to .bif explicitly.
+                # trickplay sheets aren't openable here, so we filter to
+                # .bif explicitly.
                 if not bif_path:
                     for op in s.get("output_paths") or []:
                         if isinstance(op, str) and op.endswith(".bif"):
