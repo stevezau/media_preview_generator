@@ -165,9 +165,10 @@ function historyServerName(evt) {
     return evt.server_name || (evt.server_type ? historySourceInfo(evt.server_type)[0] : '');
 }
 
+// Each row is something that happened, so the words name the event, not a job's present state.
 const HISTORY_STATUS_LABELS = {
-    triggered: 'Triggered',
-    queued: 'Pending',
+    triggered: 'Job started',
+    queued: 'Job created',
     deduped: 'Duplicate',
     ignored: 'Ignored',
     ignored_no_path: 'No file path',
@@ -179,7 +180,7 @@ const HISTORY_STATUS_LABELS = {
 // Tone and icon carry the state; the word stays so the pills are readable without colour.
 const HISTORY_STATUS_PILLS = {
     triggered: ['ok', 'check-circle-fill'],
-    queued: ['warn', 'hourglass-split'],
+    queued: ['', 'plus-circle'],
     deduped: ['', 'copy'],
     ignored: ['', 'dash-circle'],
     disabled: ['', 'dash-circle'],
@@ -306,9 +307,7 @@ function renderHistoryPage() {
         const serverCell = serverName && serverName.toLowerCase() !== sourceName.toLowerCase()
             ? '<span class="pill">' + escapeHtml(serverName) + '</span>' : '';
 
-        // A file in a debounce batch logs a queued row and later a triggered one; fading the first stops the pair
-        // reading as a duplicate.
-        tr.className = 'wh-row' + (evt.status === 'queued' ? ' faded' : '');
+        tr.className = 'wh-row';
         tr.innerHTML =
             '<td class="wh-time">' + formatRelativeTime(evt.timestamp) + '</td>' +
             '<td class="wh-src">' + sourceBadge + '</td>' +
