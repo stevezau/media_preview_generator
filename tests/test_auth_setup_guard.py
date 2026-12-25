@@ -290,8 +290,8 @@ class TestASetUpAppNeverOpensAgain:
 
     @pytest.fixture
     def make_app(self, tmp_path, monkeypatch):
-        def make(settings):
-            app = build_journey_app(tmp_path, monkeypatch, settings)
+        def make(settings, **kwargs):
+            app = build_journey_app(tmp_path, monkeypatch, settings, **kwargs)
             app.config["WTF_CSRF_ENABLED"] = False
             return app
 
@@ -338,6 +338,19 @@ class TestASetUpAppNeverOpensAgain:
 
         assert saved.status_code == 200
         self._assert_closed(app)
+
+    def test_run_setup_again_left_open_before_the_upgrade_is_closed(self, make_app):
+        app = make_app(_flat_plex(), setup_state={"step": 2, "data": {}})
+
+        self._assert_closed(app)
+
+    def test_a_first_setup_left_after_signing_in_to_plex_is_still_open(self, make_app):
+        app = make_app(
+            {"plex_token": "plex-token", "media_servers": [{**_emby_server(), "type": "plex", "auth": {}}]},
+            setup_state={"step": 2, "data": {}},
+        )
+
+        assert app.test_client().get("/api/settings").status_code == 200
 
     def test_a_fresh_install_still_reaches_the_setup_wizard_without_signing_in(self, make_app):
         app = make_app({})
