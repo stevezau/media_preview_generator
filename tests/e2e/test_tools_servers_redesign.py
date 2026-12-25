@@ -218,6 +218,19 @@ class TestLogsPage:
         assert colours["infoBg"] == "rgba(0, 0, 0, 0)"
         expect(info).to_have_count(1)
 
+    def test_copy_button_does_not_say_copied_when_the_browser_refuses(self, authed_page: Page, app_url: str) -> None:
+        _logs(authed_page)
+        authed_page.goto(f"{app_url}/logs")
+        expect(authed_page.locator(".log-line")).to_have_count(2)
+        authed_page.evaluate("""() => {
+            navigator.clipboard.writeText = () => Promise.reject(new Error('blocked'));
+            document.execCommand = () => false;
+        }""")
+
+        authed_page.locator("#logCopyBtn").click()
+        expect(authed_page.locator(".toast")).to_contain_text("Select the text and copy it yourself.")
+        expect(authed_page.locator("#logCopyBtn")).to_have_attribute("title", "Copy visible logs to clipboard")
+
     def test_no_match_state_resets_filters_when_search_matches_nothing(self, authed_page: Page, app_url: str) -> None:
         _logs(authed_page)
         authed_page.goto(f"{app_url}/logs")

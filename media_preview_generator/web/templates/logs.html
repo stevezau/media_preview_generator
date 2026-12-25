@@ -664,25 +664,8 @@
         }, 2000);
     }
     copyBtn.addEventListener('click', async () => {
-        const lines = container.querySelectorAll('.log-line:not(.log-line-hidden)');
-        if (!lines.length) return;
-        const text = visibleLogText();
-
-        const wrapped = '```\n' + text + '\n```';
-        try {
-            await navigator.clipboard.writeText(wrapped);
-            markCopied();
-        } catch {
-            const ta = document.createElement('textarea');
-            ta.value = wrapped;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            ta.remove();
-            markCopied();
-        }
+        if (!container.querySelector('.log-line:not(.log-line-hidden)')) return;
+        if (await copyToClipboard('```\n' + visibleLogText() + '\n```', 'Logs copied to clipboard.')) markCopied();
     });
 
     // --- Boot ---
