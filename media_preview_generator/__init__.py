@@ -15,6 +15,10 @@ os.environ.setdefault(
 )
 os.environ.setdefault("PLEXAPI_HEADER_DEVICE_NAME", "PlexGeneratePreviews")
 
+# ONNX Runtime (credits text, voice activity) reports its use to Microsoft unless this is set before it loads. On a Mac
+# it also keeps the class that ONNX Runtime and its WebGPU plugin both define, their uploader's, from being used.
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
+
 
 def _get_version() -> str:
     """Return package version from metadata, _version.py, or a dev fallback.
