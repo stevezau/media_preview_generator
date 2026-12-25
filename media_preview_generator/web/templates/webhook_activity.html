@@ -85,7 +85,7 @@
                     <option value="50">50</option>
                 </select>
                 <span class="wh-info" id="historyPaginationInfo"></span>
-                <nav aria-label="Webhook history pagination" class="ms-auto">
+                <nav aria-label="Webhook activity pagination" class="ms-auto">
                     <ul class="pagination pagination-sm mb-0" id="historyPaginationControls"></ul>
                 </nav>
             </div>
@@ -419,7 +419,7 @@ function toggleHistoryFiles(index) {
 }
 
 async function clearHistory() {
-    if (!await window.appConfirm('Clear the entire webhook activity log? This cannot be undone.', { title: 'Clear webhook history', confirmText: 'Clear' })) return;
+    if (!await window.appConfirm('Clear all webhook activity? This cannot be undone.', { title: 'Clear webhook activity', confirmText: 'Clear' })) return;
     try {
         await apiDelete('/api/webhooks/history');
         loadHistory();

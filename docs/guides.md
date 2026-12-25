@@ -1599,7 +1599,7 @@ finished. Old Check servers schedules are deleted at startup, with a warning in 
 
 A webhook creates each job its file needs when it arrives: previews, Intro & Credits, Plex loudness and Plex voice activity,
 each only where that feature is on for the file's library, and none waits for another. A file no library holds (often a
-missing path mapping) gets no job. The webhook history shows it as ignored, and the log says why, with the path mapping it
+missing path mapping) gets no job. Webhook activity shows it as ignored, and the log says why, with the path mapping it
 likely needs. Each **Recently added** scan also creates a job of every other type ticked on its schedule, for the files it
 finds.
 

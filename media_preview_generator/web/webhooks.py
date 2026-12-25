@@ -1623,7 +1623,7 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
                 "Webhook from {}: the webhooks waiting for this job had no valid file paths after removing duplicates, "
                 "so the job is marked as failed. Other webhooks are still being processed. "
                 "If you expected files here, the sender most likely posted blank or duplicate paths: "
-                "check the recent webhook history on the Webhook activity page.",
+                "check the recent deliveries on the Webhook activity page.",
                 source,
             )
             get_job_manager().complete_job(
@@ -1780,7 +1780,7 @@ def _ignore_event_response(source: str, label: str, event_type: str):
 
 def _not_queued_response(title: str):
     """Answer a webhook that queued nothing: a recent duplicate, or no job to make (history says which, the log why)."""
-    message = f"No job created for '{title}': a recent webhook already started one, or no feature is on for its library. See the webhook history."
+    message = f"No job created for '{title}': a recent webhook already started one, or no feature is on for its library. See Webhook activity."
     return jsonify({"success": True, "message": message}), 200
 
 
