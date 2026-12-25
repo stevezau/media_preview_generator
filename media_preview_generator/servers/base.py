@@ -17,6 +17,8 @@ from typing import Any, TypedDict
 
 from loguru import logger
 
+from ..config.paths import expand_path_mapping_candidates
+
 
 class FlagTarget(TypedDict, total=False):
     """Single per-flag explicit-value target for :meth:`MediaServer.apply_flag_values`.
@@ -50,6 +52,13 @@ class LibraryNotYetIndexedError(Exception):
     transport errors (5xx, timeouts) so the two are retried on different
     cadences: this one waits minutes for the server to catch up; transport
     failures retry within seconds.
+    """
+
+
+class ServerNoAnswerError(Exception):
+    """A path lookup got no HTTP answer, so any further request would only wait out another timeout.
+
+    Raised by :meth:`MediaServer._resolve_one_path`; :meth:`MediaServer.resolve_remote_path_to_item_id` catches it.
     """
 
 
@@ -409,10 +418,17 @@ class MediaServer(ABC):
         """
         if not remote_path:
             return None
-        from ..config.paths import expand_path_mapping_candidates
-
         for candidate in expand_path_mapping_candidates(remote_path, self.path_mappings):
-            item_id = self._resolve_one_path(candidate, library_ids=library_ids)
+            try:
+                item_id = self._resolve_one_path(candidate, library_ids=library_ids)
+            except ServerNoAnswerError as exc:
+                logger.warning(
+                    "{} didn't answer while looking up {}, so no other spelling of the path was tried: {}",
+                    self.name,
+                    candidate,
+                    exc,
+                )
+                return None
             if item_id is not None:
                 return item_id
         return None
@@ -460,8 +476,6 @@ class MediaServer(ABC):
         monitor / scheduled scan to notice the deletion.
         """
         if remote_path:
-            from ..config.paths import expand_path_mapping_candidates
-
             for candidate in expand_path_mapping_candidates(remote_path, self.path_mappings):
                 try:
                     self._trigger_path_refresh(candidate)
@@ -473,8 +487,6 @@ class MediaServer(ABC):
                         exc,
                     )
         if deleted_paths:
-            from ..config.paths import expand_path_mapping_candidates
-
             for old in deleted_paths:
                 if not old:
                     continue

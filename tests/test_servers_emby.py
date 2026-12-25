@@ -922,9 +922,9 @@ class TestExtractTitlePrefix:
 
     def test_movie_returns_first_word_and_movie_kind(self, emby):
         prefix, is_episode = emby._extract_title_prefix(
-            "/library/Movies/'71 (2014)/'71 (2014) [imdb-tt2614684][Bluray-1080p].mkv"
+            "/library/Movies/Spy (2015)/Spy (2015) [imdb-tt3079380][Bluray-1080p].mkv"
         )
-        assert prefix == "'71"
+        assert prefix == "Spy"
         assert is_episode is False
 
     @pytest.mark.parametrize("folder", ["Specials", "S01", "Series 1", "Staffel 1"])
@@ -934,9 +934,12 @@ class TestExtractTitlePrefix:
         assert is_episode is True
 
     def test_strips_leading_article_the(self, emby):
-        # "The 'Burbs" → SortName "'Burbs"; first word after article-strip is "'Burbs".
-        prefix, _ = emby._extract_title_prefix("/library/Movies/The 'Burbs (1989)/The 'Burbs.mkv")
-        assert prefix == "'Burbs"
+        prefix, _ = emby._extract_title_prefix("/library/Movies/The Matrix (1999)/The Matrix.mkv")
+        assert prefix == "Matrix"
+
+    def test_returns_none_when_the_first_word_starts_with_punctuation(self, emby):
+        # Emby keeps the apostrophe in SortName and Jellyfin drops it, so neither "'Burbs" nor "Burbs" is safe.
+        assert emby._extract_title_prefix("/library/Movies/The 'Burbs (1989)/The 'Burbs.mkv") is None
 
     def test_strips_leading_article_a(self, emby):
         prefix, _ = emby._extract_title_prefix("/library/Movies/A Quiet Place (2018)/A Quiet Place.mkv")

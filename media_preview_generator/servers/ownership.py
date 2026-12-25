@@ -48,6 +48,14 @@ class OwnershipMatch:
     local_prefix: str
 
 
+def normalize_path(path: str) -> str:
+    """A path in the form paths are compared in: forward slashes, no trailing slash, NFC.
+
+    For comparing only: a server is always sent its own spelling of a path.
+    """
+    return unicodedata.normalize("NFC", path.replace("\\", "/").rstrip("/"))
+
+
 def _normalize(path: str) -> str:
     """Return ``path`` with a trailing slash so prefix matches are folder-bounded.
 
@@ -65,7 +73,7 @@ def _normalize(path: str) -> str:
     typed by the user (NFC) matches the same name read off an HFS+ source
     mount (NFD). NFC is a no-op for ASCII paths.
     """
-    return unicodedata.normalize("NFC", path.replace("\\", "/").rstrip("/")) + "/"
+    return normalize_path(path) + "/"
 
 
 def _swap_prefix(path_fwd: str, from_prefix: str, to_prefix: str) -> str | None:

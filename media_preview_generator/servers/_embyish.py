@@ -20,15 +20,17 @@ import threading
 import time
 import unicodedata
 import urllib.parse
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from typing import Any
 
 import requests
 import urllib3
 from loguru import logger
 
-from ..markers.external_ids import is_season_folder
+from ..markers.external_ids import ORDER_UNKNOWN, is_season_folder
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
+from ..search import SearchQuery
+from ..search.rank import filter_and_rank
 from ._mediabrowser_auth import _AUTH_DEVICE_ID, mediabrowser_authorization_header
 from .base import (
     ConnectionResult,
@@ -37,10 +39,12 @@ from .base import (
     MediaServer,
     MediaSuggestion,
     ServerConfig,
+    ServerNoAnswerError,
     ServerType,
     different_title,
 )
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
+from .ownership import normalize_path
 
 # How long the per-instance reverse-lookup cache holds a result before
 # re-querying the server. 5 min is a generous floor — the only way the
@@ -106,6 +110,38 @@ _NO_PREVIEW_COLLECTION_TYPES: frozenset[str] = frozenset(
 # A request that got no HTTP answer at all (refused, reset, timed out): the next request to that server would most
 # likely wait just as long.
 NO_ANSWER_ERRORS = (requests.ConnectionError, requests.Timeout)
+
+
+# How often a wait between retries looks for a cancel.
+_CANCEL_SLICE_S = 0.5
+
+
+def _can_pass(exc: Exception) -> bool:
+    """Whether asking again could work: not for a 4xx answer (a bad token or id), except 408 and 429."""
+    response = getattr(exc, "response", None)
+    if not isinstance(exc, requests.HTTPError) or response is None:
+        return True
+    return not 400 <= response.status_code < 500 or response.status_code in (408, 429)
+
+
+def _wait_unless_cancelled(seconds: float, cancel_check: Callable[[], bool] | None) -> bool:
+    """Sleep ``seconds``; False as soon as ``cancel_check`` says the job was cancelled."""
+    if cancel_check is None:
+        time.sleep(seconds)
+        return True
+    remaining = seconds
+    while remaining > 0:
+        if cancel_check():
+            return False
+        step = min(_CANCEL_SLICE_S, remaining)
+        time.sleep(step)
+        remaining -= step
+    return not cancel_check()
+
+
+def _media_sources(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """An item's ``MediaSources`` (one per version of the file) that name a path."""
+    return [source for source in item.get("MediaSources") or [] if isinstance(source, dict) and source.get("Path")]
 
 
 def is_video_library_folder(raw: dict) -> bool:
@@ -175,10 +211,10 @@ class EmbyApiClient(MediaServer):
         # is also virtually free on the hot path (single attribute
         # read, no acquire) thanks to double-checked locking.
         self._session_lock = threading.Lock()
-        # Reverse-lookup cache: ``{(remote_path, library scope): (expires_at, item_id)}``.
+        # Reverse-lookup cache: ``{server-side path: (expires_at, item_id)}``.
         # Caches POSITIVE results only: a cached ``None`` would make every early
         # retry short-circuit on a stale miss for the full TTL.
-        self._reverse_lookup_cache: dict[tuple[str, frozenset[str] | None], tuple[float, str | None]] = {}
+        self._reverse_lookup_cache: dict[str, tuple[float, str]] = {}
         self._reverse_lookup_lock = threading.Lock()
 
     @property
@@ -601,37 +637,46 @@ class EmbyApiClient(MediaServer):
         return libraries
 
     def _fetch_media_sources(self, item_id: str) -> list[tuple[str, str]]:
-        """Return ``[(source_id, source_path)]`` for every MediaSource of an item.
+        """Return ``[(version_item_id, source_path)]`` for every MediaSource of an item.
 
         Alternate-version (merged) items collapse to a single ``/Items`` row
         whose top-level ``Path`` is only the *primary* version; the other
         versions live in ``MediaSources``. A targeted ``Fields=MediaSources``
         fetch surfaces them all inline (verified on Jellyfin 10.11 and Emby).
 
-        Each MediaSource's ``Id`` is the per-version item GUID Jellyfin keys
-        trickplay on — its player resolves trickplay via
-        ``GetItemById(mediaSourceId ?? itemId)`` since 10.11.5 (PR #15757) —
-        so surfacing the source id lets off-media trickplay land in the right
-        per-version directory. Returns ``[]`` on any failure; the caller then
-        falls back to the primary path so behaviour matches the pre-fix scan.
+        The item of a version is its source's ``ItemId`` on Emby, whose ``Id`` is
+        ``mediasource_<item id>``, and the source's ``Id`` on Jellyfin. Jellyfin
+        keys trickplay on it (``GetItemById(mediaSourceId ?? itemId)`` since
+        10.11.5), so off-media trickplay lands in each version's own directory.
+
+        Returns ``[]`` when the sources can't be read; the caller then keeps the
+        primary path only.
         """
         params: dict[str, Any] = {"Ids": item_id, "Fields": "Path,MediaSources"}
         user_id = self._user_id()
         if user_id:
             params["UserId"] = user_id
         try:
-            data = self._request("GET", "/Items", params=params).json()
+            response = self._request("GET", "/Items", params=params)
+            response.raise_for_status()
+            data = response.json()
+            if not isinstance(data, dict):
+                raise ValueError("the answer isn't an object")
         except Exception as exc:  # noqa: BLE001 — degrade to primary-only on any error
-            logger.debug("{} MediaSources fetch failed for item {}: {}", self.vendor_name, item_id, exc)
+            logger.warning(
+                "Could not read the versions of {} item {} on server {!r} ({}: {}). "
+                "Only its main version is used this time.",
+                self.vendor_name,
+                item_id,
+                self.name,
+                type(exc).__name__,
+                exc,
+            )
             return []
         items = data.get("Items") or []
         if not items or not isinstance(items[0], dict):
             return []
-        sources: list[tuple[str, str]] = []
-        for src in items[0].get("MediaSources") or []:
-            if isinstance(src, dict):
-                sources.append((str(src.get("Id") or ""), str(src.get("Path") or "")))
-        return sources
+        return [(str(src.get("ItemId") or src.get("Id") or ""), str(src["Path"])) for src in _media_sources(items[0])]
 
     def _fetch_item_fields(self, item_id: str, fields: str, *, raise_no_answer: bool = False) -> dict[str, Any] | None:
         """Fetch one item with extra ``Fields`` using the endpoint that works for this auth shape.
@@ -743,8 +788,7 @@ class EmbyApiClient(MediaServer):
             return None
         versions = [
             (str(source["Path"]), str(source["ItemId"]) if source.get("ItemId") else None)
-            for source in item.get("MediaSources") or []
-            if isinstance(source, dict) and source.get("Path")
+            for source in _media_sources(item)
         ]
         return _chapter_rows(item), versions
 
@@ -871,8 +915,6 @@ class EmbyApiClient(MediaServer):
             out["episode_order"] = None
             first, last = item.get("IndexNumber"), item.get("IndexNumberEnd")
             out["multi_episode"] = isinstance(first, int) and isinstance(last, int) and last > first
-            from ..markers.external_ids import ORDER_UNKNOWN
-
             # A series that can't be read leaves the order unknown, never the default.
             series_id = item.get("SeriesId")
             if not series_id:
@@ -932,91 +974,49 @@ class EmbyApiClient(MediaServer):
             count = 1
         if count <= 1 or not item_id:
             return [(item_id, top_path)] if top_path else []
-        versions = [(sid or item_id, spath) for sid, spath in self._fetch_media_sources(item_id) if spath]
+        versions = [(sid or item_id, spath) for sid, spath in self._fetch_media_sources(item_id)]
         # Fall back to the primary path if the sources fetch failed or was empty.
         return versions or ([(item_id, top_path)] if top_path else [])
 
-    def list_items(self, library_id: str, *, sort_by: str | None = None) -> Iterator[MediaItem]:
-        """Yield every video :class:`MediaItem` inside the given library.
+    def iter_items(
+        self, params: dict[str, Any], *, cancel_check: Callable[[], bool] | None = None
+    ) -> Iterator[dict[str, Any]]:
+        """Yield every row of a ``GET /Items`` query, page by page.
 
-        Pages through ``/Items`` via ``StartIndex`` until exhausted —
-        Jellyfin/Emby silently truncate at ``Limit``, so a single
-        un-paginated request capped multi-thousand-item libraries
-        (one job hit this on a >5000-item Jellyfin movies library).
-        Terminates when a page returns fewer than ``_LIST_ITEMS_PAGE_SIZE``
-        items, or when ``StartIndex`` reaches the server-reported
-        ``TotalRecordCount`` (when present) — whichever is sooner.
+        Both servers cut a page at ``Limit`` without saying so, so pages are asked for until one comes back short or
+        ``TotalRecordCount`` is reached. A failed page is tried again, with growing waits, unless the server's answer
+        means asking again can't work.
 
-        First-page failure: log a warning and return cleanly. The caller
-        in ``_shared.py:list_canonical_paths`` already treats this as a
-        whole-library outage (skip this library, continue scan).
+        Args:
+            params: The query. ``Limit`` and ``StartIndex`` are set here.
+            cancel_check: Stops the listing when it returns True; the caller must check it too, since the rows
+                yielded by then are not the whole result.
 
-        Mid-pagination failure (``start_index > 0``): re-raise. If we
-        swallowed it, the caller would treat a partial enumeration
-        (pages 1..N-1) as a complete library — silently dropping every
-        item past the failed page. That's the same shape of bug the
-        ``Limit=5000`` cap caused before this fix. ``_enumerate_items_for_servers``
-        already wraps the iteration in ``try/except`` and logs a
-        server-level WARNING, so re-raising produces a visible
-        "this server's enumeration partially failed" signal without
-        crashing the whole job. Items already yielded keep flowing —
-        they're real and need processing; the re-raise only flags that
-        the **library is incomplete**.
+        Raises:
+            Exception: The last error of a page that couldn't be read.
         """
-        fields = "Path,MediaSourceCount,DateCreated,OriginalTitle"
-        if self.type is ServerType.EMBY:
-            # Emby omits release years unless requested; Jellyfin includes
-            # them in the base DTO and does not define this ItemFields value.
-            fields += ",ProductionYear"
         start_index = 0
         while True:
-            params = {
-                "ParentId": library_id,
-                "IncludeItemTypes": "Movie,Episode",
-                "Recursive": "true",
-                # MediaSourceCount is a cheap scalar — it lets us emit one
-                # MediaItem per *version* (see media_item_versions) without
-                # paying a heavy Fields=MediaSources fetch on every row.
-                "Fields": fields,
-                "Limit": _LIST_ITEMS_PAGE_SIZE,
-                "StartIndex": start_index,
-                **_NO_BOXSET_COLLAPSE,
-            }
-            if sort_by in ("newest", "oldest"):
-                params["SortBy"] = "DateCreated"
-                params["SortOrder"] = "Descending" if sort_by == "newest" else "Ascending"
-            payload = None
-            last_exc: Exception | None = None
+            page_params = {**params, "Limit": _LIST_ITEMS_PAGE_SIZE, "StartIndex": start_index}
             for attempt in range(1, _LIST_ITEMS_MAX_ATTEMPTS + 1):
+                if cancel_check is not None and cancel_check():
+                    return
                 try:
-                    # Pass the extended timeout on EVERY attempt — a
-                    # regression that drops the override on retries
-                    # would silently revert to the 30s default and
-                    # re-introduce the symptom.
-                    response = self._request(
-                        "GET",
-                        "/Items",
-                        params=params,
-                        timeout=_LIST_ITEMS_TIMEOUT_S,
-                    )
+                    response = self._request("GET", "/Items", params=page_params, timeout=_LIST_ITEMS_TIMEOUT_S)
                     response.raise_for_status()
                     payload = response.json()
-                    last_exc = None
+                    if not isinstance(payload, dict):
+                        raise ValueError("the answer isn't an object")
                     break
                 except Exception as exc:
-                    last_exc = exc
-                    if attempt >= _LIST_ITEMS_MAX_ATTEMPTS:
-                        break
-                    # Exponential backoff between attempts. Logging at
-                    # INFO so the per-job log shows the recovery
-                    # narrative (timeout → wait → retry) instead of a
-                    # mystery delay between two WARNING / ERROR lines.
+                    if attempt >= _LIST_ITEMS_MAX_ATTEMPTS or not _can_pass(exc):
+                        raise
                     wait = _LIST_ITEMS_RETRY_BASE_WAIT_S * (2 ** (attempt - 1))
                     logger.info(
                         "{} /Items page (library={}, StartIndex={}) attempt {}/{} failed "
                         "({}: {}); retrying in {:.1f}s.",
                         self.vendor_name,
-                        library_id,
+                        params.get("ParentId"),
                         start_index,
                         attempt,
                         _LIST_ITEMS_MAX_ATTEMPTS,
@@ -1024,50 +1024,11 @@ class EmbyApiClient(MediaServer):
                         exc,
                         wait,
                     )
-                    time.sleep(wait)
-            if payload is None:
-                final_exc = (
-                    last_exc if last_exc is not None else RuntimeError("exhausted retries with no exception captured")
-                )
-                if start_index == 0:
-                    logger.warning(
-                        "Could not list items in {} library {} (first page exhausted "
-                        "{} attempts, last error {}: {}). This library will be skipped "
-                        "for this run: verify the server is reachable, the API key / "
-                        "token is still valid, and that the library hasn't been deleted "
-                        "on the server side.",
-                        self.vendor_name,
-                        library_id,
-                        _LIST_ITEMS_MAX_ATTEMPTS,
-                        type(final_exc).__name__,
-                        final_exc,
-                    )
-                    return
-                logger.error(
-                    "Partial enumeration of {} library {}: page starting at StartIndex={} "
-                    "exhausted {} attempts (last error {}: {}). {} item(s) already yielded; "
-                    "re-raising so the caller treats this library as INCOMPLETE rather than "
-                    "silently dropping every item past the failed page. Re-run the scan once "
-                    "the server is healthy to pick up the rest.",
-                    self.vendor_name,
-                    library_id,
-                    start_index,
-                    _LIST_ITEMS_MAX_ATTEMPTS,
-                    type(final_exc).__name__,
-                    final_exc,
-                    start_index,
-                )
-                raise final_exc
+                    if not _wait_unless_cancelled(wait, cancel_check):
+                        return
 
-            raw_items = payload.get("Items", []) or []
-            # Per-page progress log so the per-job log shows steady
-            # pagination progress instead of a 30s+ silent gap between
-            # "Querying library …" and "Found N item(s)". For a 118k
-            # Shows library at 1000/page this produces ~119 lines over
-            # the enumeration phase — paced at the network round-trip
-            # rate (so 1-10 lines/sec). Includes ``TotalRecordCount``
-            # when the server returned one so the user can see "page
-            # 5/119" not just "page 5 of unknown".
+            rows = payload.get("Items") or []
+            # One line per page: listing a very large library takes long enough to look frozen without it.
             total = payload.get("TotalRecordCount")
             page_n = (start_index // _LIST_ITEMS_PAGE_SIZE) + 1
             if isinstance(total, int) and total > 0:
@@ -1077,9 +1038,9 @@ class EmbyApiClient(MediaServer):
                     self.vendor_name,
                     page_n,
                     total_pages,
-                    library_id,
+                    params.get("ParentId"),
                     start_index,
-                    len(raw_items),
+                    len(rows),
                     total,
                 )
             else:
@@ -1087,11 +1048,46 @@ class EmbyApiClient(MediaServer):
                     "{} /Items page {} (library={}, StartIndex={}, items returned={})",
                     self.vendor_name,
                     page_n,
-                    library_id,
+                    params.get("ParentId"),
                     start_index,
-                    len(raw_items),
+                    len(rows),
                 )
-            for raw in raw_items:
+            yield from rows
+
+            start_index += len(rows)
+            if len(rows) < _LIST_ITEMS_PAGE_SIZE or (isinstance(total, int) and start_index >= total):
+                return
+
+    def list_items(
+        self, library_id: str, *, sort_by: str | None = None, cancel_check: Callable[[], bool] | None = None
+    ) -> Iterator[MediaItem]:
+        """Yield every video :class:`MediaItem` inside the given library (paged by :meth:`iter_items`).
+
+        A library whose first page can't be read is skipped with a warning. A later page that can't be read raises:
+        returning quietly would pass off part of a library as the whole of it.
+        """
+        fields = "Path,MediaSourceCount,DateCreated,OriginalTitle"
+        if self.type is ServerType.EMBY:
+            # Emby omits release years unless requested; Jellyfin includes
+            # them in the base DTO and does not define this ItemFields value.
+            fields += ",ProductionYear"
+        params = {
+            "ParentId": library_id,
+            "IncludeItemTypes": "Movie,Episode",
+            "Recursive": "true",
+            # MediaSourceCount is a cheap scalar — it lets us emit one
+            # MediaItem per *version* (see media_item_versions) without
+            # paying a heavy Fields=MediaSources fetch on every row.
+            "Fields": fields,
+            **_NO_BOXSET_COLLAPSE,
+        }
+        if sort_by in ("newest", "oldest"):
+            params["SortBy"] = "DateCreated"
+            params["SortOrder"] = "Descending" if sort_by == "newest" else "Ascending"
+        received = 0
+        try:
+            for raw in self.iter_items(params, cancel_check=cancel_check):
+                received += 1
                 if not isinstance(raw, dict):
                     continue
                 title = _format_emby_title(raw)
@@ -1114,264 +1110,151 @@ class EmbyApiClient(MediaServer):
                         year=metadata_integer(raw.get("ProductionYear"), minimum=1),
                         original_title=original_title,
                     )
+        except Exception as exc:
+            if not received:
+                logger.warning(
+                    "Could not list items in {} library {} ({}: {}). This library will be skipped for this run: "
+                    "verify the server is reachable, the API key / token is still valid, and that the library "
+                    "hasn't been deleted on the server side.",
+                    self.vendor_name,
+                    library_id,
+                    type(exc).__name__,
+                    exc,
+                )
+                return
+            logger.error(
+                "Partial enumeration of {} library {}: the page starting at StartIndex={} couldn't be read "
+                "({}: {}). {} item(s) already listed; this library is INCOMPLETE. Re-run the scan once the "
+                "server is healthy to pick up the rest.",
+                self.vendor_name,
+                library_id,
+                received,
+                type(exc).__name__,
+                exc,
+                received,
+            )
+            raise
 
-            if len(raw_items) < _LIST_ITEMS_PAGE_SIZE:
-                return
-            # Defence-in-depth: stop if the server told us the total and
-            # we've already requested everything. Without this, a server
-            # that returns a full page on the boundary would cost one
-            # extra round-trip that confirms emptiness — cheap but noisy.
-            if isinstance(total, int) and start_index + len(raw_items) >= total:
-                return
-            start_index += len(raw_items)
+    def _user_scope(self) -> dict[str, str]:
+        """``UserId`` when the sign-in has one: without it Jellyfin lists nothing outside the public catalogue."""
+        user_id = self._user_id()
+        return {"UserId": user_id} if user_id else {}
+
+    def _search_rows(
+        self, sq: SearchQuery, limit: int, *, fields: str, series_fields: str | None
+    ) -> Iterator[dict[str, Any]]:
+        """``/Items`` rows matching a parsed query, best first and each item once.
+
+        Two passes. Shows by ``NameStartsWith`` first (skipped when ``series_fields`` is None), then ``searchTerm``
+        over shows, movies and episodes, ranked here: ``searchTerm`` alone matches substrings without ranking, so
+        "the boys" would list every title with "boys" in it first. The second pass also finds the shows the first
+        can't: Jellyfin's ``NameStartsWith`` misses titles starting "The".
+
+        The second request is only sent if the caller reads that far. With an ``S##E##`` query, only that episode
+        (and whole shows, for the caller to look into) comes back.
+        """
+        seen: set[str] = set()
+        common = {"Recursive": "true", **self._user_scope()}
+        if series_fields is not None:
+            shows = self.query_items(
+                {
+                    "NameStartsWith": sq.title,
+                    "IncludeItemTypes": "Series",
+                    "Fields": series_fields,
+                    "Limit": "10",
+                    **common,
+                }
+            )
+            for row in shows:
+                # The type is checked again in case a server ignores IncludeItemTypes.
+                if isinstance(row, dict) and str(row.get("Type") or "") == "Series":
+                    seen.add(str(row.get("Id") or ""))
+                    yield row
+
+        rows = self.query_items(
+            {
+                "searchTerm": sq.title,
+                "IncludeItemTypes": "Series,Movie,Episode",
+                "Fields": fields,
+                # More than asked for, so the ranking has something to choose from.
+                "Limit": str(min(int(limit) * 4, 200)),
+                **common,
+            }
+        )
+        candidates = [
+            (_format_emby_title(row), str(row.get("Type") or "").lower(), row) for row in rows if isinstance(row, dict)
+        ]
+        for row in filter_and_rank(sq, candidates, limit=limit * 2):
+            if sq.has_episode and row.get("Type") != "Series":
+                wanted = ("Episode", sq.season, sq.episode)
+                if (row.get("Type"), row.get("ParentIndexNumber"), row.get("IndexNumber")) != wanted:
+                    continue
+            item_id = str(row.get("Id") or "")
+            if item_id not in seen:
+                seen.add(item_id)
+                yield row
+
+    def _series_episodes(self, series_id: str, sq: SearchQuery) -> list[dict[str, Any]]:
+        """A show's episodes, or the one an ``S##E##`` query asks for. Empty when they can't be read."""
+        params = {
+            "Fields": "Path,IndexNumber,ParentIndexNumber",
+            "Limit": str(self._EPISODE_LIMIT),
+            **self._user_scope(),
+        }
+        if sq.has_episode:
+            params["Season"] = str(sq.season)
+        try:
+            response = self._request("GET", f"/Shows/{series_id}/Episodes", params=params)
+            response.raise_for_status()
+            rows = response.json().get("Items") or []
+        except Exception as exc:
+            logger.debug("[{}] Episodes lookup for series {} failed: {}", self.name, series_id, exc)
+            return []
+        return [
+            row
+            for row in rows
+            if isinstance(row, dict) and (not sq.has_episode or row.get("IndexNumber") == sq.episode)
+        ]
 
     def search_items(self, query: str, limit: int = 50) -> list[MediaItem]:
-        """Two-pass search via the shared :class:`SearchQuery` abstraction.
+        """Return up to ``limit`` files whose title matches ``query``, best match first; a show counts as its episodes.
 
-        ``searchTerm`` alone is a substring matcher with no relevance
-        ranking, so ``"the boys s01e01"`` would return every item containing
-        the token "boys" (Wonder Boys, Bad Boys, Good Boys, ...) ahead of the
-        right one.
-
-        Two-pass strategy:
-
-        1. **Series-first**: ``/Items?NameStartsWith=<title>&IncludeItemTypes=Series``
-           — prefix-indexed lookup. When a Series matches we always
-           follow up with ``/Shows/<series_id>/Episodes`` and either:
-
-           * narrow to the requested ``S##E##`` if the query had one, or
-           * emit every episode the show has (capped at ``limit``) so
-             the inspector lets the user browse the whole show.
-
-           Jellyfin requires a ``UserId`` query param on
-           ``/Shows/{id}/Episodes`` for any non-public catalogue; we
-           add it whenever auth captured one. Emby tolerates the
-           extra param.
-
-        2. **Fallback**: ``/Items?searchTerm=<title>`` against
-           Series + Movie + Episode, then client-side rank with the
-           shared :func:`rank_score` so a 1.0 exact-title-match
-           ("The Boys") sorts above a 0.2 single-token match
-           ("Wonder Boys"). Series-type rows are dropped
-           unconditionally (Pass 1 already expanded them); when the
-           query carries ``S##E##`` only matching episodes are kept.
-           The 0.3 floor inside ``filter_and_rank`` drops the
-           substring-only noise.
-
-        Empty query → empty list (caller-handled). Both passes together
-        return at most ``limit`` items.
+        See :meth:`_search_rows` for how the matches are found. An empty query returns an empty list.
         """
-        from ..search import SearchQuery
-        from ..search.rank import filter_and_rank
-
         sq = SearchQuery.parse(query)
         if sq.is_empty:
             return []
 
         results: list[MediaItem] = []
-        seen_ids: set[str] = set()
-        user_id = self._user_id()
-
-        def _maybe_add_user_id(params: dict[str, Any]) -> dict[str, Any]:
-            """Thread UserId into a /Items params dict when auth has one.
-
-            Jellyfin's /Items endpoints return empty lists (or 401) without
-            a UserId scope for any title that isn't in the public catalogue;
-            Emby is permissive and accepts the param either way. Same
-            vendor quirk documented at the /Items/{id} resolver below.
-            """
-            if user_id:
-                return {**params, "UserId": user_id}
-            return params
-
-        def _expand_series(series_id: str) -> bool:
-            """Drill into a Series via /Shows/{id}/Episodes and emit episodes.
-
-            Used by both passes to turn show-folder Series rows into the
-            actual media files the inspector can load. When ``sq.has_episode``
-            only the matching ``(season, episode)`` is kept; otherwise every
-            episode is emitted (capped at ``limit``).
-
-            Returns ``True`` when the caller has filled the result list to
-            ``limit`` and should stop. ``False`` to keep going.
-            """
-            ep_params: dict[str, Any] = {
-                "Fields": "Path,IndexNumber,ParentIndexNumber",
-                "Limit": "500",
-            }
-            if sq.has_episode:
-                ep_params["Season"] = str(sq.season)
-            ep_params = _maybe_add_user_id(ep_params)
-            try:
-                ep_response = self._request("GET", f"/Shows/{series_id}/Episodes", params=ep_params).json()
-            except Exception as exc:
-                logger.debug(
-                    "[{}] Episodes lookup for series {} failed: {}",
-                    self.name,
-                    series_id,
-                    exc,
-                )
-                return False
-            for ep in ep_response.get("Items", []) or []:
-                if not isinstance(ep, dict):
+        listed: set[str] = set()
+        matches = self._search_rows(
+            sq, limit, fields="Path,IndexNumber,ParentIndexNumber,SeriesId", series_fields="Path"
+        )
+        for match in matches:
+            if match.get("Type") == "Series":
+                series_id = str(match.get("Id") or "")
+                files = [(row, series_id) for row in self._series_episodes(series_id, sq)] if series_id else []
+            else:
+                files = [(match, "")]
+            for row, series_id in files:
+                path = str(row.get("Path") or "")
+                item_id = str(row.get("Id") or "")
+                if not path or item_id in listed:
                     continue
-                if sq.has_episode and ep.get("IndexNumber") != sq.episode:
-                    continue
-                path = str(ep.get("Path") or "")
-                if not path:
-                    continue
-                eid = str(ep.get("Id") or "")
-                if eid in seen_ids:
-                    continue
-                seen_ids.add(eid)
+                listed.add(item_id)
                 results.append(
                     MediaItem(
-                        id=eid,
-                        library_id=str(ep.get("ParentId") or series_id),
-                        title=_format_emby_title(ep),
+                        id=item_id,
+                        library_id=str(row.get("ParentId") or series_id),
+                        title=_format_emby_title(row),
                         remote_path=path,
                     )
                 )
                 if len(results) >= limit:
-                    return True
-            return False
-
-        # ---------------------------------------------------------------
-        # Pass 1: Series-first via NameStartsWith.
-        #
-        # Fast prefix-indexed lookup on Emby. Jellyfin's NameStartsWith
-        # has a documented quirk where titles starting with stop-words
-        # like "The" don't match (verified against Jellyfin 10.11.8:
-        # NameStartsWith="The Neighbourhood" returns 0, NameStartsWith=
-        # "Neigh" returns the show). Pass 2's searchTerm fallback covers
-        # that case via the same _expand_series helper.
-        # ---------------------------------------------------------------
-        series_params = _maybe_add_user_id(
-            {
-                "NameStartsWith": sq.title,
-                "IncludeItemTypes": "Series",
-                "Recursive": "true",
-                "Fields": "Path",
-                "Limit": "10",
-            }
-        )
-        try:
-            series_hits = self.query_items(series_params)
-        except Exception as exc:
-            logger.debug(
-                "[{}] Series-first NameStartsWith pass failed for {!r}: {}",
-                self.name,
-                sq.raw,
-                exc,
-            )
-            series_hits = []
-        for series in series_hits or []:
-            if not isinstance(series, dict):
-                continue
-            # NameStartsWith returns whatever matches the prefix; we asked
-            # for Series only via IncludeItemTypes but a defensive check
-            # protects against servers that ignore the filter (and tests
-            # that share the same query_items mock for both passes).
-            if str(series.get("Type") or "") != "Series":
-                continue
-            series_id = str(series.get("Id") or "")
-            if not series_id:
-                continue
-            if _expand_series(series_id):
-                return results
-
-        # ---------------------------------------------------------------
-        # Pass 2: searchTerm fallback with client-side rank.
-        #
-        # Covers movies, plain show-name queries on Jellyfin (where
-        # Pass 1's NameStartsWith silently misses on "The"-prefixed
-        # titles), and cases where the user typed a partial title
-        # ("boys" for "The Boys").
-        #
-        # Series rows are NOT dropped — they're expanded into their
-        # episodes via _expand_series so show-name queries always
-        # surface loadable media files. Dropping Series
-        # rows would leave Jellyfin show searches with zero results
-        # whenever Pass 1 missed.
-        # ---------------------------------------------------------------
-        fallback_params = _maybe_add_user_id(
-            {
-                "searchTerm": sq.title,
-                "IncludeItemTypes": "Series,Movie,Episode",
-                "Recursive": "true",
-                # IndexNumber/ParentIndexNumber feed the has_episode filter
-                # below; SeriesId is reserved for future show-grouping. Path
-                # stays for the existing path-filter.
-                "Fields": "Path,IndexNumber,ParentIndexNumber,SeriesId",
-                # Emby/Jellyfin servers cap at varying limits; ask for plenty
-                # so the rank pass has enough candidates to choose from
-                # without blowing the wire.
-                "Limit": str(min(int(limit) * 4, 200)),
-            }
-        )
-        try:
-            raw_items = self.query_items(fallback_params)
-        except Exception as exc:
-            logger.info(
-                "[{}] searchTerm fallback failed for {!r}: {}. Returning what Series-first found.",
-                self.name,
-                sq.raw,
-                exc,
-            )
-            raw_items = []
-
-        candidates: list[tuple[str, str, dict]] = []
-        for raw in raw_items or []:
-            if not isinstance(raw, dict):
-                continue
-            ctype = str(raw.get("Type") or "").lower()
-            cname = _format_emby_title(raw)
-            candidates.append((cname, ctype, raw))
-
-        ranked = filter_and_rank(sq, candidates, limit=limit * 2)
-        for raw in ranked:
-            if len(results) >= limit:
-                break
-            raw_type = str(raw.get("Type") or "")
-            if raw_type == "Series":
-                # Show-folder row → expand into episodes via the same
-                # /Shows/{id}/Episodes helper Pass 1 uses. The seen_ids
-                # set inside _expand_series prevents double-emit when
-                # Pass 1 already covered this series.
-                series_id = str(raw.get("Id") or "")
-                if series_id and _expand_series(series_id):
-                    break
-                continue
-            # When the user typed S##E##, only let through episodes that
-            # match the requested season+episode. Otherwise a
-            # "S01E08" query would surface S01E01–S01E08 instead of just S01E08.
-            if sq.has_episode:
-                if raw_type != "Episode":
-                    continue
-                if raw.get("ParentIndexNumber") != sq.season:
-                    continue
-                if raw.get("IndexNumber") != sq.episode:
-                    continue
-            path = str(raw.get("Path") or "")
-            if not path:
-                continue
-            rid = str(raw.get("Id") or "")
-            if rid in seen_ids:
-                continue
-            seen_ids.add(rid)
-            results.append(
-                MediaItem(
-                    id=rid,
-                    library_id=str(raw.get("ParentId") or ""),
-                    title=_format_emby_title(raw),
-                    remote_path=path,
-                )
-            )
+                    return results
 
         if not results:
-            # Surface zero-result searches at INFO so users investigating
-            # "why doesn't search work" can grep the logs without enabling
-            # debug.
+            # At INFO so "why doesn't search work" can be answered without debug logging.
             logger.info(
                 "[{}] Search returned no results for {!r} (parsed title={!r}, S{}E{})",
                 self.name,
@@ -1383,122 +1266,48 @@ class EmbyApiClient(MediaServer):
         return results
 
     def search_suggestions(self, query: str, limit: int = 20) -> list[MediaSuggestion]:
-        """Container-level hits for the Manual Generation picker.
+        """Show, movie and episode matches for the Manual Generation picker.
 
-        Mirrors :meth:`search_items` but keeps Series whole: a Series row
-        becomes one ``show`` suggestion carrying its folder ``Path`` (the
-        dispatcher expands it into episodes), rather than being drilled into
-        ``/Shows/{id}/Episodes``. Movies and episodes become leaf suggestions.
-        Two passes — Series-first via ``NameStartsWith``, then a ``searchTerm``
-        fallback covering movies, episodes and ``The``-prefixed shows.
+        Unlike :meth:`search_items`, a show stays one ``show`` suggestion carrying its folder ``Path`` (the
+        dispatcher expands it into episodes). A query naming an episode leaves shows out.
         """
-        from ..search import SearchQuery
-        from ..search.rank import filter_and_rank
-
         sq = SearchQuery.parse(query)
         if sq.is_empty:
             return []
 
         suggestions: list[MediaSuggestion] = []
-        seen_ids: set[str] = set()
-        user_id = self._user_id()
-
-        def _maybe_add_user_id(params: dict[str, Any]) -> dict[str, Any]:
-            return {**params, "UserId": user_id} if user_id else params
-
-        def _emit_series(raw: dict[str, Any]) -> None:
-            path = str(raw.get("Path") or "")
-            rid = str(raw.get("Id") or "")
-            if not path or rid in seen_ids:
-                return
-            seen_ids.add(rid)
-            count = raw.get("RecursiveItemCount")
-            if not isinstance(count, int):
-                count = raw.get("ChildCount") if isinstance(raw.get("ChildCount"), int) else None
-            suggestions.append(
-                MediaSuggestion(
-                    kind="show",
-                    title=str(raw.get("Name") or ""),
-                    year=raw.get("ProductionYear") if isinstance(raw.get("ProductionYear"), int) else None,
-                    remote_paths=(path,),
-                    library_id=str(raw.get("ParentId") or ""),
-                    child_count=count,
-                )
-            )
-
-        def _emit_leaf(raw: dict[str, Any], kind: str) -> None:
-            path = str(raw.get("Path") or "")
-            rid = str(raw.get("Id") or "")
-            if not path or rid in seen_ids:
-                return
-            seen_ids.add(rid)
+        matches = self._search_rows(
+            sq,
+            limit,
+            fields="Path,ProductionYear,RecursiveItemCount,IndexNumber,ParentIndexNumber",
+            series_fields=None if sq.has_episode else "Path,ProductionYear,RecursiveItemCount",
+        )
+        for row in matches:
+            is_show = row.get("Type") == "Series"
+            path = str(row.get("Path") or "")
+            if not path or (is_show and sq.has_episode):
+                continue
+            child_count = None
+            if is_show:
+                kind, title = "show", str(row.get("Name") or "")
+                counts = (row.get("RecursiveItemCount"), row.get("ChildCount"))
+                child_count = next((count for count in counts if isinstance(count, int)), None)
+            else:
+                kind = "episode" if row.get("Type") == "Episode" else "movie"
+                title = _format_emby_title(row)
+            year = row.get("ProductionYear")
             suggestions.append(
                 MediaSuggestion(
                     kind=kind,
-                    title=_format_emby_title(raw),
-                    year=raw.get("ProductionYear") if isinstance(raw.get("ProductionYear"), int) else None,
+                    title=title,
+                    year=year if isinstance(year, int) else None,
                     remote_paths=(path,),
-                    library_id=str(raw.get("ParentId") or ""),
+                    library_id=str(row.get("ParentId") or ""),
+                    child_count=child_count,
                 )
             )
-
-        # Pass 1: Series-first via NameStartsWith (skipped when the user typed
-        # S##E## — they want a specific episode, not the whole show).
-        if not sq.has_episode:
-            series_params = _maybe_add_user_id(
-                {
-                    "NameStartsWith": sq.title,
-                    "IncludeItemTypes": "Series",
-                    "Recursive": "true",
-                    "Fields": "Path,ProductionYear,RecursiveItemCount",
-                    "Limit": "10",
-                }
-            )
-            try:
-                for series in self.query_items(series_params) or []:
-                    if isinstance(series, dict) and str(series.get("Type") or "") == "Series":
-                        _emit_series(series)
-                        if len(suggestions) >= limit:
-                            return suggestions
-            except Exception as exc:
-                logger.debug("[{}] Series-first suggestion pass failed for {!r}: {}", self.name, sq.raw, exc)
-
-        # Pass 2: searchTerm fallback — movies, episodes, and shows missed above.
-        fallback_params = _maybe_add_user_id(
-            {
-                "searchTerm": sq.title,
-                "IncludeItemTypes": "Series,Movie,Episode",
-                "Recursive": "true",
-                "Fields": "Path,ProductionYear,RecursiveItemCount,IndexNumber,ParentIndexNumber",
-                "Limit": str(min(int(limit) * 4, 200)),
-            }
-        )
-        try:
-            raw_items = self.query_items(fallback_params)
-        except Exception as exc:
-            logger.info("[{}] searchTerm suggestion fallback failed for {!r}: {}", self.name, sq.raw, exc)
-            raw_items = []
-
-        candidates: list[tuple[str, str, dict]] = []
-        for raw in raw_items or []:
-            if isinstance(raw, dict):
-                candidates.append((_format_emby_title(raw), str(raw.get("Type") or "").lower(), raw))
-
-        for raw in filter_and_rank(sq, candidates, limit=limit * 2):
             if len(suggestions) >= limit:
                 break
-            raw_type = str(raw.get("Type") or "")
-            if raw_type == "Series":
-                if not sq.has_episode:
-                    _emit_series(raw)
-                continue
-            if sq.has_episode:
-                if raw_type != "Episode":
-                    continue
-                if raw.get("ParentIndexNumber") != sq.season or raw.get("IndexNumber") != sq.episode:
-                    continue
-            _emit_leaf(raw, "episode" if raw_type == "Episode" else "movie")
-
         return suggestions
 
     def resolve_item_to_remote_paths(self, item_id: str) -> list[tuple[str, str]]:
@@ -1516,7 +1325,7 @@ class EmbyApiClient(MediaServer):
         Falls back to :meth:`resolve_item_to_remote_path` if the MediaSources
         fetch is empty.
         """
-        versions = [(sid or item_id, path) for sid, path in self._fetch_media_sources(item_id) if path]
+        versions = [(sid or item_id, path) for sid, path in self._fetch_media_sources(item_id)]
         if versions:
             return versions
         path = self.resolve_item_to_remote_path(item_id)
@@ -1544,11 +1353,9 @@ class EmbyApiClient(MediaServer):
         if data is None:
             return None
 
-        for source in data.get("MediaSources", []) or []:
-            if isinstance(source, dict):
-                path = str(source.get("Path") or "")
-                if path:
-                    return path
+        sources = _media_sources(data)
+        if sources:
+            return str(sources[0]["Path"])
 
         path = str(data.get("Path") or "")
         return path or None
@@ -1578,31 +1385,29 @@ class EmbyApiClient(MediaServer):
         re-hitting the Bridge plugin). The chain only recovered at
         attempt #3 (T+480s) when the TTL expired.
 
-        Best-effort match: ``_uncached_resolve_remote_path_to_item_id``
-        does a basename + trailing-two-component path-tail check
-        against each candidate the underlying API returns. Subclasses
+        A match is the file's whole path (:meth:`_match_path`). Subclasses
         replace just the uncached body with their vendor-native
         per-path lookup (Emby's ``Path=<exact>`` filter, Jellyfin's
         ``MediaPreviewBridge/ResolvePath``).
 
         Both vendors look a file up by its path, so ``library_ids`` (the
-        caller's library scope) doesn't change the lookup; it is part of
-        the cache key so an answer is only reused for the same scope.
+        caller's library scope) doesn't change the answer.
         """
-        basename = os.path.basename(server_view_path or "")
-        if not basename:
+        del library_ids
+        if not server_view_path:
             return None
 
-        cache_key = (server_view_path, None if library_ids is None else frozenset(library_ids))
         now = time.monotonic()
         with self._reverse_lookup_lock:
-            cached = self._reverse_lookup_cache.get(cache_key)
-            if cached is not None and cached[0] > now and cached[1] is not None:
-                return cached[1]
+            cached = self._reverse_lookup_cache.get(server_view_path)
+            if cached is not None:
+                if cached[0] > now:
+                    return cached[1]
+                del self._reverse_lookup_cache[server_view_path]
         result = self._uncached_resolve_remote_path_to_item_id(server_view_path)
         if result is not None:
             with self._reverse_lookup_lock:
-                self._reverse_lookup_cache[cache_key] = (now + _REVERSE_LOOKUP_TTL_S, result)
+                self._reverse_lookup_cache[server_view_path] = (now + _REVERSE_LOOKUP_TTL_S, result)
         return result
 
     def _find_owning_library_id(self, remote_path: str) -> str | None:
@@ -1625,22 +1430,21 @@ class EmbyApiClient(MediaServer):
             return None
         if not remote_path:
             return None
-        rp = remote_path.replace("\\", "/").rstrip("/")
+        rp = normalize_path(remote_path)
         for lib in libs:
             for loc in lib.remote_paths or ():
-                loc_norm = str(loc).replace("\\", "/").rstrip("/")
+                loc_norm = normalize_path(str(loc))
                 if loc_norm and (rp == loc_norm or rp.startswith(loc_norm + "/")):
                     return lib.id
         return None
 
     def _uncached_resolve_remote_path_to_item_id(self, remote_path: str) -> str | None:
         """Bypass-cache path-to-item-id lookup. See ``resolve_remote_path_to_item_id``."""
-        basename = os.path.basename(remote_path or "")
+        wanted = normalize_path(remote_path or "")
+        basename = wanted.rsplit("/", 1)[-1]
         if not basename:
             return None
-
         stem = os.path.splitext(basename)[0]
-        target_tail = "/".join(remote_path.rstrip("/").split("/")[-2:])
 
         # Library scoping — short-circuits when this server has libraries
         # cached but none of them contain a location prefix matching
@@ -1696,7 +1500,7 @@ class EmbyApiClient(MediaServer):
         # short-circuits earlier on the plugin's authoritative answer
         # and never reaches this base implementation at all.
         if parent_id:
-            pass0_id, definitive_miss = self._pass0_name_prefix_lookup(remote_path, basename, target_tail, parent_id)
+            pass0_id, definitive_miss = self._pass0_name_prefix_lookup(remote_path, wanted, parent_id)
             if pass0_id is not None:
                 return pass0_id
             if definitive_miss:
@@ -1724,9 +1528,15 @@ class EmbyApiClient(MediaServer):
         try:
             response = self._request("GET", "/Items", params=pass1_params)
             response.raise_for_status()
-            hit = self._match_basename(response.json().get("Items") or [], basename, target_tail)
+            hit = self._match_path(response.json().get("Items") or [], wanted)
             if hit:
                 return hit
+        except requests.ReadTimeout as exc:
+            # The full-text search can outlast the timeout on a large library while the server answers
+            # everything else, so this alone doesn't mean the server is gone.
+            logger.debug("{} reverse-lookup search timed out for {}: {}", self.vendor_name, remote_path, exc)
+        except NO_ANSWER_ERRORS as exc:
+            raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
         except Exception as exc:
             logger.debug("{} reverse-lookup search failed for {}: {}", self.vendor_name, remote_path, exc)
 
@@ -1737,21 +1547,14 @@ class EmbyApiClient(MediaServer):
             "Recursive": "true",
             "IncludeItemTypes": "Movie,Episode",
             "Fields": "Path",
-            "Limit": self._PASS2_PAGE_SIZE,
             **_NO_BOXSET_COLLAPSE,
         }
         if parent_id:
             pass2_params["ParentId"] = parent_id
-        start_index = 0
         try:
-            while True:
-                response = self._request("GET", "/Items", params={**pass2_params, "StartIndex": start_index})
-                response.raise_for_status()
-                items = response.json().get("Items") or []
-                hit = self._match_basename(items, basename, target_tail)
-                if hit or len(items) < self._PASS2_PAGE_SIZE:
-                    return hit
-                start_index += len(items)
+            return self._match_path(self.iter_items(pass2_params), wanted)
+        except NO_ANSWER_ERRORS as exc:
+            raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
         except Exception as exc:
             logger.debug("{} reverse-lookup enumerate failed for {}: {}", self.vendor_name, remote_path, exc)
             return None
@@ -1768,7 +1571,6 @@ class EmbyApiClient(MediaServer):
     # miss-audit. Above the cap the fast path aborts and we fall
     # through to Pass 1+2.
     _PASS0_PARENT_CANDIDATE_CAP = 500
-    _PASS2_PAGE_SIZE = 1000
     # Per-series episode enumerate Limit. Long-running shows have
     # huge episode counts (Pokémon 1266, Doctor Who 870+, Simpsons
     # 800+) and a low cap silently truncates the result so the local
@@ -1776,7 +1578,7 @@ class EmbyApiClient(MediaServer):
     # practical case; the JSON payload is tolerable (~1 MB on the
     # extreme) since it's local network and only fires on a Pass-0
     # match.
-    _PASS0_EPISODE_LIMIT = 2000
+    _EPISODE_LIMIT = 2000
 
     # ``(YYYY)`` and ``[bracket-tag]`` patterns the show/movie folder
     # accumulates (year, imdb id, release group). Strip both from the
@@ -1802,6 +1604,7 @@ class EmbyApiClient(MediaServer):
     # (``/Show/episode.mkv`` instead of ``/Show/Season 01/...``). Without
     # this, flat-layout episodes would query for Movie types and miss.
     _PASS0_EPISODE_PATTERN_RE = re.compile(r"(?:S\d+E\d+|s\d+e\d+|\d+x\d+)", re.IGNORECASE)
+    _PASS0_LEADING_LETTERS_RE = re.compile(r"[^\W\d_]*")
 
     def _extract_title_prefix(self, remote_path: str) -> tuple[str, bool] | None:
         """Extract a NameStartsWith candidate + episode/movie kind hint.
@@ -1834,20 +1637,20 @@ class EmbyApiClient(MediaServer):
         """
         if not remote_path:
             return None
-        parts = remote_path.replace("\\", "/").split("/")
-        if not parts:
+        parts = normalize_path(remote_path).split("/")
+        # The title's folder ends at the first season folder ("Season 01", "Staffel 1", "Specials"), else it is the
+        # file's own folder.
+        folder_end = next((i for i in range(1, len(parts)) if is_season_folder(parts[i])), None)
+        is_episode = folder_end is not None
+        if folder_end is None:
+            folder_end = len(parts) - 1
+        if folder_end < 1:
             return None
-        candidate = None
-        is_episode = False
-        for i, comp in enumerate(parts):
-            # "Season 01", "Series 1", "Staffel 1", "S01", "Specials" etc.
-            if i > 0 and is_season_folder(comp):
-                candidate = parts[i - 1]
-                is_episode = True
-                break
-        if candidate is None and len(parts) >= 2:
-            # Movie layout or flat-TV layout — parent dir of the file.
-            candidate = parts[-2]
+        candidate = parts[folder_end - 1]
+        locations = {normalize_path(str(loc)) for lib in self._config.libraries or [] for loc in lib.remote_paths or ()}
+        if "/".join(parts[:folder_end]) in locations:
+            # A file kept directly in the library folder: that folder's name says nothing about the title.
+            candidate = os.path.splitext(parts[-1])[0]
         if not candidate:
             return None
         # Flat-TV layout fallback: a path like
@@ -1869,7 +1672,8 @@ class EmbyApiClient(MediaServer):
         if not cleaned:
             return None
         # First word only — see method docstring for rationale.
-        first = cleaned.split(maxsplit=1)[0]
+        # Only its leading letters: how a server sorts "-", "'", "." and numbers is its own setting.
+        first = self._PASS0_LEADING_LETTERS_RE.match(cleaned.split(maxsplit=1)[0]).group()
         if len(first) < 2:
             return None
         return first, is_episode
@@ -1877,8 +1681,7 @@ class EmbyApiClient(MediaServer):
     def _pass0_name_prefix_lookup(
         self,
         remote_path: str,
-        basename: str,
-        target_tail: str,
+        wanted: str,
         parent_id: str,
     ) -> tuple[str | None, bool]:
         """Try NameStartsWith → per-Series enumerate before slow Pass 1+2.
@@ -1921,6 +1724,8 @@ class EmbyApiClient(MediaServer):
             body = response.json() or {}
             candidates = body.get("Items") or []
             total = body.get("TotalRecordCount")
+        except NO_ANSWER_ERRORS as exc:
+            raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
         except Exception as exc:
             logger.debug(
                 "{} pass-0 NameStartsWith failed for {!r}: {}: falling back",
@@ -1968,7 +1773,7 @@ class EmbyApiClient(MediaServer):
         # f211dd7) misses on this webhook. Recovers via the next
         # webhook fire, scheduled scan, or manual refresh.
         if not is_episode:
-            hit = self._match_basename(candidates, basename, target_tail)
+            hit = self._match_path(candidates, wanted)
             # Movies: the candidate set already contained Path on every
             # entry, so we did exhaustive matching. ``hit is None`` →
             # definitive miss.
@@ -1978,7 +1783,7 @@ class EmbyApiClient(MediaServer):
         # any per-series enumerate ERRORED — if so, we can't be sure
         # the file isn't in a series we couldn't read, so the miss is
         # indeterminate (preserve recall via Pass 1+2).
-        any_enumerate_error = False
+        incomplete = False
         for series in candidates:
             if not isinstance(series, dict):
                 continue
@@ -1989,13 +1794,15 @@ class EmbyApiClient(MediaServer):
                 "Recursive": "true",
                 "IncludeItemTypes": "Episode",
                 "Fields": "Path",
-                "Limit": self._PASS0_EPISODE_LIMIT,
+                "Limit": self._EPISODE_LIMIT,
                 "ParentId": series_id,
             }
             try:
                 ep_response = self._request("GET", "/Items", params=ep_params)
                 ep_response.raise_for_status()
                 episodes = ep_response.json().get("Items") or []
+            except NO_ANSWER_ERRORS as exc:
+                raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
             except Exception as exc:
                 logger.debug(
                     "{} pass-0 episode enumerate for series {} failed: {}: trying next candidate",
@@ -2003,28 +1810,27 @@ class EmbyApiClient(MediaServer):
                     series_id,
                     exc,
                 )
-                any_enumerate_error = True
+                incomplete = True
                 continue
-            hit = self._match_basename(episodes, basename, target_tail)
+            hit = self._match_path(episodes, wanted)
             if hit:
                 return (hit, False)
+            # A full answer may have left episodes out.
+            incomplete = incomplete or len(episodes) >= self._EPISODE_LIMIT
         # All candidate Series enumerated successfully and none contained
         # the target episode → definitive miss. Any error → indeterminate
         # (the missed-enumerate series might have had the file).
-        return (None, not any_enumerate_error)
+        return (None, not incomplete)
 
     @staticmethod
-    def _match_basename(items: list, basename: str, target_tail: str) -> str | None:
-        for raw in items or []:
-            if not isinstance(raw, dict):
+    def _match_path(items: Iterable, wanted: str) -> str | None:
+        """The id of the row whose whole path is ``wanted`` (a :func:`normalize_path` form)."""
+        for raw in items:
+            if not isinstance(raw, dict) or normalize_path(str(raw.get("Path") or "")) != wanted:
                 continue
-            path = str(raw.get("Path") or "")
-            if not path:
-                continue
-            if os.path.basename(path) == basename and path.replace("\\", "/").endswith(target_tail):
-                item_id = str(raw.get("Id") or "")
-                if item_id:
-                    return item_id
+            item_id = str(raw.get("Id") or "")
+            if item_id:
+                return item_id
         return None
 
 

@@ -763,14 +763,13 @@ class TestResolveWithMarkersLibraryScope:
         assert req.call_args.args == ("GET", "/MediaPreviewBridge/ResolvePath")
         assert req.call_args.kwargs["params"] == {"path": self.PATH}
 
-    def test_positive_cache_is_keyed_by_the_library_scope(self, jelly):
+    def test_one_lookup_answers_every_library_scope(self, jelly):
+        """The lookup goes by path alone, so an answer found under one scope holds for the others."""
         with patch.object(JellyfinServer, "_uncached_resolve_remote_path_to_item_id", return_value="abc") as uncached:
             assert jelly._resolve_one_path(self.PATH, library_ids=["2"]) == "abc"
-            assert jelly._resolve_one_path(self.PATH, library_ids=("2",)) == "abc"
-            assert uncached.call_count == 1
             assert jelly._resolve_one_path(self.PATH) == "abc"
             assert jelly._resolve_one_path(self.PATH, library_ids=["1"]) == "abc"
-        assert [c.args for c in uncached.call_args_list] == [(self.PATH,)] * 3
+        uncached.assert_called_once_with(self.PATH)
 
 
 class TestResolveOnePathCacheSemantics:
