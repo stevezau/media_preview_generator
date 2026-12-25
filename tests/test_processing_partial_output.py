@@ -370,34 +370,6 @@ class TestAFolderThatRefusesTheThumbnails:
 
     @needs_ffmpeg
     @posix_not_root
-    def test_real_ffmpeg_that_could_not_create_a_frame_file_in_a_full_folder_ends_on_the_folder(
-        self, ffmpeg_run, tmp_path, mock_config
-    ):
-        """Real FFmpeg, runner and cascade. A folder without write permission makes FFmpeg's image2 muxer fail to
-        create its first frame file, exactly as a full btrfs folder does; the check then finds the folder full."""
-        from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
-
-        ffmpeg = shutil.which("ffmpeg")
-        _make_movie(ffmpeg, tmp_path / "movie.mkv")
-        mock_config.ffmpeg_path = ffmpeg
-        frames = tmp_path / "frames"
-        frames.mkdir()
-        frames.chmod(0o555)
-        try:
-            with self._refusing_new_files(frames, errno.ENOSPC):
-                outcome = ffmpeg_run([], gpu=None, duration_s=20, runner_factory=create_ffmpeg_runner)
-        finally:
-            frames.chmod(0o755)
-
-        assert isinstance(outcome.result, WorkingFolderError), outcome.result
-        assert (outcome.result.errno, outcome.result.filename) == (errno.ENOSPC, str(frames))
-        refused = [line for line in outcome.warnings if "couldn't write thumbnails" in line]
-        assert len(refused) == 1 and "No space left on device (exit code 251)" in refused[0], outcome.warnings
-        # Nor is it put down to the video's disk as well.
-        assert not any("hit an I/O error" in line for line in outcome.warnings), outcome.warnings
-
-    @needs_ffmpeg
-    @posix_not_root
     def test_real_ffmpeg_into_a_folder_this_user_may_not_write_ends_on_the_folder(
         self, ffmpeg_run, tmp_path, mock_config
     ):

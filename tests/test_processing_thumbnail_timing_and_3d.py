@@ -54,12 +54,15 @@ SIDE_DATA_TWICE_EXIT = 239  # -EEXIST & 0xff
 
 
 def _make_video_after_audio(path: Path, duration_s: float, offset_s: float = 0.04) -> None:
-    """A real video whose brightness is 8 × its time in seconds, starting ``offset_s`` after its audio."""
+    """A real video whose brightness is 8 × its time in seconds, starting ``offset_s`` after its audio.
+
+    The offset is one frame at 25 fps: FFmpeg 8.1 rounds an offset shorter than a frame away.
+    """
     subprocess.run(
         [FFMPEG, "-nostdin", "-loglevel", "error",
          "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=mono:d={duration_s}",
          "-itsoffset", str(offset_s),
-         "-f", "lavfi", "-i", f"nullsrc=s=64x36:r=5:d={duration_s},geq=lum='T*8':cb=128:cr=128",
+         "-f", "lavfi", "-i", f"nullsrc=s=64x36:r=25:d={duration_s},geq=lum='T*8':cb=128:cr=128",
          "-map", "1:v", "-map", "0:a", "-c:v", "mpeg4", "-q:v", "2", "-c:a", "aac", str(path)],
         check=True,
         capture_output=True,
