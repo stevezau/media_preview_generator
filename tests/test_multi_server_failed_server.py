@@ -15,7 +15,6 @@ from loguru import logger
 from media_preview_generator.output import EmbyBifAdapter
 from media_preview_generator.processing import chapters
 from media_preview_generator.processing import multi_server as ms
-from media_preview_generator.processing.frame_cache import reset_frame_cache
 from media_preview_generator.processing.multi_server import (
     MultiServerResult,
     MultiServerStatus,
@@ -26,13 +25,6 @@ from media_preview_generator.processing.multi_server import (
 from media_preview_generator.servers import Library, ServerRegistry, ServerType
 from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import populate_frames, seed_canonical_file, server_config
-
-
-@pytest.fixture(autouse=True)
-def _reset_frame_cache_singleton():
-    reset_frame_cache()
-    yield
-    reset_frame_cache()
 
 
 @pytest.fixture

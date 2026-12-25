@@ -38,13 +38,6 @@ _EXTRACTION_KEY = (10, 4, "hable")
 
 
 @pytest.fixture(autouse=True)
-def _reset_singleton_cache():
-    reset_frame_cache()
-    yield
-    reset_frame_cache()
-
-
-@pytest.fixture(autouse=True)
 def _private_tmp_folders(mock_config, tmp_path):
     """The dispatcher roots its frame cache at ``tmp_folder``; the shared default is one fixed folder under /tmp."""
     mock_config.tmp_folder = str(tmp_path / "tmp")

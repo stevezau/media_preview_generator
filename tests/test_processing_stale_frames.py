@@ -24,6 +24,7 @@ import pytest
 
 from media_preview_generator.processing.generator import generate_images
 from tests.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
+from tests.helpers.multi_server import emby_registry
 
 pytestmark = pytest.mark.usefixtures("ffprobe_through_run")
 
@@ -200,33 +201,6 @@ def test_generate_images_stays_quiet_when_thumbnails_span_the_movie(
 # ---------------------------------------------------------------------------
 
 
-def _emby_registry(tmp_path: Path):
-    """Minimal single-server registry whose library covers ``tmp_path/data/movies``."""
-    from media_preview_generator.servers import ServerRegistry
-
-    return ServerRegistry.from_settings(
-        [
-            {
-                "id": "emby-1",
-                "type": "emby",
-                "name": "Emby",
-                "enabled": True,
-                "url": "http://emby:8096",
-                "auth": {"method": "api_key", "api_key": "k"},
-                "libraries": [
-                    {
-                        "id": "1",
-                        "name": "Movies",
-                        "remote_paths": [str(tmp_path / "data" / "movies")],
-                        "enabled": True,
-                    }
-                ],
-                "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
-            }
-        ],
-    )
-
-
 @pytest.mark.parametrize("regenerate", [True, False])
 def test_shared_frame_slot_is_always_under_the_generation_lock(mock_config, tmp_path, regenerate):
     """Both regenerate and non-regenerate dispatches write to the shared
@@ -271,7 +245,7 @@ def test_shared_frame_slot_is_always_under_the_generation_lock(mock_config, tmp_
     ):
         result = ms.process_canonical_path(
             canonical_path=str(media),
-            registry=_emby_registry(tmp_path),
+            registry=emby_registry(tmp_path),
             config=mock_config,
             regenerate=regenerate,
         )

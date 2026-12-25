@@ -319,15 +319,21 @@ def fixtures_dir():
 
 
 def write_bif(
-    path, *, frames: int | None = None, multiplier_ms: int = 10_000, timestamps: list[int] | None = None
+    path,
+    *,
+    frames: int | None = None,
+    multiplier_ms: int = 10_000,
+    timestamps: list[int] | None = None,
+    jpegs: list[bytes] | None = None,
 ) -> str:
     """Write a minimal BIF with one tiny JPEG per index entry.
 
     Args:
         path: Destination file; parent directories are created.
-        frames: Frame count (default: ``len(timestamps)``).
+        frames: Frame count (default: ``len(timestamps)`` or ``len(jpegs)``).
         multiplier_ms: Header interval multiplier in milliseconds.
         timestamps: Index timestamps (default: ``0, 1, 2, ...``).
+        jpegs: The frames' bytes, for a test that reads the pictures back (default: tiny stand-ins).
 
     Returns:
         The path as a string.
@@ -337,8 +343,9 @@ def write_bif(
     from media_preview_generator.bif_reader import BIF_MAGIC
 
     if timestamps is None:
-        timestamps = list(range(frames or 0))
-    jpegs = [b"\xff\xd8\xff" + bytes([i % 256]) * 10 for i in range(len(timestamps))]
+        timestamps = list(range(len(jpegs) if jpegs is not None else frames or 0))
+    if jpegs is None:
+        jpegs = [b"\xff\xd8\xff" + bytes([i % 256]) * 10 for i in range(len(timestamps))]
     header = BIF_MAGIC + struct.pack("<III", 0, len(jpegs), multiplier_ms) + b"\x00" * 44
     offset = len(header) + 8 * (len(jpegs) + 1)
     index = b""
