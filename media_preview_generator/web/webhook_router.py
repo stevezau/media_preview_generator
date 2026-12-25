@@ -65,6 +65,9 @@ from .webhooks import (
     webhooks_bp,
 )
 
+# The server type behind each vendor payload kind.
+_VENDOR_TYPES = {"plex": ServerType.PLEX, "emby": ServerType.EMBY, "jellyfin": ServerType.JELLYFIN}
+
 
 def _build_registry_from_settings() -> ServerRegistry:
     """Construct a fresh :class:`ServerRegistry` from current settings.
@@ -166,11 +169,7 @@ def _match_registry_server(
     (some older webhook plugins omit it) and only one such server is
     configured — that's safe because there's no ambiguity to resolve.
     """
-    expected_type = {
-        "plex": ServerType.PLEX,
-        "emby": ServerType.EMBY,
-        "jellyfin": ServerType.JELLYFIN,
-    }.get(kind)
+    expected_type = _VENDOR_TYPES.get(kind)
 
     if expected_type is None:
         return None, None
@@ -240,7 +239,7 @@ def _explicit_registry_server(
     Returns:
         ``(live_server, config)``, or ``(None, None)`` when the id is unknown, disabled or another vendor's.
     """
-    expected_type = {"plex": ServerType.PLEX, "emby": ServerType.EMBY, "jellyfin": ServerType.JELLYFIN}.get(kind)
+    expected_type = _VENDOR_TYPES.get(kind)
     server_cfg = registry.get_config(server_id)
     live_server = registry.get(server_id)
     if server_cfg is None or live_server is None or not server_cfg.enabled or server_cfg.type is not expected_type:

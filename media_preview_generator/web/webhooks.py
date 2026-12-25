@@ -371,13 +371,8 @@ def _resolve_webhook_server_context(server_id: str | None) -> tuple[str | None, 
     Returns (None, None, None) when the id is missing or unknown — the job is
     then treated as "all owning servers" (legacy behaviour).
     """
-    if not server_id:
-        return None, None, None
-    raw = get_settings_manager().get("media_servers") or []
-    if not isinstance(raw, list):
-        return None, None, None
-    entry = next((e for e in raw if isinstance(e, dict) and e.get("id") == server_id), None)
-    if entry is None:
+    labels = _server_labels(server_id)
+    if not labels and server_id:
         # Vendor sent a ServerId we don't recognise — could be a server the
         # user just deleted, or two installs sharing a UUID (Plex VM clone
         # is the usual culprit). Surface it so the operator can debug
@@ -388,8 +383,29 @@ def _resolve_webhook_server_context(server_id: str | None) -> tuple[str | None, 
             "or use /api/webhooks/server/<id> to pick one.",
             server_id,
         )
-        return None, None, None
-    return (entry.get("id"), entry.get("name") or entry.get("id"), (entry.get("type") or "").lower() or None)
+    return labels.get("server_id"), labels.get("server_name"), labels.get("server_type")
+
+
+def _server_labels(server_id: str | None) -> ServerLabels:
+    """The server columns of a history entry or job for a configured server id; empty when it names none."""
+    if not server_id:
+        return {}
+    raw = get_settings_manager().get("media_servers") or []
+    if not isinstance(raw, list):
+        return {}
+    entry = next((e for e in raw if isinstance(e, dict) and e.get("id") == server_id), None)
+    if entry is None:
+        return {}
+    return {
+        "server_id": entry.get("id"),
+        "server_name": entry.get("name") or entry.get("id"),
+        "server_type": (entry.get("type") or "").lower() or None,
+    }
+
+
+def _url_server_labels() -> ServerLabels:
+    """The history's server columns for the ``?server_id=`` of the request's webhook URL."""
+    return _server_labels((request.args.get("server_id") or "").strip())
 
 
 def _webhook_servers(path: str, pin: str | None) -> tuple[list, list[str]]:
@@ -728,17 +744,18 @@ def _combine_path(base_path: str, relative_path: str) -> str:
     return _normalise_path(os.path.join(base_path, relative_path))
 
 
+def _entry_path(entry: object, folder: object) -> str:
+    """The file a payload entry names: its ``path``, else its ``relativePath`` inside ``folder``; "" when neither."""
+    entry = _as_dict(entry)
+    absolute = str(entry.get("path") or "").strip()
+    if absolute:
+        return absolute
+    return _combine_path(str(folder or "").strip(), str(entry.get("relativePath") or "").strip())
+
+
 def _extract_radarr_file_path(payload: dict) -> str:
     """Extract a target file path from a Radarr Download webhook payload."""
-    movie_file = _as_dict(payload.get("movieFile"))
-    if movie_file.get("path"):
-        return str(movie_file.get("path")).strip()
-
-    combined = _combine_path(
-        str(_as_dict(payload.get("movie")).get("folderPath", "")).strip(),
-        str(movie_file.get("relativePath", "")).strip(),
-    )
-    return combined.strip()
+    return _entry_path(payload.get("movieFile"), _as_dict(payload.get("movie")).get("folderPath"))
 
 
 def _dedupe_normalised_paths(paths: list[str]) -> list[str]:
@@ -770,34 +787,13 @@ def _extract_radarr_deleted_paths(payload: dict) -> list[str]:
     blowing up on those would lose the legitimate new-file processing
     that this Download event is *primarily* about.
     """
-    paths: list[str] = []
-    folder_path = str(_as_dict(payload.get("movie")).get("folderPath", "")).strip()
-
-    raw_deleted = payload.get("deletedFiles") or []
-    if isinstance(raw_deleted, list):
-        for entry in raw_deleted:
-            if not isinstance(entry, dict):
-                continue
-            absolute = str(entry.get("path") or "").strip()
-            if not absolute:
-                relative = str(entry.get("relativePath") or "").strip()
-                absolute = _combine_path(folder_path, relative) if relative else ""
-            if absolute:
-                paths.append(absolute)
-
+    folder_path = _as_dict(payload.get("movie")).get("folderPath")
+    raw_deleted = payload.get("deletedFiles")
+    entries = list(raw_deleted) if isinstance(raw_deleted, list) else []
     # Some Radarr forks (and the older v3 ``OnDownload`` template)
     # surface the replaced file under ``movieFile.previousFile`` instead.
-    movie_file = _as_dict(payload.get("movieFile"))
-    previous = movie_file.get("previousFile")
-    if isinstance(previous, dict):
-        absolute = str(previous.get("path") or "").strip()
-        if not absolute:
-            relative = str(previous.get("relativePath") or "").strip()
-            absolute = _combine_path(folder_path, relative) if relative else ""
-        if absolute:
-            paths.append(absolute)
-
-    return _dedupe_normalised_paths(paths)
+    entries.append(_as_dict(payload.get("movieFile")).get("previousFile"))
+    return _dedupe_normalised_paths([_entry_path(entry, folder_path) for entry in entries])
 
 
 def _extract_sonarr_file_path(payload: dict) -> str:
@@ -808,20 +804,9 @@ def _extract_sonarr_file_path(payload: dict) -> str:
     2. ``series.path`` + ``episodeFile.relativePath``  (Sonarr fallback)
     3. ``filePath``  (Sportarr flat payload)
     """
-    episode_file = _as_dict(payload.get("episodeFile"))
-    if episode_file.get("path"):
-        return str(episode_file.get("path")).strip()
-
-    combined = _combine_path(
-        str(_as_dict(payload.get("series")).get("path", "")).strip(),
-        str(episode_file.get("relativePath", "")).strip(),
-    )
-    if combined.strip():
-        return combined.strip()
-
+    path = _entry_path(payload.get("episodeFile"), _as_dict(payload.get("series")).get("path"))
     # Sportarr uses a flat filePath key at the root level
-    file_path = str(payload.get("filePath", "")).strip()
-    return file_path
+    return path or str(payload.get("filePath") or "").strip()
 
 
 def _sonarr_file_list_paths(payload: dict, key: str) -> list[str]:
@@ -830,22 +815,10 @@ def _sonarr_file_list_paths(payload: dict, key: str) -> list[str]:
     Each entry has ``path`` or ``relativePath`` (combined with ``series.path``). Returns unique normalised paths in
     stable order; malformed entries are silently skipped (see :func:`_extract_radarr_deleted_paths` for the rationale).
     """
-    paths: list[str] = []
-    series_path = str(_as_dict(payload.get("series")).get("path", "")).strip()
-
-    raw_files = payload.get(key) or []
-    if isinstance(raw_files, list):
-        for entry in raw_files:
-            if not isinstance(entry, dict):
-                continue
-            absolute = str(entry.get("path") or "").strip()
-            if not absolute:
-                relative = str(entry.get("relativePath") or "").strip()
-                absolute = _combine_path(series_path, relative) if relative else ""
-            if absolute:
-                paths.append(absolute)
-
-    return _dedupe_normalised_paths(paths)
+    series_path = _as_dict(payload.get("series")).get("path")
+    raw_files = payload.get(key)
+    entries = raw_files if isinstance(raw_files, list) else []
+    return _dedupe_normalised_paths([_entry_path(entry, series_path) for entry in entries])
 
 
 def _extract_sonarr_deleted_paths(payload: dict) -> list[str]:
@@ -1273,12 +1246,12 @@ def _schedule_webhook_job(
             logger.info(
                 "Webhook: {} duplicate of '{}' ignored (already dispatched {}s ago)", safe_source, safe_title, age_sec
             )
-            _add_history_entry(safe_source, "Download", safe_title, "deduped")
+            _add_history_entry(safe_source, "Download", safe_title, "deduped", **_server_labels(b_sid))
             return False
         if _queue_webhook_jobs(safe_source, [normalized_path], b_sid, delay):
             return True
         logger.info("Webhook from {}: '{}' ignored: {}", safe_source, safe_title, _why_no_job(normalized_path, b_sid))
-        _add_history_entry(safe_source, "Download", safe_title, "ignored")
+        _add_history_entry(safe_source, "Download", safe_title, "ignored", **_server_labels(b_sid))
         return False
 
     # NOTE: _schedule_webhook_job uses _check_and_record_dedup ONLY as a
@@ -1461,7 +1434,7 @@ def _schedule_webhook_job(
         logger.info(
             "Webhook: {} duplicate of '{}' ignored (already dispatched {}s ago)", safe_source, safe_title, age_sec
         )
-        _add_history_entry(safe_source, "Download", safe_title, "deduped")
+        _add_history_entry(safe_source, "Download", safe_title, "deduped", **_server_labels(b_sid))
         return False
 
     # Fire the early scan-nudge outside the debounce lock so a slow HTTP
@@ -1603,8 +1576,21 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> None:
     try:
         if batch.get("mode") == "vendor":
             job = get_job_manager().get_job(batch["job_id"])
-            if job is not None:
-                _start_ready_webhook_job(job.id, job.config)
+            if job is None:
+                return
+            _start_ready_webhook_job(job.id, job.config)
+            _add_history_entry(
+                source,
+                "Webhook",
+                job.library_name,
+                "triggered",
+                job_id=job.id,
+                path_count=job.config.get("path_count"),
+                files_preview=job.config.get("webhook_basenames"),
+                server_id=job.server_id,
+                server_name=job.server_name,
+                server_type=job.server_type,
+            )
             return
         webhook_paths = sorted(path for path in batch.get("file_paths", set()) if isinstance(path, str) and path)
         if not webhook_paths:
@@ -1725,11 +1711,56 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> None:
 def _ignore_no_path_response(source: str, label: str, title: str, data: dict):
     """Record and answer a Radarr/Sonarr "Download" payload that carried no file path."""
     logger.debug("Webhook: {} payload had no extractable file path. Structure: {}", label, _summarize_payload(data))
-    _add_history_entry(source, "Download", title, "ignored_no_path")
+    _add_history_entry(source, "Download", title, "ignored_no_path", **_url_server_labels())
     return (
         jsonify({"success": True, "message": f"Ignored '{title}' download: no file path in payload"}),
         200,
     )
+
+
+def _open_delivery(source: str, label: str, advice: str, *, unnamed_event: str = ""):
+    """Read a dedicated URL's JSON body and answer what never queues anything: a bad body, a Test, the master switch.
+
+    Args:
+        source: Identifier for the history (``"radarr"``, ``"sonarr"``, ``"custom"``...).
+        label: The sender's name in messages.
+        advice: What to check in the sender when the body can't be read.
+        unnamed_event: The history's event type for a payload that names none.
+
+    Returns:
+        ``(data, event_type, response)``: ``response`` is the answer to return as it is, else None.
+    """
+    data = request.get_json(force=True, silent=True)
+    if not data or not isinstance(data, dict):
+        logger.warning(
+            "Webhook from {}: {} request ignored: the body wasn't valid JSON (Content-Type={}, Content-Length={}). "
+            "Other webhooks are still being accepted. {}",
+            request.remote_addr,
+            label,
+            request.content_type,
+            request.content_length,
+            advice,
+        )
+        return {}, "", (jsonify({"success": False, "error": "Invalid or missing JSON body"}), 400)
+
+    event_type = str(data.get("eventType", "")).strip()
+    if event_type == "Test":
+        _add_history_entry(source, "Test", "", "test", **_url_server_labels())
+        return data, event_type, jsonify({"success": True, "message": f"{label} webhook configured successfully"})
+
+    if not get_settings_manager().get("webhook_enabled", True):
+        _add_history_entry(source, event_type or unnamed_event, "", "disabled", **_url_server_labels())
+        logger.info("Webhook: {} event '{}' ignored (webhooks disabled)", label, event_type)
+        return data, event_type, jsonify({"success": True, "message": "Webhooks disabled"})
+
+    return data, event_type, None
+
+
+def _ignore_event_response(source: str, label: str, event_type: str):
+    """Record and answer a Radarr/Sonarr event that announces no imported file."""
+    _add_history_entry(source, event_type, "", "ignored", **_url_server_labels())
+    logger.info("Webhook: {} event '{}' ignored", label, event_type)
+    return jsonify({"success": True, "message": f"Ignored event: {event_type}"})
 
 
 def _not_queued_response(title: str):
@@ -1755,36 +1786,18 @@ def _nudge_once_per_folder(queued_paths: list[str], source: str, server_id: str 
 @_validate_webhook_delay
 def radarr_webhook():
     """Receive Radarr webhook payloads."""
-    data = request.get_json(force=True, silent=True)
-    if not data or not isinstance(data, dict):
-        logger.warning(
-            "Webhook from {}: Radarr request ignored: the body wasn't valid JSON "
-            "(Content-Type={}, Content-Length={}). Other webhooks are still being accepted. "
-            "Make sure Radarr is configured to send JSON (Settings → Connect → your webhook → "
-            "Method = POST). If you've added a custom proxy, check it isn't transforming the body.",
-            request.remote_addr,
-            request.content_type,
-            request.content_length,
-        )
-        return jsonify({"success": False, "error": "Invalid or missing JSON body"}), 400
-
-    event_type = str(data.get("eventType", "")).strip()
-
-    if event_type == "Test":
-        _add_history_entry("radarr", "Test", "", "test")
-        return jsonify({"success": True, "message": "Radarr webhook configured successfully"})
-
-    settings = get_settings_manager()
-    if not settings.get("webhook_enabled", True):
-        _add_history_entry("radarr", event_type, "", "disabled")
-        logger.info("Webhook: Radarr event '{}' ignored (webhooks disabled)", event_type)
-        return jsonify({"success": True, "message": "Webhooks disabled"})
+    data, event_type, response = _open_delivery(
+        "radarr",
+        "Radarr",
+        "Make sure Radarr is configured to send JSON (Settings → Connect → your webhook → Method = POST). "
+        "If you've added a custom proxy, check it isn't transforming the body.",
+    )
+    if response is not None:
+        return response
 
     event = _read_radarr_event(data)
     if not event.about_new_file:
-        _add_history_entry("radarr", event_type, "", "ignored")
-        logger.info("Webhook: Radarr event '{}' ignored", event_type)
-        return jsonify({"success": True, "message": f"Ignored event: {event_type}"})
+        return _ignore_event_response("radarr", "Radarr", event_type)
 
     movie_file_path = next(iter(event.paths), "")
 
@@ -1797,7 +1810,7 @@ def radarr_webhook():
             return _ignore_no_path_response("radarr", "Radarr", event.title, data)
         return _not_queued_response(event.title)
 
-    _add_history_entry("radarr", "Download", event.title, "queued")
+    _add_history_entry("radarr", "Download", event.title, "queued", **_url_server_labels())
 
     return (
         jsonify({"success": True, "message": f"Job created for '{event.title}'"}),
@@ -1815,38 +1828,18 @@ def _handle_sonarr_compatible_webhook(source: str):
         Flask response tuple.
     """
     label = source.title()
-    data = request.get_json(force=True, silent=True)
-    if not data or not isinstance(data, dict):
-        logger.warning(
-            "Webhook from {}: {} request ignored: the body wasn't valid JSON "
-            "(Content-Type={}, Content-Length={}). Other webhooks are still being accepted. "
-            "Check the {} Connect webhook is configured for POST with JSON body; if you've added a "
-            "proxy in front, confirm it isn't transforming the body.",
-            request.remote_addr,
-            label,
-            request.content_type,
-            request.content_length,
-            label,
-        )
-        return jsonify({"success": False, "error": "Invalid or missing JSON body"}), 400
-
-    event_type = str(data.get("eventType", "")).strip()
-
-    if event_type == "Test":
-        _add_history_entry(source, "Test", "", "test")
-        return jsonify({"success": True, "message": f"{label} webhook configured successfully"})
-
-    settings = get_settings_manager()
-    if not settings.get("webhook_enabled", True):
-        _add_history_entry(source, event_type, "", "disabled")
-        logger.info("Webhook: {} event '{}' ignored (webhooks disabled)", label, event_type)
-        return jsonify({"success": True, "message": "Webhooks disabled"})
+    data, event_type, response = _open_delivery(
+        source,
+        label,
+        f"Check the {label} Connect webhook is configured for POST with JSON body; if you've added a proxy in front, "
+        "confirm it isn't transforming the body.",
+    )
+    if response is not None:
+        return response
 
     event = _read_sonarr_event(data)
     if not event.about_new_file:
-        _add_history_entry(source, event_type, "", "ignored")
-        logger.info("Webhook: {} event '{}' ignored", label, event_type)
-        return jsonify({"success": True, "message": f"Ignored event: {event_type}"})
+        return _ignore_event_response(source, label, event_type)
 
     server_id = (request.args.get("server_id") or "").strip() or None
     paths = _new_import_paths(source, server_id, event)
@@ -1861,7 +1854,7 @@ def _handle_sonarr_compatible_webhook(source: str):
             return _ignore_no_path_response(source, label, event.title, data)
         return _not_queued_response(event.title)
 
-    _add_history_entry(source, "Download", event.title, "queued")
+    _add_history_entry(source, "Download", event.title, "queued", **_url_server_labels())
 
     return (
         jsonify({"success": True, "message": f"Job created for '{event.title}'"}),
@@ -1898,7 +1891,7 @@ def _handle_sonarr_import_complete(source: str, event: ArrEvent, fresh: list[str
         return jsonify({"success": True, "message": f"'{event.title}': every file already has a job"}), 200
 
     _nudge_once_per_folder(queued, source, server_id)
-    _add_history_entry(source, "Download", event.title, "queued")
+    _add_history_entry(source, "Download", event.title, "queued", **_url_server_labels())
     return (
         jsonify({"success": True, "message": f"Job created for '{event.title}' ({len(queued)} file(s))"}),
         202,
@@ -2132,13 +2125,13 @@ def _classify_plex_event(data: dict) -> tuple[str, tuple | None]:
     event = str(data.get("event", "")).strip()
 
     if event == "test.ping":
-        _add_history_entry("plex", "Test", "", "test")
+        _add_history_entry("plex", "Test", "", "test", **_url_server_labels())
         return event, (jsonify({"success": True, "message": "Plex webhook endpoint reachable"}), 200)
 
     settings = get_settings_manager()
     if not settings.get("webhook_enabled", True):
         if event == "library.new":
-            _add_history_entry("plex", event, "", "disabled")
+            _add_history_entry("plex", event, "", "disabled", **_url_server_labels())
         logger.info("Webhook: Plex event '{}' ignored (master webhook switch off)", event)
         return event, (jsonify({"success": True, "message": "Webhooks disabled"}), 200)
 
@@ -2374,7 +2367,7 @@ def plex_webhook():
     if not pinned and _sent_by_another_plex(data, _plex_lookup_identity(resolved_server_id)):
         title = _format_plex_title_from_metadata(metadata) or str(metadata.get("title", "")).strip() or "Plex item"
         logger.info("Webhook: Plex 'library.new' for {!r} ignored: sent by another Plex server", title)
-        _add_history_entry("plex", "library.new", title, "ignored")
+        _add_history_entry("plex", "library.new", title, "ignored", **_server_labels(resolved_server_id))
         return jsonify({"success": True, "message": f"Ignored '{title}': sent by another Plex server"}), 200
 
     if not rating_key:
@@ -2387,7 +2380,9 @@ def plex_webhook():
             fallback_display,
             _summarize_payload(data),
         )
-        _add_history_entry("plex", "library.new", fallback_display, "ignored_no_path")
+        _add_history_entry(
+            "plex", "library.new", fallback_display, "ignored_no_path", **_server_labels(resolved_server_id)
+        )
         return jsonify({"success": False, "error": "Missing Metadata.ratingKey"}), 400
 
     paths, display_title = _resolve_plex_webhook_paths_and_title(
@@ -2405,7 +2400,9 @@ def plex_webhook():
             display_title,
             rating_key,
         )
-        _add_history_entry("plex", "library.new", display_title, "ignored_no_path")
+        _add_history_entry(
+            "plex", "library.new", display_title, "ignored_no_path", **_server_labels(resolved_server_id)
+        )
         return (
             jsonify(
                 {
@@ -2439,7 +2436,7 @@ def plex_webhook():
 
     _nudge_once_per_folder(queued, "plex", resolved_server_id)
 
-    _add_history_entry("plex", "library.new", display_title, "queued")
+    _add_history_entry("plex", "library.new", display_title, "queued", **_server_labels(resolved_server_id))
     return (
         jsonify({"success": True, "message": f"Job created for '{display_title}'"}),
         202,
@@ -2460,35 +2457,20 @@ def custom_webhook():
 
     At least one of ``file_path`` or ``file_paths`` is required (unless eventType is "Test").
     """
-    data = request.get_json(force=True, silent=True)
-    if not data or not isinstance(data, dict):
-        logger.warning(
-            "Webhook from {}: Custom request ignored: the body wasn't valid JSON "
-            "(Content-Type={}, Content-Length={}). Other webhooks are still being accepted. "
-            "Custom webhooks need a JSON body with at least 'file_path' (string) or 'file_paths' "
-            "(array of strings). Confirm Content-Type: application/json on the sender's side.",
-            request.remote_addr,
-            request.content_type,
-            request.content_length,
-        )
-        return jsonify({"success": False, "error": "Invalid or missing JSON body"}), 400
-
-    event_type = str(data.get("eventType", "")).strip()
-
-    if event_type == "Test":
-        _add_history_entry("custom", "Test", "", "test")
-        return jsonify({"success": True, "message": "Custom webhook configured successfully"})
-
-    settings = get_settings_manager()
-    if not settings.get("webhook_enabled", True):
-        _add_history_entry("custom", event_type or "Custom", "", "disabled")
-        logger.info("Webhook: Custom event ignored (webhooks disabled)")
-        return jsonify({"success": True, "message": "Webhooks disabled"})
+    data, _event_type, response = _open_delivery(
+        "custom",
+        "Custom",
+        "Custom webhooks need a JSON body with at least 'file_path' (string) or 'file_paths' (array of strings). "
+        "Confirm Content-Type: application/json on the sender's side.",
+        unnamed_event="Custom",
+    )
+    if response is not None:
+        return response
 
     paths = _extract_custom_paths(data)
     if not paths:
         logger.debug("Webhook: Custom payload had no extractable file path. Structure: {}", _summarize_payload(data))
-        _add_history_entry("custom", "Custom", "", "ignored_no_path")
+        _add_history_entry("custom", "Custom", "", "ignored_no_path", **_url_server_labels())
         return (
             jsonify(
                 {
@@ -2507,7 +2489,7 @@ def custom_webhook():
     if not queued:
         return _not_queued_response(title)
 
-    _add_history_entry("custom", "Custom", title, "queued")
+    _add_history_entry("custom", "Custom", title, "queued", **_url_server_labels())
 
     noun = "file" if len(queued) == 1 else "files"
     return (
@@ -2539,14 +2521,7 @@ def _extract_custom_paths(data: dict) -> list[str]:
             if isinstance(item, str) and item.strip():
                 raw_paths.append(item.strip())
 
-    seen: set[str] = set()
-    unique: list[str] = []
-    for p in raw_paths:
-        normalized = _normalise_path(p)
-        if normalized and normalized not in seen:
-            seen.add(normalized)
-            unique.append(normalized)
-    return unique
+    return _dedupe_normalised_paths(raw_paths)
 
 
 @webhooks_bp.route("/history")
