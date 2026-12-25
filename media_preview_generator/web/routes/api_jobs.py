@@ -32,6 +32,7 @@ from ..jobs import (
     get_job_manager,
     is_user_visible_job,
 )
+from ..settings_manager import saved_server_labels
 from . import api
 from ._helpers import (
     MEDIA_ROOT,
@@ -47,7 +48,6 @@ from ._helpers import (
     read_priority,
     refuse,
     require_writable_config,
-    saved_server_labels,
     user_path_within,
 )
 from .job_runner import _start_job_async

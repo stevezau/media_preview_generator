@@ -33,7 +33,7 @@ from ...servers import (
 )
 from ...utils import redact_secrets
 from ..auth import setup_or_auth_required
-from ..settings_manager import get_settings_manager
+from ..settings_manager import get_settings_manager, saved_server
 from . import api
 from ._helpers import (
     SERVER_CLIENT_FAILED,
@@ -41,7 +41,6 @@ from ._helpers import (
     log_failure,
     read_json_object,
     redacted,
-    saved_server,
 )
 
 LOUDNESS_NO_LIBRARIES = "Choose at least one movie or TV library for loudness analysis first."

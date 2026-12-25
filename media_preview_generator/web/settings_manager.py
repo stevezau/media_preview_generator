@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from loguru import logger
 
@@ -958,3 +958,31 @@ def peek_settings_manager() -> "SettingsManager | None":
     construction path in :func:`get_settings_manager`.
     """
     return _settings_manager
+
+
+def saved_server(server_id: str) -> dict | None:
+    """The saved ``media_servers`` entry with this id, or None."""
+    servers = get_settings_manager().get("media_servers")
+    if not isinstance(servers, list):
+        return None
+    return next((s for s in servers if isinstance(s, dict) and s.get("id") == server_id), None)
+
+
+class ServerLabels(TypedDict, total=False):
+    """The server columns of a job and of a webhook history entry."""
+
+    server_id: str | None
+    server_name: str | None
+    server_type: str | None
+
+
+def saved_server_labels(server_id: str | None) -> ServerLabels:
+    """The server columns for a configured server id; empty when it names none."""
+    entry = saved_server(server_id) if server_id else None
+    if entry is None:
+        return {}
+    return {
+        "server_id": entry.get("id"),
+        "server_name": entry.get("name") or entry.get("id"),
+        "server_type": (entry.get("type") or "").lower() or None,
+    }

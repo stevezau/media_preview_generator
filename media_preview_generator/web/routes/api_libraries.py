@@ -19,8 +19,9 @@ from ...servers.base import PLEX_SECTION_KINDS
 from ...servers.connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 from ...utils import redact_secrets
 from ..auth import api_token_required
+from ..settings_manager import saved_server
 from . import api
-from ._helpers import SERVER_CLIENT_FAILED, _param_to_bool, resolve_plex_credentials, saved_server
+from ._helpers import SERVER_CLIENT_FAILED, _param_to_bool, resolve_plex_credentials
 
 _SPORTS_AGENT_PATTERNS = ("sportarr", "sportscanner")
 

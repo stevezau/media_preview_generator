@@ -67,8 +67,8 @@ def run_scheduled_job(
     """
     from .job_start import start_new_job
     from .jobs import PRIORITY_NORMAL
-    from .routes._helpers import saved_server_labels
     from .routes.api_jobs import _infer_server_from_library_ids
+    from .settings_manager import saved_server_labels
 
     job_config = dict(config or {})
     library_ids = [library_id] if library_id else list(job_config.get("selected_library_ids") or [])

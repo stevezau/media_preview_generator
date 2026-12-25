@@ -19,9 +19,9 @@ from typing import cast
 from flask import jsonify, request
 
 from ..auth import setup_or_auth_required
+from ..settings_manager import saved_server
 from ..webhooks import get_server_contact
 from . import api
-from ._helpers import saved_server
 
 _PLUGIN_INSTRUCTIONS = {
     "emby": {

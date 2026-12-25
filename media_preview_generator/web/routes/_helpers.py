@@ -10,7 +10,7 @@ import os
 import threading
 import time
 from collections.abc import Callable
-from typing import NoReturn, TypedDict
+from typing import NoReturn
 
 from flask import Response, abort, current_app, g, jsonify, make_response, request
 from flask_limiter import Limiter
@@ -138,36 +138,6 @@ def redacted(value):
     if isinstance(value, list | tuple):
         return type(value)(redacted(item) for item in value)
     return value
-
-
-def saved_server(server_id: str) -> dict | None:
-    """The saved ``media_servers`` entry with this id, or None."""
-    from ..settings_manager import get_settings_manager
-
-    servers = get_settings_manager().get("media_servers")
-    if not isinstance(servers, list):
-        return None
-    return next((s for s in servers if isinstance(s, dict) and s.get("id") == server_id), None)
-
-
-class ServerLabels(TypedDict, total=False):
-    """The server columns of a job and of a webhook history entry."""
-
-    server_id: str | None
-    server_name: str | None
-    server_type: str | None
-
-
-def saved_server_labels(server_id: str | None) -> ServerLabels:
-    """The server columns for a configured server id; empty when it names none."""
-    entry = saved_server(server_id) if server_id else None
-    if entry is None:
-        return {}
-    return {
-        "server_id": entry.get("id"),
-        "server_name": entry.get("name") or entry.get("id"),
-        "server_type": (entry.get("type") or "").lower() or None,
-    }
 
 
 def require_writable_config(view: Callable) -> Callable:

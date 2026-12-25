@@ -27,8 +27,7 @@ from ..utils import sanitize_path
 from .auth import api_token_required, tokens_match, validate_token
 from .job_start import fail_unstarted_job
 from .jobs import Job, JobStatus, get_job_manager, incoming_job_priority
-from .routes._helpers import ServerLabels, saved_server_labels
-from .settings_manager import get_settings_manager
+from .settings_manager import ServerLabels, get_settings_manager, saved_server_labels
 
 webhooks_bp = Blueprint("webhooks_bp", __name__, url_prefix="/api/webhooks")
 
