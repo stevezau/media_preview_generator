@@ -17,7 +17,7 @@ ORDER = tuple(s.value for s in Source)
 
 
 def ctx(order=ORDER, types=(T.INTRO, T.CREDITS)):
-    return DecisionContext(DUR, False, "medium", frozenset(types), order)
+    return DecisionContext(DUR, False, frozenset(types), order)
 
 
 def outcomes(candidates, context=None, locked=None, **over):

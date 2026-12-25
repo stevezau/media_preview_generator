@@ -30,8 +30,8 @@ def sec(seconds: float) -> int:
     return round(seconds * 1000)
 
 
-def ctx(*, publish_when: str = "medium", duration: int = DUR) -> DecisionContext:
-    return DecisionContext(duration, True, publish_when, frozenset({T.CREDITS}), ORDER)
+def ctx(*, duration: int = DUR) -> DecisionContext:
+    return DecisionContext(duration, True, frozenset({T.CREDITS}), ORDER)
 
 
 def credits(src: Source, start_s: float, end_s: float | None = None, origin: str = "") -> Candidate:

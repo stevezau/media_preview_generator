@@ -71,7 +71,6 @@ from .credits.detector import (
 from .credits.frames import gpu_failure_lines, tail_length_s
 from .credits.textdet_helper import CHECK_RETRY_S, TextDetState, text_detection_state
 from .decide import (
-    APP_PUBLISH_WHEN,
     AUDIO_OR_SERVER,
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
@@ -1570,7 +1569,6 @@ def _file_context(
     return DecisionContext(
         rec.duration_ms or 0,
         rec.is_movie,
-        APP_PUBLISH_WHEN,
         types,
         order,
         intro_chapter_limit,

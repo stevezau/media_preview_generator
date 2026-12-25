@@ -331,7 +331,7 @@ class TestUserMarkers:
         from media_preview_generator.markers.decide import DecisionContext, decide
 
         locked = Marker(T.INTRO, 1_000, 30_000, ("user",), locked=True)
-        ctx = DecisionContext(1_320_000, False, "medium", frozenset({T.INTRO}), ("chapters",), None)
+        ctx = DecisionContext(1_320_000, False, frozenset({T.INTRO}), ("chapters",), None)
         assert decide([], ctx, {T.INTRO: (locked,)})[T.INTRO].reason == store_mod.LOCKED_BY_USER
 
     def test_a_save_whose_decision_write_fails_leaves_no_marker_either(self, store):

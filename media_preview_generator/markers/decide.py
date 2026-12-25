@@ -219,10 +219,6 @@ AUDIO_OR_SERVER = SERVER_SOURCES | SEASON_AUDIO_SOURCES
 SEASON_AUDIO_WITH_SERVER_REASON = (
     "Season audio and a server's own marker agree, but both come from matching audio; needs another source"
 )
-# The level the app decides at: one source that checks the file itself may decide alone (rule 6). The stricter "high"
-# (always two agreeing sources) left most of a library undecided and was removed from Settings; ``DecisionContext``
-# still takes it, for measurements and tests.
-APP_PUBLISH_WHEN = "medium"
 # How a reason names a source, mid-sentence. A marker on a server is one thing that server holds ("only a server's own
 # marker has the intro"), where the job log's lines speak of its markers.
 _SOURCE_LABELS = SOURCE_LABELS | {
@@ -440,7 +436,6 @@ class DecisionContext:
 
     duration_ms: int
     is_movie: bool
-    publish_when: str
     enabled_types: frozenset[MarkerType]
     source_order: tuple[str, ...]
     intro_chapter_limit_ms: int | None = None
@@ -563,7 +558,7 @@ def starts_late(start_ms: int, duration_ms: int) -> bool:
 
 def fits_anywhere(candidate: Candidate, duration_ms: int) -> bool:
     """Whether an intro passes every sanity check but the one of where it starts."""
-    anywhere = DecisionContext(duration_ms, False, APP_PUBLISH_WHEN, frozenset(), (), intro_anywhere=True)
+    anywhere = DecisionContext(duration_ms, False, frozenset(), (), intro_anywhere=True)
     return candidate.type is MarkerType.INTRO and sanity_problem(candidate, anywhere) is None
 
 
@@ -1145,9 +1140,7 @@ def _rests_on_a_file_read(marker: Marker, candidates: list[Candidate], ctx: Deci
 
 def _credit_text_with_own_marker(candidates: list[Candidate], ctx: DecisionContext) -> Candidate | None:
     """The best-ranked candidate that wins a disagreement (``_WINS_A_DISAGREEMENT``, credit text) whose own edges are
-    sane, at "medium"; None otherwise."""
-    if ctx.publish_when != "medium":
-        return None
+    sane; None otherwise."""
     reads = [c for c in candidates if c.source in _WINS_A_DISAGREEMENT and _marker_is_sane(_own_marker(c, ctx), ctx)]
     return min(reads, key=_sort_key(ctx), default=None)
 
@@ -1345,7 +1338,7 @@ def intro_chapter_length_ms(candidates: Iterable[Candidate], duration_ms: int) -
     Returns:
         The chosen intro chapter's length, or None when the episode has no sane intro chapter.
     """
-    sanity = DecisionContext(duration_ms, False, APP_PUBLISH_WHEN, frozenset({MarkerType.INTRO}), ())
+    sanity = DecisionContext(duration_ms, False, frozenset({MarkerType.INTRO}), ())
     chapters = [
         c
         for c in candidates
@@ -1586,7 +1579,6 @@ def credits_chapter_start_ms(
     ctx = DecisionContext(
         duration_ms,
         is_movie,
-        APP_PUBLISH_WHEN,
         frozenset({MarkerType.CREDITS}),
         (),
         movie_credits_max_from_end_ms=movie_credits_max_from_end_ms,
@@ -1779,11 +1771,11 @@ def _may_decide_alone(candidate: Candidate) -> bool:
 
 
 def _decide_from_single_source(mtype: MarkerType, sane: list[Candidate], ctx: DecisionContext) -> TypeDecision:
-    """No two independent sources agree. Only "medium" may publish, and only a lone, self-consistent group that
+    """No two independent sources agree. Only a lone, self-consistent group may be published, one that
     checks this file's cut itself (not IntroDB/TheIntroDB, not SkipDB, not the previous season's audio, not markers
     already on servers; season audio only for an intro).
 
-    Any second independent group here stops "medium" when it disagrees, or when it agrees without being able to
+    Any second independent group here stops that when it disagrees, or when it agrees without being able to
     form a cluster (a server's own markers and an importer plugin's copy). The one exception: markers already
     on a server that agree with season audio are no second source (a server's intro detection matches audio too), but
     they don't hold it back either (the file check is used if nothing else is), so season audio
@@ -1793,7 +1785,7 @@ def _decide_from_single_source(mtype: MarkerType, sane: list[Candidate], ctx: De
     edge is the safer value across the group's candidates, and decided_by names the sources that supplied either edge.
 
     Where a second group disagrees, or the group's own candidates give an insane other edge, credit text
-    (``_WINS_A_DISAGREEMENT``) still decides at "medium" with its own edges: the file's own frames outrank an online
+    (``_WINS_A_DISAGREEMENT``) still decides with its own edges: the file's own frames outrank an online
     answer timed on whichever release. Season audio doesn't: an intro disagreement stays undecided (measured: both sides
     wrong 6/10). A group that contradicts itself, or sources none of which may decide alone, decide nothing.
     """
@@ -1805,7 +1797,7 @@ def _decide_from_single_source(mtype: MarkerType, sane: list[Candidate], ctx: De
     servers_only_agree = all(c.source in SERVER_SOURCES for c in others) and all(
         _agree(o, c, ctx.duration_ms) for o in others for c in own
     )
-    if ctx.publish_when == "medium" and proposal is not None and servers_only_agree:
+    if proposal is not None and servers_only_agree:
         if not all(_agree(a, b, ctx.duration_ms) for a, b in combinations(own, 2)):
             return _no_evidence(mtype, _own_marker(proposal, ctx), "source disagrees with itself")
         other_edge, edge_suppliers = _safer_other_edge(mtype, own, ctx)
@@ -1824,9 +1816,8 @@ def _decide_from_single_source(mtype: MarkerType, sane: list[Candidate], ctx: De
     elif _only_audio_and_server_markers({c.source for c in sane}):
         reason = SEASON_AUDIO_WITH_SERVER_REASON
     else:
-        alone_allowed = proposal is not None and ctx.publish_when != "medium"
-        reason = _lone_answer_reason(mtype, sane, ranked[0], alone_allowed=alone_allowed)
-    if ctx.publish_when == "medium" and proposal is not None:
+        reason = _lone_answer_reason(mtype, sane, ranked[0])
+    if proposal is not None:
         reason = f"single source ({proposal.source.value}); {reason}"
         return TypeDecision(mtype, DecisionStatus.DECIDED, (_own_marker(proposal, ctx),), None, reason)
     return _no_evidence(mtype, _own_marker(ranked[0], ctx), reason)
@@ -1848,7 +1839,7 @@ def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionConte
     Returns:
         The decision with the longest such part, or None.
     """
-    if mtype is not MarkerType.INTRO or ctx.publish_when != "medium":
+    if mtype is not MarkerType.INTRO:
         return None
     if any(c.source is Source.SERVER_MARKERS for c in sane):
         return None
@@ -1869,15 +1860,13 @@ def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionConte
     return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, f"{SHARED_PART_REASON}: {_names_of(marker)}")
 
 
-def _lone_answer_reason(mtype: MarkerType, sane: list[Candidate], best: Candidate, *, alone_allowed: bool) -> str:
+def _lone_answer_reason(mtype: MarkerType, sane: list[Candidate], best: Candidate) -> str:
     """Why a type nothing disagrees about is still undecided: only one source (or only copies of one) answered.
 
     Args:
         mtype: The marker type.
         sane: Its candidates that passed the sanity checks.
         best: The best-ranked of them.
-        alone_allowed: One of them could decide alone, so only ``publish_when`` "high" held it back (the evaluation
-            harness; the app decides at :data:`APP_PUBLISH_WHEN`).
 
     Returns:
         E.g. ``only IntroDB has the intro; an online answer needs a check against the file``, or
@@ -1885,8 +1874,6 @@ def _lone_answer_reason(mtype: MarkerType, sane: list[Candidate], best: Candidat
     """
     sources = sorted({c.source for c in sane}, key=_ENUM_ORDER.__getitem__)
     names = " and ".join(dict.fromkeys(_SOURCE_LABELS.get(s, s.value) for s in sources))
-    if alone_allowed:
-        return f'only {names} found the {mtype.value}; at "high" a second source must agree'
     if set(sources) <= _READS_THE_FILE:
         found = "found"
     else:
@@ -2268,7 +2255,7 @@ def _part_the_sides_share(
     Returns:
         The decision, or None.
     """
-    if mtype not in _DETECTOR_OF or ctx.publish_when != "medium":
+    if mtype not in _DETECTOR_OF:
         return None
     if any(c.source is Source.SERVER_MARKERS for c in sane):
         return None
@@ -2769,7 +2756,7 @@ def decide(
 
     Args:
         candidates: All evidence gathered so far (any types, any sources, any order).
-        ctx: File duration, movie flag, publish setting, enabled types and the user's source order.
+        ctx: File duration, movie flag, enabled types and the user's source order.
         locked: User-locked spans by type. A lock is the user's whole answer for the type: it always wins,
             including over a disabled type, and every span is returned with `locked=True` so the cross-type
             overlap checks never demote it, whatever the passed flags say. A value that isn't a tuple of
