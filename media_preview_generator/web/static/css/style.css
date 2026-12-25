@@ -597,8 +597,8 @@ html[data-bs-theme="dark"] .bg-primary {
 /* ──────────────────────────────────────────────────────────────────────
  * Tables — borderless rows with subtle hover. The default Bootstrap
  * table-bordered look adds visual noise to the dense Job Queue.
- * ────────────────────────────────────────────────────────────────────── */
-.table { --bs-table-border-color: var(--surface-border); }
+ * ────────────────────────────────────────────────────────────────────── *//* Bootstrap paints every cell with the page colour, a grey band on any card or dialog. */
+.table { --bs-table-border-color: var(--surface-border); --bs-table-bg: transparent; }
 .table > :not(caption) > * > * { border-bottom-width: 1px; }
 html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-color: transparent; }
 

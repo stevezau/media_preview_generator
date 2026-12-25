@@ -108,7 +108,7 @@
 .sm-ex-box code { color: var(--sm-text); }
 
 .sm-tfoot { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
-.sm-tbl { margin: 0; font-size: 13.5px; --bs-table-bg: transparent; }
+.sm-tbl { margin: 0; font-size: 13.5px; }
 .sm-tbl th { font-size: 12px; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); font-weight: 700; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .sm-tbl td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 .sm-cell-lab { display: none; }

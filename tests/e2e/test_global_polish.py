@@ -205,3 +205,20 @@ class TestAmberButtons:
         )
         authed_page.mouse.up()
         assert red > 150 and blue < 60 and red > green, (red, green, blue)
+
+
+@pytest.mark.e2e
+class TestTableFills:
+    def test_scrolled_files_header_hides_the_rows_under_it(self, dashboard: Callable[..., Page]) -> None:
+        page = dashboard(_jobs())
+        header = page.locator("#fileResultsTable thead th").first
+        row = page.evaluate(
+            """() => {
+                const body = document.querySelector('#fileResultsTable tbody');
+                body.innerHTML = '<tr><td>one</td></tr>';
+                return getComputedStyle(body.querySelector('td')).backgroundColor;
+            }"""
+        )
+        assert row == "rgba(0, 0, 0, 0)", "a cell paints the page colour over the dialog"
+        fill = header.evaluate("el => getComputedStyle(el).backgroundColor")
+        assert fill.startswith("rgb("), f"the sticky header is see-through: {fill}"
