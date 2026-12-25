@@ -189,7 +189,7 @@ class TheIntroDbClient:
         if ids.is_episode:
             if "tvdb_episode_id" in params:
                 sent = self._own_sent(episode_tvdb=str(params["tvdb_episode_id"]))
-            elif "tvdb_id" not in params:
+            elif body.get("tvdb_id") is None:
                 return found
             else:
                 # The numbers TheIntroDB echoed (equal to the ones sent), under the series id it answered with.

@@ -544,8 +544,16 @@ class TestTheIntroDb:
         result = client.lookup(RM_S01E01, duration_ms=1_321_000, priority=2)
         assert result.candidates == ()
 
-    def test_a_tmdb_addressed_episode_drops_nothing(self):
+    def test_a_tmdb_addressed_episode_is_matched_by_the_series_the_answer_names(self):
         body = {**TIDB_EP, "intro": [{"start_ms": 1000, "end_ms": 30_000}]}
+        result, calls, _ = self._run(
+            body, [(T.INTRO, 1000, 30_000)], ids=MediaIds("episode", tmdb="60625", season=1, episode=1)
+        )
+        assert result.candidates == ()
+        assert calls == [{"tvdb": str(TIDB_EP["tvdb_id"]), "season": TIDB_EP["season"], "episode": TIDB_EP["episode"]}]
+
+    def test_an_episode_answer_without_a_series_id_keeps_its_rows(self):
+        body = {**TIDB_EP, "tvdb_id": None, "intro": [{"start_ms": 1000, "end_ms": 30_000}]}
         result, calls, _ = self._run(
             body, [(T.INTRO, 1000, 30_000)], ids=MediaIds("episode", tmdb="60625", season=1, episode=1)
         )
