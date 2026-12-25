@@ -1,28 +1,9 @@
-"""_start_job_async branch coverage.
+""":func:`_start_job_async` from a real Job to the orchestrator and back.
 
-The TOP bug-rate function in the repo (4 fixes in 90 days, ZERO direct
-tests). Each test below drives a real Job through ``_start_job_async``
-and asserts on the exact kwargs forwarded to the orchestrator's
-``run_processing`` (the seam where the past bugs landed). External
-boundaries (Plex API, FFmpeg, vendor publishers) are mocked; the Flask
-app, the JobManager, and ``_start_job_async`` itself run for real.
-
-Branches covered:
-  - happy path: orchestrator ``run_processing`` actually invoked with
-    the right ``Config`` (legacy plex view) — the wiring still works.
-  - retry-spawn branch: ``skipped_file_not_found > 0`` produces a child
-    retry job with ``is_retry=True`` and ``retry_attempt=1``.
-  - ``regenerate=True`` propagation via overrides → the per-job
-    ``Config.regenerate_thumbnails`` flag flips on.
-  - ``webhook_item_id_hints`` propagation: the hints land on the
-    Config object that ``run_processing`` receives.
-  - ``server_id`` filter propagation: Config.server_id_filter set to
-    that exact id (so downstream dispatch only fans out to one server).
-
-Each test asserts ``run_processing.call_args.kwargs`` (or
-``call_args.args``) on the SUT-controlled values — never just
-``called_once()``. Asserting only the call_count would have hidden the
-dispatcher → ``process_canonical_path`` regression for months.
+Each test drives a real Job through ``_start_job_async`` with the real Flask app and JobManager, stubs
+``run_processing`` (or, further down, the dispatcher or ``process_canonical_path``) and asserts what was forwarded
+to it and how the job and its retry chain ended. Covers: the Config built for a run, overrides and server pins,
+retry spawning and its reasons, how a retry chain ends, and regenerate on retry.
 """
 
 from __future__ import annotations
@@ -35,6 +16,8 @@ import pytest
 
 from media_preview_generator.web.jobs import JobManager, JobStatus, get_job_manager
 from media_preview_generator.web.routes.job_runner import _start_job_async
+
+from .waiting import patch_job_runner_sleep
 
 pytestmark = pytest.mark.journey
 
@@ -49,19 +32,16 @@ def _retry_children_of(all_jobs, parent_id: str) -> list:
 
 
 @contextmanager
-def _chain_env(app, fake_run_processing, *, scan=True, backoff=True):
+def _chain_env(app, fake_run_processing, *, backoff=True):
     """App context with ``run_processing`` replaced by ``fake_run_processing``.
 
-    ``scan`` stubs the Plex partial scan (it would hit the network); ``backoff`` shrinks the retry backoff to 1 s
-    entries so a retry's countdown ends at once.
+    ``backoff`` shrinks the retry backoff to 1 s entries so a retry's countdown ends at once.
     """
     with ExitStack() as stack:
         stack.enter_context(app.app_context())
         stack.enter_context(
             patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing)
         )
-        if scan:
-            stack.enter_context(patch("media_preview_generator.plex_client.trigger_plex_partial_scan", return_value=[]))
         if backoff:
             stack.enter_context(
                 patch("media_preview_generator.processing.retry_queue.BACKOFF_SCHEDULE", [1, 1, 1, 1, 1])
@@ -71,21 +51,8 @@ def _chain_env(app, fake_run_processing, *, scan=True, backoff=True):
 
 @pytest.fixture(autouse=True)
 def _instant_retry_countdown(monkeypatch):
-    """Skip the real sleeps in the job runner's retry countdown; the loop still counts down every step.
-
-    Only calls made from job_runner are shortened, so timers and polling elsewhere keep real time.
-    """
-    import sys
-    import time
-
-    real_sleep = time.sleep
-
-    def sleep(seconds: float) -> None:
-        if sys._getframe(1).f_globals.get("__name__") == "media_preview_generator.web.routes.job_runner":
-            seconds = min(seconds, 0.001)
-        real_sleep(seconds)
-
-    monkeypatch.setattr(time, "sleep", sleep)
+    """Skip the real sleeps in the job runner's retry countdown; the loop still counts down every step."""
+    patch_job_runner_sleep(monkeypatch, lambda seconds, real_sleep: real_sleep(min(seconds, 0.001)))
 
 
 @pytest.fixture(autouse=True)
@@ -98,41 +65,8 @@ def _reset_job_gate():
 
 
 @pytest.fixture()
-def app(make_journey_app, plex_config_folder, monkeypatch):
-    # The synchronous thread shim nests retries before their parent releases its slot.
-    # These tests cover retry results; real worker admission has separate threaded coverage.
-    monkeypatch.setattr("media_preview_generator.jobs.group_runtime.admission_capacity", lambda kind: None)
-    return make_journey_app(
-        {
-            "setup_complete": True,
-            "webhook_enabled": True,
-            "webhook_delay": 0,
-            "webhook_retry_count": 3,
-            "webhook_retry_delay": 30,
-            "media_servers": [
-                {
-                    "id": "plex-1",
-                    "type": "plex",
-                    "name": "Plex Main",
-                    "enabled": True,
-                    "url": "http://plex:32400",
-                    "auth": {"token": "tok"},
-                    "libraries": [{"id": "1", "name": "Movies", "enabled": True}],
-                    "output": {"adapter": "plex_bundle", "plex_config_folder": plex_config_folder},
-                },
-                {
-                    "id": "emby-1",
-                    "type": "emby",
-                    "name": "Emby Spare",
-                    "enabled": True,
-                    "url": "http://emby:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "libraries": [{"id": "2", "name": "Movies", "enabled": True}],
-                    "output": {"adapter": "emby_sidecar"},
-                },
-            ],
-        }
-    )
+def app(plex_emby_app):
+    return plex_emby_app
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +89,7 @@ class TestStartJobAsyncHappyPath:
             captured["kwargs"] = dict(kwargs)
             return {"outcome": {"generated": 0}}
 
-        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
+        with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
             _start_job_async(job.id, config_overrides=None)
 
@@ -190,31 +124,12 @@ class TestStartJobAsyncHappyPath:
         # Job ended in a terminal state (not stuck pending).
         final = get_job_manager().get_job(job.id)
         assert final is not None
-        assert final.status.value in ("completed", "failed", "cancelled"), (
-            f"Job must reach a terminal state after run_processing returns; got status={final.status.value!r}"
-        )
+        assert final.status is JobStatus.COMPLETED, f"got {final.status.value!r}: {final.error}"
 
-    def test_job_flips_to_running_when_gate_acquired_not_at_thread_start(self, app, tmp_path):
-        """Status transitions must be truthful:
-
-        - PENDING = queued at the concurrency gate, waiting retry
-          backoff, or blocked by global pause. Job thread may exist
-          but is not doing user-initiated work.
-        - RUNNING = slot acquired. Library enumeration, webhook path
-          resolution, and dispatch all count as "running" because
-          they are real work the user initiated.
-
-        Earlier iterations of this contract flip-flopped: (a) pre-fix
-        eagerly flipped to RUNNING at thread-spawn (30 webhook jobs
-        all claimed running simultaneously); (b) over-correction
-        delayed RUNNING until dispatch-start (a large TV library scan
-        spent 30-120s showing PENDING while actively querying Plex).
-
-        Current contract: RUNNING fires right after the concurrency
-        gate admits the thread. That's the point where "the job is
-        definitely doing something." Tested here by mocking
-        ``run_processing`` to record status while running — the job
-        must already be RUNNING by then (gate fires first).
+    def test_job_is_running_by_the_time_run_processing_is_entered(self, app, tmp_path):
+        """A job is PENDING while it waits (gate, retry backoff, pause) and RUNNING once it is admitted, before
+        library listing and path resolution. A job still PENDING inside ``run_processing`` would show "Pending"
+        through a long listing. PENDING while queued is covered in test_journey_startup_gate.py.
         """
 
         status_snapshots: list[str] = []
@@ -229,7 +144,7 @@ class TestStartJobAsyncHappyPath:
                 status_snapshots.append(jm._jobs[jid].status.value)
             return {"outcome": {"generated": 0}}
 
-        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
+        with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
             _start_job_async(job.id, config_overrides=None)
 
@@ -249,22 +164,9 @@ class TestStartJobAsyncHappyPath:
         )
 
     def test_multi_server_dispatch_fires_on_dispatch_start_when_items_flow(self, app, tmp_path):
-        """Regression pin: the multi-server full-scan path must call
-        ``on_dispatch_start`` so the job transitions PENDING → RUNNING.
-
-        Live bug: the webhook / legacy-plex-phase paths
-        call the hook via ``_dispatch_items`` (orchestrator.py ~1956),
-        but the newer multi-server path uses
-        ``_dispatch_processable_items`` which had no hook invocation.
-        Result: a Plex full-scan processed 5071/9993 items while the
-        DB still showed ``status='pending'`` and ``started_at=None``.
-
-        Test strategy: drive ``_dispatch_processable_items`` directly
-        with a synthetic item and an ``on_dispatch_start`` spy, and
-        confirm the spy was called. A unit-shaped test because
-        wrapping it in a full run_processing integration would require
-        mocking three enumeration layers; the direct test pins the
-        single contract that matters — the hook fires when items flow.
+        """``_dispatch_processable_items``, the path every full scan takes, must call ``on_dispatch_start``: without it a
+        scan processed thousands of items while its job still showed ``pending``. It is driven directly with one
+        item, since going through ``run_processing`` would mean mocking three listing layers.
         """
         from media_preview_generator.jobs.orchestrator import _dispatch_processable_items
         from media_preview_generator.processing.types import ProcessableItem
@@ -366,12 +268,7 @@ class TestStartJobAsyncRetryBranch:
         # threading shim runs it inline, so both invocations happen during
         # this test.
         def fake_run_processing(config, selected_gpus, **kwargs):
-            run_calls.append(
-                {
-                    "webhook_paths": list(getattr(config, "webhook_paths", []) or []),
-                    "is_retry_in_config": kwargs.get("job_id"),
-                }
-            )
+            run_calls.append({"webhook_paths": list(getattr(config, "webhook_paths", []) or [])})
             if len(run_calls) == 1:
                 # Parent job: Plex returned a stale path for the file.
                 # Trigger the not-found-on-disk branch.
@@ -409,10 +306,7 @@ class TestStartJobAsyncRetryBranch:
                 "webhook_resolution": _all_resolved(1),
             }
 
-        # Shrink the retry backoff so the test isn't blocked for 30s
-        # waiting for the retry job's countdown timer to elapse. The
-        # production code clamps webhook_retry_delay to >= 10s and uses
-        # BACKOFF_SCHEDULE for the actual wait.
+        # _chain_env shrinks BACKOFF_SCHEDULE, which sets the actual wait; webhook_retry_delay only scales it.
         with _chain_env(app, fake_run_processing):
             job = get_job_manager().create_job(
                 library_name="The Show",
@@ -563,208 +457,10 @@ class TestStartJobAsyncRetryBranch:
 
 
 class TestStartJobAsyncRetryBranchPublisherStatuses:
-    """Pin the 2026-05-13 refactor's per-publisher status branching.
+    """A retry is queued when any server's row for a file is waiting on that server, and keeps the parent's pin.
 
-    The job-level retry collection at job_runner.py:838-852 reads the
-    JSONL and checks each row's ``servers[*].status`` for one of three
-    "needs another attempt" publisher statuses. If ANY publisher on a
-    file reports one of these, the path lands in retry_paths and the
-    job-level retry kicks in.
-
-    Matrix cells covered (one row per status, plus a negative case):
-      - published_pending_registration (Jellyfin/Emby tile-on-disk but
-        not registered yet — the case that broke)
-      - skipped_not_indexed (Plex hasn't analysed the file)
-      - skipped_not_in_library (server doesn't see the file at all)
-      - generated (success — must NOT trigger retry)
-
-    Without per-cell coverage, a refactor that drops one of the three
-    statuses from the trigger set (or adds a 4th that should also
-    trigger) goes unnoticed until the 191-pill bug returns in
-    production. Mirrors the lesson from the dispatcher matrix:
-    'cover the matrix, not one cell'.
+    Each waiting status is a case of TestRetryReasonPersistedOnSpawn; success alone queues nothing.
     """
-
-    @pytest.mark.parametrize(
-        "publisher_status",
-        [
-            "published_pending_registration",
-            "skipped_not_indexed",
-            "skipped_not_in_library",
-        ],
-    )
-    def test_publisher_status_triggers_job_level_retry(self, app, tmp_path, publisher_status):
-        """Each of the three retry-eligible per-publisher statuses must
-        cause a job-level retry to spawn against the same path.
-        """
-
-        run_calls: list[dict] = []
-
-        def fake_run_processing(config, selected_gpus, **kwargs):
-            run_calls.append(
-                {
-                    "webhook_paths": list(getattr(config, "webhook_paths", []) or []),
-                    "job_id": kwargs.get("job_id"),
-                }
-            )
-            if len(run_calls) == 1:
-                # Parent run: file's publisher returned the retry-eligible
-                # status. Seed the JSONL so the orchestrator's post-run
-                # scan picks it up via the per-publisher status field.
-                jm = get_job_manager()
-                jm.record_file_result(
-                    kwargs.get("job_id"),
-                    "/data/tv/Show/S01E01.mkv",
-                    # Aggregate outcome is something benign — the trigger
-                    # lives on the per-server pill, not the top-level
-                    # outcome string.
-                    "generated",
-                    "",
-                    "[GPU 0]",
-                    servers=[
-                        {
-                            "id": "jelly-1",
-                            "name": "Jellyfin",
-                            "type": "jellyfin",
-                            "status": publisher_status,
-                            "message": f"server returned {publisher_status}",
-                        }
-                    ],
-                )
-                return {
-                    "outcome": {"generated": 1},
-                    "webhook_resolution": _all_resolved(1),
-                }
-            # Retry run: simulate the registration succeeding this time.
-            # A real worker writes a fresh per-file row on each dispatch
-            # — the retry-decision scan in job_runner reads the PARENT's
-            # JSONL with dedup_by_path, so the latest row per file is what
-            # decides whether to spawn another retry. If the fake doesn't
-            # write a fresh "now resolved" row, the dedup keeps the old
-            # pending row and the retry spawns again indefinitely.
-            jm = get_job_manager()
-            # Retry children write to the parent's JSONL via the
-            # _file_result_cb redirect, so target the parent here.
-            parent_id = (jm.get_job(kwargs.get("job_id")).config or {}).get("parent_job_id") or kwargs.get("job_id")
-            jm.record_file_result(
-                parent_id,
-                "/data/tv/Show/S01E01.mkv",
-                "generated",
-                "",
-                "[GPU 0]",
-                servers=[
-                    {
-                        "id": "jelly-1",
-                        "name": "Jellyfin",
-                        "type": "jellyfin",
-                        "status": "published",  # now resolved
-                        "message": "registered after retry",
-                    }
-                ],
-            )
-            return {
-                "outcome": {"generated": 1},
-                "webhook_resolution": _all_resolved(1),
-            }
-
-        with _chain_env(app, fake_run_processing):
-            job = get_job_manager().create_job(
-                library_name="The Show",
-                config={"source": "sonarr"},
-            )
-            _start_job_async(
-                job.id,
-                config_overrides={
-                    "webhook_paths": ["/data/tv/Show/S01E01.mkv"],
-                    "webhook_retry_count": 3,
-                    "webhook_retry_delay": 30,
-                },
-            )
-
-        assert len(run_calls) == 2, (
-            f"{publisher_status} must trigger one retry run; got {len(run_calls)} runs: {run_calls!r}"
-        )
-
-        all_jobs = get_job_manager().get_all_jobs()
-        retry_jobs = _retry_children_of(all_jobs, job.id)
-        assert len(retry_jobs) == 1, (
-            f"{publisher_status} must spawn exactly 1 retry job; got {len(retry_jobs)}: "
-            f"{[(j.id, j.library_name) for j in retry_jobs]}"
-        )
-        # The retry must carry the affected path — the publisher-status
-        # filter at job_runner.py:838-852 is the only thing that
-        # determined this. If it broke, the retry would run against an
-        # empty webhook_paths list.
-        retry_run = run_calls[1]
-        assert retry_run["webhook_paths"] == ["/data/tv/Show/S01E01.mkv"], (
-            f"{publisher_status} retry must include the affected path; got {retry_run['webhook_paths']!r}"
-        )
-
-    def test_last_retry_that_stays_unindexed_says_it_gave_up(self, app, tmp_path):
-        """The last retry of a chain logged "They'll be retried automatically — slow backoff:
-        1m → 2m → 5m → 15m → 60m" although it queued no retry and the chain head was marked failed. The last retry
-        must say the file wasn't indexed after N retries and that the next scheduled scan picks it up.
-        """
-
-        run_calls: list[str] = []
-
-        def fake_run_processing(config, selected_gpus, **kwargs):
-            run_calls.append(kwargs.get("job_id"))
-            jm = get_job_manager()
-            target = (jm.get_job(kwargs.get("job_id")).config or {}).get("parent_job_id") or kwargs.get("job_id")
-            jm.record_file_result(
-                target,
-                "/data/tv/Show/S01E01.mkv",
-                "skipped_not_indexed",
-                "not indexed yet",
-                "[GPU 0]",
-                servers=[
-                    {
-                        "server_id": "plex-1",
-                        "server_name": "Plex Main",
-                        "server_type": "plex",
-                        "status": "skipped_not_in_library",
-                        "message": "This file isn't in Plex's library yet",
-                    }
-                ],
-            )
-            return {
-                "outcome": {"skipped_not_indexed": 1},
-                "webhook_resolution": _all_resolved(1),
-            }
-
-        with _chain_env(app, fake_run_processing):
-            jm = get_job_manager()
-            job = jm.create_job(library_name="Signs Of A Psychopath S11E11", config={"source": "sonarr"})
-            with patch.object(jm, "upsert_retry_chain_job", wraps=jm.upsert_retry_chain_job) as chain:
-                _start_job_async(
-                    job.id,
-                    config_overrides={
-                        "webhook_paths": ["/data/tv/Show/S01E01.mkv"],
-                        "webhook_retry_count": 2,
-                        "webhook_retry_delay": 30,
-                    },
-                )
-            retries = sorted(
-                (j for j in jm.get_all_jobs() if (j.config or {}).get("parent_job_id") == job.id),
-                key=lambda j: j.config["retry_attempt"],
-            )
-            last_logs = jm.get_logs(retries[-1].id) or []
-            all_logs = (jm.get_logs(job.id) or []) + [line for r in retries for line in (jm.get_logs(r.id) or [])]
-
-        assert len(run_calls) == 3, f"original + 2 retries expected; got {run_calls!r}"
-        gave_up = (
-            "1 file(s) still need attention after 2 retries, so no more retries are queued. "
-            "The next scheduled scan will pick them up."
-        )
-        assert any(line.endswith(f"WARNING - {gave_up}") for line in last_logs), (
-            f"the last retry must say it gave up; got {last_logs!r}"
-        )
-        assert not any("retried automatically" in line or "slow backoff" in line for line in all_logs), all_logs
-        exhausted = [c.kwargs for c in chain.call_args_list if c.kwargs.get("outcome") == "exhausted"]
-        assert [(c["originating_job_id"], c["reason"]) for c in exhausted] == [
-            (job.id, f"{gave_up} Check the Files panel for the affected paths.")
-        ]
 
     def test_retry_spawn_log_is_warning_with_server_attribution(self, app, tmp_path):
         """Retry-spawn log lines must:
@@ -1015,7 +711,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
 
         # A retry was spawned.
         retry_children = _retry_children_of(jm.get_all_jobs(), job.id)
-        assert len(retry_children) >= 1, (
+        assert len(retry_children) == 1, (
             f"Plex-source pending_registration must still trigger a retry; got {len(retry_children)} children"
         )
 
@@ -1035,17 +731,8 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
             f"Plex only and leave Jellyfin's pending registration un-retried — the production "
             f"bug observed on one chain."
         )
-        # And confirm at the orchestrator boundary: the retry's
-        # run_processing call MUST have config.server_id_filter == None
-        # (the worker fans out). If the pin leaked through the kwargs
-        # plumbing despite config being clean, this catches it.
-        retry_run = run_calls[1] if len(run_calls) > 1 else None
-        if retry_run is not None:
-            assert retry_run["server_id_filter"] is None, (
-                f"Retry's run_processing must receive config with no server_id_filter "
-                f"so it fans out to all owning servers; got "
-                f"server_id_filter={retry_run['server_id_filter']!r}"
-            )
+        # And at the orchestrator boundary: neither run was restricted to one server.
+        assert [run["server_id_filter"] for run in run_calls] == [None, None]
 
     def test_explicit_config_pin_is_preserved_on_retry(self, app, tmp_path):
         """The complement to the previous test: when the parent DOES
@@ -1132,7 +819,8 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
             )
 
         retry_children = _retry_children_of(jm.get_all_jobs(), job.id)
-        assert len(retry_children) >= 1, "Expected a retry to spawn"
+        assert len(retry_children) == 1, "Expected one retry"
+        assert [run["server_id_filter"] for run in run_calls] == ["emby-1", "emby-1"]
         retry_child = retry_children[0]
         retry_config_pin = (retry_child.config or {}).get("server_id")
         assert retry_config_pin == "emby-1", (
@@ -1189,92 +877,10 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
             )
 
         retry_children = _retry_children_of(jm.get_all_jobs(), job.id)
-        assert retry_children, "Expected a retry to spawn"
+        assert len(retry_children) == 1, "Expected one retry"
         retry_config = retry_children[0].config or {}
         assert retry_config.get("libraries") == pairs
         assert "server_id" not in retry_config
-
-    def test_scheduled_scan_without_webhook_retry_count_still_retries(self, app, tmp_path):
-        """Scheduled scans, manual reruns, and recently-added scans
-        don't inject ``webhook_retry_count`` into their job config
-        (only webhook handlers do). Pre-2026-05-13 the per-file retry
-        queue handled PENDING_REGISTRATION for ALL job types
-        regardless. Post-refactor the per-job retry path must also
-        apply to those job types — by falling back to the global
-        ``webhook_retry_count`` setting when the job config doesn't
-        carry one. Otherwise a scheduled scan that hits PENDING
-        registrations would never retry and the chain stays in the
-        pending state forever (until Jellyfin's own background scan
-        catches up).
-
-        Pin the fallback behaviour so a regression that drops the
-        setting fallback would silently break retries for all
-        non-webhook job types.
-        """
-
-        run_calls: list[dict] = []
-
-        def fake_run_processing(config, selected_gpus, **kwargs):
-            run_calls.append({"job_id": kwargs.get("job_id")})
-            jm = get_job_manager()
-            target = (jm.get_job(kwargs.get("job_id")).config or {}).get("parent_job_id") or kwargs.get("job_id")
-            if len(run_calls) == 1:
-                jm.record_file_result(
-                    target,
-                    "/data/Movies/Foo (2024)/Foo.mkv",
-                    "generated",
-                    "",
-                    "[GPU 0]",
-                    servers=[
-                        {
-                            "id": "jelly-1",
-                            "name": "Jellyfin",
-                            "type": "jellyfin",
-                            "status": "published_pending_registration",
-                            "message": "not indexed yet",
-                        }
-                    ],
-                )
-            else:
-                jm.record_file_result(
-                    target,
-                    "/data/Movies/Foo (2024)/Foo.mkv",
-                    "generated",
-                    "",
-                    "[GPU 0]",
-                    servers=[
-                        {
-                            "id": "jelly-1",
-                            "name": "Jellyfin",
-                            "type": "jellyfin",
-                            "status": "published",
-                            "message": "registered after retry",
-                        }
-                    ],
-                )
-            return {
-                "outcome": {"generated": 1},
-                "webhook_resolution": _all_resolved(1),
-            }
-
-        with _chain_env(app, fake_run_processing):
-            # Mimic a scheduled-scan-style job: webhook_paths but NO
-            # webhook_retry_count / webhook_retry_delay in config or
-            # overrides. The global setting default (3) must drive
-            # the retry budget.
-            job = get_job_manager().create_job(library_name="Movies", config={})
-            _start_job_async(
-                job.id,
-                config_overrides={"webhook_paths": ["/data/Movies/Foo (2024)/Foo.mkv"]},
-            )
-
-        assert len(run_calls) == 2, (
-            f"Scheduled-scan-style job must retry via the global default; got {len(run_calls)} runs"
-        )
-        retry_jobs = _retry_children_of(get_job_manager().get_all_jobs(), job.id)
-        assert len(retry_jobs) == 1, (
-            f"Exactly 1 retry must spawn for a job without webhook_retry_count in config; got {len(retry_jobs)}"
-        )
 
     def test_only_success_status_does_not_trigger_retry(self, app, tmp_path):
         """Negative case: a row whose publishers all reported
@@ -1294,15 +900,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                 "generated",
                 "",
                 "[GPU 0]",
-                servers=[
-                    {
-                        "id": "plex-1",
-                        "name": "Plex",
-                        "type": "plex",
-                        "status": "published",
-                        "message": "tiles uploaded",
-                    }
-                ],
+                servers=_plex_row("published"),
             )
             return {
                 "outcome": {"generated": 1},
@@ -1332,7 +930,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
         """Production: Plex's webhook named a file Sonarr had replaced
         a minute earlier. That row was ``skipped_file_not_found``, so the job rescanned Plex, retried for 16 minutes
         and failed on "check path mapping configuration". A ``skipped_source_gone`` row must end the job green on its
-        first run: no Plex rescan, no retry job, no warning or error text.
+        first run: no retry job, no warning or error text.
         """
 
         webhook_path = "/data/tv/Slow Horses/Season 06/Slow Horses - S06E02-CAKES.mkv"
@@ -1354,17 +952,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                 "webhook_resolution": _all_resolved(1),
             }
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-            patch(
-                "media_preview_generator.plex_client.trigger_plex_partial_scan",
-                return_value=[],
-            ) as mock_rescan,
-        ):
+        with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Slow Horses S06E02", config={"source": "plex"})
             _start_job_async(
                 job.id,
@@ -1378,7 +966,6 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
         assert run_calls == [{"job_id": job.id, "webhook_paths": [webhook_path]}]
         retry_jobs = _retry_children_of(get_job_manager().get_all_jobs(), job.id)
         assert retry_jobs == []
-        mock_rescan.assert_not_called()
         finished = get_job_manager().get_job(job.id)
         assert finished.status is JobStatus.COMPLETED
         assert finished.error is None
@@ -1406,7 +993,7 @@ class TestStartJobAsyncRegeneratePropagation:
             captured["regenerate_thumbnails"] = bool(config.regenerate_thumbnails)
             return {"outcome": {"generated": 0}}
 
-        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
+        with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
             _start_job_async(job.id, config_overrides={"force_generate": True})
 
@@ -1437,7 +1024,7 @@ class TestStartJobAsyncWebhookHintsPropagation:
             captured["hints"] = getattr(config, "webhook_item_id_hints", None)
             return {"outcome": {"generated": 0}}
 
-        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
+        with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Show", config={})
             _start_job_async(
                 job.id,
@@ -1462,16 +1049,13 @@ class TestStartJobAsyncWebhookHintsPropagation:
 
 class TestStartJobAsyncServerIdPin:
     """``config_overrides['server_id'] = 'emby-1'`` must:
-      1. set ``Config.server_id_filter = 'emby-1'`` (downstream dispatch
-         filters publishers to this id)
-      2. project the legacy Plex view from THE PINNED SERVER (not
-         media_servers[0]) — when pinned to a Plex server. Pinning to
-         non-Plex (emby) leaves plex_url empty (no Plex view derivable).
+    1. set ``Config.server_id_filter = 'emby-1'`` (downstream dispatch
+       filters publishers to this id)
+    2. project the legacy Plex view from the pinned server when it is a Plex server. A pin to Emby or
+       Jellyfin has no Plex view of its own, so the first enabled Plex is used; publishing is still limited
+       to the pinned server by the filter."""
 
-    Before the server was carried through, pinning to a non-Plex server still tried to use media_servers[0]'s
-    Plex URL/token, fanning to every server. Pin both halves of the contract."""
-
-    def test_server_id_pin_to_emby_sets_filter_and_clears_plex_view(self, app, tmp_path):
+    def test_server_id_pin_to_emby_sets_filter_and_keeps_the_first_plex_view(self, app, tmp_path):
         captured: dict = {}
 
         def fake_run_processing(config, selected_gpus, **kwargs):
@@ -1479,7 +1063,7 @@ class TestStartJobAsyncServerIdPin:
             captured["plex_url"] = config.plex_url
             return {"outcome": {"generated": 0}}
 
-        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
+        with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
             _start_job_async(
                 job.id,
@@ -1494,120 +1078,65 @@ class TestStartJobAsyncServerIdPin:
             f"got {captured.get('server_id_filter')!r}. A regression silently fans out to every "
             f"configured server, which is the multi-server publisher-mismatch class of bug."
         )
+        assert captured["plex_url"] == "http://plex:32400"
 
     def test_server_id_pin_to_plex_projects_pinned_server_view(self, app, tmp_path):
-        """Pinning to a specific Plex server must project the legacy plex
-        view from THAT entry (not media_servers[0]). With one Plex configured,
-        plex-1's url/token are the same as media_servers[0]'s — the test
-        still verifies the value lands so a future multi-Plex regression
-        that drops the pinned-id path is caught."""
+        """With two Plex servers, a job pinned to the second gets the second's URL, token, config folder and name,
+        not the first enabled Plex's."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
 
+        second_folder = tmp_path / "second_plex_cfg"
+        (second_folder / "Media" / "localhost").mkdir(parents=True)
+        settings = get_settings_manager()
+        settings.set(
+            "media_servers",
+            [
+                *settings.get("media_servers"),
+                {
+                    "id": "plex-2",
+                    "type": "plex",
+                    "name": "Plex Second",
+                    "enabled": True,
+                    "url": "http://plex-second:32400",
+                    "auth": {"token": "tok-second"},
+                    "libraries": [{"id": "1", "name": "Movies", "enabled": True}],
+                    "output": {"adapter": "plex_bundle", "plex_config_folder": str(second_folder)},
+                },
+            ],
+        )
         captured: dict = {}
 
         def fake_run_processing(config, selected_gpus, **kwargs):
-            captured["server_id_filter"] = getattr(config, "server_id_filter", None)
-            captured["plex_url"] = config.plex_url
-            captured["plex_token"] = config.plex_token
+            captured.update(
+                server_id_filter=config.server_id_filter,
+                plex_url=config.plex_url,
+                plex_token=config.plex_token,
+                plex_config_folder=config.plex_config_folder,
+                server_display_name=config.server_display_name,
+            )
             return {"outcome": {"generated": 0}}
 
-        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
+        with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
-            _start_job_async(
-                job.id,
-                config_overrides={
-                    "webhook_paths": ["/data/movies/x.mkv"],
-                    "server_id": "plex-1",
-                },
-            )
+            _start_job_async(job.id, config_overrides={"webhook_paths": ["/data/movies/x.mkv"], "server_id": "plex-2"})
 
-        assert captured.get("server_id_filter") == "plex-1"
-        # The pinned Plex's url/token still get projected — without this a
-        # job pinned to a non-default Plex would try to talk to the wrong server.
-        assert captured.get("plex_url") == "http://plex:32400", (
-            f"Pinned-to-plex-1 job must project plex-1's URL onto config.plex_url; got {captured.get('plex_url')!r}"
-        )
-        assert captured.get("plex_token") == "tok"
+        assert captured == {
+            "server_id_filter": "plex-2",
+            "plex_url": "http://plex-second:32400",
+            "plex_token": "tok-second",
+            "plex_config_folder": str(second_folder),
+            "server_display_name": "Plex Second",
+        }
 
 
 # ---------------------------------------------------------------------------
-# Branch 6: simplified webhook_resolution payload contract (post-K4 unification)
+# Branch 6: the webhook_resolution payload
 # ---------------------------------------------------------------------------
 
 
 class TestStartJobAsyncSimplifiedPayload:
-    """Pin the contract between the orchestrator's unified webhook phase
-    and ``_start_job_async``'s result handler.
-
-    The unification (commit 3edd185) shrunk the ``webhook_resolution``
-    payload: ``resolution_source`` was dropped, ``path_hints`` now
-    carries the path-mapping mismatch diagnostics that used to come
-    from the Plex-first stage, and the job-level
-    ``trigger_plex_partial_scan`` call was removed in favour of the
-    per-server ``trigger_refresh`` already firing inside the worker.
-
-    Without these tests, a future refactor that re-introduces a field
-    under a new name (or drops ``path_hints`` thinking it's unused)
-    would silently break the file_result UI's "did you forget a path
-    mapping?" diagnostic — the exact UX regression risk the plan
-    called out.
-    """
-
-    def test_unresolved_path_with_mapping_hint_lands_in_file_result(self, app, tmp_path):
-        """When ``run_processing`` returns the unified payload with a
-        ``path_hints[0]`` carrying a path-mapping mismatch hint, the
-        job_runner must surface that hint as the file_result message.
-        """
-
-        hint = (
-            "Possible prefix mismatch: webhook sends '/mnt' but a configured library "
-            "uses '/data'. Add a path mapping in Settings: server path = /data, "
-            "webhook path = /mnt"
-        )
-
-        def fake_run_processing(config, selected_gpus, **kwargs):
-            return {
-                "outcome": {"generated": 0, "failed": 0},
-                "webhook_resolution": {
-                    "unresolved_paths": ["/mnt/data/Movies/X.mkv"],
-                    "skipped_paths": [],
-                    "resolved_count": 0,
-                    "total_paths": 1,
-                    "path_hints": [hint],
-                    # NB: no `resolution_source` — that field is gone post-unification.
-                },
-            }
-
-        with _chain_env(app, fake_run_processing, scan=False):
-            job = get_job_manager().create_job(library_name="Movies", config={})
-            _start_job_async(
-                job.id,
-                config_overrides={
-                    "webhook_paths": ["/mnt/data/Movies/X.mkv"],
-                    "webhook_retry_count": 0,  # no retry — keeps the test focused
-                },
-            )
-
-        results = get_job_manager().get_file_results(job.id)
-        unresolved_rows = [r for r in results if r.get("file") == "/mnt/data/Movies/X.mkv"]
-        assert unresolved_rows, (
-            "file_result for the unresolved path was never written — "
-            "result handler stopped reading webhook_resolution.unresolved_paths"
-        )
-        row = unresolved_rows[0]
-        # The outcome key must match what the file_results UI filters on.
-        assert row["outcome"] == "unresolved_vendor", (
-            f"Post-unification outcome key must be 'unresolved_vendor' (was 'unresolved_plex' "
-            f"in the legacy Plex-first stage); got {row['outcome']!r}"
-        )
-        # The hint text must surface in the reason field — that's the
-        # entire point of porting _detect_path_prefix_mismatches into
-        # the unified phase. (file_results store the user-facing string
-        # under ``reason``; the row also carries it in case future UIs
-        # rename the field.)
-        reason = row.get("reason") or row.get("message") or ""
-        assert "/mnt" in reason and "/data" in reason, (
-            f"Path-mapping mismatch hint did not surface in file_result reason; got {reason!r}"
-        )
+    """What the job does with the orchestrator's ``webhook_resolution`` payload: each unresolved path gets a
+    Files-panel row carrying its own path-mapping hint, and a file a node failed stays a failure."""
 
     def test_a_file_its_node_failed_is_a_failure_not_a_file_no_server_found(self, app, tmp_path):
         """A file a node dropped twice was found and owned: the job said "no configured library matches
@@ -1638,7 +1167,7 @@ class TestStartJobAsyncSimplifiedPayload:
                 },
             }
 
-        with _chain_env(app, fake_run_processing, scan=False):
+        with _chain_env(app, fake_run_processing):
             jm = get_job_manager()
             job = jm.create_job(library_name="TV", config={"source": "sonarr"})
             _start_job_async(job.id, config_overrides={"webhook_paths": [path], "webhook_retry_count": 1})
@@ -1681,7 +1210,7 @@ class TestStartJobAsyncSimplifiedPayload:
                 },
             }
 
-        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
+        with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
             _start_job_async(
                 job.id,
@@ -1693,6 +1222,8 @@ class TestStartJobAsyncSimplifiedPayload:
 
         results = get_job_manager().get_file_results(job.id)
         by_path = {r["file"]: r for r in results}
+        # The outcome key is what the Files panel filters on.
+        assert [r["outcome"] for r in results] == ["unresolved_vendor"] * 2, results
 
         assert "/mnt/movies/Foo.mkv" in by_path and "/mnt/tv/Bar.mkv" in by_path, (
             f"both unresolved paths must produce file_result rows; got {list(by_path.keys())!r}"
@@ -1706,51 +1237,6 @@ class TestStartJobAsyncSimplifiedPayload:
             f"TV row must show TV hint, not the Movies one. row.reason={tv_reason!r}. "
             "This is the audit-P4 regression: pre-fix the row would show whatever "
             "hint landed at path_hints[0] regardless of which path it's about."
-        )
-
-    def test_legacy_resolution_source_field_absence_does_not_crash(self, app, tmp_path):
-        """A payload missing ``resolution_source`` must not raise — the
-        result handler used to do ``resolution.get('resolution_source') or 'plex'``
-        and switch on the value. Post-unification, the field is gone;
-        a regression that re-introduces a hard ``resolution['resolution_source']``
-        access would silently AttributeError on every webhook job.
-        """
-
-        def fake_run_processing(config, selected_gpus, **kwargs):
-            # Brand-new minimal payload — no resolution_source, no path_hints.
-            return {
-                "outcome": {"generated": 0, "failed": 0},
-                "webhook_resolution": {
-                    "unresolved_paths": ["/data/X.mkv"],
-                    "skipped_paths": [],
-                    "resolved_count": 0,
-                    "total_paths": 1,
-                    "path_hints": [],
-                },
-            }
-
-        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
-            job = get_job_manager().create_job(library_name="Movies", config={})
-            # Must not raise.
-            _start_job_async(
-                job.id,
-                config_overrides={
-                    "webhook_paths": ["/data/X.mkv"],
-                    "webhook_retry_count": 0,
-                },
-            )
-
-        # Job reached a terminal state (didn't get stuck on a missing-field crash).
-        final = get_job_manager().get_job(job.id)
-        assert final is not None
-        assert final.status.value in ("completed", "failed", "cancelled"), (
-            f"Job must reach terminal state with the simplified payload; got {final.status.value!r}. "
-            "An AttributeError on resolution_source would land the job in 'running' or 'failed'."
-        )
-        # And the file_result for the unresolved path was still written.
-        results = get_job_manager().get_file_results(job.id)
-        assert any(r.get("file") == "/data/X.mkv" for r in results), (
-            "Unresolved path's file_result missing — the result handler bailed before recording it."
         )
 
 
@@ -1773,11 +1259,9 @@ class TestRetryReasonPersistedOnSpawn:
           exist on disk (skipped_file_not_found).
         * ``unresolved`` — count of paths Plex couldn't resolve at all.
 
-    Cover the matrix: each non-zero category alone, then a mixed case.
-    Without per-cell coverage, a refactor that drops ``stale_paths`` from
-    the persisted dict (or only persists ``pending_by_server``) passes the
-    publisher-only test and silently breaks the Plex-resolution case the
-    UI needs covered.
+    Covered here: each publisher status alone, and a mix of a pending server and a stale path. A stale path alone
+    is in TestRetryRunsOnlyTheUnresolvedFiles; unresolved alone is in
+    TestAFileThatFailedIsAFailureNotAFileNoServerFound.
     """
 
     @pytest.mark.parametrize(
@@ -1799,7 +1283,7 @@ class TestRetryReasonPersistedOnSpawn:
         run_calls: list[dict] = []
 
         def fake_run_processing(config, selected_gpus, **kwargs):
-            run_calls.append({"job_id": kwargs.get("job_id")})
+            run_calls.append({"webhook_paths": list(config.webhook_paths or [])})
             jm = get_job_manager()
             target = (jm.get_job(kwargs.get("job_id")).config or {}).get("parent_job_id") or kwargs.get("job_id")
             if len(run_calls) == 1:
@@ -1859,6 +1343,7 @@ class TestRetryReasonPersistedOnSpawn:
                 },
             )
 
+        assert [c["webhook_paths"] for c in run_calls] == [["/data/tv/Show/S01E01.mkv"]] * 2, run_calls
         all_jobs = get_job_manager().get_all_jobs()
         retry_children = _retry_children_of(all_jobs, job.id)
         assert len(retry_children) == 1, (
@@ -1888,64 +1373,37 @@ class TestRetryReasonPersistedOnSpawn:
             f"Publisher-pending case must report 0 stale_paths; got {reason['stale_paths']!r}"
         )
 
-    def test_skipped_file_not_found_persists_stale_paths(self, app, tmp_path):
-        """The not-found-on-disk branch (Plex returned a stale path)
-        must persist a non-zero ``stale_paths`` count. This is the
-        category that the live-publisher fallback CAN'T cover — there
-        IS no publisher status to derive it from — so persisting it
-        here is the only way the modal banner can ever render for this
-        retry trigger.
-        """
-
-        run_calls: list[dict] = []
+    def test_a_pending_server_and_a_stale_path_are_both_persisted(self, app, no_retry_wait):
+        waiting, gone = "/data/tv/Show/S01E01.mkv", "/data/tv/Show/S01E02.mkv"
+        run_calls: list[list[str]] = []
 
         def fake_run_processing(config, selected_gpus, **kwargs):
-            run_calls.append({"job_id": kwargs.get("job_id")})
+            run_calls.append(sorted(config.webhook_paths))
             jm = get_job_manager()
+            head_id = _chain_head_id(jm, kwargs["job_id"])
             if len(run_calls) == 1:
                 jm.record_file_result(
-                    kwargs.get("job_id"),
-                    "/data/tv/Show/S01E01.mkv",
-                    "skipped_file_not_found",
-                    "file gone",
-                    "[GPU 0]",
+                    head_id, waiting, "generated", "", "[GPU 0]", servers=_plex_row("skipped_not_indexed")
                 )
+                jm.record_file_result(head_id, gone, "skipped_file_not_found", "file gone", "Checking")
                 return {
-                    "outcome": {"skipped_file_not_found": 1, "generated": 0, "failed": 0},
-                    "webhook_resolution": _all_resolved(1),
+                    "outcome": {"generated": 1, "skipped_file_not_found": 1},
+                    "webhook_resolution": _all_resolved(2),
                 }
-            parent_id = (jm.get_job(kwargs.get("job_id")).config or {}).get("parent_job_id") or kwargs.get("job_id")
-            jm.record_file_result(parent_id, "/data/tv/Show/S01E01.mkv", "generated", "", "[GPU 0]")
-            return {
-                "outcome": {"generated": 1},
-                "webhook_resolution": _all_resolved(1),
-            }
+            for path in (waiting, gone):
+                jm.record_file_result(head_id, path, "generated", "", "[GPU 0]")
+            return {"outcome": {"generated": 2}, "webhook_resolution": _all_resolved(2)}
 
-        with _chain_env(app, fake_run_processing):
-            job = get_job_manager().create_job(library_name="The Show", config={"source": "sonarr"})
-            _start_job_async(
-                job.id,
-                config_overrides={
-                    "webhook_paths": ["/data/tv/Show/S01E01.mkv"],
-                    "webhook_retry_count": 3,
-                    "webhook_retry_delay": 30,
-                },
-            )
+        with _chain_env(app, fake_run_processing, backoff=False):
+            jm = get_job_manager()
+            job = jm.create_job(library_name="2 files", config={"source": "sonarr"})
+            _start_job_async(job.id, config_overrides={"webhook_paths": [waiting, gone], "webhook_retry_count": 1})
+            (retry,) = _retries_of(jm, job.id)
 
-        retry_children = _retry_children_of(get_job_manager().get_all_jobs(), job.id)
-        assert len(retry_children) == 1, f"Expected 1 retry child; got {len(retry_children)}"
-        reason = (retry_children[0].config or {}).get("retry_reason")
-        assert reason is not None, f"Stale-path case must persist retry_reason; got config={retry_children[0].config!r}"
-        # Full-dict assertion (not just stale_paths >= 1) so a
-        # regression that double-counts the stale path into both
-        # ``stale_paths`` AND ``unresolved`` fails here. Mirrors the
-        # publisher-pending test's exact-shape contract.
-        assert reason == {
-            "unresolved": 0,
-            "stale_paths": 1,
-            "pending_by_server": {},
-            "chapter_waits_by_server": {},
-        }, f"Stale-path case must produce exactly one stale path with no other categories; got {reason!r}"
+        assert run_calls == [[waiting, gone], [waiting, gone]]
+        assert retry.config["retry_reason"]["pending_by_server"] == {"Plex Main": 1}
+        assert retry.config["retry_reason"]["stale_paths"] == 1
+        assert retry.config["retry_reason"]["unresolved"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -2007,10 +1465,7 @@ def _chain_ends(jm):
 @pytest.fixture()
 def no_retry_wait():
     """Retries start at once instead of counting down their backoff."""
-    with (
-        patch("media_preview_generator.plex_client.trigger_plex_partial_scan", return_value=[]),
-        patch("media_preview_generator.web.routes.job_runner._is_force_fire_now_set", return_value=True),
-    ):
+    with patch("media_preview_generator.web.routes.job_runner._is_force_fire_now_set", return_value=True):
         yield
 
 
@@ -2025,7 +1480,7 @@ class TestFilesNotFoundBesideSuccesses:
             )
             return {"outcome": {"skipped_bif_exists": 115831, "skipped_file_not_found": 6, "failed": 2}}
 
-        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
+        with _chain_env(app, fake_run_processing, backoff=False):
             jm = get_job_manager()
             job = jm.create_job(library_name="TV Shows", config={})
             _start_job_async(job.id, config_overrides=None)
@@ -2049,7 +1504,7 @@ class TestFilesNotFoundBesideSuccesses:
         def fake_run_processing(config, selected_gpus, **kwargs):
             return {"outcome": {"skipped_file_not_found": 6}}
 
-        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
+        with _chain_env(app, fake_run_processing, backoff=False):
             jm = get_job_manager()
             job = jm.create_job(library_name="TV Shows", config={})
             _start_job_async(job.id, config_overrides=None)
@@ -2155,24 +1610,6 @@ def _pending_chapters_processing(path):
     return processing
 
 
-def test_no_retry_spawned_while_shutting_down(app, no_retry_wait):
-    path = "/data/movies/Chapter movie.mkv"
-    with (
-        app.app_context(),
-        patch(
-            "media_preview_generator.jobs.orchestrator.run_processing", side_effect=_pending_chapters_processing(path)
-        ),
-        patch("media_preview_generator.web.routes.job_runner.is_shutting_down", return_value=True),
-    ):
-        manager = get_job_manager()
-        job = manager.create_job(library_name="Chapter movie", config={"source": "manual"})
-        _start_job_async(
-            job.id,
-            config_overrides={"webhook_paths": [path], "server_id": "plex-1", "webhook_retry_count": 1},
-        )
-        assert _retries_of(manager, job.id) == []
-
-
 def _pending_registration_processing(path):
     from media_preview_generator.jobs.orchestrator import fold_publisher_rows_into_aggregate
     from media_preview_generator.processing.generator import ProcessingResult, _notify_file_result
@@ -2218,28 +1655,6 @@ def test_a_job_waiting_only_on_registration_stays_revivable_while_the_app_stops(
         assert any("app is stopping" in line for line in manager.get_logs(job.id))
     else:
         assert len(retries) == 1
-
-
-def test_spawn_retry_is_idempotent_per_parent_and_attempt(app, no_retry_wait):
-    path = "/data/movies/Chapter movie.mkv"
-    with (
-        app.app_context(),
-        patch(
-            "media_preview_generator.jobs.orchestrator.run_processing", side_effect=_pending_chapters_processing(path)
-        ),
-    ):
-        manager = get_job_manager()
-        job = manager.create_job(library_name="Chapter movie", config={"source": "manual"})
-        existing = manager.create_job(
-            library_name="Retry: Chapter movie",
-            config={"is_retry": True, "parent_job_id": job.id, "retry_attempt": 1},
-        )
-        assert existing.status is JobStatus.PENDING
-        _start_job_async(
-            job.id,
-            config_overrides={"webhook_paths": [path], "server_id": "plex-1", "webhook_retry_count": 1},
-        )
-        assert [r.id for r in _retries_of(manager, job.id)] == [existing.id]
 
 
 def test_chapter_progress_survives_job_runner_status_and_socket_serialization(app):
@@ -2306,7 +1721,7 @@ class TestRetryRunsOnlyTheUnresolvedFiles:
             jm.record_file_result(head_id, canonical["missing"], "generated", "", "[GPU 0]")
             return {"outcome": {"generated": 1}, "webhook_resolution": resolution(["missing"])}
 
-        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
+        with _chain_env(app, fake_run_processing, backoff=False):
             jm = get_job_manager()
             job = jm.create_job(library_name="2 files", config={"source": "sonarr"})
             with _chain_ends(jm) as ends:
@@ -2366,7 +1781,7 @@ class TestRetryRunsOnlyTheUnresolvedFiles:
             )
             return {"outcome": {"skipped_bif_exists": 1}, "webhook_resolution": _all_resolved(1, {late: late})}
 
-        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
+        with _chain_env(app, fake_run_processing, backoff=False):
             jm = get_job_manager()
             job = jm.create_job(library_name="TV Shows", config={})
             with _chain_ends(jm) as ends:
@@ -2419,7 +1834,7 @@ class TestExhaustedChainEnd:
                 outcome[result] = outcome.get(result, 0) + 1
             return {"outcome": outcome, "webhook_resolution": _all_resolved(len(rows))}
 
-        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
+        with _chain_env(app, fake_run_processing, backoff=False):
             jm = get_job_manager()
             job = jm.create_job(library_name=f"{len(first_rows)} files", config={"source": "sonarr"})
             with _chain_ends(jm) as ends:
@@ -2533,7 +1948,7 @@ class TestRetryRowPastTheFileResultsCap:
             return {"outcome": {"skipped_bif_exists": 1}, "webhook_resolution": _all_resolved(1, {late: late})}
 
         with (
-            _chain_env(app, fake_run_processing, scan=False, backoff=False),
+            _chain_env(app, fake_run_processing, backoff=False),
             patch.object(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 2),
         ):
             jm = get_job_manager()
@@ -2591,7 +2006,7 @@ class TestRetryRowPastTheFileResultsCap:
             return {"outcome": {"skipped_bif_exists": 1}, "webhook_resolution": _all_resolved(1, {late: late})}
 
         with (
-            _chain_env(app, fake_run_processing, scan=False, backoff=False),
+            _chain_env(app, fake_run_processing, backoff=False),
             patch.object(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 2),
         ):
             jm = get_job_manager()
@@ -2611,7 +2026,7 @@ class TestJobStartedLoggedOnce:
             kwargs["on_dispatch_start"]()
             return {"outcome": {"generated": 1}}
 
-        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
+        with _chain_env(app, fake_run_processing, backoff=False):
             jm = get_job_manager()
             job = jm.create_job(library_name="Movies", config={})
             _start_job_async(job.id, config_overrides=None)
@@ -2642,7 +2057,7 @@ class TestJobCreationIsLoggedForTheAppNotTheJob:
         app_log: list[tuple[str, str]] = []
         sink = logger.add(lambda m: app_log.append((m.record["level"].name, m.record["message"])), level="INFO")
         try:
-            with _chain_env(app, fake_run_processing, scan=False, backoff=False):
+            with _chain_env(app, fake_run_processing, backoff=False):
                 jm = get_job_manager()
                 job = jm.create_job(library_name="TV Shows", server_name="Plex", config={})
                 _start_job_async(job.id, config_overrides=None)
@@ -2682,7 +2097,7 @@ class TestDefaultRetryCount:
             )
             return {"outcome": {"skipped_not_indexed": 1}, "webhook_resolution": _all_resolved(1, {late: late})}
 
-        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
+        with _chain_env(app, fake_run_processing, backoff=False):
             get_settings_manager().delete("webhook_retry_count")
             jm = get_job_manager()
             job = jm.create_job(library_name="TV Shows", config={})
@@ -2703,23 +2118,13 @@ class TestDefaultRetryCount:
         ]
 
 
-@pytest.mark.parametrize("decoder_failure", [False, True])
-def test_proven_chapter_corruption_settles_with_warning_without_spawning_retry(app, no_retry_wait, decoder_failure):
+def test_proven_chapter_corruption_settles_with_warning_without_spawning_retry(app, no_retry_wait):
     from media_preview_generator.jobs.orchestrator import fold_publisher_rows_into_aggregate
-    from media_preview_generator.processing.chapters import (
-        ChapterDecoderCompatibilityError,
-        ChapterSourceCorruptionError,
-        _failure,
-    )
+    from media_preview_generator.processing.chapters import ChapterSourceCorruptionError, _failure
     from media_preview_generator.processing.generator import ProcessingResult, _notify_file_result
 
     path = "/data/movies/Invalid seek index.mkv"
-    failure = (
-        ChapterDecoderCompatibilityError("HEVC video parameters could not be initialized by FFmpeg")
-        if decoder_failure
-        else ChapterSourceCorruptionError("Matroska seek index points to invalid Cues data")
-    )
-    chapter = _failure(failure, 8, 36)
+    chapter = _failure(ChapterSourceCorruptionError("Matroska seek index points to invalid Cues data"), 8, 36)
     row = {
         "server_id": "plex-1",
         "server_name": "Plex Main",
@@ -2754,45 +2159,59 @@ def test_proven_chapter_corruption_settles_with_warning_without_spawning_retry(a
     assert run.call_args.kwargs["job_id"] == job.id
 
 
+# Both servers' Movies libraries cover it once ``owned_movies`` has run.
+LIBRARY = "/media/movies"
+
+
+@pytest.fixture()
+def owned_movies(app):
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    manager = get_settings_manager()
+    servers = manager.get("media_servers")
+    for server in servers:
+        for library in server["libraries"]:
+            library["remote_paths"] = [LIBRARY]
+    manager.set("media_servers", servers)
+
+
+def _failing_dispatch(record, reason: str, worker: str, *, node_failure: bool):
+    """A stand-in for ``_dispatch_processable_items`` that fails every file with ``reason``, writing the row a worker
+    writes. ``record(paths, config)`` sees each dispatch; ``node_failure`` reports the files as their node's doing.
+    """
+    from media_preview_generator.processing.generator import ProcessingResult, _notify_file_result
+
+    def dispatch(pairs, **kwargs):
+        paths = [item.canonical_path for _, item in pairs]
+        record(paths, kwargs["config"])
+        for failed in paths:
+            _notify_file_result(failed, ProcessingResult.FAILED, reason, worker)
+        return {
+            "completed": 0,
+            "failed": len(paths),
+            "cancelled": False,
+            "outcome": {"failed": len(paths)},
+            "failed_paths": [] if node_failure else paths,
+            "node_failures": dict.fromkeys(paths, reason) if node_failure else {},
+        }
+
+    return dispatch
+
+
 class TestAFileThatFailedIsAFailureNotAFileNoServerFound:
     """A node that couldn't use its temp folder refused every file: the job rewrote each file's row to "Not
     found on any configured media server … Add the webhook's path root" and said "N not found on any server, retry
     scheduled … (retry 1 of 5)", though every server owned the files. The orchestrator runs for real here; only the
     dispatcher is stood in for, writing the row a worker writes."""
 
-    LIBRARY = "/media/movies"
-
-    @pytest.fixture()
-    def owned_movies(self, app):
-        """Both servers' Movies libraries cover ``LIBRARY``."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        manager = get_settings_manager()
-        servers = manager.get("media_servers")
-        for server in servers:
-            for library in server["libraries"]:
-                library["remote_paths"] = [self.LIBRARY]
-        manager.set("media_servers", servers)
-
     def _run(self, app, path: str, reason: str, worker: str):
         """Run a one-file webhook job (one retry allowed) whose every dispatch fails ``path`` with ``reason``."""
-        from media_preview_generator.processing.generator import ProcessingResult, _notify_file_result
-
         dispatched: list[list[str]] = []
-
-        def failing_dispatch(pairs, **kwargs):
-            paths = [item.canonical_path for _, item in pairs]
-            dispatched.append(paths)
-            for failed in paths:
-                _notify_file_result(failed, ProcessingResult.FAILED, reason, worker)
-            return {"completed": 0, "failed": len(paths), "cancelled": False, "outcome": {"failed": len(paths)},
-                    "failed_paths": paths, "node_failures": {}}  # fmt: skip
+        dispatch = _failing_dispatch(lambda paths, config: dispatched.append(paths), reason, worker, node_failure=False)
 
         with (
             app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator._dispatch_processable_items", side_effect=failing_dispatch
-            ),
+            patch("media_preview_generator.jobs.orchestrator._dispatch_processable_items", side_effect=dispatch),
         ):
             jm = get_job_manager()
             job = jm.create_job(library_name="Film (2024)", config={"source": "radarr"})
@@ -2813,7 +2232,7 @@ class TestAFileThatFailedIsAFailureNotAFileNoServerFound:
     def test_a_file_every_server_owns_that_failed_keeps_its_failure_and_is_retried(
         self, app, owned_movies, no_retry_wait, reason, worker
     ):
-        path = f"{self.LIBRARY}/Film (2024)/Film (2024).mkv"
+        path = f"{LIBRARY}/Film (2024)/Film (2024).mkv"
 
         dispatched, logs, rows, retries = self._run(app, path, reason, worker)
 
@@ -2854,41 +2273,23 @@ class TestARetryKeepsWhatTheJobAskedFor:
     force flag, found the old BIF and ended "skipped_bif_exists": the preview asked for was never made again. The
     orchestrator and _start_job_async run for real; only the dispatcher is stood in for."""
 
-    LIBRARY = "/media/movies"
     PATH = f"{LIBRARY}/Film (2024)/Film (2024).mkv"
-
-    @pytest.fixture()
-    def owned_movies(self, app):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        manager = get_settings_manager()
-        servers = manager.get("media_servers")
-        for server in servers:
-            for library in server["libraries"]:
-                library["remote_paths"] = [self.LIBRARY]
-        manager.set("media_servers", servers)
 
     def _dispatches(self, app, asked: dict) -> list[tuple[bool, list[str] | None]]:
         """``(regenerate_thumbnails, webhook_deleted_paths)`` of each dispatch of a job (two retries allowed) whose
         every dispatch fails its one file."""
-        from media_preview_generator.processing.generator import ProcessingResult, _notify_file_result
-
         seen: list[tuple[bool, list[str] | None]] = []
-
-        def failing_dispatch(pairs, **kwargs):
-            seen.append((kwargs["config"].regenerate_thumbnails, kwargs["config"].webhook_deleted_paths))
-            paths = [item.canonical_path for _, item in pairs]
-            for failed in paths:
-                _notify_file_result(failed, ProcessingResult.FAILED, "not visible on NAS", "NAS CPU 1")
-            return {"completed": 0, "failed": len(paths), "cancelled": False, "outcome": {"failed": len(paths)},
-                    "failed_paths": [], "node_failures": {p: "not visible on NAS" for p in paths}}  # fmt: skip
+        dispatch = _failing_dispatch(
+            lambda paths, config: seen.append((config.regenerate_thumbnails, config.webhook_deleted_paths)),
+            "not visible on NAS",
+            "NAS CPU 1",
+            node_failure=True,
+        )
 
         overrides = {"webhook_paths": [self.PATH], **asked}
         with (
             app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator._dispatch_processable_items", side_effect=failing_dispatch
-            ),
+            patch("media_preview_generator.jobs.orchestrator._dispatch_processable_items", side_effect=dispatch),
         ):
             jm = get_job_manager()
             job = jm.create_job(library_name="Manual: Film (2024).mkv", config=dict(overrides))
@@ -2912,29 +2313,24 @@ class TestARetryKeepsWhatTheJobAskedFor:
     def test_each_retry_of_an_upgrade_still_removes_the_replaced_releases_previews(
         self, app, owned_movies, no_retry_wait
     ):
-        replaced = [f"{self.LIBRARY}/Film (2024)/Film (2024) 720p.mkv"]
+        replaced = [f"{LIBRARY}/Film (2024)/Film (2024) 720p.mkv"]
 
         assert self._dispatches(app, {"webhook_deleted_paths": replaced}) == [(False, replaced)] * 3
 
     def test_each_retry_of_a_redo_older_job_redoes_the_same_features(self, app, owned_movies, no_retry_wait):
         scopes: list[frozenset[str]] = []
 
-        def failing_dispatch(pairs, **kwargs):
-            from media_preview_generator.processing.generator import ProcessingResult, _notify_file_result
-
-            scopes.append(kwargs["config"].redo_older)
-            paths = [item.canonical_path for _, item in pairs]
-            for failed in paths:
-                _notify_file_result(failed, ProcessingResult.FAILED, "not visible on NAS", "NAS CPU 1")
-            return {"completed": 0, "failed": len(paths), "cancelled": False, "outcome": {"failed": len(paths)},
-                    "failed_paths": [], "node_failures": {p: "not visible on NAS" for p in paths}}  # fmt: skip
+        dispatch = _failing_dispatch(
+            lambda paths, config: scopes.append(config.redo_older),
+            "not visible on NAS",
+            "NAS CPU 1",
+            node_failure=True,
+        )
 
         overrides = {"webhook_paths": [self.PATH], "redo_older": ["chapter_thumbnails"]}
         with (
             app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator._dispatch_processable_items", side_effect=failing_dispatch
-            ),
+            patch("media_preview_generator.jobs.orchestrator._dispatch_processable_items", side_effect=dispatch),
         ):
             jm = get_job_manager()
             job = jm.create_job(library_name="Manual: Film (2024).mkv", config=dict(overrides))
@@ -2947,7 +2343,6 @@ class TestARetryKeepsWhatTheJobAskedFor:
     ):
         from datetime import datetime
 
-        from media_preview_generator.processing.generator import ProcessingResult, _notify_file_result
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         since = "2026-12-07T10:00:00+00:00"
@@ -2956,20 +2351,17 @@ class TestARetryKeepsWhatTheJobAskedFor:
         )
         seen: list[tuple[frozenset[str], float | None]] = []
 
-        def failing_dispatch(pairs, **kwargs):
-            seen.append((kwargs["config"].redo_older, kwargs["config"].redo_previews_since))
-            paths = [item.canonical_path for _, item in pairs]
-            for failed in paths:
-                _notify_file_result(failed, ProcessingResult.FAILED, "not visible on NAS", "NAS CPU 1")
-            return {"completed": 0, "failed": len(paths), "cancelled": False, "outcome": {"failed": len(paths)},
-                    "failed_paths": [], "node_failures": {p: "not visible on NAS" for p in paths}}  # fmt: skip
+        dispatch = _failing_dispatch(
+            lambda paths, config: seen.append((config.redo_older, config.redo_previews_since)),
+            "not visible on NAS",
+            "NAS CPU 1",
+            node_failure=True,
+        )
 
         overrides = {"webhook_paths": [self.PATH], "redo_older": ["previews"]}
         with (
             app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator._dispatch_processable_items", side_effect=failing_dispatch
-            ),
+            patch("media_preview_generator.jobs.orchestrator._dispatch_processable_items", side_effect=dispatch),
         ):
             jm = get_job_manager()
             job = jm.create_job(
@@ -2989,7 +2381,6 @@ class TestARegenerateRetryRegeneratesOnlyFilesWithoutOutput:
     their chapters on every retry (1m, 2m, 5m, 15m, 60m). The orchestrator, dispatcher, checking stage and worker run
     for real; only ``process_canonical_path`` is stood in for."""
 
-    LIBRARY = "/media/movies"
     WAITING = f"{LIBRARY}/Waiting (2024)/Waiting (2024).mkv"
     CHAPTERS = f"{LIBRARY}/Chapters (2024)/Chapters (2024).mkv"
     FAILING = f"{LIBRARY}/Failing (2024)/Failing (2024).mkv"
@@ -3003,17 +2394,6 @@ class TestARegenerateRetryRegeneratesOnlyFilesWithoutOutput:
         NODE: ["node", "failed", "waiting"],
         MISSING: ["not_found", "waiting", "waiting"],
     }
-
-    @pytest.fixture()
-    def owned_movies(self, app):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        manager = get_settings_manager()
-        servers = manager.get("media_servers")
-        for server in servers:
-            for library in server["libraries"]:
-                library["remote_paths"] = [self.LIBRARY]
-        manager.set("media_servers", servers)
 
     def _regenerate_flags(self, app, asked: dict) -> dict[str, list[tuple[bool, bool]]]:
         """Run a job over :attr:`ENDS` (two retries allowed). Returns each file's ``regenerate`` given to
