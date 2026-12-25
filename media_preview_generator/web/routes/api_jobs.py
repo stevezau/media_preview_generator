@@ -521,7 +521,7 @@ def get_jobs() -> Any:
     except Exception:
         logger.exception(
             "Could not load the jobs list for the dashboard. "
-            "The Jobs page will show empty until this is resolved: running jobs are unaffected. "
+            "The Dashboard will show no jobs until this is resolved: running jobs are unaffected. "
             "The traceback above identifies the cause; if it persists, please open a GitHub issue "
             "with these lines."
         )
