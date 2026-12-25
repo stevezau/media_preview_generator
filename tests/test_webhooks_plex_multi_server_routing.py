@@ -85,14 +85,14 @@ class TestLookupConnectsAsTheSendingServer:
 
     def test_url_token_ssl_and_timeout_are_that_servers(self, app, two_plex_servers):
         from media_preview_generator.web.settings_manager import get_settings_manager
-        from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
+        from media_preview_generator.web.webhooks import resolve_plex_files_from_rating_key
 
         two_plex_servers[0].update(verify_ssl=True, timeout=45)
         two_plex_servers[1].update(verify_ssl=False, timeout=17)
         get_settings_manager().set("media_servers", two_plex_servers)
 
         with patch("media_preview_generator.plex_client.plex_server") as connect:
-            _resolve_plex_paths_from_rating_key("777", server_id="plex-b")
+            resolve_plex_files_from_rating_key("777", server_id="plex-b")
 
         used = (*connect.call_args.args, connect.call_args.kwargs["verify_ssl"], connect.call_args.kwargs["timeout"])
         assert used == ("http://plex-b:32400", "tok-b", False, 17)
@@ -100,12 +100,12 @@ class TestLookupConnectsAsTheSendingServer:
     def test_nothing_is_looked_up_when_several_servers_could_be_meant(self, app, two_plex_servers, loguru_caplog):
         """The same ratingKey is another film on another server, so a guess would queue the wrong file."""
         from media_preview_generator.web.settings_manager import get_settings_manager
-        from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
+        from media_preview_generator.web.webhooks import resolve_plex_files_from_rating_key
 
         get_settings_manager().set("media_servers", two_plex_servers)
 
         with patch("media_preview_generator.plex_client.plex_server") as connect:
-            assert _resolve_plex_paths_from_rating_key("777") == ([], None)
+            assert resolve_plex_files_from_rating_key("777") == ([], None)
 
         connect.assert_not_called()
         assert any("couldn't tell which Plex server" in r.message for r in loguru_caplog.records)
@@ -128,8 +128,8 @@ class TestPlexWebhookRoutesToOriginatingServer:
 
         with (
             patch(
-                "media_preview_generator.web.webhooks._resolve_plex_paths_from_rating_key",
-                return_value=(["/data/movies/Foo.mkv"], "Test Movie"),
+                "media_preview_generator.web.webhooks.resolve_plex_files_from_rating_key",
+                return_value=([("1", "/data/movies/Foo.mkv")], "Test Movie"),
             ) as mock_resolve,
             patch(
                 "media_preview_generator.web.webhooks._schedule_webhook_job",
@@ -196,8 +196,8 @@ class TestPlexWebhookRoutesToOriginatingServer:
 
         with (
             patch(
-                "media_preview_generator.web.webhooks._resolve_plex_paths_from_rating_key",
-                return_value=(["/data/movies/Foo.mkv"], "Test Movie"),
+                "media_preview_generator.web.webhooks.resolve_plex_files_from_rating_key",
+                return_value=([("1", "/data/movies/Foo.mkv")], "Test Movie"),
             ) as mock_resolve,
             patch("media_preview_generator.web.webhooks._schedule_webhook_job", return_value=True),
         ):
@@ -248,8 +248,8 @@ class TestPlexWebhookRoutesToOriginatingServer:
 
         with (
             patch(
-                "media_preview_generator.web.webhooks._resolve_plex_paths_from_rating_key",
-                return_value=(["/data/movies/Foo.mkv"], "Test"),
+                "media_preview_generator.web.webhooks.resolve_plex_files_from_rating_key",
+                return_value=([("1", "/data/movies/Foo.mkv")], "Test"),
             ) as mock_resolve,
             patch("media_preview_generator.web.webhooks._schedule_webhook_job", return_value=True),
         ):
@@ -289,8 +289,8 @@ class TestPlexWebhookRoutesToOriginatingServer:
 
         with (
             patch(
-                "media_preview_generator.web.webhooks._resolve_plex_paths_from_rating_key",
-                return_value=(["/data/movies/Foo.mkv"], "Test"),
+                "media_preview_generator.web.webhooks.resolve_plex_files_from_rating_key",
+                return_value=([("1", "/data/movies/Foo.mkv")], "Test"),
             ) as mock_resolve,
             patch("media_preview_generator.web.webhooks._schedule_webhook_job", return_value=True),
         ):
@@ -337,8 +337,8 @@ class TestPlexWebhookRoutesToOriginatingServer:
 
         with (
             patch(
-                "media_preview_generator.web.webhooks._resolve_plex_paths_from_rating_key",
-                return_value=(["/data/movies/Foo.mkv"], "Test"),
+                "media_preview_generator.web.webhooks.resolve_plex_files_from_rating_key",
+                return_value=([("1", "/data/movies/Foo.mkv")], "Test"),
             ) as mock_resolve,
             patch("media_preview_generator.web.webhooks._schedule_webhook_job", return_value=True),
         ):
@@ -364,8 +364,8 @@ class TestPlexWebhookRoutesToOriginatingServer:
         }
         with (
             patch(
-                "media_preview_generator.web.webhooks._resolve_plex_paths_from_rating_key",
-                return_value=(["/data/movies/Foo.mkv"], "Test"),
+                "media_preview_generator.web.webhooks.resolve_plex_files_from_rating_key",
+                return_value=([("1", "/data/movies/Foo.mkv")], "Test"),
             ) as mock_resolve,
             patch("media_preview_generator.web.webhooks._schedule_webhook_job", return_value=True),
         ):
@@ -382,8 +382,8 @@ class TestPlexWebhookRoutesToOriginatingServer:
         }
         with (
             patch(
-                "media_preview_generator.web.webhooks._resolve_plex_paths_from_rating_key",
-                return_value=(["/data/movies/Foo.mkv"], "Test"),
+                "media_preview_generator.web.webhooks.resolve_plex_files_from_rating_key",
+                return_value=([("1", "/data/movies/Foo.mkv")], "Test"),
             ) as mock_resolve,
             patch("media_preview_generator.web.webhooks._schedule_webhook_job", return_value=True),
         ):
@@ -403,8 +403,8 @@ class TestPlexWebhookRoutesToOriginatingServer:
 
         with (
             patch(
-                "media_preview_generator.web.webhooks._resolve_plex_paths_from_rating_key",
-                return_value=(["/data/movies/Foo.mkv"], "Test Movie"),
+                "media_preview_generator.web.webhooks.resolve_plex_files_from_rating_key",
+                return_value=([("1", "/data/movies/Foo.mkv")], "Test Movie"),
             ) as mock_resolve,
             patch("media_preview_generator.web.webhooks._schedule_webhook_job", return_value=True),
         ):

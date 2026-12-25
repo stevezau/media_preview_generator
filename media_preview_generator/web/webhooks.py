@@ -541,7 +541,7 @@ def create_vendor_webhook_job(
     resolution (the vendor payload already named the item).
 
     De-duplicates against ``_recent_dispatches`` keyed by
-    ``(source, server_id, path)``. Plex repeats ``library.new``
+    ``(source, server_id, path, file_id)``. Plex repeats ``library.new``
     after metadata refreshes — without dedup we'd spawn two-to-four
     identical jobs per imported file. Returns the new job's id, or
     ``None`` when every file was skipped as a recent duplicate.
@@ -1987,16 +1987,6 @@ def _extract_plex_payload(req) -> tuple[dict | None, str | None]:
     return data, None
 
 
-def _resolve_plex_paths_from_rating_key(
-    rating_key: int | str,
-    *,
-    server_id: str | None = None,
-) -> tuple[list[str], str | None]:
-    """:func:`resolve_plex_files_from_rating_key` as file paths only."""
-    files, display_title = resolve_plex_files_from_rating_key(rating_key, server_id=server_id)
-    return [file_path for _rating_key, file_path in files], display_title
-
-
 def resolve_plex_files_from_rating_key(
     rating_key: int | str,
     *,
@@ -2228,12 +2218,9 @@ def _resolve_plex_webhook_paths_and_title(
                         paths.append(file_path.strip())
 
     if not paths or display_title is None:
-        resolved_paths, resolved_title = _resolve_plex_paths_from_rating_key(
-            rating_key,
-            server_id=server_id,
-        )
+        files, resolved_title = resolve_plex_files_from_rating_key(rating_key, server_id=server_id)
         if not paths:
-            paths = resolved_paths
+            paths = [file_path for _rating_key, file_path in files]
         if display_title is None:
             display_title = resolved_title
 

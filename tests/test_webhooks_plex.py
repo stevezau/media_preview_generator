@@ -65,7 +65,7 @@ def _multipart_post(client, payload_dict):
     )
 
 
-@patch("media_preview_generator.web.webhooks._resolve_plex_paths_from_rating_key")
+@patch("media_preview_generator.web.webhooks.resolve_plex_files_from_rating_key")
 @patch("media_preview_generator.web.webhooks._schedule_webhook_job")
 def test_plex_webhook_extracts_paths_from_inline_media_part(mock_schedule, mock_resolve, client):
     """library.new with inline Media.Part.file paths should not require Plex API lookup."""
@@ -93,11 +93,11 @@ def test_plex_webhook_extracts_paths_from_inline_media_part(mock_schedule, mock_
 @patch("media_preview_generator.web.webhooks._schedule_webhook_job")
 def test_plex_webhook_falls_back_to_plex_api_lookup(mock_schedule, client):
     """End-to-end: when Media.Part.file is missing, the webhook ROUTE must
-    drive ``_resolve_plex_paths_from_rating_key`` which in turn must hit
+    drive ``resolve_plex_files_from_rating_key`` which in turn must hit
     Plex via ``plex.fetchItem`` and walk media/parts. We mock at the
     plexapi boundary (``plex_server`` + ``fetchItem``) NOT at the resolver,
     so a regression like "route stops calling the resolver" or "resolver
-    forgets to walk parts" fails loudly. Mocking ``_resolve_plex_paths_from_rating_key``
+    forgets to walk parts" fails loudly. Mocking ``resolve_plex_files_from_rating_key``
     directly was the pattern that hid bugs in the route → resolver coupling.
     """
     mock_schedule.return_value = True
@@ -273,7 +273,7 @@ def test_plex_webhook_invalid_json_in_a_file_part_returns_400(client):
     assert resp.status_code == 400
 
 
-@patch("media_preview_generator.web.webhooks._resolve_plex_paths_from_rating_key")
+@patch("media_preview_generator.web.webhooks.resolve_plex_files_from_rating_key")
 def test_plex_webhook_no_paths_resolved_returns_200_ignored(mock_resolve, client):
     """When neither inline paths nor Plex lookup yield anything, respond 200 (don't make Plex retry)."""
     mock_resolve.return_value = ([], None)
@@ -312,37 +312,37 @@ def _episode(number, *files):
     ids=["unreachable", "unknown-item"],
 )
 def test_a_lookup_that_fails_says_which_way_it_failed(app, loguru_caplog, answer, warning):
-    from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
+    from media_preview_generator.web.webhooks import resolve_plex_files_from_rating_key
 
     _seed_plex()
 
     with _plex_answering(**answer):
-        assert _resolve_plex_paths_from_rating_key("1") == ([], None)
+        assert resolve_plex_files_from_rating_key("1") == ([], None)
 
     assert any(warning in r.message and r.levelname == "WARNING" for r in loguru_caplog.records)
 
 
-def test_resolve_plex_paths_from_rating_key_without_a_plex_server(app):
+def testresolve_plex_files_from_rating_key_without_a_plex_server(app):
     from media_preview_generator.web.settings_manager import get_settings_manager
-    from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
+    from media_preview_generator.web.webhooks import resolve_plex_files_from_rating_key
 
     get_settings_manager().set("media_servers", [])
     with patch("media_preview_generator.plex_client.plex_server") as connect:
-        assert _resolve_plex_paths_from_rating_key("1") == ([], None)
+        assert resolve_plex_files_from_rating_key("1") == ([], None)
     connect.assert_not_called()
 
 
 def test_a_lookup_returns_every_part_and_the_title(app):
-    from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
+    from media_preview_generator.web.webhooks import resolve_plex_files_from_rating_key
 
     movie = MagicMock(type="movie", title="Movie A", year=2023)
     movie.media = [MagicMock(parts=[MagicMock(file="/data/movies/A/A.mkv"), MagicMock(file="/data/movies/A/B.mkv")])]
     _seed_plex()
 
     with _plex_answering(movie):
-        paths, display_title = _resolve_plex_paths_from_rating_key("777")
+        files, display_title = resolve_plex_files_from_rating_key("777")
 
-    assert paths == ["/data/movies/A/A.mkv", "/data/movies/A/B.mkv"]
+    assert [path for _rating_key, path in files] == ["/data/movies/A/A.mkv", "/data/movies/A/B.mkv"]
     assert display_title == "Movie A (2023)"
 
 
@@ -362,14 +362,14 @@ def test_a_lookup_of_a_show_or_season_returns_its_episodes_files(app, item_type)
 
 
 def test_an_episode_listing_that_fails_is_a_warning(app, loguru_caplog):
-    from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
+    from media_preview_generator.web.webhooks import resolve_plex_files_from_rating_key
 
     show = MagicMock(media=[], type="show", title="Show")
     show.episodes.side_effect = ConnectionError("reset")
     _seed_plex()
 
     with _plex_answering(show):
-        assert _resolve_plex_paths_from_rating_key("99")[0] == []
+        assert resolve_plex_files_from_rating_key("99")[0] == []
 
     assert any("Couldn't list the episodes of 'Show'" in r.message for r in loguru_caplog.records)
 
@@ -503,14 +503,14 @@ def test_plex_webhook_uses_formatted_episode_title(mock_schedule, client):
     assert args[1] == "Beyond Paradise - S04E03 - The Whispers"
 
 
-@patch("media_preview_generator.web.webhooks._resolve_plex_paths_from_rating_key")
+@patch("media_preview_generator.web.webhooks.resolve_plex_files_from_rating_key")
 @patch("media_preview_generator.web.webhooks._schedule_webhook_job")
 def test_plex_webhook_uses_ratingkey_title_when_metadata_is_sparse(mock_schedule, mock_resolve, client):
     """When Metadata lacks the fields needed to format a title but the ratingKey
     lookup returns one, the resolver-derived title should be used."""
     mock_schedule.return_value = True
     mock_resolve.return_value = (
-        ["/data/tv/Show/S01E01.mkv"],
+        [("1", "/data/tv/Show/S01E01.mkv")],
         "Show - S01E01 - Pilot",
     )
     payload = {
@@ -527,13 +527,13 @@ def test_plex_webhook_uses_ratingkey_title_when_metadata_is_sparse(mock_schedule
     assert mock_schedule.call_args[0][1] == "Show - S01E01 - Pilot"
 
 
-@patch("media_preview_generator.web.webhooks._resolve_plex_paths_from_rating_key")
+@patch("media_preview_generator.web.webhooks.resolve_plex_files_from_rating_key")
 @patch("media_preview_generator.web.webhooks._schedule_webhook_job")
 def test_plex_webhook_falls_back_to_raw_title_when_nothing_else_works(mock_schedule, mock_resolve, client):
     """If neither the metadata nor the ratingKey lookup produce a formatted
     title, the raw Metadata.title is used (prior behavior)."""
     mock_schedule.return_value = True
-    mock_resolve.return_value = (["/data/tv/Show/unknown.mkv"], None)
+    mock_resolve.return_value = ([("1", "/data/tv/Show/unknown.mkv")], None)
     payload = {
         "event": "library.new",
         "Metadata": {
