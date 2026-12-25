@@ -1,8 +1,8 @@
 """How many files each source decided in a job, per marker type: the job summary's "Decided by" counts.
 
 A file counts once per decided marker type, under one source group (:func:`source_group`). Only a run that decided the
-file counts it: files needing review count only their decided types, and files that failed, weren't on disk, had no
-server with Intro & Credits on, or were extras never count.
+file counts it: files that failed, weren't on disk, had no server with Intro & Credits on, or were extras never
+count.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ def decided_groups(decisions: Mapping[MarkerType, TypeDecision]) -> dict[MarkerT
         decisions: The file's decisions by type.
 
     Returns:
-        The group per decided type; a type needing review, with no evidence or turned off is left out.
+        The group per decided type; a type with no evidence or turned off is left out.
     """
     return {
         mtype: source_group(decision.markers[0])
