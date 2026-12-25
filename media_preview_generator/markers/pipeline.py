@@ -775,7 +775,7 @@ def _holder_frozen(path: str, logged: set[str]) -> bool:
         error = type(exc).__name__
         if error not in logged:
             logged.add(error)
-            logger.debug("Couldn't tell whether the job running {} is paused: {}", os.path.basename(path), error)
+            logger.debug("Couldn't tell whether the job running {} is paused: {!r}", os.path.basename(path), exc)
         return False
 
 
@@ -2467,7 +2467,7 @@ def _lookup(
                 ids, duration_ms=rec.duration_ms, priority=ctx.priority(), cancel_check=cancel_check, **extra
             )
     except Exception as exc:
-        logger.warning("{} lookup failed for {}: {}", _ONLINE_LABELS[source], rec.canonical_path, type(exc).__name__)
+        logger.warning("{} lookup failed for {}: {!r}", _ONLINE_LABELS[source], rec.canonical_path, exc)
         return None
     if not isinstance(result, LookupResult):
         logger.debug("{} lookup for {}: {}", _ONLINE_LABELS[source], rec.canonical_path, result)
@@ -2542,7 +2542,7 @@ def _importer_plugin(ctx: PipelineContext, owner: _Owning) -> tuple[bool, str | 
             try:
                 names = owner.server.get_plugin_names()
             except Exception as exc:
-                logger.debug("Plugin list on {} failed: {}", owner.config.name, type(exc).__name__)
+                logger.debug("Plugin list on {} failed: {!r}", owner.config.name, exc)
                 names = None
             ctx._importers[sid] = None if names is None else (importer_plugin(names) or "")
         found = ctx._importers[sid]
@@ -2815,7 +2815,7 @@ def _plex_types_not_made_for_file(
                 ctx._stale_unanswerable.add(cfg.id)
             return stale
         except Exception as exc:
-            logger.debug("Couldn't ask {} which markers are stale: {}", cfg.name, type(exc).__name__)
+            logger.debug("Couldn't ask {} which markers are stale: {!r}", cfg.name, exc)
             return None
 
     return servers.stale_types(owner, read)
@@ -2879,7 +2879,7 @@ def _kept_own_applies(ctx: PipelineContext, cfg: ServerConfig, rec: FileRecord, 
     try:
         keeps = _live_markers_settings(ctx, cfg).keeps_server_markers
     except Exception as exc:
-        logger.warning("Couldn't read the saved settings of {}: {}", cfg.name, type(exc).__name__)
+        logger.warning("Couldn't read the saved settings of {}: {!r}", cfg.name, exc)
         return False
     return keeps and store.get_publish_state(rec.id, cfg.id) is not None
 
@@ -2919,7 +2919,7 @@ def _kept_by_every_destination(
         if not all(_live_markers_settings(ctx, owner.config).keeps_server_markers for owner in owners):
             return frozenset()
     except Exception as exc:
-        logger.warning("Couldn't read the saved server settings for {}: {}", rec.canonical_path, type(exc).__name__)
+        logger.warning("Couldn't read the saved server settings for {}: {!r}", rec.canonical_path, exc)
         return frozenset()
     for owner in owners:
         candidates &= _own_types_now(ctx, rec, servers, owner, stale_counts=stale_counts)
@@ -3137,7 +3137,7 @@ def _shown_on_server(
         return publisher.shows(item_id, ours, kept_types=kept_types, item_files=item_files)
     except Exception as exc:
         # A transient read problem mustn't fail or rewrite a file whose records say it is up to date.
-        logger.debug("Couldn't read back the markers on {} for item {}: {}", cfg.name, item_id, type(exc).__name__)
+        logger.debug("Couldn't read back the markers on {} for item {}: {!r}", cfg.name, item_id, exc)
         return None
 
 
@@ -3356,7 +3356,7 @@ class _ServerPublish:
         try:
             report = _cached_capability(ctx, cfg, publisher, wait_s=capability_wait_s)
         except Exception as exc:
-            logger.warning("Couldn't check whether {} can receive markers: {}", cfg.name, type(exc).__name__)
+            logger.warning("Couldn't check whether {} can receive markers: {!r}", cfg.name, exc)
             message = f"Couldn't check this server: {type(exc).__name__}"
             return self._not_written(ServerStatus.FAILED, message)
         if report is None:
@@ -3464,7 +3464,7 @@ class _ServerPublish:
         try:
             refused = _consent_problem(ctx, cfg, path)
         except Exception as exc:
-            logger.warning("Couldn't read the saved settings of {}: {}", cfg.name, type(exc).__name__)
+            logger.warning("Couldn't read the saved settings of {}: {!r}", cfg.name, exc)
             ctx._capabilities.pop(cfg.id, None)
             message = f"Couldn't read this server's saved settings ({type(exc).__name__})"
             return self._not_written(ServerStatus.FAILED, message)
@@ -3741,7 +3741,7 @@ def publish_now(
                 try:
                     refused = _consent_problem(ctx, cfg, canonical_path)
                 except Exception as exc:
-                    logger.warning("Couldn't read the saved settings of {}: {}", cfg.name, type(exc).__name__)
+                    logger.warning("Couldn't read the saved settings of {}: {!r}", cfg.name, exc)
                     refused = f"Couldn't read this server's saved settings ({type(exc).__name__})"
                 rows.append(_row(cfg, "", ServerStatus.SKIPPED, refused or SERVER_MARKERS_OFF, canonical_path))
                 continue
@@ -3817,7 +3817,7 @@ def _built_line(build: Callable[[], str | None]) -> str | None:
     try:
         return build()
     except Exception as exc:
-        logger.debug("Couldn't write a job log line: {}", type(exc).__name__)
+        logger.debug("Couldn't write a job log line: {!r}", exc)
         return None
 
 
@@ -3828,7 +3828,7 @@ def _node_label(gpu: str | None, gpu_device_path: str | None) -> str:
     try:
         return placement_label(None if gpu is None else (gpu, gpu_device_path or ""))
     except Exception as exc:  # a log line's wording must never stop the read
-        logger.debug("Couldn't name the node for a job log line: {}", type(exc).__name__)
+        logger.debug("Couldn't name the node for a job log line: {!r}", exc)
         return ""
 
 
@@ -3925,7 +3925,7 @@ def _queue_shares(
             ref_is_free=answered is not None and share.identity_is_definite(answered),
         )
     except Exception as exc:
-        logger.warning("Couldn't queue {} for sharing with TheIntroDB: {}", rec.canonical_path, type(exc).__name__)
+        logger.warning("Couldn't queue {} for sharing with TheIntroDB: {!r}", rec.canonical_path, exc)
 
 
 class _Turns(Enum):
@@ -4586,7 +4586,7 @@ class _FileRun:
             _log_file(ctx, rows, notes, outcome=outcome, title=title)
         except Exception as exc:
             # The file is done: a problem describing it mustn't fail it.
-            logger.warning("Couldn't write the job log lines for {}: {}", self.path, type(exc).__name__)
+            logger.warning("Couldn't write the job log lines for {}: {!r}", self.path, exc)
         labels = tuple(
             sorted(_ONLINE_LABELS[source] for source, answer in self.skipped.items() if is_budget_exhausted(answer))
         )
@@ -4729,7 +4729,7 @@ def _note_title(
         else:
             title = display_name(path)
     except Exception as exc:
-        logger.debug("Couldn't name {} for the job log: {}", path, type(exc).__name__)
+        logger.debug("Couldn't name {} for the job log: {!r}", path, exc)
         title = display_name(path)
     notes.title = _claim_title(ctx, title, path)
     return notes.title
@@ -4942,7 +4942,7 @@ def _log_failure(ctx: PipelineContext, path: str, notes: RunNotes, message: str)
             write_line(titled(title, done_line(seconds, failed=True)), "WARNING")
         notes.logged = True
     except Exception as exc:
-        logger.warning("Couldn't write the job log lines for {}: {}", path, type(exc).__name__)
+        logger.warning("Couldn't write the job log lines for {}: {!r}", path, exc)
 
 
 def _log_closing(ctx: PipelineContext, path: str, notes: RunNotes, message: str) -> None:
@@ -4966,7 +4966,7 @@ def _log_closing(ctx: PipelineContext, path: str, notes: RunNotes, message: str)
             write_line(f"{title}: {message}")
         notes.logged = True
     except Exception as exc:
-        logger.warning("Couldn't write the job log line for {}: {}", path, type(exc).__name__)
+        logger.warning("Couldn't write the job log line for {}: {!r}", path, exc)
 
 
 def log_pickup(item: ProcessableItem, worker: str, *, ctx: PipelineContext) -> None:

@@ -423,7 +423,7 @@ def marker_facts(server: Any, config: ServerConfig | None) -> MarkerFacts:
     try:
         settings = load_server(config.markers, config.type.value)
     except Exception as exc:
-        logger.debug("Intro & Credits settings for {} unreadable: {}", config.name, type(exc).__name__)
+        logger.debug("Intro & Credits settings for {} unreadable: {!r}", config.name, exc)
         return MarkerFacts(enabled=None)
     if not settings.enabled:
         return MarkerFacts(enabled=False)
@@ -433,7 +433,7 @@ def marker_facts(server: Any, config: ServerConfig | None) -> MarkerFacts:
     try:
         payload = server_status_payload(server, config)
     except Exception as exc:
-        logger.debug("Intro & Credits status for {} failed: {}", config.name, type(exc).__name__)
+        logger.debug("Intro & Credits status for {} failed: {!r}", config.name, exc)
         return MarkerFacts(enabled=None)
     capability = payload.get("capability") or {}
     details = capability.get("details")
@@ -461,7 +461,7 @@ def marker_facts(server: Any, config: ServerConfig | None) -> MarkerFacts:
     try:
         library_detection = server.get_library_marker_detection([library_id for library_id, _ in facts.libraries])
     except Exception as exc:
-        logger.debug("Plex library detection prefs for {} failed: {}", config.name, type(exc).__name__)
+        logger.debug("Plex library detection prefs for {} failed: {!r}", config.name, exc)
         library_detection = None
     return replace(facts, library_detection=library_detection if isinstance(library_detection, dict) else None)
 
