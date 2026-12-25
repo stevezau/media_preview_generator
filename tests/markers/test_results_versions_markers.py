@@ -141,6 +141,16 @@ def _file(store, path, source, version):
     return rec
 
 
+@pytest.mark.parametrize("key", ["credits_text", "season_audio"], ids=["with-a-step", "without"])
+@pytest.mark.parametrize(("difference", "older"), [(-1, True), (0, False), (1, False)], ids=["older", "same", "newer"])
+def test_a_stored_version_is_older_only_when_the_code_part_is(key, difference, older):
+    answer = next(a for a in versions.answer_versions() if a.key == key)
+    assert answer.is_older(answer.version + difference) is older
+    if answer.version_step:
+        # The user's window, above the step, is no part of the code's version.
+        assert answer.is_older(answer.version + difference + 25 * answer.version_step) is older
+
+
 def test_count_files_with_older_answers(store, tmp_path):
     from media_preview_generator.markers.audio.season import SEASON_AUDIO_ANSWER_VERSION
 
