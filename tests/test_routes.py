@@ -85,6 +85,28 @@ def _api_headers(token: str = "test-token-12345678") -> dict:
     return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
 
+@pytest.fixture()
+def make_job(app):
+    """A job that exists without going through ``POST /api/jobs``, optionally already running."""
+
+    def make(*, started=False, **kwargs):
+        from media_preview_generator.web.jobs import get_job_manager
+
+        job = get_job_manager().create_job(**kwargs)
+        if started:
+            get_job_manager().start_job(job.id)
+        return job
+
+    return make
+
+
+@pytest.fixture()
+def plex_root(tmp_path, monkeypatch):
+    """``tmp_path`` as the root a Plex config folder must be inside."""
+    monkeypatch.setattr("media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT", str(tmp_path))
+    return tmp_path
+
+
 def _allow_dev_tmp_path(monkeypatch: pytest.MonkeyPatch) -> None:
     """Exempt ``/dev`` from the folder-browse denylist for a single test.
 
@@ -706,24 +728,21 @@ class TestJobsAPI:
                 ]
             }
         )
-        try:
-            with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
-                resp = client.post(
-                    "/api/jobs",
-                    headers=_api_headers(),
-                    json={"library_ids": ["42"], "library_name": "Movies"},
-                )
-            assert resp.status_code == 201
-            body = resp.get_json()
-            assert body["server_id"] == "plex-default"
-            assert body["server_name"] == "My Plex"
-            assert body["server_type"] == "plex"
-            # Inferred server_id also propagates into the dispatcher overrides
-            # so the dispatcher pins to that server (no fan-out leak).
-            overrides = mock_start.call_args[0][1]
-            assert overrides.get("server_id") == "plex-default"
-        finally:
-            get_settings_manager().update({"media_servers": []})
+        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+            resp = client.post(
+                "/api/jobs",
+                headers=_api_headers(),
+                json={"library_ids": ["42"], "library_name": "Movies"},
+            )
+        assert resp.status_code == 201
+        body = resp.get_json()
+        assert body["server_id"] == "plex-default"
+        assert body["server_name"] == "My Plex"
+        assert body["server_type"] == "plex"
+        # Inferred server_id also propagates into the dispatcher overrides
+        # so the dispatcher pins to that server (no fan-out leak).
+        overrides = mock_start.call_args[0][1]
+        assert overrides.get("server_id") == "plex-default"
 
     def test_create_job_infers_server_when_all_libraries_from_same_server(self, client):
         """Multi-library jobs where every library belongs to one server
@@ -767,30 +786,27 @@ class TestJobsAPI:
                 ]
             }
         )
-        try:
-            with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
-                resp = client.post(
-                    "/api/jobs",
-                    headers=_api_headers(),
-                    json={"library_ids": ["1", "2", "12"], "library_name": "3 Libraries"},
-                )
-            assert resp.status_code == 201
-            body = resp.get_json()
-            assert body["server_id"] == "plex-default", (
-                f"All 3 library_ids belong to plex-default; Job.server_id must be pinned to it. "
-                f"Got server_id={body['server_id']!r}."
+        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+            resp = client.post(
+                "/api/jobs",
+                headers=_api_headers(),
+                json={"library_ids": ["1", "2", "12"], "library_name": "3 Libraries"},
             )
-            assert body["server_type"] == "plex"
-            overrides = mock_start.call_args[0][1]
-            assert overrides.get("server_id") == "plex-default", (
-                f"Inferred server_id must propagate into dispatcher overrides so "
-                f"the publish fan-out is scoped to plex-default only — without this, "
-                f"Emby and Jellyfin still receive bundles for every path they own "
-                f"(the symptom users saw). "
-                f"Got overrides={overrides!r}."
-            )
-        finally:
-            get_settings_manager().update({"media_servers": []})
+        assert resp.status_code == 201
+        body = resp.get_json()
+        assert body["server_id"] == "plex-default", (
+            f"All 3 library_ids belong to plex-default; Job.server_id must be pinned to it. "
+            f"Got server_id={body['server_id']!r}."
+        )
+        assert body["server_type"] == "plex"
+        overrides = mock_start.call_args[0][1]
+        assert overrides.get("server_id") == "plex-default", (
+            f"Inferred server_id must propagate into dispatcher overrides so "
+            f"the publish fan-out is scoped to plex-default only — without this, "
+            f"Emby and Jellyfin still receive bundles for every path they own "
+            f"(the symptom users saw). "
+            f"Got overrides={overrides!r}."
+        )
 
     def test_create_job_stays_unpinned_when_libraries_span_servers(self, client):
         """Mixed-server selection legitimately needs peer-equal fan-out."""
@@ -816,23 +832,20 @@ class TestJobsAPI:
                 ]
             }
         )
-        try:
-            with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-                resp = client.post(
-                    "/api/jobs",
-                    headers=_api_headers(),
-                    json={"library_ids": ["1", "e1"], "library_name": "Cross-server"},
-                )
-            assert resp.status_code == 201
-            body = resp.get_json()
-            assert body["server_id"] is None, (
-                f"Libraries spanning multiple servers must stay unpinned so the "
-                f"dispatcher can legitimately fan across both. Got server_id={body['server_id']!r}."
+        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
+            resp = client.post(
+                "/api/jobs",
+                headers=_api_headers(),
+                json={"library_ids": ["1", "e1"], "library_name": "Cross-server"},
             )
-            assert body["server_type"] is None
-            assert body["server_name"] is None
-        finally:
-            get_settings_manager().update({"media_servers": []})
+        assert resp.status_code == 201
+        body = resp.get_json()
+        assert body["server_id"] is None, (
+            f"Libraries spanning multiple servers must stay unpinned so the "
+            f"dispatcher can legitimately fan across both. Got server_id={body['server_id']!r}."
+        )
+        assert body["server_type"] is None
+        assert body["server_name"] is None
 
     def test_create_job_explicit_server_id_overrides_inference(self, client):
         """When the caller passes server_id explicitly, never re-infer it."""
@@ -858,32 +871,29 @@ class TestJobsAPI:
                 ]
             }
         )
-        try:
-            with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
-                # Library 100 belongs to Plex-A but caller pinned to Plex-B
-                resp = client.post(
-                    "/api/jobs",
-                    headers=_api_headers(),
-                    json={
-                        "library_ids": ["100"],
-                        "library_name": "Movies",
-                        "server_id": "plex-B",
-                    },
-                )
-            assert resp.status_code == 201
-            body = resp.get_json()
-            assert body["server_id"] == "plex-B", "Explicit server_id from caller must win over the library inference."
-            # Audit fix — also pin the dispatcher-bound override kwargs.
-            # The stored Job.server_id is one half of the contract; the
-            # OTHER half is the override fed to _start_job_async (which
-            # the dispatcher reads to pin the run to a specific server).
-            # A regression that resolved the Job correctly but leaked
-            # the inferred id into the dispatcher overrides would have
-            # passed the previous server_id-only check.
-            overrides = mock_start.call_args[0][1]
-            assert overrides.get("server_id") == "plex-B", overrides
-        finally:
-            get_settings_manager().update({"media_servers": []})
+        with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
+            # Library 100 belongs to Plex-A but caller pinned to Plex-B
+            resp = client.post(
+                "/api/jobs",
+                headers=_api_headers(),
+                json={
+                    "library_ids": ["100"],
+                    "library_name": "Movies",
+                    "server_id": "plex-B",
+                },
+            )
+        assert resp.status_code == 201
+        body = resp.get_json()
+        assert body["server_id"] == "plex-B", "Explicit server_id from caller must win over the library inference."
+        # Audit fix — also pin the dispatcher-bound override kwargs.
+        # The stored Job.server_id is one half of the contract; the
+        # OTHER half is the override fed to _start_job_async (which
+        # the dispatcher reads to pin the run to a specific server).
+        # A regression that resolved the Job correctly but leaked
+        # the inferred id into the dispatcher overrides would have
+        # passed the previous server_id-only check.
+        overrides = mock_start.call_args[0][1]
+        assert overrides.get("server_id") == "plex-B", overrides
 
     @pytest.mark.parametrize(
         ("key", "value"),
@@ -917,10 +927,8 @@ class TestJobsAPI:
         assert overrides["sort_by"] == "oldest"
         assert key not in get_job_manager().get_job(job_id).config
 
-    def test_get_specific_job(self, client):
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={"library_name": "TV"})
-        job_id = create_resp.get_json()["id"]
+    def test_get_specific_job(self, client, make_job):
+        job_id = make_job(library_name="TV").id
         resp = client.get(f"/api/jobs/{job_id}", headers=_api_headers())
         assert resp.status_code == 200
         assert resp.get_json()["id"] == job_id
@@ -929,10 +937,8 @@ class TestJobsAPI:
         resp = client.get("/api/jobs/nonexistent", headers=_api_headers())
         assert resp.status_code == 404
 
-    def test_cancel_job(self, client):
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-        job_id = create_resp.get_json()["id"]
+    def test_cancel_job(self, client, make_job):
+        job_id = make_job().id
         resp = client.post(f"/api/jobs/{job_id}/cancel", headers=_api_headers())
         assert resp.status_code == 200
         assert client.get(f"/api/jobs/{job_id}", headers=_api_headers()).get_json()["status"] == "cancelled"
@@ -940,15 +946,12 @@ class TestJobsAPI:
         logs = logs_resp.get_json()["logs"]
         assert any("Cancellation requested by user" in line for line in logs)
 
-    def test_complete_job_does_not_override_cancelled_status(self, client):
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-        job_id = create_resp.get_json()["id"]
+    def test_complete_job_does_not_override_cancelled_status(self, client, make_job):
+        job_id = make_job(started=True).id
 
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
-        jm.start_job(job_id)
         jm.request_cancellation(job_id)
         jm.cancel_job(job_id)
         jm.complete_job(job_id)
@@ -957,10 +960,8 @@ class TestJobsAPI:
         assert resp.status_code == 200
         assert resp.get_json()["status"] == "cancelled"
 
-    def test_delete_job(self, client):
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-        job_id = create_resp.get_json()["id"]
+    def test_delete_job(self, client, make_job):
+        job_id = make_job().id
         # Cancel first so it can be deleted (only non-running jobs)
         client.post(f"/api/jobs/{job_id}/cancel", headers=_api_headers())
         resp = client.delete(f"/api/jobs/{job_id}", headers=_api_headers())
@@ -972,12 +973,11 @@ class TestJobsAPI:
         resp = client.delete("/api/jobs/nonexistent", headers=_api_headers())
         assert resp.status_code == 404
 
-    def test_clear_jobs(self, client):
+    def test_clear_jobs(self, client, make_job):
         # Seed three terminal jobs (cancelled), then clear and verify the
         # exact count came back — key-presence alone would let a regression
         # returning {"cleared": -1} or 0 pass silently.
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            ids = [client.post("/api/jobs", headers=_api_headers(), json={}).get_json()["id"] for _ in range(3)]
+        ids = [make_job().id for _ in range(3)]
         for jid in ids:
             client.post(f"/api/jobs/{jid}/cancel", headers=_api_headers())
 
@@ -990,13 +990,12 @@ class TestJobsAPI:
         list_resp = client.get("/api/jobs", headers=_api_headers())
         assert list_resp.get_json()["total"] == 0
 
-    def test_clear_jobs_with_status_filter(self, client):
+    def test_clear_jobs_with_status_filter(self, client, make_job):
         """Clearing ["cancelled"] removes only cancelled jobs and leaves other terminal jobs."""
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            ids = [client.post("/api/jobs", headers=_api_headers(), json={}).get_json()["id"] for _ in range(3)]
+        ids = [make_job().id for _ in range(3)]
         completed_id, failed_id, cancelled_id = ids
         jm.start_job(completed_id)
         jm.complete_job(completed_id)
@@ -1015,7 +1014,7 @@ class TestJobsAPI:
         remaining = {j["id"] for j in client.get("/api/jobs", headers=_api_headers()).get_json()["jobs"]}
         assert remaining == {completed_id, failed_id}
 
-    def test_clear_jobs_empty_statuses_clears_all_terminal(self, client):
+    def test_clear_jobs_empty_statuses_clears_all_terminal(self, client, make_job):
         """Empty body clears all terminal (completed/failed/cancelled) jobs.
 
         Seed jobs in completed + failed + cancelled + a running one;
@@ -1026,8 +1025,7 @@ class TestJobsAPI:
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            ids = [client.post("/api/jobs", headers=_api_headers(), json={}).get_json()["id"] for _ in range(4)]
+        ids = [make_job().id for _ in range(4)]
         completed_id, failed_id, cancelled_id, running_id = ids
         jm.start_job(completed_id)
         jm.complete_job(completed_id)
@@ -1045,11 +1043,10 @@ class TestJobsAPI:
         remaining = {j["id"] for j in client.get("/api/jobs", headers=_api_headers()).get_json()["jobs"]}
         assert remaining == {running_id}, remaining
 
-    def test_get_jobs_pagination(self, client):
+    def test_get_jobs_pagination(self, client, make_job):
         """Pagination returns correct slices and metadata."""
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            for _ in range(5):
-                client.post("/api/jobs", headers=_api_headers(), json={})
+        for _ in range(5):
+            make_job()
 
         resp = client.get("/api/jobs?page=1&per_page=2", headers=_api_headers())
         data = resp.get_json()
@@ -1060,11 +1057,10 @@ class TestJobsAPI:
         assert data["per_page"] == 2
         assert data["pages"] == 3
 
-    def test_get_jobs_pagination_last_page(self, client):
+    def test_get_jobs_pagination_last_page(self, client, make_job):
         """Last page may have fewer items than per_page."""
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            for _ in range(5):
-                client.post("/api/jobs", headers=_api_headers(), json={})
+        for _ in range(5):
+            make_job()
 
         resp = client.get("/api/jobs?page=3&per_page=2", headers=_api_headers())
         data = resp.get_json()
@@ -1086,11 +1082,10 @@ class TestJobsAPI:
         assert data["jobs"] == []
         assert data["page"] == 99
 
-    def test_get_jobs_unpaginated(self, client):
+    def test_get_jobs_unpaginated(self, client, make_job):
         """page=0 returns all jobs without pagination."""
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            for _ in range(3):
-                client.post("/api/jobs", headers=_api_headers(), json={})
+        for _ in range(3):
+            make_job()
 
         resp = client.get("/api/jobs?page=0", headers=_api_headers())
         data = resp.get_json()
@@ -1117,7 +1112,7 @@ class TestJobsAPI:
         expected = [running, high, normal_old, normal_new, low, second_done, first_done, third_done]
         assert [j["id"] for j in resp.get_json()["jobs"]] == [job.id for job in expected]
 
-    def test_get_job_stats(self, client):
+    def test_get_job_stats(self, client, make_job):
         # Empty seed state — every counter must be 0, not None / missing.
         # The dashboard renders these directly; a regression where
         # ``get_stats()`` returned ``{"total": None}`` previously passed
@@ -1136,8 +1131,7 @@ class TestJobsAPI:
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            ids = [client.post("/api/jobs", headers=_api_headers(), json={}).get_json()["id"] for _ in range(3)]
+        ids = [make_job().id for _ in range(3)]
         completed_id, failed_id, cancelled_id = ids
         jm.start_job(completed_id)
         jm.complete_job(completed_id)
@@ -1259,10 +1253,8 @@ class TestJobsAPI:
             f"  dispatcher-only: {sorted(dispatch_keys - synth_keys)!r}"
         )
 
-    def test_get_job_logs(self, client):
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-        job_id = create_resp.get_json()["id"]
+    def test_get_job_logs(self, client, make_job):
+        job_id = make_job().id
         resp = client.get(f"/api/jobs/{job_id}/logs", headers=_api_headers())
         assert resp.status_code == 200
         data = resp.get_json()
@@ -1270,15 +1262,12 @@ class TestJobsAPI:
         assert "log_cleared_by_retention" in data
         assert data["log_cleared_by_retention"] is False
 
-    def test_get_job_logs_returns_retention_flag_when_log_cleared(self, client, app):
+    def test_get_job_logs_returns_retention_flag_when_log_cleared(self, client, make_job, app):
         """When job exists but log file was removed by retention, API returns log_cleared_by_retention."""
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-        job_id = create_resp.get_json()["id"]
+        job_id = make_job(started=True).id
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
-        jm.start_job(job_id)
         jm.complete_job(job_id)
         # Remove in-memory logs and delete log file to simulate retention cleanup
         jm._delete_job_log_file(job_id)
@@ -1341,15 +1330,12 @@ class TestJobsAPI:
         ic = jm.create_job(library_name="ic", kind="intro_credits")
         jm.start_job(prev.id)
         jm.start_job(ic.id)
-        try:
-            resp = client.post("/api/processing/pause", headers=_api_headers())
-            assert resp.status_code == 200
-            assert sm.processing_paused is True
-            assert jm.is_pause_requested(prev.id) is False
-            assert jm.is_pause_requested(ic.id) is False
-            assert jm.get_job(ic.id).paused is False
-        finally:
-            sm.processing_paused = False
+        resp = client.post("/api/processing/pause", headers=_api_headers())
+        assert resp.status_code == 200
+        assert sm.processing_paused is True
+        assert jm.is_pause_requested(prev.id) is False
+        assert jm.is_pause_requested(ic.id) is False
+        assert jm.get_job(ic.id).paused is False
 
     @pytest.mark.parametrize("resume_via", ["global_resume", "preview_job_resume"])
     def test_global_resume_keeps_an_intro_credits_jobs_own_pause(self, client, resume_via):
@@ -1367,16 +1353,13 @@ class TestJobsAPI:
         assert jm.request_pause(ic.id)
         sm.processing_paused = True
         url = "/api/processing/resume" if resume_via == "global_resume" else f"/api/jobs/{prev.id}/resume"
-        try:
-            with patch("media_preview_generator.web.routes.job_runner._start_job_async"):
-                resp = client.post(url, headers=_api_headers())
-            assert resp.status_code == 200
-            assert sm.processing_paused is (resume_via == "preview_job_resume")
-            assert jm.is_pause_requested(prev.id) is (resume_via == "global_resume")
-            assert jm.is_pause_requested(ic.id) is True
-            assert jm.get_job(ic.id).paused is True
-        finally:
-            sm.processing_paused = False
+        with patch("media_preview_generator.web.routes.job_runner._start_job_async"):
+            resp = client.post(url, headers=_api_headers())
+        assert resp.status_code == 200
+        assert sm.processing_paused is (resume_via == "preview_job_resume")
+        assert jm.is_pause_requested(prev.id) is (resume_via == "global_resume")
+        assert jm.is_pause_requested(ic.id) is True
+        assert jm.get_job(ic.id).paused is True
 
     def test_resume_intro_credits_job_while_global_pause_reports_processing_paused(self, client):
         from media_preview_generator.web.jobs import get_job_manager
@@ -1388,17 +1371,14 @@ class TestJobsAPI:
         jm.start_job(ic.id)
         assert jm.request_pause(ic.id)
         sm.processing_paused = True
-        try:
-            resp = client.post(f"/api/jobs/{ic.id}/resume", headers=_api_headers())
-            assert resp.status_code == 200
-            body = resp.get_json()
-            assert body["id"] == ic.id and body["kind"] == "intro_credits"
-            assert body["paused"] is False
-            assert body["processing_paused"] is True
-            assert sm.processing_paused is True
-            assert jm.is_pause_requested(ic.id) is False
-        finally:
-            sm.processing_paused = False
+        resp = client.post(f"/api/jobs/{ic.id}/resume", headers=_api_headers())
+        assert resp.status_code == 200
+        body = resp.get_json()
+        assert body["id"] == ic.id and body["kind"] == "intro_credits"
+        assert body["paused"] is False
+        assert body["processing_paused"] is True
+        assert sm.processing_paused is True
+        assert jm.is_pause_requested(ic.id) is False
 
     def test_processing_state_get(self, client):
         """GET /api/processing/state returns global pause state.
@@ -1416,12 +1396,9 @@ class TestJobsAPI:
         assert resp.get_json()["paused"] is False
 
         sm.processing_paused = True
-        try:
-            resp2 = client.get("/api/processing/state", headers=_api_headers())
-            assert resp2.status_code == 200
-            assert resp2.get_json()["paused"] is True
-        finally:
-            sm.processing_paused = False
+        resp2 = client.get("/api/processing/state", headers=_api_headers())
+        assert resp2.status_code == 200
+        assert resp2.get_json()["paused"] is True
 
     def test_processing_pause_resume(self, client):
         """POST /api/processing/pause and resume set and return global state."""
@@ -1444,23 +1421,18 @@ class TestJobsAPI:
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().processing_paused = True
-        try:
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-            assert create_resp.status_code == 201
-            job_id = create_resp.get_json()["id"]
-            job_resp = client.get(f"/api/jobs/{job_id}", headers=_api_headers())
-            assert job_resp.status_code == 200
-            assert job_resp.get_json()["status"] == "pending"
-        finally:
-            get_settings_manager().processing_paused = False
+        create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
+        assert create_resp.status_code == 201
+        job_id = create_resp.get_json()["id"]
+        job_resp = client.get(f"/api/jobs/{job_id}", headers=_api_headers())
+        assert job_resp.status_code == 200
+        assert job_resp.get_json()["status"] == "pending"
 
-    def test_scale_workers_add_remove(self, client):
-        from media_preview_generator.web.jobs import get_job_manager
+    def test_scale_workers_add_remove(self, client, make_job):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         group = _save_test_worker_group()
-        job = get_job_manager().create_job(library_name="x")
-        get_job_manager().start_job(job.id)
+        job = make_job(started=True, library_name="x")
         with patch("media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings") as reconcile:
             reconcile.return_value = None
             for action, expected in (("add", 3), ("remove", 1)):
@@ -1475,14 +1447,12 @@ class TestJobsAPI:
             assert reconcile.call_count == 2
             assert all(call.args == (get_settings_manager(),) for call in reconcile.call_args_list)
 
-    def test_scale_workers_remove_busy_workers_returns_scheduled_removal(self, client):
+    def test_scale_workers_remove_busy_workers_returns_scheduled_removal(self, client, make_job):
         """The route reports newly draining slots while saving the reduced group."""
-        from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         group = _save_test_worker_group(resource="gpu", count=2)
-        job = get_job_manager().create_job(library_name="x")
-        get_job_manager().start_job(job.id)
+        job = make_job(started=True, library_name="x")
         pool = MagicMock()
         pool.member_snapshots.side_effect = [
             [{"group_id": group["id"], "member_id": "m1", "finishing": 0}],
@@ -1503,14 +1473,12 @@ class TestJobsAPI:
         assert get_settings_manager().worker_groups[0]["enabled"] is False
         assert get_settings_manager().worker_groups[0]["members"][0]["count"] == 2
 
-    def test_scale_workers_remove_returns_unavailable_when_fewer_workers_exist(self, client):
+    def test_scale_workers_remove_returns_unavailable_when_fewer_workers_exist(self, client, make_job):
         """Asking to remove more workers than the group has removes what is there and reports the rest."""
-        from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         _save_test_worker_group(count=1)
-        job = get_job_manager().create_job()
-        get_job_manager().start_job(job.id)
+        job = make_job(started=True, library_name="x")
 
         resp = client.post(
             f"/api/jobs/{job.id}/workers/remove",
@@ -3008,18 +2976,14 @@ class TestPathValidation:
         )
         assert resp.status_code == 401
 
-    def test_validate_paths_path_mappings_new_format_local_not_found(self, client, tmp_path, monkeypatch):
+    def test_validate_paths_path_mappings_new_format_local_not_found(self, client, plex_root):
         """New-format path_mappings: invalid local_prefix returns validation error."""
-        (tmp_path / "Media" / "localhost").mkdir(parents=True)
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT",
-            str(tmp_path),
-        )
+        (plex_root / "Media" / "localhost").mkdir(parents=True)
         resp = client.post(
             "/api/setup/validate-paths",
             headers=_api_headers(),
             json={
-                "plex_config_folder": str(tmp_path),
+                "plex_config_folder": str(plex_root),
                 "path_mappings": [
                     {
                         "plex_prefix": "/plex",
@@ -3044,18 +3008,14 @@ class TestPathValidation:
         # actionable in the UI.
         assert "/nonexistent_xyz_path_123" in joined, joined
 
-    def test_validate_paths_path_mappings_null_byte_in_local(self, client, tmp_path, monkeypatch):
+    def test_validate_paths_path_mappings_null_byte_in_local(self, client, plex_root):
         """path_mappings row with null byte in local_prefix returns invalid path error."""
-        (tmp_path / "Media" / "localhost").mkdir(parents=True)
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT",
-            str(tmp_path),
-        )
+        (plex_root / "Media" / "localhost").mkdir(parents=True)
         resp = client.post(
             "/api/setup/validate-paths",
             headers=_api_headers(),
             json={
-                "plex_config_folder": str(tmp_path),
+                "plex_config_folder": str(plex_root),
                 "path_mappings": [
                     {
                         "plex_prefix": "/p",
@@ -3070,18 +3030,14 @@ class TestPathValidation:
         assert data["valid"] is False
         assert any("invalid path" in e for e in data["errors"])
 
-    def test_validate_paths_legacy_plex_only_returns_error(self, client, tmp_path, monkeypatch):
+    def test_validate_paths_legacy_plex_only_returns_error(self, client, plex_root):
         """Legacy: only plex_videos_path_mapping set returns Local Media Path required."""
-        (tmp_path / "Media" / "localhost").mkdir(parents=True)
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT",
-            str(tmp_path),
-        )
+        (plex_root / "Media" / "localhost").mkdir(parents=True)
         resp = client.post(
             "/api/setup/validate-paths",
             headers=_api_headers(),
             json={
-                "plex_config_folder": str(tmp_path),
+                "plex_config_folder": str(plex_root),
                 "plex_videos_path_mapping": "/plex",
                 "plex_local_videos_path_mapping": "",
             },
@@ -3091,18 +3047,14 @@ class TestPathValidation:
         assert data["valid"] is False
         assert any("Local Media Path is required" in e for e in data["errors"])
 
-    def test_validate_paths_legacy_local_only_returns_error(self, client, tmp_path, monkeypatch):
+    def test_validate_paths_legacy_local_only_returns_error(self, client, plex_root):
         """Legacy: only plex_local_videos_path_mapping set returns Plex Media Path required."""
-        (tmp_path / "Media" / "localhost").mkdir(parents=True)
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT",
-            str(tmp_path),
-        )
+        (plex_root / "Media" / "localhost").mkdir(parents=True)
         resp = client.post(
             "/api/setup/validate-paths",
             headers=_api_headers(),
             json={
-                "plex_config_folder": str(tmp_path),
+                "plex_config_folder": str(plex_root),
                 "plex_videos_path_mapping": "",
                 "plex_local_videos_path_mapping": "/local",
             },
@@ -3111,6 +3063,122 @@ class TestPathValidation:
         data = resp.get_json()
         assert data["valid"] is False
         assert any("Plex Media Path is required" in e for e in data["errors"])
+
+    def test_validate_paths_valid_structure(self, client, plex_root):
+        """Valid Plex directory structure succeeds."""
+        media_dir = plex_root / "Media" / "localhost"
+        media_dir.mkdir(parents=True)
+        for h in "0123456789abcdef":
+            (media_dir / h).mkdir()
+        resp = client.post(
+            "/api/setup/validate-paths",
+            headers=_api_headers(),
+            json={"plex_config_folder": str(plex_root)},
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["valid"] is True
+        assert any("valid structure" in i for i in data["info"])
+        assert any("No path mapping" in i for i in data["info"])
+
+    def test_validate_paths_missing_media_subfolder(self, client, plex_root):
+        """Plex directory missing Media subfolder."""
+        resp = client.post(
+            "/api/setup/validate-paths",
+            headers=_api_headers(),
+            json={"plex_config_folder": str(plex_root)},
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["valid"] is False
+        # Pin the exact production string — substring "Media" was so loose
+        # that any unrelated error mentioning "Media" passed.
+        assert any("no Media folder inside it" in e for e in data["errors"]), data["errors"]
+
+    def test_validate_paths_missing_localhost(self, client, plex_root):
+        """Plex directory has Media but missing localhost subfolder."""
+        (plex_root / "Media").mkdir()
+        resp = client.post(
+            "/api/setup/validate-paths",
+            headers=_api_headers(),
+            json={"plex_config_folder": str(plex_root)},
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["valid"] is False
+        # Pin the exact production string — same critique as above.
+        assert any("no Media/localhost folder inside it" in e for e in data["errors"]), data["errors"]
+
+    def test_validate_paths_incomplete_structure_warns(self, client, plex_root):
+        """Plex directory with few hash dirs warns."""
+        media_dir = plex_root / "Media" / "localhost"
+        media_dir.mkdir(parents=True)
+        (media_dir / "a").mkdir()
+        resp = client.post(
+            "/api/setup/validate-paths",
+            headers=_api_headers(),
+            json={"plex_config_folder": str(plex_root)},
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert any("incomplete" in w for w in data["warnings"])
+
+    def test_validate_paths_traversal_rejected(self, client, plex_root):
+        """Path traversal attempt is rejected with a meaningful error.
+
+        Security-relevant — bare ``valid is False`` was bug-blind: would
+        pass even if the route silently echoed the attacker-supplied
+        traversal path back into the response. Pin both the rejection
+        reason AND that the raw traversal token is not echoed verbatim.
+        """
+        (plex_root / "Media" / "localhost").mkdir(parents=True)
+        traversal_input = str(plex_root / ".." / ".." / "etc")
+        resp = client.post(
+            "/api/setup/validate-paths",
+            headers=_api_headers(),
+            json={"plex_config_folder": traversal_input},
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["valid"] is False
+        # The error must explain WHY (path is outside the allowed root) so
+        # users can fix it — and so a regression that flips to a different
+        # validation path (e.g. "Folder not found") is caught.
+        joined_errors = " ".join(data["errors"])
+        assert "must be inside" in joined_errors, joined_errors
+        # Defence-in-depth: the raw "..//..//etc" token from the user
+        # input should NOT round-trip into the response body — that
+        # would let an attacker plant arbitrary text in a UI surface.
+        assert "/../../etc" not in joined_errors, joined_errors
+
+    def test_validate_paths_legacy_null_byte_in_local_media(self, client, plex_root):
+        """Legacy local_media_path with null byte is rejected via the path_mappings branch."""
+        (plex_root / "Media" / "localhost").mkdir(parents=True)
+        resp = client.post(
+            "/api/setup/validate-paths",
+            headers=_api_headers(),
+            json={
+                "plex_config_folder": str(plex_root),
+                "plex_videos_path_mapping": "/plex",
+                "plex_local_videos_path_mapping": "/local\x00evil",
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["valid"] is False
+        assert any("invalid path" in e for e in data["errors"])
+
+    def test_validate_paths_plex_data_path_null_byte_rejected(self, client, plex_root):
+        """Null byte in plex_config_folder is rejected."""
+        resp = client.post(
+            "/api/setup/validate-paths",
+            headers=_api_headers(),
+            json={"plex_config_folder": "/plex\x00evil"},
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["valid"] is False
+        assert any("Invalid Plex config folder" in e for e in data["errors"])
 
 
 # ---------------------------------------------------------------------------
@@ -3523,7 +3591,7 @@ class TestReprocessJob:
             "path_count": 2,
         }
 
-    def test_reprocess_while_paused_resumes_and_drains_pending(self, client):
+    def test_reprocess_while_paused_resumes_and_drains_pending(self, client, make_job):
         """Reprocess clears the global pause (user's intent to run). Since pause
         now survives restarts, clearing it must drain the whole PENDING backlog
         (boot-revived jobs), not only the reprocessed one — so reprocess routes
@@ -3531,24 +3599,19 @@ class TestReprocessJob:
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={"library_name": "Movies"})
-        job_id = create_resp.get_json()["id"]
+        job_id = make_job(library_name="Movies").id
         jm = get_job_manager()
         jm.complete_job(job_id)
 
         sm = get_settings_manager()
         sm.processing_paused = True
-        try:
-            with patch("media_preview_generator.web.routes.job_runner.resume_running_and_drain_pending") as mock_drain:
-                resp = client.post(f"/api/jobs/{job_id}/reprocess", headers=_api_headers())
-            assert resp.status_code == 201
-            assert sm.processing_paused is False, "reprocess clears the global pause"
-            mock_drain.assert_called_once_with()
-        finally:
-            sm.processing_paused = False
+        with patch("media_preview_generator.web.routes.job_runner.resume_running_and_drain_pending") as mock_drain:
+            resp = client.post(f"/api/jobs/{job_id}/reprocess", headers=_api_headers())
+        assert resp.status_code == 201
+        assert sm.processing_paused is False, "reprocess clears the global pause"
+        mock_drain.assert_called_once_with()
 
-    def test_reprocess_of_chain_head_completes_normally(self, client):
+    def test_reprocess_of_chain_head_completes_normally(self, client, make_job):
         """Regression for issue #242: reprocess of a chain head must not hang.
 
         Reproduces the production symptom exactly: a chain-completed job
@@ -3559,13 +3622,7 @@ class TestReprocessJob:
         """
         from media_preview_generator.web.jobs import JobStatus, get_job_manager
 
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post(
-                "/api/jobs",
-                headers=_api_headers(),
-                json={"library_name": "The Neighborhood", "config": {}},
-            )
-        old_id = create_resp.get_json()["id"]
+        old_id = make_job(library_name="The Neighborhood").id
 
         jm = get_job_manager()
         # Land the old job in the post-chain-exhaustion state through
@@ -3640,15 +3697,8 @@ class TestReprocessJob:
         resp = client.post("/api/jobs/nonexistent/reprocess", headers=_api_headers())
         assert resp.status_code == 404
 
-    def test_reprocess_running_job_rejected(self, client):
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-        job_id = create_resp.get_json()["id"]
-
-        from media_preview_generator.web.jobs import get_job_manager
-
-        jm = get_job_manager()
-        jm.start_job(job_id)
+    def test_reprocess_running_job_rejected(self, client, make_job):
+        job_id = make_job(started=True).id
 
         resp = client.post(f"/api/jobs/{job_id}/reprocess", headers=_api_headers())
         assert resp.status_code == 409
@@ -3664,15 +3714,8 @@ class TestReprocessJob:
 class TestWorkerScalingValidation:
     """Test worker scaling edge cases and validation."""
 
-    def test_add_workers_zero_count_rejected(self, client):
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-        job_id = create_resp.get_json()["id"]
-
-        from media_preview_generator.web.jobs import get_job_manager
-
-        jm = get_job_manager()
-        jm.start_job(job_id)
+    def test_add_workers_zero_count_rejected(self, client, make_job):
+        job_id = make_job(started=True).id
 
         resp = client.post(
             f"/api/jobs/{job_id}/workers/add",
@@ -3683,15 +3726,8 @@ class TestWorkerScalingValidation:
         # Pin reason — bare 400 collides with the worker_type / shape paths.
         assert "count must be greater than 0" in resp.get_json()["error"]
 
-    def test_add_workers_invalid_type_rejected(self, client):
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-        job_id = create_resp.get_json()["id"]
-
-        from media_preview_generator.web.jobs import get_job_manager
-
-        jm = get_job_manager()
-        jm.start_job(job_id)
+    def test_add_workers_invalid_type_rejected(self, client, make_job):
+        job_id = make_job(started=True).id
 
         resp = client.post(
             f"/api/jobs/{job_id}/workers/add",
@@ -3701,15 +3737,8 @@ class TestWorkerScalingValidation:
         assert resp.status_code == 400
         assert "Invalid worker_type" in resp.get_json()["error"]
 
-    def test_add_workers_no_pool_updates_saved_group(self, client):
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-        job_id = create_resp.get_json()["id"]
-
-        from media_preview_generator.web.jobs import get_job_manager
-
-        jm = get_job_manager()
-        jm.start_job(job_id)
+    def test_add_workers_no_pool_updates_saved_group(self, client, make_job):
+        job_id = make_job(started=True).id
 
         resp = client.post(
             f"/api/jobs/{job_id}/workers/add",
@@ -3723,15 +3752,8 @@ class TestWorkerScalingValidation:
         assert group["enabled"] is True
         assert group["members"][0]["count"] == 2
 
-    def test_remove_workers_zero_count_rejected(self, client):
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-        job_id = create_resp.get_json()["id"]
-
-        from media_preview_generator.web.jobs import get_job_manager
-
-        jm = get_job_manager()
-        jm.start_job(job_id)
+    def test_remove_workers_zero_count_rejected(self, client, make_job):
+        job_id = make_job(started=True).id
 
         resp = client.post(
             f"/api/jobs/{job_id}/workers/remove",
@@ -3742,17 +3764,6 @@ class TestWorkerScalingValidation:
         assert "count must be greater than 0" in resp.get_json()["error"]
 
     def test_global_add_workers_invalid_type(self, client):
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-        job_id = create_resp.get_json()["id"]
-
-        from media_preview_generator.web.jobs import get_job_manager
-
-        jm = get_job_manager()
-        jm.start_job(job_id)
-        pool = MagicMock()
-        jm.set_active_worker_pool(job_id, pool)
-
         resp = client.post(
             "/api/workers/add",
             headers=_api_headers(),
@@ -3762,15 +3773,6 @@ class TestWorkerScalingValidation:
         assert "Invalid worker_type" in resp.get_json()["error"]
 
     def test_global_remove_workers_zero_count(self, client):
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-        job_id = create_resp.get_json()["id"]
-
-        from media_preview_generator.web.jobs import get_job_manager
-
-        jm = get_job_manager()
-        jm.start_job(job_id)
-
         resp = client.post(
             "/api/workers/remove",
             headers=_api_headers(),
@@ -3779,21 +3781,18 @@ class TestWorkerScalingValidation:
         assert resp.status_code == 400
         assert "count must be greater than 0" in resp.get_json()["error"]
 
-    def test_add_workers_non_numeric_count_returns_400(self, client):
+    def test_add_workers_non_numeric_count_returns_400(self, client, make_job):
         """Non-numeric count must be rejected with 400, not crash with 500.
 
         Previously the route did `int(data.get("count", 1))` which raises
         ValueError for any non-numeric string and bubbled up as a generic
         500 — opaque error for a malformed UI POST.
         """
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-        job_id = create_resp.get_json()["id"]
+        job_id = make_job(started=True).id
 
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
-        jm.start_job(job_id)
         jm.set_active_worker_pool(job_id, MagicMock())
 
         resp = client.post(
@@ -3803,159 +3802,6 @@ class TestWorkerScalingValidation:
         )
         assert resp.status_code == 400, resp.get_data(as_text=True)
         assert "integer" in resp.get_json()["error"].lower()
-
-
-# ---------------------------------------------------------------------------
-# Validate Paths - Additional Branches
-# ---------------------------------------------------------------------------
-
-
-class TestValidatePathsBranches:
-    """Test additional validate_paths branches."""
-
-    def test_validate_paths_valid_structure(self, client, tmp_path, monkeypatch):
-        """Valid Plex directory structure succeeds."""
-        media_dir = tmp_path / "Media" / "localhost"
-        media_dir.mkdir(parents=True)
-        for h in "0123456789abcdef":
-            (media_dir / h).mkdir()
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT",
-            str(tmp_path),
-        )
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={"plex_config_folder": str(tmp_path)},
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is True
-        assert any("valid structure" in i for i in data["info"])
-        assert any("No path mapping" in i for i in data["info"])
-
-    def test_validate_paths_missing_media_subfolder(self, client, tmp_path, monkeypatch):
-        """Plex directory missing Media subfolder."""
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT",
-            str(tmp_path),
-        )
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={"plex_config_folder": str(tmp_path)},
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is False
-        # Pin the exact production string — substring "Media" was so loose
-        # that any unrelated error mentioning "Media" passed.
-        assert any("no Media folder inside it" in e for e in data["errors"]), data["errors"]
-
-    def test_validate_paths_missing_localhost(self, client, tmp_path, monkeypatch):
-        """Plex directory has Media but missing localhost subfolder."""
-        (tmp_path / "Media").mkdir()
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT",
-            str(tmp_path),
-        )
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={"plex_config_folder": str(tmp_path)},
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is False
-        # Pin the exact production string — same critique as above.
-        assert any("no Media/localhost folder inside it" in e for e in data["errors"]), data["errors"]
-
-    def test_validate_paths_incomplete_structure_warns(self, client, tmp_path, monkeypatch):
-        """Plex directory with few hash dirs warns."""
-        media_dir = tmp_path / "Media" / "localhost"
-        media_dir.mkdir(parents=True)
-        (media_dir / "a").mkdir()
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT",
-            str(tmp_path),
-        )
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={"plex_config_folder": str(tmp_path)},
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert any("incomplete" in w for w in data["warnings"])
-
-    def test_validate_paths_traversal_rejected(self, client, tmp_path, monkeypatch):
-        """Path traversal attempt is rejected with a meaningful error.
-
-        Security-relevant — bare ``valid is False`` was bug-blind: would
-        pass even if the route silently echoed the attacker-supplied
-        traversal path back into the response. Pin both the rejection
-        reason AND that the raw traversal token is not echoed verbatim.
-        """
-        (tmp_path / "Media" / "localhost").mkdir(parents=True)
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT",
-            str(tmp_path),
-        )
-        traversal_input = str(tmp_path / ".." / ".." / "etc")
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={"plex_config_folder": traversal_input},
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is False
-        # The error must explain WHY (path is outside the allowed root) so
-        # users can fix it — and so a regression that flips to a different
-        # validation path (e.g. "Folder not found") is caught.
-        joined_errors = " ".join(data["errors"])
-        assert "must be inside" in joined_errors, joined_errors
-        # Defence-in-depth: the raw "..//..//etc" token from the user
-        # input should NOT round-trip into the response body — that
-        # would let an attacker plant arbitrary text in a UI surface.
-        assert "/../../etc" not in joined_errors, joined_errors
-
-    def test_validate_paths_legacy_null_byte_in_local_media(self, client, tmp_path, monkeypatch):
-        """Legacy local_media_path with null byte is rejected via the path_mappings branch."""
-        (tmp_path / "Media" / "localhost").mkdir(parents=True)
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT",
-            str(tmp_path),
-        )
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={
-                "plex_config_folder": str(tmp_path),
-                "plex_videos_path_mapping": "/plex",
-                "plex_local_videos_path_mapping": "/local\x00evil",
-            },
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is False
-        assert any("invalid path" in e for e in data["errors"])
-
-    def test_validate_paths_plex_data_path_null_byte_rejected(self, client, tmp_path, monkeypatch):
-        """Null byte in plex_config_folder is rejected."""
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT",
-            str(tmp_path),
-        )
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={"plex_config_folder": "/plex\x00evil"},
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is False
-        assert any("Invalid Plex config folder" in e for e in data["errors"])
 
 
 # ---------------------------------------------------------------------------
