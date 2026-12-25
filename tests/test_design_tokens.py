@@ -306,6 +306,19 @@ class TestPageShell:
     def test_the_pages_on_the_shell_are_found(self) -> None:
         assert {"index.html", "settings.html", "setup.html"} <= set(SHELL_PAGES)
 
+    def test_no_page_stylesheet_resizes_the_shared_page_title(self) -> None:
+        # A page's own size is more specific than the shared phone size, so its title would not shrink on a phone.
+        offenders = [
+            f"{path.relative_to(CSS)}: {selector.strip()}"
+            for path in CSS.rglob("*.css")
+            if path.name != "style.css"
+            for selector, body in re.findall(
+                r"([^{}\n]*\.page-header[^{}]*(?:\.page-title|h1))\s*\{([^}]*)\}", path.read_text()
+            )
+            if "font-size" in body
+        ]
+        assert not offenders, offenders
+
     @pytest.mark.parametrize("template", SHELL_PAGES)
     def test_page_template_adds_no_container_of_its_own_when_it_extends_the_shell(self, template: str) -> None:
         source = (WEB / "templates" / template).read_text()

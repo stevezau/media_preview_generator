@@ -1,6 +1,5 @@
 /* Nodes page: the node list, the Add node dialog and the node dialog. Tokens (--ok, --bad, --warn, --inset, --line,
  * --accent ...) live in style.css; the dialog frame, fields and Setup Health buckets come from server_modal.css. */
-.nodes-page .page-header .page-title { font-size: 24px; font-weight: 700; }
 .nodes-page .page-header .page-subtitle { color: var(--muted); }
 .nodes-page .page-header .btn-primary { font-weight: 600; }
 
