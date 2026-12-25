@@ -100,7 +100,7 @@ def _marked(store: MarkerStore, paths) -> list[bool]:
 def _ctx(store, configs) -> PipelineContext:
     return PipelineContext(
         registry=FakeRegistry({"plex-1": configs[0]}),
-        config=MagicMock(),
+        config=SimpleNamespace(server_id_filter=None, ffmpeg_path="ffmpeg"),
         settings=load_global(validate_global({"sources": [{"id": "theintrodb", "enabled": True}]}, None)[0]),
         store=store,
         priority=lambda: 2,

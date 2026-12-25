@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 from datetime import UTC, datetime
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.decide import FileLimits
@@ -112,7 +113,7 @@ def _ctx(
     settings = load_global(validate_global(raw, None)[0])
     return PipelineContext(
         registry=registry,
-        config=MagicMock(),
+        config=SimpleNamespace(server_id_filter=None, ffmpeg_path="ffmpeg"),
         settings=settings,
         store=store,
         priority=lambda: 2,

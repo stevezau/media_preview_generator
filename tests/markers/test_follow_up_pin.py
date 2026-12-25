@@ -83,9 +83,9 @@ class TestPipelinePublishesWhereTheJobIsPinned:
         assert not any(pub.write.called for pub in publishers.values())
         probe.assert_not_called()
 
-    @pytest.mark.parametrize("config", [None, MagicMock(), SimpleNamespace(server_id_filter="")])
+    @pytest.mark.parametrize("config", [None, SimpleNamespace(server_id_filter="")])
     def test_no_usable_pin_publishes_to_every_owner(self, store, media, config):
-        # publish_now passes no Config, and most tests pass a MagicMock: neither is a pin.
+        # publish_now passes no Config.
         ctx = _ctx(store, _registry(media, *self.SERVERS))
         ctx.config = config
         out, _ = _run(ctx, media, self._publishers(), probe=_probe(CHAPTERS_BOTH))
