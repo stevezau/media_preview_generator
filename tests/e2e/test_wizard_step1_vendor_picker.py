@@ -113,10 +113,12 @@ class TestSkipSetup:
 
         # Skip uses appConfirm (Bootstrap modal), not window.confirm. Click
         # the modal's OK button to actually fire the POST.
+        wizard_page.evaluate("sessionStorage.setItem('setupPlexToken', 'plex-token')")
         wizard_page.locator("#skipSetupBtn").click()
         accept_app_confirm(wizard_page)
         wizard_page.wait_for_url("**/servers", timeout=5000)
         assert called, "POST /api/setup/skip was never called"
+        assert wizard_page.evaluate("sessionStorage.getItem('setupPlexToken')") is None
 
 
 @pytest.mark.e2e
