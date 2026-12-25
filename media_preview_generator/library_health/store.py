@@ -12,7 +12,7 @@ from contextlib import contextmanager
 
 from loguru import logger
 
-from ..sqlite_maintenance import ensure_incremental_autovacuum, reclaim_space
+from ..sqlite_maintenance import ensure_incremental_autovacuum, reclaim_space, set_aside_if_corrupt
 from .markers_db import path_key
 from .models import Feature, ServerResult, TodoFile, known_value
 
@@ -63,6 +63,7 @@ class HealthStore:
     def __init__(self, db_path: str) -> None:
         """Open (creating if needed) the database at ``db_path``."""
         self._lock = threading.Lock()
+        set_aside_if_corrupt(db_path, "Library Health DB")
         self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=10)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.create_function("fold", 1, _fold, deterministic=True)

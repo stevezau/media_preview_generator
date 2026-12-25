@@ -312,3 +312,14 @@ def test_a_failure_of_a_feature_this_version_doesnt_have_is_left_out(store):
         store._conn.execute("INSERT INTO permanent_failures VALUES ('future', '/b', 1, 2, 'x', 1.0)")
 
     assert store.failures() == {(Feature.PREVIEWS, "/a"): (1, 2)}
+
+
+def test_a_damaged_database_file_is_replaced_by_a_new_store(tmp_path):
+    db = tmp_path / "library_health.db"
+    db.write_bytes(b"this is not a database, " * 200)
+
+    store = HealthStore(str(db))
+    store.replace_server(_result())
+
+    assert [server.server_id for server in store.load()] == ["s1"]
+    assert [path.name for path in tmp_path.glob("library_health.db.corrupt-*")] != []

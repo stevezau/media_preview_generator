@@ -28,6 +28,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
 from ..quiet_hours import DAYS
+from ..sqlite_maintenance import set_aside_if_corrupt
 from .builtin_jobs import CHECK_SERVERS_ID, LIBRARY_HEALTH_ID, load_builtin_jobs, parse_time
 
 
@@ -1282,7 +1283,8 @@ class ScheduleManager:
         # Ensure config directory exists
         os.makedirs(config_dir, exist_ok=True)
 
-        # Initialize scheduler with SQLite job store
+        # Initialize scheduler with SQLite job store. It only holds what schedules.json can register again.
+        set_aside_if_corrupt(self.db_path, "Scheduler DB")
         jobstores = {"default": SQLAlchemyJobStore(url=f"sqlite:///{self.db_path}")}
 
         self.scheduler = BackgroundScheduler(
