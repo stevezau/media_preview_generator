@@ -1881,6 +1881,20 @@ class TestNoThreadToBeHad:
             )
         assert started[0].returncode == -signal.SIGKILL and started[0].stdout.closed
 
+    def test_no_temporary_file_is_not_the_files_failure(self, monkeypatch):
+        def refuse(*args, **kwargs):
+            raise OSError(24, "Too many open files")
+
+        monkeypatch.setattr(frames.tempfile, "TemporaryFile", refuse)
+        with pytest.raises(frames.ReadStalledError, match="temporary file to decode Movie.mkv.*Too many open files"):
+            frames.run_decode(
+                fake_ffmpeg([10], ["1"]),
+                hw_active=False,
+                pts_offset_s=0.0,
+                detect_boxes=_detector([]),
+                name="Movie.mkv",
+            )
+
     def test_no_watcher_thread_still_decodes_and_says_so(self, monkeypatch, loguru_caplog):
         self._refuse(monkeypatch, "credits-cancel")
         rows = frames.run_decode(

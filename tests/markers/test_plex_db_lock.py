@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.markers.publishers import plex_db
+from media_preview_generator.markers.publishers import base, plex_db
 from media_preview_generator.markers.publishers.base import (
     Capability,
     CapabilityReport,
@@ -315,3 +315,16 @@ class TestSchemaCheckForReads:
             with pytest.raises(PublishError):
                 db._check_schema_for_read(MagicMock())
         assert len(calls) == 2
+
+
+def test_a_broken_cancel_check_reads_as_not_cancelled_and_says_why_once(monkeypatch, loguru_caplog):
+    loguru_caplog.set_level("DEBUG")
+    monkeypatch.setattr(base, "_cancel_check_failure_logged", False)
+
+    def broken() -> bool:
+        raise RuntimeError("job store is gone")
+
+    with cancellable_waits(broken):
+        assert base.wait_cancelled() is False
+        assert base.wait_cancelled() is False
+    assert loguru_caplog.text.count("job store is gone") == 1

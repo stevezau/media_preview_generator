@@ -164,8 +164,11 @@ def muxer_state(ffmpeg: str) -> ChromaprintState:
             return cached
         try:
             proc = subprocess.run([ffmpeg, "-hide_banner", "-muxers"], capture_output=True, text=True, timeout=20)
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            logger.debug("Couldn't list the muxers of {}: {}", ffmpeg, exc)
             proc = None
+        if proc is not None and proc.returncode != 0:
+            logger.debug("Couldn't list the muxers of {}: it exited with code {}", ffmpeg, proc.returncode)
         if proc is None or proc.returncode != 0:
             _chromaprint_answers[ffmpeg] = (ChromaprintState.UNKNOWN, _monotonic() + CHROMAPRINT_RETRY_S)
             return ChromaprintState.UNKNOWN
