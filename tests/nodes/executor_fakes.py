@@ -9,6 +9,7 @@ from typing import Any
 
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.client import UNREACHABLE_TIMEOUT, NodeUnreachableError
+from media_preview_generator.nodes.executor import Placement, placed_on
 from media_preview_generator.nodes.protocol import OpError, PathMapping
 from media_preview_generator.nodes.registry import NodeRegistry, NodeView
 
@@ -212,3 +213,25 @@ def write_file(path: str, data: bytes = b"x") -> str:
     with open(path, "wb") as fh:
         fh.write(data)
     return path
+
+
+def media_file(tmp_path) -> str:
+    """A small stand-in for an episode under the test's ``tmp_path``."""
+    return write_file(str(tmp_path / "data" / "Show" / "S01E01.mkv"), b"0123456789")
+
+
+def on_node():
+    """Run the block's remote ops on the fake node."""
+    return placed_on(Placement(NODE_ID, NODE_NAME))
+
+
+class PreviewConfigStub:
+    """The settings ``remote_ops.generate_images`` reads."""
+
+    plex_bif_frame_interval = 5
+    tonemap_algorithm = "hable"
+    thumbnail_quality = 4
+    ffmpeg_threads = 2
+    log_level = "INFO"
+    server_display_name = "Plex A"
+    ffmpeg_path = "/usr/bin/ffmpeg"

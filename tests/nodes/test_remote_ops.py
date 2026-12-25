@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess
+from dataclasses import fields
 
 import numpy as np
 import pytest
@@ -20,7 +21,6 @@ from media_preview_generator.loudness import analyze
 from media_preview_generator.markers.audio import end_picture, fingerprint, title_text
 from media_preview_generator.markers.credits import detector, frames, textdet_helper
 from media_preview_generator.nodes import executor, protocol, remote_ops
-from media_preview_generator.nodes.executor import Placement, placed_on
 from media_preview_generator.nodes.registry import set_registry
 from media_preview_generator.nodes.server import ops
 from media_preview_generator.processing import generator
@@ -35,7 +35,15 @@ from media_preview_generator.processing.generator import (
 )
 from media_preview_generator.voice import analyze as voice_analyze
 
-from .executor_fakes import NODE_ID, LoopbackClient, identity_registry, write_file
+from .executor_fakes import (
+    NODE_ID,
+    LoopbackClient,
+    PreviewConfigStub,
+    identity_registry,
+    media_file,
+    on_node,
+    write_file,
+)
 
 FFMPEG = "/usr/bin/ffmpeg"
 GPU = ("NVIDIA", "cuda:0")
@@ -56,7 +64,7 @@ def _fast(monkeypatch, tmp_path):
 
 @pytest.fixture
 def media(tmp_path):
-    return write_file(str(tmp_path / "data" / "Show" / "S01E01.mkv"), b"0123456789")
+    return media_file(tmp_path)
 
 
 def _node(gpu=None):
@@ -66,18 +74,82 @@ def _node(gpu=None):
     return client, registry
 
 
-def _on_node():
-    return placed_on(Placement(NODE_ID, "NAS"))
+def _empty_points() -> str:
+    return protocol.encode_array(np.zeros(1), "uint32")
 
 
-class _Config:
-    plex_bif_frame_interval = 5
-    tonemap_algorithm = "hable"
-    thumbnail_quality = 4
-    ffmpeg_threads = 2
-    log_level = "INFO"
-    server_display_name = "Plex A"
-    ffmpeg_path = FFMPEG
+# Every public operation: how it is called, and the smallest answer of a node it reads.
+_OPERATIONS = {
+    "generate_images": (
+        lambda media, out, **checks: remote_ops.generate_images(media, out, None, None, PreviewConfigStub(), **checks),
+        lambda: {"generate_images": [True, 0, False, 0.0, "", None], "slow_path": False},
+    ),
+    "loudness_run": (
+        lambda media, out, **checks: remote_ops.loudness_run("ffmpeg", media, 1, duration_ms=1000, **checks),
+        lambda: {"fields": {}},
+    ),
+    "loudness_run_many": (
+        lambda media, out, **checks: remote_ops.loudness_run_many("ffmpeg", media, [(1, "aac", 1000)], **checks),
+        lambda: {"results": []},
+    ),
+    "voice_run": (
+        lambda media, out, **checks: remote_ops.voice_run("ffmpeg", media, 1, 1, **checks),
+        lambda: {"bits": "1"},
+    ),
+    "compute_fingerprint": (
+        lambda media, out, **checks: remote_ops.compute_fingerprint(media, 1000, ffmpeg="ffmpeg", **checks),
+        lambda: {"points": _empty_points()},
+    ),
+    "decode_frames": (
+        lambda media, out, **checks: remote_ops.decode_frames(
+            media,
+            0.0,
+            1.0,
+            ffmpeg="ffmpeg",
+            gpu=None,
+            gpu_device_path=None,
+            container_start_s=0.0,
+            download_format=None,
+            **checks,
+        ),
+        lambda: {"frames": []},
+    ),
+    "read_opening": (
+        lambda media, out, **checks: remote_ops.read_opening(
+            media, 1.0, gpu=None, gpu_device_path=None, gpu_worker=False, **checks
+        ),
+        lambda: {"words": []},
+    ),
+    "find_credits": (
+        lambda media, out, **checks: remote_ops.find_credits(
+            media, duration_ms=1000, is_episode=False, ffmpeg="ffmpeg", gpu=None, gpu_device_path=None, **checks
+        ),
+        lambda: {"result": {}},
+    ),
+}
+
+
+@pytest.mark.parametrize("operation", _OPERATIONS)
+def test_cancel_and_pause_reach_the_node_task(media, tmp_path, monkeypatch, operation):
+    call, answer = _OPERATIONS[operation]
+    seen = {}
+
+    def fake_run_on_node(op, path, params, **kwargs):
+        seen.update(kwargs)
+        return answer()
+
+    def cancelled() -> bool:
+        return False
+
+    def paused() -> bool:
+        return False
+
+    monkeypatch.setattr(remote_ops, "run_on_node", fake_run_on_node)
+
+    call(media, str(tmp_path), cancel_check=cancelled, pause_check=paused)
+
+    assert seen["cancel_check"] is cancelled
+    assert seen["pause_check"] is paused
 
 
 class TestGenerateImages:
@@ -97,13 +169,13 @@ class TestGenerateImages:
 
         monkeypatch.setattr(generator, "generate_images", fake)
         progress = []
-        with _on_node(), failure_scope("job-x"):
+        with on_node(), failure_scope("job-x"):
             result = remote_ops.generate_images(
                 media,
                 str(slot),
                 "NVIDIA",
                 "cuda:0",
-                _Config(),
+                PreviewConfigStub(),
                 lambda *a, **k: progress.append((a, k)),
                 ffmpeg_threads_override=3,
             )
@@ -140,8 +212,8 @@ class TestGenerateImages:
             raise CodecNotSupportedError("GPU processing failed (stall)", kind=kind)
 
         monkeypatch.setattr(generator, "generate_images", fake)
-        with _on_node(), pytest.raises(CodecNotSupportedError) as raised:
-            remote_ops.generate_images(media, str(tmp_path), "NVIDIA", "cuda:0", _Config())
+        with on_node(), pytest.raises(CodecNotSupportedError) as raised:
+            remote_ops.generate_images(media, str(tmp_path), "NVIDIA", "cuda:0", PreviewConfigStub())
         assert raised.value.kind == kind and str(raised.value) == "GPU processing failed (stall)"
         assert registry.reports == reported
 
@@ -163,8 +235,8 @@ class TestGenerateImages:
 
         monkeypatch.setattr(generator, "generate_images", fake)
         monkeypatch.setattr(executor, "extract_artifact", unpack_until_full)
-        with _on_node(), pytest.raises(WorkingFolderError) as raised:
-            remote_ops.generate_images(media, str(slot), None, None, _Config())
+        with on_node(), pytest.raises(WorkingFolderError) as raised:
+            remote_ops.generate_images(media, str(slot), None, None, PreviewConfigStub())
 
         assert (raised.value.errno, raised.value.filename) == (errno.ENOSPC, str(slot))
         assert list(slot.iterdir()) == []
@@ -184,8 +256,8 @@ class TestGenerateImages:
 
         monkeypatch.setattr(generator, "generate_images", fake)
         monkeypatch.setattr(executor, "extract_artifact", unpack_refused)
-        with _on_node(), pytest.raises(WorkingFolderError) as raised:
-            remote_ops.generate_images(media, str(slot), None, None, _Config())
+        with on_node(), pytest.raises(WorkingFolderError) as raised:
+            remote_ops.generate_images(media, str(slot), None, None, PreviewConfigStub())
 
         assert (raised.value.errno, raised.value.filename) == (errno.EACCES, str(slot))
         assert list(slot.iterdir()) == []
@@ -198,7 +270,7 @@ class TestGenerateImages:
         slot.mkdir()
         monkeypatch.setattr(remote_ops, "run_on_node", unreadable)
         with pytest.raises(PermissionError) as raised:
-            remote_ops.generate_images(media, str(slot), None, None, _Config())
+            remote_ops.generate_images(media, str(slot), None, None, PreviewConfigStub())
 
         assert not isinstance(raised.value, WorkingFolderError)
 
@@ -209,8 +281,8 @@ class TestGenerateImages:
             raise CancellationError("Processing cancelled")
 
         monkeypatch.setattr(generator, "generate_images", fake)
-        with _on_node(), pytest.raises(CancellationError, match="Processing cancelled"):
-            remote_ops.generate_images(media, str(tmp_path), None, None, _Config())
+        with on_node(), pytest.raises(CancellationError, match="Processing cancelled"):
+            remote_ops.generate_images(media, str(tmp_path), None, None, PreviewConfigStub())
 
     def test_an_unexpected_node_failure_stays_a_runtime_error(self, media, tmp_path, monkeypatch):
         _node()
@@ -219,8 +291,8 @@ class TestGenerateImages:
             raise ValueError("MediaInfo exploded")
 
         monkeypatch.setattr(generator, "generate_images", fake)
-        with _on_node(), pytest.raises(RuntimeError, match="MediaInfo exploded"):
-            remote_ops.generate_images(media, str(tmp_path), None, None, _Config())
+        with on_node(), pytest.raises(RuntimeError, match="MediaInfo exploded"):
+            remote_ops.generate_images(media, str(tmp_path), None, None, PreviewConfigStub())
 
 
 class TestLoudness:
@@ -233,7 +305,7 @@ class TestLoudness:
 
         monkeypatch.setattr(analyze, "run", fake_run)
         seen = []
-        with _on_node():
+        with on_node():
             fields = remote_ops.loudness_run(
                 "/app/ffmpeg", media, 2, duration_ms=24000, codec="aac", on_progress=lambda *a: seen.append(a)
             )
@@ -246,7 +318,7 @@ class TestLoudness:
         client, _ = _node()
         monkeypatch.setattr(analyze, "run", lambda *a, **k: {"ln:loudness": "-20.00"})
         monkeypatch.setattr(analyze, "run_many", lambda *a, **k: {1: {"ln:lra": "5.00"}})
-        with _on_node():
+        with on_node():
             remote_ops.loudness_run("/app/ffmpeg", media, 2, duration_ms=24000, codec="aac", nice_level=19)
             remote_ops.loudness_run_many("/app/ffmpeg", media, [(1, "aac", 1000)], nice_level=0)
         assert [spec["params"]["nice_level"] for spec in client.specs] == [19, 0]
@@ -258,7 +330,7 @@ class TestLoudness:
             "run_many",
             lambda *a, **k: {1: {"ln:lra": "5.00"}, 4: analyze.LoudnessNoDecoder("no decoder for 4")},
         )
-        with _on_node():
+        with on_node():
             results = remote_ops.loudness_run_many("/app/ffmpeg", media, [(1, "aac", 1000), (4, "av3a", 1000)])
         assert results[1] == {"ln:lra": "5.00"}
         assert type(results[4]) is analyze.LoudnessNoDecoder and str(results[4]) == "no decoder for 4"
@@ -280,13 +352,13 @@ class TestLoudness:
             raise cls("the message")
 
         monkeypatch.setattr(analyze, "run", fake_run)
-        with _on_node(), pytest.raises(cls, match="the message") as raised:
+        with on_node(), pytest.raises(cls, match="the message") as raised:
             remote_ops.loudness_run("/app/ffmpeg", media, 1, duration_ms=1000)
         assert type(raised.value) is cls
 
     def test_a_missing_app_file_is_a_loudness_error(self, tmp_path):
         _node()
-        with _on_node(), pytest.raises(analyze.LoudnessError, match="Couldn't read"):
+        with on_node(), pytest.raises(analyze.LoudnessError, match="Couldn't read"):
             remote_ops.loudness_run("/app/ffmpeg", str(tmp_path / "gone.mkv"), 1, duration_ms=1000)
 
 
@@ -300,7 +372,7 @@ class TestVoice:
 
         monkeypatch.setattr(voice_analyze, "run", fake_run)
         seen = []
-        with _on_node():
+        with on_node():
             bits = remote_ops.voice_run(
                 "/app/ffmpeg", media, 2, 4, nice_level=19, timeout_s=900.0, on_progress=lambda *a: seen.append(a)
             )
@@ -308,18 +380,6 @@ class TestVoice:
         assert seen == [(2.0,)]
         assert client.specs[0]["gpu"] is None
         assert client.specs[0]["params"] == {"stream_index": 2, "n_seconds": 4, "nice_level": 19, "timeout_s": 900.0}
-
-    def test_the_pause_check_goes_to_the_node_task(self, media, monkeypatch):
-        seen = {}
-
-        def fake_run_on_node(op, path, params, **kwargs):
-            seen.update(kwargs)
-            return {"bits": "1"}
-
-        monkeypatch.setattr(remote_ops, "run_on_node", fake_run_on_node)
-        paused = lambda: True  # noqa: E731
-        assert remote_ops.voice_run("/app/ffmpeg", media, 2, 1, pause_check=paused) == [True]
-        assert seen["pause_check"] is paused
 
     @pytest.mark.parametrize(
         "cls", [voice_analyze.VoiceNoDecoder, voice_analyze.VoiceTimeout, voice_analyze.VoiceError]
@@ -331,13 +391,13 @@ class TestVoice:
             raise cls("the message")
 
         monkeypatch.setattr(voice_analyze, "run", fake_run)
-        with _on_node(), pytest.raises(cls, match="the message") as raised:
+        with on_node(), pytest.raises(cls, match="the message") as raised:
             remote_ops.voice_run("/app/ffmpeg", media, 1, 4)
         assert type(raised.value) is cls
 
     def test_a_missing_app_file_is_a_voice_error(self, tmp_path):
         _node()
-        with _on_node(), pytest.raises(voice_analyze.VoiceError, match="Couldn't read"):
+        with on_node(), pytest.raises(voice_analyze.VoiceError, match="Couldn't read"):
             remote_ops.voice_run("/app/ffmpeg", str(tmp_path / "gone.mkv"), 1, 4)
 
 
@@ -365,7 +425,7 @@ class TestFingerprint:
             made.append(Step(total_s))
             return made[-1]
 
-        with _on_node():
+        with on_node():
             points = remote_ops.compute_fingerprint(media, 343000, ffmpeg="/app/ffmpeg", retime=0.96, progress=factory)
 
         assert points.dtype == np.dtype("uint32") and points.tolist() == [7, 8, 9]
@@ -382,7 +442,7 @@ class TestFingerprint:
             raise cls("Fingerprinting S01E01.mkv failed")
 
         monkeypatch.setattr(fingerprint, "compute_fingerprint", fake)
-        with _on_node(), pytest.raises(cls) as raised:
+        with on_node(), pytest.raises(cls) as raised:
             remote_ops.compute_fingerprint(media, 1000, ffmpeg="/app/ffmpeg")
         assert type(raised.value) is cls
 
@@ -396,7 +456,7 @@ class TestFingerprint:
             return np.array([7], dtype="<u4")
 
         monkeypatch.setattr(fingerprint, "compute_fingerprint", fake)
-        with _on_node():
+        with on_node():
             points = remote_ops.compute_fingerprint(media, 3_600_000, ffmpeg="/app/ffmpeg", span_s=(1380.0, 210.0))
 
         assert points.tolist() == [7] and asked == [(1380.0, 210.0)]
@@ -414,7 +474,7 @@ class TestEndPicture:
 
         monkeypatch.setattr(end_picture, "decode_frames", fake)
         fell_back = []
-        with _on_node():
+        with on_node():
             decoded = remote_ops.decode_frames(
                 media,
                 0.5,
@@ -446,7 +506,7 @@ class TestEndPicture:
             raise error
 
         monkeypatch.setattr(end_picture, "decode_frames", fake)
-        with _on_node(), pytest.raises(type(error)) as raised:
+        with on_node(), pytest.raises(type(error)) as raised:
             remote_ops.decode_frames(
                 media,
                 0.0,
@@ -473,7 +533,7 @@ class TestReadOpening:
 
         monkeypatch.setattr(title_text, "read_opening", fake)
         fell_back = []
-        with _on_node():
+        with on_node():
             words = remote_ops.read_opening(media, 14.5, start_s=3.5, **self.ASKED, fallback_callback=fell_back.append)
         assert words == [[], ["Top", "Gear"], ["3.5", "14.5"]] and fell_back == ["CPU this time"]
 
@@ -485,29 +545,38 @@ class TestReadOpening:
             raise cls("x")
 
         monkeypatch.setattr(title_text, "read_opening", fake)
-        with _on_node(), pytest.raises(cls):
+        with on_node(), pytest.raises(cls):
             remote_ops.read_opening(media, 14.5, **self.ASKED)
 
 
 class TestFindCredits:
-    def test_credits_result_round_trips_sections(self):
-        result = detector.CreditsTextResult(
-            start_s=2200.0,
-            end_s=None,
-            key_rows=(),
-            fine_rows=(),
-            end_rows=(),
-            sections=(
-                detector.Section(2100.0, 2150.5, ("directed by", "Chris Evans")),
-                detector.Section(2200.0, None, ()),
-            ),
-        )
+    def test_every_field_of_a_result_survives_the_trip(self):
+        section = {"start_s": 2100.0, "end_s": 2150.5, "words": ("directed by", "Chris Evans")}
+        sent = {
+            "start_s": 2200.0,
+            "end_s": 2400.0,
+            "key_rows": ((90.0, 3, 40.0, ((1, 2, 30, 40),)),),
+            "fine_rows": ((99.0, 1, 30.0),),
+            "end_rows": ((2401.0, 2, 50.0, ((5, 6, 7, 8),)),),
+            "overlays": ((9, 10, 11, 12),),
+            "scale": 2,
+            "run_rows": ((91.0, 4, 41.0),),
+            "prose_start_s": 2190.0,
+            "sections": (detector.Section(**section),),
+            "server_sections_unread": True,
+            "scene_start_s": 2180.0,
+            "story_start_s": 2050.0,
+            "story_end_s": 2080.0,
+        }
+        # A new field must be given a value here: one credits_result doesn't read comes back as its default.
+        for cls, values in ((detector.CreditsTextResult, sent), (detector.Section, section)):
+            assert set(values) == {field.name for field in fields(cls)}
+            assert not [field.name for field in fields(cls) if values[field.name] in (field.default, None, ())]
+        result = detector.CreditsTextResult(**sent)
 
         back = remote_ops.credits_result(json.loads(json.dumps(ops._jsonable(result))))
 
         assert back == result
-        assert back.sections[0].words == ("directed by", "Chris Evans")
-        assert back.sections[1].end_s is None
 
     def test_an_answer_without_sections_has_none(self):
         back = remote_ops.credits_result({"start_s": 5.0, "end_s": None})
@@ -539,7 +608,7 @@ class TestFindCredits:
         monkeypatch.setattr(textdet_helper, "get_textdet_pool", Pool)
         monkeypatch.setattr(detector, "find_credits", fake)
         phases, notes = [], []
-        with _on_node():
+        with on_node():
             got = remote_ops.find_credits(
                 media,
                 duration_ms=200_000,
@@ -567,7 +636,7 @@ class TestFindCredits:
 
         monkeypatch.setattr(textdet_helper, "get_textdet_pool", lambda: None)
         monkeypatch.setattr(detector, "find_credits", fake)
-        with _on_node():
+        with on_node():
             got = remote_ops.find_credits(
                 media, duration_ms=200_000, is_episode=False, ffmpeg="/app/ffmpeg", gpu="NVIDIA",
                 gpu_device_path="cuda:0", phase=lambda text: None, gpu_worker=True, on_cpu=lambda note: None,
@@ -590,7 +659,7 @@ class TestFindCredits:
         monkeypatch.setattr(detector, "find_credits", fake)
 
         def ask(**extra):
-            with _on_node():
+            with on_node():
                 remote_ops.find_credits(
                     media, duration_ms=200_000, is_episode=False, ffmpeg="/app/ffmpeg", gpu="NVIDIA",
                     gpu_device_path="cuda:0", phase=lambda text: None, gpu_worker=True, on_cpu=lambda note: None,
@@ -622,7 +691,7 @@ class TestFindCredits:
         monkeypatch.setattr(textdet_helper, "get_textdet_pool", Pool)
         monkeypatch.setattr(detector, "find_credits", fake)
         phases, notes = [], []
-        with _on_node():
+        with on_node():
             remote_ops.find_credits(
                 media,
                 duration_ms=200_000,
@@ -646,7 +715,7 @@ class TestFindCredits:
 
         monkeypatch.setattr(textdet_helper, "get_textdet_pool", lambda: None)
         monkeypatch.setattr(detector, "find_credits", fake)
-        with _on_node(), pytest.raises(frames.GpuDecodeError) as raised:
+        with on_node(), pytest.raises(frames.GpuDecodeError) as raised:
             remote_ops.find_credits(
                 media, duration_ms=1000, is_episode=True, ffmpeg="f", gpu="NVIDIA", gpu_device_path="cuda:0"
             )
@@ -672,7 +741,7 @@ class TestFindCredits:
 
         monkeypatch.setattr(textdet_helper, "get_textdet_pool", lambda: None)
         monkeypatch.setattr(detector, "find_credits", fake)
-        with _on_node(), pytest.raises(frames.GpuDecodeError) as raised:
+        with on_node(), pytest.raises(frames.GpuDecodeError) as raised:
             remote_ops.find_credits(
                 media, duration_ms=1000, is_episode=True, ffmpeg="f", gpu="NVIDIA", gpu_device_path="cuda:0"
             )
@@ -689,7 +758,7 @@ class TestFindCredits:
 
         monkeypatch.setattr(textdet_helper, "get_textdet_pool", lambda: None)
         monkeypatch.setattr(detector, "find_credits", fake)
-        with _on_node(), pytest.raises(frames.GpuReadNothingError):
+        with on_node(), pytest.raises(frames.GpuReadNothingError):
             remote_ops.find_credits(
                 media, duration_ms=1000, is_episode=True, ffmpeg="f", gpu="NVIDIA", gpu_device_path="cuda:0"
             )
@@ -704,7 +773,7 @@ class TestFindCredits:
 
         monkeypatch.setattr(textdet_helper, "get_textdet_pool", lambda: None)
         monkeypatch.setattr(detector, "find_credits", fake)
-        with _on_node(), pytest.raises(RuntimeError, match="OCR model exploded") as raised:
+        with on_node(), pytest.raises(RuntimeError, match="OCR model exploded") as raised:
             remote_ops.find_credits(
                 media, duration_ms=1000, is_episode=True, ffmpeg="f", gpu="NVIDIA", gpu_device_path="cuda:0"
             )
@@ -740,7 +809,7 @@ class TestRealMedia:
 
         with failure_scope("job-real"):
             local = generator.generate_images(clip, str(local_dir), None, None, config)
-            with _on_node():
+            with on_node():
                 remote = remote_ops.generate_images(clip, str(remote_dir), None, None, config)
 
         assert local[0] is True and local[1] > 0
@@ -767,7 +836,7 @@ class TestRealMedia:
             pytest.skip("ffmpeg has no chromaprint muxer")
         _node()
         local = fingerprint.compute_fingerprint(clip, 12000, ffmpeg=ffmpeg)
-        with _on_node():
+        with on_node():
             remote = remote_ops.compute_fingerprint(clip, 12000, ffmpeg=ffmpeg)
         assert local.size > 0
         assert remote.dtype == local.dtype and np.array_equal(remote, local)
@@ -776,6 +845,6 @@ class TestRealMedia:
         monkeypatch.setattr(analyze, "resolve_ffmpeg", lambda fallback: fallback)
         _node()
         local = analyze.run(FFMPEG, clip, 1, duration_ms=12000, codec="aac")
-        with _on_node():
+        with on_node():
             remote = remote_ops.loudness_run(FFMPEG, clip, 1, duration_ms=12000, codec="aac")
         assert remote == local

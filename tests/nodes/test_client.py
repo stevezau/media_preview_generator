@@ -42,6 +42,7 @@ from media_preview_generator.nodes.client import (
 )
 from tests.nodes.broken_answers import broken_answer_server
 from tests.nodes.fake_answers import fake_answer
+from tests.nodes.node_http import direct_session
 from tests.nodes.slow_answers import answering_late, dripping_server, headers_dripping_server
 
 
@@ -551,9 +552,7 @@ def _gzipped_zeros(size: int) -> bytes:
 
 
 def _local(url: str) -> NodeClient:
-    session = requests.Session()
-    session.trust_env = False  # a proxy from the environment must not sit between the test and 127.0.0.1
-    return NodeClient(NodeAddress(url, "k"), session=session)
+    return NodeClient(NodeAddress(url, "k"), session=direct_session())
 
 
 def _json_of(size: int) -> bytes:

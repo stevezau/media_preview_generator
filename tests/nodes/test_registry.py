@@ -26,6 +26,9 @@ from media_preview_generator.nodes.client import (
     NodeUnreachableError,
 )
 from media_preview_generator.nodes.protocol import ROLE_PLEX_DB, ROLE_WORKER
+from tests.markers.fakes import wait_for
+
+from .node_http import direct_session, serve_app, stub_node_host
 
 APP_VERSION = "9.9.9"
 
@@ -94,6 +97,7 @@ class Harness:
         self.libraries: list[str] = []
         self.clock = Clock()
         self.app_build = ""
+        self.served_plex_ids = reg._default_served_plex_ids
         self.registry = reg.NodeRegistry(
             revision_provider=lambda: self.revision,
             nodes_provider=lambda: [dict(n) for n in self.nodes],
@@ -102,6 +106,7 @@ class Harness:
             record_uid=lambda node_id, uid, url: self.uids.append((node_id, uid)),
             quick_access=lambda client, mappings, unseen: self.unseen_asked.append(unseen) or self.quick,
             library_names=lambda paths: list(self.libraries),
+            served_plex_ids=lambda node_id: self.served_plex_ids(node_id),
             app_version=lambda: APP_VERSION,
             app_build=lambda: self.app_build,
             attempt_gap_s=attempt_gap_s,
@@ -147,13 +152,36 @@ def h():
     harness.registry.stop()
 
 
-def _wait_for(predicate, timeout=5.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.01)
-    return False
+def _stub_settings(monkeypatch, servers: list[dict]) -> None:
+    """Settings that list these media servers and nothing else."""
+    from media_preview_generator.web import settings_manager
+
+    class Settings:
+        def get(self, key, default=None):
+            return servers if key == "media_servers" else default
+
+    monkeypatch.setattr(settings_manager, "get_settings_manager", lambda: Settings())
+
+
+def _access_problem(h: Harness) -> None:
+    """Pause the ready node's media access: three different files it couldn't see."""
+    h.registry.check_now("n1")
+    for path in ("/data/a.mkv", "/data/b.mkv", "/data/c.mkv"):
+        h.registry.report_not_visible("n1", path, "missing")
+    assert h.registry.view("n1").state == reg.STATE_ACCESS_PROBLEM
+
+
+def _ready_with_gpu(h: Harness) -> None:
+    h.client().default_info = _info(gpus=[GPU_OK])
+    h.registry.check_now("n1")
+
+
+def _gpu_lost(h: Harness) -> None:
+    """Lose the ready node's GPU: a job reports an error and the rescan finds it failed."""
+    _ready_with_gpu(h)
+    h.client().rescans = [{"gpus": [GPU_BAD]}]
+    h.registry.report_gpu_error("n1", "cuda:0")
+    assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_GPU_LOST)
 
 
 class TestStates:
@@ -665,8 +693,6 @@ class TestAccessProblem:
         assert view.reason.startswith("nuc couldn't see 3 different files in Open Films in 10 minutes")
 
     def test_the_libraries_are_named_from_the_deepest_library_folder_above_each_file(self, monkeypatch):
-        from media_preview_generator.web import settings_manager
-
         servers = [
             {
                 "id": "p1",
@@ -682,26 +708,17 @@ class TestAccessProblem:
             }
         ]
 
-        class Settings:
-            def get(self, key, default=None):
-                return servers if key == "media_servers" else default
-
-        monkeypatch.setattr(settings_manager, "get_settings_manager", lambda: Settings())
+        _stub_settings(monkeypatch, servers)
         paths = ["/media/openfilms/Movies/a.mkv", "/media/openfilms/Movies/b.mkv", "/media/other/c.mkv", "/elsewhere"]
         assert reg._default_library_names(paths) == ["Open Films", "Media"]
 
     def test_check_nows_quick_access_check_samples_the_stored_libraries(self, monkeypatch):
         from media_preview_generator.nodes import mappings
-        from media_preview_generator.web import settings_manager
 
         servers = [{"id": "p1", "type": "plex", "name": "Home", "libraries": []}]
 
-        class Settings:
-            def get(self, key, default=None):
-                return servers if key == "media_servers" else default
-
         asked = []
-        monkeypatch.setattr(settings_manager, "get_settings_manager", lambda: Settings())
+        _stub_settings(monkeypatch, servers)
         monkeypatch.setattr(mappings, "quick_access_check", lambda *args: asked.append(args) or True)
         monkeypatch.setattr(mappings, "files_visible", lambda *args: asked.append(args) or True)
         assert reg._default_quick_access("client", list(MAPPINGS), ["/data/a.mkv"]) is True
@@ -709,13 +726,8 @@ class TestAccessProblem:
 
     def test_the_quick_access_check_fails_when_the_files_the_node_missed_are_still_unseen(self, monkeypatch):
         from media_preview_generator.nodes import mappings
-        from media_preview_generator.web import settings_manager
 
-        class Settings:
-            def get(self, key, default=None):
-                return []
-
-        monkeypatch.setattr(settings_manager, "get_settings_manager", lambda: Settings())
+        _stub_settings(monkeypatch, [])
         monkeypatch.setattr(mappings, "quick_access_check", lambda *args: True)
         monkeypatch.setattr(mappings, "files_visible", lambda *args: False)
         assert reg._default_quick_access("client", list(MAPPINGS), ["/data/a.mkv"]) is False
@@ -743,7 +755,7 @@ class TestAccessProblem:
         assert h.registry.view("n1").state == reg.STATE_READY
 
     def test_a_passing_test_access_clears_it(self, h):
-        self.test_three_different_files_in_ten_minutes_is_an_access_problem(h)
+        _access_problem(h)
         failing = {"libraries": [{"checked": 3, "ok": False}]}
         h.registry.record_access_result("n1", failing, tested_mappings=MAPPINGS)
         assert h.registry.view("n1").state == reg.STATE_ACCESS_PROBLEM
@@ -757,7 +769,7 @@ class TestAccessProblem:
         tested = list(h.nodes[0]["path_mappings"])
         h.change(path_mappings=[{"app_prefix": "/data", "node_prefix": "/volume1"}])
         # The new mappings fail on three files while the test of the old ones is still running.
-        self.test_three_different_files_in_ten_minutes_is_an_access_problem(h)
+        _access_problem(h)
 
         h.registry.record_access_result("n1", {"libraries": [{"checked": 3, "ok": True}]}, tested_mappings=tested)
 
@@ -806,7 +818,7 @@ class TestAccessProblem:
         assert h.registry.details("n1").access_result is None
 
     def test_check_now_clears_it_only_when_the_quick_access_check_passes(self, h):
-        self.test_three_different_files_in_ten_minutes_is_an_access_problem(h)
+        _access_problem(h)
         h.quick = False
         assert h.registry.check_now("n1").state == reg.STATE_ACCESS_PROBLEM
         h.quick = True
@@ -814,52 +826,52 @@ class TestAccessProblem:
 
     def test_the_health_loop_clears_it_once_a_quick_access_check_passes_five_minutes_on(self, h):
         """Nothing cleared it but a check the user started: a node paused overnight stayed at 0 workers all day."""
-        self.test_three_different_files_in_ten_minutes_is_an_access_problem(h)
+        _access_problem(h)
         live = h.registry._nodes["n1"]
 
         live.next_check = h.clock.now
         h.registry._tick()
-        assert _wait_for(lambda: not live.checking)
+        assert wait_for(lambda: not live.checking)
         assert h.registry.view("n1").state == reg.STATE_ACCESS_PROBLEM
 
         h.quick = False
         h.clock.now += reg.ACCESS_PROBLEM_RECHECK_S
         live.next_check = h.clock.now
         h.registry._tick()
-        assert _wait_for(lambda: not live.checking)
+        assert wait_for(lambda: not live.checking)
         assert h.registry.view("n1").state == reg.STATE_ACCESS_PROBLEM
 
         h.quick = True
         live.next_check = h.clock.now
         h.registry._tick()
-        assert _wait_for(lambda: not live.checking)
+        assert wait_for(lambda: not live.checking)
         assert h.registry.view("n1").state == reg.STATE_ACCESS_PROBLEM
 
         h.clock.now += reg.ACCESS_PROBLEM_RECHECK_S
         live.next_check = h.clock.now
         h.registry._tick()
-        assert _wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
+        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
         # The files it couldn't see are checked again, not only one file per library.
         assert h.unseen_asked[-1] == ["/data/a.mkv", "/data/b.mkv", "/data/c.mkv"]
 
     def test_the_health_loop_keeps_the_recheck_for_a_node_that_isnt_ready_when_it_is_due(self, h):
-        self.test_three_different_files_in_ten_minutes_is_an_access_problem(h)
+        _access_problem(h)
         live = h.registry._nodes["n1"]
         h.clock.now += reg.ACCESS_PROBLEM_RECHECK_S
         h.client().infos = [NodeUnreachableError("gone")] * reg.CHECK_ATTEMPTS
         live.next_check = h.clock.now
         h.registry._tick()
-        assert _wait_for(lambda: not live.checking)
+        assert wait_for(lambda: not live.checking)
         assert h.unseen_asked == []
 
         h.clock.now += 1
         live.next_check = h.clock.now
         h.registry._tick()
-        assert _wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
+        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
 
     def test_a_quick_check_that_passes_after_a_new_pause_leaves_the_new_one(self, h):
         """A Test access cleared the pause it was checking and new misses raised another while it ran."""
-        self.test_three_different_files_in_ten_minutes_is_an_access_problem(h)
+        _access_problem(h)
         live = h.registry._nodes["n1"]
 
         def paused_anew_meanwhile(client, mappings, unseen):
@@ -885,44 +897,38 @@ class TestAccessProblem:
 
 
 class TestGpuLost:
-    def _ready_with_gpu(self, h):
-        h.client().default_info = _info(gpus=[GPU_OK])
-        h.registry.check_now("n1")
-
     def test_a_gpu_error_whose_rescan_fails_is_gpu_lost_and_cpu_keeps_running(self, h):
-        self._ready_with_gpu(h)
-        client = h.client()
-        client.rescans = [{"gpus": [GPU_BAD]}]
-        h.registry.report_gpu_error("n1", "cuda:0")
-        assert _wait_for(lambda: h.registry.view("n1").state == reg.STATE_GPU_LOST)
+        _gpu_lost(h)
         capacity = h.registry.capacity("n1")
         assert (capacity.cpu, capacity.gpu) == (True, False) and "driver gone" in capacity.reason
 
     def test_a_missing_device_is_gpu_lost(self, h):
-        self._ready_with_gpu(h)
+        _ready_with_gpu(h)
         h.client().rescans = [{"worker": {"gpus": []}}]
         h.registry.report_gpu_error("n1", "cuda:0")
-        assert _wait_for(lambda: h.registry.view("n1").state == reg.STATE_GPU_LOST)
+        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_GPU_LOST)
         assert "no longer finds it" in h.registry.view("n1").reason
 
     def test_a_gpu_error_whose_rescan_is_fine_changes_nothing(self, h):
-        self._ready_with_gpu(h)
+        _ready_with_gpu(h)
+        h.registry._submit = lambda fn, *args: fn(*args)  # the rescan's result is applied before this returns
         h.registry.report_gpu_error("n1", "cuda:0")
-        assert _wait_for(lambda: h.client().rescan_calls == 1)
+        assert h.client().rescan_calls == 1
         assert h.registry.view("n1").state == reg.STATE_READY
 
     def test_it_clears_when_the_gpu_is_back(self, h):
-        self.test_a_gpu_error_whose_rescan_fails_is_gpu_lost_and_cpu_keeps_running(h)
+        _gpu_lost(h)
         assert h.registry.rescan_gpus("n1").state == reg.STATE_READY
 
     def test_a_rescan_the_node_does_not_answer_raises_instead_of_answering_the_old_gpus(self, h):
-        self._ready_with_gpu(h)
+        _ready_with_gpu(h)
         h.client().rescans = [NodeUnreachableError("gone")]
         with pytest.raises(NodeUnreachableError):
             h.registry.rescan_gpus("n1")
 
     def test_the_health_loop_rechecks_a_lost_gpu_every_five_minutes(self, h):
-        self.test_a_gpu_error_whose_rescan_fails_is_gpu_lost_and_cpu_keeps_running(h)
+        _gpu_lost(h)
+        h.registry._submit = lambda fn, *args: fn(*args)  # a rescan started by a tick is counted when it returns
         client = h.client()
         calls = client.rescan_calls
         h.registry._nodes["n1"].next_check = h.clock.now + 10_000  # keep the plain check out of the way
@@ -930,7 +936,8 @@ class TestGpuLost:
         assert client.rescan_calls == calls
         h.clock.now += reg.GPU_LOST_RECHECK_S
         h.registry._tick()
-        assert _wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
+        assert client.rescan_calls == calls + 1
+        assert h.registry.view("n1").state == reg.STATE_READY
 
     def test_a_node_that_couldnt_detect_its_gpus_yet_pauses_gpu_members_until_it_can(self, h):
         from media_preview_generator.jobs.node_members import NodeHardware
@@ -976,7 +983,7 @@ class TestGpuLost:
 
         h.registry._tick()
 
-        assert _wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
+        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
         assert h.client().rescan_calls == 1
 
     def test_a_rescan_that_still_cant_detect_keeps_the_check_pending(self, h):
@@ -1121,7 +1128,7 @@ class TestLoop:
     def test_the_loop_checks_new_nodes_and_stops(self, h):
         h.registry.start()
         h.registry.start()  # idempotent
-        assert _wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
+        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
         h.registry.stop()
         assert h.registry._thread is None
 
@@ -1130,14 +1137,14 @@ class TestLoop:
         client = h.client()
         client.default_info = NodeUnreachableError("gone")
         h.registry.report_unavailable("n1")
-        assert _wait_for(lambda: h.registry.view("n1").state == reg.STATE_OFFLINE)
+        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_OFFLINE)
 
     def test_report_unavailable_wakes_the_running_loop(self, h):
         h.registry.start()
-        assert _wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
+        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
         h.client().default_info = NodeUnreachableError("gone")
         h.registry.report_unavailable("n1")
-        assert _wait_for(lambda: h.registry.view("n1").state == reg.STATE_OFFLINE)
+        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_OFFLINE)
 
     def test_only_a_check_begun_after_a_drop_vouches_for_the_node(self, h):
         h.registry.check_now("n1")
@@ -1172,7 +1179,7 @@ class TestLoop:
         """16 busy workers on a node recreated with another key: each refused poll is reported, and a check per report
         (one more wrong key each) tripped the node's wrong-key limit, so it held back the right key pasted next."""
         h.registry.start()
-        assert _wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
+        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
         client = h.client()
         checks_before = client.info_calls
         client.default_info = NodeAuthError("http://nuc:9494 refused the key")
@@ -1186,7 +1193,7 @@ class TestLoop:
             task.start()
         for task in tasks:
             task.join(5)
-        assert _wait_for(lambda: h.registry.view("n1").state == reg.STATE_KEY_REFUSED)
+        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_KEY_REFUSED)
         time.sleep(0.3)  # a check a report asked for would have run by now
 
         assert client.info_calls - checks_before == 1
@@ -1284,11 +1291,11 @@ class TestRequestedChecks:
 
             assert time.monotonic() - started < reg.ATTEMPT_GAP_S  # it didn't sit out the gap between attempts
             assert view.checking is True
-            assert _wait_for(lambda: client.info_calls == 1)
+            assert wait_for(lambda: client.info_calls == 1)
             assert h.registry.view("n1").checking is True
         finally:
             h.registry.stop()  # ends the wait before its next attempt
-        assert _wait_for(lambda: not h.registry.view("n1").checking)
+        assert wait_for(lambda: not h.registry.view("n1").checking)
         assert h.registry.view("n1").state == reg.STATE_OFFLINE
 
     def test_asking_again_while_a_check_runs_starts_no_second_one(self, h):
@@ -1300,8 +1307,8 @@ class TestRequestedChecks:
         assert h.registry.request_check("n1").checking is True
 
         release.set()
-        assert _wait_for(lambda: not h.registry.view("n1").checking)
-        assert not _wait_for(lambda: client.info_calls > 1, timeout=0.3)
+        assert wait_for(lambda: not h.registry.view("n1").checking)
+        assert not wait_for(lambda: client.info_calls > 1, timeout=0.3)
         assert h.registry.view("n1").state == reg.STATE_READY
 
     def test_one_asked_for_while_another_check_runs_still_clears_a_fixed_access_problem(self, h):
@@ -1316,7 +1323,7 @@ class TestRequestedChecks:
         h.registry.request_check("n1")
         release.set()
 
-        assert _wait_for(lambda: not h.registry.view("n1").checking)
+        assert wait_for(lambda: not h.registry.view("n1").checking)
         assert h.registry.view("n1").state == reg.STATE_READY
 
     def test_a_turned_off_or_unknown_node_is_not_checked(self, h):
@@ -1383,6 +1390,10 @@ class _LockProbingStore(AccessResultStore):
         self.calls.append(("load", self._lock_free()))
         return super().load(node_id, url, mappings)
 
+    def save(self, node_id, url, mappings, result, checked_at, **kwargs):
+        self.calls.append(("save", self._lock_free()))
+        return super().save(node_id, url, mappings, result, checked_at, **kwargs)
+
     def forget(self, node_id, **kwargs):
         self.calls.append(("forget", self._lock_free()))
         return super().forget(node_id, **kwargs)
@@ -1402,6 +1413,19 @@ class TestAccessStoreIoOutsideTheLock:
 
         assert h.registry.details("n1").access_result == self.RESULT
         assert store.calls == [("load", True)]
+
+    def test_a_result_is_saved_outside_the_lock_when_tested_and_when_adopted(self, tmp_path):
+        store = _LockProbingStore(str(tmp_path))
+        h = Harness(access_store=store)
+        store.registry = h.registry
+        new = [{"app_prefix": "/data", "node_prefix": "/volume1"}]
+
+        h.registry.record_access_result("n1", self.RESULT, tested_mappings=MAPPINGS)
+        h.registry.record_access_result("n1", self.RESULT, tested_mappings=new)  # unsaved rows: held aside
+        h.change(path_mappings=new)
+        h.registry.views()
+
+        assert [call for call in store.calls if call[0] == "save"] == [("save", True), ("save", True)]
 
     def test_changed_mappings_forget_the_result_outside_the_lock(self, tmp_path):
         store = _LockProbingStore(str(tmp_path))
@@ -1447,6 +1471,17 @@ class TestAccessResultSurvivesRestart:
         saved = json.loads((tmp_path / "node_access_results.json").read_text())
         assert saved["n1"]["mappings"] == [{"app_prefix": "/data", "node_prefix": "/mnt"}]
         assert saved["n1"]["url"] == "http://nuc:9494"
+
+    def test_a_test_of_unsaved_rows_survives_a_restart_once_those_rows_are_saved(self, store):
+        new = [{"app_prefix": "/data", "node_prefix": "/volume1"}]
+        before = Harness(access_store=store)
+        before.registry.record_access_result("n1", self.RESULT, tested_mappings=new)
+        before.change(path_mappings=new)
+        before.registry.views()
+
+        after = Harness(nodes=list(before.nodes), access_store=store)
+
+        assert after.registry.details("n1").access_result == self.RESULT
 
     def test_changing_the_nodes_mappings_forgets_its_result(self, store):
         h = Harness(access_store=store)
@@ -1515,7 +1550,7 @@ class TestNewPlexDatabaseNodeId:
 
     def _harness(self, served):
         harness = Harness(nodes=[_record(node_uid="uid-1")])
-        harness.registry._served_plex_ids = lambda node_id: list(served)
+        harness.served_plex_ids = lambda node_id: list(served)
         return harness
 
     def _answer(self, h, uid, machine_identifier="plex-a", roles=(ROLE_PLEX_DB,)):
@@ -1540,13 +1575,11 @@ class TestNewPlexDatabaseNodeId:
         self._answer(h, "uid-2", machine_identifier)
         assert (h.uids == [("n1", "uid-2")]) is recorded
         assert (h.registry.plex_db_refusal("n1") == "") is recorded
-        h.registry.stop()
 
     def test_a_worker_node_no_server_writes_through_is_recorded_with_its_new_id(self):
         h = self._harness([])
         self._answer(h, "uid-2", "", roles=(ROLE_WORKER,))
         assert h.uids == [("n1", "uid-2")] and h.registry.plex_db_refusal("n1") == ""
-        h.registry.stop()
 
     def test_a_new_id_without_the_role_is_held_while_a_server_writes_through_the_node(self):
         # Taken because this answer named no Plex database role, the id would already match when the next answer
@@ -1555,7 +1588,6 @@ class TestNewPlexDatabaseNodeId:
         self._answer(h, "uid-2", "", roles=(ROLE_WORKER,))
         assert h.uids == []
         assert "Type the node's key again" in h.registry.plex_db_refusal("n1")
-        h.registry.stop()
 
     def test_a_new_id_waits_for_the_next_check_while_the_servers_using_the_node_cant_be_read(self):
         # Unread settings can't say a server writes through the node, so they can't say none does either: taking
@@ -1565,18 +1597,17 @@ class TestNewPlexDatabaseNodeId:
         def unreadable(node_id):
             raise OSError("settings.json unreadable")
 
-        h.registry._served_plex_ids = unreadable
+        h.served_plex_ids = unreadable
         self._answer(h, "uid-2", "", roles=(ROLE_WORKER,))
 
         assert h.uids == []
         assert h.registry.plex_db_hold("n1").waits  # neither taken nor held for a typed key: checked again soon
         assert h.registry._nodes["n1"].next_check <= h.clock.now + reg.WAITING_RECHECK_S
 
-        h.registry._served_plex_ids = lambda node_id: ["plex-a"]
+        h.served_plex_ids = lambda node_id: ["plex-a"]
         self._answer(h, "uid-2", "", roles=(ROLE_WORKER,))
         assert h.uids == []
         assert "Type the node's key again" in h.registry.plex_db_refusal("n1")
-        h.registry.stop()
 
     def test_a_hold_is_lifted_by_the_check_it_just_started(self):
         # The hold was returned the moment its lifting check began, so one more file was skipped after the impostor
@@ -1589,7 +1620,6 @@ class TestNewPlexDatabaseNodeId:
         h.registry._nodes["n1"].next_check = 0.0
 
         assert h.registry.plex_db_hold("n1") is None
-        h.registry.stop()
 
     def test_the_refusal_lifts_when_the_saved_id_is_cleared(self):
         h = self._harness(["plex-a"])
@@ -1599,14 +1629,12 @@ class TestNewPlexDatabaseNodeId:
         h.change(node_uid=None)
 
         assert h.registry.plex_db_refusal("n1") == ""
-        h.registry.stop()
 
     def test_the_old_id_answering_again_lifts_the_refusal(self):
         h = self._harness(["plex-a"])
         self._answer(h, "uid-2", "")
         self._answer(h, "uid-1", "")
         assert h.registry.plex_db_refusal("n1") == ""
-        h.registry.stop()
 
     UNCONFIRMED = reg.PlexDbHold(
         "nuc reports a new id and this app can't confirm it is the same Plex. Type the node's key again on its "
@@ -1639,7 +1667,7 @@ class TestNewPlexDatabaseNodeId:
         # nothing compared it once one was switched back on: a different machine given the node's key and address,
         # beside a Plex with an empty identifier, got that server's Plex database work.
         h = self._new_id_with_every_server_off(machine_identifier)
-        h.registry._served_plex_ids = lambda node_id: list(served)  # a server using the node is switched on
+        h.served_plex_ids = lambda node_id: list(served)  # a server using the node is switched on
 
         hold = h.registry.plex_db_hold("n1")
 
@@ -1649,11 +1677,10 @@ class TestNewPlexDatabaseNodeId:
         assert h.registry.view("n1").plex_db_unconfirmed is held
         assert h.registry.plex_db_hold("n1") == (self.UNCONFIRMED if held else None)
         assert h.uids == [("n1", "uid-2")]
-        h.registry.stop()
 
     def test_a_held_id_taken_with_every_server_off_is_released_by_typing_the_key_again(self):
         h = self._new_id_with_every_server_off("")
-        h.registry._served_plex_ids = lambda node_id: ["plex-a"]
+        h.served_plex_ids = lambda node_id: ["plex-a"]
         assert h.registry.plex_db_hold("n1") == self.UNCONFIRMED
 
         h.change(node_uid=None)
@@ -1663,18 +1690,16 @@ class TestNewPlexDatabaseNodeId:
         assert h.uids == [("n1", "uid-2"), ("n1", "uid-2")]
         h.change(node_uid="uid-2")
         assert h.registry.plex_db_hold("n1") is None
-        h.registry.stop()
 
     def test_a_held_id_taken_with_every_server_off_goes_ahead_once_the_server_names_the_nodes_plex(self):
         h = self._new_id_with_every_server_off("plex-a")
-        h.registry._served_plex_ids = lambda node_id: [""]
+        h.served_plex_ids = lambda node_id: [""]
         assert h.registry.plex_db_hold("n1") == self.UNCONFIRMED
 
-        h.registry._served_plex_ids = lambda node_id: ["plex-a"]  # the server's identity is read
+        h.served_plex_ids = lambda node_id: ["plex-a"]  # the server's identity is read
 
         assert h.registry.plex_db_hold("n1") is None
         assert not h.registry.view("n1").plex_db_unconfirmed
-        h.registry.stop()
 
     def test_a_new_id_taken_with_every_server_off_waits_while_the_servers_cant_be_read(self):
         h = self._new_id_with_every_server_off("")
@@ -1682,13 +1707,12 @@ class TestNewPlexDatabaseNodeId:
         def unreadable(node_id):
             raise OSError("settings.json unreadable")
 
-        h.registry._served_plex_ids = unreadable
+        h.served_plex_ids = unreadable
         hold = h.registry.plex_db_hold("n1")
         assert hold is not None and hold.waits and hold.message.startswith("Checking nuc before")
 
-        h.registry._served_plex_ids = lambda node_id: ["plex-a"]
+        h.served_plex_ids = lambda node_id: ["plex-a"]
         assert h.registry.plex_db_hold("n1") == self.UNCONFIRMED
-        h.registry.stop()
 
     def test_a_new_id_tied_to_their_plex_when_taken_goes_ahead_once_saved(self):
         h = self._harness(["plex-a"])
@@ -1699,7 +1723,6 @@ class TestNewPlexDatabaseNodeId:
         self._answer(h, "uid-2", "plex-a")
         assert h.registry.plex_db_hold("n1") is None
         assert h.uids == [("n1", "uid-2")] and not h.registry.view("n1").plex_db_unconfirmed
-        h.registry.stop()
 
 
 class TestPlexDatabaseNodeNotHeardSinceStart:
@@ -1712,7 +1735,7 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
     @pytest.fixture
     def h(self):
         harness = Harness(nodes=[_record(node_uid="uid-1")])
-        harness.registry._served_plex_ids = lambda node_id: ["plex-a"]
+        harness.served_plex_ids = lambda node_id: ["plex-a"]
         yield harness
         harness.registry.stop()
 
@@ -1754,7 +1777,7 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
         assert h.registry._nodes["n1"].next_check == h.clock.now + reg.WAITING_RECHECK_S
         h.clock.now += reg.WAITING_RECHECK_S
         h.registry.plex_db_hold("n1")
-        assert _wait_for(lambda: "reports a new id" in h.registry.plex_db_refusal("n1"))
+        assert wait_for(lambda: "reports a new id" in h.registry.plex_db_refusal("n1"))
 
     def test_work_asked_for_while_it_is_down_keeps_its_check_back_off(self, h):
         # Each request for Plex database work started a check of a node that was down: 8 s checks back to back.
@@ -1765,7 +1788,7 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
 
         for _ in range(3):
             assert h.registry.plex_db_hold("n1").waits
-            assert _wait_for(lambda: not live.checking)
+            assert wait_for(lambda: not live.checking)
 
         assert client.info_calls == reg.CHECK_ATTEMPTS
 
@@ -1837,7 +1860,7 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
         client.default_info = self._answer("uid-1")  # the saved machine is back at the address
         h.clock.now += reg.WAITING_RECHECK_S
         h.registry._tick()
-        assert _wait_for(lambda: not h.registry.view("n1").checking)
+        assert wait_for(lambda: not h.registry.view("n1").checking)
         assert h.registry.plex_db_hold("n1") is None
 
     def test_a_node_that_refuses_the_key_without_an_id_is_held_with_its_own_reason(self, h):
@@ -1920,8 +1943,6 @@ def test_a_plex_database_node_from_before_the_id_check_needs_an_update(h, protoc
 
 
 def test_a_node_asking_this_apps_address_to_wait_reads_offline_not_key_refused(h):
-    from media_preview_generator.nodes.client import NodeRateLimitedError
-
     h.client().default_info = NodeRateLimitedError("http://nuc:9494 asks this app to wait")
 
     view = h.registry.check_now("n1")
@@ -1954,8 +1975,6 @@ def test_an_offline_node_says_why_so_only_a_node_that_didnt_answer_is_sent_to_it
 
 
 def test_a_node_asking_to_wait_and_something_that_isnt_a_node_say_why_they_are_offline(h):
-    from media_preview_generator.nodes.client import NodeRateLimitedError
-
     h.client().default_info = NodeRateLimitedError("http://nuc:9494 asks this app to wait")
     assert h.registry.check_now("n1").cause == reg.OFFLINE_RATE_LIMITED
     h.client().default_info = NodeProtocolError("not a node")
@@ -2021,8 +2040,6 @@ def test_a_turned_off_node_keeps_no_cause_from_its_last_check(h):
 def test_an_offline_node_is_read_by_its_last_attempt_not_by_one_wait_among_them(h, last, cause):
     # One 429 among the attempts was reported as the cause though the node then refused connections: "something at
     # this app's address has an old key" sent the user after the wrong fix.
-    from media_preview_generator.nodes.client import NodeRateLimitedError
-
     wait = NodeRateLimitedError("http://nuc:9494 asks this app to wait")
     refused = NodeUnreachableError("http://nuc:9494 didn't answer")
     attempts = [wait, refused] * reg.CHECK_ATTEMPTS
@@ -2033,8 +2050,6 @@ def test_an_offline_node_is_read_by_its_last_attempt_not_by_one_wait_among_them(
 
 def test_one_wait_then_an_answer_is_ready_not_offline(h):
     """Something sharing the address keeps it at the edge of the limit: a check held back once must not flap."""
-    from media_preview_generator.nodes.client import NodeRateLimitedError
-
     h.client().infos = [NodeRateLimitedError("http://nuc:9494 asks this app to wait")]
 
     assert h.registry.check_now("n1").state == reg.STATE_READY
@@ -2054,7 +2069,7 @@ class TestTwinOfAPlexDatabaseNode:
             _record(id="n2", name="nuc-b", url="http://b:9494", node_uid="uid-b"),
         ]
         harness = Harness(nodes=nodes)
-        harness.registry._served_plex_ids = lambda node_id: [""] if node_id == "n2" else []
+        harness.served_plex_ids = lambda node_id: [""] if node_id == "n2" else []
         return harness
 
     def _answer(self, h, node_id, uid):
@@ -2071,7 +2086,6 @@ class TestTwinOfAPlexDatabaseNode:
         refusal = h.registry.plex_db_refusal("n2")
         assert "nuc-b is nuc-a again" in refusal and "Plex's database" in refusal
         assert h.uids == []
-        h.registry.stop()
 
     def test_renaming_the_first_of_the_two_shows_in_the_seconds_reason(self):
         h = self._harness()
@@ -2081,7 +2095,6 @@ class TestTwinOfAPlexDatabaseNode:
         h.revision += 1
 
         assert h.registry.view("n2").reason.startswith("nuc-b is nuc-a2 again, added at another address.")
-        h.registry.stop()
 
     def test_a_twin_check_holds_the_other_machines_id_instead_of_clearing_the_hold(self):
         h = self._harness()
@@ -2096,7 +2109,6 @@ class TestTwinOfAPlexDatabaseNode:
 
         # Still held once n1 is removed, until a check of B alone decides.
         assert h.registry._nodes["n2"].unconfirmed_uid == "uid-a"
-        h.registry.stop()
 
     def test_a_twin_stays_held_after_a_mapping_edit_puts_it_back_to_checking(self):
         # A restored settings file can hold two records with one id. The twin's check kept that id as the one it
@@ -2113,7 +2125,6 @@ class TestTwinOfAPlexDatabaseNode:
 
         assert h.registry.view("n2").state == reg.STATE_CONNECTING
         assert h.registry.plex_db_hold("n2") is not None
-        h.registry.stop()
 
     def test_a_new_id_held_back_is_never_taken_for_the_one_heard(self):
         h = self._harness()
@@ -2121,7 +2132,6 @@ class TestTwinOfAPlexDatabaseNode:
 
         assert h.registry._nodes["n2"].unconfirmed_uid == "uid-new"
         assert h.registry._nodes["n2"].heard_uid is None
-        h.registry.stop()
 
 
 def _plex_using(server_id: str, identity: str, *, enabled: bool = True, node_on: bool = True) -> dict:
@@ -2165,13 +2175,11 @@ class TestServersThatWriteThroughANode:
         assert reg._default_served_plex_ids("n1") == ["plex-a"]
 
         h = Harness(nodes=[_record(node_uid="uid-1")])
-        h.registry._served_plex_ids = reg._default_served_plex_ids
         info = _info(uid="uid-2", roles=(ROLE_PLEX_DB,))
         info["plex_db"] = {"machine_identifier": "plex-a"}
         h.client().default_info = info
         h.registry.check_now("n1")
         assert h.uids == [("n1", "uid-2")] and h.registry.plex_db_refusal("n1") == ""
-        h.registry.stop()
 
 
 class TestRecordedNodeId:
@@ -2236,29 +2244,17 @@ class TestAgainstARealNode:
     KEY = "registry-real-node-key-0123456789"
 
     @pytest.fixture
-    def node_url(self, tmp_path, monkeypatch):
-        from werkzeug.serving import make_server
-
+    def node_url(self, tmp_path, monkeypatch, clean_node_env):
         from media_preview_generator.nodes.server import app as node_app
-        from media_preview_generator.nodes.server import info
 
-        for name in ("NODE_KEY", "AGENT_TOKEN", "NODE_ROLES"):
-            monkeypatch.delenv(name, raising=False)
-        monkeypatch.setenv("NODE_TEMP_DIR", str(tmp_path / "node-tmp"))
-        monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})
+        stub_node_host(monkeypatch, tmp_path)
         app = node_app.create_node_app(config_dir=str(tmp_path / "config"), roles=["worker"], key=self.KEY, ops={})
         app.extensions[node_app.EXTENSION].worker_info._detect = lambda: []
-        server = make_server("127.0.0.1", 0, app, threaded=True)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        yield f"http://127.0.0.1:{server.server_port}"
-        server.shutdown()
-        thread.join(5)
+        with serve_app(app) as url:
+            yield url
         app.extensions[node_app.EXTENSION].close()
 
     def test_a_worker_node_on_another_node_protocol_needs_an_update(self, node_url):
-        import requests
-
         from media_preview_generator import __version__
         from media_preview_generator.nodes import protocol
         from media_preview_generator.nodes.client import NodeAddress, NodeClient
@@ -2270,8 +2266,6 @@ class TestAgainstARealNode:
                 return {"Authorization": f"Bearer {TestAgainstARealNode.KEY}", protocol.PROTOCOL_HEADER: "2"}
 
         record = _record(url=node_url, key=self.KEY, path_mappings=[])
-        session = requests.Session()
-        session.trust_env = False
         registry = reg.NodeRegistry(
             revision_provider=lambda: 1,
             nodes_provider=lambda: [record],
@@ -2280,7 +2274,7 @@ class TestAgainstARealNode:
             app_version=lambda: "0.0.1",
             attempt_gap_s=0.0,
         )
-        outcome = registry._probe(record, NewerAppClient(NodeAddress(node_url, self.KEY), session=session))
+        outcome = registry._probe(record, NewerAppClient(NodeAddress(node_url, self.KEY), session=direct_session()))
         assert outcome.state == reg.STATE_UPDATE_NEEDED, outcome.reason
         assert __version__ in outcome.reason and "0.0.1" in outcome.reason
 
