@@ -7240,6 +7240,52 @@ class TestBackupRestore:
         assert client.application.test_client().get("/api/settings").status_code == 401
         assert self._anonymous_settings_answer_after_a_restart(str(sm.config_dir)) == 401
 
+    @pytest.mark.parametrize("schema", [0, 27], ids=["from-3x", "from-the-last-version"])
+    def test_a_restored_backup_from_before_the_upgrade_is_upgraded(self, client, schema):
+        """Its flat keys and old interval name are moved as at the first start, so nothing is lost or left behind."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        sm = get_settings_manager()
+        old = {
+            "_env_migrated": True,
+            "plex_url": "http://plex:32400",
+            "plex_token": "old-token",
+            "plex_config_folder": "/plex/config",
+            "plex_bif_frame_interval": 5,
+            "media_path": "/media",
+        }
+        if schema:
+            server = {
+                "id": "p",
+                "type": "plex",
+                "name": "Plex",
+                "enabled": True,
+                "url": "http://plex:32400",
+                "auth": {},
+                "output": {"adapter": "plex_bundle", "plex_config_folder": "/plex/config", "frame_interval": 5},
+            }
+            old.update(_schema_version=schema, media_servers=[server])
+        backup = "settings.json.20260101-100000.bak"
+        with open(os.path.join(sm.config_dir, backup), "w") as f:
+            json.dump(old, f)
+
+        resp = client.post(
+            "/api/settings/backups/restore", headers=_api_headers(), json={"file": "settings.json", "backup": backup}
+        )
+
+        assert resp.status_code == 200, resp.get_json()
+        with open(os.path.join(sm.config_dir, "settings.json")) as f:
+            saved = json.load(f)
+        assert saved["_schema_version"] == CURRENT_SCHEMA_VERSION
+        assert saved["thumbnail_interval"] == 5
+        gone = ("plex_url", "plex_token", "plex_config_folder", "plex_bif_frame_interval", "media_path")
+        assert [key for key in gone if key in saved] == []
+        [server] = saved["media_servers"]
+        assert server["auth"]["token"] == "old-token"
+        assert server["output"]["plex_config_folder"] == "/plex/config"
+        assert "frame_interval" not in server["output"]
+        assert saved["setup_complete"] is True
+
     def test_a_restored_settings_file_that_cant_be_read_back_is_not_written_over(self, client, monkeypatch):
         """Migrated and saved, the nothing a failed read leaves would replace the restored file with a new install
         (no ``setup_complete``), open without signing in after the next start."""
