@@ -12,12 +12,13 @@ Once the cache entry has outlived its TTL, the frames are extracted again.
 from __future__ import annotations
 
 import shutil
-import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
+from media_preview_generator.processing.frame_cache import get_frame_cache
 from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
     PublisherStatus,
@@ -99,24 +100,19 @@ class TestCrossServerFrameReuse:
         assert sheets_dir.is_dir()
         assert (sheets_dir / "0.jpg").exists()
 
-    def test_ttl_expiry_forces_reextraction(
-        self, registries, plex_legacy_config, media_root, ffmpeg_calls, monkeypatch
-    ):
-        """With a 1 s TTL, a webhook after it has passed extracts again."""
-        from media_preview_generator.processing import frame_cache as fc
-
+    def test_ttl_expiry_forces_reextraction(self, registries, plex_legacy_config, media_root, ffmpeg_calls):
+        """A webhook after the cached frames have outlived the default one-hour limit extracts again."""
         plex_only, plex_and_jellyfin = registries
         canonical = str(movie_path(media_root))
-
-        # (ttl seconds, disk cap MB), as the dispatcher reads them from settings.
-        monkeypatch.setattr(fc, "_read_frame_reuse_setting", lambda: (1, 2048))
 
         # Round 1 — fires Plex, populates the cache.
         process_canonical_path(canonical_path=canonical, registry=plex_only, config=plex_legacy_config)
         assert len(ffmpeg_calls) == 1, "Round 1 must extract"
 
-        # Sleep past TTL.
-        time.sleep(1.5)
+        cache = get_frame_cache()
+        assert cache._entries, "Round 1 must cache its frames"
+        for key, entry in cache._entries.items():
+            cache._entries[key] = replace(entry, cached_at=entry.cached_at - 3601)
 
         # Drop the Plex BIF so its skip_if_exists doesn't short-circuit.
         # We're testing that the *cache* expires; if the publisher's
