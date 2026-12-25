@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -17,9 +18,7 @@ from media_preview_generator.web.routes import job_runner
 
 from . import test_journey_webhook_delay as delay_tests
 
-pytestmark = pytest.mark.journey
-app = delay_tests.app
-delay_flow = delay_tests.delay_flow
+pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("previews_on_for_every_path")]
 _HEADERS = {"X-Auth-Token": "test-token-12345678"}
 _PATH = "/data/movie.mkv"
 _PROVIDERS = ("plex", "emby", "jellyfin", "sonarr", "radarr", "path")
@@ -129,8 +128,11 @@ def test_all_router_payloads_wait_then_forward_real_config(vendor_flow, provider
 
 @pytest.mark.parametrize("provider", _PROVIDERS)
 @pytest.mark.parametrize("scoped", [False, True])
-def test_validation_precedes_vendor_resolution_and_test_events(vendor_flow, provider, scoped):
+def test_validation_precedes_vendor_resolution_and_test_events(vendor_flow, monkeypatch, provider, scoped):
     flow = vendor_flow
+    resolver = MagicMock(return_value=[])
+    for server_type in (PlexServer, EmbyServer, JellyfinServer):
+        monkeypatch.setattr(server_type, "resolve_item_to_remote_paths", resolver)
     for query in (
         "delay=3601",
         "delay=0",
@@ -145,6 +147,7 @@ def test_validation_precedes_vendor_resolution_and_test_events(vendor_flow, prov
             response = _post(flow, provider, scoped, "?" + query, ignored=ignored)
             assert response.status_code == 400, (provider, query, response.get_json())
             assert "delay" in response.get_json()["error"]
+    resolver.assert_not_called()
     assert not jobs.get_job_manager().get_all_jobs()
     assert not flow.timers
     flow.run.assert_not_called()
@@ -206,18 +209,14 @@ def test_restart_recovers_vendor_wait_and_all_dispatch_fields(vendor_flow, tmp_p
     flow.clock.now += timedelta(seconds=10)
     reloaded = jobs.JobManager(config_dir=str(tmp_path / "config"))
     monkeypatch.setattr(jobs, "_job_manager", reloaded)
-    try:
-        assert reloaded.get_job(job_id).config == original_config
-        _requeue_interrupted_on_startup(str(tmp_path / "config"))
-        flow.run.assert_not_called()
-        assert flow.timers[-1].interval == 20
-        flow.clock.now += timedelta(seconds=20)
-        flow.timers[-1].fire()
-        assert flow.run.call_count == 1
-        _assert_dispatch(flow, provider, True, regenerate=True)
-    finally:
-        if reloaded._retention_timer:
-            reloaded._retention_timer.cancel()
+    assert reloaded.get_job(job_id).config == original_config
+    _requeue_interrupted_on_startup(str(tmp_path / "config"))
+    flow.run.assert_not_called()
+    assert flow.timers[-1].interval == 20
+    flow.clock.now += timedelta(seconds=20)
+    flow.timers[-1].fire()
+    assert flow.run.call_count == 1
+    _assert_dispatch(flow, provider, True, regenerate=True)
 
 
 @pytest.mark.parametrize("action", ["cancel", "delete", "fire_now"])
@@ -242,8 +241,6 @@ def test_vendor_timer_cannot_resurrect_or_duplicate_finished_job(vendor_flow, ac
 
 
 def test_duplicate_native_event_keeps_deadline_and_queues_the_other_jobs_once_at_intake(vendor_flow):
-    from unittest.mock import patch
-
     flow = vendor_flow
     with patch("media_preview_generator.markers.triggers.submit_webhook_jobs", return_value=[]) as queue_jobs:
         first = _post(flow, "jellyfin", True, "?delay=30").get_json()
@@ -303,8 +300,6 @@ def test_manual_vendor_reprocess_removes_delay_mode_but_preserves_routing(vendor
 
 
 def test_vendor_retry_wait_is_independent_of_initial_delay(vendor_flow):
-    from unittest.mock import patch
-
     flow = vendor_flow
     manager = jobs.get_job_manager()
     run_count = 0
@@ -340,10 +335,3 @@ def test_vendor_retry_wait_is_independent_of_initial_delay(vendor_flow):
     assert not {"webhook_delay_mode", "webhook_debounce_pending", "webhook_fire_at"}.intersection(retry.config)
     assert len(flow.timers) == 1
     assert not any(call.args[0] == "webhook_delay" for call in get.call_args_list)
-
-
-@pytest.fixture(autouse=True)
-def _previews_on_for_every_path(monkeypatch):
-    """These tests cover webhook batching and delays, so every path gets a preview job. Which files get one is
-    covered in tests/journeys/test_journey_webhook_jobs_per_feature.py."""
-    monkeypatch.setattr("media_preview_generator.web.webhooks._previews_wanted", lambda path, pin: True)
