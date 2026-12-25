@@ -2018,7 +2018,9 @@ def run_processing(
                 aggregate_outcome=aggregate_outcome,
                 continuation_context=work_context,
             )
-            _log_run_summary(aggregate_outcome, processed=totals["processed"], cancelled=totals["cancelled"], mode=mode)
+            _log_run_summary(
+                aggregate_outcome, processed=totals["processed"], cancelled=bool(totals["cancelled"]), mode=mode
+            )
             return {"webhook_resolution": resolution, "outcome": aggregate_outcome}
 
         scan_warnings: list[str] = []
