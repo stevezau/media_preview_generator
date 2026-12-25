@@ -147,24 +147,31 @@ function _setScheduleKinds(kinds) {
     }
 }
 
-// Fetches the libraries fresh on every open so the list matches the servers as they are now.
+// Only the latest load draws the list: an answer from an earlier opening would untick what this one ticked.
+let _scheduleLibrariesLoadSequence = 0;
+
+// Fetches the libraries fresh on every open so the list matches the servers as they are now. False: a later opening
+// took over.
 async function _loadScheduleLibraries() {
+    const sequence = ++_scheduleLibrariesLoadSequence;
     MediaScanFilters.setLoading('schedule', true);
     const listEl = document.getElementById('scheduleLibraryList');
     if (listEl) listEl.innerHTML = '<div class="text-muted small">Loading libraries…</div>';
     try {
         const data = await apiGet('/api/libraries');
+        if (sequence !== _scheduleLibrariesLoadSequence) return false;
         libraries = data.libraries || [];
         librariesLoadError = null;
         _renderJobLibraryList(libraries, 'schedule');
     } catch (e) {
+        if (sequence !== _scheduleLibrariesLoadSequence) return false;
         console.warn('Failed to load libraries for the schedule dialog:', e);
         if (listEl) listEl.innerHTML = "<div class=\"text-warning small\">Couldn't load libraries.</div>";
         showFailure('load libraries', e);
-    } finally {
-        MediaScanFilters.setLoading('schedule', false);
     }
+    MediaScanFilters.setLoading('schedule', false);
     _updateJobScopeBadge('schedule');
+    return true;
 }
 
 function _schedulePriorityValue() {
@@ -294,7 +301,9 @@ function showEditScheduleModal(scheduleId) {
         MediaScanFilters.reset('schedule', schedule.config || {});
         _updateJobScopeBadge('schedule');
     }
-    _loadScheduleLibraries().then(_applyLibraryPreselect);
+    _loadScheduleLibraries().then(latest => {
+        if (latest) _applyLibraryPreselect();
+    });
 
     // Pre-fill job types, files and look-back from the schedule's (normalised) config
     const cfg = schedule.config || {};
