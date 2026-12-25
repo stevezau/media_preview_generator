@@ -20,3 +20,19 @@ class TestLogsPage:
         expect(authed_page.locator("h1.page-title")).to_have_text("Logs")
         expect(authed_page.locator("#logSearch")).to_be_visible()
         expect(authed_page.locator("#logClearBtn")).to_be_visible()
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("has_touch", [False, True])
+@pytest.mark.parametrize("width", [390, 820, 1280])
+def test_the_logs_page_fits_the_window(
+    browser, app_url: str, session_cookie: dict, width: int, has_touch: bool
+) -> None:
+    context = browser.new_context(viewport={"width": width, "height": 900}, has_touch=has_touch)
+    context.add_cookies([session_cookie])
+    page = context.new_page()
+    try:
+        page.goto(f"{app_url}/logs")
+        assert page.evaluate("document.documentElement.scrollHeight") == 900
+    finally:
+        context.close()

@@ -1,6 +1,6 @@
 html {
     scroll-behavior: smooth;
-    scroll-padding-top: 6rem;
+    scroll-padding-top: calc(var(--navbar-h) + 2.5rem);
 }
 .section-card {
     margin-bottom: 1.5rem;
@@ -19,10 +19,11 @@ html {
 .automation-page pre code { padding: 0; border: 0; background: transparent; }
 .automation-page pre.payload { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--inset); border: 1px solid var(--line); font: 12px/1.5 var(--mono); color: var(--muted); overflow-x: auto; }
 
+
 /* Sidebar — amber only on the active link; group labels stay neutral. */
 .automation-sidebar {
-    top: 5rem;
-    max-height: calc(100vh - 6rem);
+    top: calc(var(--navbar-h) + 1.5rem);
+    max-height: calc(100vh - var(--navbar-h) - 2.5rem);
     overflow-y: auto;
     padding-top: 0.5rem;
 }
@@ -171,10 +172,10 @@ html {
 .automation-page .racts { display: flex; gap: 2px; justify-content: flex-end; }
 
 @media (max-width: 991.98px) {
-    html { scroll-padding-top: 10rem; }
+    html { scroll-padding-top: calc(var(--navbar-h) + 6.25rem); }
     .automation-mobile-nav {
         position: sticky;
-        top: 4.4rem;
+        top: calc(var(--navbar-h) + 8px);
         z-index: 1010;
         display: flex;
         gap: 2px;
