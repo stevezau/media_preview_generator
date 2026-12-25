@@ -9,6 +9,7 @@ the write paths, and a health endpoint the banner reads.
 
 from __future__ import annotations
 
+import errno
 import os
 from unittest.mock import patch
 
@@ -115,6 +116,51 @@ class TestProbeConfigHealth:
         assert health["status"] == "read_only_mount"
         assert ":ro" in health["hint"]
         assert "chown" not in health["hint"]
+
+
+def _failing_write(code: int):
+    return patch(
+        "media_preview_generator.web.config_health.os.fsync",
+        side_effect=OSError(code, os.strerror(code)),
+    )
+
+
+class TestProbeWritesRealData:
+    """Creating an empty file succeeds on a full disk, so the probe has to write and flush bytes."""
+
+    @pytest.mark.parametrize(
+        ("code", "status", "hint"),
+        [
+            (errno.ENOSPC, "disk_full", "Free up space"),
+            (errno.EDQUOT, "disk_full", "Free up space"),
+            (errno.EROFS, "read_only_mount", ":ro"),
+            (errno.EACCES, "not_writable", "chown"),
+            (errno.EPERM, "not_writable", "chown"),
+            (errno.EIO, "not_writable", "disk or share"),
+        ],
+    )
+    def test_each_write_failure_gets_its_own_status_and_fix(self, tmp_path, code, status, hint):
+        with _failing_write(code):
+            health = probe_config_health(str(tmp_path))
+        assert health["writable"] is False
+        assert health["status"] == status
+        assert hint in health["hint"]
+        assert os.listdir(tmp_path) == []
+
+    def test_full_disk_is_not_also_reported_as_low_space(self, tmp_path):
+        with (
+            patch("media_preview_generator.web.config_health.os.statvfs") as mock_statvfs,
+            _failing_write(errno.ENOSPC),
+        ):
+            mock_statvfs.return_value = type("S", (), {"f_bavail": 0, "f_frsize": 4096})()
+            health = probe_config_health(str(tmp_path))
+        assert health["warnings"] == []
+
+    def test_job_creation_is_refused_on_a_full_disk(self, client):
+        with _failing_write(errno.ENOSPC):
+            resp = client.post("/api/jobs", json={"library_ids": ["1"]}, headers=_headers())
+        assert resp.status_code == 503
+        assert resp.get_json()["config_health"]["status"] == "disk_full"
 
 
 class TestConfigHealthEndpoint:

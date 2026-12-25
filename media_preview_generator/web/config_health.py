@@ -14,6 +14,7 @@ ownership mismatch, an explicit ``:ro`` mount, a full disk, or a flaky
 network share? — beats that failure mode entirely.
 """
 
+import errno
 import os
 import uuid
 
@@ -24,6 +25,9 @@ from loguru import logger
 # start failing with "database or disk is full" — a different error with
 # the same "nothing saves" symptom.
 _LOW_SPACE_THRESHOLD_BYTES = 50 * 1024 * 1024  # 50 MB
+
+# One filesystem block, so a full disk has to allocate (and refuses): creating an empty file succeeds there.
+_PROBE_BYTES = 4096
 
 # Filesystem types where SQLite's POSIX file-locking / WAL is unreliable.
 # Pointing /config at an NFS/SMB share is a common NAS setup that produces
@@ -168,10 +172,34 @@ def _mount_for_path(path: str) -> tuple[str, set[str]] | None:
     return best[1], best[2]
 
 
+def _write_probe(path: str) -> None:
+    """Create ``path``, write and flush a block to it, then remove it.
+
+    Args:
+        path: A file that doesn't exist yet.
+
+    Raises:
+        OSError: The file couldn't be created, written or flushed.
+    """
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        try:
+            os.write(fd, bytes(_PROBE_BYTES))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    finally:
+        # The write decides the verdict: a failed cleanup must never report a writable folder as unwritable.
+        try:
+            os.unlink(path)
+        except OSError:
+            logger.debug("Could not remove config write-probe {}", path)
+
+
 def probe_config_health(config_dir: str) -> dict:
     """Probe ``config_dir`` for the conditions that silently break persistence.
 
-    The authoritative check is an actual create+delete of a probe file — it
+    The authoritative check is an actual write and delete of a probe file — it
     catches every reason a write can fail (ownership, ``:ro`` mount, full
     disk, ACLs) in one go. The mount/space lookups only exist to turn that
     boolean into a *specific* fix ("remove :ro" vs "chown" vs "free space").
@@ -184,7 +212,8 @@ def probe_config_health(config_dir: str) -> dict:
 
         * ``writable`` (bool) — the load-bearing field; ``False`` means
           settings, schedules, and job history cannot be saved.
-        * ``status`` — ``"ok"`` | ``"not_writable"`` | ``"read_only_mount"``.
+        * ``status`` — ``"ok"`` | ``"not_writable"`` | ``"read_only_mount"`` |
+          ``"disk_full"``.
         * ``detail`` / ``hint`` — human message + the exact host-side fix.
         * ``warnings`` — list of non-fatal advisories (network fs, Unraid user
           share, low space), each ``{"kind", "message"}``. Dismissible; see
@@ -242,30 +271,31 @@ def probe_config_health(config_dir: str) -> dict:
     except OSError:
         pass
 
-    # Authoritative writability check — create a probe file. The name is
+    # Authoritative writability check — write a probe file. The name is
     # unique per attempt: pid alone is NOT enough because the deployment runs
     # gunicorn gthread with one worker (one PID), so concurrent probes (every
     # open tab polls /config-health, and create_job/create_schedule probe too)
-    # would race on a shared path — a losing racer's cleanup unlink would raise
-    # and spuriously report the dir unwritable (false 503 / red banner).
+    # would race on a shared path — a losing racer would fail and spuriously
+    # report the dir unwritable (false 503 / red banner).
     probe_path = os.path.join(config_dir, f".config-write-probe-{os.getpid()}-{uuid.uuid4().hex}")
-    write_ok = False
     try:
-        fd = os.open(probe_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        os.close(fd)
-        write_ok = True
+        _write_probe(probe_path)
     except OSError as exc:
         result["writable"] = False
         result["error_type"] = type(exc).__name__
         result["error_message"] = str(exc)
-        if result["read_only_mount"]:
+        if result["read_only_mount"] or exc.errno == errno.EROFS:
             result["status"] = "read_only_mount"
             result["detail"] = f"Config folder {config_dir} is mounted read-only."
             result["hint"] = (
                 f"Remove the ':ro' flag from the volume mapped to {config_dir} "
                 "(or set the dataset/share to read-write), then restart the container."
             )
-        else:
+        elif exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            result["status"] = "disk_full"
+            result["detail"] = f"Couldn't write to config folder {config_dir}: the disk or its quota is full."
+            result["hint"] = f"Free up space on the disk that holds {config_dir}."
+        elif exc.errno in (errno.EACCES, errno.EPERM):
             result["status"] = "not_writable"
             owner = result["dir_owner"] or "another user"
             result["detail"] = f"Config folder {config_dir} isn't writable by this container."
@@ -274,14 +304,10 @@ def probe_config_health(config_dir: str) -> dict:
                 f"On the host run `chown -R {process_user} <your config folder>` "
                 "(or set PUID/PGID to match the owner), then restart the container."
             )
-
-    # Best-effort cleanup — a probe that WROTE already proved writability, so a
-    # cleanup hiccup must never flip the verdict back to unwritable.
-    if write_ok:
-        try:
-            os.unlink(probe_path)
-        except OSError:
-            logger.debug("Could not remove config write-probe {}", probe_path)
+        else:
+            result["status"] = "not_writable"
+            result["detail"] = f"Couldn't write to config folder {config_dir}: {exc.strerror or exc}."
+            result["hint"] = f"Check the disk or share that holds {config_dir}, then restart the container."
 
     # Non-fatal advisories only make sense when writes actually work; a
     # read-only mount already dominates the message.
