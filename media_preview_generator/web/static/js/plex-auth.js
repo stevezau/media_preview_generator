@@ -167,15 +167,6 @@ class PlexAuth {
  */
 class PlexServerManager {
     /**
-     * Fetch available Plex servers.
-     * @returns {Promise<Array>}
-     */
-    async getServers() {
-        const data = await apiGet('/api/plex/servers');
-        return data.servers || [];
-    }
-
-    /**
      * Fetch libraries from a Plex server.
      * @param {string} url - The Plex server URL (optional, uses saved)
      * @param {string} token - The Plex token (optional, uses saved)
