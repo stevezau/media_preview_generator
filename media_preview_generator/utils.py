@@ -151,6 +151,12 @@ def format_display_title(title: str, media_type: str, title_max_width: int) -> s
     return display_title
 
 
+# The file types treated as video wherever the app looks at files itself rather than at what a server lists.
+VIDEO_EXTENSIONS: frozenset[str] = frozenset(
+    {".avi", ".flv", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".ts", ".webm", ".wmv"}
+)
+
+
 def get_config_dir() -> str:
     """The app's config folder: ``CONFIG_DIR``, or ``/config`` when it is unset or blank. Read on every call.
 
