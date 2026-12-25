@@ -598,6 +598,8 @@
         userId: null,
         apiKey: null,
         plexToken: null,
+        // The display name last filled in from a discovered server, so a typed name is left alone.
+        autoName: null,
         plexConfigFolder: null,
         quickConnectSecret: null,
         quickConnectPoll: null,
@@ -864,6 +866,8 @@
             onSuccess: async (token) => {
                 btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Looking for servers…';
                 wizard.plexToken = token;
+                // The token entered last wins: this sign-in replaces one pasted earlier.
+                $('#plexToken').value = '';
                 const r = await api('GET', '/api/plex/servers', undefined, { headers: { 'X-Plex-Token': token } });
                 const data = r.data;
                 if (!r.ok || !data || !data.servers) {
@@ -955,14 +959,14 @@
         $$('.plex-server-pick').forEach((el) => {
             el.addEventListener('change', () => {
                 if (!el.checked) return;  // radio "change" fires for the newly-selected one only
-                // Always auto-fill: the user picked this server, the
-                // form below is now the per-server config page (URL,
-                // name pre-filled; config folder + path mappings stay
-                // user-controlled). Force-overwrite serverUrl so a
-                // stale value from a previous pick doesn't linger.
+                // The URL is always the picked server's; a name the user typed is kept.
                 $('#serverUrl').value = el.dataset.uri || '';
                 syncVerifySslRow();
-                if (!$('#serverName').value) $('#serverName').value = el.dataset.name || '';
+                const nameInput = $('#serverName');
+                if (!nameInput.value || nameInput.value === wizard.autoName) {
+                    nameInput.value = el.dataset.name || '';
+                    wizard.autoName = nameInput.value;
+                }
                 // Surface the test-connection CTA visually: scroll it
                 // into view so a user on a tall list doesn't have to
                 // hunt for "what's next?" after picking.
@@ -1185,8 +1189,7 @@
 
     async function buildAuth() {
         if (wizard.type === 'plex') {
-            // Prefer the OAuth-derived token when present; fall back to manual.
-            const tok = wizard.plexToken || $('#plexToken').value.trim();
+            const tok = $('#plexToken').value.trim() || wizard.plexToken;
             if (!tok) {
                 markFieldInvalid($('#plexToken'), 'Sign in with Plex or paste a token.');
                 return null;
