@@ -3041,11 +3041,14 @@ class PlexMarkerPublisher(MarkerPublisher):
             if answer.shown is Shown.OURS and answer.siblings
         }
         if siblings and self._item_record is not None:
-            out.update(self._shown_by_siblings(siblings, cancel_check))
+            out.update(self._shown_by_siblings(siblings, self._item_record, cancel_check))
         return out
 
     def _shown_by_siblings(
-        self, siblings: dict[str, tuple[int, ...]], cancel_check: Callable[[], bool] | None
+        self,
+        siblings: dict[str, tuple[int, ...]],
+        item_record: Callable[[str], ItemRecord | None],
+        cancel_check: Callable[[], bool] | None,
     ) -> dict[str, Shown]:
         """For items showing ours: the first item sharing their files that doesn't show its own record.
 
@@ -3059,7 +3062,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         for item_id, keys in siblings.items():
             for key in keys:
                 try:
-                    record = self._item_record(str(key))  # type: ignore[misc]  # checked by the caller
+                    record = item_record(str(key))
                 except Exception as exc:
                     logger.debug("Plex {}: couldn't look item {} up: {}", self._config.name, key, type(exc).__name__)
                     continue
