@@ -707,6 +707,8 @@ async function checkWorkersConfigured() {
 // (which read the cached `libraries` array) can tell "no libraries" apart
 // from "couldn't load libraries" and show the right message.
 let librariesLoadError = null;
+// The servers GET /api/libraries couldn't list, so a picker says why their libraries are missing.
+let libraryListErrors = [];
 
 // Map a backend status string from /api/system/media-servers into a
 // (label, badge-class) pair so the dashboard renders consistently.
@@ -872,11 +874,15 @@ async function updateMediaServersStatus() {
     container.innerHTML = `<div class="dash-servers">${rows}</div>`;
 }
 
+function _storeLibraries(data) {
+    libraries = data.libraries || [];
+    libraryListErrors = data.errors || [];
+    librariesLoadError = null;
+}
+
 async function loadLibraries() {
     try {
-        const data = await apiGet('/api/libraries');
-        libraries = data.libraries || [];
-        librariesLoadError = null;
+        _storeLibraries(await apiGet('/api/libraries'));
         if (document.getElementById('newJobModal')?.classList.contains('show')) {
             _renderJobLibraryList(libraries);
             _updateJobScopeBadge();
@@ -3084,6 +3090,15 @@ function _libraryCheckboxes(prefix, checkedOnly = false) {
     return Array.from(document.querySelectorAll(`.${prefix}-library-checkbox${checkedOnly ? ':checked' : ''}`));
 }
 
+function _libraryListErrorsHtml() {
+    if (!libraryListErrors.length) return '';
+    const lines = libraryListErrors.map((e) =>
+        `<div>Couldn't load libraries from <strong>${escapeHtml(e.server_name || e.server_id)}</strong>: ${escapeHtml(e.error)}</div>`).join('');
+    return '<div class="text-warning small d-flex align-items-start gap-2 mb-2" data-library-errors>'
+        + '<i class="bi bi-exclamation-triangle-fill mt-1"></i>'
+        + `<div>${lines}<a href="/servers" class="text-decoration-none">Check the Servers page</a>.</div></div>`;
+}
+
 function _renderJobLibraryList(libs, prefix = 'job') {
     const listEl = document.getElementById(`${prefix}LibraryList`);
     if (!listEl) return;
@@ -3108,7 +3123,8 @@ function _renderJobLibraryList(libs, prefix = 'job') {
                 '<a href="/servers" class="text-decoration-none">Check the Servers page</a>.</span>' +
                 '</div>';
         } else {
-            listEl.innerHTML = '<div class="text-muted small">No libraries for this server. Add one on the Servers page.</div>';
+            listEl.innerHTML = _libraryListErrorsHtml()
+                || '<div class="text-muted small">No libraries for this server. Add one on the Servers page.</div>';
         }
         return;
     }
@@ -3150,7 +3166,7 @@ function _renderJobLibraryList(libs, prefix = 'job') {
         `).join('');
         sections.push(`<div class="ov-lg" data-server-group="${escapeHtml(grp.server_id)}">${head}${rows}</div>`);
     }
-    listEl.innerHTML = sections.join('');
+    listEl.innerHTML = _libraryListErrorsHtml() + sections.join('');
 
     // Refresh the scope badge whenever any library tick changes, so the
     // user always knows which server(s) the submit will target.

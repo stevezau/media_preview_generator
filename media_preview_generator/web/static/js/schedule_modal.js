@@ -162,8 +162,7 @@ async function _loadScheduleLibraries() {
     try {
         const data = await apiGet('/api/libraries');
         if (sequence !== _scheduleLibrariesLoadSequence) return false;
-        libraries = data.libraries || [];
-        librariesLoadError = null;
+        _storeLibraries(data);
         _renderJobLibraryList(libraries, 'schedule');
     } catch (e) {
         if (sequence !== _scheduleLibrariesLoadSequence) return false;
