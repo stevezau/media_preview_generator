@@ -550,6 +550,7 @@ def marker_item_remove_server_markers():
         503 when the config directory isn't writable.
     """
     from ...markers import inspect
+    from ...markers.pipeline import PUBLISH_NOW_DB_WAIT_S
     from ...markers.publishers.factory import publisher_for
     from ...markers.store import get_marker_store
     from ...markers.triggers import submit_redetect
@@ -566,7 +567,7 @@ def marker_item_remove_server_markers():
     targets = inspect.own_marker_targets(safe, registry=registry, store=get_marker_store(), server_id=server_id)
     rows = []
     for target in targets:
-        publisher = publisher_for(target.server, target.cfg, ui_details=False)
+        publisher = publisher_for(target.server, target.cfg, ui_details=False, db_timeout_s=PUBLISH_NOW_DB_WAIT_S)
         if publisher is None:
             continue
         row = _remove_row(target, publisher)
