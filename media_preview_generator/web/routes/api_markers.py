@@ -383,7 +383,7 @@ def marker_item():
         JSON error when the file's data can't be built.
     """
     from ...markers import inspect
-    from ...markers.store import get_marker_store
+    from ...markers.store import MarkerStoreUnavailable, get_marker_store
 
     registry = _registry()
     path, refused = _resolve_item_path(request.args.get, registry)
@@ -394,6 +394,8 @@ def marker_item():
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
     try:
         payload = inspect.item_payload(safe, registry=registry, store=get_marker_store())
+    except MarkerStoreUnavailable:
+        raise  # the blueprint's handler answers with what to do about markers.db
     except Exception as exc:
         # One server's failure only degrades its row; this is the file-level part (e.g. markers.db unreadable).
         log_failure("WARNING", "Inspector data for a file failed", exc)
@@ -944,7 +946,7 @@ def marker_season():
         TV episode; 500 with a JSON error when the data can't be built.
     """
     from ...markers import inspect
-    from ...markers.store import get_marker_store
+    from ...markers.store import MarkerStoreUnavailable, get_marker_store
 
     registry = _registry()
     safe, refused = _library_episode(request.args.get("path"), registry)
@@ -952,6 +954,8 @@ def marker_season():
         return refused
     try:
         payload = inspect.season_payload(safe, registry=registry, store=get_marker_store())
+    except MarkerStoreUnavailable:
+        raise
     except Exception as exc:
         log_failure("WARNING", "Season view data failed", exc)
         return jsonify({"error": "Couldn't build the Season view for this file"}), 500

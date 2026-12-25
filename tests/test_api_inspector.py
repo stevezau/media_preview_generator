@@ -251,6 +251,19 @@ def test_status_bad_body_is_400(authed_client, servers, body):
     assert resp.get_json()["error"]
 
 
+def test_status_with_an_unusable_markers_db_answers_503_with_what_to_do(authed_client, servers, film, monkeypatch):
+    from media_preview_generator.markers import store as store_mod
+
+    def refuse():
+        raise store_mod.MarkerStoreUnavailable("markers.db is damaged. Put a backup back.")
+
+    monkeypatch.setattr(store_mod, "get_marker_store", refuse)
+
+    resp = authed_client.post("/api/inspector/status", json={"paths": [film]})
+
+    assert (resp.status_code, resp.get_json()) == (503, {"error": "markers.db is damaged. Put a backup back."})
+
+
 def test_status_accepts_30_paths(authed_client, servers, media):
     paths = [str(media / "other" / f"{i}.mkv") for i in range(30)]
 
