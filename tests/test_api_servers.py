@@ -1242,6 +1242,7 @@ class TestTestConnection:
         body = response.get_json()
         assert body["ok"] is False
         assert "refused" in body["message"]
+        assert body["error"] == body["message"]
 
     def test_test_connection_does_not_persist(self, client, auth_headers, monkeypatch):
         from media_preview_generator.servers import ConnectionResult
@@ -1273,7 +1274,9 @@ class TestTestConnection:
             json={"type": "emby"},  # no name / url
         )
         assert response.status_code == 400
-        assert response.get_json()["ok"] is False
+        body = response.get_json()
+        assert body["ok"] is False
+        assert body["error"] == body["message"] != ""
 
     def test_url_without_scheme_is_rejected_with_friendly_error(self, client, auth_headers):
         """Issue #247 follow-up: typing a bare hostname like ``EmbyTest4``

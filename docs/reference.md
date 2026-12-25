@@ -2074,7 +2074,8 @@ Clears all webhook history. Returns `{"success": true}`.
 
 ### Error responses
 
-Errors return a JSON object with an `error` message. Some add fields such as `reason`, `hint` or `success: false`.
+Errors return a JSON object with an `error` message. Some add fields such as `message`, `reason`, `hint`, `ok: false` or
+`success: false`. A connection test or a sign-in to a server that fails answers `200` with `ok: false` and `error`.
 
 ```json
 {"error": "Error message"}

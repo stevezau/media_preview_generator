@@ -160,9 +160,14 @@ def _param_to_bool(value, default: bool) -> bool:
     return str(value).strip().lower() in ("true", "1", "yes")
 
 
+def api_error(error: str, status: int, **extra: object) -> tuple[Response, int]:
+    """The one shape of a failed answer: ``{"error": error}``, plus the ``extra`` keys a page or caller reads."""
+    return jsonify({**extra, "error": error}), status
+
+
 def refuse(message: str, status: int = 400) -> NoReturn:
     """End this request with ``{"error": message}``."""
-    abort(make_response(jsonify({"error": message}), status))
+    abort(make_response(api_error(message, status)))
 
 
 def read_json_object(*, may_be_empty: bool = False, needs: str = "") -> dict:

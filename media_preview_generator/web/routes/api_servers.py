@@ -38,6 +38,7 @@ from . import api
 from ._helpers import (
     SERVER_CLIENT_FAILED,
     SERVER_NOT_FOUND,
+    api_error,
     log_failure,
     read_json_object,
     redacted,
@@ -101,14 +102,14 @@ def _enabled_target(server_id: str, *, readiness_envelope: bool = False) -> tupl
     target = saved_server(server_id)
     if target is None:
         msg = SERVER_NOT_FOUND
-        return None, None, (jsonify({"ok": False, "error": msg, "message": msg}), 404)
+        return None, None, api_error(msg, 404, ok=False, message=msg)
     if _is_disabled(target):
         return None, None, _disabled_response(target, include_readiness_envelope=readiness_envelope)
     try:
         cfg = server_config_from_dict(target)
     except Exception as exc:
         msg = f"invalid server config: {redact_secrets(str(exc))}"
-        return None, None, (jsonify({"ok": False, "error": msg, "message": msg}), 400)
+        return None, None, api_error(msg, 400, ok=False, message=msg)
     return target, cfg, None
 
 
@@ -1033,7 +1034,13 @@ def delete_server(server_id: str):
 
 
 def _connection_failed(error: str) -> dict:
-    return {"ok": False, "message": f"Couldn't test the connection: {error}"}
+    message = f"Couldn't test the connection: {error}"
+    return {"ok": False, "error": message, "message": message}
+
+
+def _connection_answer(body: dict) -> Any:
+    """A connection test's answer, a 200 either way; one that didn't connect carries its reason as ``error`` too."""
+    return jsonify(body if body["ok"] else {**body, "error": body["message"]})
 
 
 @api.route("/servers/test-connection", methods=["POST"])
@@ -1051,7 +1058,7 @@ def test_server_connection():
     payload = read_json_object()
     entry, error = _validate_server_payload(payload, is_update=False)
     if entry is None:
-        return jsonify({"ok": False, "message": error}), 400
+        return api_error(error, 400, ok=False, message=error)
 
     # We don't need a stable id for a transient probe.
     if not entry.get("id"):
@@ -1070,7 +1077,7 @@ def test_server_connection():
         "version": result.version,
         "message": redact_secrets(result.message),
     }
-    return jsonify(response_body)
+    return _connection_answer(response_body)
 
 
 @api.route("/servers/<server_id>/test-connection", methods=["POST"])
@@ -1112,7 +1119,7 @@ def test_existing_server_connection(server_id: str):
             error = redact_secrets(str(exc))[:200]
             response_payload["plugin"] = {"installed": False, "version": "", "error": error}
 
-    return jsonify(response_payload)
+    return _connection_answer(response_payload)
 
 
 def _forget_marker_capability(server_id: str) -> None:
