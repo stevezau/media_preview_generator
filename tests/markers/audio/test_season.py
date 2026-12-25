@@ -7,7 +7,6 @@ import os
 import re
 import sqlite3
 import subprocess
-import sys
 import threading
 import time
 import zlib
@@ -28,6 +27,7 @@ from media_preview_generator.markers.external_ids import ids_from_path
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.probe import Chapter, MediaProbe, ProbeError, ProbeStalledError, StreamStarts
+from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.store import CachedShare, EndPictureKey, MarkerStore
@@ -50,6 +50,7 @@ from tests.markers.audio.helpers import (
     planted_ms,
     season_spec,
 )
+from tests.markers.audio.store_helpers import on_disk_identity, record, set_fingerprint, store_fingerprint
 from tests.markers.fakes import FakeRegistry, ready_publisher
 from tests.markers.pipeline_helpers import _clients, _ctx, _item, _registry, _run
 from tests.nodes.executor_fakes import NODE_ID, NODE_NAME, identity_registry
@@ -254,11 +255,14 @@ class TestSeasonAudio:
         registry = _registry(paths[0], ServerType.PLEX)
         registry.configs_by_id["plex-1"].exclude_paths.append({"value": r"S01E03", "type": "regex"})
         ctx = _ctx(store, registry, settings_raw=SEASON_RAW, detectors=(season_spec(),))
-        with Audio(points=_episode_noise) as audio:
-            for path in (p for p in paths if p != excluded):
+        siblings = [p for p in paths if p != excluded]
+        with Audio() as audio:
+            for path in siblings:
                 if _run(ctx, path, {"plex-1": ready_publisher()})[0] is None:
                     _run(ctx, path, {"plex-1": ready_publisher()}, stage="process")
         assert excluded in audio.computed
+        # Three partners each, so the excluded episode is one of them.
+        assert [_evidence(store, path, Source.SEASON_AUDIO)[0].origin for path in siblings] == ["3/3"] * 3
 
     def test_a_run_reads_its_season_once(self, store, show):
         e1, e2, e3 = show(1, 3)
@@ -306,11 +310,6 @@ class TestSeasonAudio:
             assert season.season_audio_needs_worker(store.get_file(e1), ctx) is True
 
 
-def _identity(path):
-    st = os.stat(path)
-    return st.st_size, st.st_mtime_ns
-
-
 EARLY_OFFSETS = {"S01E01": 80, "S01E02": 100, "S01E03": 120, "S01E04": 110, "S02E01": 90}  # 9.9-14.9 s: all checked
 
 
@@ -323,6 +322,17 @@ def early_points(path: str) -> np.ndarray:
 
 def _early_ms(path: str) -> int:
     return round(EARLY_OFFSETS[re.search(r"S\d\dE\d\d", path).group(0)] * POINT_S * 1000)
+
+
+def _store_as_run_by(store, ctx, path, version):
+    """Make the file's stored run the one detector ``version`` would have stored over the same season files."""
+    rec = store.get_file(path)
+    view = season._SeasonView(ctx, path)
+    stored = store.get_detector_run(rec.id, Source.SEASON_AUDIO)
+    current = view.signature(path)
+    assert current in stored
+    older = stored.replace(current, view.signature(path, version=version), 1)
+    store.set_detector_run(rec.id, Source.SEASON_AUDIO, older)
 
 
 class TestEndPictureCheck:
@@ -368,6 +378,7 @@ class TestEndPictureCheck:
                 before.setattr(season.end_picture, "CHECK_VERSION", 1)
                 before.setattr(season, "SEASON_AUDIO_ANSWER_VERSION", 7)
                 _run(_season_ctx(store, e1), e1, {"plex-1": ready_publisher()}, stage="process")
+            _store_as_run_by(store, _season_ctx(store, e1), e1, 7)
             checked_before = sorted(audio.compared)
             audio.compared.clear()
             rec = store.get_file(e1)
@@ -391,7 +402,7 @@ class TestEndPictureCheck:
                 monkeypatch.setattr(season.end_picture, "CHECK_VERSION", season.end_picture.CHECK_VERSION + 1)
                 monkeypatch.setattr(season, "SEASON_AUDIO_ANSWER_VERSION", season.SEASON_AUDIO_ANSWER_VERSION + 1_000)
             else:
-                monkeypatch.setattr(season, "SEASON_AUDIO_VERSION", season.SEASON_AUDIO_VERSION + 1)
+                _store_as_run_by(store, _season_ctx(store, e1), e1, season.SEASON_AUDIO_VERSION - 1)
                 monkeypatch.setattr(season, "SEASON_AUDIO_ANSWER_VERSION", season.SEASON_AUDIO_ANSWER_VERSION + 1)
             held = _season_ctx(store, e1)
             assert pipeline._answer_from_another_version(held, store.get_file(e1), season_spec()) is False
@@ -478,7 +489,7 @@ class TestEndPictureCheck:
         flag = MagicMock()
         with Audio(points=early_points) as audio, patch.object(season.end_picture, "Reader") as reader:
             reader.return_value.share.return_value = 1.0
-            rec = store.upsert_file(FileIdentity(e1, *_identity(e1)), duration_ms=DUR, season_key=None, is_movie=False)
+            rec = record(store, e1)
             pipeline._run_detector(
                 ctx, rec, season_spec(), gpu="NVIDIA", gpu_device_path="cuda:0", phase=lambda _t: None,
                 cancel_check=cancel, pause_check=paused, ffmpeg_threads=3, fallback_callback=flag,
@@ -499,7 +510,7 @@ class TestEndPictureCheck:
         sentinel = MagicMock()
         with Audio(points=early_points) as audio, patch.object(season.end_picture, "Reader") as reader:
             reader.return_value.share.return_value = 1.0
-            rec = store.upsert_file(FileIdentity(e1, *_identity(e1)), duration_ms=DUR, season_key=None, is_movie=False)
+            rec = record(store, e1)
             season.detect_season_audio(rec, ctx=_season_ctx(store, e1), progress_callback=sentinel)
         assert reader.call_args.kwargs["progress_callback"] is sentinel
         assert len(audio.progress) == 3
@@ -511,7 +522,7 @@ class TestEndPictureCheck:
         e1, _e2, _e3 = show(1, 3)
         ctx = _season_ctx(store, e1)
         with Audio() as audio:
-            rec = store.upsert_file(FileIdentity(e1, *_identity(e1)), duration_ms=DUR, season_key=None, is_movie=False)
+            rec = record(store, e1)
             pipeline._run_detector(
                 ctx, rec, season_spec(), gpu=None, gpu_device_path=None, phase=lambda _t: None, cancel_check=None,
                 pause_check=None, ffmpeg_threads=None,
@@ -758,7 +769,7 @@ class TestOnANode:
         assert cand.origin == "1/1"
         assert registry.reports == []
         # Not ffmpeg's failure on it: a worker that sees it fingerprints it on the next run.
-        assert store.member_fingerprint_failed_at(FileIdentity(e3, *_identity(e3))) is None
+        assert store.member_fingerprint_failed_at(FileIdentity(e3, *on_disk_identity(e3))) is None
 
     @pytest.mark.parametrize("unseen", ["partner", "own"])
     def test_an_end_picture_partner_the_node_cant_see_is_left_out_unlike_the_episode_itself(
@@ -784,7 +795,7 @@ class TestOnANode:
             _run(_season_ctx(store, e1), e1, {"plex-1": ready_publisher()}, stage="process")
         assert registry.reports == []
         # Not ffmpeg's failure on it: other workers, which may see it, aren't kept off it for a day.
-        assert store.end_picture_failed_at(FileIdentity(e3, *_identity(e3))) is None
+        assert store.end_picture_failed_at(FileIdentity(e3, *on_disk_identity(e3))) is None
         # The partner it could see was compared.
         assert any(a == store.get_file(e1).id and b == store.get_file(e2).id for a, b in _end_picture_keys(store))
 
@@ -822,14 +833,14 @@ def speed_points(pal):
     return points
 
 
-def retimed_points(path, retime):
+def retimed_points(path, retime, at=CLOCK_AT):
     """A retimed fingerprint: slowed to film speed it holds the film-rate theme, sped up to 25 fps the sped-up one.
 
     Its noise is seeded from the file's name, not its tmp path: a seed that changed with every run made about 1 run
     in 100 fail, when the noise next to the theme matched a partner's within the matcher's 3.5 s gap and stretched
     the run."""
     body = noise(zlib.crc32(os.path.basename(path).encode()) ^ 0x5A5A, N_POINTS)
-    body[CLOCK_AT : CLOCK_AT + 240] = INTRO if retime < 1 else SPED_UP
+    body[at : at + 240] = INTRO if retime < 1 else SPED_UP
     return body
 
 
@@ -878,12 +889,15 @@ class TestCutAtASharedCard:
             _run(_season_ctx(store, e1), e1, {"plex-1": ready_publisher()}, stage="process")
         assert _evidence(store, e1, Source.SEASON_AUDIO) == []
 
-    def test_a_retimed_episodes_card_is_in_its_own_seconds(self, store, show, monkeypatch):
+    def test_a_retimed_episodes_card_is_in_its_own_seconds(self, store, show):
         early = round(25.0 / POINT_S)
-        monkeypatch.setattr(sys.modules[__name__], "CLOCK_AT", early)
         e1, e2, e3, e4 = show(1, 4)
         rates = {e1: FILM, e2: FILM, e3: FILM, e4: 25.0}
-        with Audio(points=speed_points({e4}), rates=rates, retimed=retimed_points, share=lambda *_args: 0.0,
+
+        def early_retimed(path, retime):
+            return retimed_points(path, retime, at=early)
+
+        with Audio(points=speed_points({e4}), rates=rates, retimed=early_retimed, share=lambda *_args: 0.0,
                    cards=self._cards([])) as audio:  # fmt: skip
             _run(_season_ctx(store, e4), e4, {"plex-1": ready_publisher()}, stage="process", probe_effect=audio.probe)
         (found,) = _evidence(store, e4, Source.SEASON_AUDIO)
@@ -1007,10 +1021,7 @@ class TestMixedSpeeds:
         for path, rate in {e1: FILM, e2: FILM, e3: FILM, e4: 25.0}.items():
             store.set_frame_rate(recs[path].id, rate, identity=(recs[path].size, recs[path].mtime_ns))
         fourth = recs[e4]
-        store.set_fingerprint(fourth.id, size=fourth.size, mtime_ns=fourth.mtime_ns,
-                              window=fingerprint.fingerprint_window(TO_FILM), start_s=0.0,
-                              length_s=fingerprint.window_s(DUR), algorithm=1,
-                              points=retimed_points(e4, TO_FILM).tobytes())  # fmt: skip
+        set_fingerprint(store, fourth, retimed_points(e4, TO_FILM), window=fingerprint.fingerprint_window(TO_FILM))
         assert season.slow_to_match(own[e2], own[e4])
         assert season.season_audio_needs_worker(recs[e1], _season_ctx(store, e1)) is True
         second = recs[e2]
@@ -1111,10 +1122,7 @@ class TestMixedSpeeds:
             assert season.season_audio_due(first, _season_ctx(store, e1)) is False  # current: nothing else to match
             assert season.season_audio_needs_worker(first, _season_ctx(store, e1)) is False  # e4 failed lately
             fourth = store.get_file(e4)
-            store.set_fingerprint(fourth.id, size=fourth.size, mtime_ns=fourth.mtime_ns,
-                                  window=fingerprint.fingerprint_window(TO_FILM), start_s=0.0,
-                                  length_s=fingerprint.window_s(DUR), algorithm=1,
-                                  points=retimed_points(e4, TO_FILM).tobytes())  # fmt: skip
+            set_fingerprint(store, fourth, retimed_points(e4, TO_FILM), window=fingerprint.fingerprint_window(TO_FILM))
             assert season.season_audio_due(first, _season_ctx(store, e1)) is True
             _detect_and_store(_season_ctx(store, e1), first)
         assert _evidence(store, e1, Source.SEASON_AUDIO)[0].origin == "3/3"
@@ -1134,7 +1142,7 @@ class TestMixedSpeeds:
             with pytest.raises(pipeline.DetectorUnavailableError, match="cancelled"):
                 season.detect_season_audio(rec, ctx=_season_ctx(store, e1), cancel_check=cancelled.is_set)
         assert store.get_detector_run(rec.id, Source.SEASON_AUDIO) is None
-        assert store.member_fingerprint_failed_at(FileIdentity(e4, *_identity(e4))) is None
+        assert store.member_fingerprint_failed_at(FileIdentity(e4, *on_disk_identity(e4))) is None
 
     def test_the_episodes_own_rate_is_read_before_it_is_matched_when_it_was_stored_before_frame_rates(
         self, store, show, tmp_path
@@ -1159,10 +1167,10 @@ class TestMixedSpeeds:
         assert abs(cand.start_ms - start) <= 500 and abs(cand.end_ms - end) <= 500
         assert cand.origin == "3/3"
 
-    def test_the_detector_reads_the_episodes_own_rate_when_it_runs_first(self, store, show, tmp_path):
+    def test_the_detector_reads_the_episodes_own_rate_when_it_runs_first(self, store, show):
         e1, e2, e3, e4 = show(1, 4)
         rates = {e1: FILM, e2: FILM, e3: FILM, e4: 25.0}
-        rec = store.upsert_file(FileIdentity(e4, *_identity(e4)), duration_ms=DUR, season_key=None, is_movie=False)
+        rec = record(store, e4)
         with Audio(points=speed_points({e4}), rates=rates, retimed=retimed_points) as audio:
             (cand,) = _detect_and_store(_season_ctx(store, e4), rec)
         assert store.get_frame_rate(rec.id) == (True, 25.0)
@@ -1185,17 +1193,13 @@ class TestMixedSpeeds:
                 assert season.season_audio_needs_worker(fourth, _season_ctx(store, e4)) is False
             probe.assert_called_once()  # remembered for a day
         assert store.get_frame_rate(fourth.id) == (False, None)
-        assert store.member_probe_failed_at(FileIdentity(e4, *_identity(e4))) is not None
+        assert store.member_probe_failed_at(FileIdentity(e4, *on_disk_identity(e4))) is not None
 
     def test_a_previous_season_file_at_the_other_speed_is_matched_retimed(self, store, show):
         s1 = show(1, 4)
         (s2e1,) = show(2, 1)
         for path in s1:
-            rec = store.upsert_file(FileIdentity(path, *_identity(path)), duration_ms=DUR,
-                                    season_key=os.path.dirname(path), is_movie=False)  # fmt: skip
-            data = speed_points({s1[3]})(path).tobytes()
-            store.set_fingerprint(rec.id, size=rec.size, mtime_ns=rec.mtime_ns, window="intro", start_s=0.0,
-                                  length_s=fingerprint.window_s(DUR), algorithm=1, points=data)  # fmt: skip
+            rec = store_fingerprint(store, path, speed_points({s1[3]})(path), season_key=os.path.dirname(path))
             store.set_frame_rate(rec.id, 25.0 if path == s1[3] else FILM, identity=(rec.size, rec.mtime_ns))
 
         # The lone episode's own theme plays where the retimed previous-season file holds it at film speed.
@@ -1265,7 +1269,7 @@ class TestMixedSpeeds:
                 assert season.season_audio_needs_worker(store.get_file(e1), ctx) is False
         assert cand.origin == "2/2"  # e2 still counts
         assert store.get_frame_rate(store.get_file(e2).id) == (False, None)
-        assert store.member_probe_failed_at(FileIdentity(e2, *_identity(e2))) is not None
+        assert store.member_probe_failed_at(FileIdentity(e2, *on_disk_identity(e2))) is not None
 
     @pytest.mark.parametrize(("effect", "worker"), [("stalled", True), ("failed", False)])
     def test_the_episodes_own_rate_left_unread_inline_sends_it_to_a_worker_unless_the_read_failed(
@@ -1319,12 +1323,12 @@ class TestMixedSpeeds:
             _run(_season_ctx(store, e1), e1, {"plex-1": ready_publisher()}, stage="process", probe_effect=audio.probe)
         (cand,) = _evidence(store, e1, Source.SEASON_AUDIO)
         assert cand.origin == "2/2"
-        assert store.member_fingerprint_failed_at(FileIdentity(e4, *_identity(e4))) is not None
+        assert store.member_fingerprint_failed_at(FileIdentity(e4, *on_disk_identity(e4))) is not None
 
     def test_the_episodes_own_retimed_fingerprint_failing_gives_no_answer_this_time(self, store, show):
         e1, e2, e3, e4 = show(1, 4)
         rates = {e1: FILM, e2: FILM, e3: FILM, e4: 25.0}
-        rec = store.upsert_file(FileIdentity(e4, *_identity(e4)), duration_ms=DUR, season_key=None, is_movie=False)
+        rec = record(store, e4)
         store.set_frame_rate(rec.id, 25.0, identity=(rec.size, rec.mtime_ns))
         with (
             Audio(points=speed_points({e4}), rates=rates, retimed=retimed_points, fail_retimed={e4}),
@@ -1342,7 +1346,7 @@ class TestMixedSpeeds:
         # otherwise written.
         e1, e2, e3, e4 = show(1, 4)
         rates = {e1: FILM, e2: FILM, e3: FILM, e4: 25.0}
-        rec = store.upsert_file(FileIdentity(e4, *_identity(e4)), duration_ms=DUR, season_key=None, is_movie=False)
+        rec = record(store, e4)
         store.set_frame_rate(rec.id, 25.0, identity=(rec.size, rec.mtime_ns))
         shutdown._shutting_down = stopping
         with (
@@ -1358,7 +1362,7 @@ class TestMixedSpeeds:
         shutdown._shutting_down = stopping
         with Audio(fail={e1}):
             _run(_season_ctx(store, e1), e1, {"plex-1": ready_publisher()}, stage="process")
-        failed_at = store.member_fingerprint_failed_at(FileIdentity(e1, *_identity(e1)))
+        failed_at = store.member_fingerprint_failed_at(FileIdentity(e1, *on_disk_identity(e1)))
         assert (failed_at is None) is stopping
 
     def test_the_end_picture_check_reads_each_file_at_its_own_seconds(self, store, show):
@@ -1394,11 +1398,7 @@ class TestMixedSpeeds:
         s1 = show(1, 4)
         (s2e1,) = show(2, 1)
         for path in s1:
-            rec = store.upsert_file(FileIdentity(path, *_identity(path)), duration_ms=DUR,
-                                    season_key=os.path.dirname(path), is_movie=False)  # fmt: skip
-            data = fake_points(path).tobytes()
-            store.set_fingerprint(rec.id, size=rec.size, mtime_ns=rec.mtime_ns, window="intro", start_s=0.0,
-                                  length_s=fingerprint.window_s(DUR), algorithm=1, points=data)  # fmt: skip
+            rec = store_fingerprint(store, path, fake_points(path), season_key=os.path.dirname(path))
             store.set_frame_rate(rec.id, FILM, identity=(rec.size, rec.mtime_ns))
         with Audio(points=speed_points({s2e1}), rates={s2e1: 25.0}, retimed=retimed_points) as audio:
             _run(_season_ctx(store, s2e1), s2e1, {"plex-1": ready_publisher()}, stage="process",
@@ -1432,11 +1432,7 @@ class TestMixedSpeeds:
 
 def _cache_previous_season(store, paths):
     for p in paths:
-        st = os.stat(p)
-        rec = store.upsert_file(FileIdentity(p, st.st_size, st.st_mtime_ns), duration_ms=DUR,
-                                season_key=os.path.dirname(p), is_movie=False)  # fmt: skip
-        store.set_fingerprint(rec.id, size=rec.size, mtime_ns=rec.mtime_ns, window="intro", start_s=0.0,
-                              length_s=fingerprint.window_s(DUR), algorithm=1, points=fake_points(p).tobytes())  # fmt: skip
+        store_fingerprint(store, p, fake_points(p), season_key=os.path.dirname(p))
 
 
 class TestWeeklyReleases:
@@ -1479,8 +1475,7 @@ class TestWeeklyReleases:
         def runs(a, b):
             if store.get_file(s1[0]).size < 500:
                 _write(s1[0], 999)  # a new release of S01E01 lands and its own run records it
-                store.upsert_file(FileIdentity(s1[0], *_identity(s1[0])), duration_ms=DUR,
-                                  season_key=os.path.dirname(s1[0]), is_movie=False)  # fmt: skip
+                record(store, s1[0], season_key=os.path.dirname(s1[0]))
             return real_runs(a, b)
 
         with Audio(), patch.object(season, "season_pair_runs", side_effect=runs):
@@ -1636,7 +1631,7 @@ class TestFailures:
     ):
         e1, e2, e3 = show(1, 3)
         now = datetime(2026, 9, 13, tzinfo=UTC)
-        failed_as = FileIdentity(e2, *(_identity(e2) if same_identity else (1, 1)))
+        failed_as = FileIdentity(e2, *(on_disk_identity(e2) if same_identity else (1, 1)))
         store.record_member_fingerprint_failure(failed_as, now - failed_ago, forget_before=now - timedelta(days=30))
         ctx = _ctx(
             store,
@@ -1655,7 +1650,7 @@ class TestFailures:
         e1, e2 = show(1, 2)
         with Audio(fail={e1}) as audio:
             _run(_season_ctx(store, e1), e1, {"plex-1": ready_publisher()}, stage="process")
-            assert store.member_fingerprint_failed_at(FileIdentity(e1, *_identity(e1))) is not None
+            assert store.member_fingerprint_failed_at(FileIdentity(e1, *on_disk_identity(e1))) is not None
             audio.computed.clear()
             _run(_season_ctx(store, e2), e2, {"plex-1": ready_publisher()}, stage="process")
         assert audio.computed == [e2]
@@ -1664,7 +1659,7 @@ class TestFailures:
         paths = show(1, 5)
         broken, siblings = paths[4], paths[:4]
         for path in paths:
-            store.upsert_file(FileIdentity(path, *_identity(path)), duration_ms=DUR, season_key=None, is_movie=False)
+            record(store, path)
         waiting, guard, all_waiting = [], threading.Lock(), threading.Event()
         real_ensure = fingerprint.ensure_fingerprint
 
@@ -1712,7 +1707,7 @@ class TestFailures:
 
     def test_a_sibling_whose_fingerprint_is_cancelled_is_not_remembered_as_a_failure(self, store, show):
         e1, e2, e3 = show(1, 3)
-        rec = store.upsert_file(FileIdentity(e1, *_identity(e1)), duration_ms=DUR, season_key=None, is_movie=False)
+        rec = record(store, e1)
         cancelled = threading.Event()
 
         def compute(path, duration_ms, *, ffmpeg, cancel_check=None, retime=None, **_worker):
@@ -1727,11 +1722,11 @@ class TestFailures:
             pytest.raises(pipeline.DetectorUnavailableError),
         ):
             season.detect_season_audio(rec, ctx=_season_ctx(store, e1), cancel_check=cancelled.is_set)
-        assert store.member_fingerprint_failed_at(FileIdentity(e2, *_identity(e2))) is None
+        assert store.member_fingerprint_failed_at(FileIdentity(e2, *on_disk_identity(e2))) is None
 
     def test_stalled_fingerprint_ffmpegs_stop_the_season_at_that_sibling_and_blame_no_file(self, store, show):
         e1, e2, e3 = show(1, 3)
-        rec = store.upsert_file(FileIdentity(e1, *_identity(e1)), duration_ms=DUR, season_key=None, is_movie=False)
+        rec = record(store, e1)
 
         def compute(path, duration_ms, *, ffmpeg, cancel_check=None, retime=None, **_worker):
             audio.computed.append(path)
@@ -1746,12 +1741,12 @@ class TestFailures:
         ):
             season.detect_season_audio(rec, ctx=_season_ctx(store, e1))
         assert audio.computed == [e1, e2]  # E3 would meet the same stalled mount: not tried
-        assert store.member_fingerprint_failed_at(FileIdentity(e2, *_identity(e2))) is None
+        assert store.member_fingerprint_failed_at(FileIdentity(e2, *on_disk_identity(e2))) is None
         assert store.get_detector_failure(rec.id, Source.SEASON_AUDIO) is None
 
     def test_stalled_ffprobes_stop_the_season_at_that_sibling_and_blame_no_file(self, store, show):
         e1, e2, e3 = show(1, 3)
-        rec = store.upsert_file(FileIdentity(e1, *_identity(e1)), duration_ms=DUR, season_key=None, is_movie=False)
+        rec = record(store, e1)
         probed: list[str] = []
 
         def probe(path, **kwargs):
@@ -1768,7 +1763,7 @@ class TestFailures:
             season.detect_season_audio(rec, ctx=_season_ctx(store, e1))
         # Its own frame rate first (a record from before frame rates were read), then E2; E3 would meet the same stall.
         assert probed == [e1, e2]
-        assert store.member_probe_failed_at(FileIdentity(e2, *_identity(e2))) is None
+        assert store.member_probe_failed_at(FileIdentity(e2, *on_disk_identity(e2))) is None
         assert store.get_detector_failure(rec.id, Source.SEASON_AUDIO) is None
 
     def test_a_member_ffprobe_cant_start_for_counts_as_unread_for_the_chapter_check(self, store, show):
@@ -1782,12 +1777,12 @@ class TestFailures:
         with patch.object(season, "probe_media", side_effect=probe):
             limit = season.season_intro_chapter_limit(_season_ctx(store, e1), e1)
         assert limit is None
-        assert store.member_probe_failed_at(FileIdentity(e2, *_identity(e2))) is None  # read again next time
+        assert store.member_probe_failed_at(FileIdentity(e2, *on_disk_identity(e2))) is None  # read again next time
         assert store.get_file(e3) is not None and store.get_file(e2) is None
 
     def test_stalled_fingerprint_ffmpegs_are_not_this_episodes_failure(self, store, show):
         e1, _ = show(1, 2)
-        rec = store.upsert_file(FileIdentity(e1, *_identity(e1)), duration_ms=DUR, season_key=None, is_movie=False)
+        rec = record(store, e1)
         stalled = fingerprint.FingerprintStalledError("2 earlier fingerprint ffmpegs are still stuck")
         with (
             Audio(),
@@ -1796,7 +1791,7 @@ class TestFailures:
         ):
             season.detect_season_audio(rec, ctx=_season_ctx(store, e1))
         assert store.get_detector_failure(rec.id, Source.SEASON_AUDIO) is None
-        assert store.member_fingerprint_failed_at(FileIdentity(e1, *_identity(e1))) is None
+        assert store.member_fingerprint_failed_at(FileIdentity(e1, *on_disk_identity(e1))) is None
 
     @pytest.mark.parametrize("own", [True, False], ids=["own-file", "sibling"])
     def test_a_file_another_frozen_job_holds_is_nobodys_failure(self, store, show, own):
@@ -1804,7 +1799,7 @@ class TestFailures:
         # a fingerprint takes. Its own file held gives no answer this time; a sibling held is left out, and the season
         # step goes on. Nothing is recorded against either file.
         e1, e2, e3 = show(1, 3)
-        rec = store.upsert_file(FileIdentity(e1, *_identity(e1)), duration_ms=DUR, season_key=None, is_movie=False)
+        rec = record(store, e1)
         held = e1 if own else e2
         busy = fingerprint.FingerprintBusyError("Not fingerprinting it: another job has held it")
         real_ensure = fingerprint.ensure_fingerprint
@@ -1823,7 +1818,7 @@ class TestFailures:
         assert held not in audio.computed
         assert audio.computed == ([] if own else [e1, e3])  # the step went on past the held sibling
         assert store.get_detector_failure(rec.id, Source.SEASON_AUDIO) is None
-        assert store.member_fingerprint_failed_at(FileIdentity(held, *_identity(held))) is None
+        assert store.member_fingerprint_failed_at(FileIdentity(held, *on_disk_identity(held))) is None
 
     def test_a_file_whose_own_fingerprint_failed_lately_still_needs_a_worker(self, store, show):
         e1, e2 = show(1, 2)
@@ -1837,7 +1832,7 @@ class TestFailures:
 
     def test_a_cancelled_fingerprint_is_not_remembered_as_a_failure(self, store, show):
         e1, _ = show(1, 2)
-        rec = store.upsert_file(FileIdentity(e1, *_identity(e1)), duration_ms=DUR, season_key=None, is_movie=False)
+        rec = record(store, e1)
         cancelled = fingerprint.FingerprintError("Fingerprinting cancelled")
         with (
             Audio(),
@@ -1858,7 +1853,7 @@ class TestFailures:
     def test_a_pause_holds_the_step_before_the_next_sibling_until_the_resume(self, store, show):
         e1, _e2, _e3 = show(1, 3)
         ctx = _season_ctx(store, e1)
-        rec = store.upsert_file(FileIdentity(e1, *_identity(e1)), duration_ms=DUR, season_key=None, is_movie=False)
+        rec = record(store, e1)
         paused = threading.Event()
         seen_paused: list[bool] = []
         with Audio() as audio:
@@ -1881,7 +1876,7 @@ class TestFailures:
     def test_a_cancel_while_paused_between_siblings_stops_the_step(self, store, show):
         e1, _e2, _e3 = show(1, 3)
         ctx = _season_ctx(store, e1)
-        rec = store.upsert_file(FileIdentity(e1, *_identity(e1)), duration_ms=DUR, season_key=None, is_movie=False)
+        rec = record(store, e1)
         cancelled = threading.Event()
         with Audio() as audio, pytest.raises(pipeline.DetectorUnavailableError, match="cancelled"):
             threading.Timer(0.2, cancelled.set).start()
@@ -1891,7 +1886,7 @@ class TestFailures:
     def test_cancelling_stops_before_the_next_sibling(self, store, show):
         e1, _, _ = show(1, 3)
         ctx = _season_ctx(store, e1)
-        rec = store.upsert_file(FileIdentity(e1, *_identity(e1)), duration_ms=DUR, season_key=None, is_movie=False)
+        rec = record(store, e1)
         with Audio() as audio, pytest.raises(pipeline.DetectorUnavailableError):
             season.detect_season_audio(rec, ctx=ctx, cancel_check=lambda: True)
         assert audio.computed == [e1]
@@ -1983,7 +1978,8 @@ class TestFailures:
         ctx.chromaprint = fingerprint.ChromaprintState.ABSENT  # what build_context records for this container
         with Audio():
             out, _ = _run(ctx, target, {"plex-1": ready_publisher()})
-        # The write took our intro off Plex, so the file counts as written; the undecided intro's reason is in its message.
+        # The write took our intro off Plex, so the file counts as written; the undecided intro's reason is in its
+        # message.
         assert out.outcome_key == FileOutcome.PUBLISHED.value
         assert f"intro: none ({IDB_ALONE})" in out.message
         assert _intro_decision(store, target) == (DecisionStatus.NO_EVIDENCE, IDB_ALONE, None)
@@ -2025,7 +2021,7 @@ class TestFailures:
     )
     def test_a_chapter_a_stored_season_audio_answer_overrules_never_decides(self, store, show, detectors, chromaprint):
         (path,) = show(1, 1)
-        rec = store.upsert_file(FileIdentity(path, *_identity(path)), duration_ms=DUR, season_key=None, is_movie=False)
+        rec = record(store, path)
         store.set_frame_rate(rec.id, None, identity=(rec.size, rec.mtime_ns))  # probed as this build probes a file
         intro_chapter = chapter_candidates(_chapter_probe(60_000, at_ms=0))  # an "Intro" chapter at 0-60 s
         store.replace_evidence(rec.id, Source.CHAPTERS, intro_chapter, version=CHAPTER_RULES_VERSION)
@@ -2055,7 +2051,7 @@ class TestFailures:
     def test_a_stored_credit_text_answer_this_job_cant_repeat_leaves_the_overruling_intro(self, store, show):
         # Season audio runs here and credit text doesn't: only what credit text decided is decided again without it.
         (path,) = show(1, 1)
-        rec = store.upsert_file(FileIdentity(path, *_identity(path)), duration_ms=DUR, season_key=None, is_movie=False)
+        rec = record(store, path)
         store.set_frame_rate(rec.id, None, identity=(rec.size, rec.mtime_ns))
         intro_chapter = chapter_candidates(_chapter_probe(60_000, at_ms=0))
         store.replace_evidence(rec.id, Source.CHAPTERS, intro_chapter, version=CHAPTER_RULES_VERSION)
@@ -2073,8 +2069,6 @@ class TestFailures:
         assert decision.markers == (Marker(MarkerType.INTRO, 300_000, 390_000, ("introdb", "season_audio")),)
 
     def test_no_chromaprint_registers_no_detector(self, loguru_caplog):
-        from media_preview_generator.markers.settings import load_global, validate_global
-
         settings = load_global(validate_global({}, None)[0])
         with patch.object(season, "chromaprint_ffmpeg", return_value=None):
             assert season.season_audio_spec("/usr/local/bin/ffmpeg") is None
@@ -2085,16 +2079,12 @@ class TestFailures:
         assert "chromaprint" in loguru_caplog.text
 
     def test_season_audio_switched_off_registers_no_detector(self):
-        from media_preview_generator.markers.settings import load_global, validate_global
-
         settings = load_global(validate_global({"sources": [{"id": "season_audio", "enabled": False}]}, None)[0])
         with patch.object(season, "chromaprint_ffmpeg", return_value="/ffmpeg") as found:
             assert pipeline.default_local_detectors(settings, type("Cfg", (), {"ffmpeg_path": "/ffmpeg"})()) == ()
         found.assert_not_called()
 
     def test_season_audio_on_with_chromaprint_registers_the_detector(self):
-        from media_preview_generator.markers.settings import load_global, validate_global
-
         settings = load_global(validate_global({}, None)[0])
         with patch.object(season, "chromaprint_ffmpeg", return_value="/usr/lib/jellyfin-ffmpeg/ffmpeg") as found:
             (spec,) = pipeline.default_local_detectors(settings, type("Cfg", (), {"ffmpeg_path": "/x/ffmpeg"})())
@@ -2180,10 +2170,7 @@ def _sparse(size: int, value: int, every: int, count: int, start: int = 0) -> np
 
 
 def _store_fingerprint(store, path, points):
-    rec = store.upsert_file(FileIdentity(path, *_identity(path)), duration_ms=DUR, season_key=os.path.dirname(path),
-                            is_movie=False)  # fmt: skip
-    store.set_fingerprint(rec.id, size=rec.size, mtime_ns=rec.mtime_ns, window="intro", start_s=0.0,
-                          length_s=fingerprint.window_s(DUR), algorithm=1, points=points.tobytes())  # fmt: skip
+    rec = store_fingerprint(store, path, points, season_key=os.path.dirname(path))
     store.set_frame_rate(rec.id, None, identity=(rec.size, rec.mtime_ns))  # probed, as this build probes every member
     return rec
 
@@ -2514,8 +2501,7 @@ class TestSeasonChapterState:
         paths = self._paths(season_folder, (1, 2))
         for e, path in paths.items():
             _write(path, 100 + e)
-        old = store.upsert_file(FileIdentity(paths[2], *_identity(paths[2])), duration_ms=DUR, season_key=None,
-                                is_movie=False)  # fmt: skip
+        old = record(store, paths[2])
         store.replace_evidence(old.id, Source.CHAPTERS, [], version=CHAPTER_RULES_VERSION - 1)
         ctx = _ctx(store, _registry(paths[1], ServerType.PLEX), settings_raw=SEASON_RAW)
         with _Chapters({1: 10_000, 2: 12_000}) as chapters:
@@ -2620,8 +2606,7 @@ class TestConcurrentChanges:
         current = {paths[0]: a_pts, paths[1]: old_b, paths[2]: c_pts}
         ctx = _ctx(store, _registry(paths[0], ServerType.PLEX), settings_raw=SEASON_RAW, detectors=(season_spec(),))
         for path in paths[:2]:
-            store.upsert_file(FileIdentity(path, *_identity(path)), duration_ms=DUR, season_key=str(folder),
-                              is_movie=False)  # fmt: skip
+            record(store, path, season_key=str(folder))
         real_ensure = fingerprint.ensure_fingerprint
         replaced = []
 
@@ -2632,8 +2617,7 @@ class TestConcurrentChanges:
                 replaced.append(True)
                 _write(paths[1], 555)
                 current[paths[1]] = new_b
-                b_new = store.upsert_file(FileIdentity(paths[1], *_identity(paths[1])), duration_ms=DUR,
-                                          season_key=str(folder), is_movie=False)  # fmt: skip
+                b_new = record(store, paths[1], season_key=str(folder))
                 real_ensure(store_, b_new, **kwargs)
             return real_ensure(store_, rec_, **kwargs)
 
@@ -2802,7 +2786,7 @@ class TestUnreadableMembers:
             _write(e3, 103)  # a new episode the season step can't read either
             clock[0] += timedelta(days=1, minutes=1)
             season.season_intro_chapter_limit(ctx, e1)
-        assert store.member_probe_failed_at(FileIdentity(e3, *_identity(e3))) == clock[0]
+        assert store.member_probe_failed_at(FileIdentity(e3, *on_disk_identity(e3))) == clock[0]
         assert store._count("member_probe_failures") == 1  # E2's entry went with E3's write
 
     def test_a_forced_re_detect_probes_it_again_within_the_day(self, store, show):
@@ -2973,9 +2957,7 @@ class TestAnswersThatBarelyMove:
     def test_only_an_answer_from_the_same_source_keeps_its_times(self, store, show, stored_source, kept):
         # A match with this season replacing the previous season's hint is another answer, not the same one moved.
         e1, _, _ = show(1, 3)
-        rec = store.upsert_file(
-            FileIdentity(e1, *_identity(e1)), duration_ms=DUR, season_key=os.path.dirname(e1), is_movie=False
-        )
+        rec = record(store, e1, season_key=os.path.dirname(e1))
         stored = Candidate(MarkerType.INTRO, 37_000, 66_000, stored_source, origin="1/1")
         store.replace_detector_answer(
             rec.id,
@@ -3019,12 +3001,7 @@ class TestWhatTheRulesAskOfSeasonAudio:
         rec = _store_fingerprint(store, first, noise(1, 3_000))
         ctx = SimpleNamespace(store=store, registry=FakeRegistry({}))
         assert season.season_audio_compared(rec, ctx) is False  # the sibling was never read
-        store.upsert_file(
-            FileIdentity(second, *_identity(second)),
-            duration_ms=DUR,
-            season_key=os.path.dirname(second),
-            is_movie=False,
-        )
+        record(store, second, season_key=os.path.dirname(second))
         assert season.season_audio_compared(rec, ctx) is False  # read, but never fingerprinted
 
     def test_an_episode_alone_in_its_season_was_not_compared(self, store, show):
