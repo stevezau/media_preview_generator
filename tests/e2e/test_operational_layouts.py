@@ -1,23 +1,13 @@
 """Bounded viewport/theme coverage for the operational pages."""
 
-import os
-from pathlib import Path
-
 import pytest
 from playwright.sync_api import expect
 
 from ._helpers import _activity, _logs, _resume
+from ._mocks import save_evidence
 
 pytestmark = pytest.mark.e2e
 SIZES = [(1440, "dark"), (1440, "light"), (390, "dark"), (390, "light")]
-
-
-def _capture(page, name):
-    screenshot_dir = os.environ.get("MPG_UX_SCREENSHOTS_DIR")
-    if screenshot_dir:
-        destination = Path(screenshot_dir)
-        destination.mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=str(destination / f"operations-{name}.jpg"), quality=75, full_page=False)
 
 
 @pytest.mark.parametrize("width,theme", SIZES)
@@ -40,7 +30,7 @@ def test_operational_pages_fit_viewport(authed_page, app_url, width, theme):
         if (width == 390 and theme == "dark" and route in ["logs", "webhook-activity"]) or (
             width == 1440 and theme == "light" and route == "automation"
         ):
-            _capture(page, f"{route}-{width}-{theme}")
+            save_evidence(page, f"operations-{route}-{width}-{theme}.png")
     assert not errors
 
 
@@ -56,10 +46,10 @@ def test_setup_and_login_fit_viewport(wizard_page, app_url_wizard, width, theme)
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
     page.locator("#setupPathPreviewHeading").scroll_into_view_if_needed()
     if width == 390 and theme == "dark":
-        _capture(page, "setup-390-dark")
+        save_evidence(page, "operations-setup-390-dark.png")
     page.context.clear_cookies()
     page.goto(app_url_wizard + "/login")
     expect(page.locator("#token")).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
     if width == 1440 and theme == "dark":
-        _capture(page, "login-1440-dark")
+        save_evidence(page, "operations-login-1440-dark.png")

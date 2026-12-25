@@ -17,7 +17,6 @@ import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -25,9 +24,7 @@ from PIL import Image, ImageDraw
 from playwright.sync_api import Page, Response, Route, expect
 
 from ._helpers import settle
-from ._mocks import _fulfill_json
-
-SCREENSHOT_DIR = os.environ.get("INSPECTOR_SCREENSHOT_DIR", "")
+from ._mocks import _fulfill_json, save_evidence
 
 SERVERS = [
     {"id": "plex-1", "name": "Plex", "type": "plex", "enabled": True},
@@ -51,14 +48,13 @@ _SCENE = [(59, 74, 92), (77, 63, 55), (47, 74, 68), (81, 71, 94), (61, 70, 82), 
 
 
 def screenshot(page: Page, name: str) -> None:
-    """Save a full-page screenshot when ``INSPECTOR_SCREENSHOT_DIR`` is set (for checking against the design)."""
-    if not SCREENSHOT_DIR:
+    """Save a full-page picture of an Inspector screen, for checking against the design. See ``save_evidence``."""
+    if not os.environ.get("MPG_UX_EVIDENCE_DIR"):
         return
-    Path(SCREENSHOT_DIR).mkdir(parents=True, exist_ok=True)
     # The design's canvas width; the page lays the strip out again for it before the picture is taken.
     page.set_viewport_size({"width": 1440, "height": 900})
     page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
-    page.screenshot(path=str(Path(SCREENSHOT_DIR) / f"{name}.png"), full_page=True)
+    save_evidence(page, f"{name}.png", full_page=True)
 
 
 def frame_jpeg(kind: str, seed: int, width: int = 320) -> bytes:

@@ -3,7 +3,7 @@ bar, the jump chips, the big frame, and Adjust inline under the strip.
 
 The API is mocked by ``_inspector_fixtures.install``; preview frames are small JPEGs drawn per request, and the fixture
 records the preview and frame index of every image the page asks for, so the windowing is checked on a three-hour film.
-``INSPECTOR_SCREENSHOT_DIR`` saves a screenshot of each screen for checking against the design.
+``MPG_UX_EVIDENCE_DIR`` saves a screenshot of each screen for checking against the design.
 """
 
 from __future__ import annotations

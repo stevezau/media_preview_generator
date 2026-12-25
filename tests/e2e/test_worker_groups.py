@@ -471,9 +471,6 @@ def test_preview_job_pause_is_independent_and_schedule_resume_remains_held(
 def test_worker_group_editor_and_dashboard_fit_supported_sizes(
     authed_page: Page, app_url: str, group_api: dict, width: int, theme: str
 ) -> None:
-    import os
-    from pathlib import Path
-
     page = authed_page
     page.set_viewport_size({"width": width, "height": 1000})
     group_api["state"]["groups"][1]["name"] = "NVIDIA TITAN RTX"
@@ -496,7 +493,6 @@ def test_worker_group_editor_and_dashboard_fit_supported_sizes(
             ],
         }
     )
-    screenshots = os.environ.get("WORKER_GROUP_SCREENSHOTS")
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     open_worker_groups_settings(page, app_url)
@@ -504,9 +500,6 @@ def test_worker_group_editor_and_dashboard_fit_supported_sizes(
     page.evaluate("document.fonts.ready")
     expect(page.locator("#workerGroupEditor")).to_be_hidden()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    if screenshots:
-        Path(screenshots).mkdir(parents=True, exist_ok=True)
-        page.locator("#section-workers").screenshot(path=str(Path(screenshots) / f"workers-{width}-{theme}.png"))
     page.locator('[data-edit="cpu-night"]').click()
     expect(page.locator("#workerGroupApplyRow")).to_be_hidden()
     expect(page.locator("#workerGroupName")).to_be_focused()
@@ -514,32 +507,18 @@ def test_worker_group_editor_and_dashboard_fit_supported_sizes(
         "data-explain-html", re.compile("ends Tuesday")
     )
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    if screenshots:
-        if width < 576:
-            # A viewport capture preserves the real sticky header while the focused editor is in view.
-            page.screenshot(path=str(Path(screenshots) / f"editor-{width}-{theme}.png"))
-        else:
-            page.locator("#section-workers").screenshot(path=str(Path(screenshots) / f"editor-{width}-{theme}.png"))
     page.locator("#workerGroupClose").click()
     mock_dashboard_defaults(page)
     page.goto(app_url + "/")
     page.evaluate("theme => document.documentElement.dataset.bsTheme = theme", theme)
     expect(page.locator("#workerGroupDashboard")).to_contain_text("Overnight loudness")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    if screenshots:
-        page.locator(".dashboard-system-card").screenshot(
-            path=str(Path(screenshots) / f"dashboard-{width}-{theme}.png")
-        )
     group_api["state"].update(processing_paused=True, pause_reasons=["manual"])
     for row in group_api["state"]["capacity"]["groups"]:
         row.update(busy=0, finishing=0, available=0, state="active")
     page.evaluate("WorkerGroups.load()")
     expect(page.locator("#workerGroupHold")).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    if screenshots:
-        page.locator(".dashboard-system-card").screenshot(
-            path=str(Path(screenshots) / f"dashboard-paused-{width}-{theme}.png")
-        )
     assert errors == []
 
 

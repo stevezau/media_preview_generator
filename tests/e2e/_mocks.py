@@ -33,13 +33,13 @@ from playwright.sync_api import Locator, Page, Route
 from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
 
 
-def save_evidence(locator: Locator, filename: str) -> None:
-    """Save a picture of ``locator`` when ``MPG_UX_EVIDENCE_DIR`` asks for them, for a person to check."""
+def save_evidence(target: Page | Locator, filename: str, **options: Any) -> None:
+    """Save a picture of ``target`` when ``MPG_UX_EVIDENCE_DIR`` asks for them, for a person to check."""
     folder = os.environ.get("MPG_UX_EVIDENCE_DIR")
     if not folder:
         return
     Path(folder).mkdir(parents=True, exist_ok=True)
-    locator.screenshot(path=str(Path(folder) / filename), animations="disabled")
+    target.screenshot(path=str(Path(folder) / filename), animations="disabled", **options)
 
 
 def _fulfill_json(route: Route, body: Any, status: int = 200) -> None:

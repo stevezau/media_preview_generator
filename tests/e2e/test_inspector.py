@@ -3,7 +3,7 @@
 The Inspector's API is mocked by ``_inspector_fixtures.install`` in the real routes' shapes; each test pins what one
 screen shows and, for the writes, exactly what the page sends (save = lock + publish, unlock, re-detect).
 The Timeline strip, the big frame and the not-checked page are in ``test_inspector_timeline.py``.
-``INSPECTOR_SCREENSHOT_DIR`` saves a screenshot of each screen for checking against the design.
+``MPG_UX_EVIDENCE_DIR`` saves a screenshot of each screen for checking against the design.
 """
 
 from __future__ import annotations
