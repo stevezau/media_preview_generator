@@ -10,7 +10,7 @@ fallbacks. Specifically catches:
   the right item id without hitting Pass 1+2.
 - Negative short-circuit: when Pass 0 found 0 candidates with a valid
   prefix and a known ``parent_id``, we DO NOT fall through to the
-  expensive Pass 1 ``searchTerm`` query (perf #44).
+  expensive Pass 1 ``searchTerm`` query.
 
 The cassette captures the EXACT request URLs that Emby accepts, so
 any drift (param renamed, removed, type changed) fails loud.
@@ -35,8 +35,8 @@ _HIT_LIBRARY_REMOTE_PATH = "/em-media/Movies"
 _HIT_PATH = f"{_HIT_LIBRARY_REMOTE_PATH}/Test Movie H264 (2024)/Test Movie H264 (2024).mkv"
 # Cold-miss path: a synthetic basename whose FIRST WORD won't match
 # any series in the test library, exercising Pass 0's
-# "NameStartsWith returned 0 candidates → short-circuit" branch
-# (perf #44). Picks an obscure first word ("Zzzzzz") so the
+# "NameStartsWith returned 0 candidates → short-circuit" branch.
+# Picks an obscure first word ("Zzzzzz") so the
 # NameStartsWith query lands deterministically.
 _PASS0_NEGATIVE_PATH = (
     f"{_HIT_LIBRARY_REMOTE_PATH}/Zzzzzz Nonexistent Show (2099)/Zzzzzz Nonexistent Show (2099) - S01E01 - Pilot.mkv"
@@ -103,7 +103,7 @@ class TestEmbyResolveOnePathContract:
         assert item_id, "Test stack must have 'Test Movie H264 (2024)' indexed for this cassette"
 
     def test_pass0_negative_short_circuits_pass1(self, emby_under_test):
-        """Perf #44: when Pass 0 ran with a valid ParentId-scoped prefix
+        """When Pass 0 ran with a valid ParentId-scoped prefix
         and got 0 candidates back, we DO NOT fall through to Pass 1's
         full-stem ``searchTerm`` query (the slow 30s scoring loop).
 

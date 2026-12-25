@@ -21,14 +21,10 @@ from ..config.paths import expand_path_mapping_candidates
 
 
 class FlagTarget(TypedDict, total=False):
-    """Single per-flag explicit-value target for :meth:`MediaServer.apply_flag_values`.
+    """One flag and the value to give it, for :meth:`MediaServer.apply_flag_values`.
 
-    The new ``/health-check/apply`` schema (``{"set": [FlagTarget, ...]}``)
-    passes these verbatim to the adapter so users can flip a flag AWAY from
-    its recommended value — e.g. turn ``EnableRealtimeMonitor`` off when
-    they explicitly don't want filesystem monitoring. Legacy
-    :meth:`apply_recommended_settings` only flips TOWARD recommendations;
-    this type carries explicit booleans so either direction works.
+    Unlike :meth:`MediaServer.apply_recommended_settings`, which only moves flags to their recommended values, this
+    carries the value, so a user can also turn one away from it (real-time monitoring off, for example).
     """
 
     flag: str
@@ -162,13 +158,9 @@ class MediaItem:
         bundle_metadata: Vendor-specific pre-fetched ``(hash, file)`` pairs
             captured during enumeration. Plex populates this from
             ``item.media[*].parts[*].(hash, file)`` so :class:`PlexBundleAdapter`
-            can compute the BIF output path without re-issuing
-            ``/library/metadata/{id}/tree`` per item — a 9981-item scan
-            previously paid 9981 sequential round-trips for hashes that
-            ``section.search()`` already returned. Empty for vendors that
-            don't have an analogous concept (Emby, Jellyfin) and for paths
-            that didn't come from a fresh enumeration (Sonarr/Radarr
-            webhook payloads carrying only a path).
+            can compute the BIF output path without one ``/library/metadata/{id}/tree``
+            request per item. Empty for Emby and Jellyfin, and for paths that didn't
+            come from a listing (a webhook that carries only a path).
         added_at: Date added to the media server, normalized to aware UTC.
         media_type: Movie, episode, or another vendor item type in lowercase.
         series_id: Stable show identifier; never a title-based grouping.
@@ -277,13 +269,9 @@ class MediaServer(ABC):
     def __init__(self, server_id: str, name: str) -> None:
         self.id = server_id
         self.name = name
-        # At-most-once-per-job guard for deleted-path notifications. A webhook
-        # batch (Sonarr/Radarr) carries one job-wide deletedFiles[] list that is
-        # forwarded to *every* imported item, so without this each deleted path
-        # would be re-announced to the server once per file — an O(files ×
-        # deletions) HTTP storm (observed: 987 deletions × 988 files → 350k+
-        # POSTs on a single job). The registry/adapters are rebuilt per job-run,
-        # so this set is naturally job-scoped and GC'd with the job.
+        # A webhook batch forwards one job-wide deletedFiles[] list with every imported file, so without this each
+        # deletion would be announced once per file (hundreds of thousands of requests on a large batch). Server
+        # objects are rebuilt for each job, so the set covers one job.
         self._notified_deleted_paths: set[str] = set()
         self._notified_deleted_lock = threading.Lock()
 

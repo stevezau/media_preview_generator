@@ -46,50 +46,18 @@ from .base import (
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 from .ownership import normalize_path
 
-# How long the per-instance reverse-lookup cache holds a result before
-# re-querying the server. 5 min is a generous floor — the only way the
-# answer becomes wrong inside the window is the server gaining/losing
-# the file, which is exactly what the SKIPPED_NOT_IN_LIBRARY scan-nudge
-# + retry queue is built to handle on a follow-up dispatch. Cache
-# eats the 30s Pass-2 enumeration cost on repeat lookups within the
-# window — matters most for full-library scans where the same server
-# is asked about 200+ files in quick succession (one job ran 418
-# such calls in 20 minutes, ~5.3s/item average; with this cache the
-# repeat calls collapse to ~0ms).
+# How long a found path-to-item answer is reused. It only goes wrong if the server drops the file inside that time.
 _REVERSE_LOOKUP_TTL_S = 300.0
 
-# Page size for full-library item enumeration. Jellyfin/Emby honour the
-# ``Limit`` query param on ``/Items`` and silently truncate above it —
-# pre-fix we sent ``Limit=5000`` once with no ``StartIndex`` follow-up
-# and capped every >5000-item library to 5000 (one job reported
-# ``0/5000`` on a multi-thousand-item movies library). 1000 matches
-# the reverse-lookup Pass-2 enumerate cap below and keeps single-page
-# round-trips small enough that a transient HTTP failure is cheap to
-# retry. Loop terminates on a short page (or ``TotalRecordCount``
-# exhausted) so libraries of any size enumerate fully.
+# Items per ``/Items`` page. Both servers cut a page at ``Limit`` without saying so; a smaller page is cheap to retry.
 _LIST_ITEMS_PAGE_SIZE = 1000
 
-# Retry / backoff for transient ``/Items`` page failures during
-# ``list_items``. Seen once: Jellyfin took >30s to
-# answer the first /Items query on a 118k-item Shows library
-# (transient — the same query ran in 0.2s minutes later), the
-# request timed out, and the library was silently skipped. With
-# 3 attempts and a 2s base wait between, the next two retries
-# almost always catch the server once it's idle again. Tuned
-# conservatively because every retry costs a fresh HTTP round-trip
-# against a Jellyfin server that's already shown signs of stress.
+# Tries per page, and the first wait between them (doubled each time): a server that is busy indexing usually answers
+# a moment later.
 _LIST_ITEMS_MAX_ATTEMPTS = 3
 _LIST_ITEMS_RETRY_BASE_WAIT_S = 2.0
 
-# Per-request timeout for the ``/Items`` page query. The default
-# ``_request`` timeout (30s) is fine for small API calls but cold-
-# cache queries on huge libraries (118k items on Jellyfin Shows)
-# blow past it because Jellyfin walks the entire library before
-# returning the first row. Empirically the cold walk completes in
-# ~10-30s on a healthy server; 60s gives us margin for a server
-# that's also doing its own indexing in the background. Combined
-# with the 3-attempt retry budget the ceiling is ``3 × 60s + 2s
-# + 4s`` ≈ ~186s before ``list_items`` gives up on a page.
+# 60 s: a cold ``/Items`` walk of a very large library takes 10 to 30 s before the first row.
 _LIST_ITEMS_TIMEOUT_S = 60
 
 # Jellyfin/Emby fold the movies of a collection into its BoxSet on any
@@ -100,7 +68,7 @@ _LIST_ITEMS_TIMEOUT_S = 60
 _NO_BOXSET_COLLAPSE = {"CollapseBoxSetItems": "false"}
 
 # Library types that hold no videos this app makes previews for. Neither server has preview options to change on them,
-# so a readiness row for one would name a setting its web page doesn't show (#237). Jellyfin lists its Collections folder
+# so a readiness row for one would name a setting its web page doesn't show. Jellyfin lists its Collections folder
 # as "boxsets": the videos in it belong to the libraries they came from. A type not listed here counts as video, so a
 # library of a type this app doesn't know keeps its rows.
 _NO_PREVIEW_COLLECTION_TYPES: frozenset[str] = frozenset(
@@ -277,7 +245,7 @@ class EmbyApiClient(MediaServer):
         # Send both auth schemes: the modern ``Authorization: MediaBrowser
         # Token="..."`` form (mandatory on Jellyfin 10.11+, the *only*
         # accepted scheme on 12.0 which disables the legacy header) and the
-        # legacy ``X-Emby-Token`` header (Emby + older Jellyfin). See #282.
+        # legacy ``X-Emby-Token`` header (Emby + older Jellyfin).
         headers = {
             "Authorization": mediabrowser_authorization_header(device_id=_AUTH_DEVICE_ID, token=token),
             "X-Emby-Token": token,
@@ -539,8 +507,7 @@ class EmbyApiClient(MediaServer):
     def _video_library_folders(self) -> list[tuple[str, dict]]:
         """``(library_id, raw)`` of each video library (:meth:`_virtual_folders`, which says what it raises).
 
-        Music/photo/book libraries are skipped: they carry no preview options
-        (issue #237).
+        Music/photo/book libraries are skipped: they carry no preview options.
         """
         return [(library_folder_id(raw), raw) for raw in self._virtual_folders() if is_video_library_folder(raw)]
 
@@ -947,7 +914,7 @@ class EmbyApiClient(MediaServer):
         top-level ``(Id, Path)`` with **no** extra network call. Multi-version
         items (``MediaSourceCount > 1``) trigger one targeted MediaSources
         fetch and return one ``(sourceId, sourcePath)`` per version: the
-        Emby/Jellyfin analog of the Plex #268 per-MediaPart fan-out.
+        Emby/Jellyfin analog of Plex's one-item-per-MediaPart listing.
 
         The per-version ``sourceId`` becomes the MediaItem id so off-media
         trickplay (GUID-keyed) lands in each version's own directory; the
@@ -1091,7 +1058,7 @@ class EmbyApiClient(MediaServer):
                 if not isinstance(raw, dict):
                     continue
                 title = _format_emby_title(raw)
-                # #268 (Emby/Jellyfin): a single library item can hold several
+                # A single library item can hold several
                 # versions (alternate/merged versions), each a distinct file.
                 # Emit one MediaItem per version so every version gets a
                 # preview; single-version items pay no extra round-trip.
@@ -1363,35 +1330,15 @@ class EmbyApiClient(MediaServer):
     def _resolve_one_path(self, server_view_path: str, *, library_ids: Collection[str] | None = None) -> str | None:
         """Cached per-server-view-path lookup.
 
-        The base class loops mapped candidates through this hook (see
-        :meth:`MediaServer.resolve_remote_path_to_item_id`). This
-        wrapper TTL-caches **positive** results — the dominant cost
-        is a Pass-2 enumeration (~30s cold on a 200K-item Jellyfin)
-        and the same server is typically asked about 200+ files in a
-        row during a full-library scan.
+        Found answers are kept for ``_REVERSE_LOOKUP_TTL_S``, because a scan asks the same server about many files.
+        A miss is not kept: the retry queue reuses this server object, and its first retries come sooner than that,
+        so a cached miss would hide a file the server has just indexed.
 
-        **Negative** results are NOT cached. The retry queue
-        (``processing/retry_queue.py``) captures the registry — and
-        therefore this server instance — in a closure when it arms a
-        chain on ``PUBLISHED_PENDING_REGISTRATION``. The chain's
-        first two backoff intervals (60s + 120s) both sit inside the
-        300s positive-TTL window, so a cached ``None`` from the
-        originating dispatch would force every early retry to
-        short-circuit without re-querying — even after the server had
-        finished indexing the file seconds later. Seen on a real server:
-        Jellyfin finished scanning within ~60s of the chain starting,
-        but the cached ``None`` lasted the full 300s TTL and wasted
-        attempts #1 and #2 (both returned in 0.0s instead of
-        re-hitting the Bridge plugin). The chain only recovered at
-        attempt #3 (T+480s) when the TTL expired.
+        A match is the file's whole path (:meth:`_match_path`). Subclasses replace only the uncached lookup with
+        their own per-path one (Emby's ``Path=<exact>`` filter, Jellyfin's ``MediaPreviewBridge/ResolvePath``).
 
-        A match is the file's whole path (:meth:`_match_path`). Subclasses
-        replace just the uncached body with their vendor-native
-        per-path lookup (Emby's ``Path=<exact>`` filter, Jellyfin's
-        ``MediaPreviewBridge/ResolvePath``).
-
-        Both vendors look a file up by its path, so ``library_ids`` (the
-        caller's library scope) doesn't change the answer.
+        Both vendors look a file up by its path, so ``library_ids`` (the caller's library scope) doesn't change the
+        answer.
         """
         del library_ids
         if not server_view_path:
@@ -1411,19 +1358,10 @@ class EmbyApiClient(MediaServer):
         return result
 
     def _find_owning_library_id(self, remote_path: str) -> str | None:
-        """Return the ParentId of the library whose location prefix contains ``remote_path``.
+        """The id of the library one of whose locations contains ``remote_path``.
 
-        Used to scope the reverse-lookup search to a single library
-        (1 sec on Jellyfin) instead of enumerating the whole server
-        (~30 s when Pass 1 misses on a 200K-item index). Also acts as
-        a short-circuit: when ``self._config.libraries`` is populated
-        AND no location matches, the file definitively isn't in any
-        library on this server, so we can skip the network call
-        entirely and return ``None`` in microseconds.
-
-        Returns ``None`` when the cache is empty (libraries not yet
-        loaded) so the caller falls through to the legacy unscoped
-        search instead of incorrectly short-circuiting on a cold start.
+        Scopes the lookup to one library, which is far faster than searching the whole server. None when no library
+        contains the path, or when no library list is saved (the caller then searches unscoped).
         """
         libs = self._config.libraries or []
         if not libs:
@@ -1446,13 +1384,7 @@ class EmbyApiClient(MediaServer):
             return None
         stem = os.path.splitext(basename)[0]
 
-        # Library scoping — short-circuits when this server has libraries
-        # cached but none of them contain a location prefix matching
-        # ``remote_path``. Pre-rebuild this took 28-30 s per file on a
-        # 200K-item Jellyfin/Emby; with scoping, the same lookup is
-        # ~150 ms when the file isn't in this server's index. When the
-        # cache is empty (cold start) parent_id is None and the queries
-        # fall back to legacy unscoped behavior.
+        # With a saved library list, a path in none of its locations is not on this server: no request is needed.
         parent_id = self._find_owning_library_id(remote_path)
         if parent_id is None and (self._config.libraries or []):
             # Cache populated, no match → definitively not in this server.
@@ -1463,51 +1395,18 @@ class EmbyApiClient(MediaServer):
             )
             return None
 
-        # Pass 0 — Name-prefix scoped lookup. The full filename stem the
-        # legacy Pass 1 sends to ``searchTerm`` (e.g. "Show (2025) - S01E03 -
-        # Title [WEBDL-1080p][EAC3 5.1][h264]-GROUP") tokenises into ~10
-        # terms (year, codec tags, brackets, release group) and triggers
-        # Emby's full-text scoring loop across every Movie/Episode in scope —
-        # 30-76 s and 100% CPU on a 117K-episode library. The fast path
-        # extracts just the show/movie title from the path components,
-        # uses ``NameStartsWith`` (B-tree on the indexed Name column,
-        # ~10 ms), then enumerates only the matching Series/Movies for a
-        # local basename check. Empirical: ~10-20 ms per call vs 30-76 s,
-        # with 100% Id agreement against Pass 1+2 across 22 real paths.
-        #
-        # Two miss flavours, distinguished by ``definitive_miss``:
-        # * ``definitive_miss=True`` — prefix extracted cleanly AND
-        #   ``NameStartsWith`` (scoped by the known ParentId) returned
-        #   zero candidates. No item in this library starts with that
-        #   prefix; the file isn't here. Short-circuit Pass 1+2 — the
-        #   30s scoring loop is the dominant cost of multi-server
-        #   webhook setups where one server simply doesn't own the
-        #   path. (perf #44)
-        # * ``definitive_miss=False`` — every other miss case: prefix
-        #   extraction failed, cap busted, network/parse error, or
-        #   candidates found but local basename match missed. Fall
-        #   through to Pass 1+2 to preserve recall on edge cases
-        #   (folder name fundamentally differs from Emby's stored
-        #   Name, basename slightly varied, etc.).
-        #
-        # Jellyfin note: ``JellyfinServer`` extends this base class, so
-        # the short-circuit applies to it too. Jellyfin's ``Items?Path=``
-        # is indexed and cheap (no 30s scoring pathology), so the perf
-        # payoff is much smaller there — but the recall trade-off is
-        # the same, and it's strictly an improvement (skipping a fast
-        # query is still faster than running it). For users with the
-        # MediaPreviewBridge plugin installed, ``JellyfinServer._resolve_one_path``
-        # short-circuits earlier on the plugin's authoritative answer
-        # and never reaches this base implementation at all.
+        # Pass 0: titles that start like the path (``NameStartsWith``, indexed) and their files. ``searchTerm`` with
+        # a whole file name scores every item and takes 30 to 76 s per file on a very large library, so it comes
+        # second. A definitive miss ends here (see _pass0_name_prefix_lookup): most such files are ones another
+        # server owns.
         if parent_id:
             pass0_id, definitive_miss = self._pass0_name_prefix_lookup(remote_path, wanted, parent_id)
             if pass0_id is not None:
                 return pass0_id
             if definitive_miss:
                 logger.debug(
-                    "{} reverse-lookup short-circuit for {!r}: Pass 0 NameStartsWith "
-                    "returned 0 candidates with prefix scoped to ParentId={}; skipping "
-                    "Pass 1+2 (perf #44).",
+                    "{} reverse-lookup for {!r}: the file is in none of the items whose title starts like it "
+                    "in library {}; not searching further.",
                     self.vendor_name,
                     remote_path,
                     parent_id,
@@ -1559,81 +1458,31 @@ class EmbyApiClient(MediaServer):
             logger.debug("{} reverse-lookup enumerate failed for {}: {}", self.vendor_name, remote_path, exc)
             return None
 
-    # NameStartsWith fast path — see Pass 0 comment in
-    # ``_uncached_resolve_remote_path_to_item_id`` above.
-
-    # Cap on Series/Movie candidates returned by NameStartsWith. We use
-    # only the FIRST WORD of the cleaned title as the prefix; common
-    # words ("Black"=58, "One"=53, "American"=95, "Be"=256) return
-    # large candidate sets on a big library. Walking 500 series +
-    # their episode lists is ~2.5 s vs Pass 1's 30-76 s; well worth
-    # the extra round-trips to keep recall above 95% on the live
-    # miss-audit. Above the cap the fast path aborts and we fall
-    # through to Pass 1+2.
+    # Most shows or movies a name prefix may bring back before the search is used instead. A common first word
+    # ("Black", "American") matches hundreds, and reading up to this many is still far quicker than the search.
     _PASS0_PARENT_CANDIDATE_CAP = 500
-    # Per-series episode enumerate Limit. Long-running shows have
-    # huge episode counts (Pokémon 1266, Doctor Who 870+, Simpsons
-    # 800+) and a low cap silently truncates the result so the local
-    # basename match misses the target episode. 2000 covers every
-    # practical case; the JSON payload is tolerable (~1 MB on the
-    # extreme) since it's local network and only fires on a Pass-0
-    # match.
+    # Episodes asked for per show: the longest-running ones have more than 1000.
     _EPISODE_LIMIT = 2000
 
-    # ``(YYYY)`` and ``[bracket-tag]`` patterns the show/movie folder
-    # accumulates (year, imdb id, release group). Strip both from the
-    # candidate before sending to NameStartsWith — Emby's stored Name
-    # is the bare title.
+    # A folder name's year and ``[imdb id]`` / ``[release]`` tags are not part of the server's title.
     _PASS0_YEAR_RE = re.compile(r"\s*\([0-9]{4}\)\s*")
     _PASS0_BRACKET_RE = re.compile(r"\s*\[[^]]+\]\s*")
-    # Emby/Jellyfin's NameStartsWith filter matches against ``SortName``,
-    # not ``Name``. SortName strips leading English articles, so
-    # "The Matrix" sorts under "Matrix" and "The 'Burbs" under "'Burbs".
-    # Empirically confirmed on a real Emby instance: item Name="The 'Burbs"
-    # has SortName="'Burbs"; NameStartsWith="The 'Burbs" returns 0,
-    # NameStartsWith="'Burbs" returns 1.
+    # NameStartsWith matches ``SortName``, which drops a leading article (and accents).
     _PASS0_LEADING_ARTICLE_RE = re.compile(r"^(?:the|a|an)\s+", re.IGNORECASE)
-    # SortName ALSO normalises Unicode accents away — Name="Pokémon"
-    # has SortName="Pokemon". Without normalisation the prefix
-    # "Pokémon" returns 0 results from NameStartsWith. Strip combining
-    # marks (NFD decompose + filter category Mn) so the prefix matches.
-    # Empirically confirmed: NameStartsWith="Pokémon"→0,
-    # NameStartsWith="Pokemon"→2 ("Pokémon", "Pokémon Concierge").
-    # Episode pattern in basename — ``S01E03``, ``s1e3``, ``1x03`` etc.
-    # Used to override the Season-folder heuristic for flat TV layouts
-    # (``/Show/episode.mkv`` instead of ``/Show/Season 01/...``). Without
-    # this, flat-layout episodes would query for Movie types and miss.
-    _PASS0_EPISODE_PATTERN_RE = re.compile(r"(?:S\d+E\d+|s\d+e\d+|\d+x\d+)", re.IGNORECASE)
+    # ``S01E03`` or ``1x03`` in a file name marks an episode kept without a season folder.
+    _PASS0_EPISODE_PATTERN_RE = re.compile(r"(?:S\d+E\d+|\d+x\d+)", re.IGNORECASE)
     _PASS0_LEADING_LETTERS_RE = re.compile(r"[^\W\d_]*")
 
     def _extract_title_prefix(self, remote_path: str) -> tuple[str, bool] | None:
-        """Extract a NameStartsWith candidate + episode/movie kind hint.
+        """The ``NameStartsWith`` word for a path, and whether the path is an episode.
 
-        Returns ``(prefix, is_episode)`` where ``prefix`` is the FIRST
-        WORD of the cleaned show/movie title (lowercased article
-        stripped, accents normalised, year + brackets dropped) and
-        ``is_episode`` indicates whether the path resolves to a TV
-        episode.
+        The word is the first of the title's folder name (the file name for a file kept in the library folder),
+        without a leading article, accents, year or bracket tags. Only the first: path names and server titles often
+        differ further on ("TRON Legacy" and "TRON: Legacy"). A broad word costs extra requests, never a wrong match,
+        because the match is by whole path.
 
-        Why first word only — empirically validated against a 100-item
-        random sample of a real Emby library:
-        * Path-derived names often differ from Emby's stored Name on
-          internal characters: ``"TRON Legacy"`` (path) vs ``"TRON: Legacy"``
-          (Emby), ``"Baki-Dou - The Invincible Samurai"`` vs
-          ``"BAKI-DOU: The Invincible Samurai"``,
-          ``"Larry The Cable Guy Remain Seated"`` vs
-          ``"Larry the Cable Guy: Remain Seated"``. NameStartsWith on the
-          full path-derived string misses every one of those (~17%
-          miss rate). The first word is the most reliable shared prefix.
-        * NameStartsWith is case-insensitive on Emby/Jellyfin so
-          ``"BAKI"`` ↔ ``"Baki"`` work either way.
-        * Local match by basename + path tail still narrows the
-          candidate set to the exact target file, so a broader prefix
-          doesn't cause false positives — only extra round-trips, capped
-          at ``_PASS0_PARENT_CANDIDATE_CAP`` series.
-
-        Returns ``None`` when no usable first word can be derived, in
-        which case the caller falls back to Pass 1+2.
+        Returns:
+            ``(word, is_episode)``, or None when the path gives no word of at least two letters.
         """
         if not remote_path:
             return None
@@ -1653,10 +1502,6 @@ class EmbyApiClient(MediaServer):
             candidate = os.path.splitext(parts[-1])[0]
         if not candidate:
             return None
-        # Flat-TV layout fallback: a path like
-        #   /TV/Bewitched (1964)/Bewitched (1964) - S05E17 - Title.mkv
-        # has no Season folder, so the loop above didn't set is_episode,
-        # but the basename clearly carries an episode token. Promote.
         basename = parts[-1]
         if not is_episode and self._PASS0_EPISODE_PATTERN_RE.search(basename):
             is_episode = True
@@ -1665,13 +1510,11 @@ class EmbyApiClient(MediaServer):
         cleaned = self._PASS0_BRACKET_RE.sub(" ", cleaned)
         cleaned = re.sub(r"\s+", " ", cleaned).strip()
         cleaned = self._PASS0_LEADING_ARTICLE_RE.sub("", cleaned, count=1).strip()
-        # SortName drops accents (Pokémon → Pokemon). NFD decomposes
-        # base+combining-mark, then drop everything in category Mn.
+        # SortName has no accents ("Pokémon" is found as "Pokemon").
         cleaned = "".join(c for c in unicodedata.normalize("NFD", cleaned) if unicodedata.category(c) != "Mn")
         cleaned = cleaned.strip()
         if not cleaned:
             return None
-        # First word only — see method docstring for rationale.
         # Only its leading letters: how a server sorts "-", "'", "." and numbers is its own setting.
         first = self._PASS0_LEADING_LETTERS_RE.match(cleaned.split(maxsplit=1)[0]).group()
         if len(first) < 2:
@@ -1684,30 +1527,24 @@ class EmbyApiClient(MediaServer):
         wanted: str,
         parent_id: str,
     ) -> tuple[str | None, bool]:
-        """Try NameStartsWith → per-Series enumerate before slow Pass 1+2.
+        """Look for the path among the items whose title starts like it (``NameStartsWith``).
 
         Returns:
-            ``(item_id, definitive_miss)``:
+            ``(item_id, definitive_miss)``. ``definitive_miss`` is True when the titles were listed in full and none
+            holds the file: no title starts with the word, or every movie or episode of those that do was read. The
+            caller then stops. A file whose server title starts differently from its folder is reported missing this
+            way. False when the word can't be taken from the path, a request failed, or a list was too long to read
+            in full: the caller then searches.
 
-            * ``(str, _)`` — found; ``item_id`` is the resolved Emby Id.
-            * ``(None, True)`` — Pass 0 conclusively confirmed the file
-              isn't in this library. Specifically: prefix extracted
-              cleanly AND ``NameStartsWith`` (scoped by ``ParentId``)
-              returned zero candidates. Caller skips Pass 1+2 (perf #44).
-            * ``(None, False)`` — Pass 0 was indeterminate. Caller falls
-              through to Pass 1+2 for recall safety. Includes:
-              prefix-extraction failure, cap-busted candidate set,
-              network/parse error, candidates found but local basename
-              match missed.
+        Raises:
+            ServerNoAnswerError: The server gave no HTTP answer.
         """
         extracted = self._extract_title_prefix(remote_path)
         if not extracted:
             return (None, False)
         title_prefix, is_episode = extracted
 
-        # Step 1: NameStartsWith → small candidate set scoped to library.
-        # Path-derived hint (Season folder present?) is more reliable than
-        # the Library kind cache (which can be stale on a fresh start).
+        # The path says movie or episode; a saved library kind can be out of date.
         include_types = "Series" if is_episode else "Movie"
         step1_params = {
             "Recursive": "true",
@@ -1736,13 +1573,7 @@ class EmbyApiClient(MediaServer):
             return (None, False)
 
         if not candidates:
-            # ParentId-scoped query with a cleanly-extracted prefix
-            # returned zero. No show/movie in this library starts with
-            # that prefix → the file genuinely isn't indexed here.
-            # Definitive negative — caller can skip Pass 1+2.
             return (None, True)
-        # Cap busted: a too-broad prefix returned more than we'd want to
-        # walk. Abort so Pass 1's scoring narrows the field instead.
         if isinstance(total, int) and total > self._PASS0_PARENT_CANDIDATE_CAP:
             logger.debug(
                 "{} pass-0 NameStartsWith for prefix {!r} returned {} candidates (>{}); falling back to searchTerm.",
@@ -1753,36 +1584,11 @@ class EmbyApiClient(MediaServer):
             )
             return (None, False)
 
-        # Step 2: movies match directly on the candidate set; episodes
-        # need a per-Series enumerate (each Series has 10-300 episodes,
-        # tiny vs the 1000-cap library walk Pass 2 does).
-        #
-        # Definitive-miss reasoning for the "candidates returned but no
-        # basename match" case (live perf #44 follow-up): the dominant
-        # multi-server scenario is "show/movie isn't on this server but
-        # other items share the first word" — e.g. a webhook fires
-        # for "Boy Band Confidential" and this server has 23 other ``Boy*`` shows. Without
-        # this branch, Pass 0 walked every sibling's episodes (correct,
-        # ~1s on TV libraries), found no match, then fell through to
-        # Pass 1's 30s scoring loop just to confirm what we already knew.
-        # Short-circuit to skip Pass 1+2.
-        #
-        # Recall trade: an item that IS in Emby/Jellyfin but stored
-        # under a series Name whose first word fundamentally differs
-        # from the folder name (~1% rate per the live audit in commit
-        # f211dd7) misses on this webhook. Recovers via the next
-        # webhook fire, scheduled scan, or manual refresh.
+        # Movies carry their path already; a show's episodes are read one show at a time.
         if not is_episode:
             hit = self._match_path(candidates, wanted)
-            # Movies: the candidate set already contained Path on every
-            # entry, so we did exhaustive matching. ``hit is None`` →
-            # definitive miss.
             return (hit, hit is None)
 
-        # Episodes: walk each candidate Series's episodes. Track whether
-        # any per-series enumerate ERRORED — if so, we can't be sure
-        # the file isn't in a series we couldn't read, so the miss is
-        # indeterminate (preserve recall via Pass 1+2).
         incomplete = False
         for series in candidates:
             if not isinstance(series, dict):
@@ -1817,9 +1623,6 @@ class EmbyApiClient(MediaServer):
                 return (hit, False)
             # A full answer may have left episodes out.
             incomplete = incomplete or len(episodes) >= self._EPISODE_LIMIT
-        # All candidate Series enumerated successfully and none contained
-        # the target episode → definitive miss. Any error → indeterminate
-        # (the missed-enumerate series might have had the file).
         return (None, not incomplete)
 
     @staticmethod

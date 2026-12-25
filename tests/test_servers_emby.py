@@ -1017,20 +1017,10 @@ class TestExtractTitlePrefix:
 
 
 class TestPass0NameStartsWithFastPath:
-    """Pass 0 — NameStartsWith fast path before the slow Pass 1+2.
+    """Pass 0: a ``NameStartsWith`` listing before the slow ``searchTerm`` search (Pass 1) and the listing (Pass 2).
 
-    Pass 1's full-stem ``searchTerm`` query was the dominant cost (30-76 s
-    per call on a 117K-episode library because Emby ran full-text
-    scoring across every item). Pass 0 swaps to ``NameStartsWith=<short
-    title>`` (B-tree on the indexed Name/SortName column, ~10 ms) +
-    a per-Series enumerate of just the matching Series (~5 ms).
-
-    Empirical: 4173× total speedup across 22 real paths with 22/22 Id
-    agreement against the legacy strategy.
-
-    These tests pin both the happy path AND the safe-fallback contract:
-    Pass 0 returning None must always fall through to Pass 1 and Pass 2,
-    so a regression that stops sending searchTerm can't lose recall.
+    A title list read in full with no match is a definitive miss. A missing title word, a failed request or a list
+    too long to read in full goes on to Pass 1 and 2.
     """
 
     @pytest.fixture
@@ -1132,20 +1122,9 @@ class TestPass0NameStartsWithFastPath:
             assert ns_call.kwargs["params"]["CollapseBoxSetItems"] == "false"
 
     def test_short_circuits_pass1_when_namestartswith_returns_zero(self, emby_with_tv_lib):
-        """perf #44 — when Pass 0 ran with a cleanly-extracted prefix
-        scoped to ``ParentId`` AND ``NameStartsWith`` returned zero
-        candidates, the file is definitively NOT in this library.
+        """No title starts like the path, so no search follows: most such files belong to another server.
 
-        Skip the slow Pass 1 ``searchTerm`` query (30s scoring loop on
-        a big library) — that's the dominant cost of multi-server
-        webhook setups where one server simply doesn't own the path.
-
-        Recall risk is bounded: the only false-negative shape is
-        "show IS in Emby but its stored Name's first word differs
-        completely from the folder name's first word" (~1% rate per
-        the live audit in commit f211dd7). Those still resolve via
-        the next webhook fire or scheduled scan — far cheaper than
-        burning 30s × every webhook × every non-owning server.
+        A file whose server title starts differently from its folder is reported missing this way.
         """
         path = "/library/TV/Unknown Show (2099)/Season 01/episode.mkv"
         path_empty = self._resp({"Items": []})
@@ -1161,7 +1140,7 @@ class TestPass0NameStartsWithFastPath:
             # Pass 1's searchTerm MUST NOT have run.
             assert not any("searchTerm" in (c.kwargs.get("params") or {}) for c in req.call_args_list), (
                 "Pass 0 with cleanly-extracted prefix + ParentId-scoped 0-candidate result is a "
-                "definitive miss. Pass 1's slow scoring loop must be skipped (perf #44)."
+                "definitive miss. Pass 1's slow scoring loop must be skipped."
             )
             # Exactly two requests: Path= filter, then Pass 0 NameStartsWith.
             assert req.call_count == 2, (
@@ -1170,25 +1149,7 @@ class TestPass0NameStartsWithFastPath:
             )
 
     def test_short_circuits_when_all_candidate_series_walked_without_match(self, emby_with_tv_lib):
-        """perf #44 (live follow-up) — when Pass 0 finds N candidate
-        Series matching the prefix and walks every one of them via
-        per-series episode enumerate without finding the basename, the
-        file is definitively NOT in this library (under any candidate
-        series). Skip Pass 1+2.
-
-        Live evidence: Boy Band Confidential webhook fired against an
-        EmbyTest where 23 other ``Boy*`` shows exist. Pre-fix Pass 0
-        walked all 23 series, found no match, then fell through to
-        Pass 1's 30s scoring loop just to confirm what Pass 0 already
-        proved.
-
-        Recall trade: ~1% of items actually in Emby live under a
-        series Name whose first word fundamentally differs from the
-        folder name. Those miss on this webhook and recover via the
-        next webhook fire / scheduled scan. The 30s × every-non-owning-
-        server tax on multi-server installs is the dominant cost
-        otherwise.
-        """
+        """Every show with a matching title was read in full and none holds the file, so no search follows."""
         path = "/library/TV/Show/Season 01/Show - S01E99 - Brand New.mkv"
         path_empty = self._resp({"Items": []})
         ns_series = self._resp({"TotalRecordCount": 1, "Items": [{"Id": "ser-9"}]})
@@ -1204,7 +1165,7 @@ class TestPass0NameStartsWithFastPath:
             # Pass 1's searchTerm MUST NOT have run.
             assert not any("searchTerm" in (c.kwargs.get("params") or {}) for c in req.call_args_list), (
                 "Pass 0 walked every candidate series and found no match → definitive miss. "
-                "Pass 1's slow scoring loop must be skipped (perf #44 live follow-up)."
+                "Pass 1's slow scoring loop must be skipped."
             )
             # Exactly three: Path=, NameStartsWith, per-series enumerate.
             assert req.call_count == 3, (
@@ -1233,15 +1194,7 @@ class TestPass0NameStartsWithFastPath:
             assert req.call_args_list[-1].kwargs["params"]["StartIndex"] == 1000
 
     def test_falls_through_when_series_enumerate_errors(self, emby_with_tv_lib):
-        """Recall safety net for perf #44 episode-walk short-circuit:
-        if any per-series episode enumerate raised an exception, the
-        file MIGHT have been in that series — Pass 0's miss is
-        indeterminate. Fall through to Pass 1+2.
-
-        Without this distinction, a transient 5xx on one of the
-        candidate series silently turns into a permanent ``not found``
-        until the next scheduled scan.
-        """
+        """A show whose episodes couldn't be read may hold the file, so the search still runs."""
         path = "/library/TV/Show/Season 01/Show - S01E99 - Brand New.mkv"
         path_empty = self._resp({"Items": []})
         ns_series = self._resp({"TotalRecordCount": 2, "Items": [{"Id": "ser-9"}, {"Id": "ser-10"}]})
@@ -1301,10 +1254,7 @@ class TestPass0NameStartsWithFastPath:
         single character) → Pass 0 returns ``(None, indeterminate)``
         → Pass 1+2 still run.
 
-        This is the recall safety net for the perf #44 short-circuit:
-        we only skip Pass 1+2 when Pass 0 actually QUERIED Emby and
-        got 0 results back. If we couldn't even form a meaningful
-        NameStartsWith query, we fall through to legacy behaviour.
+        Only a title list that was actually read can rule a file out.
         """
         # parent dir "A" → cleaned first-word len 1 → _extract_title_prefix
         # returns None → Pass 0 short-circuits before any NameStartsWith call.
@@ -1582,7 +1532,7 @@ class TestEmbyPreviewsReadiness:
         for required in ("connection", "version", "library_settings", "vendor_extraction"):
             assert required in section_ids
 
-        # Emby is always overall_ok when reachable — library issues are advisory.
+        # Library issues are advisory: they leave overall_ok True.
         assert payload["overall_ok"] is True
 
     def test_misset_flags_emit_actionable_rows(self, emby):
