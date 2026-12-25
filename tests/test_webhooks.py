@@ -881,7 +881,7 @@ def test_an_upgrade_webhook_passes_the_replaced_files_to_the_job(webhook_mocks, 
     wh._execute_webhook_job(wh._debounce_key(source))
 
     overrides = webhook_mocks.start.call_args.args[1]
-    assert overrides.get("webhook_deleted_paths") == (["/media/old.mkv"] if replaced else None)
+    assert overrides["webhook_deleted_paths"] == (["/media/old.mkv"] if replaced else [])
 
 
 # ---------------------------------------------------------------------------
@@ -941,6 +941,24 @@ def test_create_vendor_webhook_job_regenerate_propagates_force_generate(mock_sta
     # propagated force_generate but dropped the path/hint would otherwise pass.
     assert overrides.get("webhook_paths") == ["/data/movies/Foo.mkv"]
     assert overrides.get("webhook_item_id_hints") == {"/data/movies/Foo.mkv": {"plex-1": "12345"}}
+
+
+@patch("media_preview_generator.web.routes._start_job_async")
+def test_starting_a_waiting_webhook_job_only_drops_its_wait_keys(mock_start, app):
+    """Another thread may write a config key (a pause reason) while the job waits; starting it must keep it."""
+    import media_preview_generator.web.webhooks as wh
+    from media_preview_generator.web.jobs import get_job_manager
+
+    with app.app_context():
+        job_id = wh.create_vendor_webhook_job(source="plex", canonical_path="/data/movies/Foo.mkv")
+        get_job_manager().merge_job_config(job_id, {"slot_wait_since": "2026-10-04T00:00:00+00:00"})
+
+        wh._start_ready_webhook_job(job_id)
+
+    started = mock_start.call_args.args[1]
+    assert started["slot_wait_since"] == "2026-10-04T00:00:00+00:00"
+    assert started["webhook_paths"] == ["/data/movies/Foo.mkv"]
+    assert not {"webhook_debounce_pending", "webhook_fire_at", "webhook_delay_mode"} & set(started)
 
 
 @patch("media_preview_generator.web.routes._start_job_async")

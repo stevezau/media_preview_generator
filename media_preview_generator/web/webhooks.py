@@ -237,10 +237,6 @@ def _authenticate_webhook(f):
     return decorated_function
 
 
-# Max basenames to store per history entry (matches job config cap for UI consistency)
-_HISTORY_FILES_PREVIEW_CAP = 20
-
-
 def _add_history_entry(
     source: str,
     event_type: str,
@@ -274,7 +270,9 @@ def _add_history_entry(
     if path_count is not None:
         entry["path_count"] = path_count
     if files_preview is not None:
-        entry["files_preview"] = files_preview[:_HISTORY_FILES_PREVIEW_CAP]
+        from .routes.job_runner import _FILE_NAMES_SHOWN
+
+        entry["files_preview"] = files_preview[:_FILE_NAMES_SHOWN]
     if server_id:
         entry["server_id"] = server_id
     if server_name:
@@ -661,14 +659,15 @@ def create_vendor_webhook_job(
         # Save the complete executable config before the job is visible to recovery.
         # These jobs retain their item hints and one-job-per-version response shape;
         # they do not join the path-only source batches used by dedicated routes.
+        from .routes.job_runner import _file_name_fields
+
         with _pending_lock:
             fire_at = datetime.now(UTC).timestamp() + delay
             job = get_job_manager().create_job(
                 library_name=library_display,
                 config={
                     **overrides,
-                    "path_count": len(wanted),
-                    "webhook_basenames": basenames[:_HISTORY_FILES_PREVIEW_CAP],
+                    **_file_name_fields(wanted),
                     "webhook_debounce_pending": True,
                     "webhook_delay_mode": "vendor",
                     "webhook_fire_at": datetime.fromtimestamp(fire_at, tz=UTC).isoformat(),
@@ -1249,7 +1248,6 @@ def _schedule_webhook_job(
     # are never silently shortened by the scheduler.
     delay = _effective_webhook_delay(delay)
     debounce_key = _debounce_key(safe_source, server_id)
-    basename = os.path.basename(normalized_path)
     b_sid, b_sname, b_stype = _resolve_webhook_server_context(server_id)
 
     if not _previews_wanted(normalized_path, b_sid):
@@ -1321,6 +1319,8 @@ def _schedule_webhook_job(
                 fire_at_ts = now_ts + wait_s
                 fire_at_iso = datetime.fromtimestamp(fire_at_ts, tz=UTC).isoformat()
 
+                from .routes.job_runner import _file_name_fields
+
                 if is_fresh_batch:
                     job_manager = get_job_manager()
                     job = job_manager.create_job(
@@ -1328,8 +1328,7 @@ def _schedule_webhook_job(
                         priority=incoming_job_priority(),
                         config={
                             "source": source,
-                            "path_count": 1,
-                            "webhook_basenames": [basename],
+                            **_file_name_fields([normalized_path]),
                             # webhook_paths must be saved when the batch opens: a restart
                             # during the debounce revives the job with this config, and
                             # without the paths it would run a full-library scan.
@@ -1385,14 +1384,11 @@ def _schedule_webhook_job(
                 if not is_fresh_batch:
                     job_manager = get_job_manager()
                     batch_paths_sorted = sorted(batch["file_paths"])
-                    batch_basenames = [os.path.basename(p) for p in batch_paths_sorted]
-                    job_manager.update_job_config(
+                    job_manager.merge_job_config(
                         batch["job_id"],
                         {
-                            **cast(Job, job_manager.get_job(batch["job_id"])).config,
                             "source": source,
-                            "path_count": path_count,
-                            "webhook_basenames": batch_basenames[:_HISTORY_FILES_PREVIEW_CAP],
+                            **_file_name_fields(batch_paths_sorted),
                             # Persist the full path list (no display-cap) so
                             # a restart-revival still finds every path the
                             # batch had accumulated. See the matching
@@ -1401,13 +1397,8 @@ def _schedule_webhook_job(
                             # Persist the new countdown before replacing the timer
                             # below so recovery and the job row share its deadline.
                             "webhook_fire_at": fire_at_iso,
-                            # This call replaces the config: keep what batch-open
-                            # persisted for a revival (see the fresh-batch branch).
-                            **({"server_id": batch["server_id_pin"]} if batch.get("server_id_pin") else {}),
-                            "webhook_debounce_pending": True,
                             "webhook_batch_opened_at": opened_at,
                             "webhook_batch_max_wait": max_wait,
-                            "webhook_server_id": server_id,
                             "webhook_deleted_paths": sorted(batch["deleted_paths"]),
                         },
                     )
@@ -1569,24 +1560,32 @@ def _execute_webhook_job(debounce_key: str, token: object | None = None) -> bool
         return _dispatch_webhook_batch(debounce_key, batch)
 
 
-def _start_ready_webhook_job(job_id: str, config: dict) -> None:
-    """Consume initial wait metadata before dispatch or a later paused-job resume."""
+# Config keys that only describe the initial wait.
+_WAIT_KEYS = (
+    "webhook_debounce_pending",
+    "webhook_delay_mode",
+    "webhook_fire_at",
+    "webhook_server_id",
+    "webhook_batch_opened_at",
+    "webhook_batch_max_wait",
+)
+
+
+def _start_ready_webhook_job(job_id: str, updates: dict | None = None) -> None:
+    """Consume initial wait metadata before dispatch or a later paused-job resume.
+
+    Args:
+        job_id: The waiting job.
+        updates: Config keys to set as it starts; every other key stays as it is now.
+    """
     from .routes import _start_job_async
 
-    config = dict(config)
-    for key in (
-        "webhook_debounce_pending",
-        "webhook_delay_mode",
-        "webhook_fire_at",
-        "webhook_server_id",
-        "webhook_batch_opened_at",
-        "webhook_batch_max_wait",
-    ):
-        config.pop(key, None)
-    get_job_manager().update_job_config(job_id, config)
+    job_manager = get_job_manager()
+    if not job_manager.merge_job_config(job_id, updates or {}, remove=_WAIT_KEYS):
+        return
     # Do not create a paused worker that could absorb a concurrent resume call.
     if not get_settings_manager().processing_paused:
-        _start_job_async(job_id, config)
+        _start_job_async(job_id, dict(cast(Job, job_manager.get_job(job_id)).config))
 
 
 def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
@@ -1603,7 +1602,7 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
             job = get_job_manager().get_job(batch["job_id"])
             if job is None:
                 return False
-            _start_ready_webhook_job(job.id, job.config)
+            _start_ready_webhook_job(job.id)
             _add_history_entry(
                 source,
                 "Webhook",
@@ -1683,13 +1682,9 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
             overrides["server_id"] = b_sid
         if webhook_deleted_paths:
             overrides["webhook_deleted_paths"] = webhook_deleted_paths
-        config = {
-            **job.config,
-            **overrides,
-            "path_count": len(webhook_paths),
-            "webhook_basenames": basenames[:_HISTORY_FILES_PREVIEW_CAP],
-        }
-        _start_ready_webhook_job(job.id, config)
+        from .routes.job_runner import _file_name_fields
+
+        _start_ready_webhook_job(job.id, {**overrides, **_file_name_fields(webhook_paths)})
         _add_history_entry(
             source,
             "Download",

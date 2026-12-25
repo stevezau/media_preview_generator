@@ -47,7 +47,8 @@ def webhook_mocks():
     """Stand-ins for what batching a webhook touches: the debounce Timer, the early refresh, the job manager, the
     settings and the job starter.
 
-    Put a setting the test needs in ``values``. ``jobs`` is the job manager, which creates and finds ``job``.
+    Put a setting the test needs in ``values``. ``jobs`` is the job manager, which creates and finds ``job`` and keeps
+    its config as the real one does.
     """
     values: dict = {}
     job = MagicMock()
@@ -60,8 +61,19 @@ def webhook_mocks():
         patch("media_preview_generator.web.routes._start_job_async") as start,
     ):
         jobs = get_jobs.return_value
-        jobs.create_job.return_value = job
         jobs.get_job.return_value = job
+
+        def create_job(**kwargs):
+            job.config = dict(kwargs.get("config") or {})
+            return job
+
+        def merge_job_config(job_id, updates, *, remove=()):
+            merged = {**job.config, **updates}
+            job.config = {key: value for key, value in merged.items() if key not in remove}
+            return True
+
+        jobs.create_job.side_effect = create_job
+        jobs.merge_job_config.side_effect = merge_job_config
         get_settings.return_value = MagicMock(processing_paused=False)
         get_settings.return_value.get.side_effect = lambda key, default=None: values.get(key, default)
         yield SimpleNamespace(timer=timer, kick=kick, jobs=jobs, job=job, start=start, values=values)
