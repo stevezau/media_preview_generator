@@ -35,6 +35,12 @@ def scan_config(**fields: object) -> SimpleNamespace:
         "plex_token": "",
         "webhook_paths": None,
         "server_id_filter": None,
+        "library_ids_by_server": None,
+        "regenerate_thumbnails": False,
+        "regenerated_paths": None,
+        "webhook_source": None,
+        "webhook_deleted_paths": None,
+        "routing_rules": {},
     }
     return SimpleNamespace(**{**defaults, **fields})
 

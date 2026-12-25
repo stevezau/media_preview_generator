@@ -210,6 +210,11 @@ class TestStartJobAsyncHappyPath:
             scan_workers=0,
             regenerate_thumbnails=False,
             server_id_filter=None,
+            library_ids_by_server=None,
+            regenerated_paths=None,
+            webhook_source=None,
+            webhook_deleted_paths=None,
+            routing_rules={},
             working_tmp_folder=str(tmp_path),
         )
 

@@ -53,7 +53,17 @@ def _process_failing(failing: set[str]):
 
 class TestWebhookPhaseRetriesTheFailedPaths:
     def _run_phase(self, raw_paths, canonical_by_raw, dispatch_result, unowned=(), cancel_check=None, totals=None):
-        config = SimpleNamespace(webhook_paths=raw_paths, webhook_item_id_hints=None)
+        config = SimpleNamespace(
+            webhook_paths=raw_paths,
+            webhook_item_id_hints=None,
+            server_id_filter=None,
+            regenerate_thumbnails=False,
+            library_ids_by_server=None,
+            regenerated_paths=None,
+            webhook_source=None,
+            webhook_deleted_paths=None,
+            routing_rules={},
+        )
         registry = MagicMock()
         registry.configs.return_value = []
         self.dispatched = []

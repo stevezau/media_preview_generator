@@ -582,7 +582,9 @@ class TestOneEntryPerFile:
             (
                 item.canonical_path,
                 item.item_id_by_server,
-                resolve_per_item_pin(SimpleNamespace(server_id_filter=None), item, registry),
+                resolve_per_item_pin(
+                    SimpleNamespace(server_id_filter=None, library_ids_by_server=None), item, registry
+                ),
             )
             for _cfg, item in _one_entry_per_file(items)
         ]

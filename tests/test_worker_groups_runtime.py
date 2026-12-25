@@ -523,6 +523,11 @@ def test_preview_continuation_uses_only_unfinished_descriptors_and_exact_account
         plex_url="",
         plex_token="",
         server_id_filter=None,
+        library_ids_by_server=None,
+        regenerated_paths=None,
+        webhook_source=None,
+        webhook_deleted_paths=None,
+        routing_rules={},
     )
     observed, progress = [], []
     reset_dispatcher()
@@ -621,6 +626,8 @@ def test_preview_continuation_preserves_follow_up_scope_with_two_owners(tmp_path
     monkeypatch.setattr(settings_manager, "_settings_manager", settings)
     manager = jobs.JobManager(config_dir=str(tmp_path))
     monkeypatch.setattr(jobs, "_job_manager", manager)
+    # triggers binds get_job_manager when first imported, which another test can do while it is patched.
+    monkeypatch.setattr(triggers, "get_job_manager", lambda: manager)
     # Keep the real persisted follow-up queued; its separate execution is not
     # part of resuming a preview and must not contact either Plex server here.
     monkeypatch.setattr(loudness_job, "start_loudness_job_async", lambda *_: None)
@@ -647,6 +654,11 @@ def test_preview_continuation_preserves_follow_up_scope_with_two_owners(tmp_path
         regenerate_thumbnails=True,
         working_tmp_folder=str(tmp_path / "work"),
         worker_groups=[group("cpu")],
+        library_ids_by_server=None,
+        regenerated_paths=None,
+        webhook_source=None,
+        webhook_deleted_paths=None,
+        routing_rules={},
         server_id_filter=pin,
         plex_url="",
         plex_token="",

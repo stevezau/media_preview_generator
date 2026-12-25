@@ -159,10 +159,10 @@ def resolve_per_item_pin(config: Any, item: ProcessableItem, registry: Any) -> s
     """
     from ..servers.base import ServerType as _ST
 
-    config_pin = getattr(config, "server_id_filter", None) or None
+    config_pin = config.server_id_filter or None
     if config_pin:
         return config_pin
-    picked = getattr(config, "library_ids_by_server", None)
+    picked = config.library_ids_by_server
     allow_list = frozenset(picked) if isinstance(picked, dict) and picked else None
     origin_cfg = registry.get_config(item.server_id) if registry and item.server_id else None
     if origin_cfg is not None and origin_cfg.type is not _ST.PLEX:
@@ -187,9 +187,9 @@ def resolve_per_item_regenerate(config: Config, item: ProcessableItem) -> bool:
     Returns:
         True when the item's previews and chapters must be made again.
     """
-    if not getattr(config, "regenerate_thumbnails", False):
+    if not config.regenerate_thumbnails:
         return False
-    return item.canonical_path not in (getattr(config, "regenerated_paths", None) or ())
+    return item.canonical_path not in (config.regenerated_paths or ())
 
 
 def _extracted_frames(ms_result: "MultiServerResult") -> bool:
@@ -612,7 +612,7 @@ class Worker:
             per_item_pin: str | frozenset[str] | None = resolve_per_item_pin(config, item, registry)
 
             # Set on Config when this dispatch came from a webhook (Sonarr/Radarr/Plex/…).
-            _webhook_source = getattr(config, "webhook_source", None) or None
+            _webhook_source = config.webhook_source or None
 
             def _run_once(gpu: str | None, gpu_device: str | None) -> "MultiServerResult":
                 return process_canonical_path(
@@ -637,7 +637,7 @@ class Worker:
                     # pass inside process_canonical_path looks at each
                     # path's parent folder so unrelated entries simply
                     # find no matching artifacts and become no-ops.
-                    deleted_paths=getattr(config, "webhook_deleted_paths", None) or None,
+                    deleted_paths=config.webhook_deleted_paths or None,
                     source=_webhook_source,
                 )
 
