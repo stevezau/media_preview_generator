@@ -1111,12 +1111,10 @@ class TestTriggerRefresh:
         with patch("media_preview_generator.plex_client.trigger_plex_partial_scan") as scan:
             server.trigger_refresh(item_id=None, remote_path="/m/foo.mkv")
 
-        # path_mappings=None: the base class has already tried every mapped form of the path.
         scan.assert_called_once_with(
             plex_url="http://plex:32400",
             plex_token="t",
             unresolved_paths=["/m/foo.mkv"],
-            path_mappings=None,
             verify_ssl=verify_ssl,
             server_display_name="Saved Plex",
         )
