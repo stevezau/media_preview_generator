@@ -27,12 +27,15 @@
         // Override the static feedback message if one was provided.
         const fb = input.parentElement && input.parentElement.querySelector('.invalid-feedback');
         if (fb && msg) fb.textContent = msg;
-        // Re-clear once the user edits the field, so the red doesn't stick.
-        if (!input.dataset.invalidWired) {
-            input.addEventListener('input', () => input.classList.remove('is-invalid'), { once: true });
-            input.dataset.invalidWired = '1';
-        }
+        // Adding the same function twice is ignored, so this needs no flag.
+        input.addEventListener('input', clearInvalidOnInput);
+        const closed = input.closest('details:not([open])');
+        if (closed) closed.open = true;
         input.focus();
+    }
+
+    function clearInvalidOnInput(event) {
+        event.currentTarget.classList.remove('is-invalid');
     }
 
     function clearFieldErrors(rootSelector) {
@@ -689,7 +692,9 @@
         $('#plexToken').value = '';
         $('#plexConfigFolder').value = '';
         resetQuickConnectCard();
+        clearFieldErrors();
         clearFormError();
+        clearFormError('#saveFormError');
         $('#authApiKey').type = 'password';
     }
 
@@ -1140,6 +1145,7 @@
             result.innerHTML = connectResultFailureHtml(payload, (r.data && r.data.message) || 'Connection failed');
         }
         wizard._lastTestPayload = payload;
+        clearFormError('#saveFormError');
         showStep('step-result');
         updateAddHeader('step-result', { failed: !connected });
     }
@@ -1239,6 +1245,7 @@
             showToast('Test the connection first', 'Click Test connection before saving.', 'warning');
             return;
         }
+        clearFormError('#saveFormError');
         // Modal only exists on /servers; /setup inlines the form.
         const addModalEl = document.getElementById('addServerModal');
         const opening = modalOpening(addModalEl);
@@ -1256,7 +1263,7 @@
             }
         } else {
             const msg = reasonOf(r) || `HTTP ${r.status}`;
-            showFormError(`Couldn't save the server: ${msg}`);
+            showFormError(`Couldn't save the server: ${msg}`, '#saveFormError');
         }
     }
 
