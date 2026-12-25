@@ -2,22 +2,17 @@
 
 import pytest
 
-from tests import test_routes as route_fixtures
-from tests.test_routes import (  # noqa: F401 - the app these fixtures build
-    MODULE_APP_AUTH_TOKEN,
-    MODULE_APP_CONFIG,
-    MODULE_APP_ENV,
-    MODULE_APP_SETTINGS,
-)
-
-app = route_fixtures.app
-client = route_fixtures.client
-authed_client = route_fixtures.authed_client
-
 ENDPOINT = "/api/setup/preview-file-path"
 
+SHARED_FLASK_APP = "signed_in"
 
-SHARED_FLASK_APP = True
+
+@pytest.fixture
+def authed_client(client):
+    """Flask test client with an authenticated session."""
+    with client.session_transaction() as sess:
+        sess["authenticated"] = True
+    return client
 
 
 @pytest.fixture
@@ -79,28 +74,53 @@ def test_file_outcomes_are_distinct(authed_client, media_root, monkeypatch, kind
     assert response.json["readable"] is False
 
 
+_NO_BODY = "Provide a file path and mapping rows."
+_BAD_PATH = "Enter a valid absolute media file path."
+_BAD_ROWS = "Path mappings must be a list of at most 100 rows."
+_BAD_VALUE = "Mapping paths must be valid text."
+
+
 @pytest.mark.parametrize(
-    "payload",
+    ("payload", "error"),
     [
-        None,
-        [],
-        {"path": 12},
-        {"path": ""},
-        {"path": "/a\x00b"},
-        {"path": "relative.mkv"},
-        {"path": "/media/../outside"},
-        {"path": "/a", "path_mappings": {}},
-        {"path": "/a", "path_mappings": [None]},
-        {"path": "/a", "path_mappings": [{"remote_prefix": 3}]},
-        {"path": "/a", "path_mappings": [{"remote_prefix": "/a", "local_prefix": "relative"}]},
-        {"path": "/a", "path_mappings": [{"remote_prefix": "/a", "local_prefix": "/b", "webhook_prefixes": "bad"}]},
-        {"path": "/a", "path_mappings": [{"remote_prefix": "/a", "local_prefix": "/b", "webhook_prefixes": [None]}]},
-        {"path": "/" + "a" * 4096},
-        {"path": "/a", "path_mappings": [{}] * 101},
+        (None, _NO_BODY),
+        ([], _NO_BODY),
+        ({"path": 12}, _BAD_PATH),
+        ({"path": ""}, _BAD_PATH),
+        ({"path": "/a\x00b"}, _BAD_PATH),
+        ({"path": "/" + "a" * 4096}, _BAD_PATH),
+        ({"path": "relative.mkv"}, "Enter an absolute path reported by your media server or webhook."),
+        ({"path": "/media/../outside"}, "Use a file path without parent-directory segments."),
+        ({"path": "/a", "path_mappings": {}}, _BAD_ROWS),
+        ({"path": "/a", "path_mappings": [{}] * 101}, _BAD_ROWS),
+        ({"path": "/a", "path_mappings": [None]}, "Each mapping must be an object."),
+        ({"path": "/a", "path_mappings": [{"remote_prefix": 3}]}, _BAD_VALUE),
+        (
+            {"path": "/a", "path_mappings": [{"remote_prefix": "/a", "local_prefix": "relative"}]},
+            "Each mapping needs a server prefix and an absolute local folder.",
+        ),
+        (
+            {"path": "/a", "path_mappings": [{"remote_prefix": "/a/..", "local_prefix": "/b"}]},
+            "Use absolute paths without parent-directory segments.",
+        ),
+        (
+            {"path": "/a", "path_mappings": [{"remote_prefix": "/a", "local_prefix": "/b", "webhook_prefixes": "bad"}]},
+            "Webhook prefixes must be a list.",
+        ),
+        (
+            {
+                "path": "/a",
+                "path_mappings": [{"remote_prefix": "/a", "local_prefix": "/b", "webhook_prefixes": [None]}],
+            },
+            _BAD_VALUE,
+        ),
     ],
 )
-def test_rejects_malformed_requests(authed_client, media_root, payload):
-    assert authed_client.post(ENDPOINT, json=payload).status_code == 400
+def test_rejects_malformed_requests(authed_client, media_root, payload, error):
+    response = authed_client.post(ENDPOINT, json=payload)
+
+    assert response.status_code == 400
+    assert response.json == {"error": error}
 
 
 def test_symlink_escape_and_prefix_collision_rejected(authed_client, media_root, tmp_path):
