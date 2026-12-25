@@ -23,10 +23,8 @@ from ..auth import (
     validate_token,
 )
 from ..jobs import (
-    PAUSED_BY_SCHEDULE,
     PRIORITY_NORMAL,
     RETRY_STATE_CONFIG_KEYS,
-    SLOT_WAIT_SINCE,
     JobStatus,
     chapter_artifact_statuses,
     get_job_manager,
@@ -2094,7 +2092,6 @@ def _per_run_config_keys() -> tuple[str, ...]:
 
     What the job is asked to do (its files, libraries, filters, ``verify``, a results version redo) is kept.
     """
-    from ...markers.job_runner import FILES_SEALED
     from ...markers.reconcile import LISTING_CONFIG_KEY
 
     return (
@@ -2103,24 +2100,8 @@ def _per_run_config_keys() -> tuple[str, ...]:
         "is_retry_attempt",
         "parent_chain_id",
         "chain_attempt",
-        "force_fire_now",
-        # What the old run already did or listed: a Re-run does and lists it again.
-        "regenerated_paths",
-        "file_counts_from_retry",
+        # What the old Check servers run listed: a Re-run lists it again.
         LISTING_CONFIG_KEY,
-        # The old run's read of its files. Copied, a re-run webhook follow-up would not take the episodes that arrive
-        # while it waits, and a re-run Season job would not count as waiting.
-        FILES_SEALED,
-        PAUSED_BY_SCHEDULE,
-        # A restart must age the new job from its own wait for a slot.
-        SLOT_WAIT_SINCE,
-        "chapter_warning_dismissed",
-        "webhook_debounce_pending",
-        "webhook_delay_mode",
-        "webhook_fire_at",
-        "webhook_server_id",
-        "webhook_batch_opened_at",
-        "webhook_batch_max_wait",
     )
 
 
