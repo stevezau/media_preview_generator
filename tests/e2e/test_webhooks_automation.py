@@ -100,6 +100,29 @@ class TestWebhookSecretGenerate:
 
 
 @pytest.mark.e2e
+def test_a_refused_copy_leaves_the_copy_button_as_it_was(authed_page: Page, app_url: str) -> None:
+    # Both ways of copying refuse: the clipboard API and the older copy command.
+    authed_page.add_init_script(
+        "Object.defineProperty(navigator, 'clipboard',"
+        " {value: {writeText: () => Promise.reject(new Error('refused'))}});"
+        " document.execCommand = () => false;"
+    )
+    authed_page.goto(f"{app_url}/automation#section-webhooks-custom")
+    button = authed_page.get_by_role("button", name="Copy custom webhook URL")
+    # The class comes off again after a moment, so every change of it is recorded as it happens.
+    button.evaluate(
+        "b => { window.copiedSeen = false;"
+        " new MutationObserver(() => { window.copiedSeen ||= b.classList.contains('copied'); })"
+        ".observe(b, {attributeFilter: ['class']}); }"
+    )
+
+    button.click()
+
+    expect(authed_page.locator(".toast").filter(has_text="Select the URL and copy it yourself.")).to_be_visible()
+    assert authed_page.evaluate("window.copiedSeen") is False
+
+
+@pytest.mark.e2e
 class TestAutomationSections:
     def test_decision_list_sends_each_way_of_adding_media_to_its_setup(self, authed_page: Page, app_url: str) -> None:
         authed_page.goto(f"{app_url}/automation")
