@@ -355,38 +355,7 @@ function renderHistoryPagination() {
     const end = Math.min(historyPage * historyPerPage, total);
     info.textContent = 'Showing ' + start + ' to ' + end + ' of ' + total;
 
-    var html = '';
-    html += '<li class="page-item ' + (historyPage <= 1 ? 'disabled' : '') + '">' +
-        '<a class="page-link" href="#" onclick="goToHistoryPage(' + (historyPage - 1) + '); return false;" aria-label="Previous">&lsaquo;</a></li>';
-
-    var maxVisible = 5;
-    var rangeStart = Math.max(1, historyPage - Math.floor(maxVisible / 2));
-    var rangeEnd = Math.min(totalPages, rangeStart + maxVisible - 1);
-    if (rangeEnd - rangeStart + 1 < maxVisible) {
-        rangeStart = Math.max(1, rangeEnd - maxVisible + 1);
-    }
-
-    if (rangeStart > 1) {
-        html += '<li class="page-item"><a class="page-link" href="#" onclick="goToHistoryPage(1); return false;">1</a></li>';
-        if (rangeStart > 2) {
-            html += '<li class="page-item disabled"><span class="page-link">&hellip;</span></li>';
-        }
-    }
-    for (var p = rangeStart; p <= rangeEnd; p++) {
-        html += '<li class="page-item ' + (p === historyPage ? 'active' : '') + '">' +
-            '<a class="page-link" href="#" onclick="goToHistoryPage(' + p + '); return false;">' + p + '</a></li>';
-    }
-    if (rangeEnd < totalPages) {
-        if (rangeEnd < totalPages - 1) {
-            html += '<li class="page-item disabled"><span class="page-link">&hellip;</span></li>';
-        }
-        html += '<li class="page-item"><a class="page-link" href="#" onclick="goToHistoryPage(' + totalPages + '); return false;">' + totalPages + '</a></li>';
-    }
-
-    html += '<li class="page-item ' + (historyPage >= totalPages ? 'disabled' : '') + '">' +
-        '<a class="page-link" href="#" onclick="goToHistoryPage(' + (historyPage + 1) + '); return false;" aria-label="Next">&rsaquo;</a></li>';
-
-    controls.innerHTML = html;
+    renderPager(controls, historyPage, totalPages, goToHistoryPage);
 }
 
 function goToHistoryPage(page) {

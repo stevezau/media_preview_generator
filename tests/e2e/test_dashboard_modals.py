@@ -502,7 +502,8 @@ class TestJobLogsPanelShowsIntroCreditsBlocks:
         "[09:13:05] INFO -   Decided: intro 0:41–1:12 (IntroDB and season audio agree)",
         "[09:13:05] INFO -   Sent to Plex: intro 0:41–1:12",
         "[09:13:05] INFO - Accused S04E05: done in 25 s on GPU Worker 2",
-        "[09:13:07] WARNING -   Sent to Emby: failed (Emby didn't answer)",
+        "[09:13:07] WARNING -   Sent to Emby: failed (Emby didn't answer; more info at the next check)",
+        "[09:13:08] ERROR - Plex can't be reached. Further failures are logged at debug level",
     ]
 
     def test_each_record_is_its_own_line_and_keeps_its_indent(self, dashboard_page: Page) -> None:
@@ -538,6 +539,7 @@ class TestJobLogsPanelShowsIntroCreditsBlocks:
             }"""
         )
         assert widths[0] > widths[1], widths
-        # A failed file's lines are warnings, coloured as such.
+        # The colour follows the line's level, whatever level words its message holds.
         expect(lines.nth(7)).to_have_class(re.compile(r"\blog-level-warning\b"))
+        expect(lines.nth(8)).to_have_class(re.compile(r"\blog-level-error\b"))
         expect(lines.nth(2)).to_have_class(re.compile(r"\blog-level-info\b"))

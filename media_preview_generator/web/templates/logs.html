@@ -192,15 +192,6 @@
     let newestTs = '';
     let linkState = 'Connecting';
 
-    const LEVEL_CLASS = {
-        DEBUG: 'log-level-debug',
-        INFO: 'log-level-info',
-        SUCCESS: 'log-level-info',
-        WARNING: 'log-level-warning',
-        ERROR: 'log-level-error',
-        CRITICAL: 'log-level-critical',
-    };
-
     const LEVEL_RANK = { DEBUG: 0, INFO: 1, WARNING: 2, ERROR: 3, CRITICAL: 4 };
 
     function applyServerLevel(level) {
@@ -321,7 +312,7 @@
     function buildLogLine(data) {
         const level = data.level || 'INFO';
         const span = document.createElement('span');
-        span.className = 'log-line ' + (LEVEL_CLASS[level] || '');
+        span.className = 'log-line ' + (LOG_LEVEL_CLASS[level] || '');
         span.dataset.source = data.mod || '';
         span.dataset.ts = data.ts || '';
         span.dataset.key = lineKey(data);
