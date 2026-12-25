@@ -17,8 +17,7 @@ This test verifies:
    ``Trickplay`` field on the item AND serves the tile sheet via its
    HTTP API (the byte-stream the web UI fetches when scrubbing).
 
-We restore the original library settings at the end so other tests
-aren't affected.
+Both tests switch the flag off first and restore the library settings at the end.
 """
 
 from __future__ import annotations
@@ -30,38 +29,30 @@ import requests
 
 from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
 from media_preview_generator.processing.multi_server import process_canonical_path
-from tests.integration.conftest import find_movie, movie_path
+from tests.integration.conftest import find_movie, movie_path, set_library_options
 
 
 @pytest.fixture
-def restore_jellyfin_library_options(jellyfin_credentials):
-    """Snapshot the JF library options so we can restore them after the test."""
+def jellyfin_extraction_off(jellyfin_credentials):
+    """Switch trickplay image extraction off, as in a new library, and put every library's options back afterwards.
+
+    Jellyfin keeps its options between runs on a kept stack, so a run that was stopped half-way leaves the flag on.
+    """
     jf_url = jellyfin_credentials["JELLYFIN_URL"]
     jf_token = jellyfin_credentials["JELLYFIN_ACCESS_TOKEN"]
-
-    snapshot = requests.get(
-        f"{jf_url}/Library/VirtualFolders",
-        headers={"X-Emby-Token": jf_token},
-        timeout=10,
-    ).json()
+    response = requests.get(f"{jf_url}/Library/VirtualFolders", headers={"X-Emby-Token": jf_token}, timeout=10)
+    response.raise_for_status()
+    original = {folder["ItemId"]: folder["LibraryOptions"] for folder in response.json()}
+    for lib_id, options in original.items():
+        set_library_options(jf_url, jf_token, lib_id, {**options, "EnableTrickplayImageExtraction": False})
     yield
-    for folder in snapshot:
-        if not isinstance(folder, dict):
-            continue
-        lib_id = folder.get("ItemId") or folder.get("Id")
-        if not lib_id:
-            continue
-        requests.post(
-            f"{jf_url}/Library/VirtualFolders/LibraryOptions",
-            headers={"X-Emby-Token": jf_token, "Content-Type": "application/json"},
-            json={"Id": lib_id, "LibraryOptions": folder.get("LibraryOptions") or {}},
-            timeout=10,
-        )
+    for lib_id, options in original.items():
+        set_library_options(jf_url, jf_token, lib_id, options)
 
 
 @pytest.mark.integration
 class TestJellyfinTrickplayMisconfigDetection:
-    def test_detects_disabled_trickplay_extraction(self, jf_registry):
+    def test_detects_disabled_trickplay_extraction(self, jf_registry, jellyfin_extraction_off):
         """check_settings_health surfaces the EnableTrickplayImageExtraction issue.
 
         Default Jellyfin libraries ship with ``EnableTrickplayImageExtraction=False``
@@ -92,7 +83,7 @@ class TestJellyfinTrickplayAutoFixEndToEnd:
         live_config,
         media_root,
         jellyfin_credentials,
-        restore_jellyfin_library_options,
+        jellyfin_extraction_off,
     ):
         """E2E: misconfig → publish (no thumbs) → enable → JF serves tile sheet."""
         jf_url = jellyfin_credentials["JELLYFIN_URL"]

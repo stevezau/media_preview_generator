@@ -2,17 +2,16 @@
 
 The whole headline of this tool is GPU-accelerated thumbnail generation.
 Every existing integration test runs CPU FFmpeg. This test exercises
-the real GPU pipeline (NVENC/CUDA on the SSH host's NVIDIA TITAN RTX)
-combined with the multi-server fan-out.
+the real GPU pipeline combined with the multi-server fan-out.
 
-Marker-gated (``@pytest.mark.gpu``) so CI workers without NVIDIA hardware
-skip cleanly. Run locally with::
+Marker-gated (``@pytest.mark.gpu``), so it runs only when asked for, and
+skips where no GPU is found. Run locally with::
 
     pytest -m gpu --no-cov -o addopts='' tests/integration/test_e2e_gpu_multi_server.py
 
 What the test verifies:
 
-* Real CUDA/NVENC FFmpeg invocation — the ``ffmpeg_calls`` fixture records
+* Real hardware-decoding FFmpeg invocation — the ``ffmpeg_calls`` fixture records
   the generate_images call args; we assert ``gpu`` was non-None
   (CPU path passes None).
 * All three publishers (Emby + Plex + Jellyfin) land their format.
@@ -26,6 +25,7 @@ import struct
 
 import pytest
 
+from media_preview_generator.gpu.detect import detect_all_gpus
 from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
 from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
@@ -34,19 +34,6 @@ from media_preview_generator.processing.multi_server import (
 )
 from media_preview_generator.servers import ServerRegistry
 from tests.integration.conftest import BIF_MAGIC, emby_server, jellyfin_server, movie_path, plex_server
-
-
-def _has_nvidia_gpu() -> tuple[str, str] | None:
-    """Return ``(gpu_type, gpu_device)`` for the first NVIDIA GPU, or None."""
-    try:
-        from media_preview_generator.gpu.detect import detect_all_gpus
-
-        for gpu_type, gpu_device, _info in detect_all_gpus():
-            if gpu_type == "NVIDIA":
-                return gpu_type, gpu_device
-    except Exception:
-        return None
-    return None
 
 
 @pytest.fixture
@@ -73,7 +60,7 @@ def gpu_three_server_registry(emby_credentials, plex_credentials, jellyfin_crede
 @pytest.mark.real_gpu_detection
 @pytest.mark.slow
 class TestGpuMultiPublisher:
-    """Real NVENC/CUDA FFmpeg + 3-server fan-out."""
+    """Real GPU FFmpeg + 3-server fan-out."""
 
     def test_gpu_pipeline_publishes_to_all_three_servers(
         self,
@@ -82,10 +69,10 @@ class TestGpuMultiPublisher:
         media_root,
         ffmpeg_calls,
     ):
-        gpu = _has_nvidia_gpu()
-        if gpu is None:
-            pytest.skip("No NVIDIA GPU detected on this host")
-        gpu_type, gpu_device = gpu
+        gpus = detect_all_gpus()
+        if not gpus:
+            pytest.skip("No GPU detected on this host")
+        gpu_type, gpu_device, _info = gpus[0]
 
         canonical = movie_path(media_root)
         emby_sidecar = canonical.parent / f"{canonical.stem}-320-5.bif"
