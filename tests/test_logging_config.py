@@ -620,8 +620,8 @@ class TestStoredSettingsLoguruCantRead:
 
     @pytest.mark.parametrize(
         "stored",
-        [{"log_level": "debug"}, {"log_level": "verbose"}, {"log_rotation_size": " MB"}],
-        ids=["lower-case-level", "unknown-level", "blank-size"],
+        [{"log_level": "debug"}, {"log_level": "verbose"}, {"log_rotation_size": " MB"}, {"log_retention_count": "?"}],
+        ids=["lower-case-level", "unknown-level", "blank-size", "unreadable-retention"],
     )
     def test_the_app_starts_with_a_bad_stored_value(self, console, tmp_path, monkeypatch, stored):
         from media_preview_generator.web.app import create_app
@@ -657,7 +657,7 @@ class TestStoredSettingsLoguruCantRead:
 
 
 # -----------------------------------------------------------------------
-# Structured JSON logging (Item 36)
+# Structured JSON logging
 # -----------------------------------------------------------------------
 
 

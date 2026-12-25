@@ -1160,7 +1160,6 @@ class TestStartJobAsyncSimplifiedPayload:
                 "webhook_resolution": {
                     "unresolved_paths": [],
                     "node_failed": {path: why},
-                    "skipped_paths": [],
                     "resolved_count": 1,
                     "total_paths": 1,
                     "path_hints": [],
@@ -1199,7 +1198,6 @@ class TestStartJobAsyncSimplifiedPayload:
                 "outcome": {"generated": 0, "failed": 0},
                 "webhook_resolution": {
                     "unresolved_paths": ["/mnt/movies/Foo.mkv", "/mnt/tv/Bar.mkv"],
-                    "skipped_paths": [],
                     "resolved_count": 0,
                     "total_paths": 2,
                     "path_hints": [movies_hint, tv_hint],
@@ -1414,7 +1412,6 @@ class TestRetryReasonPersistedOnSpawn:
 def _all_resolved(count: int, input_by_canonical: dict | None = None) -> dict:
     payload = {
         "unresolved_paths": [],
-        "skipped_paths": [],
         "resolved_count": count,
         "total_paths": count,
         "path_hints": [],

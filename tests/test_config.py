@@ -457,6 +457,10 @@ class TestIsPathExcluded:
         assert is_path_excluded("/mnt/media/foo/video.mkv", exclude) is True
         assert is_path_excluded("/mnt/media/foo", exclude) is True
 
+    def test_is_path_excluded_resolves_windows_style_dot_dot(self):
+        exclude = [{"value": "/mnt/media/archive", "type": "path"}]
+        assert is_path_excluded("/mnt/media/tv\\..\\archive\\video.mkv", exclude) is True
+
     def test_is_path_excluded_regex_match(self):
         """Regex type matches full path."""
         exclude = [{"value": r".*\.iso$", "type": "regex"}]

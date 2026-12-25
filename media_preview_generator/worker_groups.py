@@ -18,7 +18,7 @@ from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .job_kinds import CPU_ONLY_KINDS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE, JOB_KINDS
+from .job_kinds import CPU_ONLY_KINDS, JOB_KIND_LOUDNESS, JOB_KIND_SENTENCE_NAMES, JOB_KIND_VOICE, JOB_KINDS
 
 MAX_CPU_WORKERS = 64
 MAX_GPU_WORKERS = 64
@@ -29,10 +29,7 @@ _ALL_WEEK = (1 << WEEK_MINUTES) - 1
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
 _TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
 # What each of ``CPU_ONLY_KINDS`` is called when a GPU device is refused it; the first one found is the one named.
-_CPU_ONLY_WHY = {
-    JOB_KIND_LOUDNESS: "loudness analysis on Plex",
-    JOB_KIND_VOICE: "voice activity on Plex",
-}
+_CPU_ONLY_WHY = {kind: f"{JOB_KIND_SENTENCE_NAMES[kind]} on Plex" for kind in (JOB_KIND_LOUDNESS, JOB_KIND_VOICE)}
 
 
 def application_timezone() -> tzinfo:

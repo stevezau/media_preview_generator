@@ -67,6 +67,17 @@ def _parse(raw: Any) -> FeatureState | None:
     )
 
 
+def parse_time(value: str | None) -> datetime | None:
+    """A recorded ISO time as an aware datetime (UTC when it names no zone); None when it is missing or unreadable."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
 def _raw_entries() -> dict[str, Any]:
     raw = _settings_manager().get(SETTINGS_KEY)
     return dict(raw) if isinstance(raw, dict) else {}

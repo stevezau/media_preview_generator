@@ -128,7 +128,7 @@ def test_job_history_cleanup_removes_loudness_ledger_and_sidecars(manager):
     assert all(not path.exists() for path in paths)
 
 
-@pytest.mark.parametrize(("kind", "name"), [("loudness", "loudness"), ("voice", "voice activity")])
+@pytest.mark.parametrize(("kind", "name"), [("loudness", "loudness analysis"), ("voice", "voice activity")])
 def test_revival_keeps_saved_counts_and_deadline_until_validation(manager, kind, name):
     job = manager.create_job(kind=kind, config={"pause_reasons": ["manual"]})
     job.paused = True

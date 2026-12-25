@@ -25,7 +25,7 @@ from typing import Any, Optional, cast
 
 from loguru import logger
 
-from ..job_kinds import JOB_KIND_PREVIEWS, JOB_KIND_VOICE, LEDGER_KINDS, parse_job_kind
+from ..job_kinds import JOB_KIND_PREVIEWS, JOB_KIND_SENTENCE_NAMES, LEDGER_KINDS, parse_job_kind
 from ..shutdown import is_shutting_down
 from ..sqlite_maintenance import add_missing_columns, ensure_incremental_autovacuum, reclaim_space
 from ..utils import redact_secrets
@@ -1698,7 +1698,7 @@ class JobManager:
                 job.progress.workers = []
                 job.progress.speed = "0.0x"
                 if job.progress.processed_items:
-                    name = "voice activity" if job.kind == JOB_KIND_VOICE else job.kind
+                    name = JOB_KIND_SENTENCE_NAMES[job.kind]
                     job.progress.current_item = f"Saved {name} progress; native validation pending"
             elif not (job.config or {}).get("parked_checkpoint"):
                 job.progress = JobProgress()

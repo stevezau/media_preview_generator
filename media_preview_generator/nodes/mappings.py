@@ -18,6 +18,7 @@ from typing import Any
 
 from loguru import logger
 
+from ..utils import VIDEO_EXTENSIONS
 from .client import NodeClient, NodeError
 from .protocol import NOT_VISIBLE_MISSING, PathMapping, map_app_path
 from .settings import MAX_MAPPINGS
@@ -50,12 +51,6 @@ CHECK_BATCH = 30
 SAMPLE_BUDGET_S = 20.0
 # The longest Add node waits to learn which library folders this app can open, before it suggests rows.
 SUGGEST_BUDGET_S = 3.0
-
-
-def _video_extensions() -> frozenset[str]:
-    from ..plex_client import VIDEO_EXTENSIONS
-
-    return VIDEO_EXTENSIONS
 
 
 @dataclass(frozen=True)
@@ -135,7 +130,6 @@ def sample_files(root: str, *, limit: int = SAMPLES_PER_ROOT, walk_limit: int = 
 
 def _sample_into(sampling: _Sampling, root: str, *, limit: int, walk_limit: int, deadline: float | None) -> None:
     """:func:`sample_files` into ``sampling``, stopping (``timed_out``) at ``deadline`` between directory reads."""
-    extensions = _video_extensions()
     found = sampling.found
     seen = 0
     queue: deque[str] = deque([root])
@@ -182,7 +176,7 @@ def _sample_into(sampling: _Sampling, root: str, *, limit: int, walk_limit: int,
                         linked.add(real)
                     queue.append(entry.path)
                     continue
-                if os.path.splitext(entry.name)[1].lower() not in extensions:
+                if os.path.splitext(entry.name)[1].lower() not in VIDEO_EXTENSIONS:
                     continue
                 stat = entry.stat()
             except OSError:

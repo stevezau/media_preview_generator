@@ -9,21 +9,24 @@ import errno
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator import utils
 from media_preview_generator.utils import (
     cause_chain,
-    format_display_title,
     get_config_dir,
     is_docker_environment,
     is_windows,
     niced,
+    normalise_server_path,
     parse_bool,
     redact_secrets,
     redacted_traceback,
@@ -118,56 +121,6 @@ class TestRedactSecrets:
         assert "in fetch" in text and "X-Plex-Token=****" in text and "abc123" not in text
 
 
-class TestFormatDisplayTitle:
-    """Test display title formatting."""
-
-    def test_format_display_title_episode_short(self):
-        """Test episode title that fits within width."""
-        title = "Breaking Bad S01E01"
-        result = format_display_title(title, "episode", title_max_width=30)
-
-        # Should not be truncated
-        assert "Breaking Bad" in result
-        assert "S01E01" in result
-        # Should be padded to exact width
-        assert len(result) == 30
-
-    def test_format_display_title_episode_long(self):
-        """Test episode title truncation."""
-        title = "A Very Long Show Name That Exceeds The Width S01E01"
-        result = format_display_title(title, "episode", title_max_width=30)
-
-        assert result == "A Very Long Show Name...S01E01"
-
-    def test_format_display_title_movie(self):
-        """Test movie title formatting.
-
-        Pin the exact padded string. The original ``or`` clause
-        (``"Shawshank" in result or title in result``) was too permissive:
-        a regression that returned ``"Shawshank XXXXXXX..."`` would still
-        satisfy the first arm even though the title was corrupted.
-
-        ``title_max_width=30`` and ``len(title)=24``, so the helper appends
-        6 trailing spaces (utils.py:104-107) — assert the literal output.
-        """
-        title = "The Shawshank Redemption"
-        result = format_display_title(title, "movie", title_max_width=30)
-
-        # 24 chars + 6 padding spaces = 30
-        assert result == "The Shawshank Redemption      ", f"unexpected formatted title: {result!r}"
-        assert len(result) == 30
-
-    def test_format_display_title_movie_long(self):
-        """Test long movie title truncation."""
-        title = "A Very Long Movie Title That Definitely Exceeds The Maximum Width"
-        result = format_display_title(title, "movie", title_max_width=30)
-
-        # Should be truncated
-        assert "..." in result
-        # Should not exceed max
-        assert len(result) <= 30
-
-
 class TestSanitizePath:
     """Test path sanitization."""
 
@@ -185,6 +138,20 @@ class TestSanitizePath:
         assert sanitize_path(path) == expected
 
     @patch("os.name", "posix")
+    @pytest.mark.parametrize(
+        ("sent", "expected"),
+        [
+            (" /media/movies/./x.mkv ", "/media/movies/x.mkv"),
+            ("/media/movies/a\\..\\..\\..\\srv\\x.mkv", "/srv/x.mkv"),
+            ("/media/movies/x\0.mkv", ""),
+            ("  ", ""),
+            (None, ""),
+        ],
+        ids=["dot-and-spaces", "backslash-dot-dot", "nul-byte", "blank", "missing"],
+    )
+    def test_normalise_server_path(self, sent, expected):
+        assert normalise_server_path(sent) == expected
+
     def test_sanitize_path_unix(self):
         """Unix paths remain unchanged: no slash conversion, normpath is idempotent."""
         # Real os.path.normpath under POSIX leaves an already-normalised path
@@ -854,7 +821,7 @@ class TestAtomicJsonSaveWithBackup:
         assert ancient.exists()
 
     # What a deploy script and older app versions leave next to settings.json. They sort AFTER the app's own
-    # digit-led names, so pruning "the oldest by name" used to delete the app's backups first and then these.
+    # digit-led names, so pruning "the oldest by name" would take the app's backups first and then these.
     _FOREIGN_BAKS = ("settings.json.pre-312.bak", "settings.json.pre-upgrade.bak", "settings.json.bak")
     _OWN_BAKS = tuple(f"settings.json.2026090{day}-120000.bak" for day in range(1, 9))
 
@@ -969,8 +936,8 @@ class TestAtomicJsonSaveWithBackup:
 
     @pytest.mark.parametrize("untouched_days", [0, 30], ids=["just-edited", "untouched-for-a-month"])
     def test_a_fresh_backup_is_not_pruned_by_age_however_old_the_file_was(self, tmp_path, monkeypatch, untouched_days):
-        """With ``config_backup_max_age_days`` set, the backup of a file last modified before the cutoff was deleted
-        in the same save: the copy carried the file's modified time, and pruning is by the backup's."""
+        """With ``config_backup_max_age_days`` set, the backup of a file last modified before the cutoff must outlive
+        the save that made it: pruning goes by the backup's age, not by the modified time copied from the file."""
         import json as _json
         import pathlib
 
@@ -1124,6 +1091,55 @@ class TestNiced:
             assert niced(self.ARGS, 10) == self.ARGS
 
 
+class TestAppBackups:
+    def test_newest_first_by_modified_time_with_the_legacy_backup_and_no_user_copies(self, tmp_path):
+        live = str(tmp_path / "settings.json")
+        names = {".20260101-000000.bak": 300, ".bak": 200, ".20260201-000000.bak": 100, ".mine.bak": 400}
+        for suffix, mtime in names.items():
+            Path(live + suffix).write_text("{}")
+            os.utime(live + suffix, (mtime, mtime))
+
+        assert utils.app_backups(live) == [
+            (live + ".20260101-000000.bak", 300),
+            (live + ".bak", 200),
+            (live + ".20260201-000000.bak", 100),
+        ]
+
+    def test_a_missing_backup_is_left_out(self, tmp_path):
+        assert utils.app_backups(str(tmp_path / "settings.json")) == []
+
+
+class TestAvailableCores:
+    """The host has 8 cores; a container's --cpus limit is read from cgroup v2 or v1."""
+
+    @pytest.fixture(autouse=True)
+    def eight_cores(self, monkeypatch):
+        monkeypatch.setattr(utils.os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
+
+    @pytest.mark.parametrize(
+        ("cpu_max", "cores"),
+        [("50000 100000\n", 1), ("200000 100000\n", 2), ("250000 100000\n", 3), ("max 100000\n", 8), ("junk", 8)],
+    )
+    def test_cgroup_v2_cpu_max_caps_the_count(self, tmp_path, cpu_max, cores):
+        (tmp_path / "cpu.max").write_text(cpu_max)
+
+        assert utils.available_cores(str(tmp_path)) == cores
+
+    @pytest.mark.parametrize(("quota", "cores"), [("200000", 2), ("50000", 1), ("-1", 8), ("junk", 8)])
+    def test_cgroup_v1_quota_caps_the_count(self, tmp_path, quota, cores):
+        (tmp_path / "cpu").mkdir()
+        (tmp_path / "cpu" / "cpu.cfs_quota_us").write_text(f"{quota}\n")
+        (tmp_path / "cpu" / "cpu.cfs_period_us").write_text("100000\n")
+
+        assert utils.available_cores(str(tmp_path)) == cores
+
+    def test_without_an_affinity_call_it_is_the_cpu_count(self, tmp_path, monkeypatch):
+        monkeypatch.delattr(utils.os, "sched_getaffinity", raising=False)  # macOS and Windows
+        monkeypatch.setattr(utils.os, "cpu_count", lambda: 6)
+
+        assert utils.available_cores(str(tmp_path / "no-cgroup")) == 6
+
+
 class TestAtomicWriteBytes:
     def test_writes_the_exact_bytes_and_syncs_before_the_rename(self, tmp_path, monkeypatch):
         from media_preview_generator import utils
@@ -1152,6 +1168,26 @@ class TestAtomicWriteBytes:
 
         assert [p.name for p in tmp_path.iterdir()] == ["blob"]
         assert (tmp_path / "blob").read_bytes() == b"old"
+
+    @pytest.mark.parametrize("required", [True, False])
+    def test_a_folder_that_cannot_be_synced_fails_only_when_the_caller_needs_it(self, tmp_path, monkeypatch, required):
+        from media_preview_generator import utils
+
+        real_fsync = os.fsync
+
+        def refuse_folders(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(errno.EINVAL, "Invalid argument")
+            real_fsync(fd)
+
+        monkeypatch.setattr(utils.os, "fsync", refuse_folders)
+
+        if required:
+            with pytest.raises(OSError):
+                utils.atomic_write_bytes(str(tmp_path / "blob"), b"new", require_folder_sync=True)
+        else:
+            utils.atomic_write_bytes(str(tmp_path / "blob"), b"new")
+        assert (tmp_path / "blob").read_bytes() == b"new"
 
     def test_does_not_create_a_missing_folder(self, tmp_path):
         from media_preview_generator import utils

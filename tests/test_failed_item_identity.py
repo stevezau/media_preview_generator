@@ -80,7 +80,6 @@ class TestWebhookPhaseRetriesTheFailedPaths:
                 dispatch_items=lambda items, label: self.dispatched.append(items) or dispatch_result,
                 progress_callback=None,
                 cancel_check=cancel_check,
-                job_id="job-1",
                 totals=totals
                 if totals is not None
                 else {"processed": 0, "successful": 0, "failed": 0, "cancelled": False},
@@ -114,7 +113,6 @@ class TestWebhookPhaseRetriesTheFailedPaths:
         assert self.dispatched == []
         assert result == {
             "unresolved_paths": [],
-            "skipped_paths": [],
             "resolved_count": 0,
             "total_paths": 0,
             "path_hints": [],
@@ -282,7 +280,6 @@ class TestResumedWebhookJobReportsFailuresAsFailures:
         context = {
             "webhook_resolution": {
                 "unresolved_paths": ["/elsewhere/x.mkv"],
-                "skipped_paths": [],
                 "total_paths": 3,
                 "input_by_canonical": {"/data/tv/a.mkv": "/tv/a.mkv", "/data/tv/b.mkv": "/tv/b.mkv"},
                 "path_hint_map": {"/elsewhere/x.mkv": "Add the webhook's path root"},

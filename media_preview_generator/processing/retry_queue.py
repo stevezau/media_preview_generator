@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..config.limits import SETTING_INT_RANGES
+
 #: Backoff schedule in seconds for each attempt (1-indexed:
 #: ``BACKOFF_SCHEDULE[0]`` is the delay before attempt #2). Five entries;
 #: the retry count setting decides how many are used (a count past five
@@ -117,7 +119,8 @@ def publisher_retry_count(publisher: dict) -> int:
     return total
 
 
-def _clamped_int(settings: Any, key: str, default: int, low: int, high: int) -> int:
+def _clamped_int(settings: Any, key: str, default: int) -> int:
+    low, high = SETTING_INT_RANGES[key]
     try:
         value = int(settings.get(key, default))
     except (TypeError, ValueError):
@@ -136,11 +139,10 @@ def retry_policy(settings: Any) -> tuple[int, int]:
         settings: The settings manager (anything with ``get(key, default)``).
 
     Returns:
-        ``(webhook_retry_count, webhook_retry_delay)``: count clamped to 0-10 (default
-        :data:`DEFAULT_RETRY_COUNT`), delay to 10-300 seconds (default 30); a value that isn't a number falls back
-        to its default.
+        ``(webhook_retry_count, webhook_retry_delay)``, each held to its range in ``SETTING_INT_RANGES``; a value
+        that isn't a number falls back to its default (:data:`DEFAULT_RETRY_COUNT`, 30 seconds).
     """
     return (
-        _clamped_int(settings, "webhook_retry_count", DEFAULT_RETRY_COUNT, 0, 10),
-        _clamped_int(settings, "webhook_retry_delay", 30, 10, 300),
+        _clamped_int(settings, "webhook_retry_count", DEFAULT_RETRY_COUNT),
+        _clamped_int(settings, "webhook_retry_delay", 30),
     )

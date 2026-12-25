@@ -23,7 +23,7 @@ from ...jobs.orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
 from ...jobs.parking import JobParked
 from ...processing.retry_queue import scaled_backoff_delay
 from ...results_versions.registry import REDO_MARKER, redo_scope
-from ...results_versions.state import read_state
+from ...results_versions.state import parse_time, read_state
 from ...scan_filters import FILTER_CONFIG_KEYS
 from ...shutdown import is_shutting_down
 from ..job_gate import format_wait_message, release_slot
@@ -2395,13 +2395,8 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
 def _previews_since_epoch() -> float | None:
     """When the previews version was last bumped, as epoch seconds; None when it is not recorded or unreadable."""
     entry = read_state().get("previews")
-    if entry is None:
-        return None
-    try:
-        since = datetime.fromisoformat(entry.since)
-    except ValueError:
-        return None
-    return (since if since.tzinfo else since.replace(tzinfo=UTC)).timestamp()
+    since = parse_time(entry.since) if entry else None
+    return since.timestamp() if since else None
 
 
 def _recently_added_since(job, lookback_hours) -> datetime | None:

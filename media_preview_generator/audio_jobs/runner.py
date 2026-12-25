@@ -430,7 +430,6 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                     items=items,
                     config=config,
                     registry=registry,
-                    title_max_width=200,
                     library_name="",
                     callbacks={
                         "progress_callback": progress_callback,

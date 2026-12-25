@@ -65,7 +65,6 @@ from ..output.journal import (
     write_meta,
 )
 from ..output.plex_hash import SourceFileChangedError, SourceFingerprint, get_source_fingerprint, same_source
-from ..plex_client import VIDEO_EXTENSIONS
 from ..results_versions.registry import PREVIEWS_VERSION
 from ..servers.base import MediaServer, ServerConfig, ServerType
 from ..servers.ownership import find_library_matches, only_in_photo_libraries
@@ -77,7 +76,7 @@ from ..servers.plex_scheduled_jobs import (
     window_open,
     window_text,
 )
-from ..utils import JOB_CONTINUES, sanitize_path
+from ..utils import JOB_CONTINUES, VIDEO_EXTENSIONS, sanitize_path
 from . import plex_held_rereads
 from .frame_cache import get_frame_cache
 from .generator import (
@@ -203,9 +202,6 @@ _NON_MEDIA_EXTS: frozenset[str] = frozenset(
         ".ssa", ".sub", ".idx", ".vtt", ".sup", ".smi", ".lrc", ".xml", ".txt", ".json", ".db", ".edl", ".mka",
     }
 )  # fmt: skip
-
-# Video extensions a file that replaced a missing one can have.
-_VIDEO_EXTS: frozenset[str] = VIDEO_EXTENSIONS | {".m2ts", ".mpg", ".mpeg"}
 
 # Library kinds that hold movies: Plex's section METADATA_TYPE and Emby/Jellyfin's CollectionType.
 MOVIE_LIBRARY_KINDS: frozenset[str] = frozenset({"movie", "movies"})
@@ -1174,7 +1170,7 @@ def _scan_videos(folder: str, missing_key: str) -> list[os.DirEntry] | None:
             for entry in entries:
                 if _name_key(entry.name) == missing_key:
                     return None
-                if os.path.splitext(entry.name)[1].lower() in _VIDEO_EXTS and entry.is_file():
+                if os.path.splitext(entry.name)[1].lower() in VIDEO_EXTENSIONS and entry.is_file():
                     videos.append(entry)
     except OSError:
         return None
@@ -2780,8 +2776,7 @@ def process_canonical_path(
                 if not same_source(get_source_fingerprint(result.canonical_path), plan.source_fingerprint):
                     raise SourceFileChangedError("Source changed while waiting for Plex Analyze")
                 # A file that became several items after planning (a new double episode Plex had not indexed yet).
-                server = cast("MediaServer", plan.server)
-                fresh = each_item(server, result.canonical_path, item_id, partial(reread, server))
+                fresh = each_item(plan.server, result.canonical_path, item_id, partial(reread, plan.server))
             except CancellationError:
                 raise
             except (ChapterError, OSError, ValueError, RuntimeError, requests.RequestException) as exc:

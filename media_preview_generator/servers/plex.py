@@ -1778,10 +1778,8 @@ class PlexServer(MediaServer):
         """Trigger a partial Plex library scan for one server-view path.
 
         Plex's targeted-scan endpoint accepts a folder path within a
-        library section. We pass ``path_mappings=None`` so the helper
-        does not re-expand candidates — the base class
-        :meth:`MediaServer.trigger_refresh` has already looped every
-        mapped candidate through this hook.
+        library section. The base class :meth:`MediaServer.trigger_refresh`
+        has already looped every mapped form of the path through this hook.
         """
         from ..plex_client import trigger_plex_partial_scan
 
@@ -1789,7 +1787,6 @@ class PlexServer(MediaServer):
             plex_url=self._config.plex_url,
             plex_token=self._config.plex_token,
             unresolved_paths=[server_view_path],
-            path_mappings=None,
             verify_ssl=bool(getattr(self._config, "plex_verify_ssl", True)),
             server_display_name=getattr(self._config, "server_display_name", None) or self.name,
         )

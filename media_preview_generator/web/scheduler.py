@@ -1465,22 +1465,14 @@ class ScheduleManager:
         return changed
 
     def _enumerate_schedules_backups(self) -> list[str]:
-        """The app's own backups of ``schedules.json``, newest first by modified time.
+        """The app's own backups of ``schedules.json`` (``app_backups``), newest first; any other copy is the user's.
 
-        These are the timestamped ones (``timestamped_backups``) and the ``schedules.json.bak`` older releases wrote;
-        any other copy beside the file is the user's. Recovery walks the list, because a change of owner that broke the
-        live file can have broken the newest backup too.
+        Recovery walks the list, because a change of owner that broke the live file can have broken the newest backup
+        too.
         """
-        from ..utils import timestamped_backups
+        from ..utils import app_backups
 
-        candidates: list[tuple[float, str]] = []
-        for path in [*timestamped_backups(self.schedules_file), self.schedules_file + ".bak"]:
-            try:
-                candidates.append((os.path.getmtime(path), path))
-            except OSError:
-                continue
-        candidates.sort(reverse=True)
-        return [path for _mtime, path in candidates]
+        return [path for path, _mtime in app_backups(self.schedules_file)]
 
     def _latest_schedules_backup(self) -> str | None:
         """Newest ``.bak`` file or None — used for the load-status hint.

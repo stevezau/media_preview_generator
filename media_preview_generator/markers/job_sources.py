@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-# The follow-up of a scheduled Recently Added scan (``jobs.orchestrator._queue_intro_credits_follow_ups``).
+# The follow-up of a scheduled Recently Added scan (``jobs.orchestrator._queue_follow_ups``).
 RECENTLY_ADDED_SOURCE = "recently_added"
 
 

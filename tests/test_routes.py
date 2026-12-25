@@ -5366,6 +5366,7 @@ class TestFolderBrowse:
         (sandbox / "Season 01").mkdir()
         (sandbox / "episode.mkv").write_text("v")
         (sandbox / "movie.mp4").write_text("v")
+        (sandbox / "disc.m2ts").write_text("v")
         (sandbox / "poster.jpg").write_text("art")
         (sandbox / "subtitles.srt").write_text("sub")
 
@@ -5378,7 +5379,7 @@ class TestFolderBrowse:
         assert resp.status_code == 200
         entries = resp.get_json()["entries"]
         by_name = {e["name"]: e for e in entries}
-        assert set(by_name) == {"Season 01", "episode.mkv", "movie.mp4"}
+        assert set(by_name) == {"Season 01", "episode.mkv", "movie.mp4", "disc.m2ts"}
         assert by_name["Season 01"]["is_dir"] is True
         assert by_name["episode.mkv"]["is_dir"] is False
         # Directories sort before files.
@@ -7482,7 +7483,7 @@ class TestQueueDiscoveryContracts:
             ("previews", "recently_added", "Recently Added"),
             ("previews", "scheduled_recently_added", "Scheduled scan"),
             ("previews", "version_rerun", "App update"),
-            ("previews", "manual", "Video previews"),
+            ("previews", "manual", "Previews"),
             ("intro_credits", "manual", "Intro & Credits"),
             ("loudness", "manual", "Plex loudness"),
         ],

@@ -6,9 +6,10 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 from pathlib import Path
 from typing import Any
+
+from ..utils import atomic_write_bytes
 
 INLINE_FILE_LIMIT = 500
 # Every audio job kind saves here. The name on disk stays as it was when loudness was the only one: saved jobs need it.
@@ -39,23 +40,7 @@ def store_file_paths(config_dir: str | Path, config: dict) -> dict:
     reference = hashlib.sha256(payload).hexdigest() + ".json"
     destination = _path(config_dir, reference)
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
-            temporary = output.name
-            output.write(payload)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, destination)
-        temporary = None
-        directory_fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
-    finally:
-        if temporary is not None:
-            Path(temporary).unlink(missing_ok=True)
+    atomic_write_bytes(str(destination), payload, require_folder_sync=True)
     stored = {**config, "file_paths": [], "file_paths_ref": reference, "file_paths_count": len(paths)}
     if "retry_baseline" in data:
         stored.pop("retry_baseline")

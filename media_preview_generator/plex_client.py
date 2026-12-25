@@ -1,12 +1,11 @@
 """The connection to a Plex server and its retries, folder scan requests, and turning folders into media files."""
 
-import itertools
 import os
 import threading
 import time
 import xml.etree.ElementTree
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import requests
 import urllib3
@@ -19,6 +18,11 @@ from .config import (
     Config,
     expand_path_mapping_candidates,
 )
+
+if TYPE_CHECKING:
+    from plexapi.server import PlexServer
+
+_T = TypeVar("_T")
 
 # Plex URLs already warned about in this process: the warning is for a choice the user made, so once per start.
 _unchecked_certificate_warned: set[str] = set()
@@ -131,16 +135,8 @@ class _PlexSession(requests.Session):
 
 
 def _log_prefix(config: Config) -> str:
-    """Return the per-server log prefix for a Config view, or empty string.
-
-    When ``Config.server_display_name`` is set (i.e. the Config was
-    derived from a specific media_servers entry), every Plex log line prepends
-    ``[<name>] `` so multi-server installs get clear attribution. When unset
-    (setup wizard / legacy global view), returns ``""`` and the wording stays
-    backward-compatible.
-    """
-    name = getattr(config, "server_display_name", None)
-    return f"[{name}] " if name else ""
+    """The log prefix of the server a Config view was made for; "" for the setup wizard's view of no saved server."""
+    return utils.server_log_prefix(getattr(config, "server_display_name", None))
 
 
 # requests' own ConnectionError and Timeout are not Python's.
@@ -153,13 +149,13 @@ _NO_REPLY_ERRORS = (
 
 
 def retry_plex_call(
-    func: Callable[..., Any],
+    func: Callable[..., _T],
     *args: Any,
     max_retries: int = _MAX_RETRIES,
     retry_delay: float = _RETRY_DELAY_S,
     cancel_check: Callable[[], bool] | None = None,
     **kwargs: Any,
-) -> Any:
+) -> _T:
     """Call Plex, and try again when it gives no reply or one that is cut short, as a busy Plex does.
 
     This is the only retry for those: a request sent inside it goes out once per try, so ``max_retries=0`` is one
@@ -182,7 +178,9 @@ def retry_plex_call(
     before = _plex_call.running, _plex_call.session
     _plex_call.running, _plex_call.session = True, None
     try:
-        for attempt in itertools.count(1):
+        attempt = 0
+        while True:
+            attempt += 1
             try:
                 return func(*args, **kwargs)
             except (xml.etree.ElementTree.ParseError, *_NO_REPLY_ERRORS) as exc:
@@ -258,7 +256,7 @@ def _log_plex_failure(session: _PlexSession | None, error: Exception) -> None:
     logger.error("{}{} Further failures are logged at debug level until Plex answers.", prefix, why)
 
 
-def plex_server(config: Config):
+def plex_server(config: Config) -> "PlexServer":
     """Connect to a Plex server.
 
     Args:
@@ -306,14 +304,14 @@ def plex_server(config: Config):
     return plex
 
 
-def _build_episode_title(item) -> str:
+def _build_episode_title(item: Any) -> str:
     """Build display title for episode media items."""
     show_title = getattr(item, "grandparentTitle", "") or getattr(item, "title", "Unknown")
     season_episode = str(getattr(item, "seasonEpisode", "")).upper()
     return f"{show_title} {season_episode}".strip()
 
 
-def _extract_item_locations(item) -> list[str]:
+def _extract_item_locations(item: Any) -> list[str]:
     """Extract non-empty locations from a Plex item."""
     locations = getattr(item, "locations", None) or []
     return [str(location).strip() for location in locations if str(location).strip()]
@@ -359,15 +357,6 @@ def _mismatch_covered_by_mappings(
     return False
 
 
-def _resolve_item_media_type(section_type: str) -> str | None:
-    """Map Plex section metadata type to internal media type."""
-    if section_type == "movie":
-        return "movie"
-    if section_type in ("episode", "photo"):
-        return section_type
-    return None
-
-
 # A webhook burst (a season pack: one job per file, each nudging on arrival, on every retry and after publishing) would
 # otherwise ask Plex to scan the same series folder hundreds of times an hour. Process-wide: server objects are rebuilt
 # per job. Keyed by (server URL, section, folder); the value is when the request that started the window was sent.
@@ -408,7 +397,6 @@ def trigger_plex_partial_scan(
     plex_url: str,
     plex_token: str,
     unresolved_paths: list[str],
-    path_mappings: list[dict] | None = None,
     verify_ssl: bool = True,
     server_display_name: str | None = None,
 ) -> list[str]:
@@ -434,9 +422,7 @@ def trigger_plex_partial_scan(
     Args:
         plex_url: Plex server URL (e.g. ``http://localhost:32400``).
         plex_token: Plex authentication token.
-        unresolved_paths: File paths that could not be resolved to Plex items.
-        path_mappings: Optional path mapping configuration for expanding
-            webhook paths into Plex-native equivalents.
+        unresolved_paths: File paths, as Plex sees them, that could not be resolved to Plex items.
         verify_ssl: Whether to verify TLS certificates for Plex connections.
         server_display_name: The server's name, put in front of the log lines; None leaves it out.
 
@@ -448,9 +434,7 @@ def trigger_plex_partial_scan(
     if not unresolved_paths:
         return []
 
-    # Per-server prefix for log lines below; empty when called without
-    # a name (e.g. setup wizard).
-    log_prefix = f"[{server_display_name}] " if server_display_name else ""
+    log_prefix = utils.server_log_prefix(server_display_name)
 
     if not verify_ssl:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -493,88 +477,73 @@ def trigger_plex_partial_scan(
     section_locations.sort(key=lambda t: len(t[0]), reverse=True)
 
     for unresolved in unresolved_paths:
-        candidates = expand_path_mapping_candidates(unresolved, path_mappings) if path_mappings else [unresolved]
-        scan_targets: set[tuple[str, str]] = set()
-
-        for candidate in candidates:
-            norm_candidate = candidate.rstrip("/") + "/"
-            for loc_prefix, section_key in section_locations:
-                if not norm_candidate.startswith(loc_prefix):
-                    continue
-
-                # Use the top-level subfolder (series or movie folder).
-                rel = candidate[len(loc_prefix.rstrip("/")) :]
-                parts = [p for p in rel.split("/") if p]
-                scan_folder = loc_prefix.rstrip("/") + "/" + parts[0] if len(parts) >= 2 else loc_prefix.rstrip("/")
-                scan_targets.add((section_key, scan_folder))
-                break  # First prefix match is best (sorted longest-first)
-
-        if not scan_targets:
+        norm_path = unresolved.rstrip("/") + "/"
+        match = next((entry for entry in section_locations if norm_path.startswith(entry[0])), None)
+        if match is None:
             logger.debug("No matching Plex library section found for unresolved path: {}", unresolved)
             continue
+        loc_prefix, section_key = match
+        # Scan the top-level subfolder (series or movie folder), or the library's folder for a file directly in it.
+        root = loc_prefix.rstrip("/")
+        parts = [p for p in unresolved[len(root) :].split("/") if p]
+        scan_folder = f"{root}/{parts[0]}" if len(parts) >= 2 else root
 
-        triggered = False
-        for section_key, scan_folder in sorted(scan_targets):
-            throttle_key = (plex_url.rstrip("/"), section_key, scan_folder)
-            claimed_at = _claim_partial_scan(throttle_key)
-            if claimed_at is None:
-                logger.debug(
-                    "{}Partial scan suppressed for section {}: {} (requested less than {:.0f}s ago)",
-                    log_prefix,
-                    section_key,
-                    scan_folder,
-                    _PARTIAL_SCAN_COOLDOWN_S,
-                )
-                triggered = True
-                continue
-            sent = False
-            try:
-                scan_resp = requests.get(
-                    f"{plex_url.rstrip('/')}/library/sections/{section_key}/refresh",
-                    params={"path": scan_folder},
-                    headers={"X-Plex-Token": plex_token},
-                    timeout=10,
-                    verify=verify_ssl,
-                )
-                if scan_resp.status_code == 200:
-                    sent = True
-                    requests_sent += 1
-                    section_title = section_titles.get(section_key, "")
-                    section_label = f'{section_key} ("{section_title}")' if section_title else section_key
-                    logger.info(
-                        "{}Triggered partial scan for section {}: {}",
-                        log_prefix,
-                        section_label,
-                        scan_folder,
-                    )
-                    triggered = True
-                else:
-                    logger.warning(
-                        "{}Plex refused to scan the folder {!r} in library section {} (HTTP {}). "
-                        "Plex picks up the changes at its next scheduled scan. "
-                        "If this keeps happening, check that the token on the server's Connection tab "
-                        "still has admin permissions.",
-                        log_prefix,
-                        scan_folder,
-                        section_key,
-                        scan_resp.status_code,
-                    )
-            except requests.RequestException as e:
-                logger.warning(
-                    "{}Couldn't ask Plex to scan the folder {!r}: {}. "
-                    "Plex picks up the changes at its next scheduled scan, or when you scan the library yourself.",
-                    log_prefix,
-                    scan_folder,
-                    e,
-                )
-            finally:
-                if not sent:
-                    _release_partial_scan(throttle_key, claimed_at)
-
-        if triggered:
+        throttle_key = (plex_url.rstrip("/"), section_key, scan_folder)
+        claimed_at = _claim_partial_scan(throttle_key)
+        if claimed_at is None:
+            logger.debug(
+                "{}Partial scan suppressed for section {}: {} (requested less than {:.0f}s ago)",
+                log_prefix,
+                section_key,
+                scan_folder,
+                _PARTIAL_SCAN_COOLDOWN_S,
+            )
             scanned.append(unresolved)
-        else:
-            logger.debug("Matching Plex sections found but partial scans did not succeed for: {}", unresolved)
+            continue
+
+        sent = False
+        try:
+            scan_resp = requests.get(
+                f"{plex_url.rstrip('/')}/library/sections/{section_key}/refresh",
+                params={"path": scan_folder},
+                headers={"X-Plex-Token": plex_token},
+                timeout=10,
+                verify=verify_ssl,
+            )
+            if scan_resp.status_code == 200:
+                sent = True
+                requests_sent += 1
+                section_title = section_titles.get(section_key, "")
+                section_label = f'{section_key} ("{section_title}")' if section_title else section_key
+                logger.info(
+                    "{}Triggered partial scan for section {}: {}",
+                    log_prefix,
+                    section_label,
+                    scan_folder,
+                )
+                scanned.append(unresolved)
+            else:
+                logger.warning(
+                    "{}Plex refused to scan the folder {!r} in library section {} (HTTP {}). "
+                    "Plex picks up the changes at its next scheduled scan. "
+                    "If this keeps happening, check that the token on the server's Connection tab "
+                    "still has admin permissions.",
+                    log_prefix,
+                    scan_folder,
+                    section_key,
+                    scan_resp.status_code,
+                )
+        except requests.RequestException as e:
+            logger.warning(
+                "{}Couldn't ask Plex to scan the folder {!r}: {}. "
+                "Plex picks up the changes at its next scheduled scan, or when you scan the library yourself.",
+                log_prefix,
+                scan_folder,
+                e,
+            )
+        finally:
+            if not sent:
+                _release_partial_scan(throttle_key, claimed_at)
 
     if requests_sent:
         logger.info(

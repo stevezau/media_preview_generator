@@ -24,6 +24,13 @@ JOB_KIND_LABELS: dict[str, str] = {
     JOB_KIND_LOUDNESS: "Plex loudness",
     JOB_KIND_VOICE: "Plex voice activity",
 }
+# What each kind is called inside a sentence ("waiting for preview worker capacity").
+JOB_KIND_SENTENCE_NAMES: dict[str, str] = {
+    JOB_KIND_PREVIEWS: "preview",
+    JOB_KIND_INTRO_CREDITS: "Intro & Credits",
+    JOB_KIND_LOUDNESS: "loudness analysis",
+    JOB_KIND_VOICE: "voice activity",
+}
 # Kinds with their own runner and their own pause (a job pause of theirs is the user's, kept across Pause all and a
 # restart); preview jobs pause through the global flag.
 SELF_PAUSED_KINDS: frozenset[str] = frozenset({JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE})

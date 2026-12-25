@@ -48,6 +48,7 @@ from ..servers import (
     WebhookEvent,
 )
 from ..servers.ownership import apply_path_mappings
+from ..utils import normalise_server_path
 from .routes._helpers import _param_to_bool
 from .settings_manager import ServerLabels, get_settings_manager
 from .webhooks import (
@@ -55,7 +56,6 @@ from .webhooks import (
     _add_history_entry,
     _authenticate_webhook,
     _new_import_paths,
-    _normalise_path,
     _plex_payload_field,
     _read_radarr_event,
     _read_sonarr_event,
@@ -268,11 +268,11 @@ def _canonicalize_path(remote_path: str, server_config: ServerConfig | None) -> 
     dispatcher's ownership resolver will still match if the path is
     already local.
     """
-    path = _normalise_path(remote_path)
+    path = normalise_server_path(remote_path)
     if not server_config or not server_config.path_mappings:
         return path
     candidates = apply_path_mappings(path, server_config.path_mappings)
-    return _normalise_path(candidates[0]) if candidates else path
+    return normalise_server_path(candidates[0]) if candidates else path
 
 
 @dataclass(frozen=True)

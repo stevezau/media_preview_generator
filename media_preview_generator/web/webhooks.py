@@ -21,9 +21,10 @@ from typing import Any, cast
 from flask import Blueprint, g, jsonify, request
 from loguru import logger
 
+from ..config.limits import SETTING_INT_RANGES
 from ..processing.retry_queue import retry_policy
 from ..shutdown import is_shutting_down
-from ..utils import sanitize_path
+from ..utils import normalise_server_path
 from .auth import api_token_required, tokens_match, validate_token
 from .job_start import fail_unstarted_job
 from .jobs import Job, JobStatus, get_job_manager, incoming_job_priority
@@ -31,7 +32,7 @@ from .settings_manager import ServerLabels, get_settings_manager, saved_server_l
 
 webhooks_bp = Blueprint("webhooks_bp", __name__, url_prefix="/api/webhooks")
 
-_MAX_WEBHOOK_DELAY_SECONDS = 3600
+_MIN_WEBHOOK_DELAY_SECONDS, _MAX_WEBHOOK_DELAY_SECONDS = SETTING_INT_RANGES["webhook_delay"]
 
 # Debounce timers and payload batches keyed by source and optional server id.
 _pending_timers: dict[str, threading.Timer] = {}
@@ -568,7 +569,7 @@ def create_vendor_webhook_job(
     safe_source = str(source or "vendor").strip().lower() or "vendor"
     files: dict[str, dict[str, str]] = {}
     for raw_path, raw_hints in [(canonical_path, item_id_by_server), *(extra_files or [])]:
-        path = _normalise_path(raw_path)
+        path = normalise_server_path(raw_path)
         if path:
             files.setdefault(path, {str(sid): str(item) for sid, item in (raw_hints or {}).items() if sid and item})
     if not files:
@@ -705,26 +706,11 @@ def create_vendor_webhook_job(
     return job.id
 
 
-def _normalise_path(path: object) -> str:
-    """A webhook's path with forward slashes and no ``.`` or ``..`` parts; "" when there's no usable path.
-
-    Every path a webhook sends goes through here before ownership is checked, and the result is the path that is
-    opened. Backslashes become slashes first, or ``..\\..`` from a Windows-style path would survive normalising.
-
-    Args:
-        path: The path as sent.
-    """
-    text = str(path or "").strip().replace("\\", "/")
-    if not text or "\0" in text:
-        return ""
-    return sanitize_path(text).replace("\\", "/")
-
-
 def _combine_path(base_path: str, relative_path: str) -> str:
     """Combine base and relative paths into a normalized absolute-ish path."""
     if not base_path or not relative_path:
         return ""
-    return _normalise_path(os.path.join(base_path, relative_path))
+    return normalise_server_path(os.path.join(base_path, relative_path))
 
 
 def _entry_path(entry: object, folder: object) -> str:
@@ -748,7 +734,7 @@ def _dedupe_normalised_paths(paths: list[str]) -> list[str]:
     for raw in paths:
         if not raw:
             continue
-        normalised = _normalise_path(raw)
+        normalised = normalise_server_path(raw)
         if not normalised or normalised in seen:
             continue
         seen.add(normalised)
@@ -859,7 +845,7 @@ def _file_ids(entries: list[tuple[str, object]]) -> dict[str, str]:
     return {
         normalised: str(file_id)
         for path, entry in entries
-        if (normalised := _normalise_path(path)) and (file_id := _as_dict(entry).get("id"))
+        if (normalised := normalise_server_path(path)) and (file_id := _as_dict(entry).get("id"))
     }
 
 
@@ -1099,14 +1085,17 @@ def _validate_webhook_delay(handler: Callable) -> Callable:
                 if len(values) != 1 or not re.fullmatch(r"[0-9]+", values[0]):
                     raise ValueError
                 delay = int(values[0])
-                if not 1 <= delay <= _MAX_WEBHOOK_DELAY_SECONDS:
+                if not _MIN_WEBHOOK_DELAY_SECONDS <= delay <= _MAX_WEBHOOK_DELAY_SECONDS:
                     raise ValueError
             except ValueError:
                 return (
                     jsonify(
                         {
                             "success": False,
-                            "error": f"delay must be a single integer from 1 to {_MAX_WEBHOOK_DELAY_SECONDS} seconds",
+                            "error": (
+                                f"delay must be a single integer from {_MIN_WEBHOOK_DELAY_SECONDS} "
+                                f"to {_MAX_WEBHOOK_DELAY_SECONDS} seconds"
+                            ),
                         }
                     ),
                     400,
@@ -1132,7 +1121,7 @@ def _effective_webhook_delay(delay: int | None) -> int:
             delay = int(get_settings_manager().get("webhook_delay", 60))
         except (TypeError, ValueError):
             delay = 60
-    return max(1, min(_MAX_WEBHOOK_DELAY_SECONDS, delay))
+    return max(_MIN_WEBHOOK_DELAY_SECONDS, min(_MAX_WEBHOOK_DELAY_SECONDS, delay))
 
 
 def _arm_webhook_timer(key: str, batch: dict, delay: float | None = None) -> None:
@@ -1232,7 +1221,7 @@ def _schedule_webhook_job(
     """
     safe_source = str(source or "unknown")
     safe_title = str(title or "Unknown")
-    normalized_path = _normalise_path(file_path)
+    normalized_path = normalise_server_path(file_path)
     if not normalized_path:
         logger.warning(
             "Webhook from {}: ignored {!r}: the payload didn't carry a file path. "
@@ -1815,7 +1804,7 @@ def _nudge_once_per_folder(queued_paths: list[str], source: str, server_id: str 
         job_id = batch["job_id"]
         pin = batch.get("server_id_pin")
         # A file whose library has previews off is queued without joining the batch: nothing to nudge for it.
-        batched = [p for p in map(_normalise_path, queued_paths) if p in batch["file_paths"]]
+        batched = [p for p in map(normalise_server_path, queued_paths) if p in batch["file_paths"]]
     first_per_folder = {os.path.dirname(path): path for path in reversed(batched)}
     if first_per_folder:
         first, *others = sorted(first_per_folder.values())

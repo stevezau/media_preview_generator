@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
-from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
+from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
 from ..markers.models import utcnow as _utcnow
 from ..processing.generator import ProcessingResult, clear_failures, log_failure_summary
 from ..processing.retry_queue import CHAPTER_PUBLISHER_STATUSES, PENDING_PUBLISHER_STATUSES, publisher_needs_retry
@@ -702,7 +702,6 @@ def _dispatch_processable_items(
         items=plain_items,
         config=config,
         registry=registry,
-        title_max_width=200,
         library_name=library_name,
         callbacks={
             "progress_callback": progress_callback,
@@ -1151,13 +1150,15 @@ def _run_recently_added_multi_server(
     if job_id and not (cancel_check and cancel_check()):
         listed = [item for _cfg, item in all_items]
         _remember_item_origins(job_id, listed, config, registry)
-        queued_follow_ups = _queue_intro_credits_follow_ups(job_id, listed, server_id_filter, kinds=follow_up_kinds)
+        queued_follow_ups = _queue_follow_ups(job_id, listed, server_id_filter, kinds=follow_up_kinds)
     else:
         queued_follow_ups = {}
 
     if not make_previews:
         queued_names = [
-            f"{name} ({len(queued_follow_ups[kind])})" for kind, name in _FOLLOW_UP_NAMES if queued_follow_ups.get(kind)
+            f"{JOB_KIND_LABELS[kind]} ({len(queued_follow_ups[kind])})"
+            for kind in _FOLLOW_UP_KINDS
+            if queued_follow_ups.get(kind)
         ]
         logger.info(
             "Recently added scan found {} new file(s); previews are off, so it only added {}.",
@@ -1232,14 +1233,11 @@ def _remember_item_origins(job_id: str, items: list, config: "Config", registry:
         )
 
 
-_FOLLOW_UP_NAMES = (
-    (JOB_KIND_INTRO_CREDITS, "Intro & Credits"),
-    (JOB_KIND_LOUDNESS, "Plex loudness"),
-    (JOB_KIND_VOICE, "Plex voice activity"),
-)
+# The job types a preview job is followed by, in the order they are queued.
+_FOLLOW_UP_KINDS = (JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE)
 
 
-def _queue_intro_credits_follow_ups(
+def _queue_follow_ups(
     job_id: str, items: list, pin: str | None, *, kinds: Collection[str] | None = None
 ) -> dict[str, list[str]]:
     """Queue the Intro & Credits, loudness and voice activity jobs for a Recently Added scan's files.
@@ -1270,13 +1268,15 @@ def _queue_intro_credits_follow_ups(
         JOB_KIND_VOICE: lambda: _queue_voice_follow_up(job_id, items, pin, source=RECENTLY_ADDED_SOURCE),
     }
     queued: dict[str, list[str]] = {}
-    for kind, name in _FOLLOW_UP_NAMES:
+    for kind in _FOLLOW_UP_KINDS:
         if kinds is not None and kind not in kinds:
             continue
         try:
             queued[kind] = submit[kind]()
         except Exception:
-            logger.exception("Could not queue the {} jobs for the files Recently added scan {} listed", name, job_id)
+            logger.exception(
+                "Could not queue the {} jobs for the files Recently added scan {} listed", JOB_KIND_LABELS[kind], job_id
+            )
     return queued
 
 
@@ -1352,8 +1352,9 @@ def _queue_audio_follow_up(
             return []
         return submit(job_id, [item.canonical_path for item in items], origin, pin)
     except Exception:
-        name = dict(_FOLLOW_UP_NAMES)[kind]
-        logger.exception("Could not queue the {} job for the files preview job {} listed", name, job_id)
+        logger.exception(
+            "Could not queue the {} job for the files preview job {} listed", JOB_KIND_LABELS[kind], job_id
+        )
         return []
 
 
@@ -1682,7 +1683,6 @@ def _run_webhook_paths_phase(
     dispatch_items: Callable[[list, str], dict],
     progress_callback: Callable[..., None] | None,
     cancel_check: Callable[[], bool] | None,
-    job_id: str | None,
     totals: dict,
     aggregate_outcome: dict,
     continuation_context: dict | None = None,
@@ -1713,13 +1713,13 @@ def _run_webhook_paths_phase(
     """
     from ..plex_client import _expand_directory_to_media_files
     from ..processing.types import ProcessableItem as _PI
+    from ..web.routes._helpers import MEDIA_ROOT, PATH_OUTSIDE_MEDIA_ROOT, _safe_resolve_within
     from .worker import resolve_per_item_pin
 
     raw_paths = list(config.webhook_paths or [])
     if not raw_paths:
         return {
             "unresolved_paths": [],
-            "skipped_paths": [],
             "resolved_count": 0,
             "total_paths": 0,
             "path_hints": [],
@@ -1752,7 +1752,6 @@ def _run_webhook_paths_phase(
         totals["cancelled"] = True
         return {
             "unresolved_paths": [],
-            "skipped_paths": [],
             "resolved_count": 0,
             "total_paths": 0,
             "path_hints": [],
@@ -1766,6 +1765,7 @@ def _run_webhook_paths_phase(
     hints = getattr(config, "webhook_item_id_hints", None) or {}
 
     webhook_items: list[_PI] = []
+    outside_media_root: list[str] = []
     # Keep a parallel canonical→raw-input map so the retried
     # ``unresolved_paths`` and ``failed_paths`` lists (consumed by
     # job_runner.py for file_result rows + retry hint lookup keying) stay
@@ -1792,6 +1792,11 @@ def _run_webhook_paths_phase(
         # and the job lands NO_OWNERS milliseconds later despite
         # multiple servers actually owning the file.
         canonical_path, owners = _resolve_webhook_path_to_canonical(path, server_configs)
+        # The check the manual routes make, on the path after mapping. MEDIA_ROOT is "/" unless it is set.
+        if _safe_resolve_within(canonical_path, MEDIA_ROOT) is None:
+            logger.warning("{} Not processed: {}", PATH_OUTSIDE_MEDIA_ROOT, path)
+            outside_media_root.append(path)
+            continue
         owners_per_path.append(owners)
         per_path = hints.get(path) or {}
         if not owners:
@@ -1868,14 +1873,14 @@ def _run_webhook_paths_phase(
 
     _log_webhook_owning_servers(config, server_configs, owners_per_path)
 
-    unresolved: list[str] = list(no_owners)
+    unresolved: list[str] = [*no_owners, *outside_media_root]
     failed_inputs: list[str] = []
     node_failed: dict[str, str] = {}
     # Path-keyed mismatch hints. Built per-path so a
     # multi-path webhook with N different mismatches displays N
     # different hints — one per file_result row, not one borrowed
     # from slot 0.
-    path_hint_map: dict[str, str] = {}
+    path_hint_map: dict[str, str] = dict.fromkeys(outside_media_root, PATH_OUTSIDE_MEDIA_ROOT)
 
     if no_owners:
         logger.info(
@@ -1896,7 +1901,6 @@ def _run_webhook_paths_phase(
         if continuation_context is not None:
             continuation_context["webhook_resolution"] = {
                 "unresolved_paths": list(unresolved),
-                "skipped_paths": [],
                 "total_paths": total_paths,
                 "input_by_canonical": dict(canonical_to_input),
                 "path_hint_map": dict(path_hint_map),
@@ -1922,7 +1926,6 @@ def _run_webhook_paths_phase(
         "unresolved_paths": unresolved,
         "failed_paths": failed_inputs,
         "node_failed": node_failed,
-        "skipped_paths": [],
         "resolved_count": total_paths - len(unresolved),
         "total_paths": total_paths,
         # ``path_hints`` is the flat, de-duplicated hint list; ``path_hint_map``
@@ -2231,7 +2234,6 @@ def run_processing(
                 dispatch_items=_dispatch_items,
                 progress_callback=progress_callback,
                 cancel_check=cancel_check,
-                job_id=job_id,
                 totals=totals,
                 aggregate_outcome=aggregate_outcome,
                 continuation_context=work_context,

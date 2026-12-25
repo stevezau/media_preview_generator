@@ -12,7 +12,6 @@ import copy
 import hashlib
 import json
 import math
-import os
 from datetime import UTC, datetime
 from typing import Any
 
@@ -47,6 +46,7 @@ from ...nodes.settings import (
     server_agent,
     validate_node,
 )
+from ...utils import available_cores
 from ..auth import api_token_required
 from ..settings_manager import get_settings_manager
 from . import api
@@ -368,13 +368,6 @@ def _in_app_time(ts: object, node_time: str) -> str:
         return node_time
 
 
-def _local_cores() -> int:
-    try:
-        return len(os.sched_getaffinity(0))
-    except (AttributeError, OSError):  # macOS and Windows have no affinity call
-        return os.cpu_count() or 1
-
-
 def _this_app() -> dict[str, Any]:
     """The Nodes page's first row: this app's own machine, which isn't a node and is kept out of ``nodes``.
 
@@ -399,7 +392,7 @@ def _this_app() -> dict[str, Any]:
         if isinstance(group, dict)
         and any(isinstance(member, dict) and not member.get("node") for member in group.get("members") or [])
     ]
-    return {"gpus": gpus, "cpu": {"cores": _local_cores()}, "busy": busy, "used_by": {"groups": groups}}
+    return {"gpus": gpus, "cpu": {"cores": available_cores()}, "busy": busy, "used_by": {"groups": groups}}
 
 
 def _list_body() -> dict[str, Any]:

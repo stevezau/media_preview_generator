@@ -1103,10 +1103,17 @@ function _rememberNumberFields() {
     });
 }
 
-// A cleared number field has nothing to save: put its saved value back.
-function _restoreBlankNumberFields() {
+// The server refuses a whole save over one bad number. A cleared field gets its saved value back; a number typed
+// outside the field's limits is moved to the nearest one. A saved value outside them is left as it is.
+function _makeNumberFieldsSavable() {
     _settingsNumberFields().forEach((input) => {
-        if (input.value === '' && input.dataset.savedValue !== undefined) input.value = input.dataset.savedValue;
+        const saved = input.dataset.savedValue;
+        if (input.value === '') {
+            if (saved !== undefined) input.value = saved;
+        } else if (input.value !== saved) {
+            if (input.validity.rangeUnderflow) input.value = input.min;
+            if (input.validity.rangeOverflow) input.value = input.max;
+        }
     });
 }
 
@@ -1620,7 +1627,7 @@ function _collectSettings() {
 
 async function saveAllSettings() {
     if (!_savedSettings) return;
-    _restoreBlankNumberFields();
+    _makeNumberFieldsSavable();
     const settings = _collectSettings();
     // Autosave fires whenever a field loses focus, and every post makes a config backup that rotates an older one out.
     if (JSON.stringify(settings) === JSON.stringify(_savedSettings)) return;

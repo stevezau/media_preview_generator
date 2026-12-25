@@ -150,7 +150,6 @@ class TestOneFileUnderTwoLocalMounts:
                 ),
                 progress_callback=None,
                 cancel_check=None,
-                job_id=None,
                 totals={"processed": 0, "successful": 0, "failed": 0, "cancelled": False},
                 aggregate_outcome={},
             )

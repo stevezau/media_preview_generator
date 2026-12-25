@@ -72,8 +72,6 @@ class TestPreviewProgress:
             remote_ops.generate_images(media, str(slot), "NVIDIA", "cuda:0", PreviewConfigStub(), callback)
 
         assert (worker.progress_percent, worker.speed, worker.remaining_time) == (40.0, "1.5x", 6.0)
-        assert (worker.current_duration, worker.total_duration) == (4.0, 10.0)
-        assert (worker.frame, worker.fps, worker.time_str) == (20, 5.0, "00:00:04.00")
         assert worker.media_file == media  # the app's path, never the node's
         assert worker.ffmpeg_started is True
 
@@ -94,7 +92,6 @@ class TestLoudnessProgress:
             remote_ops.loudness_run(FFMPEG, media, 2, duration_ms=24000, codec="aac", on_progress=report)
 
         assert (worker.progress_percent, worker.speed) == (50.0, "3.0x")
-        assert (worker.current_duration, worker.total_duration) == (12.0, 24.0)
 
 
 class TestMarkersProgress:

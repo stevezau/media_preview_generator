@@ -9,13 +9,12 @@ from __future__ import annotations
 import json
 import os
 import re
-import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
 
 from ..processing.types import ProcessableItem
-from ..utils import _fsync_dir
+from ..utils import atomic_write_bytes
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 
@@ -139,19 +138,8 @@ def write_checkpoint(config_dir: str | Path, job_id: str, snapshot: dict, *, boo
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     reference = f"{job_id}.{uuid.uuid4().hex}.json"
     payload = {**snapshot, "version": 1, "job_id": job_id, "bookkeeping": bookkeeping or {}}
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as output:
-            temporary = output.name
-            json.dump(payload, output, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, directory / reference)
-        temporary = None
-        _fsync_dir(str(directory))
-    finally:
-        if temporary is not None:
-            Path(temporary).unlink(missing_ok=True)
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    atomic_write_bytes(str(directory / reference), encoded)
     return reference
 
 

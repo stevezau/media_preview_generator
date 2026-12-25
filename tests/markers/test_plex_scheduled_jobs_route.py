@@ -19,13 +19,6 @@ FETCH_PREFS = "media_preview_generator.servers.plex.PlexServer._fetch_prefs"
 SHARED_FLASK_APP = "signed_in"
 
 
-@pytest.fixture(autouse=True)
-def _fresh_cache():
-    plex_scheduled_jobs._cache.clear()
-    yield
-    plex_scheduled_jobs._cache.clear()
-
-
 def _prefs(**values) -> list[dict]:
     return [{"id": pref, "value": value} for pref, value in values.items()]
 

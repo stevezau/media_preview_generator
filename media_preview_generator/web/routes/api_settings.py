@@ -8,19 +8,20 @@ import tempfile
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from flask import jsonify, request, send_file
 from loguru import logger
 
-from ...config import MAX_CPU_THREADS, VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
-from ...config.validation import MAX_GPU_THREADS
+from ...config import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
+from ...config.limits import SETTING_INT_RANGES, VALID_LOG_LEVELS
 from ...jobs import routing
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
 from ...servers.base import PLEX_SECTION_KINDS
-from ...utils import is_docker_environment
+from ...utils import app_backups, atomic_write_bytes, is_docker_environment
 from ...worker_groups import legacy_group_view
 from .. import auth
 from ..auth import api_token_required, login_required, setup_or_auth_required
@@ -260,25 +261,6 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
 
 _FRAME_REUSE_DEFAULTS = {"enabled": True, "ttl_minutes": 60, "max_cache_disk_mb": 2048}
 
-# The limits of every whole-number setting. Saves are refused outside them and GET shows stored values inside them.
-_INT_SETTING_RANGES = {
-    "cpu_threads": (0, MAX_CPU_THREADS),
-    "gpu_threads": (0, MAX_GPU_THREADS),
-    "scan_workers": (0, 256),  # 0 = Auto
-    "ffmpeg_threads": (0, 32),
-    "thumbnail_interval": (1, 60),
-    "thumbnail_quality": (1, 10),
-    "loudness_nice_level": (0, 19),
-    "log_retention_count": (1, 50),
-    "job_history_days": (1, 365),
-    "webhook_delay": (1, 3600),  # as the ?delay= parameter of the webhooks
-    "webhook_retry_count": (0, 10),
-    "webhook_retry_delay": (10, 300),
-    "requeue_max_age_minutes": (5, 1440),
-    "config_backup_keep": (1, 100),
-    "config_backup_max_age_days": (0, 365),
-}
-
 _ROTATION_SIZE_RE = re.compile(r"\s*([0-9]+)\s*MB\s*", re.IGNORECASE)
 _ROTATION_SIZE_MB_RANGE = (1, 100)  # the limits of the Rotation size box
 
@@ -302,7 +284,7 @@ def _shown_int(settings, key: str, default: int) -> int:
     number = _whole_number(settings.get(key, default))
     if number is None:
         return default
-    low, high = _INT_SETTING_RANGES[key]
+    low, high = SETTING_INT_RANGES[key]
     return max(low, min(high, number))
 
 
@@ -445,8 +427,6 @@ _SAVE_SETTINGS_ALLOWED_FIELDS = (
 )
 
 
-_VALID_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
-
 _SAVE_SETTINGS_BOOL_FIELDS = ("plex_verify_ssl", "webhook_enabled", "auto_requeue_on_restart")
 
 
@@ -573,7 +553,7 @@ def _validate_and_coerce_settings_updates(
         updates["markers"] = block
 
     # A string, or a number outside its range, would stop later jobs or the next start (``load_config``).
-    for field, (low, high) in _INT_SETTING_RANGES.items():
+    for field, (low, high) in SETTING_INT_RANGES.items():
         if field not in updates:
             continue
         number = _whole_number(updates[field])
@@ -600,8 +580,8 @@ def _validate_and_coerce_settings_updates(
 
     if "log_level" in updates:
         level = updates["log_level"]
-        if not isinstance(level, str) or level.upper() not in _VALID_LOG_LEVELS:
-            return None, (jsonify({"error": f"log_level must be one of {', '.join(_VALID_LOG_LEVELS)}"}), 400)
+        if not isinstance(level, str) or level.upper() not in VALID_LOG_LEVELS:
+            return None, (jsonify({"error": f"log_level must be one of {', '.join(VALID_LOG_LEVELS)}"}), 400)
         updates["log_level"] = level.upper()
 
     # Issue #285 — priority for webhook / Recently Added jobs. Accepts
@@ -1006,14 +986,14 @@ def update_log_level():
     data = json_object()
     raw_level = data.get("log_level")
     if raw_level is None or raw_level == "":
-        choices = ", ".join(_VALID_LOG_LEVELS)
+        choices = ", ".join(VALID_LOG_LEVELS)
         return jsonify({"error": f"Couldn't change the log level: send log_level, one of {choices}."}), 400
     if not isinstance(raw_level, str):
         return jsonify({"error": "log_level must be a string"}), 400
     level = raw_level.upper()
 
-    if level not in _VALID_LOG_LEVELS:
-        return jsonify({"error": f"Invalid log level. Must be one of {list(_VALID_LOG_LEVELS)}"}), 400
+    if level not in VALID_LOG_LEVELS:
+        return jsonify({"error": f"Invalid log level. Must be one of {list(VALID_LOG_LEVELS)}"}), 400
 
     sm = get_settings_manager()
     sm.set("log_level", level)
@@ -1641,48 +1621,23 @@ def _read_backup(name: str, path: str) -> tuple[bool, Any]:
 
 
 def _list_backups_for(live_path: str) -> list[dict]:
-    """Return all backup snapshots for a single live file, newest first.
+    """Return all backup snapshots for a single live file (``app_backups``), newest first.
 
     Recognises both the new ``filepath.{YYYYMMDD-HHMMSS}.bak`` form and the
     legacy single ``filepath.bak`` left over from older app versions.
     """
-    from ...utils import timestamped_backups
-
-    out: list[dict] = []
-    # New timestamped backups.
-    for path in timestamped_backups(live_path):
-        ts_raw = path[len(live_path) + 1 : -len(".bak")]  # e.g. "20260429-211544"
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            continue
-        out.append(
-            {
-                "filename": os.path.basename(path),
-                "path": path,
-                "timestamp": ts_raw,
-                "mtime": mtime,
-                "legacy": False,
-            }
-        )
-    # Legacy single rolling backup.
-    legacy = live_path + ".bak"
-    if os.path.exists(legacy):
-        try:
-            out.append(
-                {
-                    "filename": os.path.basename(legacy),
-                    "path": legacy,
-                    "timestamp": None,
-                    "mtime": os.path.getmtime(legacy),
-                    "legacy": True,
-                }
-            )
-        except OSError:
-            pass
-    # Newest first by mtime so the UI shows recent snapshots at the top.
-    out.sort(key=lambda r: r["mtime"], reverse=True)
-    return out
+    legacy_path = live_path + ".bak"
+    return [
+        {
+            "filename": os.path.basename(path),
+            "path": path,
+            # e.g. "20260429-211544"; the legacy backup names no time.
+            "timestamp": None if path == legacy_path else path[len(live_path) + 1 : -len(".bak")],
+            "mtime": mtime,
+            "legacy": path == legacy_path,
+        }
+        for path, mtime in app_backups(live_path)
+    ]
 
 
 def _backup_inventory() -> list[dict]:
@@ -1928,7 +1883,6 @@ def _put_back(name: str, src_path: str, live: str, settings: Any) -> tuple[bool,
 
     # settings.json too: its pre-v4 upgrade creates a schedule, under this same order.
     schedules = get_schedule_manager() if name in ("schedules.json", "settings.json") else None
-    tmp_path = f"{live}.restore.tmp"
     replaced = False
     paused_before = False
     failure = None
@@ -1939,11 +1893,10 @@ def _put_back(name: str, src_path: str, live: str, settings: Any) -> tuple[bool,
             setup_finished = settings.is_setup_complete()
             paused_before = settings.processing_paused
             live_servers = settings.get("media_servers")
-            # Copied before the snapshot: trimming the backups to the number kept (or by age) can delete this one.
-            shutil.copy2(src_path, tmp_path)
-            os.chmod(tmp_path, 0o600)
+            # Read before the snapshot: trimming the backups to the number kept (or by age) can delete this one.
+            restored = Path(src_path).read_bytes()
             _snapshot_before_restore(live)
-            os.replace(tmp_path, live)
+            atomic_write_bytes(live, restored)
             replaced = True
             if name == "settings.json":
                 settings.reload()
@@ -1964,9 +1917,6 @@ def _put_back(name: str, src_path: str, live: str, settings: Any) -> tuple[bool,
         else:
             failure = f"Restored, but couldn't update it to this version: {exc}. Check the Logs page."
             logger.exception("Restored {} from {}, but updating it to this version failed", live, src_path)
-    finally:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
     # Whenever the file was replaced, even with its update failed: what read the old file must read this one.
     warning = _settings_replaced(settings) if replaced and name == "settings.json" else None
     if replaced and name == "settings.json" and not settings.load_failed:

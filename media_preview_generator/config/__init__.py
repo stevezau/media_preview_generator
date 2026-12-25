@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 from loguru import logger
 
 from ..utils import is_docker_environment
+from .limits import MAX_CPU_THREADS as MAX_CPU_THREADS
 from .limits import VALID_LOG_LEVELS
 from .paths import (  # noqa: F401
     detect_unhealthy_media_mounts,
@@ -29,7 +30,6 @@ from .paths import (  # noqa: F401
     split_library_selectors,
 )
 from .validation import (  # noqa: F401
-    MAX_CPU_THREADS,
     VALID_TONEMAP_ALGORITHMS,
     ConfigValidationError,
     _validate_paths,

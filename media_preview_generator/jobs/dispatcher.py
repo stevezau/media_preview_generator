@@ -126,7 +126,6 @@ class JobTracker:
         items: List of :class:`ProcessableItem` instances.
         config: Config object for this job's processing.
         registry: Live :class:`ServerRegistry` — publishers fan out via this.
-        title_max_width: Max display width for titles.
         library_name: Library name for log prefixes.
         callbacks: Dict of per-job callback functions.
         priority: Dispatch priority (1=high, 2=normal, 3=low).
@@ -144,7 +143,6 @@ class JobTracker:
         items: list,
         config: Config,
         registry: "ServerRegistry",
-        title_max_width: int = 20,
         library_name: str = "",
         callbacks: dict[str, Any] | None = None,
         priority: int = PRIORITY_NORMAL,
@@ -163,7 +161,6 @@ class JobTracker:
         self.config = config
         # None once the job is detached (parked).
         self.registry: Any = registry
-        self.title_max_width = title_max_width
         self.library_name = library_name
         self.library_prefix = f"[{library_name}] " if library_name else ""
 
@@ -906,7 +903,6 @@ class JobDispatcher:
         items: list,
         config: Config,
         registry: "ServerRegistry",
-        title_max_width: int = 20,
         library_name: str = "",
         callbacks: dict[str, Any] | None = None,
         priority: int = PRIORITY_NORMAL,
@@ -923,7 +919,6 @@ class JobDispatcher:
             items: List of :class:`ProcessableItem` instances.
             config: Configuration for processing these items.
             registry: Live :class:`ServerRegistry` — publishers fan out via this.
-            title_max_width: Max title display width.
             library_name: Library name for log prefixes.
             callbacks: Dict with keys: progress_callback, worker_callback,
                 on_item_complete, cancel_check, pause_check, freeze_check.
@@ -942,7 +937,6 @@ class JobDispatcher:
             items=items,
             config=config,
             registry=registry,
-            title_max_width=title_max_width,
             library_name=library_name,
             callbacks=callbacks,
             priority=priority,
@@ -1739,7 +1733,6 @@ class JobDispatcher:
                             tracker.config,
                             tracker.registry,
                             progress_callback=progress_callback,
-                            title_max_width=tracker.title_max_width,
                             job_id=tracker.job_id,
                             library_name="",
                             cancel_check=tracker.is_cancelled,

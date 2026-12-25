@@ -16,7 +16,7 @@ from typing import Any
 from loguru import logger
 
 from ..utils import parse_bool
-from ..worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
+from .limits import SETTING_INT_RANGES
 
 
 class ConfigValidationError(Exception):
@@ -33,10 +33,6 @@ class ConfigValidationError(Exception):
 
 
 VALID_TONEMAP_ALGORITHMS = ("reinhard", "mobius", "hable", "clip", "gamma", "linear")
-
-# Highest worker counts load_config accepts, which the web routes that save them enforce too: what worker groups allow.
-MAX_CPU_THREADS = MAX_CPU_WORKERS
-MAX_GPU_THREADS = MAX_GPU_WORKERS
 
 # Plex keeps its previews in Media/localhost, in one folder per first digit of a file's hash.
 _PLEX_HASH_FOLDERS = frozenset("0123456789abcdef")
@@ -205,16 +201,14 @@ def _validate_processing_config(
         validation_errors: List to append validation errors
 
     """
-    if plex_bif_frame_interval < 1 or plex_bif_frame_interval > 60:
-        validation_errors.append(
-            f"The preview interval must be between 1 and 60 seconds (it is {plex_bif_frame_interval})."
-        )
-
-    if thumbnail_quality < 1 or thumbnail_quality > 10:
-        validation_errors.append(f"The thumbnail quality must be between 1 and 10 (it is {thumbnail_quality}).")
-
-    if plex_timeout < 10 or plex_timeout > 3600:
-        validation_errors.append(f"The Plex timeout must be between 10 and 3600 seconds (it is {plex_timeout}).")
+    for key, value, name, unit in (
+        ("thumbnail_interval", plex_bif_frame_interval, "preview interval", " seconds"),
+        ("thumbnail_quality", thumbnail_quality, "thumbnail quality", ""),
+        ("plex_timeout", plex_timeout, "Plex timeout", " seconds"),
+    ):
+        low, high = SETTING_INT_RANGES[key]
+        if not low <= value <= high:
+            validation_errors.append(f"The {name} must be between {low} and {high}{unit} (it is {value}).")
 
     if tonemap_algorithm not in VALID_TONEMAP_ALGORITHMS:
         validation_errors.append(
@@ -242,14 +236,14 @@ def _validate_thread_config(
         totals are 0 (caller decides how to handle), ``False`` otherwise.
 
     """
-    if gpu_threads < 0 or gpu_threads > MAX_GPU_THREADS:
-        validation_errors.append(f"GPU workers must be between 0 and {MAX_GPU_THREADS} (it is {gpu_threads}).")
-
-    if cpu_threads < 0 or cpu_threads > MAX_CPU_THREADS:
-        validation_errors.append(f"CPU workers must be between 0 and {MAX_CPU_THREADS} (it is {cpu_threads}).")
-
-    if ffmpeg_threads < 0 or ffmpeg_threads > 32:
-        validation_errors.append(f"FFmpeg threads must be between 0 and 32 (it is {ffmpeg_threads}).")
+    for key, value, name in (
+        ("gpu_threads", gpu_threads, "GPU workers"),
+        ("cpu_threads", cpu_threads, "CPU workers"),
+        ("ffmpeg_threads", ffmpeg_threads, "FFmpeg threads"),
+    ):
+        low, high = SETTING_INT_RANGES[key]
+        if not low <= value <= high:
+            validation_errors.append(f"{name} must be between {low} and {high} (it is {value}).")
 
     if cpu_threads == 0 and gpu_threads == 0:
         return (

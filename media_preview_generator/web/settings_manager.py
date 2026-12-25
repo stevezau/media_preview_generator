@@ -16,6 +16,7 @@ from typing import Any, TypedDict
 
 from loguru import logger
 
+from ..utils import atomic_write_bytes
 from .state_files import check_shape, newest_readable_backup, read_state_file
 
 # Present (True) only while processing is paused because a settings save left no workers.
@@ -823,7 +824,7 @@ class SettingsManager:
             # Save to file
             try:
                 self.config_dir.mkdir(parents=True, exist_ok=True)
-                self.client_id_file.write_text(self._client_id)
+                atomic_write_bytes(str(self.client_id_file), self._client_id.encode("utf-8"))
                 logger.info("Generated new client identifier: {}", self._client_id)
             except Exception as e:
                 logger.warning(

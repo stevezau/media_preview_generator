@@ -87,3 +87,39 @@ def test_each_button_is_off_at_its_limit(settings_page: Page, input_id: str, low
     minus.click()
     expect(plus).to_be_enabled()
     expect(field).to_have_value(str(highest - 1))
+
+
+def test_a_cleared_rotation_size_posts_nothing_and_shows_the_saved_one(authed_page: Page, app_url: str) -> None:
+    page = open_settings(authed_page, app_url)
+    field = page.locator("#logRotationSize")
+    expect(field).to_have_value("10")
+    saves: list[dict] = []
+    page.on(
+        "request",
+        lambda r: saves.append(r.post_data_json) if r.method == "POST" and r.url.endswith("/api/settings") else None,
+    )
+
+    field.fill("")
+    field.blur()
+    expect(field).to_have_value("10")
+    # A later edit saves, and its post is the first: the cleared field sent none of its own.
+    _click_and_expect_save(
+        page, _button(page.locator("#logRetentionCount"), "plus"), lambda b: b["log_retention_count"], 6
+    )
+    assert [body["log_rotation_size"] for body in saves] == ["10 MB"]
+
+
+@pytest.mark.parametrize(("typed", "saved"), [("500", 100), ("0", 1)])
+def test_a_typed_rotation_size_outside_its_limits_saves_as_the_nearest_one(
+    authed_page: Page, app_url: str, typed: str, saved: int
+) -> None:
+    page = open_settings(authed_page, app_url)
+    field = page.locator("#logRotationSize")
+    expect(field).to_have_value("10")
+
+    with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/api/settings")) as request:
+        field.fill(typed)
+        field.blur()
+
+    assert request.value.post_data_json["log_rotation_size"] == f"{saved} MB"
+    expect(field).to_have_value(str(saved))

@@ -128,10 +128,6 @@ class TestPlexServerConnection:
 class TestPlexServerCertificateChecks:
     """Verify SSL certificate off: warn once per address; on: say why the certificate was refused (#471)."""
 
-    @pytest.fixture(autouse=True)
-    def _fresh_warnings(self, monkeypatch):
-        monkeypatch.setattr(plex_client, "_unchecked_certificate_warned", set())
-
     @patch("plexapi.server.PlexServer")
     def test_unchecked_certificate_warns_once_per_address_when_verify_is_off(
         self, mock_plex_server, mock_config, loguru_caplog
@@ -165,7 +161,6 @@ class TestPlexServerCertificateChecks:
         mock_config.plex_url = "https://192.168.178.2:32400"
         mock_config.plex_verify_ssl = True
         mock_config.server_display_name = None
-        monkeypatch.setattr(plex_client, "_plex_outages", {})
         monkeypatch.setattr(plex_client.time, "sleep", lambda _seconds: None)
         refused = tls_error(
             "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed",
@@ -412,35 +407,22 @@ class TestTriggerPlexPartialScan:
         )
 
     @patch("requests.get")
-    def test_path_mapping_expansion_triggers_scan_for_mapped_plex_path(self, mock_get):
-        """Webhook aliases should expand into Plex-native paths before scanning."""
+    def test_verify_ssl_off_applies_to_every_request(self, mock_get):
         sections_response = MagicMock()
         sections_response.raise_for_status = MagicMock()
         sections_response.json.return_value = {
-            "MediaContainer": {
-                "Directory": [
-                    {"key": "9", "Location": [{"path": "/data_disk/tv"}]},
-                ]
-            }
+            "MediaContainer": {"Directory": [{"key": "9", "Location": [{"path": "/data_disk/tv"}]}]}
         }
-        refresh_response = MagicMock(status_code=200)
-        mock_get.side_effect = [sections_response, refresh_response]
+        mock_get.side_effect = [sections_response, MagicMock(status_code=200)]
 
         result = trigger_plex_partial_scan(
             plex_url="https://plex.example:32400",
             plex_token="token",
-            unresolved_paths=["/data/tv/Example Show/Season 01/S01E01.mkv"],
-            path_mappings=[
-                {
-                    "plex_prefix": "/data_disk",
-                    "local_prefix": "/mnt/media",
-                    "webhook_prefixes": ["/data"],
-                }
-            ],
+            unresolved_paths=["/data_disk/tv/Example Show/Season 01/S01E01.mkv"],
             verify_ssl=False,
         )
 
-        assert result == ["/data/tv/Example Show/Season 01/S01E01.mkv"]
+        assert result == ["/data_disk/tv/Example Show/Season 01/S01E01.mkv"]
         assert mock_get.call_args_list[0].kwargs["verify"] is False
         assert mock_get.call_args_list[1] == call(
             "https://plex.example:32400/library/sections/9/refresh",
@@ -522,75 +504,6 @@ class TestTriggerPlexPartialScan:
         )
 
         assert result == []
-
-    @patch("requests.get")
-    def test_multi_drive_scans_all_matching_candidates(self, mock_get):
-        """Expanded path mappings should scan every matching Plex drive root."""
-        sections_response = MagicMock()
-        sections_response.raise_for_status = MagicMock()
-        sections_response.json.return_value = {
-            "MediaContainer": {
-                "Directory": [
-                    {"key": "1", "Location": [{"path": "/drive1/tv"}]},
-                    {"key": "2", "Location": [{"path": "/drive2/tv"}]},
-                    {"key": "3", "Location": [{"path": "/drive3/tv"}]},
-                ]
-            }
-        }
-        mock_get.side_effect = [
-            sections_response,
-            MagicMock(status_code=200),
-            MagicMock(status_code=200),
-            MagicMock(status_code=200),
-        ]
-
-        result = trigger_plex_partial_scan(
-            plex_url="http://plex:32400",
-            plex_token="token",
-            unresolved_paths=["/data/tv/Test Show/Season 01/Test Show - S01E01.mkv"],
-            path_mappings=[
-                {
-                    "plex_prefix": "/drive1",
-                    "local_prefix": "/drive1",
-                    "webhook_prefixes": ["/data"],
-                },
-                {
-                    "plex_prefix": "/drive2",
-                    "local_prefix": "/drive2",
-                    "webhook_prefixes": ["/data"],
-                },
-                {
-                    "plex_prefix": "/drive3",
-                    "local_prefix": "/drive3",
-                    "webhook_prefixes": ["/data"],
-                },
-            ],
-        )
-
-        assert result == ["/data/tv/Test Show/Season 01/Test Show - S01E01.mkv"]
-        assert mock_get.call_args_list[1:] == [
-            call(
-                "http://plex:32400/library/sections/1/refresh",
-                params={"path": "/drive1/tv/Test Show"},
-                headers={"X-Plex-Token": "token"},
-                timeout=10,
-                verify=True,
-            ),
-            call(
-                "http://plex:32400/library/sections/2/refresh",
-                params={"path": "/drive2/tv/Test Show"},
-                headers={"X-Plex-Token": "token"},
-                timeout=10,
-                verify=True,
-            ),
-            call(
-                "http://plex:32400/library/sections/3/refresh",
-                params={"path": "/drive3/tv/Test Show"},
-                headers={"X-Plex-Token": "token"},
-                timeout=10,
-                verify=True,
-            ),
-        ]
 
     @pytest.mark.parametrize(
         "replies",
@@ -807,14 +720,7 @@ class TestPartialScanThrottle:
 
 
 class TestPathMappingProduction:
-    """Tests against the real path-mapping helpers in ``config.paths``.
-
-    The previous ``TestPathMapping`` class only exercised ``str.replace`` —
-    it never invoked any project code, and one case actively bug-locked the
-    wrong behaviour (``/database`` -> ``/mediabase``). These tests pin the
-    contract of the production helpers (``plex_path_to_local``,
-    ``expand_path_mapping_candidates``).
-    """
+    """The path-mapping helpers in ``config.paths`` (``plex_path_to_local``, ``expand_path_mapping_candidates``)."""
 
     def _row(self, plex_prefix: str, local_prefix: str, webhook_prefixes=None) -> dict:
         """Build a single normalised path-mapping row."""
@@ -830,12 +736,7 @@ class TestPathMappingProduction:
         assert plex_path_to_local("/data/Movies/x.mkv", mappings) == "/media/Movies/x.mkv"
 
     def test_plex_path_to_local_partial_prefix_avoidance(self):
-        """``/database`` must NOT be mapped by a ``/data`` rule.
-
-        Pins the production fix to the bug-locking case the deleted
-        ``test_path_mapping_partial_match_avoided`` froze in place. If
-        ``_path_matches_prefix`` regresses to a substring check this fails.
-        """
+        """``/database`` must NOT be mapped by a ``/data`` rule: a prefix is matched by whole folder names."""
         mappings = [self._row("/data", "/media")]
         assert plex_path_to_local("/database/x.mkv", mappings) == "/database/x.mkv"
 
@@ -1232,8 +1133,7 @@ class TestPlexOutageLogging:
     """A Plex outage logs one error per cause, then debug lines, and says when Plex is back."""
 
     @pytest.fixture(autouse=True)
-    def _fresh_outage_state(self, monkeypatch):
-        monkeypatch.setattr(plex_client, "_plex_outages", {})
+    def _no_backoff_sleeps(self, monkeypatch):
         monkeypatch.setattr(plex_client.time, "sleep", lambda _seconds: None)
 
     UP = 200

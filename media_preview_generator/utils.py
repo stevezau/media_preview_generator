@@ -7,6 +7,7 @@ different modules in the application.
 import functools
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -110,50 +111,6 @@ def to_utc_naive(value: datetime) -> datetime:
     return datetime.fromtimestamp(value.timestamp(), tz=UTC).replace(tzinfo=None)
 
 
-def format_display_title(title: str, media_type: str, title_max_width: int) -> str:
-    """Format and truncate display title based on media type.
-
-    Args:
-        title: The media title to format
-        media_type: 'episode' or 'movie'
-        title_max_width: Maximum width for the title
-
-    Returns:
-        str: Formatted and truncated title
-
-    """
-    if media_type == "episode":
-        # For episodes, ensure S01E01 format is always visible
-        if len(title) > title_max_width:
-            # Simple truncation: keep last 6 chars (S01E01) + show title
-            season_episode = title[-6:]  # Last 6 characters (S01E01)
-            available_space = title_max_width - 6 - 3  # 6 for S01E01, 3 for "..."
-            if available_space > 0:
-                show_title = title[:-6].strip()  # Everything except last 6 chars
-                if len(show_title) > available_space:
-                    show_title = show_title[:available_space]
-                display_title = f"{show_title}...{season_episode}"
-            else:
-                # Not enough space, just show the season/episode
-                display_title = f"...{season_episode}"
-        else:
-            display_title = title
-    else:
-        # For movies, use the title as-is
-        display_title = title
-
-        # Regular truncation for movies
-        if len(display_title) > title_max_width:
-            display_title = display_title[: title_max_width - 3] + "..."  # Leave room for "..."
-
-    # Add padding to prevent progress bar jumping (only if not already truncated)
-    if len(display_title) <= title_max_width:
-        padding_needed = title_max_width - len(display_title)
-        display_title = display_title + " " * padding_needed
-
-    return display_title
-
-
 # The file types treated as video wherever the app looks at files itself rather than at what a server lists.
 VIDEO_EXTENSIONS: frozenset[str] = frozenset(
     {".avi", ".flv", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".ts", ".webm", ".wmv"}
@@ -200,6 +157,43 @@ def is_docker_environment() -> bool:
         or os.environ.get("container") == "docker"
         or os.environ.get("DOCKER_CONTAINER") == "true"
     )
+
+
+def _cgroup_cpu_limit(cgroup_root: str) -> int | None:
+    """The whole cores a container's CPU limit (``--cpus``) rounds up to, from cgroup v2 or v1; None with no limit."""
+    try:
+        v2 = os.path.join(cgroup_root, "cpu.max")
+        if os.path.exists(v2):  # "<quota> <period>", or "max <period>" for no limit
+            with open(v2, encoding="ascii") as handle:
+                quota, _, period = handle.read().strip().partition(" ")
+            return None if quota == "max" else math.ceil(int(quota) / int(period))
+        values = []
+        for name in ("cpu.cfs_quota_us", "cpu.cfs_period_us"):
+            with open(os.path.join(cgroup_root, "cpu", name), encoding="ascii") as handle:
+                values.append(int(handle.read().strip()))
+        quota_us, period_us = values  # a quota of -1 is no limit
+        return None if quota_us < 0 else math.ceil(quota_us / period_us)
+    except (OSError, ValueError, ZeroDivisionError):
+        return None
+
+
+def available_cores(cgroup_root: str = "/sys/fs/cgroup") -> int:
+    """The CPU cores this process may use: the ones it may run on, capped by a container's CPU limit (``--cpus``).
+
+    ``os.cpu_count()`` is the host's: a container started with ``--cpus 0.5`` on a 20-core host would say 20.
+
+    Args:
+        cgroup_root: Where the cgroup files are (v2's ``cpu.max``, or v1's ``cpu/cpu.cfs_quota_us``).
+
+    Returns:
+        At least 1.
+    """
+    try:
+        cores = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):  # macOS and Windows have no affinity call
+        cores = os.cpu_count() or 1
+    limit = _cgroup_cpu_limit(cgroup_root)
+    return max(1, cores if limit is None else min(cores, limit))
 
 
 def is_windows() -> bool:
@@ -252,6 +246,11 @@ def scratch_dir() -> str:
     fail. Else the system's temp folder.
     """
     return node_temp_root() if is_node_mode() else tempfile.gettempdir()
+
+
+def server_log_prefix(name: str | None) -> str:
+    """``[<name>] `` in front of a log line, so multi-server installs see which server it is about; "" without one."""
+    return f"[{name}] " if name else ""
 
 
 # Ends a per-file ERROR line, so a reader of that line alone knows the job did not stop.
@@ -476,21 +475,42 @@ def sanitize_path(path: str) -> str:
     return os.path.normpath(path)
 
 
-def _fsync_dir(path: str) -> None:
-    """Best-effort fsync of a directory so a just-renamed file survives power loss."""
+def normalise_server_path(path: object) -> str:
+    """A path a webhook or a server sent, with forward slashes and no ``.`` or ``..`` parts.
+
+    Backslashes become slashes before normalising, or the ``..\\..`` of a Windows-style path would survive it.
+
+    Args:
+        path: The path as sent.
+
+    Returns:
+        The path, or "" when there is no usable one (not text, blank, or holding a NUL byte).
+    """
+    text = str(path or "").strip().replace("\\", "/")
+    if not text or "\0" in text:
+        return ""
+    return sanitize_path(text).replace("\\", "/")
+
+
+def _fsync_dir(path: str, *, required: bool = False) -> None:
+    """Fsync a directory so a just-renamed file survives power loss.
+
+    Args:
+        path: The directory.
+        required: Raise when it can't be synced; else the sync is best-effort.
+    """
     try:
         fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
     except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
+        if required:
+            raise
 
 
-def atomic_write_bytes(path: str, data: bytes) -> None:
+def atomic_write_bytes(path: str, data: bytes, *, require_folder_sync: bool = False) -> None:
     """Replace ``path`` with ``data`` so a crash leaves the old file or the new one, never part of one.
 
     The folder must exist: a caller decides whether a missing one is created.
@@ -498,6 +518,8 @@ def atomic_write_bytes(path: str, data: bytes) -> None:
     Args:
         path: Destination file path.
         data: The file's new contents.
+        require_folder_sync: Fail when the folder can't be synced, for a caller that records the file as saved and
+            would lose it in a power cut. The new file is in place by then.
 
     Raises:
         OSError: If the write or replace fails.
@@ -510,7 +532,7 @@ def atomic_write_bytes(path: str, data: bytes) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_path, path)
-        _fsync_dir(parent)
+        _fsync_dir(parent, required=require_folder_sync)
     except BaseException:
         _remove_if_there(tmp_path)
         raise
@@ -571,15 +593,19 @@ def atomic_json_save(filepath: str, data: Any, *, permissions: int | None = None
             pass
 
 
-def _backup_limit(key: str, env: str, default: int, low: int, high: int) -> int:
-    """A backup limit: settings.json ``key``, else the ``env`` variable, else ``default``, held to ``low``..``high``.
+def _backup_limit(key: str, env: str, default: int) -> int:
+    """A backup limit: settings.json ``key``, else the ``env`` variable, else ``default``, held to the key's range.
 
     The settings manager is imported lazily to avoid an import cycle (utils → settings_manager → utils via atomic
     save), and read through :func:`peek_settings_manager`, which takes no lock. :func:`get_settings_manager` holds
     ``_settings_lock`` around ``SettingsManager.__init__``, so a save made while the singleton is being built would
-    deadlock re-entering it (every 3.7.5 upgrader hit this once, when ``_load`` saved the ``plex_webhook_*`` move).
+    deadlock re-entering it: the constructor saves when a hand-written node record needs repair
+    (``_load`` -> ``_repair_hand_written_nodes`` -> ``_save``).
     When the singleton isn't built yet, this falls through to env / default, as on a brand-new install.
     """
+    from .config.limits import SETTING_INT_RANGES  # here: the config package imports this module
+
+    low, high = SETTING_INT_RANGES[key]
     raw = None
     try:
         from .web.settings_manager import peek_settings_manager
@@ -600,12 +626,12 @@ def _backup_limit(key: str, env: str, default: int, low: int, high: int) -> int:
 
 def _backup_retention() -> int:
     """How many timestamped backups to keep per file."""
-    return _backup_limit("config_backup_keep", "CONFIG_BACKUP_KEEP", 10, 1, 100)
+    return _backup_limit("config_backup_keep", "CONFIG_BACKUP_KEEP", 10)
 
 
 def _backup_max_age_days() -> int:
     """Drop backups older than this many days. 0 disables age-based pruning."""
-    return _backup_limit("config_backup_max_age_days", "CONFIG_BACKUP_MAX_AGE_DAYS", 0, 0, 365)
+    return _backup_limit("config_backup_max_age_days", "CONFIG_BACKUP_MAX_AGE_DAYS", 0)
 
 
 _BACKUP_SUFFIX_RE = re.compile(r"\.[0-9]{8}-[0-9]{6}\.bak")
@@ -629,6 +655,22 @@ def timestamped_backups(filepath: str) -> list[str]:
         for path in glob.glob(glob.escape(filepath) + ".*.bak")
         if _BACKUP_SUFFIX_RE.fullmatch(path[len(filepath) :])
     )
+
+
+def app_backups(filepath: str) -> list[tuple[str, float]]:
+    """The app's own backups of a file with their modified times, newest first.
+
+    These are the :func:`timestamped_backups` and the single ``<file>.bak`` older releases wrote; one that can't be
+    stat'ed is left out.
+    """
+    found: list[tuple[float, str]] = []
+    for path in [*timestamped_backups(filepath), f"{filepath}.bak"]:
+        try:
+            found.append((os.path.getmtime(path), path))
+        except OSError:
+            continue
+    found.sort(reverse=True)
+    return [(path, mtime) for mtime, path in found]
 
 
 def backup_file(filepath: str) -> str:

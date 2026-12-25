@@ -285,6 +285,10 @@ def _normalize_file(canonical_path: str) -> str:
     # returns ``""`` and the whole Windows path leaks into the basename,
     # which then can never match a forward-slash local_prefix. See #236.
     canonical_path = unicodedata.normalize("NFC", canonical_path).replace("\\", "/")
+    # No ".." part may survive: "/movies/../other/x.mkv" starts with a library's folder but isn't in it. Not
+    # ``normalise_server_path``, which strips: a file name may end in a space.
+    if canonical_path:
+        canonical_path = os.path.normpath(canonical_path)
     return _normalize(os.path.dirname(canonical_path)) + os.path.basename(canonical_path)
 
 

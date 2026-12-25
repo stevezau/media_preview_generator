@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 
 from loguru import logger
 
@@ -100,16 +100,6 @@ def _count_older(key: str) -> int | None:
     return None
 
 
-def _parse_time(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
-
-
 def _date(moment: datetime) -> str:
     """The day ``moment`` falls on in this machine's time zone."""
     moment = moment.astimezone()
@@ -157,12 +147,12 @@ def build_report(key: str) -> FeatureReport:
     enabled = _is_enabled(key)
     counted = key == "intro_credits" or key in registry.RECORD_STORE_KEYS
     count = _count_older(key) if counted and enabled and entry is not None else None
-    since = _parse_time(entry.since) if entry else None
+    since = state.parse_time(entry.since) if entry else None
     line = _line(key, feature.label, count, since) if entry else ""
     offer = entry.offer if entry else None
     show = enabled and offer is not None and bool(line)
     if show and not counted and entry is not None:
-        redone = _parse_time(entry.redone)
+        redone = state.parse_time(entry.redone)
         show = redone is None or since is None or redone < since
     return FeatureReport(
         key=key,

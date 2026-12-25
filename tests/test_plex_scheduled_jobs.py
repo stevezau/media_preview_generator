@@ -10,13 +10,6 @@ from media_preview_generator.servers import plex_scheduled_jobs as jobs
 from media_preview_generator.servers.plex_scheduled_jobs import PlexJobSettings
 
 
-@pytest.fixture(autouse=True)
-def _fresh_cache():
-    jobs._cache.clear()
-    yield
-    jobs._cache.clear()
-
-
 def _settings(server=None, libraries=None, start=2, end=5) -> PlexJobSettings:
     return PlexJobSettings(server=server or {}, libraries=libraries or {}, window_start=start, window_end=end)
 

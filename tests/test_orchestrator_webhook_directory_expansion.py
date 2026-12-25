@@ -41,7 +41,6 @@ def _run(config, registry, dispatch_items):
             dispatch_items=dispatch_items,
             progress_callback=None,
             cancel_check=None,
-            job_id="job-1",
             totals=_fresh_totals(),
             aggregate_outcome={},
         )
@@ -128,3 +127,30 @@ def test_directory_expanded_via_server_path_mappings(tmp_path):
     _run(config, registry, fake_dispatch)
 
     assert [item.canonical_path for item in captured["items"]] == [str(local_root / "S01E01.mkv")]
+
+
+def test_a_path_outside_media_root_is_not_processed(tmp_path):
+    """MEDIA_ROOT holds for a webhook's mapped path as it does for a manual job's."""
+    inside = tmp_path / "media" / "in.mkv"
+    outside = tmp_path / "other" / "out.mkv"
+    for video in (inside, outside):
+        video.parent.mkdir()
+        video.write_text("")
+
+    config = MagicMock()
+    config.webhook_paths = [str(inside), str(outside)]
+    config.webhook_item_id_hints = {}
+    registry = MagicMock()
+    registry.configs.return_value = [SimpleNamespace(path_mappings=[])]
+    captured: dict = {}
+
+    def fake_dispatch(items, label):
+        captured["items"] = items
+        return {"completed": len(items), "failed": 0, "cancelled": False, "outcome": {}}
+
+    with patch("media_preview_generator.web.routes._helpers.MEDIA_ROOT", str(tmp_path / "media")):
+        result = _run(config, registry, fake_dispatch)
+
+    assert [item.canonical_path for item in captured["items"]] == [str(inside)]
+    assert result["unresolved_paths"] == [str(outside)]
+    assert result["path_hint_map"] == {str(outside): "That path is outside the media folder."}
