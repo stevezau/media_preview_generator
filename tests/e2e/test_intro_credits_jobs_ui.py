@@ -1032,6 +1032,7 @@ class TestFilesPanel:
             "markers_none",
             "markers_no_owners",
             "failed",
+            "partly_failed",
             "skipped_file_not_found",
             "skipped_source_gone",
         ]
@@ -1050,6 +1051,7 @@ class TestFilesPanel:
             "skipped_not_indexed",
             "no_media_parts",
             "failed",
+            "partly_failed",
             "skipped_file_not_found",
             "skipped_source_gone",
         ]

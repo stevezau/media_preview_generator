@@ -281,6 +281,7 @@ def test_job_details_outcome_filter(dashboard) -> None:
         "voice_no_owners",
         "voice_skipped",
         "failed",
+        "partly_failed",
         "skipped_file_not_found",
         "skipped_source_gone",
     ]
