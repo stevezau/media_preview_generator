@@ -19,36 +19,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.web.settings_manager import reset_settings_manager
-
-
-@pytest.fixture(autouse=True)
-def _reset_singletons():
-    reset_settings_manager()
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    import media_preview_generator.web.webhooks as wh
-
-    wh._webhook_history.clear()
-    with wh._pending_lock:
-        for t in wh._pending_timers.values():
-            t.cancel()
-        wh._pending_timers.clear()
-        wh._pending_batches.clear()
-        wh._recent_dispatches.clear()
-    yield
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    wh._webhook_history.clear()
-    with wh._pending_lock:
-        for t in wh._pending_timers.values():
-            t.cancel()
-        wh._pending_timers.clear()
-        wh._pending_batches.clear()
-        wh._recent_dispatches.clear()
+pytest_plugins = ["tests.webhook_fixtures"]
+pytestmark = pytest.mark.usefixtures("clean_webhook_state", "previews_on_for_every_path")
 
 
 # ---------------------------------------------------------------------------
@@ -56,121 +28,60 @@ def _reset_singletons():
 # ---------------------------------------------------------------------------
 
 
-@patch("media_preview_generator.web.webhooks._kick_early_scan")
-@patch("media_preview_generator.web.webhooks.get_job_manager")
-@patch("media_preview_generator.web.webhooks.threading.Timer")
-def test_fresh_batch_creates_job_at_webhook_receipt_not_at_debounce_fire(mock_timer_cls, mock_job_mgr, mock_kick):
-    """A fresh debounce batch must create the Job inside ``_schedule_webhook_job``.
-
-    Pre-refactor, Job creation happened 60s later in ``_execute_webhook_job``,
-    so the early scan-nudge had no Job to attribute its log lines to. The
-    Job-at-batch-open contract: ``create_job`` is called synchronously from
-    ``_schedule_webhook_job`` and again ``create_job`` is NOT called by
-    ``_execute_webhook_job`` (which looks up the existing Job instead).
-    """
+def test_fresh_batch_creates_job_at_webhook_receipt_not_at_debounce_fire(webhook_mocks):
+    """``_schedule_webhook_job`` creates the Job, so the early refresh has a job log to write to."""
     from media_preview_generator.web import webhooks as wh
-
-    mock_timer = MagicMock()
-    mock_timer.daemon = True
-    mock_timer_cls.return_value = mock_timer
-
-    mock_job = MagicMock()
-    mock_job.id = "job-abc"
-    mock_job_mgr.return_value.create_job.return_value = mock_job
-    mock_job_mgr.return_value.get_job.return_value = mock_job
 
     wh._schedule_webhook_job("radarr", "Test Movie", "/movies/test.mkv")
 
-    # Job MUST be created at webhook receipt — that's the whole point.
-    assert mock_job_mgr.return_value.create_job.call_count == 1
-    call = mock_job_mgr.return_value.create_job.call_args
+    webhook_mocks.jobs.create_job.assert_called_once()
+    call = webhook_mocks.jobs.create_job.call_args
     assert call.kwargs["library_name"] == "Test Movie"
     assert call.kwargs["config"]["source"] == "radarr"
     assert call.kwargs["config"]["path_count"] == 1
     assert call.kwargs["config"]["webhook_basenames"] == ["test.mkv"]
 
 
-@patch("media_preview_generator.web.webhooks._kick_early_scan")
-@patch("media_preview_generator.web.webhooks.get_job_manager")
-@patch("media_preview_generator.web.webhooks.threading.Timer")
-def test_batch_merge_updates_existing_job_does_not_create_a_second(mock_timer_cls, mock_job_mgr, mock_kick):
+def test_batch_merge_updates_existing_job_does_not_create_a_second(webhook_mocks):
     """A second webhook joining the same debounce batch updates the existing Job."""
     from media_preview_generator.web import webhooks as wh
-
-    mock_timer = MagicMock()
-    mock_timer.daemon = True
-    mock_timer_cls.return_value = mock_timer
-
-    mock_job = MagicMock()
-    mock_job.id = "job-abc"
-    mock_job_mgr.return_value.create_job.return_value = mock_job
-    mock_job_mgr.return_value.get_job.return_value = mock_job
 
     wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/show/s01e01.mkv")
     wh._schedule_webhook_job("sonarr", "Show S01E02", "/tv/show/s01e02.mkv")
 
-    # Exactly one Job for both webhooks.
-    assert mock_job_mgr.return_value.create_job.call_count == 1
+    webhook_mocks.jobs.create_job.assert_called_once()
     # Library_name flips to "N files" once paths > 1.
-    update_calls = mock_job_mgr.return_value.update_job_library_name.call_args_list
+    update_calls = webhook_mocks.jobs.update_job_library_name.call_args_list
     assert any(c.args[1] == "2 files" for c in update_calls), update_calls
     # Config update fires for the batch-merge so the UI sees the new path count.
-    cfg_updates = mock_job_mgr.return_value.update_job_config.call_args_list
+    cfg_updates = webhook_mocks.jobs.update_job_config.call_args_list
     assert any(c.args[1]["path_count"] == 2 for c in cfg_updates), cfg_updates
 
 
-@patch("media_preview_generator.web.webhooks._kick_early_scan")
-@patch("media_preview_generator.web.webhooks.get_job_manager")
-@patch("media_preview_generator.web.webhooks.threading.Timer")
-def test_kick_early_scan_called_per_webhook_with_job_id(mock_timer_cls, mock_job_mgr, mock_kick):
-    """Each webhook fires its own scan-nudge for its own path, bound to the Job ID."""
+def test_kick_early_scan_called_per_webhook_with_job_id(webhook_mocks):
+    """Each webhook refreshes its own path, and both log to the batch's one Job."""
     from media_preview_generator.web import webhooks as wh
-
-    mock_timer = MagicMock()
-    mock_timer.daemon = True
-    mock_timer_cls.return_value = mock_timer
-
-    mock_job = MagicMock()
-    mock_job.id = "job-xyz"
-    mock_job_mgr.return_value.create_job.return_value = mock_job
-    mock_job_mgr.return_value.get_job.return_value = mock_job
 
     wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/s01e01.mkv")
     wh._schedule_webhook_job("sonarr", "Show S01E02", "/tv/s01e02.mkv")
 
-    # Each webhook gets its own scan-nudge with its own normalized path.
-    # The job_id MUST be the batch's Job — every kick attributes to the
-    # same Job because both webhooks share a debounce batch.
-    assert mock_kick.call_count == 2
-    paths = sorted(c.args[0] for c in mock_kick.call_args_list)
+    assert webhook_mocks.kick.call_count == 2
+    paths = sorted(c.args[0] for c in webhook_mocks.kick.call_args_list)
     assert paths == ["/tv/s01e01.mkv", "/tv/s01e02.mkv"]
-    job_ids = {c.args[2] for c in mock_kick.call_args_list}
-    assert job_ids == {"job-xyz"}
+    assert {c.args[2] for c in webhook_mocks.kick.call_args_list} == {"batch-job"}
 
 
-@patch("media_preview_generator.web.webhooks._kick_early_scan")
-@patch("media_preview_generator.web.webhooks.get_job_manager")
-@patch("media_preview_generator.web.webhooks.threading.Timer")
-def test_dedup_skip_does_not_create_job_or_fire_scan(mock_timer_cls, mock_job_mgr, mock_kick):
-    """A duplicate webhook within dedup TTL must not produce a second Job or scan-nudge."""
+def test_dedup_skip_does_not_create_job_or_fire_scan(webhook_mocks):
+    """A duplicate webhook within dedup TTL must not produce a second Job or early refresh."""
     from media_preview_generator.web import webhooks as wh
-
-    mock_timer = MagicMock()
-    mock_timer.daemon = True
-    mock_timer_cls.return_value = mock_timer
-
-    mock_job = MagicMock()
-    mock_job.id = "job-1"
-    mock_job_mgr.return_value.create_job.return_value = mock_job
-    mock_job_mgr.return_value.get_job.return_value = mock_job
 
     accepted = wh._schedule_webhook_job("radarr", "Movie", "/m/x.mkv")
     deduped = wh._schedule_webhook_job("radarr", "Movie", "/m/x.mkv")
 
     assert accepted is True
     assert deduped is False
-    assert mock_job_mgr.return_value.create_job.call_count == 1
-    assert mock_kick.call_count == 1
+    webhook_mocks.jobs.create_job.assert_called_once()
+    webhook_mocks.kick.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -178,70 +89,29 @@ def test_dedup_skip_does_not_create_job_or_fire_scan(mock_timer_cls, mock_job_mg
 # ---------------------------------------------------------------------------
 
 
-@patch("media_preview_generator.web.webhooks._kick_early_scan")
-@patch("media_preview_generator.web.webhooks.get_settings_manager")
-@patch("media_preview_generator.web.webhooks.get_job_manager")
-@patch("media_preview_generator.web.webhooks.threading.Timer")
-@patch("media_preview_generator.web.routes._start_job_async")
-def test_execute_uses_existing_batch_job_does_not_call_create_job(
-    mock_start_job, mock_timer_cls, mock_job_mgr, mock_settings, mock_kick
-):
-    """When the debounce timer fires, the Job is looked up — not re-created."""
+def test_execute_uses_existing_batch_job_does_not_call_create_job(webhook_mocks):
+    """When the debounce timer fires, the Job is looked up, not re-created."""
     from media_preview_generator.web import webhooks as wh
 
-    mock_timer = MagicMock()
-    mock_timer.daemon = True
-    mock_timer_cls.return_value = mock_timer
-
-    mock_job = MagicMock()
-    mock_job.id = "job-existing"
-    mock_job_mgr.return_value.create_job.return_value = mock_job
-    mock_job_mgr.return_value.get_job.return_value = mock_job
-    mock_settings.return_value.get.side_effect = lambda key, default=None: default
-    mock_settings.return_value.processing_paused = False
-
     wh._schedule_webhook_job("radarr", "Movie", "/m/x.mkv")
-    create_count_before = mock_job_mgr.return_value.create_job.call_count
-
     wh._execute_webhook_job(wh._debounce_key("radarr"))
 
-    # create_job count must NOT increase — _execute_webhook_job uses the
-    # existing batch job. The lookup goes through get_job.
-    assert mock_job_mgr.return_value.create_job.call_count == create_count_before
-    mock_job_mgr.return_value.get_job.assert_called_with("job-existing")
-    # _start_job_async still fires with the existing Job's id.
-    assert mock_start_job.call_args[0][0] == "job-existing"
+    webhook_mocks.jobs.create_job.assert_called_once()
+    webhook_mocks.jobs.get_job.assert_called_with("batch-job")
+    assert webhook_mocks.start.call_args.args[0] == "batch-job"
 
 
-@patch("media_preview_generator.web.webhooks._kick_early_scan")
-@patch("media_preview_generator.web.webhooks.get_settings_manager")
-@patch("media_preview_generator.web.webhooks.get_job_manager")
-@patch("media_preview_generator.web.webhooks.threading.Timer")
-@patch("media_preview_generator.web.routes._start_job_async")
-def test_execute_does_not_recreate_job_if_existing_was_deleted(
-    mock_start_job, mock_timer_cls, mock_job_mgr, mock_settings, mock_kick
-):
+def test_execute_does_not_recreate_job_if_existing_was_deleted(webhook_mocks):
     """Deleting a waiting job prevents its timer from recreating or dispatching it."""
     from media_preview_generator.web import webhooks as wh
 
-    mock_timer = MagicMock()
-    mock_timer.daemon = True
-    mock_timer_cls.return_value = mock_timer
-
-    mock_job = MagicMock()
-    mock_job.id = "job-1"
-    mock_job_mgr.return_value.create_job.return_value = mock_job
-    # get_job returns None (job was deleted) the first time _execute_webhook_job
-    # looks it up.
-    mock_job_mgr.return_value.get_job.return_value = None
-    mock_settings.return_value.get.side_effect = lambda key, default=None: default
-    mock_settings.return_value.processing_paused = False
+    webhook_mocks.jobs.get_job.return_value = None
 
     wh._schedule_webhook_job("radarr", "Movie", "/m/x.mkv")
     wh._execute_webhook_job(wh._debounce_key("radarr"))
 
-    mock_job_mgr.return_value.create_job.assert_called_once()
-    mock_start_job.assert_not_called()
+    webhook_mocks.jobs.create_job.assert_called_once()
+    webhook_mocks.start.assert_not_called()
     assert wh._debounce_key("radarr") not in wh._pending_batches
 
 
@@ -401,86 +271,51 @@ def test_kick_early_scan_swallows_per_server_failures(mock_job_mgr, mock_setting
     assert any("INFO - Early library refresh sent to Good" in m for m in log_calls), log_calls
 
 
-# ---------------------------------------------------------------------------
-# Regression: webhook_paths MUST be persisted in job.config at batch-open and
-# on every merge. Without this, a container restart during the 60s debounce
-# window revives the job with no webhook_paths and the orchestrator silently
-# falls through to a full library scan. Seen once: one
-# Sonarr webhook for a single TV episode triggered 8 full-library scans
-# (128k items each) across 11 revivals because webhook_paths was None in
-# the persisted config.
-# ---------------------------------------------------------------------------
-
-
-@patch("media_preview_generator.web.webhooks._kick_early_scan")
+@patch("media_preview_generator.web.webhooks.get_settings_manager")
 @patch("media_preview_generator.web.webhooks.get_job_manager")
-@patch("media_preview_generator.web.webhooks.threading.Timer")
-def test_fresh_batch_persists_webhook_paths_in_job_config(mock_timer_cls, mock_job_mgr, mock_kick):
-    """``create_job`` must receive ``webhook_paths`` in the config so that
-    an auto-requeue after restart still has the path list to dispatch."""
+def test_kick_early_scan_logs_an_error_before_any_server_is_reached(mock_job_mgr, mock_settings):
+    """A failure while loading the servers is written to the job log."""
     from media_preview_generator.web import webhooks as wh
 
-    mock_timer = MagicMock()
-    mock_timer.daemon = True
-    mock_timer_cls.return_value = mock_timer
+    with patch(
+        "media_preview_generator.servers.registry.ServerRegistry.from_settings",
+        side_effect=RuntimeError("bad server list"),
+    ):
+        wh._kick_early_scan("/data/x.mkv", server_id_filter=None, job_id="job-broken")
+        _drain_thread("early-scan-")
 
-    mock_job = MagicMock()
-    mock_job.id = "job-abc"
-    mock_job_mgr.return_value.create_job.return_value = mock_job
-    mock_job_mgr.return_value.get_job.return_value = mock_job
+    mock_job_mgr.return_value.add_log.assert_called_once_with(
+        "job-broken", "WARNING - Early library refresh stopped by an error: bad server list"
+    )
+
+
+# ---------------------------------------------------------------------------
+# webhook_paths is saved in job.config when the batch opens and on every merge: a restart during the debounce revives
+# the job from that config, and without the paths it would run a full-library scan.
+# ---------------------------------------------------------------------------
+
+
+def test_fresh_batch_persists_webhook_paths_in_job_config(webhook_mocks):
+    """``create_job`` receives ``webhook_paths``, so a requeue after a restart still has the paths."""
+    from media_preview_generator.web import webhooks as wh
 
     wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/show/s01e01.mkv")
 
-    call = mock_job_mgr.return_value.create_job.call_args
-    config = call.kwargs["config"]
-    assert "webhook_paths" in config, (
-        f"create_job config must include webhook_paths so revival "
-        f"after restart can dispatch the path list — got keys {list(config.keys())}"
-    )
-    assert config["webhook_paths"] == ["/tv/show/s01e01.mkv"], config["webhook_paths"]
+    config = webhook_mocks.jobs.create_job.call_args.kwargs["config"]
+    assert config["webhook_paths"] == ["/tv/show/s01e01.mkv"]
 
 
-@patch("media_preview_generator.web.webhooks._kick_early_scan")
-@patch("media_preview_generator.web.webhooks.get_job_manager")
-@patch("media_preview_generator.web.webhooks.threading.Timer")
-def test_batch_merge_persists_full_webhook_paths_list(mock_timer_cls, mock_job_mgr, mock_kick):
-    """On batch-merge, ``update_job_config`` must persist the full
-    ``webhook_paths`` list (not just basenames + path_count) so revival
-    finds every path the batch had accumulated."""
+def test_batch_merge_persists_full_webhook_paths_list(webhook_mocks):
+    """A merge saves every path the batch has gathered, not only the basenames and the count."""
     from media_preview_generator.web import webhooks as wh
-
-    mock_timer = MagicMock()
-    mock_timer.daemon = True
-    mock_timer_cls.return_value = mock_timer
-
-    mock_job = MagicMock()
-    mock_job.id = "job-merge"
-    mock_job_mgr.return_value.create_job.return_value = mock_job
-    mock_job_mgr.return_value.get_job.return_value = mock_job
 
     wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/s01e01.mkv")
     wh._schedule_webhook_job("sonarr", "Show S01E02", "/tv/s01e02.mkv")
     wh._schedule_webhook_job("sonarr", "Show S01E03", "/tv/s01e03.mkv")
 
-    # The merge-time update_job_config calls — must each carry the full
-    # accumulated webhook_paths list, sorted for determinism.
-    cfg_updates = mock_job_mgr.return_value.update_job_config.call_args_list
-    # The last update reflects the final batch state.
-    last_update_config = cfg_updates[-1].args[1]
-    assert "webhook_paths" in last_update_config, (
-        f"update_job_config must include webhook_paths so revival finds "
-        f"all paths accumulated by the batch — got keys "
-        f"{list(last_update_config.keys())}"
-    )
+    last_update_config = webhook_mocks.jobs.update_job_config.call_args_list[-1].args[1]
     assert sorted(last_update_config["webhook_paths"]) == [
         "/tv/s01e01.mkv",
         "/tv/s01e02.mkv",
         "/tv/s01e03.mkv",
-    ], last_update_config["webhook_paths"]
-
-
-@pytest.fixture(autouse=True)
-def _previews_on_for_every_path(monkeypatch):
-    """These tests cover webhook batching and delays, so every path gets a preview job. Which files get one is
-    covered in tests/journeys/test_journey_webhook_jobs_per_feature.py."""
-    monkeypatch.setattr("media_preview_generator.web.webhooks._previews_wanted", lambda path, pin: True)
+    ]

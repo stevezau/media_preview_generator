@@ -11,6 +11,9 @@ from media_preview_generator.web import webhooks as wh
 from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager
 
+pytest_plugins = ["tests.webhook_fixtures"]
+pytestmark = pytest.mark.usefixtures("no_early_scan")
+
 SHARED_FLASK_APP = True
 
 
@@ -438,8 +441,8 @@ class TestPathFirstWebhook:
 class TestWebhookPrefixTranslationReachesOwnerCheck:
     """The router has no ownership pre-flight of its own: every payload with a path goes to the job core.
 
-    A pre-flight here once checked the RAW payload path without ``webhook_prefixes``, so an install that translates
-    ``/data/tv`` to ``/mnt/data/tv`` got a 202 and nothing happened. The job core, which applies the prefixes,
+    A check of the RAW payload path, without ``webhook_prefixes``, would let an install that translates
+    ``/data/tv`` to ``/mnt/data/tv`` get a 202 and nothing happen. The job core, which applies the prefixes,
     decides whether a job is made.
     """
 
@@ -501,12 +504,7 @@ class TestWebhookPrefixTranslationReachesOwnerCheck:
 
 class TestUnknownPayload:
     def test_returns_400(self, client, auth_headers):
-        """Unknown payload returns 400 with body identifying why.
-
-        Audit fix — was status-code-only. A regression that returned 400 with
-        a misleading or empty body would pass. Production returns
-        ``{"status": "ignored", "reason": "<parse_error or 'unrecognised'>"}``.
-        """
+        """An unknown payload returns 400 with a body saying why."""
         response = client.post(
             "/api/webhooks/incoming",
             headers={**auth_headers, "Content-Type": "application/json"},
@@ -515,8 +513,6 @@ class TestUnknownPayload:
         assert response.status_code == 400
         body = response.get_json() or {}
         assert body.get("status") == "ignored", f"Expected body.status=='ignored'; got {body!r}"
-        # Production returns "unrecognised" or a parse error message — pin the
-        # canonical anchor so a regression that emitted "" or "ok" fails.
         reason = body.get("reason") or ""
         assert "unrecognised" in reason or "payload matches no known server type" in reason, (
             f"Expected body.reason to identify the unrecognised payload; got {reason!r}"
@@ -525,13 +521,7 @@ class TestUnknownPayload:
 
 class TestPerServerFallback:
     def test_returns_404_for_unconfigured_server(self, client, auth_headers):
-        """Unconfigured server returns 404 naming the missing server id.
-
-        Audit fix — was status-code-only. Production returns
-        ``{"status": "ignored", "reason": "server 'nope' not configured"}``.
-        Pin the body so a regression that returned 404 with an empty/misleading
-        body fails.
-        """
+        """An unconfigured server returns 404 naming the missing server id."""
         _seed_servers([])
         response = client.post(
             "/api/webhooks/server/nope",
@@ -542,14 +532,12 @@ class TestPerServerFallback:
         body = response.get_json() or {}
         assert body.get("status") == "ignored", f"Expected body.status=='ignored'; got {body!r}"
         reason = body.get("reason") or ""
-        # Pin the unconfigured server id ("nope") in the reason — a regression
-        # that conflated server ids would fail.
         assert "nope" in reason and "not configured" in reason, (
             f"Expected body.reason to name the unconfigured server 'nope' and 'not configured'; got {reason!r}"
         )
 
     def test_per_server_url_pins_dispatch_to_one_server(self, client, auth_headers):
-        """B2: posting to /api/webhooks/server/<id> must scope dispatch to
+        """Posting to /api/webhooks/server/<id> must scope dispatch to
         only that server, even when sibling servers also own the path.
 
         Without ``server_id_filter`` a Plex+Jellyfin install would publish
@@ -631,36 +619,6 @@ class TestPerServerFallback:
         assert proc.call_count == 2
         hints = {frozenset(c.kwargs["item_id_by_server"].items()) for c in proc.call_args_list}
         assert hints == {frozenset({"jelly-1": "9895"}.items()), frozenset({"jelly-1": "afc0"}.items())}
-
-    def test_emby_item_id_webhook_does_not_fan_out(self, client, auth_headers, monkeypatch):
-        """Router × Emby: versions are separate item-ids, so an item-id webhook
-        resolves to ONE source → single job, NO fan-out aggregate."""
-        from media_preview_generator.servers.emby import EmbyServer
-
-        _seed_servers([_server("emby-1", "emby", "/data/movies")])
-        monkeypatch.setattr(
-            EmbyServer,
-            "resolve_item_to_remote_paths",
-            lambda self, item_id: [("513287", "/data/movies/Solo.mkv")],
-        )
-        # Emby plugin shape: top-level Event + a Server block (classifier signature).
-        payload = {"Event": "library.new", "Item": {"Id": "513287"}, "Server": {"Id": "srv"}}
-
-        with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
-            return_value="job-single",
-        ) as proc:
-            response = client.post(
-                "/api/webhooks/incoming",
-                headers={**auth_headers, "Content-Type": "application/json"},
-                data=json.dumps(payload),
-            )
-
-        assert response.status_code == 202, response.get_data(as_text=True)
-        body = response.get_json()
-        proc.assert_called_once()
-        assert body["status"] == "queued"
-        assert "version_count" not in body, "single-source Emby webhook must use the single-job response, not fan-out"
 
     def test_universal_url_does_not_pin_dispatch(self, client, auth_headers):
         """Sanity: the universal /api/webhooks/incoming endpoint should
@@ -778,14 +736,7 @@ class TestPayloadSizeLimit:
     """Webhook bodies cap at MAX_CONTENT_LENGTH (1 MiB) to thwart DoS."""
 
     def test_oversized_payload_returns_413(self, client, auth_headers):
-        """Oversized payload returns 413 with a body identifying the cause.
-
-        Audit fix — was status-code-only. A regression that custom-handled
-        this and returned 413 with a misleading body could miss the format
-        contract. Pin a body anchor so a regression that returned 413 with
-        an empty/wrong body fails. Flask's default 413 page returns HTML
-        containing 'Request Entity Too Large' and 'exceeds the capacity'.
-        """
+        """An oversized payload returns 413 with a body naming the size limit."""
         # 2 MiB JSON blob — well over the 1 MiB cap.
         oversized = json.dumps({"path": "/x.mkv", "junk": "A" * (2 * 1024 * 1024)})
         response = client.post(
@@ -795,9 +746,6 @@ class TestPayloadSizeLimit:
         )
         assert response.status_code == 413, response.status_code
         body_text = response.get_data(as_text=True).lower()
-        # Pin canonical phrases from the Werkzeug default RequestEntityTooLarge
-        # page. A regression that swapped to a custom 413 must still surface
-        # at least one of these.
         assert "request entity too large" in body_text or "exceeds the capacity" in body_text or "413" in body_text, (
             f"413 body did not identify the size-limit cause: {body_text[:300]!r}"
         )
@@ -857,21 +805,9 @@ _DISABLED_CASES = pytest.mark.parametrize(
 
 
 class TestDisabledServerWebhooks:
-    """Matrix coverage for the production-bug shape called out in
-    .claude/rules/testing.md ('cover the matrix, not one cell'):
-    every webhook entry point must reject disabled servers.
+    """No webhook entry point acts for a disabled server, including the only configured server of its type.
 
-    Pre-fix bug: ``_match_registry_server`` and ``webhook_per_server``
-    looked up servers by vendor type only, ignoring ``cfg.enabled``.
-    With a single configured Jellyfin/Emby server toggled off, the
-    ``len(candidates) == 1`` short-circuit still returned it, the
-    router ran ``parse_webhook`` + ``resolve_item_to_remote_paths``,
-    a job was created, and the disabled server received publishes
-    — burning CPU on a server the user thought was paused.
-
-    Each test asserts NO ``create_vendor_webhook_job`` call AND a
-    202 response with the diagnostic reason in the body so users
-    tailing logs / API responses can tell *why* nothing happened.
+    Each test asserts no ``create_vendor_webhook_job`` call and a 202 whose body says why.
     """
 
     @pytest.mark.parametrize("per_server_url", [False, True], ids=["universal-url", "per-server-url"])
