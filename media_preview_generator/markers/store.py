@@ -103,6 +103,19 @@ _PER_FILE_ANSWER_TABLES = (
 _PAIR_TABLES = ("season_pair_runs", "season_end_pictures")
 
 
+def _meta(conn: sqlite3.Connection, key: str) -> str | None:
+    """The ``meta`` value stored under ``key``, None when there is none."""
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def _set_meta(conn: sqlite3.Connection, key: str, value: int) -> None:
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, str(value)),
+    )
+
+
 def _identity_failures_table(table: str) -> str:
     """The CREATE TABLE statement of one of the ``_IDENTITY_FAILURE_TABLES``.
 
@@ -731,7 +744,9 @@ class ShareRow:
     @property
     def identity_complete(self) -> bool:
         """Whether the row holds what an episode is sent with (a movie needs no episode id)."""
-        return self.kind != "episode" or (self.episode_tvdb is not None and self.episode_tvdb.isdigit())
+        if self.kind != "episode":
+            return True
+        return self.episode_tvdb is not None and self.episode_tvdb.isascii() and self.episode_tvdb.isdigit()
 
 
 @dataclass(frozen=True)
@@ -954,10 +969,7 @@ class MarkerStore:
             for stmt in _SCHEMA:
                 conn.execute(stmt)
             self._add_missing_columns(conn)
-            conn.execute(
-                "INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (str(current),),
-            )
+            _set_meta(conn, "schema_version", current)
 
     @staticmethod
     def _add_missing_columns(conn: sqlite3.Connection) -> None:
@@ -1030,8 +1042,8 @@ class MarkerStore:
         meta_exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
         if not meta_exists:
             return SCHEMA_VERSION
-        row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-        return int(row["value"]) if row else SCHEMA_VERSION
+        stored = _meta(conn, "schema_version")
+        return SCHEMA_VERSION if stored is None else int(stored)
 
     def _now(self) -> str:
         return self._clock().isoformat()
@@ -2387,20 +2399,17 @@ class MarkerStore:
         """
         if limit <= 0:
             return []
-        query = (
-            "SELECT p.file_id, f.canonical_path, f.size, f.mtime_ns, f.missing_since FROM fingerprints p "
-            "JOIN files f ON f.id = p.file_id WHERE p.file_id {} ? GROUP BY p.file_id ORDER BY p.file_id LIMIT ?"
-        )
         with self._reading(snapshot=True) as conn:
-            row = conn.execute("SELECT value FROM meta WHERE key=?", (_FINGERPRINT_CHECKED_UP_TO,)).fetchone()
-            after = int(row["value"]) if row else 0
-            batch = conn.execute(query.format(">"), (after, limit)).fetchall()
-            if len(batch) < limit:
-                batch += conn.execute(query.format("<="), (after, limit - len(batch))).fetchall()
+            batch = self._cursor_batch(
+                conn,
+                "EXISTS (SELECT 1 FROM fingerprints p WHERE p.file_id = files.id)",
+                _FINGERPRINT_CHECKED_UP_TO,
+                limit,
+            )
         marked_before = None if missing_for is None else self._clock() - missing_for
         return [
             FingerprintCheck(
-                r["file_id"],
+                r["id"],
                 r["canonical_path"],
                 r["size"],
                 r["mtime_ns"],
@@ -2429,10 +2438,7 @@ class MarkerStore:
         """
         dropped = 0
         with self._tx() as conn:
-            conn.execute(
-                "INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (_FINGERPRINT_CHECKED_UP_TO, str(checked_up_to)),
-            )
+            _set_meta(conn, _FINGERPRINT_CHECKED_UP_TO, checked_up_to)
             for check in gone:
                 unchanged = conn.execute(
                     "SELECT 1 FROM files WHERE id=? AND size=? AND mtime_ns=? AND canonical_path=?",
@@ -2442,7 +2448,7 @@ class MarkerStore:
                     continue
                 dropped += 1
                 conn.execute("DELETE FROM fingerprints WHERE file_id=?", (check.file_id,))
-                for table in ("season_pair_runs", "season_end_pictures"):
+                for table in _PAIR_TABLES:
                     conn.execute(f"DELETE FROM {table} WHERE file_a=? OR file_b=?", (check.file_id, check.file_id))
                 for table in ("member_probe_failures", "member_fingerprint_failures", "end_picture_failures"):
                     conn.execute(f"DELETE FROM {table} WHERE canonical_path=?", (check.canonical_path,))
@@ -2473,8 +2479,7 @@ class MarkerStore:
         if limit <= 0:
             return []
         query = f"SELECT * FROM files WHERE {where} AND id {{}} ? ORDER BY id LIMIT ?"  # noqa: S608 - fixed clauses
-        row = conn.execute("SELECT value FROM meta WHERE key=?", (cursor_key,)).fetchone()
-        after = int(row["value"]) if row else 0
+        after = int(_meta(conn, cursor_key) or 0)
         batch = conn.execute(query.format(">"), (after, limit)).fetchall()
         if len(batch) < limit:
             batch += conn.execute(query.format("<="), (after, limit - len(batch))).fetchall()
@@ -2490,11 +2495,7 @@ class MarkerStore:
         with self._tx() as conn:
             for key, value in ((_MISSING_CHECKED_UP_TO, missing_up_to), (_FILES_CHECKED_UP_TO, on_disk_up_to)):
                 if value is not None:
-                    conn.execute(
-                        "INSERT INTO meta(key, value) VALUES (?, ?) "
-                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                        (key, str(value)),
-                    )
+                    _set_meta(conn, key, value)
 
     def mark_missing(self, rec: FileRecord) -> bool:
         """Mark a file found gone from disk as missing, keeping everything stored about it.
@@ -2914,16 +2915,11 @@ class MarkerStore:
         None when it has no such row, or an episode row that holds no episode id (queued before it was kept).
         """
         with self._reading() as conn:
-            row = conn.execute(
-                "SELECT * FROM theintrodb_shares WHERE file_id=? AND status!=?"
-                " AND (kind!='episode' OR (episode_tvdb IS NOT NULL AND episode_tvdb!=''"
-                " AND episode_tvdb NOT GLOB '*[^0-9]*')) ORDER BY type LIMIT 1",
-                (file_id, SHARE_SENT),
-            ).fetchone()
-        if row is None:
-            return None
-        share = self._share_row(row)
-        if not share.identity_complete:
+            rows = conn.execute(
+                "SELECT * FROM theintrodb_shares WHERE file_id=? AND status!=? ORDER BY type", (file_id, SHARE_SENT)
+            ).fetchall()
+        share = next((s for s in map(self._share_row, rows) if s.identity_complete), None)
+        if share is None:
             return None
         return share.ids, share.episode_tvdb, share.mapping
 
