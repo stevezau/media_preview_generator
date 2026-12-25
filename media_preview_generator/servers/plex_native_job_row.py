@@ -208,8 +208,6 @@ def plex_native_job_row(
         "current": current,
         "recommended": f"Off in {', '.join(lib.name for lib in selected)}" if has_other and selected else "Never",
         "reason": reason,
-        "help_url": _WORKERS_URL if not workers_ready else None,
-        "help_label": "Configure CPU workers" if not workers_ready else None,
         "actions": actions,
         "fix_action": "disable",
         "fix_label": fix_label,
