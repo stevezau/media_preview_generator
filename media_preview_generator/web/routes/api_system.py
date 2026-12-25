@@ -439,12 +439,8 @@ def _probe_media_server_entry(entry: dict) -> dict:
             summary["server_id"] = result.server_id
         return summary
 
-    err = (getattr(result, "message", "") or "").lower()
-    if "401" in err or "403" in err or "unauth" in err or "forbid" in err:
-        summary["status"] = "unauthorised"
-    else:
-        summary["status"] = "unreachable"
-    if getattr(result, "message", ""):
+    summary["status"] = "unauthorised" if result.auth_rejected else "unreachable"
+    if result.message:
         summary["error"] = redact_secrets(result.message)
     return summary
 

@@ -21,7 +21,7 @@ from media_preview_generator.nodes.client import (
     NodeUnreachableError,
 )
 from media_preview_generator.web.routes import api_nodes
-from tests.markers.fakes import wait_for
+from tests.helpers.waiting import wait_for
 from tests.nodes.fake_answers import fake_answer
 from tests.sign_in import sign_in
 

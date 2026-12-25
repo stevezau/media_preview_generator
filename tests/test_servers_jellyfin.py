@@ -1,15 +1,15 @@
 """Tests for the Jellyfin server client.
 
 Covers the same MediaServer surface as the Emby tests but with Jellyfin's
-particularities (Quick Connect-derived auth shape, NotificationType
-webhook payload, ``/Items/{id}/Refresh`` instead of
-``/Library/Media/Updated``).
+particularities: Quick Connect-derived auth shape, NotificationType
+webhook payload, and a refresh that sends the plugin call plus
+``/Items/{id}/Refresh`` when the item id is known, or
+``/Library/Media/Updated`` when only the path is.
 """
 
 from __future__ import annotations
 
 import copy
-import json
 import os
 from unittest.mock import MagicMock, patch
 
@@ -25,6 +25,8 @@ from media_preview_generator.servers import (
     ServerType,
     WebhookEvent,
 )
+from media_preview_generator.servers._embyish_health import LibrarySettingsError
+from media_preview_generator.servers.base import ServerNoAnswerError
 from tests.helpers.skips import posix_not_root
 
 _DEFAULT_AUTH = {"method": "quick_connect", "access_token": "tok", "user_id": "u"}
@@ -323,6 +325,16 @@ class TestListItems:
         assert len(items) == 5
         params = req.call_args.kwargs.get("params", {})
         assert params.get("Limit") == _LIST_ITEMS_PAGE_SIZE
+
+    def test_a_first_page_that_cant_be_read_raises_once_its_attempts_are_used(self, jelly):
+        """A library that couldn't be listed must never look like an empty one."""
+        with (
+            patch.object(JellyfinServer, "_request", side_effect=RuntimeError("server down")) as req,
+            patch("media_preview_generator.servers._embyish.time.sleep") as mock_sleep,
+        ):
+            with pytest.raises(RuntimeError, match="server down"):
+                list(jelly.list_items("lib-1"))
+        assert req.call_count == mock_sleep.call_count + 1  # every attempt but the last backs off first
 
     def test_list_items_keeps_extended_timeout_on_retries(self, jelly):
         """A cold ``/Items`` query on a very large library outlasts the default request timeout, because Jellyfin
@@ -627,8 +639,8 @@ class TestResolveRemotePathToItemIdViaPlugin:
         slow-backoff retry queue picks the file up later.
         """
         with patch.object(JellyfinServer, "_request", side_effect=[transport_exc]) as req:
-            got = jelly._uncached_resolve_remote_path_to_item_id("/x.mkv")
-            assert got is None
+            with pytest.raises(ServerNoAnswerError):
+                jelly._uncached_resolve_remote_path_to_item_id("/x.mkv")
             # Exactly ONE _request — the plugin probe. Base resolver
             # MUST NOT fire (would be req.call_count >= 3).
             assert req.call_count == 1, (
@@ -1120,22 +1132,10 @@ class TestParseWebhook:
             "dispatcher will pay for an extra reverse-lookup roundtrip"
         )
 
-    def test_library_new_emby_template(self, jelly):
-        payload = {"Event": "library.new", "ItemId": "99"}
-        ev = jelly.parse_webhook(payload, headers={})
-        assert ev is not None
-        assert ev.item_id == "99"
-
     def test_irrelevant_events_return_none(self, jelly):
         for event in ["PlaybackStart", "PlaybackStop", "UserCreated"]:
             payload = {"NotificationType": event, "ItemId": "1"}
             assert jelly.parse_webhook(payload, headers={}) is None
-
-    def test_accepts_raw_bytes(self, jelly):
-        body = json.dumps({"NotificationType": "ItemAdded", "ItemId": "7"}).encode("utf-8")
-        ev = jelly.parse_webhook(body, headers={})
-        assert ev is not None
-        assert ev.item_id == "7"
 
 
 class TestSettingsHealth:
@@ -1251,9 +1251,12 @@ class TestSettingsHealth:
         critical_flags = {i.flag for i in tv_issues if i.severity == "critical"}
         assert critical_flags == {"EnableTrickplayImageExtraction", "SaveTrickplayWithMedia"}
 
-    def test_empty_on_request_failure(self, jelly):
-        with patch.object(JellyfinServer, "_request", side_effect=RuntimeError("offline")):
-            assert jelly.check_settings_health() == []
+    def test_a_failed_read_raises_and_is_not_a_clean_bill(self, jelly):
+        with (
+            patch.object(JellyfinServer, "_request", side_effect=RuntimeError("offline")),
+            pytest.raises(LibrarySettingsError, match="Couldn't read library settings: offline"),
+        ):
+            jelly.check_settings_health()
 
 
 class TestApplyRecommendedSettings:
@@ -2446,75 +2449,59 @@ class TestOffMediaReadiness:
 
 class TestPathMappedItemResolution:
     """Off-media trickplay REQUIRES the item id; on path-mapped Jellyfin the
-    dispatcher passes the LOCAL canonical path, so the resolver must translate
-    it to Jellyfin's own path space before the plugin's FindByPath."""
+    dispatcher passes the LOCAL canonical path, so the lookup must also ask the
+    plugin's FindByPath for the path in Jellyfin's own space."""
 
-    def test_resolver_translates_local_path_to_remote_for_plugin(self):
+    @staticmethod
+    def _lookup(mappings: list[dict], path: str, indexed: str, *, libraries: list[str]) -> tuple[str | None, list]:
+        """Look ``path`` up on a server that holds ``indexed``; returns the id and every path the plugin was asked."""
         cfg = _jelly_config()
-        cfg.path_mappings = [{"remote_prefix": "/jf-media", "local_prefix": "/mnt/media"}]
-        jelly = JellyfinServer(cfg)
+        cfg.path_mappings = mappings
+        cfg.libraries = [Library(id="l", name="Films", remote_paths=tuple(libraries), enabled=True)]
+        queried: list[str] = []
 
-        seen = {}
-
-        def fake_request(method, path, **kwargs):
-            seen["path_param"] = (kwargs.get("params") or {}).get("path")
-            return MagicMock(status_code=200, json=MagicMock(return_value={"itemId": "abc123"}))
-
-        with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            item_id = jelly._uncached_resolve_remote_path_to_item_id("/mnt/media/Movies/Foo/Foo.mkv")
-
-        assert item_id == "abc123"
-        # The plugin must be queried with the path JELLYFIN indexed, not the local mount.
-        assert seen["path_param"] == "/jf-media/Movies/Foo/Foo.mkv"
-
-    def test_resolver_passes_through_when_mappings_present_but_none_match(self):
-        # Mappings configured but the path is under none of them → verbatim.
-        cfg = _jelly_config()
-        cfg.path_mappings = [{"remote_prefix": "/jf-media", "local_prefix": "/mnt/media"}]
-        jelly = JellyfinServer(cfg)
-        seen = {}
-
-        def fake_request(method, path, **kwargs):
-            seen["path_param"] = (kwargs.get("params") or {}).get("path")
-            return MagicMock(status_code=200, json=MagicMock(return_value={"itemId": "q"}))
-
-        with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            jelly._uncached_resolve_remote_path_to_item_id("/other/place/Foo.mkv")
-        assert seen["path_param"] == "/other/place/Foo.mkv"
-
-    def test_resolver_tries_every_candidate_not_just_first(self):
-        """Overlapping mounts yield multiple server-side candidates; the resolver
-        must try each (a regression of taking only [0] would miss the indexed one)."""
-        cfg = _jelly_config()
-        # Both local_prefixes match /mnt/X → two candidates: /jf-a/... then /jf-b/...
-        cfg.path_mappings = [
-            {"remote_prefix": "/jf-a", "local_prefix": "/mnt"},
-            {"remote_prefix": "/jf-b", "local_prefix": "/mnt"},
-        ]
-        jelly = JellyfinServer(cfg)
-        queried = []
-
-        def fake_request(method, path, **kwargs):
-            p = (kwargs.get("params") or {}).get("path")
-            queried.append(p)
-            # First candidate isn't indexed (404); second resolves.
-            if p == "/jf-b/Movies/Foo.mkv":
+        def request(_method: str, url: str, **kwargs: object) -> MagicMock:
+            asked = (kwargs.get("params") or {}).get("path")
+            assert url == "/MediaPreviewBridge/ResolvePath", url
+            queried.append(asked)
+            if asked == indexed:
                 return MagicMock(status_code=200, json=MagicMock(return_value={"itemId": "found"}))
-            return MagicMock(status_code=404, json=MagicMock(return_value={}))
+            return MagicMock(status_code=404, json=MagicMock(return_value={"error": "no item at this path"}))
 
-        # The 404 candidate falls through to the base resolver; stub it to None
-        # so the loop cleanly advances to the next candidate.
-        with (
-            patch.object(JellyfinServer, "_request", side_effect=fake_request),
-            patch(
-                "media_preview_generator.servers._embyish.EmbyApiClient._uncached_resolve_remote_path_to_item_id",
-                return_value=None,
-            ),
-        ):
-            item_id = jelly._uncached_resolve_remote_path_to_item_id("/mnt/Movies/Foo.mkv")
+        jelly = JellyfinServer(cfg)
+        with patch.object(JellyfinServer, "_request", side_effect=request):
+            return jelly.resolve_remote_path_to_item_id(path), queried
+
+    def test_the_path_jellyfin_indexed_is_asked_for_a_local_path(self):
+        mappings = [{"remote_prefix": "/jf-media", "local_prefix": "/mnt/media"}]
+
+        item_id, queried = self._lookup(
+            mappings, "/mnt/media/Movies/Foo.mkv", "/jf-media/Movies/Foo.mkv", libraries=["/jf-media/Movies"]
+        )
 
         assert item_id == "found"
-        assert queried == ["/jf-a/Movies/Foo.mkv", "/jf-b/Movies/Foo.mkv"]
+        assert queried == ["/jf-media/Movies/Foo.mkv"]
+
+    def test_a_file_jellyfin_does_not_have_yet_is_asked_for_once_per_path(self):
+        mappings = [{"remote_prefix": "/data/media", "local_prefix": "/data"}]
+
+        item_id, queried = self._lookup(mappings, "/data/movies/x.mkv", "not indexed", libraries=["/data/media"])
+
+        assert item_id is None
+        assert queried == ["/data/media/movies/x.mkv", "/data/movies/x.mkv"]
+
+    def test_chained_mappings_never_reach_another_files_path(self):
+        mappings = [
+            {"remote_prefix": "/media", "local_prefix": "/data"},
+            {"remote_prefix": "/mnt", "local_prefix": "/media"},
+        ]
+
+        item_id, queried = self._lookup(
+            mappings, "/data/movies/x.mkv", "/mnt/movies/x.mkv", libraries=["/media/movies", "/mnt/movies"]
+        )
+
+        assert item_id is None
+        assert "/mnt/movies/x.mkv" not in queried
 
 
 @pytest.mark.parametrize(

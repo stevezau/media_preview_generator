@@ -10,9 +10,10 @@ import urllib3
 from flask import Response, jsonify, request
 from loguru import logger
 
+from ...markers.external_ids import EPISODE_CODE_RE
 from ...output.plex_bundle import PlexBundleAdapter, is_bundle_hash
 from ...servers import ServerConfig, ServerRegistry, ServerType
-from ...utils import VIDEO_EXTENSIONS
+from ...utils import VIDEO_EXTENSIONS, redact_secrets
 from ..auth import api_token_required
 from . import api
 from ._helpers import PLEX_NOT_CONFIGURED, SERVER_CLIENT_FAILED, SERVER_NOT_FOUND, limiter
@@ -20,7 +21,8 @@ from ._paths import path_under_roots, server_library_roots
 
 _MAX_SEARCH_RESULTS = 15
 
-_SEASON_EP_RE = re.compile(r"\bS(\d{1,2})(?:E(\d{1,3}))?\b", re.IGNORECASE)
+# A season typed on its own ("S02"); an episode code is external_ids.EPISODE_CODE_RE.
+_BARE_SEASON_RE = re.compile(r"\bS(\d{1,4})\b", re.IGNORECASE)
 
 
 def _rejection_error(user_path: str) -> str:
@@ -103,12 +105,12 @@ def _parse_season_episode(query: str) -> tuple[str, int | None, int | None]:
         Tuple of (base_query, season, episode).  When no pattern is found
         returns ``(query, None, None)``.
     """
-    match = _SEASON_EP_RE.search(query)
+    match = EPISODE_CODE_RE.search(query) or _BARE_SEASON_RE.search(query)
     if not match:
         return query, None, None
     base = query[: match.start()].strip()
     season = int(match.group(1))
-    episode = int(match.group(2)) if match.group(2) else None
+    episode = int(match.group(2)) if match.re is EPISODE_CODE_RE else None
     return base or query, season, episode
 
 
@@ -698,7 +700,7 @@ def bif_servers_search(server_id: str):
             type(exc).__name__,
             exc,
         )
-        return jsonify({"error": f"search failed: {exc}", "results": []}), 502
+        return jsonify({"error": f"search failed: {redact_secrets(str(exc))}", "results": []}), 502
 
     return jsonify(
         {
@@ -737,7 +739,7 @@ def _resolve_previews_for_item(item, server_cfg, server=None) -> list[dict]:
     # the actual SxxEyy/SxxEyyy pattern rather than "any S and E in the
     # title", which previously misclassified e.g. "Star Wars Episode IV"
     # as an episode.
-    looks_like_episode = bool(_SEASON_EP_RE.search(item.title or ""))
+    looks_like_episode = bool(EPISODE_CODE_RE.search(item.title or ""))
     base = {
         "title": item.title,
         "type": "episode" if looks_like_episode else "movie",

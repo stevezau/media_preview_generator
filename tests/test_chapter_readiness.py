@@ -76,6 +76,14 @@ def test_refused_writer_is_actionable_without_enabling_intro_credits():
     assert registration["actions"] == {}
 
 
+def test_a_failed_probe_logs_why(loguru_caplog):
+    failure = RuntimeError("no such table: tags")
+    with patch("media_preview_generator.servers.plex_chapters.chapter_capability", side_effect=failure):
+        chapter_readiness_section(MagicMock(), _config({"chapter_thumbnails": True}), {})
+
+    assert "no such table: tags" in loguru_caplog.text
+
+
 def test_unavailable_writer_probe_is_not_healthy():
     with patch("media_preview_generator.servers.plex_chapters.chapter_capability", side_effect=RuntimeError("offline")):
         section = chapter_readiness_section(MagicMock(), _config({"chapter_thumbnails": True}), {})

@@ -68,12 +68,8 @@ class TestConstruction:
         """N parallel workers cold-hitting ``connect`` MUST establish
         exactly ONE underlying ``plexapi.PlexServer`` — task #50.
 
-        Pre-fix the lazy ``if self._plex is None: self._plex = …``
-        guard had no lock, so 4 workers seeing ``None`` simultaneously
-        all opened a fresh connection (each with a TLS handshake) and
-        N-1 immediately leaked to GC. Visible on the live container
-        as N "Connecting to Plex…" log lines firing within
-        milliseconds of each other on multi-file webhook batches.
+        Without a lock around the lazy ``if self._plex is None`` guard, workers seeing ``None`` together would each
+        open a connection, TLS handshake included, and all but one would be dropped.
 
         Pin: across 16 concurrent ``connect`` calls, the underlying
         ``plex_client.plex_server`` builder runs exactly once.
@@ -83,7 +79,7 @@ class TestConstruction:
         wrapper = PlexServer(mock_config)
         sentinel = object()
         call_count = {"n": 0}
-        # Block until every thread has reached _connect, so the test
+        # Block until every thread has reached connect, so the test
         # actually exercises the race window. Without the barrier the
         # threads serialize naturally and the lock is never contended.
         ready = threading.Event()
@@ -191,6 +187,7 @@ class TestTestConnection:
         assert get.call_count == 1, "401 path must have hit the network"
         assert re.search(r"\b401\b", result.message), f"expected '401' as a standalone token in {result.message!r}"
         assert "rejected" in result.message.lower(), f"401 must say the token was rejected, got {result.message!r}"
+        assert result.auth_rejected is True
 
     def test_ssl_error_returns_specific_message(self, plex_wrapper):
         with patch("media_preview_generator.servers.plex.requests.get") as get:
@@ -226,6 +223,7 @@ class TestListLibraries:
         section_tv.title = "TV Shows"
         section_tv.locations = ["/media/tv"]
         section_tv.METADATA_TYPE = "episode"
+        section_tv.agent = "com.example.agents.sportarr"
 
         plex = MagicMock()
         plex.library.sections.return_value = [section_movies, section_tv]
@@ -235,6 +233,7 @@ class TestListLibraries:
 
         assert len(libs) == 2
         by_name = {lib.name: lib for lib in libs}
+        assert by_name["TV Shows"].agent == "com.example.agents.sportarr"
         assert by_name["Movies"].enabled is True
         assert by_name["TV Shows"].enabled is False
         assert by_name["Movies"].remote_paths == ("/media/movies",)
@@ -289,11 +288,8 @@ class TestListLibraries:
         ``ServerConfig.libraries`` must be respected, even when ALL libraries
         are unticked.
 
-        Regression: previously the synthesised ``plex_library_ids`` list was
-        the only signal — empty meant "no filter, enable everything", so
-        unticking the user's only library silently re-enabled it. The
-        Plex-pinned scan would then walk every library the user thought
-        they had disabled.
+        The synthesised ``plex_library_ids`` list alone can't say this: empty means "no filter, enable everything",
+        so a Plex-pinned scan would walk every library the user had unticked.
         """
         from media_preview_generator.servers.base import Library as LibCfg
         from media_preview_generator.servers.base import ServerConfig, ServerType
@@ -368,9 +364,7 @@ class TestListLibraries:
     def test_all_libraries_unticked_means_all_disabled(self, mock_config):
         """If every per-library tick is False, no library is enabled — full stop.
 
-        Sister-regression to the explicit-disabled test: this one ensures the
-        all-unticked case doesn't fall through to the legacy "no filter →
-        all enabled" branch.
+        The all-unticked case must not fall through to the legacy "no filter means all enabled" branch.
         """
         from media_preview_generator.servers.base import Library as LibCfg
         from media_preview_generator.servers.base import ServerConfig, ServerType
@@ -440,9 +434,8 @@ class TestListItems:
         assert items[0].title == "Test Movie"
         assert items[0].library_id == "1"
         assert items[0].remote_path.endswith(".mkv")
-        # Regression: id must be the bare ratingKey, not the full
-        # "/library/metadata/<id>" URL — passing the URL doubles the
-        # prefix in PlexBundleAdapter and reports skipped_not_indexed.
+        # The bare ratingKey, not "/library/metadata/<id>": the URL form doubles the prefix in PlexBundleAdapter
+        # and the file reads as not indexed.
         assert items[0].id == "54321"
 
     @pytest.mark.parametrize(
@@ -583,8 +576,7 @@ class TestListItems:
 
     def test_yields_one_item_per_version_for_multi_version_movie(self, mock_config):
         """#268: a movie with multiple versions (multiple files) must yield ONE
-        MediaItem per version so each version gets its own BIF — regression from
-        the #225 rewrite which collapsed to ``locations[0]`` (first version only)."""
+        MediaItem per version so each version gets its own BIF, not only ``locations[0]``."""
         wrapper = PlexServer(mock_config)
 
         def _media(hash_, file_):
@@ -690,7 +682,7 @@ class TestResolveItemToRemotePath:
     def test_resolve_paths_returns_one_entry_per_version(self, plex_wrapper):
         """resolve_item_to_remote_paths must yield EVERY version's file (one per
         MediaPart) so a native webhook fans out to all versions, each tagged
-        with the bare ratingKey — the per-item analog of the #268 scan fix."""
+        with the bare ratingKey, as a scan does (#268)."""
 
         def _part(f):
             p = MagicMock()
@@ -722,12 +714,8 @@ class TestResolveOnePath:
     class wrapper for each candidate produced by
     ``expand_path_mapping_candidates``).
 
-    Pins the fast ``file=<basename>`` filter path. The legacy
-    ``section.all()`` walk this replaced burned 30-90s on a large
-    library because it streamed every item's metadata client-side
-    before filtering. A regression to that walk is a perf cliff
-    invisible to the test suite without this pin — the function still
-    returns the right id, just very slowly.
+    Pins the ``file=<basename>`` filter. A ``section.all()`` walk would return the right id too, but it streams
+    every item's metadata before filtering, 30-90 seconds on a large library.
     """
 
     def _section(self, *, key: str = "1", title: str = "Movies", metadata_type: str = "movie"):
@@ -753,10 +741,8 @@ class TestResolveOnePath:
         (Plex's indexed Path equality lookup, scoped to a media type)
         and must NOT call ``section.all()`` (the slow client-side
         walk). The ``type=`` parameter is REQUIRED — omitting it
-        makes Plex return HTTP 500 silently, killing the resolver
-        on every webhook (live regression: every Plex publish was
-        SKIPPED_NOT_IN_LIBRARY and the retry queue spun until max
-        attempts).
+        makes Plex return HTTP 500, so every webhook publish would be
+        skipped as not in the library and retried until the last attempt.
         """
         section = self._section(key="1", metadata_type="movie")
         plex = MagicMock()
@@ -767,7 +753,7 @@ class TestResolveOnePath:
         result = plex_wrapper._resolve_one_path("/media/movies/Foo.mkv")
 
         assert result == "100"
-        # Slow path must not fire — section.all() is the regression we're guarding.
+        # The slow walk must not run.
         section.all.assert_not_called()
         # Fast path must use the URL-encoded file= filter against this section.
         plex.fetchItems.assert_called_once()
@@ -876,13 +862,9 @@ class TestResolveOnePath:
         the user has disabled, the resolver must NOT walk the disabled
         sections.
 
-        Regression scenario: a user disables their 4K library (uses
-        their HD library only). A movie with the same basename exists
-        in BOTH libraries. Pre-fix the resolver walks both and may
-        return the disabled library's ratingKey first → downstream
-        ``server_owns_path`` (via ``apply_path_mappings`` against
-        enabled libraries only) drops the publisher → silent
-        no-publish on the movie the user actually wanted.
+        A movie with the same basename in an enabled HD library and a disabled 4K one: the disabled library's
+        ratingKey would make ``server_owns_path`` (enabled libraries only) drop the publisher, so nothing is
+        published for the movie the user wanted.
         """
         section_enabled = self._section(key="1", title="Movies HD", metadata_type="movie")
         section_disabled = self._section(key="2", title="Movies 4K", metadata_type="movie")
@@ -983,20 +965,11 @@ class TestResolveScopedToLibraries:
 class TestGetBundleMetadata:
     """get_bundle_metadata is the canary's path to Plex's bundle hash.
 
-    Critical regression test: the f-string used to build /tree's URL must
-    NEVER double-prefix /library/metadata/. The bug we shipped silently
-    in production (and only caught after 3 days of users reporting
-    "skipped_not_indexed" on every Sonarr/Radarr → Plex webhook):
+    The /tree URL must never double-prefix ``/library/metadata/``. A caller that passes the full path
+    (``/library/metadata/557676``) would otherwise ask for ``/library/metadata//library/metadata/557676/tree``,
+    whose 404 reads as "no MediaPart with bundle hash yet" and skips the file as not indexed.
 
-        item_id="/library/metadata/557676"        # caller passed full path
-        f"/library/metadata/{item_id}/tree"        # naive f-string
-        → "/library/metadata//library/metadata/557676/tree"
-        → 404 silently swallowed, reported as "no MediaPart with bundle hash yet"
-
-    These tests assert the URL passed to plex.query() is exactly correct
-    for both the bare-ratingKey input ("557676") AND the URL-form input
-    ("/library/metadata/557676") that webhook resolution accidentally fed
-    in for months.
+    So both input shapes, the bare ratingKey and the URL form, are asserted to give the exact same URL.
     """
 
     def _xml_with_part(self, hash_value: str, file_path: str):
@@ -1021,10 +994,7 @@ class TestGetBundleMetadata:
         assert result == [("abc123", "/data/foo.mkv")]
 
     def test_full_path_form_does_not_double_the_prefix(self, plex_wrapper):
-        """The bug: webhook resolution used to pass /library/metadata/<id>
-        as the item_id. Without normalisation the URL became
-        /library/metadata//library/metadata/<id>/tree → 404. This test
-        proves both input shapes produce the SAME, single-prefix URL."""
+        """``/library/metadata/<id>`` as the item id gives the same single-prefix /tree URL as the bare ratingKey."""
         plex = MagicMock()
         plex.query.return_value = self._xml_with_part("abc123", "/data/foo.mkv")
         plex_wrapper._plex = plex
@@ -1119,18 +1089,13 @@ class TestTriggerRefresh:
     def test_swallows_exceptions(self, plex_wrapper):
         """Trigger MUST attempt the scan call AND swallow exceptions.
 
-        Originally this test only asserted "didn't raise" — a regression
-        that early-returned before calling ``trigger_plex_partial_scan``
-        would silently no-op and the user's library would never get
-        rescanned. Audit fix: also assert the call WAS attempted.
+        "Didn't raise" alone would also pass an early return before ``trigger_plex_partial_scan``, and the library
+        would never be rescanned.
         """
         with patch("media_preview_generator.plex_client.trigger_plex_partial_scan") as scan:
             scan.side_effect = RuntimeError("network is down")
             plex_wrapper.trigger_refresh(item_id=None, remote_path="/m/foo.mkv")
-            assert scan.call_count >= 1, (
-                "trigger_refresh must attempt trigger_plex_partial_scan even when it "
-                "raises — early-return regression would silently no-op the rescan"
-            )
+            assert scan.call_count >= 1, "trigger_refresh must attempt trigger_plex_partial_scan even when it raises"
 
 
 class TestParseWebhook:
@@ -1175,7 +1140,7 @@ class TestPlexSettingsHealth:
     def test_reports_each_misset_pref_as_server_wide(self, plex_wrapper):
         with patch("media_preview_generator.servers.plex.requests.get") as get:
             get.return_value = _prefs_response(
-                FSEventLibraryUpdatesEnabled=False,  # recommended (was critical pre-#237)
+                FSEventLibraryUpdatesEnabled=False,  # recommended
                 FSEventLibraryPartialScanEnabled=False,  # recommended
                 ScheduledLibraryUpdatesEnabled=False,  # recommended
             )
@@ -1183,10 +1148,8 @@ class TestPlexSettingsHealth:
         assert len(issues) == 3
         # Server-wide prefs use library_id=None so the UI groups them apart.
         assert all(i.library_id is None and i.library_name == "" for i in issues)
-        # Issue #237: all three FSEvent prefs are now "recommended". The
-        # auto-scan toggle (FSEventLibraryUpdatesEnabled) used to be
-        # "critical" but legitimate workflows (autopulse, Tdarr) drive
-        # scans externally — gating overall_ok on it was wrong.
+        # All three are only "recommended": autopulse or Tdarr setups drive scans themselves (#237), so an off
+        # auto-scan switch must not fail overall_ok.
         assert all(i.severity == "recommended" for i in issues)
         assert {i.flag for i in issues} == {
             "FSEventLibraryUpdatesEnabled",
@@ -1421,13 +1384,10 @@ class TestPlexVendorExtractionStatus:
                 plex_wrapper.get_vendor_extraction_status()
 
     def test_skips_non_video_library_types(self, plex_wrapper):
-        """Issue #237: music (``artist``) and photo (``photo``) sections
-        must NOT appear in the vendor-extraction audit. They have no
-        ``enableBIFGeneration`` toggle in Plex's UI — emitting a row that
-        tells the user to disable it produced a confusing "Change in
-        Plex UI" instruction for a toggle that doesn't exist.
+        """Music (``artist``) and photo (``photo``) sections are left out of the vendor-extraction audit (#237).
 
-        Filter mirrors ``api_libraries.py:108`` (same field, same set).
+        They have no ``enableBIFGeneration`` toggle in Plex's UI, so a row would tell the user to change a setting
+        that doesn't exist.
         ``settings()`` is asserted NOT to be called on the non-video
         sections — proves the filter runs before the (potentially slow)
         per-library HTTP probe.
@@ -1463,8 +1423,7 @@ class TestPlexVendorExtractionStatus:
         targets non-video libraries because ``get_vendor_extraction_status``
         filters them out, but external API callers (Tdarr / curl /
         bookmarklet) can still hit the write endpoint with no
-        library_ids — defend here too. Same defensive pattern applied
-        to Emby/Jellyfin write-sites for issue #237.
+        library_ids, so the write skips them too, as the Emby and Jellyfin writes do.
         """
         movies = self._make_section(key=1, title="Movies", bif_on=True, type="movie")
         music = self._make_section(key=3, title="Music", bif_on=True, type="artist")
@@ -1646,11 +1605,8 @@ class TestPlexPreviewsReadiness:
         assert loudness.call_args.args[2]["LoudnessAnalysisBehavior"] == "scheduled"
 
     def test_plex_config_folder_probe_never_writes(self, plex_wrapper, tmp_path):
-        """CRITICAL: the plex_config_folder readiness probe MUST be
-        read-only. Writing into the user's Plex bundles folder is a
-        catastrophic side-effect we don't want. Regressions here
-        would quietly start creating temp files under the user's
-        Media/localhost/ tree."""
+        """The plex_config_folder readiness probe writes nothing: it must never leave files in the user's
+        ``Media/localhost`` tree."""
         plex_wrapper._config.plex_config_folder = str(tmp_path)
 
         # Patch every filesystem WRITE primitive to error — if the
@@ -1732,8 +1688,7 @@ class TestPlexPreviewsReadiness:
         pref is mis-set, the row's `actions.enable.args` must carry
         `{flag, value: True}` — no library_ids (server-wide).
 
-        Regression would be: row emits no actions at all, or emits a
-        library_ids key (Plex prefs are server-wide, not per-library)."""
+        Plex prefs are server-wide, so the action names no library."""
         plex_wrapper._config.plex_config_folder = str(tmp_path)
 
         # FSEventLibraryUpdatesEnabled mis-set: should surface as a row with an enable action.
@@ -1741,9 +1696,7 @@ class TestPlexPreviewsReadiness:
 
         library_section = next(s for s in payload["sections"] if s["id"] == "library_settings")
         assert library_section["ok"] is False
-        # Issue #237: FSEvent prefs are all "recommended" now — the
-        # section's severity is "recommended" when any of them fails,
-        # never "critical". No FSEvent pref gates overall_ok.
+        # Every FSEvent pref is only "recommended", so a failing one never gates overall_ok (#237).
         assert library_section["severity"] == "recommended"
 
         bad_row = next(c for c in library_section["checks"] if c["meta"].get("flag") == "FSEventLibraryUpdatesEnabled")
@@ -1759,17 +1712,11 @@ class TestPlexPreviewsReadiness:
         assert payload["overall_ok"] is True
 
     def test_vendor_extraction_emits_per_library_rows_when_some_extracting(self, plex_wrapper, tmp_path):
-        """The vendor_extraction section now emits one actionable row per
-        library instead of one aggregate info row.
+        """The vendor_extraction section has one actionable row per library.
 
-        Pre-fix: a single info-severity "stopped on N/M" row hid which
-        libraries still had Plex's BIF generation on. Users couldn't tell
-        if the offender was Movies or 4K Movies, and the disable button
-        was server-wide (all-or-nothing).
-
-        Post-fix: each library gets its own row with current=True/False,
-        severity=recommended, and a per-library disable action carrying
-        ``library_ids: [section_key]``.
+        One aggregate "stopped on N/M" row would not say which libraries still have Plex's BIF generation on, and
+        its button could only switch all of them. Each row carries its current value, "recommended" severity and
+        a disable action for ``library_ids: [section_key]``.
         """
         plex_wrapper._config.plex_config_folder = str(tmp_path)
 
@@ -1807,9 +1754,7 @@ class TestPlexPreviewsReadiness:
         # strings like "stopped on 1/2".
         assert movies["current"] is True
         assert movies["recommended"] is False
-        # Per-library scope on both actions — server-wide here would
-        # silently mass-toggle siblings, which is exactly the bug the
-        # promotion is meant to fix.
+        # Both actions name one library: a server-wide action would switch the other libraries too.
         assert movies["actions"]["disable"]["args"] == {"scan_extraction": False, "library_ids": ["1"]}
         assert movies["actions"]["enable"]["args"] == {"scan_extraction": True, "library_ids": ["1"]}
 

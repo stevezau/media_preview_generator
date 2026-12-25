@@ -550,8 +550,8 @@ def test_a_file_already_in_plex_triggers_no_scan(ctx, media):
 
 
 def test_a_scan_request_that_does_not_take_leaves_the_file_waiting_and_is_logged_as_a_request(ctx, tmp_path):
-    """``trigger_refresh`` logs per-path failures itself and never raises, so the job log can only say it asked."""
-    ctx.registry.get.return_value.trigger_refresh.return_value = None
+    """The request went out, but Plex may never act on it: the job log says it was requested, nothing more."""
+    ctx.registry.get.return_value.trigger_refresh.return_value = True
     new = tmp_path / "media" / "New.mkv"
     new.write_bytes(b"x")
     with patch.object(audio_kind, "write_line") as write_line:
@@ -560,6 +560,15 @@ def test_a_scan_request_that_does_not_take_leaves_the_file_waiting_and_is_logged
     ctx.registry.get.return_value.trigger_refresh.assert_called_once_with(item_id=None, remote_path=str(new))
     assert "requested a scan of its folder from" in str(write_line.call_args)
     assert "asked" not in str(write_line.call_args)
+
+
+def test_no_scan_request_is_logged_when_plex_could_not_be_asked(ctx, tmp_path):
+    ctx.registry.get.return_value.trigger_refresh.return_value = False
+    new = tmp_path / "media" / "New.mkv"
+    new.write_bytes(b"x")
+    with patch.object(audio_kind, "write_line") as write_line:
+        assert job.check_item(_item(str(new)), ctx=ctx).outcome_key == job.NOT_IN_LIBRARY
+    assert "requested a scan" not in str(write_line.call_args_list)
 
 
 def test_an_item_that_cant_be_marked_fails_the_file(ctx, db, media):  # noqa: F811

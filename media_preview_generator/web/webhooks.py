@@ -23,6 +23,7 @@ from loguru import logger
 
 from ..config.limits import SETTING_INT_RANGES
 from ..join_delay import MAX_JOIN_WAIT_S, joined_start_in_s, max_join_wait_s
+from ..markers.external_ids import EPISODE_CODE_RE
 from ..processing.retry_queue import retry_policy
 from ..shutdown import is_shutting_down
 from ..utils import get_config_dir, normalise_server_path
@@ -388,15 +389,9 @@ def _url_server_labels() -> ServerLabels:
 def _webhook_servers(path: str, pin: str | None) -> tuple[list, list[str]]:
     """The servers a webhook's file counts on (only the pinned one, when pinned) and the file's local path forms."""
     from ..servers.ownership import webhook_path_candidates
-    from ..servers.registry import server_config_from_dict
+    from ..servers.registry import saved_server_configs
 
-    configs = []
-    for entry in get_settings_manager().get("media_servers") or []:
-        if isinstance(entry, dict):
-            try:
-                configs.append(server_config_from_dict(entry))
-            except Exception:
-                continue
+    configs = saved_server_configs(get_settings_manager().get("media_servers"))
     servers = [cfg for cfg in configs if cfg.id == pin] if pin else configs
     return servers, webhook_path_candidates(path, configs)
 
@@ -942,7 +937,6 @@ def _remember_queued_import_files(source: str, server_id: str | None, event: Arr
                 _remember_import_file_event(source, server_id, event.download_id, path)
 
 
-_EP_CODE_RE = re.compile(r"\b[Ss](\d{1,3})[Ee](\d{1,3})\b")
 _YEAR_RE = re.compile(r"\((19|20)\d{2}\)")
 
 
@@ -961,7 +955,7 @@ def _clean_title_from_basename(basename: str) -> str:
     if not basename:
         return basename
     stem = basename.rsplit(".", 1)[0] if "." in basename else basename
-    ep_match = _EP_CODE_RE.search(stem)
+    ep_match = EPISODE_CODE_RE.search(stem)
     if ep_match:
         # Drop "(YEAR)" before the SxxEyy, then take everything before
         # the SxxEyy as the show name. " - " separator is the common
@@ -1503,11 +1497,11 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str, *more
                     if server is None:
                         continue
                     try:
-                        server.trigger_refresh(item_id=None, remote_path=canonical_path)
-                        job_manager.add_log(
-                            job_id,
-                            f"INFO - Early library refresh sent to {server.name} for {canonical_path}",
-                        )
+                        if server.trigger_refresh(item_id=None, remote_path=canonical_path):
+                            line = f"INFO - Early library refresh sent to {server.name} for {canonical_path}"
+                        else:
+                            line = f"INFO - {server.name} couldn't be asked to scan {canonical_path} ahead of the job"
+                        job_manager.add_log(job_id, line)
                     except Exception as exc:
                         job_manager.add_log(
                             job_id,

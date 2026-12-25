@@ -538,6 +538,12 @@ class TestParseSeasonEpisode:
         assert season == 1
         assert ep == 3
 
+    @pytest.mark.parametrize(("query", "season", "episode"), [("Show S2024E13", 2024, 13), ("Show S2024", 2024, None)])
+    def test_year_numbered_season(self, query, season, episode):
+        from media_preview_generator.web.routes.api_bif import _parse_season_episode
+
+        assert _parse_season_episode(query) == ("Show", season, episode)
+
     def test_pattern_only_returns_original_query(self):
         from media_preview_generator.web.routes.api_bif import _parse_season_episode
 
@@ -583,12 +589,14 @@ class TestBifSearchEndpoint:
     def test_short_query_rejected(self, client):
         resp = client.get("/api/bif/search?q=a", headers=_api_headers())
         assert resp.status_code == 400
+        assert "2 characters" in resp.get_json()["error"]
 
     def test_no_plex_configured(self, client):
         """Search fails gracefully when Plex is not configured."""
         resp = client.get("/api/bif/search?q=test+movie", headers=_api_headers())
         assert resp.status_code == 400
         assert "Plex isn't set up yet" in resp.get_json().get("error", "")
+        assert resp.get_json()["results"] == []
 
 
 class TestMultiServerBifSearch:
@@ -1332,6 +1340,14 @@ class TestJellyfinOffMediaViewer:
         [row] = resp.get_json()["results"]
         assert row["preview_path"] == str(sheet_dir)
         assert row["preview_exists"] is True
+
+    def test_a_year_numbered_episode_is_labelled_an_episode(self):
+        from media_preview_generator.servers.base import MediaItem
+        from media_preview_generator.web.routes.api_bif import _resolve_previews_for_item
+
+        item = MediaItem(id="x", library_id="lib", title="Show S2024E13", remote_path="/media/Show.mkv")
+        rows = _resolve_previews_for_item(item, self._cfg({"width": 320}))
+        assert rows[0]["type"] == "episode"
 
     def test_resolve_previews_media_adjacent_unchanged(self, tmp_path):
         from media_preview_generator.servers.base import MediaItem

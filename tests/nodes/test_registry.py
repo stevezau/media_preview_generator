@@ -27,7 +27,8 @@ from media_preview_generator.nodes.client import (
 )
 from media_preview_generator.nodes.protocol import ROLE_PLEX_DB, ROLE_WORKER
 from media_preview_generator.web.notifications import NODE_CARD_KINDS
-from tests.markers.fakes import SettableClock, wait_for
+from tests.helpers.waiting import wait_for
+from tests.markers.fakes import SettableClock
 
 from .node_http import direct_session, serve_app, stub_node_host
 
@@ -1365,7 +1366,8 @@ class TestRequestedChecks:
 
         release.set()
         assert wait_for(lambda: not h.registry.view("n1").checking)
-        assert not wait_for(lambda: client.info_calls > 1, timeout=0.3)
+        time.sleep(0.3)  # long enough for a second attempt to have started
+        assert client.info_calls <= 1
         assert h.registry.view("n1").state == reg.STATE_READY
 
     def test_one_asked_for_while_another_check_runs_still_clears_a_fixed_access_problem(self, h):

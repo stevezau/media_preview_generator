@@ -28,7 +28,7 @@ from unittest.mock import patch
 
 import pytest
 
-from .waiting import wait_for
+from tests.helpers.waiting import wait_for
 
 pytestmark = pytest.mark.journey
 

@@ -8,7 +8,8 @@ import pytest
 from loguru import logger
 
 import media_preview_generator.web.webhooks as wh
-from media_preview_generator.web.job_details import job_library_scope, saved_server_configs
+from media_preview_generator.servers.registry import saved_server_configs
+from media_preview_generator.web.job_details import job_library_scope
 from media_preview_generator.web.jobs import JobStatus, get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 

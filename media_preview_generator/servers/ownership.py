@@ -26,7 +26,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from ..config.paths import path_after_prefix, windows_native_path
+from ..config.paths import swap_prefix, windows_native_path
 from .base import PHOTO_LIBRARY_KIND, Library, ServerConfig
 
 
@@ -76,18 +76,6 @@ def _normalize(path: str) -> str:
     return normalize_path(path) + "/"
 
 
-def _swap_prefix(path_fwd: str, from_prefix: str, to_prefix: str) -> str | None:
-    """Replace ``from_prefix`` with ``to_prefix`` at the start of a forward-slashed ``path_fwd``.
-
-    Returns:
-        The translated path, or None when ``path_fwd`` isn't under ``from_prefix``.
-    """
-    from_fwd = from_prefix.replace("\\", "/")
-    if not _normalize(path_fwd).startswith(_normalize(from_fwd)):
-        return None
-    return to_prefix.rstrip("/") + path_after_prefix(path_fwd, from_fwd)
-
-
 def apply_webhook_prefixes(webhook_path: str, mappings: list[dict[str, Any]]) -> list[str]:
     """Translate a webhook-source path (Sonarr/Radarr view) to candidate local paths.
 
@@ -106,19 +94,13 @@ def apply_webhook_prefixes(webhook_path: str, mappings: list[dict[str, Any]]) ->
     if not mappings:
         return [webhook_path]
 
-    # Convert backslashes up-front on both sides so the tail-splice below
-    # operates on forward-slashed strings. Just fixing _normalize() would
-    # make startswith() succeed but still produce broken paths like
-    # ``/media/FMusikvideos\\B\\…`` (no separator, raw backslashes
-    # surviving into os.path.isfile). See GitHub #236.
-    webhook_path_fwd = (webhook_path or "").replace("\\", "/")
     candidates: list[str] = []
     for entry in mappings:
         local = entry.get("local_prefix") or ""
         if not local:
             continue
         for wp in entry.get("webhook_prefixes") or []:
-            swapped = _swap_prefix(webhook_path_fwd, wp, local) if wp else None
+            swapped = swap_prefix(webhook_path or "", wp, local) if wp else None
             if swapped is not None:
                 candidates.append(swapped)
     if not candidates:
@@ -167,7 +149,7 @@ def path_mapping_candidates(remote_path: str, mappings: list[dict[str, Any]]) ->
         remote, local = _server_and_local_prefix(entry)
         if not remote or not local:
             continue
-        swapped = _swap_prefix(remote_path_fwd, remote, local)
+        swapped = swap_prefix(remote_path_fwd, remote, local)
         if swapped is not None:
             candidates.append((swapped, local.rstrip("/") or "/"))
     if not candidates:
@@ -216,7 +198,7 @@ def apply_inverse_path_mappings(local_path: str, mappings: list[dict[str, Any]])
         remote, local = _server_and_local_prefix(entry)
         if not remote or not local:
             continue
-        swapped = _swap_prefix(local_fwd, local, remote)
+        swapped = swap_prefix(local_fwd, local, remote)
         if swapped is not None:
             # A server on Windows stores ``D:\Media\TV\x.mkv``, never the mixed ``D:\Media/TV/x.mkv`` built here.
             for form in (windows_native_path(remote, swapped), swapped):
@@ -276,11 +258,7 @@ def server_owns_path(
 
 def _normalize_file(canonical_path: str) -> str:
     """A file's path in the form :func:`_normalize` gives a folder, to compare the two."""
-    # NFC-normalise the canonical path *before* splitting; the basename
-    # may be the bit that differs (NFD vs NFC) when the parent dir is
-    # ASCII but the filename has accented characters.
-    #
-    # Also convert backslashes to forward slashes — on Linux, posixpath
+    # Convert backslashes to forward slashes — on Linux, posixpath
     # treats ``\`` as a regular character, so ``dirname("F:\\X\\Y.mkv")``
     # returns ``""`` and the whole Windows path leaks into the basename,
     # which then can never match a forward-slash local_prefix. See #236.
@@ -303,23 +281,58 @@ def _local_folders(server: ServerConfig, library: Library) -> Iterator[str]:
                     yield local_candidate
 
 
-def _library_matches(canonical_path: str, server: ServerConfig, libraries: list[Library]) -> Iterator[OwnershipMatch]:
-    """Yield a match for each of ``libraries`` whose mapped folder covers ``canonical_path``.
+# Per library, in match order: its folders as :func:`_normalize` gives them, each with the match it stands for.
+LibraryIndex = list[list[tuple[str, OwnershipMatch]]]
 
-    In order, but photo libraries last: a caller that takes the first match gets the movie or TV library, the one Plex
-    runs its own jobs on and every other feature works with.
-    """
-    norm_path = _normalize_file(canonical_path)
+
+def _folder_matches(server: ServerConfig, library: Library) -> Iterator[tuple[str, OwnershipMatch]]:
+    """``(normalised folder, match)`` for each of a library's folders on this machine."""
+    for folder in _local_folders(server, library):
+        yield _normalize(folder), OwnershipMatch(server.id, library.id, library.name, folder)
+
+
+def _by_library(server: ServerConfig, libraries: list[Library]) -> Iterator[Iterator[tuple[str, OwnershipMatch]]]:
+    """:func:`_folder_matches` of each library, photo libraries last: a caller that takes the first match gets the
+    movie or TV library, the one Plex runs its own jobs on and every other feature works with."""
     for library in sorted(libraries, key=lambda lib: lib.kind == PHOTO_LIBRARY_KIND):
-        for folder in _local_folders(server, library):
-            if norm_path.startswith(_normalize(folder)):
-                yield OwnershipMatch(
-                    server_id=server.id,
-                    library_id=library.id,
-                    library_name=library.name,
-                    local_prefix=folder,
-                )
-                break
+        yield _folder_matches(server, library)
+
+
+def _covering(norm_path: str, libraries: Iterable[Iterable[tuple[str, OwnershipMatch]]]) -> Iterator[OwnershipMatch]:
+    """Each library's first folder that holds ``norm_path`` (a :func:`_normalize_file` form)."""
+    for folders in libraries:
+        match = next((match for prefix, match in folders if norm_path.startswith(prefix)), None)
+        if match is not None:
+            yield match
+
+
+def _library_matches(canonical_path: str, server: ServerConfig, libraries: list[Library]) -> Iterator[OwnershipMatch]:
+    """Yield a match for each of ``libraries`` whose mapped folder covers ``canonical_path``, photo libraries last.
+
+    Lazy: a caller that takes the first match translates no folder beyond it.
+    """
+    return _covering(_normalize_file(canonical_path), _by_library(server, libraries))
+
+
+def library_index(servers: Iterable[ServerConfig]) -> LibraryIndex:
+    """Every enabled server's library folders, translated once, for matching many files with :func:`indexed_matches`.
+
+    Args:
+        servers: Server configs in registry order.
+    """
+    return [
+        list(folders) for server in servers if server.enabled for folders in _by_library(server, list(server.libraries))
+    ]
+
+
+def indexed_matches(path: str, index: LibraryIndex) -> list[OwnershipMatch]:
+    """:func:`find_library_matches` over a :func:`library_index`.
+
+    Args:
+        path: Local path of the file.
+        index: The servers' translated library folders.
+    """
+    return list(_covering(_normalize_file(path), index))
 
 
 def find_library_matches(canonical_path: str, servers: list[ServerConfig]) -> list[OwnershipMatch]:

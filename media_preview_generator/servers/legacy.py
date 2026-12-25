@@ -16,11 +16,7 @@ def legacy_plex_to_media_server(sm: Any, *, id_override: str | None = None) -> d
     persisted in ``settings.json`` (not a :class:`ServerConfig` instance);
     the runtime hydrates it into the dataclass at load time.
 
-    Used by the v7 settings migration (a fresh UUID, unless a restore passes the live server's id) and by
-    runtime callers like :meth:`ServerRegistry.from_legacy_config` (which
-    passes the stable slug ``"plex-default"`` because the synthesised
-    stub is built repeatedly per request and the id must stay identical
-    between calls so dispatch lookups don't drift).
+    Used by the v7 settings migration: a fresh UUID, unless a restore passes the live server's id.
     """
     plex_url = text_setting(sm.get("plex_url"))
     plex_token = text_setting(sm.get("plex_token"))

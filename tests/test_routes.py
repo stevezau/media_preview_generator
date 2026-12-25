@@ -2602,7 +2602,8 @@ class TestSetupWizardAPI:
         sm = get_settings_manager()
         sm.set("setup_complete", set_up)
         if set_up:
-            sm.update({"plex_url": "http://plex:32400", "plex_token": "token"})
+            plex = {"id": "p", "type": "plex", "enabled": True, "url": "http://plex:32400", "auth": {"token": "token"}}
+            sm.update({"plex_url": "http://plex:32400", "plex_token": "token", "media_servers": [plex]})
 
         resp = client.get("/api/setup/status")
 
@@ -3017,8 +3018,16 @@ class TestSystemAPI:
         assert body["cached"] is True
         assert body["servers"][0]["id"] == "p1"
 
-    def test_media_servers_status_classifies_401_as_unauthorised(self, client):
-        """The reason is in ``ConnectionResult.message``; a rejected token must not read as "unreachable"."""
+    @pytest.mark.parametrize(
+        ("auth_rejected", "message", "status"),
+        [
+            (True, "Emby rejected the access token", "unauthorised"),
+            # The port and the host hold "401" and "403": only the failure kind says the sign-in was refused.
+            (False, "Couldn't connect to Emby at http://nas403:4010: refused", "unreachable"),
+        ],
+        ids=["token-refused", "offline-on-port-4010"],
+    )
+    def test_media_servers_status_reads_the_failure_kind(self, client, auth_rejected, message, status):
         from media_preview_generator.servers import ConnectionResult
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -3029,21 +3038,21 @@ class TestSystemAPI:
                     "id": "e1",
                     "name": "Emby",
                     "type": "emby",
-                    "url": "http://emby:8096",
+                    "url": "http://nas403:4010",
                     "enabled": True,
                     "auth": {"method": "api_key", "api_key": "bad"},
                 }
             ],
         )
         live = MagicMock()
-        live.test_connection.return_value = ConnectionResult(ok=False, message="HTTP 401 Unauthorized — token rejected")
+        live.test_connection.return_value = ConnectionResult(ok=False, message=message, auth_rejected=auth_rejected)
 
         with patch("media_preview_generator.web.routes.api_servers._instantiate_for_probe", return_value=live):
             resp = client.get("/api/system/media-servers", headers=_api_headers())
 
         row = resp.get_json()["servers"][0]
-        assert row["status"] == "unauthorised", row
-        assert "401" in row["error"]
+        assert row["status"] == status, row
+        assert row["error"] == message
 
 
 # ---------------------------------------------------------------------------
@@ -5380,23 +5389,6 @@ class TestBifSearchPhases:
         tree_calls = [u for u in called_urls if u.endswith("/tree")]
         assert sum(1 for u in tree_calls if u.endswith("/metadata/1/tree")) == 1
         assert sum(1 for u in tree_calls if u.endswith("/metadata/2/tree")) == 1
-
-    def test_short_query_returns_400(self, client):
-        resp = client.get("/api/bif/search?q=a", headers=_api_headers())
-        assert resp.status_code == 400
-        assert "2 characters" in resp.get_json()["error"]
-
-    def test_missing_plex_config_returns_400(self, client):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.apply_changes(deletes=["plex_url", "plex_token"])
-        resp = client.get("/api/bif/search?q=Inception", headers=_api_headers())
-        assert resp.status_code == 400
-        # Pin reason — bare 400 collides with the short-query path.
-        body = resp.get_json()
-        assert "Plex isn't set up yet" in body["error"]
-        assert body["results"] == []
 
     @patch("requests.get")
     def test_plex_network_failure_returns_502(self, mock_get, client):

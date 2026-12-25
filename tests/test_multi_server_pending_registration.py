@@ -59,15 +59,13 @@ _plex = partial(plex_server, name="PlexTest", token="t")
 
 
 # ---------------------------------------------------------------------------
-# _server_needs_item_registration discriminator
+# Which servers register published output under an item id
 # ---------------------------------------------------------------------------
 
 
-class TestServerNeedsItemRegistration:
-    """Discriminator must mirror the resolver's no-lookup policy in
-    ``_make_item_id_resolver`` — a server that the resolver hard-codes
-    to ``None`` MUST NOT be classified as needing item-registration,
-    otherwise its retry chain has no way to terminate.
+class TestServerLooksUpItemId:
+    """A server that isn't asked for an item id MUST NOT be left waiting for a registration, otherwise its retry
+    chain has no way to terminate.
     """
 
     def test_jellyfin_with_plugin_needs_item_registration(self):
@@ -115,11 +113,11 @@ class TestServerNeedsItemRegistration:
         partial scan IS the registration mechanism for Emby and it
         ran successfully during publish.
         """
-        assert _server_needs_item_registration(_emby()) is False
+        assert _emby().looks_up_item_id() is False
 
     def test_plex_does_not_need_item_registration(self):
         # Plex inherits the base no-op _trigger_item_refresh.
-        assert _server_needs_item_registration(_plex()) is False
+        assert _plex().looks_up_item_id() is False
 
 
 # ---------------------------------------------------------------------------
@@ -538,7 +536,10 @@ class TestAllFreshFastPathRegistrationRetry:
             # calls resolve_remote_path_to_item_id (otherwise the
             # vendor-branching short-circuit returns None for Jellyfin
             # without plugin — see _make_item_id_resolver).
-            _patch.object(JellyfinServer, "plugin_installed", return_value=True),
+            _patch(
+                "media_preview_generator.servers.jellyfin.JellyfinServer.plugin_installed",
+                return_value=True,
+            ),
         ):
             result = process_canonical_path(
                 canonical_path=str(live_mkv),

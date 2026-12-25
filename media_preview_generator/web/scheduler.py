@@ -577,7 +577,7 @@ def _start_scheduled_intro_credits_job(
             from ..job_kinds import JOB_KIND_INTRO_CREDITS
             from ..markers.ownership import marker_libraries
             from ..markers.triggers import create_intro_credits_job
-            from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
+            from ..servers.registry import saved_server_configs
             from .jobs import PRIORITY_LOW, parse_priority
             from .settings_manager import get_settings_manager
 
@@ -603,18 +603,8 @@ def _start_scheduled_intro_credits_job(
             if library_ids and not server_id:
                 return False
             if server_id:
-                entry = next(
-                    (
-                        e
-                        for e in get_settings_manager().get("media_servers") or []
-                        if isinstance(e, dict) and e.get("id") == server_id
-                    ),
-                    None,
-                )
-                try:
-                    cfg = server_config_from_dict(entry) if entry is not None else None
-                except UnsupportedServerTypeError:
-                    cfg = None
+                saved = saved_server_configs(get_settings_manager().get("media_servers"))
+                cfg = next((c for c in saved if c.id == server_id), None)
                 allowed = [lib.id for lib in marker_libraries(cfg)] if cfg is not None and cfg.enabled else []
                 if library_ids:
                     names = {lib.id: lib.name for lib in cfg.libraries} if cfg is not None else {}

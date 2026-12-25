@@ -106,7 +106,9 @@ class TestRunProcessingRefusesMalformedWebhook:
                 "media_preview_generator.jobs.orchestrator._run_full_scan_multi_server",
                 return_value={"generated": 0},
             ) as mock_multi,
+            patch("media_preview_generator.web.settings_manager.get_settings_manager") as settings,
         ):
+            settings.return_value.get.return_value = [{"id": "jf-1", "type": "jellyfin"}]
             result = run_processing(config, selected_gpus=[])
 
         # The full scan ran: the refusal branch did NOT fire.

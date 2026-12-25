@@ -41,6 +41,10 @@ class _Server:
     iter_items = EmbyApiClient.iter_items
     vendor_name = "Jellyfin"
 
+    vendor_name = "Jellyfin"
+    iter_items = EmbyApiClient.iter_items
+    _get_json_object = EmbyApiClient._get_json_object
+
     def __init__(self, items, segments=None, fail_status=None, fail_first=0, fail_parent=None):
         self.items = items
         self.fail_first = fail_first
@@ -425,7 +429,7 @@ def test_items_without_path_or_excluded_are_skipped():
 
 
 def test_episode_title():
-    raw = _item(1, SeriesName="Show", ParentIndexNumber=2, IndexNumber=3, Name="Pilot")
+    raw = _item(1, Type="Episode", SeriesName="Show", ParentIndexNumber=2, IndexNumber=3, Name="Pilot")
     result = _run(_cfg(markers={"enabled": False}), _Server([raw]))
     assert result.todo[0].title == "Show S02E03: Pilot"
 

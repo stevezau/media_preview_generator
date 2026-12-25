@@ -4,12 +4,12 @@ from pathlib import Path
 
 import pytest
 
+from media_preview_generator.servers.registry import saved_server_configs
 from media_preview_generator.web import jobs
 from media_preview_generator.web.job_details import (
     job_file_list,
     job_library_names,
     job_library_scope,
-    saved_server_configs,
 )
 from media_preview_generator.web.routes.api_inspector import active_job_for
 from tests.test_job_details import app  # noqa: F401

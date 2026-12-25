@@ -18,7 +18,10 @@ from types import SimpleNamespace
 
 from loguru import logger
 
-from ...config import derive_legacy_plex_view, split_library_selectors
+from ...config import (
+    derive_legacy_plex_view,
+    split_library_selectors,
+)
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
 from ...jobs.admission import start_job_thread
 from ...jobs.orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
@@ -101,7 +104,7 @@ def _resolve_library_names(
     Raises:
         LibrarySelectionError: A name matches no library. Scanning everything instead would not be what was asked.
     """
-    from ..job_details import saved_server_configs
+    from ...servers.registry import saved_server_configs
 
     by_server: dict[str, list[str]] = {}
     found: set[str] = set()

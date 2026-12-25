@@ -1,14 +1,14 @@
 """Processing order reaches the vendor query through a full scan."""
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from media_preview_generator.jobs import orchestrator
-from media_preview_generator.processing import get_processor_for
-from media_preview_generator.servers import EmbyServer, JellyfinServer, PlexServer
-from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from media_preview_generator.servers.base import Library, ServerType
+from tests.helpers.full_scan import fake_server, run_scan
 
 
 @pytest.mark.parametrize("sort_by", ["newest", "oldest", "default", None, "random"])
@@ -20,76 +20,30 @@ def test_full_scan_submits_requested_order(monkeypatch: pytest.MonkeyPatch, sort
     span pages, so forgetting the sort on a later page also fails this test.
     """
     server_type = ServerType.PLEX if vendor.startswith("plex") else ServerType(vendor)
-    server_cfg = ServerConfig(id="server", type=server_type, name="Test", enabled=True, url="http://test", auth={})
-    classes = {ServerType.PLEX: PlexServer, ServerType.EMBY: EmbyServer, ServerType.JELLYFIN: JellyfinServer}
-    client = classes[server_type](server_cfg)
-    libraries = [Library(id=key, name=key, enabled=True, remote_paths=("/media",)) for key in ("1", "2")]
-    monkeypatch.setattr(client, "list_libraries", lambda: libraries)
-    monkeypatch.setattr(get_processor_for(server_type), "_make_client", lambda cfg: client)
-    query_calls = []
+    kind = vendor.split("_")[1] if server_type is ServerType.PLEX else "movie"
+    libraries = [Library(id=key, name=key, enabled=True, remote_paths=("/media",), kind=kind) for key in ("1", "2")]
     # Alphabetical/server order is middle, old, new, not added-date order.
     original_ids = ["middle", "old", "new"]
-
-    if server_type is ServerType.PLEX:
-        sections = []
-        for library in libraries:
-            section = MagicMock(key=library.id, title=library.name, METADATA_TYPE=vendor.split("_")[1])
-
-            def search(*, _library_id: str = library.id, **kwargs: str) -> list[SimpleNamespace]:
-                query_calls.append(kwargs)
-                ids = {"addedAt:desc": ["new", "middle", "old"], "addedAt:asc": ["old", "middle", "new"]}.get(
-                    kwargs.get("sort"), original_ids
-                )
-                return [
-                    SimpleNamespace(
-                        ratingKey=f"{_library_id}-{item_id}",
-                        title=item_id,
-                        locations=[f"/media/{_library_id}-{item_id}.mkv"],
-                        grandparentTitle="Series",
-                        parentIndex=1,
-                        index=1,
-                    )
-                    for item_id in ids
-                ]
-
-            section.search.side_effect = search
-            sections.append(section)
-        connection = MagicMock()
-        connection.library.sections.return_value = sections
-        monkeypatch.setattr(client, "connect", lambda: connection)
-    else:
-        monkeypatch.setattr("media_preview_generator.servers._embyish._LIST_ITEMS_PAGE_SIZE", 2)
-
-        def request(method: str, path: str, *, params: dict, **kwargs: object) -> MagicMock:
-            assert method == "GET" and path == "/Items"
-            query_calls.append(params)
-            ids = original_ids
-            if params.get("SortBy") == "DateCreated":
-                ids = ["new", "middle", "old"] if params["SortOrder"] == "Descending" else ["old", "middle", "new"]
-            start = params["StartIndex"]
-            response = MagicMock()
-            response.json.return_value = {
-                "Items": [
-                    {"Id": item_id, "Name": item_id, "Path": f"/media/{params['ParentId']}-{item_id}.mkv"}
-                    for item_id in ids[start : start + 2]
-                ],
-                "TotalRecordCount": len(ids),
+    now = datetime.now(UTC)
+    age_days = {"new": 1, "middle": 2, "old": 3}
+    rows = {
+        library.id: [
+            {
+                "id": f"{library.id}-{item_id}",
+                "added": now - timedelta(days=age_days[item_id]),
+                "paths": [f"/media/{library.id}-{item_id}.mkv"],
+                "season": 1,
             }
-            return response
-
-        monkeypatch.setattr(client, "_request", request)
-
-    registry = MagicMock()
-    registry.configs.return_value = [server_cfg]
+            for item_id in original_ids
+        ]
+        for library in libraries
+    }
+    server_cfg, query_calls = fake_server(monkeypatch, server_type, libraries, rows)
     config = SimpleNamespace(sort_by=sort_by, plex_library_ids=None)
     shuffle = MagicMock(side_effect=lambda items: items.reverse())
     monkeypatch.setattr(orchestrator.random, "Random", lambda: SimpleNamespace(shuffle=shuffle))
 
-    monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda config: registry)
-    dispatch = MagicMock(return_value={})
-    monkeypatch.setattr(orchestrator, "_dispatch_processable_items", dispatch)
-    orchestrator._run_full_scan_multi_server(config, selected_gpus=[])
-    items = [item for cfg, item in dispatch.call_args.args[0]]
+    items = run_scan(monkeypatch, server_cfg, config).items
 
     expected_ids = {"newest": ["new", "middle", "old"], "oldest": ["old", "middle", "new"]}.get(sort_by, original_ids)
     expected_paths = [f"/media/{library.id}-{item_id}.mkv" for library in libraries for item_id in expected_ids]
@@ -117,31 +71,19 @@ def test_full_scan_submits_requested_order(monkeypatch: pytest.MonkeyPatch, sort
 
 def test_a_file_in_two_plex_libraries_is_sent_once_naming_no_item(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each of its two Plex items has its own chapters, so the one job handles both (#420)."""
-    server_cfg = ServerConfig(id="server", type=ServerType.PLEX, name="Test", enabled=True, url="http://test", auth={})
-    client = PlexServer(server_cfg)
-    libraries = [Library(id=key, name=key, enabled=True, remote_paths=("/media",)) for key in ("1", "2")]
-    monkeypatch.setattr(client, "list_libraries", lambda: libraries)
-    monkeypatch.setattr(get_processor_for(ServerType.PLEX), "_make_client", lambda cfg: client)
-    sections = []
-    for library in libraries:
-        section = MagicMock(key=library.id, title=library.name, METADATA_TYPE="movie")
-        section.search.return_value = [
-            SimpleNamespace(ratingKey=f"{library.id}0", title="Film", locations=["/media/Film.mkv"]),
-            SimpleNamespace(ratingKey=f"{library.id}1", title="Other", locations=[f"/media/Other{library.id}.mkv"]),
+    libraries = [Library(id=key, name=key, enabled=True, remote_paths=("/media",), kind="movie") for key in ("1", "2")]
+    added = datetime.now(UTC)
+    rows = {
+        library.id: [
+            {"id": f"{library.id}0", "added": added, "paths": ["/media/Film.mkv"]},
+            {"id": f"{library.id}1", "added": added, "paths": [f"/media/Other{library.id}.mkv"]},
         ]
-        sections.append(section)
-    connection = MagicMock()
-    connection.library.sections.return_value = sections
-    monkeypatch.setattr(client, "connect", lambda: connection)
-    registry = MagicMock()
-    registry.configs.return_value = [server_cfg]
+        for library in libraries
+    }
+    server_cfg, _queries = fake_server(monkeypatch, ServerType.PLEX, libraries, rows)
     config = SimpleNamespace(sort_by=None, plex_library_ids=None)
 
-    monkeypatch.setattr(orchestrator, "_build_multi_server_registry", lambda config: registry)
-    dispatch = MagicMock(return_value={})
-    monkeypatch.setattr(orchestrator, "_dispatch_processable_items", dispatch)
-    orchestrator._run_full_scan_multi_server(config, selected_gpus=[])
-    items = [item for cfg, item in dispatch.call_args.args[0]]
+    items = run_scan(monkeypatch, server_cfg, config).items
 
     assert [(item.canonical_path, item.server_id, item.item_id_by_server) for item in items] == [
         ("/media/Film.mkv", "server", {}),

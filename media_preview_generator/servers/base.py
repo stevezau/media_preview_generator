@@ -15,9 +15,15 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, TypedDict
 
+import requests
 from loguru import logger
 
 from ..config.paths import expand_path_mapping_candidates
+from ..utils import redact_secrets
+
+# A request that got no HTTP answer at all (refused, reset, timed out): the next request to that server would most
+# likely wait just as long.
+NO_ANSWER_ERRORS = (requests.ConnectionError, requests.Timeout)
 
 
 class FlagTarget(TypedDict, total=False):
@@ -117,9 +123,11 @@ class Library:
             the server's ``path_mappings`` these resolve to canonical local paths.
         enabled: Whether the user has opted to process this library with the tool.
             Disabled libraries are skipped during ownership resolution; see
-            ``should_publish`` in the dispatcher.
+            ``server_owns_path`` in ``ownership.py``.
         kind: Optional server-specific media type marker (e.g. ``"movie"``,
             ``"show"``). Treated as opaque metadata.
+        agent: Plex's metadata agent for the library, which tells a sports or home video library apart. Read
+            live from Plex, never saved; empty for Emby and Jellyfin.
     """
 
     id: str
@@ -127,6 +135,7 @@ class Library:
     remote_paths: tuple[str, ...]
     enabled: bool = True
     kind: str | None = None
+    agent: str = ""
 
     def enabled_as(self, kind: str | None) -> bool:
         """This saved library's switch, now that the server says what kind it is.
@@ -139,6 +148,11 @@ class Library:
             kind: The library's kind as the server gives it now.
         """
         return self.enabled and (kind != PHOTO_LIBRARY_KIND or self.kind == kind)
+
+
+def chapter_thumbnails_on(config: "ServerConfig | None") -> bool:
+    """Whether this app makes chapter thumbnails for the server."""
+    return config is not None and config.output.get("chapter_thumbnails") is True
 
 
 def different_title(original: object, title: str) -> str | None:
@@ -154,7 +168,7 @@ class MediaItem:
     Attributes:
         id: Server-side item identifier.
         library_id: Identifier of the owning :class:`Library`.
-        title: Display title (e.g. movie title or ``"Show - S01E01"``).
+        title: Display title (e.g. movie title or ``"Show S01E01"``).
         remote_path: Absolute path to the underlying media file from the server's
             perspective. Apply server path mappings to obtain a canonical local
             path before reading from disk.
@@ -197,7 +211,7 @@ class MediaSuggestion:
 
     Attributes:
         kind: One of ``"show"``, ``"movie"``, ``"episode"`` or ``"clip"`` (a video in a Plex Photo library).
-        title: Display title (show/movie name, or ``"Show - S01E02"`` for episodes).
+        title: Display title (show/movie name, or ``"Show S01E02"`` for episodes).
         year: Release year when the server exposes one, else ``None``.
         remote_paths: Server-side paths. A show carries its folder(s) (Plex spreads
             one show across multiple disks), a movie/episode carries its file. Apply
@@ -247,6 +261,7 @@ class ConnectionResult:
         server_name: Server-reported friendly name.
         version: Server software version string.
         message: Human-readable status (success summary or error text).
+        auth_rejected: The server answered that the credentials aren't accepted (HTTP 401 or 403).
     """
 
     ok: bool
@@ -254,6 +269,7 @@ class ConnectionResult:
     server_name: str | None = None
     version: str | None = None
     message: str = ""
+    auth_rejected: bool = False
 
 
 class MediaServer(ABC):
@@ -340,6 +356,9 @@ class MediaServer(ABC):
 
         A show counts as its episodes. Uses the server's own search: walking every library takes seconds on a large
         server, and a person is waiting for the answer.
+
+        Raises:
+            Exception: The server couldn't be asked. An empty list means nothing matched.
         """
 
     @abstractmethod
@@ -348,6 +367,9 @@ class MediaServer(ABC):
 
         Unlike :meth:`search_items`, a show stays one row with its folder path, and each row has a ``kind`` the
         picker groups by.
+
+        Raises:
+            Exception: The server couldn't be asked. An empty list means nothing matched.
         """
 
     @abstractmethod
@@ -387,22 +409,29 @@ class MediaServer(ABC):
         cfg = getattr(self, "_config", None)
         return getattr(cfg, "path_mappings", None) or []
 
+    def looks_up_item_id(self) -> bool:
+        """Whether publishing asks this server for an item id by path, and so has to register the output under it.
+
+        False by default: Plex and Emby publish without one. Only a server that answers True can be left waiting for
+        a registration; for the others the id never comes, so the retry could not end.
+        """
+        return False
+
     def resolve_remote_path_to_item_id(
         self, remote_path: str, *, library_ids: Collection[str] | None = None
     ) -> str | None:
         """Inverse of :meth:`resolve_item_to_remote_path`.
 
-        Given a canonical absolute path, walk every server-view
-        candidate produced by ``expand_path_mapping_candidates`` (which
-        bidirectionally expands the path through the server's
-        ``path_mappings``) and return the first non-None hit from
-        :meth:`_resolve_one_path`. Returns ``None`` when no candidate
-        resolves — the dispatcher then skips publishers that need an
-        item id.
+        Given a canonical absolute path, ask :meth:`_resolve_one_path`
+        about each spelling of it, once each, and return the first hit:
+        the server's own forms (``apply_inverse_path_mappings``) first,
+        since that is where a mapped server stores the file, then the rest
+        of ``expand_path_mapping_candidates``. Returns ``None`` when no
+        spelling resolves — the dispatcher then skips publishers that need
+        an item id.
 
         This loop is the single source of truth for path-mapping
-        translation during reverse lookup; subclasses implement only
-        the per-path API call in :meth:`_resolve_one_path`.
+        translation during reverse lookup.
 
         Args:
             remote_path: Canonical absolute path of the file.
@@ -415,7 +444,15 @@ class MediaServer(ABC):
         """
         if not remote_path:
             return None
-        for candidate in expand_path_mapping_candidates(remote_path, self.path_mappings):
+        from .ownership import apply_inverse_path_mappings
+
+        candidates = dict.fromkeys(
+            [
+                *apply_inverse_path_mappings(remote_path, self.path_mappings),
+                *expand_path_mapping_candidates(remote_path, self.path_mappings),
+            ]
+        )
+        for candidate in candidates:
             try:
                 item_id = self._resolve_one_path(candidate, library_ids=library_ids)
             except ServerNoAnswerError as exc:
@@ -433,13 +470,14 @@ class MediaServer(ABC):
     def _resolve_one_path(self, server_view_path: str, *, library_ids: Collection[str] | None = None) -> str | None:
         """Subclass hook: server-view path → item id, or ``None`` on miss.
 
-        Default returns ``None``. Subclasses override with their
-        vendor-specific per-path lookup (Plex section walk by
-        basename, Emby ``Path=<exact>`` filter, Jellyfin
-        ``MediaPreviewBridge/ResolvePath``) — the base class loops
-        candidates so each subclass only has to handle a single
-        already-translated path. ``library_ids`` is the caller's
-        library scope (see :meth:`resolve_remote_path_to_item_id`).
+        Default returns ``None``. Plex overrides it with its ``type=`` and
+        ``file=`` query. Emby and Jellyfin share a caching override and
+        replace the lookup under it,
+        ``_uncached_resolve_remote_path_to_item_id`` (Emby's
+        ``Path=<exact>`` filter, Jellyfin's
+        ``MediaPreviewBridge/ResolvePath``). Each gets one already-translated
+        path. ``library_ids`` is the caller's library scope (see
+        :meth:`resolve_remote_path_to_item_id`).
         """
         del server_view_path, library_ids
         return None
@@ -450,7 +488,7 @@ class MediaServer(ABC):
         item_id: str | None,
         remote_path: str | None,
         deleted_paths: list[str] | None = None,
-    ) -> None:
+    ) -> bool:
         """Notify the server about media or sidecar changes.
 
         For path-based scan-nudges, fires :meth:`_trigger_path_refresh`
@@ -464,6 +502,9 @@ class MediaServer(ABC):
         :meth:`_trigger_item_refresh` once. Both hooks are best-effort:
         per-candidate exceptions are swallowed and logged so a single
         transient HTTP failure can't suppress the rest of the fan-out.
+        A request that gets no answer (:data:`NO_ANSWER_ERRORS`) is the
+        exception: nothing more is sent, since each further request
+        would wait out another timeout.
 
         ``deleted_paths`` is the list of source paths that no longer
         exist (typical Radarr/Sonarr upgrade — old release deleted,
@@ -471,87 +512,99 @@ class MediaServer(ABC):
         :meth:`_trigger_path_deleted` so the server drops the stale
         library entry instead of waiting for its own filesystem
         monitor / scheduled scan to notice the deletion.
+
+        Returns:
+            True when the server was asked to scan ``remote_path``. Never raises.
         """
-        if remote_path:
-            for candidate in expand_path_mapping_candidates(remote_path, self.path_mappings):
+        requested = False
+        try:
+            if remote_path:
+                for candidate in expand_path_mapping_candidates(remote_path, self.path_mappings):
+                    try:
+                        requested = self._trigger_path_refresh(candidate) or requested
+                    except NO_ANSWER_ERRORS:
+                        raise
+                    except Exception as exc:
+                        logger.warning("Scan-nudge failed on {} for {}: {}", self.name, candidate, exc)
+            self._announce_deleted_paths(deleted_paths or [])
+            if item_id:
                 try:
-                    self._trigger_path_refresh(candidate)
+                    self._trigger_item_refresh(item_id)
+                except NO_ANSWER_ERRORS:
+                    raise
                 except Exception as exc:
-                    logger.warning(
-                        "Scan-nudge failed on {} for {}: {}",
-                        self.name,
-                        candidate,
-                        exc,
-                    )
-        if deleted_paths:
-            for old in deleted_paths:
-                if not old:
+                    logger.warning("Item refresh failed on {} for item {}: {}", self.name, item_id, exc)
+        except NO_ANSWER_ERRORS as exc:
+            logger.warning(
+                "{} didn't answer, so it was sent nothing more about {}: {}",
+                self.name,
+                remote_path or item_id,
+                redact_secrets(f"{type(exc).__name__}: {exc}"),
+            )
+        return requested
+
+    def _announce_deleted_paths(self, deleted_paths: list[str]) -> None:
+        """Tell the server about each of ``deleted_paths`` that is gone from disk, under every mapped path.
+
+        Raises:
+            requests.RequestException: One of :data:`NO_ANSWER_ERRORS`; nothing more is sent.
+        """
+        for old in deleted_paths:
+            if not old:
+                continue
+            # Skip "deletions" where the file still exists. Radarr's
+            # ``deletedFiles[]`` for an in-place upgrade (same path,
+            # new content) lists the path of the file that was
+            # overwritten — telling the server it's deleted would
+            # drop a library entry that should stay. Same guard the
+            # cleanup function uses.
+            try:
+                if os.path.exists(old):
+                    logger.debug("Deleted-path nudge: skipping {!r}: still exists on disk.", old)
                     continue
-                # Skip "deletions" where the file still exists. Radarr's
-                # ``deletedFiles[]`` for an in-place upgrade (same path,
-                # new content) lists the path of the file that was
-                # overwritten — telling the server it's deleted would
-                # drop a library entry that should stay. Same guard the
-                # cleanup function uses.
+            except OSError:
+                continue
+            for candidate in expand_path_mapping_candidates(old, self.path_mappings):
+                # Per-mount safety check — a path-mapping fan-out
+                # could surface a candidate that maps to a live file
+                # on a different mount. Stat each candidate before
+                # nudging the server.
                 try:
-                    if os.path.exists(old):
+                    if os.path.exists(candidate):
                         logger.debug(
-                            "Deleted-path nudge: skipping {!r}: still exists on disk.",
-                            old,
+                            "Deleted-path nudge on {}: candidate {!r} still exists; skipping.",
+                            self.name,
+                            candidate,
                         )
                         continue
                 except OSError:
                     continue
-                for candidate in expand_path_mapping_candidates(old, self.path_mappings):
-                    # Per-mount safety check — a path-mapping fan-out
-                    # could surface a candidate that maps to a live file
-                    # on a different mount. Stat each candidate before
-                    # nudging the server.
-                    try:
-                        if os.path.exists(candidate):
-                            logger.debug(
-                                "Deleted-path nudge on {}: candidate {!r} still exists; skipping.",
-                                self.name,
-                                candidate,
-                            )
-                            continue
-                    except OSError:
-                        continue
-                    # Skip if this exact path was already announced this job-run
-                    # — the job-wide deletedFiles[] list is forwarded to every
-                    # imported item, so without this each deletion fires once
-                    # per file (the O(files × deletions) notify storm).
-                    if not self._claim_deleted_notification(candidate):
-                        continue
-                    try:
-                        self._trigger_path_deleted(candidate)
-                    except Exception as exc:
-                        logger.warning(
-                            "Deleted-path nudge failed on {} for {}: {}",
-                            self.name,
-                            candidate,
-                            exc,
-                        )
-        if item_id:
-            try:
-                self._trigger_item_refresh(item_id)
-            except Exception as exc:
-                logger.warning(
-                    "Item refresh failed on {} for item {}: {}",
-                    self.name,
-                    item_id,
-                    exc,
-                )
+                # Skip if this exact path was already announced this job-run
+                # — the job-wide deletedFiles[] list is forwarded to every
+                # imported item, so without this each deletion fires once
+                # per file (the O(files × deletions) notify storm).
+                if not self._claim_deleted_notification(candidate):
+                    continue
+                try:
+                    self._trigger_path_deleted(candidate)
+                except NO_ANSWER_ERRORS:
+                    raise
+                except Exception as exc:
+                    logger.warning("Deleted-path nudge failed on {} for {}: {}", self.name, candidate, exc)
 
-    def _trigger_path_refresh(self, server_view_path: str) -> None:
+    def _trigger_path_refresh(self, server_view_path: str) -> bool:
         """Subclass hook: nudge the server to scan a single path.
 
-        Default is a no-op. Subclasses override with their
+        Default asks nothing. Subclasses override with their
         vendor-specific scan-nudge call (Plex
         ``/library/sections/{key}/refresh?path=…``, Emby/Jellyfin
         ``/Library/Media/Updated``).
+
+        Returns:
+            True when the server was asked to scan.
         """
         del server_view_path
+        return False
 
     def _trigger_path_deleted(self, server_view_path: str) -> None:
         """Subclass hook: tell the server an old path is gone.
@@ -589,7 +642,7 @@ class MediaServer(ABC):
         del item_id, canonical_path
 
     @abstractmethod
-    def parse_webhook(self, payload: dict[str, Any] | bytes, headers: dict[str, str]) -> WebhookEvent | None:
+    def parse_webhook(self, payload: dict[str, Any], headers: dict[str, str]) -> WebhookEvent | None:
         """Normalise a vendor-specific webhook payload to a :class:`WebhookEvent`.
 
         Returns ``None`` when the payload is not relevant to this tool
@@ -620,6 +673,9 @@ class MediaServer(ABC):
 
         Default returns an empty list — concrete server clients
         override when they have settings worth checking.
+
+        Raises:
+            Exception: The settings couldn't be read. An empty list is never "couldn't check".
         """
         return []
 
@@ -741,6 +797,15 @@ class MediaServer(ABC):
                       },
                       "reason": str | None,
                       "meta": dict,
+                      # Optional:
+                      "explanation": str,  # HTML behind the ⓘ
+                      "fix_action": str,   # the ``actions`` key that fixes the row
+                      "fix_label": str,    # the fix button's text
+                      "fix_where": str,    # fixed elsewhere: "app", "agent" or "node"
+                      "bulk": bool,        # False leaves it out of "fix all"
+                      "help_url": str,     # a page in this app
+                      "help_label": str,
+                      "note": dict,        # {text, tooltip, button, action}
                     },
                     ...
                   ]

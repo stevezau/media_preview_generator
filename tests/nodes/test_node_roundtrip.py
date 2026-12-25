@@ -31,7 +31,7 @@ from media_preview_generator.nodes.registry import NodeRegistry, set_registry
 from media_preview_generator.nodes.server import app as node_app
 from media_preview_generator.nodes.server import tasks
 from tests.helpers.skips import posix_not_root
-from tests.markers.fakes import wait_for
+from tests.helpers.waiting import wait_for
 
 from .executor_fakes import NODE_ID, NODE_NAME, identity_registry, write_file
 from .node_http import direct_session, serve_app
@@ -110,13 +110,11 @@ def _spec(media, op: str = protocol.OP_PREVIEW_FRAMES) -> dict:
 
 
 def _wait(client: NodeClient, task_id: str) -> dict:
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
+    def finished() -> dict | None:
         state = client.poll_task(task_id)
-        if state["status"] in protocol.FINISHED_STATUSES:
-            return state
-        time.sleep(0.02)
-    raise AssertionError("task never finished")
+        return state if state["status"] in protocol.FINISHED_STATUSES else None
+
+    return wait_for(finished, what="the task to finish")
 
 
 class TestRoundTrip:
@@ -483,6 +481,10 @@ class TestANodeRecreatedWithANewKeyMidJob:
         check = NodeRegistry(client_factory=lambda record: _client(record["url"], record["key"]), attempt_gap_s=0.0)
         record = {"id": NODE_ID, "name": "gpu-box", "url": url, "key": KEY, "enabled": True, "path_mappings": []}
         assert check._probe(record, _client(url)).state == STATE_KEY_REFUSED
+
+
+def _wait_until_running(app, count: int) -> bool:
+    return wait_for(lambda: app.extensions[node_app.EXTENSION].tasks.busy() >= count, timeout=5, what="running tasks")
 
 
 class TestAPlexDatabaseNodeSwappedAtItsAddress:

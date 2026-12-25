@@ -47,15 +47,9 @@ def _server_entries() -> list[dict]:
 
 
 def _server_configs() -> list:
-    from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
+    from ..servers.registry import saved_server_configs
 
-    configs = []
-    for entry in _server_entries():
-        try:
-            configs.append(server_config_from_dict(entry))
-        except (UnsupportedServerTypeError, ValueError, TypeError, KeyError):
-            continue
-    return configs
+    return saved_server_configs(_server_entries())
 
 
 def _is_enabled(key: str) -> bool:
@@ -63,9 +57,10 @@ def _is_enabled(key: str) -> bool:
         if key == "previews":
             return any(entry.get("enabled", True) for entry in _server_entries())
         if key == "chapter_thumbnails":
+            from ..servers.base import chapter_thumbnails_on
+
             return any(
-                cfg.enabled and cfg.type.value == "plex" and cfg.output.get("chapter_thumbnails") is True
-                for cfg in _server_configs()
+                cfg.enabled and cfg.type.value == "plex" and chapter_thumbnails_on(cfg) for cfg in _server_configs()
             )
         if key == "intro_credits":
             from ..markers.triggers import markers_enabled_anywhere

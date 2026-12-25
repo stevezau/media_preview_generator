@@ -29,6 +29,16 @@ def _resp(status=200, body=None):
     return r
 
 
+@pytest.mark.parametrize(("configured", "waited"), [(8, 8), (30, 10)])
+@pytest.mark.parametrize("probe", ["get_plugin_names", "get_bridge_info", "get_bridge_markers_access"])
+def test_a_probe_never_waits_longer_than_the_servers_timeout(probe, configured, waited):
+    server = _server()
+    server._config.timeout = configured
+    with patch.object(server, "_request", return_value=_resp(404)) as req:
+        getattr(server, probe)()
+    assert req.call_args.kwargs["timeout"] == waited
+
+
 class TestBridgeInfoShared:
     @pytest.mark.parametrize(
         ("body", "expected"),

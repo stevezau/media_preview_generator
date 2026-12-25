@@ -24,8 +24,9 @@ from media_preview_generator.markers.pipeline import DetectorUnavailableError, L
 from media_preview_generator.markers.probe import Chapter
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.servers.base import ServerType
+from tests.helpers.waiting import wait_for
 from tests.markers import pipeline_helpers
-from tests.markers.fakes import ready_publisher, server_config, wait_for
+from tests.markers.fakes import ready_publisher, server_config
 from tests.markers.pipeline_helpers import (
     DUR,
     INTRO_ONLY,

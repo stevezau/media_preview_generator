@@ -15,7 +15,6 @@ from media_preview_generator.servers.emby import NOTHING_STORED, EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.ownership import find_owning_servers
 from media_preview_generator.servers.plex import PlexServer
-from tests.helpers.waiting import became_true
 
 
 def server_config(sid, stype, *, root="/media", enabled=True, markers=None, libraries=None, exclude_paths=None):
@@ -36,8 +35,33 @@ def server_config(sid, stype, *, root="/media", enabled=True, markers=None, libr
     )
 
 
-# What any of the three server classes has, so a call to a renamed or removed method fails instead of being answered.
-_SERVER_ATTRIBUTES = sorted({*dir(PlexServer), *dir(EmbyServer), *dir(JellyfinServer)})
+_SERVER_CLASSES = {ServerType.PLEX: PlexServer, ServerType.EMBY: EmbyServer, ServerType.JELLYFIN: JellyfinServer}
+
+
+def _answer_nothing_there(server: MagicMock, stype: ServerType) -> None:
+    """Every reader of this vendor answers "no markers there" unless a test says otherwise."""
+    server.get_external_ids.return_value = None
+    if stype is ServerType.PLEX:
+        server.get_markers.return_value = []
+        # One version per item, unless a test says otherwise.
+        server.get_part_durations.return_value = []
+        server.get_version_count.return_value = None
+        return
+    server.get_chapter_markers.return_value = []
+    server.get_plugin_names.return_value = []
+    # The one read of an item's chapters and versions: the rows a test gives get_chapter_markers, and no other version
+    # listed (so the item is the file's own), unless a test says otherwise.
+    server.get_chapters_and_versions.side_effect = lambda item_id: (
+        None if (rows := server.get_chapter_markers(item_id)) is None else (rows, [])
+    )
+    if stype is ServerType.JELLYFIN:
+        server.get_media_segments.return_value = []
+        server.get_bridge_markers.return_value = []
+    else:
+        # The Bridge plugin is installed (so a store that can't be read means "can't tell"), and stores nothing for
+        # the item: every chapter marker row is the server's own.
+        server.get_bridge_info_cached.return_value = {"installed": True, "version": "1.0.0.0", "features": ["markers"]}
+        server.get_emby_marker_state.return_value = dict(NOTHING_STORED)
 
 
 @dataclass
@@ -55,34 +79,14 @@ class FakeRegistry:
 
     def get(self, sid):
         if sid not in self.servers_by_id:
-            server = MagicMock(spec=_SERVER_ATTRIBUTES, name=f"server-{sid}")
+            stype = self.configs_by_id[sid].type
+            # Spec'd on its own vendor's class, so asking it what only another vendor has fails as it would live.
+            server = MagicMock(spec=_SERVER_CLASSES[stype], name=f"server-{sid}")
             # Instance attributes, which dir() of a class doesn't list.
             server.id = sid
             server.name = sid.upper()
             server.resolve_remote_path_to_item_id.return_value = f"item-{sid}"
-            server.get_external_ids.return_value = None
-            # Every vendor reader answers "no markers there" unless a test says otherwise.
-            server.get_markers.return_value = []
-            server.get_media_segments.return_value = []
-            server.get_bridge_markers.return_value = []
-            server.get_chapter_markers.return_value = []
-            # The Bridge plugin is installed (so a store that can't be read means "can't tell"), and stores nothing
-            # for the item: every chapter marker row is the server's own.
-            server.get_bridge_info_cached.return_value = {
-                "installed": True,
-                "version": "1.0.0.0",
-                "features": ["markers"],
-            }
-            server.get_emby_marker_state.return_value = dict(NOTHING_STORED)
-            # One version per item and no plugins, unless a test says otherwise.
-            server.get_part_durations.return_value = []
-            server.get_version_count.return_value = None
-            # Emby's one read of an item's chapters and versions: the chapter rows a test gives get_chapter_markers,
-            # and no other version listed (so the item is the file's own), unless a test says otherwise.
-            server.get_chapters_and_versions.side_effect = lambda item_id: (
-                None if (rows := server.get_chapter_markers(item_id)) is None else (rows, [])
-            )
-            server.get_plugin_names.return_value = []
+            _answer_nothing_there(server, stype)
             self.servers_by_id[sid] = server
         return self.servers_by_id[sid]
 
@@ -156,6 +160,15 @@ def ready_publisher(name="plex_db", types=("intro", "credits"), *, atomic_writes
     return pub
 
 
+# The publisher each server type writes through.
+_PUBLISHER_NAMES = {ServerType.PLEX: "plex_db", ServerType.EMBY: "emby_bridge", ServerType.JELLYFIN: "jellyfin_bridge"}
+
+
+def ready_publisher_for(server_type: ServerType, types=("intro", "credits")):
+    """:func:`ready_publisher` as this server type's own: the bridges' writes aren't atomic and record no item files."""
+    return ready_publisher(_PUBLISHER_NAMES[server_type], types)
+
+
 def _served(marker):
     return marker.type, marker.start_ms, marker.end_ms
 
@@ -184,11 +197,6 @@ def read_count(path: pathlib.Path) -> int:
         return int(path.read_text() or 0)
     except (FileNotFoundError, ValueError):
         return 0
-
-
-def wait_for(predicate, timeout: float = 10.0, poll: float = 0.01) -> bool:
-    """:func:`tests.helpers.waiting.became_true` polling every ``poll`` seconds: whether ``predicate`` became true."""
-    return became_true(predicate, timeout=timeout, interval=poll)
 
 
 class SettableClock:

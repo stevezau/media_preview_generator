@@ -18,7 +18,7 @@ from media_preview_generator.markers.publishers.base import (
 )
 from media_preview_generator.markers.publishers.plex_db import DatabaseBusyError, _holding_db_lock
 from media_preview_generator.markers.settings import ServerMarkersSettings
-from tests.markers.fakes import wait_for
+from tests.helpers.waiting import wait_for
 from tests.markers.test_plex_db_publisher import _publisher
 
 READY = CapabilityReport(Capability.READY, "", {})

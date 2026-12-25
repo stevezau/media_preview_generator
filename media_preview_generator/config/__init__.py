@@ -444,17 +444,45 @@ def derive_legacy_plex_view(media_servers: list, server_id: str | None = None) -
     return view
 
 
+# The single-server settings that ``media_servers`` replaces, and the variables that seeded them.
+_FLAT_PLEX_KEYS = (
+    "plex_url",
+    "plex_token",
+    "plex_timeout",
+    "plex_verify_ssl",
+    "plex_config_folder",
+    "selected_libraries",
+)
+
+
+def with_plex_view(settings: dict, server_id: str | None = None) -> dict:
+    """``settings`` with its Plex connection keys read from ``media_servers``.
+
+    Once that list exists, even empty, it is the only place a server comes from: the saved flat keys can outlive a
+    deleted server, so they are left out.
+
+    Args:
+        settings: The saved settings.
+        server_id: The Plex entry to read, as for :func:`derive_legacy_plex_view`.
+
+    Returns:
+        A new dict; ``settings`` unchanged in it when there is no server list yet.
+    """
+    servers = settings.get("media_servers")
+    if servers is None:
+        return dict(settings)
+    kept = {key: value for key, value in settings.items() if key not in _FLAT_PLEX_KEYS}
+    return {**kept, **derive_legacy_plex_view(servers, server_id=server_id)}
+
+
 def load_config(*, log_validation_errors: bool = True, server_id: str | None = None) -> Config:
     """Load and validate configuration from settings.json.
 
     ``upgrade._migrate_env_vars`` copies the documented environment variables into settings.json once, on the first
     start. They aren't read here: a setting missing from settings.json gets its default.
 
-    Within settings.json, when a Plex entry exists in ``media_servers``,
-    its fields take precedence over the legacy flat ``plex_*`` keys —
-    that's the multi-server data path the rest of the app already uses.
-    Legacy flat keys remain as a fallback so existing single-Plex
-    installs keep working through the migration window.
+    Once ``media_servers`` exists, the Plex connection and libraries come from its Plex entry only (see
+    :func:`with_plex_view`); the flat ``plex_*`` keys are read only before that.
 
     Args:
         log_validation_errors: When ``True`` (default), prints user-facing
@@ -489,12 +517,8 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
     except Exception as e:
         logger.warning("Could not load settings.json, so default settings are used: {}", e)
 
-    # Overlay the derived per-server Plex view on top of the legacy flat keys
-    # so reads prefer the server's own entry when it exists (without the legacy keys
-    # being removed yet — they're still the back-compat fallback).
-    plex_view = derive_legacy_plex_view(ui_settings.get("media_servers") or [], server_id=server_id)
-    if plex_view:
-        ui_settings = {**ui_settings, **plex_view}
+    has_server_list = ui_settings.get("media_servers") is not None
+    ui_settings = with_plex_view(ui_settings, server_id=server_id)
 
     def get_value(settings_key: str, default: Any, value_type: type = str) -> Any:
         return get_setting(ui_settings, settings_key, default, value_type)
@@ -651,11 +675,7 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
         isinstance(e, dict) and (e.get("type") or "").lower() == "plex" and e.get("enabled", True)
         for e in raw_media_servers
     )
-    if has_plex_server or not raw_media_servers:
-        # Once media_servers exists it is the only source of truth. The legacy
-        # plex_url/plex_token globals can outlive a deleted
-        # Plex server (Sign in with Plex writes a flat plex_token), so they must
-        # not force Plex validation on an Emby/Jellyfin-only install (#459).
+    if has_plex_server or not has_server_list:
         # No media_servers at all = fresh install; the Plex-first wizard wants it.
         _validate_plex_config(plex_url, plex_token, plex_config_folder, missing_params, validation_errors)
     _validate_processing_config(

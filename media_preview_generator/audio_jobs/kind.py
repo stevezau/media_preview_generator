@@ -128,10 +128,11 @@ class PlexAudioContext:
             server = self.registry.get(cfg.id)
             if server is None:
                 return
-            server.trigger_refresh(item_id=None, remote_path=path)
-            write_line(
-                f"{display_name(path)}: Plex hasn't added this file yet; requested a scan of its folder from {cfg.name}"
-            )
+            if server.trigger_refresh(item_id=None, remote_path=path):
+                write_line(
+                    f"{display_name(path)}: Plex hasn't added this file yet; "
+                    f"requested a scan of its folder from {cfg.name}"
+                )
         except Exception as exc:
             logger.warning("Couldn't ask {} to scan the folder of {}: {}", cfg.name, path, exc)
 

@@ -20,7 +20,7 @@ from ..processing.generator import ProcessingResult, clear_failures, log_failure
 from ..processing.retry_queue import CHAPTER_PUBLISHER_STATUSES, PENDING_PUBLISHER_STATUSES, publisher_needs_retry
 from ..scan_filters import ScanFilters
 from ..servers.ownership import find_owning_servers, webhook_path_candidates
-from ..utils import JOB_LOG_SKIP
+from ..utils import JOB_LOG_SKIP, redact_secrets
 from .checkpoints import checkpoint_items
 from .parking import JobParked
 from .worker import WorkerPool
@@ -774,28 +774,23 @@ def _enumerate_items_for_servers(
             # Each library was already warned about as it failed, and what was listed is kept.
             enumeration_errors.append((_server_label, str(exc)))
         except Exception as exc:
+            reason = redact_secrets(f"{type(exc).__name__}: {exc}")
             logger.warning(
-                "Couldn't list items on {} server {!r} ({}: {}). Continuing with the next server in scope.",
+                "Couldn't list items on {} server {!r} ({}). Continuing with the next server in scope.",
                 server_cfg.type.value,
                 server_cfg.name or server_cfg.id,
-                type(exc).__name__,
-                exc,
+                reason,
             )
-            enumeration_errors.append(
-                (
-                    server_cfg.name or server_cfg.id or server_cfg.type.value,
-                    f"{type(exc).__name__}: {exc}",
-                )
-            )
+            enumeration_errors.append((server_cfg.name or server_cfg.id or server_cfg.type.value, reason))
 
     return _one_entry_per_file(all_items), enumeration_errors
 
 
-def _build_multi_server_registry(config: "Config | None" = None) -> "ServerRegistry | None":
+def _build_multi_server_registry() -> "ServerRegistry | None":
     """Load the live :class:`ServerRegistry` for a scan or dispatch.
 
     Every entry point builds it here; a failure is logged and returns ``None`` so callers can ``return zero counts``
-    early. Settings that never had a server list get the one Plex server ``config`` describes, when it is given.
+    early.
     """
     from ..servers import ServerRegistry
     from ..web.settings_manager import get_settings_manager
@@ -811,8 +806,6 @@ def _build_multi_server_registry(config: "Config | None" = None) -> "ServerRegis
         )
         return None
     try:
-        if saved_servers is None and config is not None:
-            return ServerRegistry.from_legacy_config(config)
         return ServerRegistry.from_settings(list(saved_servers or []))
     except Exception as exc:
         logger.warning(
@@ -837,7 +830,7 @@ def _servers_in_scope(
     Returns:
         ``(registry, servers)``, or None when there is nothing to scan.
     """
-    registry = _build_multi_server_registry(config)
+    registry = _build_multi_server_registry()
     if registry is None:
         if warnings_out is not None:
             warnings_out.append("Couldn't load the media servers, so nothing was processed. Check the Servers page.")
@@ -866,7 +859,7 @@ def _listing_warning(errors: list[tuple[str, str]], *, any_items: bool) -> str:
     """
     names = ", ".join(name for name, _err in errors)
     detail = "; ".join(f"{name}: {msg}" for name, msg in errors)
-    consequence = "Files that weren't listed were skipped" if any_items else "No items were processed"
+    consequence = "Files that couldn't be listed were left out" if any_items else "No items were processed"
     return (
         f"Couldn't list items on {len(errors)} server(s) ({names}). {consequence}. {detail}. "
         "Run the job again once the server is healthy."
@@ -1922,7 +1915,7 @@ def run_processing(
     try:
         clear_failures()
         if continuation is not None:
-            registry = _build_multi_server_registry(config)
+            registry = _build_multi_server_registry()
             if registry is None:
                 raise RuntimeError("Could not restore media server configuration")
             context = continuation.get("context") or {}
@@ -1976,16 +1969,13 @@ def run_processing(
 
         from ..web.settings_manager import get_settings_manager
 
-        saved_servers = get_settings_manager().get("media_servers")
-        if saved_servers is not None and not saved_servers:
-            # The server list exists and is empty: the last server was deleted. The old flat Plex settings and
-            # PLEX_* variables may still name it, so don't rebuild it from them.
+        if not get_settings_manager().get("media_servers"):
             message = "No media servers are set up. Add one on the Servers page, then run the job again."
             logger.error(message)
             return {"outcome": {r.value: 0 for r in ProcessingResult}, "warning": message}
 
         if mode == "webhook_paths":
-            registry = _build_multi_server_registry(config)
+            registry = _build_multi_server_registry()
             if registry is None:
                 raise RuntimeError("Could not load the media server configuration")
 

@@ -103,7 +103,7 @@ What each class needs on top of that:
 
 | Tests | Variables | Server |
 | --- | --- | --- |
-| `TestPlexMarkerReadContract` | `PLEX_URL`, `PLEX_TOKEN` | Plex, with S01E01's intro (0:10 to 0:40) and credits (1:40 to 2:00) already written by this app |
+| `TestPlexMarkerReadContract` | `VCR_PLEX_URL`, `VCR_PLEX_TOKEN` | Plex, with S01E01's intro (0:10 to 0:40) and credits (1:40 to 2:00) already written by this app |
 | `TestJellyfinBridgeMarkersContract`, `TestJellyfinTrickplayRegistrationContract` | `JELLYFIN_URL`, `JELLYFIN_TOKEN` | Jellyfin with the Media Preview Bridge plugin |
 | `TestJellyfinItemMissingContract` | `JELLYFIN_URL`, `JELLYFIN_TOKEN` | the same; Jellyfin 12.0 for `test_an_alternate_version_is_not_missing` |
 | `TestEmbyBridgeMarkersContract`, `TestEmbyItemMissingContract`, `TestEmbyVersionsContract`, `TestEmbyPremiereRegistrationContract` | `EMBY_URL`, `EMBY_TOKEN`, `EMBY_USER_ID` | Emby 4.10 with the Media Preview Bridge plugin, no Emby Premiere key, and nothing stored on the episodes |

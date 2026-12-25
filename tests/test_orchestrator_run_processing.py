@@ -14,7 +14,7 @@ from media_preview_generator.jobs.orchestrator import _build_path_mapping_mismat
 from media_preview_generator.processing._shared import LibrariesNotListedError
 from media_preview_generator.processing.generator import ProcessingResult
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
-from media_preview_generator.web.settings_manager import reset_settings_manager
+from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 
 MODULE = "media_preview_generator.jobs.orchestrator"
 
@@ -134,13 +134,15 @@ def _plex_listing(*, return_value=None, side_effect=None):
 
 @pytest.fixture(autouse=True)
 def _isolate(tmp_path, monkeypatch):
-    """Keep the failure log and the saved settings of other tests out.
+    """Keep the failure log and the saved settings of other tests out, and save one Plex server.
 
     ``run_processing`` reads the saved servers, so a settings manager left holding another test's list would change
     what a run here sees.
     """
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
     reset_settings_manager()
+    plex = {"id": "plex-1", "type": "plex", "name": "Plex", "enabled": True, "url": "http://plex:32400", "auth": {}}
+    get_settings_manager().set("media_servers", [plex])
     with (
         patch(f"{MODULE}.clear_failures"),
         patch(f"{MODULE}.log_failure_summary"),
@@ -750,7 +752,9 @@ class TestLibraryScanFlow:
 
         assert MockPool.return_value.dispatch_items.call_args[0][0] == items
         warning = result["warning"]
-        assert warning.startswith("Couldn't list items on 1 server(s) (Plex). Files that weren't listed were skipped.")
+        assert warning.startswith(
+            "Couldn't list items on 1 server(s) (Plex). Files that couldn't be listed were left out."
+        )
         assert "Shows (ReadTimeout: too slow)" in warning
 
     def test_sort_by_random_shuffles_combined_items(self, tmp_path):
@@ -1117,6 +1121,24 @@ class TestErrorHandling:
         assert sum(result["outcome"].values()) == 0
         assert result["warning"].startswith("Couldn't list items on 1 server(s) (Plex). No items were processed.")
         assert any("Couldn't list items on plex server" in line for line in logs), logs
+
+    def test_full_scan_keeps_the_files_listed_before_a_listing_error(self, tmp_path):
+        config = _make_config(tmp_path)
+        items = _processables([("k1", "M1", "movie")])
+
+        def listing():
+            yield from items
+            raise ConnectionError("http://plex/x?X-Plex-Token=s3cret refused")
+
+        with (
+            _plex_listing(return_value=listing()),
+            patch(f"{MODULE}._dispatch_processable_items", return_value=_pool_result(completed=1)) as dispatch,
+        ):
+            result = run_processing(config, selected_gpus=[])
+
+        assert [item for _cfg, item in dispatch.call_args.args[0]] == items
+        assert "Files that couldn't be listed were left out" in result["warning"]
+        assert "s3cret" not in result["warning"]
 
     def test_keyboard_interrupt_swallowed(self, tmp_path):
         """KeyboardInterrupt during enumeration is caught and returns

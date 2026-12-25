@@ -13,7 +13,7 @@ from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.servers.base import ServerType
-from tests.markers.fakes import ready_publisher
+from tests.markers.fakes import ready_publisher, ready_publisher_for
 from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _registry, _run
 from tests.markers.store_seeds import lock_marker
 from tests.markers.test_pipeline_credits_text import settings
@@ -30,7 +30,6 @@ TWO_SECTIONS = detector.CreditsTextResult(
 )
 SERVER_TYPES = [ServerType.PLEX, ServerType.EMBY, ServerType.JELLYFIN]
 # The fake publisher takes its write behaviour (atomic or not, item files or none) from the publisher's name.
-PUBLISHER_NAMES = {ServerType.PLEX: "plex_db", ServerType.EMBY: "emby_bridge", ServerType.JELLYFIN: "jellyfin_bridge"}
 
 
 def online_agree():
@@ -65,7 +64,7 @@ def decided_credits(store, media):
 @pytest.mark.parametrize("server_type", SERVER_TYPES, ids=lambda t: t.value)
 def test_decided_file_publishes_before_the_reader_reads(store, media, find, server_type):
     sid = f"{server_type.value}-1"
-    publisher = ready_publisher(PUBLISHER_NAMES[server_type])
+    publisher = ready_publisher_for(server_type)
 
     handed_on, _ = _run(ctx_for(store, media, server_type), media, {sid: publisher}, stage="check")
 
@@ -86,7 +85,7 @@ def test_decided_file_publishes_before_the_reader_reads(store, media, find, serv
 def test_reader_answer_that_changes_nothing_publishes_nothing(store, media, find, log_lines, server_type):
     sid = f"{server_type.value}-1"
     ctx = ctx_for(store, media, server_type)
-    publisher = ready_publisher(PUBLISHER_NAMES[server_type])
+    publisher = ready_publisher_for(server_type)
     _run(ctx, media, {sid: publisher}, stage="check")
     assert publisher.write.call_count == 1
     find.answer = 1_289.75  # agrees with the decided start
@@ -104,7 +103,7 @@ def test_reader_answer_that_changes_nothing_publishes_nothing(store, media, find
 def test_reader_sections_republish_the_new_spans(store, media, find, log_lines, server_type):
     sid = f"{server_type.value}-1"
     ctx = ctx_for(store, media, server_type)
-    publisher = ready_publisher(PUBLISHER_NAMES[server_type])
+    publisher = ready_publisher_for(server_type)
     _run(ctx, media, {sid: publisher}, stage="check")
     find.answer = TWO_SECTIONS
 
@@ -258,7 +257,7 @@ def test_an_early_write_that_fails_on_one_server_is_sent_by_the_worker_and_count
         detectors=(detector.credits_text_spec(),),
         clients=online_agree(),
     )
-    plex, jellyfin = ready_publisher(), ready_publisher(PUBLISHER_NAMES[ServerType.JELLYFIN])
+    plex, jellyfin = ready_publisher(), ready_publisher_for(ServerType.JELLYFIN)
     publishers = {"plex-1": plex, "jellyfin-1": jellyfin}
     plex.write.side_effect = RuntimeError("database is busy")
     _run(ctx, media, publishers, stage="check")

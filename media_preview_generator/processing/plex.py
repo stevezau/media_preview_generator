@@ -51,8 +51,8 @@ class PlexProcessor(_MediaServerProcessor):
         come from :func:`photo_videos_key`, which filters and sorts by itself.
 
         Raises:
-            LibrariesNotListedError: After the last library, when any of them couldn't be searched.
-            Exception: Plex couldn't be reached or couldn't list its libraries.
+            LibrariesNotListedError: After the last library, when any of them couldn't be listed in full.
+            Exception: Plex couldn't be reached, or couldn't list its libraries.
         """
         plex = PlexServer(server_config).connect()
         sections = retry_plex_call(plex.library.sections)

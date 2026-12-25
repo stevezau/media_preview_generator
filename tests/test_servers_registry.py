@@ -15,6 +15,7 @@ from media_preview_generator.servers import (
     server_config_from_dict,
     server_config_to_dict,
 )
+from media_preview_generator.servers.registry import saved_server_configs
 
 
 def _live(registry):
@@ -103,14 +104,10 @@ class TestServerConfigRoundTrip:
     def test_to_dict_inverse_of_from_dict(self):
         """Round-trip every persisted field both directions.
 
-        Audit fix — the original test only asserted three keys, so a
-        regression dropping ``auth``, ``path_mappings``, ``exclude_paths``,
-        ``output``, or ``server_identity`` from serialisation would lose
-        persisted credentials/mappings silently. Now we assert
-        ``from_dict(to_dict(cfg)) == cfg`` AND
-        ``to_dict(from_dict(input)) == input`` (with the value-for-value
-        normalisations the loader is allowed to do — ServerType enum,
-        list/tuple shape on libraries).
+        Every field is compared, because a dropped ``auth``, ``path_mappings``, ``exclude_paths``, ``output`` or
+        ``server_identity`` would silently lose stored credentials and mappings. Both ``from_dict(to_dict(cfg))``
+        and ``to_dict(from_dict(input))`` must match, apart from what the loader may normalise (the ServerType
+        enum, list or tuple on libraries).
         """
         original_data = {
             "id": "s1",
@@ -290,41 +287,23 @@ class TestServerRegistryFromSettings:
         assert registry.get_config("s-1").url == url
 
 
-class TestServerRegistryFromLegacyConfig:
-    def test_synthesises_single_plex_server(self, mock_config):
-        mock_config.plex_url = "http://legacy-plex:32400"
-        mock_config.plex_token = "legacy-token"
-        # Set explicitly: an unset MagicMock attribute always reads as true.
-        mock_config.plex_verify_ssl = False
-        mock_config.plex_library_ids = ["1", "3"]
-        mock_config.plex_config_folder = "/legacy/plex"
-
-        registry = ServerRegistry.from_legacy_config(mock_config)
-
-        (server,) = _live(registry)
-        assert isinstance(server, PlexServer)
-        cfg = registry.get_config("plex-default")
-        assert cfg.url == "http://legacy-plex:32400"
-        assert cfg.auth == {"method": "token", "token": "legacy-token"}
-        assert cfg.verify_ssl is False
-        assert [(lib.id, lib.enabled) for lib in cfg.libraries] == [("1", True), ("3", True)]
-        assert cfg.output["plex_config_folder"] == "/legacy/plex"
-
-    def test_returns_empty_when_no_legacy_plex(self, mock_config):
-        mock_config.plex_url = ""
-        mock_config.plex_token = ""
-        registry = ServerRegistry.from_legacy_config(mock_config)
-        assert _live(registry) == []
-
-
 class TestServerRegistryAccessors:
-    def test_get_returns_live_client(self, mock_config):
-        registry = ServerRegistry.from_legacy_config(mock_config)
+    _PLEX = {
+        "id": "plex-default",
+        "type": "plex",
+        "name": "Plex",
+        "enabled": True,
+        "url": "http://plex:32400",
+        "auth": {},
+    }
+
+    def test_get_returns_live_client(self):
+        registry = ServerRegistry.from_settings([self._PLEX])
         plex = registry.get("plex-default")
         assert isinstance(plex, PlexServer)
 
-    def test_get_unknown_returns_none(self, mock_config):
-        registry = ServerRegistry.from_legacy_config(mock_config)
+    def test_get_unknown_returns_none(self):
+        registry = ServerRegistry.from_settings([self._PLEX])
         assert registry.get("nope") is None
 
     def test_get_config_includes_disabled_servers(self):
@@ -343,6 +322,26 @@ class TestServerRegistryAccessors:
         cfg = registry.get_config("plex-default")
         assert isinstance(cfg, ServerConfig)
         assert cfg.enabled is False
+
+
+class TestSavedServerConfigs:
+    _BASE = {"id": "s", "type": "emby", "name": "Emby", "url": "http://emby:8096"}
+
+    @pytest.mark.parametrize("field", ["output", "path_mappings", "exclude_paths", "libraries", "auth"])
+    @pytest.mark.parametrize("value", ["text", 7])
+    def test_a_hand_edited_value_of_the_wrong_shape_reads_as_empty(self, field, value):
+        (config,) = saved_server_configs([{**self._BASE, field: value}])
+
+        assert not getattr(config, field)
+
+    def test_an_entry_that_cant_be_read_costs_only_itself(self):
+        configs = saved_server_configs([{**self._BASE, "type": "kodi"}, "not-a-server", self._BASE])
+
+        assert [c.id for c in configs] == ["s"]
+
+    @pytest.mark.parametrize("entries", [None, "text", 7])
+    def test_a_setting_that_is_no_list_holds_no_servers(self, entries):
+        assert saved_server_configs(entries) == []
 
 
 class TestFindOwningServers:

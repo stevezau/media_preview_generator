@@ -2,6 +2,8 @@
 
 import ssl
 
+from ..utils import redact_secrets
+
 
 def _handshake_error(error: object) -> ssl.SSLError | None:
     """The TLS handshake's own error from under requests' and urllib3's wrappers, if there is one."""
@@ -30,7 +32,7 @@ def ssl_failed_message(reason: object) -> str:
             "this app trust it with REQUESTS_CA_BUNDLE."
         )
     # Not a refused certificate: most often an https:// URL on a port that only speaks http.
-    return (
+    return redact_secrets(
         f"Couldn't connect over HTTPS: {handshake or reason}. "
         "Check that the URL's http:// or https:// matches what the server uses on that port."
     )
@@ -38,11 +40,13 @@ def ssl_failed_message(reason: object) -> str:
 
 def timed_out_message(name: str, url: str, seconds: float | None = None) -> str:
     after = f" after {seconds:g}s" if seconds else ""
-    return f"Connection to {name} at {url} timed out{after}. Check that it is running and not overloaded."
+    return redact_secrets(
+        f"Connection to {name} at {url} timed out{after}. Check that it is running and not overloaded."
+    )
 
 
 def unreachable_message(name: str, url: str, reason: object) -> str:
-    return (
+    return redact_secrets(
         f"Couldn't connect to {name} at {url}: {reason}. "
         "Check the URL, that the server is running, and that no firewall or VPN blocks it from this container."
     )

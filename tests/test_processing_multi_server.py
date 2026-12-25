@@ -2722,6 +2722,7 @@ def _jellyfin_with_plugin(server_id: str) -> MagicMock:
     server.name = server_id
     server.type = ServerType.JELLYFIN
     server.plugin_installed.return_value = True
+    server.looks_up_item_id.return_value = True
     return server
 
 
@@ -2751,12 +2752,14 @@ class TestItemIdLookupPolicy:
     )
     def test_only_jellyfin_with_the_plugin_is_asked(self, server_type, plugin, hint, expected, looked_up):
         from media_preview_generator.processing import multi_server as ms
+        from media_preview_generator.servers import EmbyServer, JellyfinServer
 
-        server = MagicMock()
-        server.id = "s-1"
-        server.name = "Server"
-        server.type = server_type
-        server.plugin_installed.return_value = plugin
+        cls = {ServerType.PLEX: PlexServer, ServerType.EMBY: EmbyServer, ServerType.JELLYFIN: JellyfinServer}
+        server = cls[server_type](
+            ServerConfig(id="s-1", type=server_type, name="Server", enabled=True, url="", auth={})
+        )
+        if plugin is not None:
+            server._media_preview_bridge_installed = plugin
         with patch.object(ms, "_resolve_item_id_for", return_value="item-42") as lookup:
             resolved = ms._make_item_id_resolver("/data/movies/x.mkv")(server, hint=hint)
 
@@ -3344,6 +3347,7 @@ class TestPlexBundleNeedsNoNote:
         server.type = ServerType.PLEX
         server.id = "plex-1"
         server.name = "Plex"
+        server.looks_up_item_id.return_value = False
         return server
 
     @staticmethod

@@ -13,15 +13,19 @@ from collections.abc import Iterable, Sequence
 from loguru import logger
 
 from ..job_kinds import JOB_KIND_PREVIEWS
-from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig
-from ..servers.ownership import OwnershipMatch, library_local_folders, webhook_path_candidates
-from ..servers.registry import server_config_from_dict
+from ..servers.base import ServerConfig
+from ..servers.ownership import (
+    LibraryIndex,
+    OwnershipMatch,
+    indexed_matches,
+    library_index,
+    webhook_path_candidates,
+)
 from .jobs import Job, JobStatus, is_user_visible_job
 
 # The files of a saved list (over 500) looked up for its library names. The Jobs page works out the job's scope beside
 # them, so naming every file's library would walk a list of thousands twice on every refresh.
 _SAVED_LIST_NAMED_FILES = 20
-LibraryIndex = list[list[tuple[str, OwnershipMatch]]]
 
 
 def _chapter_warning_dismissed(job: Job) -> bool:
@@ -68,28 +72,6 @@ def job_file_paths(job: Job) -> list[str]:
     except (OSError, ValueError) as exc:
         logger.warning("Couldn't read the selected files of {} job {}: {}", job.kind, job.id, exc)
         return []
-
-
-def saved_server_configs(entries: object) -> list[ServerConfig]:
-    """The server configs in the ``media_servers`` setting, skipping an entry that can't be read, as a job does
-    (``ServerRegistry.from_settings``): one bad entry must not cost the other servers' jobs their libraries.
-
-    Args:
-        entries: The setting's value.
-
-    Returns:
-        The configs, in settings order.
-    """
-    configs: list[ServerConfig] = []
-    for entry in entries if isinstance(entries, list) else []:
-        if not isinstance(entry, dict):
-            continue
-        try:
-            configs.append(server_config_from_dict(entry))
-        except Exception as exc:
-            # The Jobs page comes here on every refresh; the warning is the registry's, once per job.
-            logger.debug("Skipped media server {!r}: {}: {}", entry.get("name"), type(exc).__name__, exc)
-    return configs
 
 
 def job_library_names(
@@ -208,7 +190,7 @@ def job_library_scope(
     }
     given = job_file_paths(job) if requested_paths is None else requested_paths
     paths = [*given, *(cfg.get("webhook_paths") or [])]
-    index = _library_index(configs)
+    index = library_index(configs)
     for path in dict.fromkeys(path for path in paths if isinstance(path, str) and path):
         # Sibling files share prefix matches. A requested folder that is itself a
         # mapping boundary may translate differently, so keep its exact key.
@@ -225,50 +207,17 @@ def job_library_scope(
     return list(pairs.values())
 
 
-def _library_index(configs: Sequence[ServerConfig]) -> LibraryIndex:
-    """Translate library roots once instead of repeating that work for every file, in the order
-    ``ownership.find_library_matches`` gives: by server, photo libraries last."""
-    index: LibraryIndex = []
-    for server in configs:
-        if not server.enabled:
-            continue
-        for library in sorted(server.libraries, key=lambda library: library.kind == PHOTO_LIBRARY_KIND):
-            prefixes = []
-            for remote in library.remote_paths:
-                if not (remote or "").strip():
-                    continue
-                for local in library_local_folders(remote, server.path_mappings):
-                    if (local or "").strip():
-                        prefix = unicodedata.normalize("NFC", local.replace("\\", "/").rstrip("/")) + "/"
-                        prefixes.append((prefix, OwnershipMatch(server.id, library.id, library.name, local)))
-            index.append(prefixes)
-    return index
-
-
 def _library_matches(path: str, configs: list[ServerConfig], index: LibraryIndex) -> list[OwnershipMatch]:
     """The libraries holding a file, whether the path is this app's or the sender's (Sonarr's ``/data/...``): the
     first of its local forms (``webhook_path_candidates``) that any library holds."""
-    matches = _indexed_matches(path, index)
+    matches = indexed_matches(path, index)
     if matches:
         return matches
     for candidate in webhook_path_candidates(path, configs)[1:]:
-        matches = _indexed_matches(candidate, index)
+        matches = indexed_matches(candidate, index)
         if matches:
             return matches
     return []
-
-
-def _indexed_matches(path: str, index: LibraryIndex) -> list[OwnershipMatch]:
-    """Match canonical paths before constructing unnecessary sender aliases."""
-    path = unicodedata.normalize("NFC", path).replace("\\", "/")
-    normalized = os.path.dirname(path).rstrip("/") + "/" + os.path.basename(path)
-    matches = []
-    for prefixes in index:
-        for prefix, match in prefixes:
-            if normalized.startswith(prefix):
-                matches.append(match)
-                break
-    return matches
 
 
 def _distinct(names: Iterable[str]) -> list[str]:

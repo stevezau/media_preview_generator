@@ -12,12 +12,12 @@ from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_L
 from media_preview_generator.markers.titles import TITLE_CACHE
 from media_preview_generator.servers.base import PHOTO_LIBRARY_KIND
 from media_preview_generator.servers.ownership import find_library_matches, webhook_path_candidates
+from media_preview_generator.servers.registry import saved_server_configs
 from media_preview_generator.web.job_details import (
     job_file_list,
     job_file_paths,
     job_library_names,
     job_library_scope,
-    saved_server_configs,
 )
 from media_preview_generator.web.jobs import Job, JobManager, JobProgress
 
@@ -137,16 +137,16 @@ class TestJobLibraryNames:
         assert [c.id for c in configs] == ["jf-1"]
 
     def test_a_server_entry_that_cannot_be_read_leaves_the_others_usable(self, loguru_caplog):
-        from media_preview_generator.web import job_details
+        from media_preview_generator.servers import registry
 
-        read = job_details.server_config_from_dict
+        read = registry.server_config_from_dict
 
         def read_all_but_emby(entry: dict):
             if entry["id"] == "emby-1":
                 raise TypeError("bad output")
             return read(entry)
 
-        with patch.object(job_details, "server_config_from_dict", side_effect=read_all_but_emby):
+        with patch.object(registry, "server_config_from_dict", side_effect=read_all_but_emby):
             configs = saved_server_configs(SERVERS)
 
         assert [c.id for c in configs] == ["plex-1", "jf-1"]
@@ -497,6 +497,7 @@ class TestJobsApi:
 
 class TestCompiledLibraryScope:
     def test_large_selection_translates_library_roots_once(self):
+        from media_preview_generator.servers import ownership
         from media_preview_generator.web import job_details
 
         server = _server("plex", "plex", [{"id": "1", "name": "TV", "remote_paths": ["/plex/tv"]}])
@@ -506,7 +507,7 @@ class TestCompiledLibraryScope:
         configs = saved_server_configs([server])
         paths = [f"/media/tv/show{i}/episode.mkv" for i in range(10000)]
         with (
-            patch.object(job_details, "library_local_folders", wraps=job_details.library_local_folders) as mapping,
+            patch.object(ownership, "library_local_folders", wraps=ownership.library_local_folders) as mapping,
             patch.object(job_details, "webhook_path_candidates", wraps=job_details.webhook_path_candidates) as aliases,
         ):
             scope = job_library_scope(_job({"file_paths": paths}), configs)
@@ -553,9 +554,11 @@ class TestCompiledLibraryScope:
         configs = saved_server_configs(
             [server, {**server, "id": "peer", "type": "jellyfin"}, {**server, "id": "off", "enabled": False}]
         )
+        from media_preview_generator.servers.ownership import library_index
+
         held = (find_library_matches(candidate, configs) for candidate in webhook_path_candidates(path, configs))
         expected = next((matches for matches in held if matches), [])
-        assert job_details._library_matches(path, configs, job_details._library_index(configs)) == expected
+        assert job_details._library_matches(path, configs, library_index(configs)) == expected
 
 
 class TestActiveJobsFilter:

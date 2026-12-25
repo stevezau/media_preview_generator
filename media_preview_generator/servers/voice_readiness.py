@@ -15,13 +15,14 @@ from .plex_native_job_row import (
     library_and_worker_rows,
     plex_native_job_row,
 )
+from .plex_scheduled_jobs import PLEX_JOBS_BY_KEY
 
 # Plex's own server-wide "Generate voice activity data" and its per-library switch.
-PLEX_VOICE_PREF = "GenerateVADBehavior"
+PLEX_VOICE_PREF = PLEX_JOBS_BY_KEY["voice"].server_pref
 _PLEX_VOICE_JOB = PlexNativeJob(
     check_id="voice_plex_detection",
     pref=PLEX_VOICE_PREF,
-    library_pref="enableVoiceActivityGeneration",
+    library_pref=PLEX_JOBS_BY_KEY["voice"].library_pref,
     music_counts=False,
     never_action="set_plex_voice_never",
     library_action="set_plex_voice_library_off",

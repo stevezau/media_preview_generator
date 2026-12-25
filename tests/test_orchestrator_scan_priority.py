@@ -15,8 +15,14 @@ import pytest
 from media_preview_generator.jobs import orchestrator
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.web.jobs import PRIORITY_HIGH, PRIORITY_LOW, PRIORITY_NORMAL
+from media_preview_generator.web.settings_manager import get_settings_manager
 
 MODULE = "media_preview_generator.jobs.orchestrator"
+
+
+def _saved_server():
+    """A saved server list, without which a full scan ends before it starts."""
+    return patch.dict(get_settings_manager()._settings, {"media_servers": [{"id": "jf-1", "type": "jellyfin"}]})
 
 
 def _config(tmp_path):
@@ -79,6 +85,7 @@ class TestScanDispatchPriority:
         with (
             patch(f"{MODULE}._classify_processing_mode", return_value="full_scan"),
             patch(f"{MODULE}._run_full_scan_multi_server", return_value={}) as mock_scan,
+            _saved_server(),
         ):
             orchestrator.run_processing(_config(tmp_path), selected_gpus=[], job_id="job-1", priority=PRIORITY_HIGH)
 
@@ -91,6 +98,7 @@ class TestScanDispatchPriority:
         with (
             patch(f"{MODULE}._classify_processing_mode", return_value="full_scan"),
             patch(f"{MODULE}._run_full_scan_multi_server", return_value={}) as mock_scan,
+            _saved_server(),
         ):
             orchestrator.run_processing(config, selected_gpus=[], job_id="job-1")
 

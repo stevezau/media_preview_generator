@@ -143,7 +143,7 @@ def test_kick_early_scan_calls_trigger_refresh_and_logs_to_job(mock_job_mgr, moc
 
     fake_server = MagicMock()
     fake_server.name = "PlexLocal"
-    fake_server.trigger_refresh.return_value = None
+    fake_server.trigger_refresh.return_value = True
 
     fake_match = MagicMock()
     fake_match.server_id = "plex-1"
@@ -319,3 +319,30 @@ def test_batch_merge_persists_full_webhook_paths_list(webhook_mocks):
         "/tv/s01e02.mkv",
         "/tv/s01e03.mkv",
     ]
+
+
+@patch("media_preview_generator.web.webhooks.get_settings_manager")
+@patch("media_preview_generator.web.webhooks.get_job_manager")
+def test_kick_early_scan_does_not_say_sent_when_no_request_went_out(mock_job_mgr, mock_settings):
+    from media_preview_generator.web import webhooks as wh
+
+    server = MagicMock()
+    server.name = "PlexLocal"
+    server.trigger_refresh.return_value = False
+    fake_registry = MagicMock()
+    fake_registry.configs.return_value = []
+    fake_registry.get.return_value = server
+    mock_settings.return_value.get.side_effect = lambda key, default=None: default
+
+    with (
+        patch("media_preview_generator.servers.registry.ServerRegistry.from_settings", return_value=fake_registry),
+        patch(
+            "media_preview_generator.jobs.orchestrator._resolve_webhook_path_to_canonical",
+            return_value=("/data/x.mkv", [MagicMock(server_id="plex")]),
+        ),
+    ):
+        wh._kick_early_scan("/data/x.mkv", server_id_filter=None, job_id="job-unsent")
+        _drain_thread("early-scan-")
+
+    lines = [c.args[1] for c in mock_job_mgr.return_value.add_log.call_args_list]
+    assert lines == ["INFO - PlexLocal couldn't be asked to scan /data/x.mkv ahead of the job"]

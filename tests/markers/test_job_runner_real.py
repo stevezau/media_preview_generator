@@ -30,7 +30,8 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web.jobs import JobManager, JobStatus, is_user_visible_job
-from tests.markers.fakes import FakeRegistry, ready_publisher, server_config, wait_for
+from tests.helpers.waiting import wait_for
+from tests.markers.fakes import FakeRegistry, ready_publisher, ready_publisher_for, server_config
 from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS
 
 DURATION = 1_321_472
@@ -102,10 +103,7 @@ class _JobsThroughThePipeline:
 
         def make(servers):
             registry = FakeRegistry({sid: server_config(sid, stype, root=root) for sid, stype in servers})
-            publishers = {
-                sid: ready_publisher("plex_db" if stype is ServerType.PLEX else "jellyfin_bridge")
-                for sid, stype in servers
-            }
+            publishers = {sid: ready_publisher_for(stype) for sid, stype in servers}
 
             monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
             monkeypatch.setattr(job_runner, "build_context", _context_factory(store, settings))

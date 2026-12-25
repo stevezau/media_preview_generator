@@ -21,7 +21,7 @@ from typing import Any
 from loguru import logger
 
 from ..scan_filters import parse_added_at
-from ..servers._embyish import _NO_BOXSET_COLLAPSE, EmbyApiClient, _format_emby_title
+from ..servers._embyish import _NO_BOXSET_COLLAPSE, EmbyApiClient, format_emby_title
 from ..servers.base import ServerConfig, different_title
 from ._shared import _MediaServerProcessor, previews_library_ids
 from .types import ProcessableItem
@@ -92,7 +92,7 @@ class _EmbyishProcessor(_MediaServerProcessor):
             # so a recently-added multi-version item previews every version,
             # keyed by each version's own MediaSource id (off-media trickplay
             # is per-GUID). Single-version items pay no extra round-trip.
-            title = _format_emby_title(raw)
+            title = format_emby_title(raw)
             is_movie = str(raw.get("Type") or "").lower() == "movie"
             original_title = different_title(raw.get("OriginalTitle"), title) if is_movie else None
             for version_id, version_path in client.media_item_versions(raw):
@@ -116,7 +116,7 @@ def _rows_added_since(client: EmbyApiClient, params: dict[str, Any], cutoff: dat
         cutoff: The oldest added date wanted.
 
     Raises:
-        Exception: A page couldn't be read.
+        Exception: A page couldn't be read after the client's retries.
     """
     for raw in client.iter_items(params):
         if not isinstance(raw, dict):

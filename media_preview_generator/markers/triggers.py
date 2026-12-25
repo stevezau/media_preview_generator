@@ -18,7 +18,7 @@ from ..results_versions.registry import REDO_MARKER
 from ..scan_filters import pick_filter_config
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import webhook_path_candidates
-from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
+from ..servers.registry import saved_server_configs
 from ..web.jobs import (
     PRIORITY_HIGH,
     PRIORITY_NORMAL,
@@ -66,18 +66,7 @@ def markers_enabled_anywhere() -> bool:
 
 
 def _server_configs() -> list[ServerConfig]:
-    configs = []
-    for entry in get_settings_manager().get("media_servers") or []:
-        if not isinstance(entry, dict):
-            continue
-        try:
-            configs.append(server_config_from_dict(entry))
-        except UnsupportedServerTypeError:
-            continue
-        except (ValueError, TypeError, KeyError) as exc:
-            # A hand-edited entry costs only itself. ``ServerRegistry.from_settings`` warns about it once per job.
-            logger.debug("Skipping media server {!r}: its settings can't be read: {}", entry.get("name"), exc)
-    return configs
+    return saved_server_configs(get_settings_manager().get("media_servers"))
 
 
 def _local_candidates(path: str, configs: list[ServerConfig]) -> set[str]:

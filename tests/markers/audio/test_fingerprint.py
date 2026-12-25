@@ -591,10 +591,10 @@ class TestPause:
         paused = threading.Event()
         thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=paused.is_set, timeout_s=2.0)
         try:
-            wait_for(lambda: _progress(progress) >= 3, timeout=5)
+            assert wait_for(lambda: _progress(progress) >= 3)
             paused.set()
             pid = int((tmp_path / "ffmpeg.pid").read_text())
-            wait_for(lambda: _state(pid) == "T", timeout=5)
+            assert wait_for(lambda: _state(pid) == "T")
             frozen_at = _progress(progress)
             time.sleep(2.3)  # past the 2 s limit
             assert _state(pid) == "T" and _progress(progress) == frozen_at
@@ -610,10 +610,10 @@ class TestPause:
         paused, cancelled = threading.Event(), threading.Event()
         thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=paused.is_set,
                                           cancel_check=cancelled.is_set)  # fmt: skip
-        wait_for(lambda: _progress(tmp_path / "progress") >= 2, timeout=5)
+        assert wait_for(lambda: _progress(tmp_path / "progress") >= 2)
         paused.set()
         pid = int((tmp_path / "ffmpeg.pid").read_text())
-        wait_for(lambda: _state(pid) == "T", timeout=5)
+        assert wait_for(lambda: _state(pid) == "T")
         started = time.monotonic()
         cancelled.set()
         thread.join(10)

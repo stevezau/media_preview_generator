@@ -163,6 +163,28 @@ class TestAllConfiguredServers:
         assert body["libraries"][0]["display_type"] == label
         assert "errors" not in body
 
+    @pytest.mark.parametrize(
+        ("kind", "agent", "label"),
+        [
+            ("episode", "com.example.agents.sportarr", "sports"),
+            ("movie", "com.plexapp.agents.none", "other_videos"),
+            ("movie", "tv.plex.agents.movie", "movie"),
+        ],
+    )
+    def test_plexs_agent_tells_sports_and_home_videos_apart(self, client, kind, agent, label):
+        _servers("one")
+        server = MagicMock()
+        server.list_libraries.return_value = [
+            Library(id="1", name="L", enabled=True, kind=kind, remote_paths=(), agent=agent)
+        ]
+        registry = MagicMock()
+        registry.get.return_value = server
+
+        with patch("media_preview_generator.servers.ServerRegistry.from_settings", return_value=registry):
+            body = client.get("/api/libraries", headers=AUTH).get_json()
+
+        assert body["libraries"][0]["display_type"] == label
+
 
 class TestOneConfiguredServer:
     def _ask(self, client, server_id: str, *, failure: Exception | None = None):

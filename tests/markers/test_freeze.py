@@ -67,7 +67,7 @@ def child(tmp_path):
         path = tmp_path / f"count{len(procs)}"
         proc = _counter(path, **kwargs)
         procs.append(proc)
-        wait_for(lambda: _count(path) > 0, timeout=5)
+        assert wait_for(lambda: _count(path) > 0)
         return proc, path
 
     yield start
@@ -85,7 +85,7 @@ class TestHold:
         freeze = Freeze(paused.is_set, poll_s=0.02)
         holder = threading.Thread(target=freeze.hold, args=(proc,), kwargs={"name": "a.mkv"})
         holder.start()
-        wait_for(lambda: _state(proc.pid) == "T", timeout=5)
+        assert wait_for(lambda: _state(proc.pid) == "T")
         frozen_at = _count(path)
         time.sleep(0.3)
         assert _count(path) == frozen_at  # stopped where it was, nothing lost and nothing done
@@ -94,7 +94,7 @@ class TestHold:
         holder.join(5)
         assert not holder.is_alive()
         assert _state(proc.pid) != "T"
-        wait_for(lambda: _count(path) > frozen_at, timeout=5)
+        assert wait_for(lambda: _count(path) > frozen_at)
         assert signals == [("group", proc.pid, signal.SIGSTOP), ("group", proc.pid, signal.SIGCONT)]
 
     def test_nothing_is_signalled_and_nothing_waits_when_nothing_is_paused(self, child, signals):
@@ -126,10 +126,10 @@ class TestHold:
         freeze = Freeze(paused.is_set, poll_s=0.02)
         holder = threading.Thread(target=freeze.hold, args=(proc,))
         holder.start()
-        wait_for(lambda: _state(proc.pid) == "T", timeout=5)
+        assert wait_for(lambda: _state(proc.pid) == "T")
         paused.clear()
         holder.join(5)
-        wait_for(lambda: _state(proc.pid) != "T", timeout=5)
+        assert wait_for(lambda: _state(proc.pid) != "T")
         assert signals == [("process", proc.pid, signal.SIGSTOP), ("process", proc.pid, signal.SIGCONT)]
 
     def test_a_process_that_already_exited_is_not_signalled_but_the_caller_still_waits(self, signals):

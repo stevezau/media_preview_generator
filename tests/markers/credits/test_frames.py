@@ -1113,7 +1113,7 @@ class TestRunDecode:
                 cancel_check=cancelled.is_set,
                 chunk_frames=1,
             )
-        wait_for(lambda: _readers() == before, timeout=10)
+        assert wait_for(lambda: _readers() == before, timeout=10)
 
     def test_the_queue_bounds_how_far_the_decoder_runs_ahead(self, tmp_path):
         # Two chunks in flight, whatever the decoder's speed: unbounded, a GPU decode would buffer a whole 4K tail
@@ -1775,9 +1775,9 @@ class TestRunDecodePause:
             detect_boxes=detect, pause_check=paused.is_set, chunk_frames=2, timeout_s=30.0,
         )  # fmt: skip
         try:
-            wait_for(paused.is_set, timeout=5)
+            assert wait_for(paused.is_set, timeout=5)
             pid = int(pid_file.read_text())
-            wait_for(lambda: _state(pid) == "T", timeout=5)
+            assert wait_for(lambda: _state(pid) == "T", timeout=5)
             frozen_at = _progress(progress)
             held_time(100.0)  # far past the 30 s limit
             assert _state(pid) == "T" and _progress(progress) == frozen_at
@@ -1801,9 +1801,9 @@ class TestRunDecodePause:
             fake_ffmpeg([10] * 50, ["1"] * 50, sleep_s=0.1, pid_file=str(pid_file)),
             detect_boxes=detect, pause_check=paused.is_set, cancel_check=cancelled.is_set, chunk_frames=2,
         )  # fmt: skip
-        wait_for(paused.is_set, timeout=5)
+        assert wait_for(paused.is_set, timeout=5)
         pid = int(pid_file.read_text())
-        wait_for(lambda: _state(pid) == "T", timeout=5)
+        assert wait_for(lambda: _state(pid) == "T", timeout=5)
         started = time.monotonic()
         cancelled.set()
         thread.join(10)
@@ -1828,7 +1828,7 @@ class TestRunDecodePause:
             fake_ffmpeg([10, 250], ["1", "2"], pid_file=str(pid_file)),
             detect_boxes=lambda planes: [()] * len(planes), pause_check=is_paused, timeout_s=30.0,
         )  # fmt: skip
-        wait_for(lambda: len(looks) >= 3, timeout=5)  # holding, not merely not there yet
+        assert wait_for(lambda: len(looks) >= 3, timeout=5)  # holding, not merely not there yet
         held_time(100.0)  # past the time limit: it starts counting once the decode starts
         assert not pid_file.exists() and thread.is_alive()
         paused.clear()

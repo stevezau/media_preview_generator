@@ -12,6 +12,7 @@ from media_preview_generator.markers import missing
 from media_preview_generator.nodes import mappings as nm
 from media_preview_generator.nodes.protocol import PathMapping
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from media_preview_generator.servers.ownership import library_index
 from media_preview_generator.web import job_details
 from media_preview_generator.web.routes import api_markers
 
@@ -61,7 +62,7 @@ def test_a_jobs_file_under_a_mapped_folder_is_counted_in_the_library(tmp_path):
     configs = [_config(tmp_path)]
     path = str(tmp_path / "disk1" / "movies" / "Film" / "film.mkv")
 
-    matches = job_details._library_matches(path, configs, job_details._library_index(configs))
+    matches = job_details._library_matches(path, configs, library_index(configs))
 
     assert [(m.server_id, m.library_id) for m in matches] == [("p1", "1")]
 

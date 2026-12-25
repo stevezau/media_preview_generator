@@ -44,6 +44,8 @@ class TestSearchQueryParse:
             ("The.Boys.S02E08.PROPER.1080p.WEB.H264-CAKES", "the boys", 2, 8),
             ("the boys 1x01", "the boys", 1, 1),
             ("the boys 12x345", "the boys", 12, 345),
+            ("Show S2024E13", "show", 2024, 13),
+            ("S01E01E02 Pilot", "pilot", 1, 1),
             ("Deadliest Catch s22e01 Kings of the Frozen North", "deadliest catch", 22, 1),
             # Movie-only — no S##E## present.
             ("wonder boys", "wonder boys", None, None),

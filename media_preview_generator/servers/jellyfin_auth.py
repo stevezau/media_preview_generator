@@ -25,11 +25,13 @@ from typing import Any
 import requests
 import urllib3
 
+from ..utils import redact_secrets
 from ._mediabrowser_auth import (
     _AUTH_DEVICE_ID,
     MediaBrowserAuthResult,
     authenticate_with_password,
     mediabrowser_authorization_header,
+    new_sign_in_device_id,
 )
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 
@@ -79,6 +81,7 @@ def _quick_connect_request(
     verify_ssl: bool,
     timeout: int,
     refusals: dict[int, str],
+    device_id: str = _AUTH_DEVICE_ID,
     **request_args: Any,
 ) -> tuple[dict[str, Any] | None, str]:
     """Send one Quick Connect request.
@@ -90,6 +93,7 @@ def _quick_connect_request(
         verify_ssl: Whether to check the server's certificate.
         timeout: Seconds to wait for an answer.
         refusals: What an error status means at this step, for the statuses that mean something particular.
+        device_id: The DeviceId to send.
         **request_args: Passed to ``send`` (``params``, ``json``).
 
     Returns:
@@ -99,7 +103,7 @@ def _quick_connect_request(
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
     headers = {
-        "Authorization": mediabrowser_authorization_header(device_id=_AUTH_DEVICE_ID),
+        "Authorization": mediabrowser_authorization_header(device_id=device_id),
         "Accept": "application/json",
     }
     try:
@@ -117,13 +121,13 @@ def _quick_connect_request(
     except requests.exceptions.ConnectionError as exc:
         return None, unreachable_message("Jellyfin", base_url, exc)
     except requests.RequestException as exc:
-        return None, f"Couldn't contact Jellyfin: {exc}"
+        return None, redact_secrets(f"Couldn't contact Jellyfin: {exc}")
 
     status = response.status_code
     if status in refusals:
         return None, refusals[status]
     if status >= 400:
-        body = response.text[:200]
+        body = redact_secrets(response.text)[:200]
         return None, f"Jellyfin returned HTTP {status}: {body}" if body else f"Jellyfin returned HTTP {status}"
 
     try:
@@ -162,6 +166,8 @@ def initiate_quick_connect(
         verify_ssl=verify_ssl,
         timeout=timeout,
         refusals={401: "Jellyfin rejected the request (401): Quick Connect may not be enabled by the admin"},
+        # The token is issued under the DeviceId that started the handshake, so this is the request that signs in.
+        device_id=new_sign_in_device_id(),
     )
     if data is None:
         return None, problem
@@ -218,9 +224,9 @@ def exchange_quick_connect(
 ) -> JellyfinAuthResult:
     """After approval, exchange the secret for a real ``AccessToken``.
 
-    Wraps ``POST /Users/AuthenticateWithQuickConnect`` with the same
-    ``Authorization`` header used during initiation; the server checks
-    that the same device id is exchanging the secret it issued.
+    Wraps ``POST /Users/AuthenticateWithQuickConnect``. The secret is all the
+    server needs: the token it returns was issued under the DeviceId that
+    :func:`initiate_quick_connect` sent.
     """
     if not base_url or not secret:
         return JellyfinAuthResult(ok=False, message="URL and secret are required")
@@ -238,7 +244,9 @@ def exchange_quick_connect(
         return JellyfinAuthResult(ok=False, message=problem)
 
     access_token = str(data.get("AccessToken") or "")
-    user = data.get("User") or {}
+    user = data.get("User")
+    if not isinstance(user, dict):
+        user = {}
 
     if not access_token:
         return JellyfinAuthResult(ok=False, message="Quick Connect exchange response missing AccessToken")

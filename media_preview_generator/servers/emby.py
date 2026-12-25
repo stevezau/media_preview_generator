@@ -9,7 +9,6 @@ Plex-format-compatible webhook plugin payload shape.
 
 from __future__ import annotations
 
-import json
 import time
 import urllib.parse
 from typing import Any
@@ -140,7 +139,7 @@ class EmbyServer(EmbyishHealthClient):
             )
         return super()._uncached_resolve_remote_path_to_item_id(remote_path)
 
-    def _trigger_path_refresh(self, server_view_path: str) -> None:
+    def _trigger_path_refresh(self, server_view_path: str) -> bool:
         """Nudge Emby to scan a single server-view path.
 
         Calls ``POST /Library/Media/Updated`` which is Emby's
@@ -163,6 +162,7 @@ class EmbyServer(EmbyishHealthClient):
             self.name,
             server_view_path,
         )
+        return True
 
     def _trigger_item_refresh(self, item_id: str) -> None:
         """Refresh metadata for a single Emby item id."""
@@ -760,7 +760,7 @@ class EmbyServer(EmbyishHealthClient):
 
     def parse_webhook(
         self,
-        payload: dict[str, Any] | bytes,
+        payload: dict[str, Any],
         headers: dict[str, str],
     ) -> WebhookEvent | None:
         """Normalise an Emby Webhooks plugin payload to a :class:`WebhookEvent`.
@@ -770,18 +770,9 @@ class EmbyServer(EmbyishHealthClient):
         We only act on ``library.new`` (or the equivalent ``ItemAdded``
         event some plugin builds emit); playback events are ignored.
         """
-        if isinstance(payload, bytes | bytearray):
-            try:
-                data = json.loads(payload.decode("utf-8", errors="replace"))
-            except (json.JSONDecodeError, ValueError):
-                return None
-        elif isinstance(payload, dict):
-            data = payload
-        else:
+        if not isinstance(payload, dict):
             return None
-
-        if not isinstance(data, dict):
-            return None
+        data = payload
 
         event_type = str(data.get("Event") or data.get("event") or data.get("NotificationType") or "")
         if event_type.lower() not in {"library.new", "itemadded"}:

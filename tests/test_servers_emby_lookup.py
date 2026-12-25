@@ -133,6 +133,21 @@ class TestWholePathMatch:
         assert _lookup(server, build, api, asked) == "42"
 
 
+class TestUnscopedLookup:
+    """With no library known to hold the path, a title prefix that matches nothing proves nothing."""
+
+    def test_it_searches_every_library_instead_of_asking_by_prefix(self, build):
+        path = "/media/Movies/Inception (2010)/Inception.mkv"
+        api = _Api(listing=[{"Id": "9", "Path": path}])
+
+        assert _lookup(build(), build, api, path) == "9"
+
+        items = [params for url, params in api.calls if url == "/Items" and "Path" not in params]
+        assert api.prefixes() == []
+        assert ["searchTerm" in params for params in items] == [True, False]
+        assert all("ParentId" not in params for params in items)
+
+
 class TestNamePrefix:
     """The first lookup asks for titles that start with a word of the file's path, so the word must be one the
     title really starts with; otherwise "no such title" wrongly means "no such file"."""

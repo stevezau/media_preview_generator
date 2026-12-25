@@ -9,7 +9,7 @@ from ..config.paths import is_path_excluded
 from ..loudness.settings import library_chosen, load_server_loudness
 from ..markers.settings import library_allowed, load_server
 from ..processing.multi_server import MOVIE_LIBRARY_KINDS
-from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
+from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType, chapter_thumbnails_on
 from ..voice.settings import load_server_voice
 from .models import Cell, CellState, Feature, LibraryResult, error_reason
 
@@ -67,7 +67,7 @@ def library_scopes(cfg: ServerConfig, *, markers_error: str = "") -> list[Librar
 
         if cfg.type != ServerType.PLEX:
             features[Feature.CHAPTERS] = Cell(CellState.NOT_APPLICABLE, reason="Plex only")
-        elif cfg.output.get("chapter_thumbnails") is not True:
+        elif not chapter_thumbnails_on(cfg):
             features[Feature.CHAPTERS] = Cell(CellState.OFF, reason="Chapter thumbnails are off for this server")
         elif not lib.enabled:
             # Chapter thumbnails are made by the preview job, so they follow the library's previews switch.

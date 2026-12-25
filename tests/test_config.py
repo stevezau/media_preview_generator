@@ -1002,6 +1002,29 @@ class TestLoadConfig:
 
         assert config.cpu_threads == 1
 
+    @pytest.mark.parametrize("servers", [[], [{"id": "jf-1", "type": "jellyfin", "enabled": True}]])
+    def test_the_old_plex_settings_are_ignored_once_there_is_a_server_list(self, plex_install, monkeypatch, servers):
+        """They outlive a deleted server, which a job must not bring back."""
+        monkeypatch.setenv("PLEX_URL", "http://old-plex:32400")
+        monkeypatch.setenv("PLEX_LIBRARIES", "Movies")
+
+        config = _load(
+            plex_install,
+            plex_url="",
+            plex_token="stale",
+            selected_libraries=["1"],
+            media_servers=servers,
+        )
+
+        assert (config.plex_url, config.plex_token) == ("", "")
+        assert not config.plex_libraries and not config.plex_library_ids
+        assert config.plex_config_folder != plex_install.get("plex_config_folder")
+
+    def test_the_old_plex_settings_are_read_before_there_is_a_server_list(self, plex_install):
+        config = _load(plex_install, plex_url="http://plex:32400", plex_token="t", media_servers=None)
+
+        assert (config.plex_url, config.plex_token) == ("http://plex:32400", "t")
+
     @pytest.mark.parametrize(
         ("sort_by", "expected"),
         [("newest", "newest"), ("oldest", "oldest"), ("random", "random"), ("default", "default"), ("", "newest")],

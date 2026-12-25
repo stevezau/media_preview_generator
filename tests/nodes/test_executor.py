@@ -49,7 +49,7 @@ from media_preview_generator.nodes.executor import (
 )
 from media_preview_generator.nodes.registry import set_registry
 from media_preview_generator.processing.generator import FALLBACK_HWACCEL, FALLBACK_STALL, CodecNotSupportedError
-from tests.markers.fakes import wait_for
+from tests.helpers.waiting import wait_for
 
 from .broken_answers import broken_answer_server
 from .executor_fakes import NODE_ID, NODE_NAME, FakeRegistry, ScriptedClient, finished, running, unreachable

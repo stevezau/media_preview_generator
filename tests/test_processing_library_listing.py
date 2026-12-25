@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from unittest.mock import MagicMock
 
 import pytest
@@ -17,6 +18,7 @@ from media_preview_generator.servers.base import Library, MediaItem, ServerConfi
 
 _VENDORS = [ServerType.PLEX, ServerType.EMBY, ServerType.JELLYFIN]
 _CLIENTS = {ServerType.PLEX: PlexServer, ServerType.EMBY: EmbyServer, ServerType.JELLYFIN: JellyfinServer}
+_JUST_ADDED = "2999-01-01T00:00:00Z"
 
 
 def _library(name: str, *, enabled: bool = True) -> Library:
@@ -185,7 +187,7 @@ class TestPlexRecentlyAdded:
     def test_goes_on_after_a_library_that_cant_be_searched(self, monkeypatch):
         clip = MagicMock(ratingKey=1, title="film-1", addedAt=None, locations=["/m/film.mkv"])
         clip.originalTitle = None
-        self._client(monkeypatch)._connect.return_value.library.sections.return_value = [
+        self._client(monkeypatch).connect.return_value.library.sections.return_value = [
             _plex_section("1", "Broken", error=ValueError("bad answer")),
             _plex_section("2", "Films", clip),
         ]
@@ -201,9 +203,9 @@ class TestPlexRecentlyAdded:
     def test_a_plex_that_cant_be_read_is_not_an_empty_result(self, failing, monkeypatch):
         client = self._client(monkeypatch)
         if failing == "connect":
-            client._connect.side_effect = ValueError("refused")
+            client.connect.side_effect = ValueError("refused")
         else:
-            client._connect.return_value.library.sections.side_effect = ValueError("refused")
+            client.connect.return_value.library.sections.side_effect = ValueError("refused")
 
         with pytest.raises(ValueError, match="refused"):
             list(get_processor_for(ServerType.PLEX).scan_recently_added(_config(ServerType.PLEX), lookback_hours=24))
@@ -213,12 +215,18 @@ class TestWhatTheJobHears:
     """Real processors and clients behind the job's own collector, failing at the network call."""
 
     @staticmethod
-    def _collect(monkeypatch: pytest.MonkeyPatch, config: ServerConfig, client: object) -> tuple[list[str], list]:
+    def _collect(
+        monkeypatch: pytest.MonkeyPatch, config: ServerConfig, client: object, scan: str = "full"
+    ) -> tuple[list[str], list]:
         monkeypatch.setattr(get_processor_for(config.type), "_make_client", lambda _config: client)
         entries, errors = orchestrator._enumerate_items_for_servers(
             [config],
-            enumerate_one=lambda processor, server: processor.list_canonical_paths(server),
-            label="full scan",
+            enumerate_one=lambda processor, server: (
+                processor.list_canonical_paths(server)
+                if scan == "full"
+                else processor.scan_recently_added(server, lookback_hours=24)
+            ),
+            label=scan,
         )
         return [item.title for _server, item in entries], errors
 
@@ -258,7 +266,7 @@ class TestWhatTheJobHears:
         plex.library.sections.return_value = [section]
         if failing == "sections":
             plex.library.sections.side_effect = requests.ConnectionError("Plex went away")
-        monkeypatch.setattr(client, "_connect", lambda: plex)
+        monkeypatch.setattr(client, "connect", lambda: plex)
         monkeypatch.setattr(client, "list_libraries", lambda: config.libraries)
         monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda _seconds: None)
 
@@ -267,8 +275,15 @@ class TestWhatTheJobHears:
         assert items == []
         assert "Films (ConnectionError: Plex went away)" in errors[0][1]
 
-    @pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
-    def test_a_later_page_that_fails_is_reported_and_the_next_library_is_listed(self, server_type, monkeypatch):
+    @pytest.mark.parametrize(
+        ("failing_start", "listed"),
+        [(0, ["shows-1"]), (1, ["films-1", "shows-1"])],
+        ids=["first-page", "later-page"],
+    )
+    @pytest.mark.parametrize("scan", ["full", "recently-added"])
+    def test_a_page_that_fails_is_reported_and_the_next_library_is_listed(
+        self, server_type, failing_start, listed, scan, monkeypatch
+    ):
         config = _config(server_type, _library("Films"), _library("Shows"))
         client = _CLIENTS[server_type](config)
         monkeypatch.setattr("media_preview_generator.servers._embyish._LIST_ITEMS_PAGE_SIZE", 1)
@@ -277,15 +292,69 @@ class TestWhatTheJobHears:
 
         def request(_method: str, _path: str, *, params: dict, **_kwargs: object) -> MagicMock:
             library, start = params["ParentId"], params["StartIndex"]
-            if library == "films" and start:
+            if library == "films" and start == failing_start:
                 raise requests.ReadTimeout("too slow")
-            page = [] if start else [{"Id": library, "Name": f"{library}-1", "Path": f"/m/{library}.mkv"}]
-            return MagicMock(json=MagicMock(return_value={"Items": page}))
+            row = {"Id": library, "Name": f"{library}-1", "Path": f"/m/{library}.mkv", "DateCreated": _JUST_ADDED}
+            return MagicMock(json=MagicMock(return_value={"Items": [] if start else [row]}))
 
         monkeypatch.setattr(client, "_request", request)
 
-        items, errors = self._collect(monkeypatch, config, client)
+        items, errors = self._collect(monkeypatch, config, client, scan)
 
-        assert items == ["films-1", "shows-1"]
+        assert items == listed
         assert len(errors) == 1
         assert "Films (ReadTimeout: too slow)" in errors[0][1]
+
+    # A Recently added search is one request per library, so it has no later page to fail on.
+    @pytest.mark.parametrize(
+        ("scan", "failing_start", "listed"),
+        [("full", 0, ["shows-1"]), ("full", 1, ["films-1", "shows-1"]), ("recently-added", 0, ["shows-1"])],
+        ids=["first-page", "later-page", "recently-added"],
+    )
+    def test_a_plex_page_that_fails_is_reported_and_the_next_library_is_listed(
+        self, scan, failing_start, listed, monkeypatch
+    ):
+        def section(key: str) -> MagicMock:
+            def search(*, container_start: int = 0, **_kwargs: object) -> list:
+                if key == "films" and container_start >= failing_start:
+                    raise ValueError("cut short")
+                if container_start:
+                    return []
+                movie = MagicMock(ratingKey=key, title=f"{key}-1", locations=[f"/m/{key}.mkv"], media=[])
+                movie.addedAt = datetime.now()
+                movie.originalTitle = None
+                return [movie]
+
+            fake = MagicMock(key=key, METADATA_TYPE="movie", locations=[f"/m/{key.title()}"])
+            fake.title = key.title()
+            fake.search.side_effect = search
+            return fake
+
+        monkeypatch.setattr("media_preview_generator.servers.plex._LIST_ITEMS_PAGE_SIZE", 1)
+        plex = MagicMock()
+        plex.library.sections.return_value = [section("films"), section("shows")]
+        monkeypatch.setattr(PlexServer, "connect", lambda _self: plex)
+        config = _config(ServerType.PLEX, _library("Films"), _library("Shows"))
+
+        items, errors = self._collect(monkeypatch, config, PlexServer(config), scan)
+
+        assert items == listed
+        assert len(errors) == 1
+        assert "Films (ValueError: cut short)" in errors[0][1]
+
+    @pytest.mark.parametrize("server_type", _VENDORS)
+    def test_a_recently_added_scan_of_a_server_that_doesnt_answer_is_reported(self, server_type, monkeypatch):
+        config = _config(server_type, _library("Films"))
+        client = _CLIENTS[server_type](config)
+        down = MagicMock(side_effect=requests.ConnectionError("connection refused"))
+        if server_type is ServerType.PLEX:
+            monkeypatch.setattr(PlexServer, "connect", down)
+        else:
+            monkeypatch.setattr(client, "_request", down)
+            monkeypatch.setattr("media_preview_generator.servers._embyish.time.sleep", lambda _seconds: None)
+
+        items, errors = self._collect(monkeypatch, config, client, "recently-added")
+
+        assert items == []
+        assert [name for name, _error in errors] == ["Home"]
+        assert "connection refused" in errors[0][1]

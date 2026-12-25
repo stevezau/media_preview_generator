@@ -19,7 +19,7 @@ from loguru import logger
 from ..config.paths import path_to_canonical_local
 from ..output.base import BifBundle
 from ..output.factory import adapter_for_server
-from ..servers._embyish import _NO_BOXSET_COLLAPSE
+from ..servers._embyish import _NO_BOXSET_COLLAPSE, EmbyApiClient, format_emby_title
 from ..servers.base import MediaServer, ServerConfig, ServerType
 from .disk import UNANSWERED_LIMIT, DiskLook, unseen_previews
 from .markers_db import path_key
@@ -110,16 +110,6 @@ def count_embyish(
     )
 
 
-def _title(raw: dict[str, Any]) -> str:
-    name = raw.get("Name") or ""
-    series = raw.get("SeriesName")
-    season = raw.get("ParentIndexNumber")
-    number = raw.get("IndexNumber")
-    if series and season is not None and number is not None:
-        return f"{series} S{season:02d}E{number:02d}: {name}"
-    return name
-
-
 def _version_paths(raw: dict[str, Any], is_jellyfin: bool) -> list[tuple[str, str]]:
     """``(item id, path)`` per file of a listed row.
 
@@ -148,27 +138,29 @@ def _has_trickplay(item: _Item) -> bool:
 def _list_items(
     cfg: ServerConfig, server: MediaServer, library_id: str, cancel_check: Callable[[], bool]
 ) -> list[_Item]:
-    """Every movie/episode of a library, paged and retried by the client's ``iter_items``.
+    """Every movie/episode of a library, paged the same way as the app's own listing.
 
     Raises:
         CheckCancelled: ``cancel_check`` returned True.
-        Exception: A page couldn't be read.
+        Exception: A page that couldn't be read.
     """
     is_excluded = excluded(cfg)
+    fields = _EMBY_FIELDS if cfg.type == ServerType.EMBY else _JELLYFIN_FIELDS
     params = {
         "ParentId": library_id,
         "IncludeItemTypes": "Movie,Episode",
         "Recursive": "true",
-        "Fields": _EMBY_FIELDS if cfg.type == ServerType.EMBY else _JELLYFIN_FIELDS,
+        "Fields": fields,
         **_NO_BOXSET_COLLAPSE,
     }
     items: list[_Item] = []
-    for raw in cast(Any, server).iter_items(params, cancel_check=cancel_check):
+    for raw in cast(EmbyApiClient, server).iter_items(params, cancel_check=cancel_check):
+        title = format_emby_title(raw, episode_name=True)
         for item_id, source_path in _version_paths(raw, cfg.type == ServerType.JELLYFIN):
             path = path_to_canonical_local(source_path, cfg.path_mappings)
             if not is_excluded(path):
-                items.append(_Item(item_id, path, _title(raw), raw))
-    # A cancelled listing just ends, so what it gave is not the whole library.
+                items.append(_Item(item_id, path, title, raw))
+    # A cancelled listing ends early without saying so.
     if cancel_check():
         raise CheckCancelled()
     return items

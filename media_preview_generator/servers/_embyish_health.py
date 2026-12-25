@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 import requests
 from loguru import logger
 
+from ..utils import redact_secrets
 from ._embyish import EmbyApiClient
 from ._flag_targets import flag_refusal
 from .base import FlagTarget, HealthCheckIssue
@@ -86,8 +87,8 @@ class EmbyishHealthClient(EmbyApiClient):
         try:
             return LibraryRead(self._video_library_folders())
         except Exception as exc:
-            logger.debug("Library settings read failed for {!r}: {}", self.name, exc)
-            reason = str(exc) or type(exc).__name__
+            logger.debug("Library settings read failed for {!r}: {}", self.name, redact_secrets(str(exc)))
+            reason = redact_secrets(str(exc)) or type(exc).__name__
             status = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else 0
             if status in (401, 403):
                 reason = (
@@ -100,13 +101,14 @@ class EmbyishHealthClient(EmbyApiClient):
         """One issue per video library and option that isn't set as recommended.
 
         Returns:
-            The issues, in library order. Empty when every library is set as recommended, and when the settings couldn't
-            be read (logged as a warning).
+            The issues, in library order. Empty when every library is set as recommended.
+
+        Raises:
+            LibrarySettingsError: The settings couldn't be read.
         """
         libraries = self._read_libraries()
         if libraries.error is not None:
-            logger.warning("[{}] The settings check is empty: {}", self.name, libraries.error)
-            return []
+            raise libraries.error
 
         issues: list[HealthCheckIssue] = []
         recommended = self._recommended_settings()
@@ -389,11 +391,16 @@ class EmbyishHealthClient(EmbyApiClient):
         try:
             status = self.get_vendor_extraction_status(libraries)
         except Exception as exc:
-            logger.debug("{} preview-generation status failed for {!r}: {}", self.vendor_name, self.name, exc)
+            logger.debug(
+                "{} preview-generation status failed for {!r}: {}",
+                self.vendor_name,
+                self.name,
+                redact_secrets(str(exc)),
+            )
             return {
                 "ok": False,
                 "current": "unknown (probe failed)",
-                "reason": str(exc),
+                "reason": redact_secrets(str(exc)),
                 "meta": {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0},
             }
         total = status["stopped_count"] + status["extracting_count"]

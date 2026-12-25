@@ -1,4 +1,4 @@
-"""Waiting on the job threads: poll for a condition, and shorten only the job runner's own sleeps."""
+"""Shortening only the job runner's own sleeps; to wait for a condition use ``tests.helpers.waiting``."""
 
 from __future__ import annotations
 

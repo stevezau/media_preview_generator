@@ -299,7 +299,10 @@ def plex_server(config: Config) -> "PlexServer":
         # The retry has logged a missing reply. This is the rest: usually the 503 of a Plex that is still starting.
         if not isinstance(e, _NO_REPLY_ERRORS):
             _log_plex_failure(session, e)
-        raise ConnectionError(f"Unable to connect to Plex server at {config.plex_url}: {e}") from e
+        # A job or an API answer shows this text, and a saved URL can hold a password.
+        raise ConnectionError(
+            utils.redact_secrets(f"Unable to connect to Plex server at {config.plex_url}: {e}")
+        ) from e
     logger.info("{}Successfully connected to Plex", prefix)
     return plex
 

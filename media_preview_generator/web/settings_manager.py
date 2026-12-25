@@ -737,21 +737,18 @@ class SettingsManager:
         Returns True when at least one media server is configured well
         enough to dispatch previews to:
 
-        * Legacy single-Plex install: ``plex_url`` + ``plex_token`` set.
-        * Multi-server install: any enabled entry in ``media_servers``
+        * Settings from before there was a server list: ``plex_url`` + ``plex_token`` set.
+        * Otherwise: any enabled entry in ``media_servers``
           with a non-empty ``url`` and a vendor-appropriate auth shape:
           - Plex: ``auth.token``
           - Emby / Jellyfin: ``auth.api_key`` (api-key flow) OR
             ``auth.access_token`` (password / QuickConnect flow)
 
-        The Plex fast-path stays so existing pre-multi-server installs
-        keep passing without touching the new check; the new path
-        unblocks Emby- or Jellyfin-only first-run setups.
+        Once ``media_servers`` exists the flat keys don't count: they can outlive a deleted server.
         """
-        if self.plex_url and self.plex_token:
-            return True
-
-        servers = self.get("media_servers") or []
+        servers = self.get("media_servers")
+        if servers is None:
+            return bool(self.plex_url and self.plex_token)
         if not isinstance(servers, list):
             return False
 

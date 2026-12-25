@@ -63,11 +63,16 @@ class TestARunThatCouldDoNothingSaysSo:
         [{}, {"webhook_paths": ["/media/Movies/a.mkv"]}],
         ids=["full-scan", "webhook"],
     )
-    def test_a_deleted_last_server_is_not_rebuilt_from_the_old_plex_settings(self, overrides):
-        with patch("media_preview_generator.servers.registry.ServerRegistry.from_legacy_config") as legacy:
-            result = _run(_config(**overrides), [])
+    @pytest.mark.parametrize("saved", [[], None], ids=["emptied", "never-written"])
+    def test_without_a_saved_server_the_old_plex_settings_are_not_used(self, overrides, saved):
+        with (
+            patch(f"{MODULE}._dispatch_processable_items") as dispatch,
+            patch(f"{MODULE}._enumerate_plex_full_scan_items") as listing,
+        ):
+            result = _run(_config(**overrides), saved)
 
-        legacy.assert_not_called()
+        dispatch.assert_not_called()
+        listing.assert_not_called()
         assert "No media servers are set up" in result["warning"]
         assert sum(result["outcome"].values()) == 0
 
