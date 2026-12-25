@@ -235,6 +235,9 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
     signed_in_token = settings.get("plex_token")
     if signed_in_token and (same_url or not saved_url) and not (plex_entry.get("auth") or {}).get("token"):
         plex_entry["auth"] = {**(plex_entry.get("auth") or {}), "method": "token", "token": signed_in_token}
+    # A saved identity belongs to the address and token it was read with. Without one, webhooks are let through.
+    if (plex_entry.get("url"), plex_entry.get("auth")) != (saved_entry.get("url"), saved_entry.get("auth")):
+        plex_entry.pop("server_identity", None)
     if "plex_config_folder" in payload:
         output = dict(plex_entry.get("output") or {})
         output.setdefault("adapter", "plex_bundle")

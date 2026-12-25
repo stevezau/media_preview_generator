@@ -108,14 +108,52 @@ class TestUpdateIdentity:
 
         assert _saved()["server_identity"] == "new-id"
 
-    def test_a_failed_probe_keeps_the_old_identity(self, client, auth_headers, probe):
+    @pytest.mark.parametrize("body", [{"auth": {"api_key": "k2"}}, {"url": "http://old-host:8096/base"}])
+    def test_a_failed_probe_drops_the_identity_read_with_the_old_connection(self, client, auth_headers, probe, body):
         _seed(_entry("emby"))
         probe.live.test_connection.side_effect = ConnectionError("down")
 
-        response = client.put("/api/servers/s1", headers=auth_headers, json={"auth": {"api_key": "k2"}})
+        response = client.put("/api/servers/s1", headers=auth_headers, json=body)
 
         assert response.status_code == 200
+        assert not _saved()["server_identity"]
+
+    def test_an_edit_of_something_else_keeps_the_identity(self, client, auth_headers, probe):
+        _seed(_entry("emby"))
+
+        client.put("/api/servers/s1", headers=auth_headers, json={"name": "Loft"})
+
         assert _saved()["server_identity"] == "old-id"
+
+    @pytest.mark.parametrize(
+        ("route", "server_type"),
+        [("test-connection", "emby"), ("test-connection", "plex"), ("refresh-libraries", "plex")],
+    )
+    def test_a_server_reinstalled_at_the_same_address_is_picked_up(
+        self, client, auth_headers, probe, route, server_type
+    ):
+        _seed(_entry(server_type))
+        probe.live.list_libraries.return_value = []
+
+        response = client.post(f"/api/servers/s1/{route}", headers=auth_headers)
+
+        assert response.status_code == 200, response.get_json()
+        assert _saved()["server_identity"] == "new-id"
+
+    @pytest.mark.parametrize("route", ["test-connection", "refresh-libraries"])
+    def test_a_probe_of_a_connection_changed_meanwhile_is_not_kept(self, client, auth_headers, probe, route):
+        _seed(_entry("emby"))
+        probe.live.list_libraries.return_value = []
+
+        def move_elsewhere():
+            _seed({**_saved(), "url": "http://elsewhere:1", "server_identity": None})
+            return ConnectionResult(ok=True, server_id="new-id", message="ok")
+
+        probe.live.test_connection.side_effect = move_elsewhere
+
+        client.post(f"/api/servers/s1/{route}", headers=auth_headers)
+
+        assert not _saved()["server_identity"]
 
     def test_an_edit_made_during_the_probe_is_kept(self, client, auth_headers, probe):
         _seed(_entry("emby"))

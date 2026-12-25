@@ -4131,6 +4131,31 @@ class TestInterruptedUpgrade:
         assert _USER_FACING_NOTES[23] in notice["notes"]
         assert restarted.get(upgrade._UPGRADE_IN_PROGRESS_KEY) is None
 
+    def test_settings_changed_on_the_older_build_in_between_are_copied_too_and_the_card_names_both(self, tmp_path):
+        from media_preview_generator import upgrade
+        from media_preview_generator.web.notifications import _build_schema_migration_notification
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        seeded = {"_schema_version": 22, "max_concurrent_jobs": 3}
+        path = tmp_path / "settings.json"
+        path.write_text(json.dumps(seeded))
+        sm = SettingsManager(config_dir=str(tmp_path))
+        with patch.object(upgrade, "_migrate_to_v25", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+            upgrade._migrate_schema(sm)
+
+        # The older build keeps what it doesn't know and saves the user's change.
+        changed = {**json.loads(path.read_text()), "log_level": "DEBUG"}
+        path.write_text(json.dumps(changed))
+        restarted = SettingsManager(config_dir=str(tmp_path))
+        upgrade._migrate_schema(restarted)
+
+        notice = restarted.get("_pending_migration_notice")
+        assert json.loads(Path(notice["earlier_backup"]).read_text()) == seeded
+        assert json.loads(Path(notice["backup"]).read_text()) == changed
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=restarted):
+            body = _build_schema_migration_notification()["body_html"]
+        assert notice["backup"] in body and notice["earlier_backup"] in body
+
 
 class TestWrongTypedSettings:
     """A settings.json edited by hand must not stop the app from starting."""

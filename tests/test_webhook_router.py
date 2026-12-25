@@ -897,6 +897,29 @@ class TestMasterSwitchGatesRouter:
         assert proc.call_count == 0
         assert resolve_calls == []
 
+    @pytest.mark.parametrize("url", ["/api/webhooks/incoming", "/api/webhooks/server/emby-1"])
+    @pytest.mark.parametrize(
+        ("body", "rows"),
+        [
+            ({"Event": "library.new", "Server": {"Id": "emby-own-id"}, "Item": {"Id": "7"}}, ["disabled"]),
+            ({"path": "/data/tv/Show/S01E01.mkv"}, ["disabled"]),
+            ({"Event": "playback.start", "Server": {"Id": "emby-own-id"}, "Item": {"Id": "7"}}, []),
+            ({"Event": "playback.pause", "Server": {"Id": "emby-own-id"}, "Item": {"Id": "7"}}, []),
+        ],
+        ids=["new-item", "path", "play", "pause"],
+    )
+    def test_only_a_delivery_that_would_have_queued_a_job_gets_a_history_row(
+        self, client, auth_headers, url, body, rows
+    ):
+        _seed_servers([_server("emby-1", "emby", "/data/tv", server_identity="emby-own-id")])
+        get_settings_manager().set("webhook_enabled", False)
+        wh._webhook_history.clear()
+
+        response = client.post(url, headers=auth_headers, json=body)
+
+        assert response.get_json()["reason"] == "webhooks disabled"
+        assert [row["status"] for row in wh._webhook_history] == rows
+
     def test_job_created_when_webhooks_enabled(self, client, auth_headers):
         _seed_servers([self._EMBY])
         get_settings_manager().set("webhook_enabled", True)

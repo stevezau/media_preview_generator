@@ -779,6 +779,28 @@ class TestPathMappingProduction:
 class TestExpandDirectoryToMediaFiles:
     """Test directory-to-media-file expansion for manual trigger / webhook paths."""
 
+    @pytest.mark.parametrize("bdmv", ["BDMV", "bdmv"])
+    @pytest.mark.parametrize(
+        ("start", "found"),
+        [
+            ("Films", ["Films/Loose.m2ts", "Films/Rip (2001)/Extra.mkv"]),
+            ("Films/Rip (2001)", ["Films/Rip (2001)/Extra.mkv"]),
+            # A folder with no videos is passed on as it is (and logged), like an empty one.
+            ("Films/Rip (2001)/{bdmv}", ["Films/Rip (2001)/{bdmv}"]),
+            ("Films/Rip (2001)/{bdmv}/STREAM", ["Films/Rip (2001)/{bdmv}/STREAM"]),
+        ],
+    )
+    def test_a_disc_rips_clips_are_left_out(self, tmp_path, bdmv, start, found):
+        stream = tmp_path / "Films" / "Rip (2001)" / bdmv / "STREAM"
+        stream.mkdir(parents=True)
+        (stream / "00000.m2ts").write_text("")
+        (stream.parent.parent / "Extra.mkv").write_text("")
+        (tmp_path / "Films" / "Loose.m2ts").write_text("")
+
+        result = _expand_directory_to_media_files([str(tmp_path / start.format(bdmv=bdmv))])
+
+        assert [os.path.relpath(p, tmp_path) for p in result] == [p.format(bdmv=bdmv) for p in found]
+
     def test_video_files_discovered_recursively(self, tmp_path):
         """Directory with nested season folders expands into all media files."""
         show_dir = tmp_path / "Show (2024) [tvdb-12345]"

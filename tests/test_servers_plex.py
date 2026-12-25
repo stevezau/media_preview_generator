@@ -2580,6 +2580,16 @@ class TestListItemsPaging:
         assert section.search.call_count == 1
         assert sleeps == []
 
+    def test_raises_when_the_libraries_cant_be_read(self, mock_config, monkeypatch):
+        monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda *_: None)
+        wrapper = PlexServer(mock_config)
+        plex = MagicMock()
+        plex.library.sections.side_effect = requests.exceptions.ConnectionError("Plex went away")
+        wrapper._plex = plex
+
+        with pytest.raises(requests.exceptions.ConnectionError):
+            list(wrapper.list_items("2"))
+
 
 class TestEpisodeIdentity:
     _EPISODE = (

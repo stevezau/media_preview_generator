@@ -12,6 +12,7 @@ application-level configuration.
 import copy
 import filecmp
 import glob
+import hashlib
 import json
 import os
 import re
@@ -439,6 +440,12 @@ def _newest_pre_upgrade_copy(settings_file: str) -> str:
     return max(copies)[1] if copies else ""
 
 
+def _settings_digest(sm) -> str:
+    """A digest of the settings without the upgrade's own progress record, which carries it."""
+    settings = {key: value for key, value in sm.get_all().items() if key != _UPGRADE_IN_PROGRESS_KEY}
+    return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+
+
 def _backup_settings_before_migrating(sm, from_schema: int) -> str:
     """Copy settings.json to ``{settings_file}.pre-v{from_schema}.bak`` before any migration step saves over it.
 
@@ -611,8 +618,17 @@ def _migrate_schema(
     interrupted = _dict(sm.get(_UPGRADE_IN_PROGRESS_KEY))
     bak_path = _text(interrupted.get("backup"))
     resuming = interrupted.get("from") == current and os.path.isfile(bak_path)
+    earlier_path = _text(interrupted.get("earlier_backup")) if resuming else ""
     if not resuming:
         bak_path = _backup_settings_before_migrating(sm, current)
+    elif interrupted.get("settings") != _settings_digest(sm):
+        # Changed since the upgrade was cut off (the user went back to the older build): copy that too, and keep the
+        # first copy.
+        changed_path = _backup_settings_before_migrating(sm, current)
+        if changed_path and changed_path != bak_path:
+            earlier_path = earlier_path or bak_path
+            bak_path = changed_path
+    copies = {"backup": bak_path, **({"earlier_backup": earlier_path} if earlier_path else {})}
     log_notes: list[str] = []
     user_notes: list[str] = _list(interrupted.get("notes")) if resuming else []
 
@@ -622,7 +638,7 @@ def _migrate_schema(
 
     def _record_progress() -> None:
         if current < _CURRENT_SCHEMA_VERSION and bak_path:
-            record = {"from": current, "backup": bak_path, "notes": list(user_notes)}
+            record = {"from": current, **copies, "notes": list(user_notes), "settings": _settings_digest(sm)}
             if sm.get(_UPGRADE_IN_PROGRESS_KEY) != record:
                 sm.set(_UPGRADE_IN_PROGRESS_KEY, record)
 
@@ -716,13 +732,13 @@ def _migrate_schema(
             # produced no notes), omit from/to entirely — the renderer drops
             # the sentence rather than printing "v? to v?".
             if existing:
-                sm.set("_pending_migration_notice", {**existing, "backup": bak_path, "notes": merged_notes})
+                sm.set("_pending_migration_notice", {**existing, **copies, "notes": merged_notes})
             else:
                 sm.set(
                     "_pending_migration_notice",
                     {
                         "at": datetime.now(UTC).isoformat(),
-                        "backup": bak_path,
+                        **copies,
                         "notes": merged_notes,
                     },
                 )
@@ -736,7 +752,7 @@ def _migrate_schema(
                     "from": existing.get("from", current),
                     "to": _CURRENT_SCHEMA_VERSION,
                     "at": datetime.now(UTC).isoformat(),
-                    "backup": bak_path,
+                    **copies,
                     "notes": merged_notes,
                 },
             )

@@ -2299,7 +2299,11 @@ def plex_webhook():
     pinned = resolved_server_id is not None and resolved_server_id == request.args.get("server_id", "").strip()
     if not pinned and _sent_by_another_plex(data, _plex_lookup_identity(resolved_server_id)):
         title = _format_plex_title_from_metadata(metadata) or str(metadata.get("title", "")).strip() or "Plex item"
-        logger.info("Webhook: Plex 'library.new' for {!r} ignored: sent by another Plex server", title)
+        logger.info(
+            "Webhook: Plex 'library.new' for {!r} ignored: sent by another Plex server. "
+            "If you reinstalled Plex, open the Servers page so the app reads it again.",
+            title,
+        )
         _add_history_entry("plex", "library.new", title, "ignored", **saved_server_labels(resolved_server_id))
         return jsonify({"success": True, "message": f"Ignored '{title}': sent by another Plex server"}), 200
 

@@ -251,6 +251,26 @@ def test_routes_that_start_a_job_refuse_a_config_folder_that_cannot_be_written(c
     assert [j.id for j in get_job_manager().get_all_jobs() if j.status == JobStatus.PENDING] == []
 
 
+@pytest.mark.parametrize(
+    ("started_now", "status", "error"),
+    [
+        (None, 404, "Batch already fired"),
+        (False, 500, "Couldn't start the job. Its log on the Dashboard says why."),
+    ],
+)
+def test_start_now_says_whether_the_batch_was_gone_or_its_job_failed_to_start(client, started_now, status, error):
+    job = get_job_manager().create_job(library_name="Sonarr: Show")
+
+    with (
+        patch("media_preview_generator.web.webhooks.find_pending_batch_key_for_job", return_value="sonarr"),
+        patch("media_preview_generator.web.webhooks._fire_pending_batch_now", return_value=started_now),
+    ):
+        response = client.post(f"/api/jobs/{job.id}/fire-webhook-now")
+
+    assert response.status_code == status
+    assert response.get_json()["error"] == error
+
+
 def test_every_job_source_has_a_name():
     from media_preview_generator.library_health.runner import CATCH_UP_SOURCE
     from media_preview_generator.markers import triggers

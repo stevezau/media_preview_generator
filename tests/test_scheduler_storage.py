@@ -278,6 +278,26 @@ class TestRestartKeepsTiming:
         assert (_ran.is_set(), missed.is_set()) == (runs, not runs)
         assert self._next(restarted, sid) > datetime.now(UTC)
 
+    @pytest.mark.parametrize(
+        ("stop_after", "runs"), [(timedelta(minutes=10), False), (timedelta(minutes=40), True)], ids=["past", "ahead"]
+    )
+    def test_a_missed_run_is_not_started_after_its_stop_time(self, make, monkeypatch, stop_after, runs):
+        due = (datetime.now().astimezone() - timedelta(minutes=20)).replace(second=0, microsecond=0)
+        stop = due + stop_after
+        manager = make()
+        sid = manager.create_schedule(
+            name="n", cron_expression=f"{due.minute} {due.hour} * * *", stop_time=f"{stop:%H:%M}"
+        )["id"]
+        _edit_saved(manager, sid, next_run=due.isoformat())
+        manager.stop()
+        monkeypatch.setattr(sched_mod, "execute_scheduled_job", _record_run)
+        _ran.clear()
+
+        restarted = make()
+
+        assert _ran.wait(10 if runs else 1) is runs
+        assert self._next(restarted, sid) > datetime.now(UTC)
+
 
 class TestBackups:
     def test_ticks_add_no_backup_and_an_edit_adds_one(self, make, monkeypatch):

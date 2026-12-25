@@ -573,7 +573,12 @@ def _media_files_under(folder: str, cancel_check: Callable[[], bool] | None) -> 
 
     Links are followed, and two links to one show give both paths, because a server may know the files by either. Only a
     link back to a folder the walk is already inside is skipped: it would list the same files over and over.
+
+    A disc rip's ``BDMV`` folder is left out, and so is a folder inside one: it holds hundreds of clips that no server
+    lists as videos, and each would get previews written beside it.
     """
+    if "bdmv" in folder.lower().split("/"):
+        return []
     found: list[str] = []
     folder = folder.rstrip("/") or "/"  # so that a subfolder's dirname is the folder os.walk gave
     # Each walked folder's own real path and those of the folders it was reached through.
@@ -587,6 +592,7 @@ def _media_files_under(folder: str, cancel_check: Callable[[], bool] | None) -> 
             dirs.clear()
             continue
         inside[root] = parents | {real}
+        dirs[:] = [d for d in dirs if d.lower() != "bdmv"]
         found.extend(os.path.join(root, f) for f in files if os.path.splitext(f)[1].lower() in utils.VIDEO_EXTENSIONS)
     return sorted(found)
 
@@ -643,8 +649,8 @@ def _expand_directory_to_media_files(
                 expanded.extend(media_files)
             else:
                 logger.warning(
-                    "No video files in folder {!r} (looked for {}). Skipped. If you expected videos here, check the "
-                    "file extensions and folder permissions.",
+                    "No video files in folder {!r} (looked for {}; a disc rip's BDMV folder is left out). Skipped. "
+                    "If you expected videos here, check the file extensions and folder permissions.",
                     resolved_dir,
                     ", ".join(sorted(utils.VIDEO_EXTENSIONS)),
                 )
