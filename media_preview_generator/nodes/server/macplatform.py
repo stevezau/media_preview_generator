@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+from xml.parsers.expat import ExpatError
 
 PLEX_PREFS_DOMAIN = "com.plexapp.plexmediaserver"
 PLEX_MACHINE_ID_KEY = "ProcessedMachineIdentifier"
@@ -27,7 +28,7 @@ def _plex_pref(name: str) -> str | None:
     try:
         with open(plex_prefs_path(), "rb") as fh:
             prefs = plistlib.load(fh)
-    except (OSError, plistlib.InvalidFileException, ValueError):
+    except (OSError, ValueError, LookupError, ExpatError):  # ValueError covers plistlib.InvalidFileException
         return None
     value = prefs.get(name) if isinstance(prefs, dict) else None
     return (str(value).strip() or None) if value is not None else None

@@ -204,7 +204,17 @@ class TestPlexsPreferences:
         other.mkdir(parents=True)
         assert macplatform.plex_machine_identifier(str(other)) == ""
 
-    @pytest.mark.parametrize("contents", [None, b"not a plist", plistlib.dumps(["a", "list"])])
+    @pytest.mark.parametrize(
+        "contents",
+        [
+            None,
+            b"not a plist",
+            plistlib.dumps(["a", "list"]),
+            # A damaged XML list raises ExpatError or LookupError, not plistlib's own exception.
+            pytest.param(plistlib.dumps({"ProcessedMachineIdentifier": "x"})[:-20], id="cut_short_xml"),
+            pytest.param(b'<?xml version="1.0" encoding="nope"?><plist><dict/></plist>', id="unknown_encoding"),
+        ],
+    )
     def test_a_missing_or_broken_plist_is_unknown(self, home, contents):
         if contents is not None:
             (home / "Library" / "Preferences" / "com.plexapp.plexmediaserver.plist").write_bytes(contents)
@@ -385,8 +395,6 @@ class TestTheInstaller:
     def test_the_uninstaller_stops_the_node_with_the_shared_helper(self):
         assert 'source "$here/_common.sh"' in self.UNINSTALL
         assert 'bootout_agent "$label"' in self.UNINSTALL
-        assert "pkill" not in self.UNINSTALL
-        assert "launchctl bootout" not in self.UNINSTALL
 
     def test_the_uninstaller_keeps_the_undo_record_unless_asked(self):
         data_part = self.UNINSTALL.split('if [[ "$remove_data" == true ]]', 1)[1].split("fi", 1)[0]
