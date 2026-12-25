@@ -870,7 +870,7 @@ class TestFileBlocks:
 
     def test_a_waiting_rows_carried_over_markers_are_still_our_last_sent(self, store, media, job_log):
         # A row's ``markers`` field keeps whatever an older WRITTEN attempt stored even once a later attempt only
-        # got as far as WAITING (``_publish_to``'s own ``_finish``: "rows that don't know the item keep the last
+        # got as far as WAITING (``_record_not_written``: "rows that don't know the item keep the last
         # one"). The server never learned of the wait: what it has is still that older write.
         reg = _plex(media)
         ctx = _job(store, media, reg)
@@ -1043,7 +1043,7 @@ UNUSABLE = {"unusable": "couldn't be used (unreadable, another cut, or its libra
 
 
 def _lines_for(source_ids, rows, notes, *, skipped=None, decisions=NONE_DECIDED, is_episode=True, servers=()):
-    """Every requested source's (or server's) own line, in the order given -- the shape ``_attempt`` logs them in,
+    """Every requested source's (or server's) own line, in the order given -- the shape ``_FileRun`` logs them in,
     live, one at a time, rather than the old batched-and-regrouped rendering."""
     types = BOTH if is_episode else frozenset({T.CREDITS})
     view = make_source_view(rows, notes, skipped or {}, decisions, types)
