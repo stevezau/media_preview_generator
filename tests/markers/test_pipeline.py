@@ -6142,26 +6142,6 @@ def test_file_outcome_precedence(statuses, expected):
     assert file_outcome({s.value for s in statuses}) is expected
 
 
-@pytest.mark.parametrize(
-    ("statuses", "expected"),
-    [
-        # A server that hasn't indexed the file (or couldn't confirm Plex Pass) is retried by the job: waiting, whatever
-        # else the file's servers say, short of a failure.
-        ({A}, FileOutcome.WAITING),
-        ({W, A}, FileOutcome.WAITING),
-        ({U, A}, FileOutcome.WAITING),
-        ({N, A}, FileOutcome.WAITING),
-        ({A, F}, FileOutcome.FAILED),
-        # The flag says a waiting row has a retry reason; without a waiting row it changes nothing.
-        ({W}, FileOutcome.PUBLISHED),
-        ({N}, FileOutcome.NO_MARKERS),
-    ],
-)
-def test_file_outcome_when_a_server_waits_with_a_retry_queued(statuses, expected):
-    outcome = file_outcome({s.value for s in statuses}, waiting_to_retry=True)
-    assert outcome is expected
-
-
 def test_outcome_keys_are_every_file_outcome_in_order():
     assert OUTCOME_KEYS == (
         "markers_published",

@@ -159,7 +159,6 @@ from .outcomes import (
     PLEX_PASS_UNKNOWN,
     READ_BACK_FAILED,
     REPLACED_OWN,
-    RETRY_REASON_CODES,
     STATE_BY_STATUS,
     VERIFY_LATER,
     FileOutcome,
@@ -4597,10 +4596,7 @@ class _FileRun:
             sections = len(decisions[MarkerType.CREDITS].markers) if MarkerType.CREDITS in decisions else 0
             _log_live(lambda: titled(title, read_corrected_line(updated=updated, sections=sections)), notes=notes)
         rows = _keep_early_sends(notes, rows, decisions)
-        waiting_to_retry = any(
-            r["status"] == ServerStatus.WAITING.value and r.get("reason_code") in RETRY_REASON_CODES for r in rows
-        )
-        outcome = file_outcome({r["status"] for r in rows}, waiting_to_retry=waiting_to_retry)
+        outcome = file_outcome({r["status"] for r in rows})
         if outcome is not FileOutcome.FAILED:
             ctx.decided_by.add(decided_groups(decisions))
         try:
