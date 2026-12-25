@@ -785,6 +785,7 @@ def build_items(
     """
     from ..jobs import orchestrator
     from ..plex_client import _expand_directory_to_media_files
+    from ..web.routes._helpers import PATH_OUTSIDE_MEDIA_ROOT
 
     warnings: list[str] = []
     items: list[ProcessableItem] = []
@@ -802,6 +803,8 @@ def build_items(
             canonical, _owners = orchestrator._resolve_webhook_path_to_canonical(raw, configs, log_resolution=False)
             # More than one form when servers see the file under different local paths.
             forms = orchestrator._webhook_path_forms(raw, canonical, configs, hints.get(raw) or {}, pin)
+            if not forms:
+                warnings.append(f"{PATH_OUTSIDE_MEDIA_ROOT} Not processed: {raw}")
             for index, (form, sender_hints) in enumerate(forms):
                 known = by_path.get(form)
                 if known is not None:
