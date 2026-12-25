@@ -40,3 +40,63 @@ class TestBump:
         for rel in check.IMAGE_TAG_FILES:
             tags = set(check.IMAGE_TAG_RE.findall((repo / rel).read_text()))
             assert tags == {("ghcr.io/stevezau/plex-marker-agent:", new)}
+
+
+class TestTheDecision:
+    TAG = "marker-agent-v1.2.3"
+    CHANGED = "media_preview_generator/markers/fs.py"
+
+    @pytest.fixture
+    def release(self, monkeypatch):
+        """main() against a made-up repo; records the diffs it ran and the versions it bumped."""
+
+        def _release(*, tag: str = self.TAG, version: str = "1.2.3", changed: str = ""):
+            calls = {"git": [], "bumped": []}
+
+            def git(*args: str) -> str:
+                calls["git"].append(args)
+                return changed
+
+            def bump(current: str) -> str:  # the real one writes the repo's version files
+                calls["bumped"].append(current)
+                return "1.2.4"
+
+            monkeypatch.setattr(check, "last_node_tag", lambda: tag)
+            monkeypatch.setattr(check, "agent_version", lambda ref: version)
+            monkeypatch.setattr(check, "node_module_files", lambda: [self.CHANGED])
+            monkeypatch.setattr(check, "_git", git)
+            monkeypatch.setattr(check, "bump", bump)
+            return calls
+
+        return _release
+
+    @pytest.mark.parametrize(
+        ("state", "code"),
+        [
+            ({"tag": ""}, 2),
+            ({"version": "1.3.0"}, 1),
+            ({"changed": ""}, 0),
+            ({"changed": CHANGED}, 1),
+        ],
+        ids=["no-node-tag", "bumped-and-not-tagged", "unchanged", "changed"],
+    )
+    def test_the_exit_code_says_whether_the_node_needs_a_release(self, release, state, code):
+        calls = release(**state)
+
+        assert check.main(["--ref", "dev"]) == code
+        assert calls["bumped"] == []
+
+    @pytest.mark.parametrize(("changed", "bumped"), [("", []), (CHANGED, ["1.2.3"])], ids=["unchanged", "changed"])
+    def test_bump_writes_only_when_the_node_changed(self, release, changed, bumped):
+        calls = release(changed=changed)
+
+        check.main(["--bump"])
+
+        assert calls["bumped"] == bumped
+
+    def test_the_diff_runs_from_the_last_node_tag_over_the_nodes_code(self, release):
+        calls = release()
+
+        check.main(["--ref", "dev"])
+
+        assert calls["git"] == [("diff", "--name-only", f"{self.TAG}..dev", "--", self.CHANGED, *check.NODE_FOLDERS)]
