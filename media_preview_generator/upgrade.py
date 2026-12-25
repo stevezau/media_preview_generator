@@ -24,6 +24,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
 from loguru import logger
 
 from .config.limits import SETTING_INT_RANGES, VALID_LOG_LEVELS
@@ -334,7 +335,7 @@ def _migrate_env_vars(sm, notes: list[str] | None = None) -> bool:
     """Seed settings.json from environment variables.
 
     Only runs once.  After migration, settings.json is the sole source of
-    truth and env var fallbacks are no longer consulted.  Writes a
+    truth.  Writes a
     ``_env_migrated`` flag into settings to prevent re-running.
 
     Also migrates legacy GPU env vars (GPU_THREADS, GPU_SELECTION,
@@ -348,6 +349,8 @@ def _migrate_env_vars(sm, notes: list[str] | None = None) -> bool:
     Returns:
         True when at least one setting was seeded from the environment.
     """
+    # A .env file counts as the environment here, and only here does the app read it for settings.
+    load_dotenv()
     for env_name in _IGNORED_ENV_VARS:
         if os.environ.get(env_name):
             logger.warning(

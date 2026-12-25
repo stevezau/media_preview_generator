@@ -10,7 +10,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from dotenv import load_dotenv
 from loguru import logger
 
 from ..utils import is_docker_environment
@@ -246,7 +245,7 @@ def _global_frame_interval(read: Callable[[str], Any]) -> int:
             return int(value)
         except (TypeError, ValueError):
             logger.debug("Ignoring the saved {}: {!r} isn't a number", key, value)
-    return get_setting({}, "", "PLEX_BIF_FRAME_INTERVAL", DEFAULT_FRAME_INTERVAL, int)
+    return DEFAULT_FRAME_INTERVAL
 
 
 def resolve_frame_interval(server_output: dict | None) -> int:
@@ -431,8 +430,7 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
     """Load and validate configuration from settings.json.
 
     ``upgrade._migrate_env_vars`` copies the documented environment variables into settings.json once, on the first
-    start. A setting missing there gets its default, but the Plex connection and libraries, the worker and FFmpeg
-    thread counts, the thumbnail interval and the temp folder read their variable before that.
+    start. They aren't read here: a setting missing from settings.json gets its default.
 
     Within settings.json, when a Plex entry exists in ``media_servers``,
     its fields take precedence over the legacy flat ``plex_*`` keys —
@@ -458,8 +456,6 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
             valid Config is returned so the web UI remains usable.
 
     """
-    # Load .env file so environment variables are available
-    load_dotenv()
     # Try to load settings from settings.json (UI-configured settings)
     ui_settings = {}
     try:
@@ -479,11 +475,11 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
     if plex_view:
         ui_settings = {**ui_settings, **plex_view}
 
-    def get_value(settings_key: str, default: Any, value_type: type = str, *, env_key: str = "") -> Any:
-        return get_setting(ui_settings, settings_key, env_key, default, value_type)
+    def get_value(settings_key: str, default: Any, value_type: type = str) -> Any:
+        return get_setting(ui_settings, settings_key, default, value_type)
 
-    plex_url = get_value("plex_url", "", env_key="PLEX_URL")
-    plex_token = get_value("plex_token", "", env_key="PLEX_TOKEN")
+    plex_url = get_value("plex_url", "")
+    plex_token = get_value("plex_token", "")
     plex_timeout = get_value("plex_timeout", 60, int)
     plex_verify_ssl = get_value("plex_verify_ssl", True, bool)
 
@@ -495,14 +491,10 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
         plex_libraries = selected_titles
         plex_library_ids = selected_ids or None
     else:
-        plex_libraries_raw = get_value("selected_libraries", "", env_key="PLEX_LIBRARIES")
+        plex_libraries_raw = get_value("selected_libraries", "")
         plex_libraries = [library.strip().lower() for library in plex_libraries_raw.split(",") if library.strip()]
 
-    plex_config_folder = get_value(
-        "plex_config_folder",
-        "/path_to/plex/Library/Application Support/Plex Media Server",
-        env_key="PLEX_CONFIG_FOLDER",
-    )
+    plex_config_folder = get_value("plex_config_folder", "/path_to/plex/Library/Application Support/Plex Media Server")
     plex_local_videos_path_mapping = get_value("plex_local_videos_path_mapping", "")
     plex_videos_path_mapping = get_value("plex_videos_path_mapping", "")
 
@@ -531,10 +523,10 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
         enabled_ffmpeg = [entry.get("ffmpeg_threads", 2) for entry in gpu_config if entry.get("enabled", True)]
         ffmpeg_threads = max(enabled_ffmpeg) if enabled_ffmpeg else 2
     else:
-        gpu_threads = get_value("gpu_threads", 1, int, env_key="GPU_THREADS")
-        ffmpeg_threads = get_value("ffmpeg_threads", 2, int, env_key="FFMPEG_THREADS")
+        gpu_threads = get_value("gpu_threads", 1, int)
+        ffmpeg_threads = get_value("ffmpeg_threads", 2, int)
 
-    cpu_threads = get_value("cpu_threads", 1, int, env_key="CPU_THREADS")
+    cpu_threads = get_value("cpu_threads", 1, int)
     worker_groups = None
     # Workers on nodes: not in gpu_threads / cpu_threads (those size this app's own pool), but they run jobs.
     node_workers = 0
@@ -554,7 +546,7 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
     elif scan_workers > 256:
         scan_workers = 256
 
-    tmp_folder = get_value("tmp_folder", tempfile.gettempdir(), env_key="TMP_FOLDER")
+    tmp_folder = get_value("tmp_folder", tempfile.gettempdir())
 
     log_level = get_value("log_level", "INFO").upper()
 
@@ -641,7 +633,7 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
     )
     if has_plex_server or not raw_media_servers:
         # Once media_servers exists it is the only source of truth. The legacy
-        # plex_url/plex_token globals and PLEX_* env vars can outlive a deleted
+        # plex_url/plex_token globals can outlive a deleted
         # Plex server (Sign in with Plex writes a flat plex_token), so they must
         # not force Plex validation on an Emby/Jellyfin-only install (#459).
         # No media_servers at all = fresh install; the Plex-first wizard wants it.

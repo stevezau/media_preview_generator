@@ -34,17 +34,24 @@ from media_preview_generator.config.validation import (
     get_setting,
     plex_folder_layout,
 )
+from media_preview_generator.upgrade import _DEPRECATED_ENV_VARS, _ENV_MIGRATION_MAP
 from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
+
+# Every variable upgrade.py reads on the first start, and the removed ones it warns about.
+_ONCE_ONLY_ENV_VARS = sorted(
+    {name for name, *_ in _ENV_MIGRATION_MAP}
+    | set(_DEPRECATED_ENV_VARS)
+    | {"PLEX_VIDEOS_PATH_MAPPING", "PLEX_LOCAL_VIDEOS_PATH_MAPPING"}
+)
 
 
 @pytest.fixture(autouse=True)
 def _isolate_config(tmp_path, monkeypatch):
-    """Ensure load_config uses a fresh empty settings.json and no .env file."""
+    """Ensure load_config uses a fresh empty settings.json."""
     from media_preview_generator.web import settings_manager
 
     monkeypatch.setattr(settings_manager, "_settings_manager", None)
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
-    monkeypatch.setattr("media_preview_generator.config.load_dotenv", lambda: None)
 
     # Clear config cache to avoid stale values between tests
     from media_preview_generator.config import clear_config_cache
@@ -905,8 +912,6 @@ def plex_install(tmp_path, monkeypatch):
     """A Plex-only install that loads: a real Plex folder, a faked FFmpeg and free space, saved settings."""
     from media_preview_generator.web.settings_manager import get_settings_manager
 
-    for name in ("PLEX_URL", "PLEX_TOKEN", "PLEX_CONFIG_FOLDER", "PLEX_LIBRARIES"):
-        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("media_preview_generator.config._resolve_ffmpeg_path", lambda: "/usr/bin/ffmpeg")
     version = MagicMock(return_value=MagicMock(returncode=0, stdout="ffmpeg version 7.0.0"))
     monkeypatch.setattr("media_preview_generator.config.subprocess.run", version)
@@ -1019,24 +1024,18 @@ class TestLoadConfig:
         assert config.plex_token == ""
 
     @pytest.mark.parametrize(
-        ("settings_token", "env"),
-        [
-            ("stale-token", {}),
-            ("", {"PLEX_TOKEN": "env-token"}),
-            ("", {"PLEX_URL": "http://old-plex:32400"}),
-        ],
-        ids=["sign-in-token-left-in-settings", "plex-token-env-var", "plex-url-env-var"],
+        ("leftover_url", "leftover_token"),
+        [("", "stale-token"), ("http://old-plex:32400", "")],
+        ids=["sign-in-token-left-in-settings", "seeded-url-left-in-settings"],
     )
     def test_load_config_succeeds_when_plex_removed_but_leftover_plex_values(
-        self, plex_install, monkeypatch, settings_token, env
+        self, plex_install, leftover_url, leftover_token
     ):
         """#459: a Jellyfin-only install with a leftover Plex token or URL must still load.
 
         Sign in with Plex writes a flat plex_token that survives deleting the Plex
         server, and the Unraid template seeds PLEX_TOKEN / PLEX_URL env vars.
         """
-        for name, value in env.items():
-            monkeypatch.setenv(name, value)
         jellyfin = {
             "id": "jf-1",
             "type": "jellyfin",
@@ -1047,7 +1046,11 @@ class TestLoadConfig:
         }
 
         config = _load(
-            plex_install, plex_url="", plex_token=settings_token, plex_config_folder="", media_servers=[jellyfin]
+            plex_install,
+            plex_url=leftover_url,
+            plex_token=leftover_token,
+            plex_config_folder="",
+            media_servers=[jellyfin],
         )
 
         assert config.cpu_threads == 1
@@ -1123,11 +1126,25 @@ class TestLoadConfig:
         assert shown in loguru_caplog.text
         assert not_shown not in loguru_caplog.text
 
-    def test_load_config_reads_comma_separated_libraries_from_the_environment(self, plex_install, monkeypatch):
-        """Settings not saved yet still come from the env vars."""
-        monkeypatch.setenv("PLEX_LIBRARIES", "Movies, TV Shows, Anime")
+    def test_load_config_reads_comma_separated_libraries(self, plex_install):
+        """A selection saved as one text value is split into names."""
+        config = _load(plex_install, selected_libraries="Movies, TV Shows, Anime")
 
-        assert _load(plex_install).plex_libraries == ["movies", "tv shows", "anime"]
+        assert config.plex_libraries == ["movies", "tv shows", "anime"]
+
+    @pytest.mark.parametrize("name", _ONCE_ONLY_ENV_VARS)
+    def test_load_config_ignores_a_variable_the_first_start_copies_or_drops(self, plex_install, monkeypatch, name):
+        """settings.json is the only source: a setting nobody saved gets its default, whatever the variable says."""
+        emby = {"id": "emby-1", "type": "emby", "url": "http://emby:8096", "enabled": True}
+        plex_install.apply_changes(
+            updates={"media_servers": [emby]},
+            deletes=["plex_url", "plex_token", "plex_config_folder", "cpu_threads"],
+        )
+        monkeypatch.delenv(name, raising=False)
+        without = _load(plex_install)
+        monkeypatch.setenv(name, "7")
+
+        assert _load(plex_install) == without
 
 
 class TestValidateProcessingThreadTotals:
@@ -1396,24 +1413,12 @@ class TestGetSettingBooleans:
         [("false", False), ("False", False), ("0", False), ("no", False), ("off", False),
          ("true", True), ("1", True), ("yes", True), (" ON ", True)],
     )  # fmt: skip
-    @pytest.mark.parametrize("source", ["settings", "env"])
-    def test_text_is_read(self, monkeypatch, source, text, expected):
-        monkeypatch.delenv("SWITCH", raising=False)
-        settings = {"switch": text} if source == "settings" else {}
-        if source == "env":
-            monkeypatch.setenv("SWITCH", text)
-
-        assert get_setting(settings, "switch", "SWITCH", not expected, bool) is expected
+    def test_text_is_read(self, text, expected):
+        assert get_setting({"switch": text}, "switch", not expected, bool) is expected
 
     @pytest.mark.parametrize("default", [True, False])
-    @pytest.mark.parametrize("source", ["settings", "env"])
-    def test_a_typo_keeps_the_default(self, monkeypatch, source, default):
-        monkeypatch.delenv("SWITCH", raising=False)
-        settings = {"switch": "ture"} if source == "settings" else {}
-        if source == "env":
-            monkeypatch.setenv("SWITCH", "ture")
-
-        assert get_setting(settings, "switch", "SWITCH", default, bool) is default
+    def test_a_typo_keeps_the_default(self, default):
+        assert get_setting({"switch": "ture"}, "switch", default, bool) is default
 
 
 class TestNfdPathMapping:

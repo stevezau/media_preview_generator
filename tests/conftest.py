@@ -254,7 +254,7 @@ _fail_unmocked_network_fast()
 def _isolate_dotenv_from_tests():
     """Prevent the developer's local ``.env`` from leaking into the test suite.
 
-    Production ``load_config()`` calls ``dotenv.load_dotenv()`` unconditionally,
+    Production ``upgrade._migrate_env_vars()`` calls ``dotenv.load_dotenv()``,
     which reads the repo-root ``.env`` into ``os.environ``. On a dev machine
     that file holds real ``PLEX_URL`` / ``PLEX_TOKEN`` values; once they land in
     ``os.environ`` they survive ``reset_settings_manager()`` and every
@@ -269,11 +269,11 @@ def _isolate_dotenv_from_tests():
 
     Yields the values taken out of the environment, by name.
     """
-    import media_preview_generator.config as _config_mod
+    import media_preview_generator.upgrade as _upgrade_mod
     from media_preview_generator.upgrade import _DEPRECATED_ENV_VARS, _ENV_MIGRATION_MAP
 
-    original_load_dotenv = _config_mod.load_dotenv
-    _config_mod.load_dotenv = lambda *a, **kw: None
+    original_load_dotenv = _upgrade_mod.load_dotenv
+    _upgrade_mod.load_dotenv = lambda *a, **kw: None
 
     keys_to_clean = [env_name for env_name, *_ in _ENV_MIGRATION_MAP] + list(_DEPRECATED_ENV_VARS)
     saved = {k: os.environ.pop(k) for k in keys_to_clean if k in os.environ}
@@ -281,7 +281,7 @@ def _isolate_dotenv_from_tests():
     try:
         yield saved
     finally:
-        _config_mod.load_dotenv = original_load_dotenv
+        _upgrade_mod.load_dotenv = original_load_dotenv
         os.environ.update(saved)
 
 
