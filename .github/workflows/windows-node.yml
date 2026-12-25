@@ -140,6 +140,14 @@ jobs:
           # Another program's logon entry, which installing must leave alone.
           if (-not (Test-Path $runKey)) { New-Item -Path $runKey | Out-Null }
           Set-ItemProperty -Path $runKey -Name $sibling -Value '"C:\Windows\System32\notepad.exe"'
+          # A port another program holds is refused before anything is installed.
+          $busy = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 9495)
+          $busy.Start()
+          $refused = $null
+          try { ./dist/PlexDbNode-windows/install.ps1 -Port 9495 -PlexConfigDir "$plex\" } catch { $refused = "$_" }
+          $busy.Stop()
+          if ($refused -notmatch "already in use") { throw "install.ps1 didn't refuse a busy port: $refused" }
+          "ok   install.ps1 refuses a port another program listens on"
           # From the unzipped download, as the README says, with the trailing backslash tab completion adds.
           ./dist/PlexDbNode-windows/install.ps1 -Port 9495 -PlexConfigDir "$plex\"
           if (-not (Get-ItemProperty $runKey -Name MediaPreviewGeneratorPlexDbNode -ErrorAction SilentlyContinue)) {
@@ -168,6 +176,16 @@ jobs:
           $ping = Invoke-RestMethod http://127.0.0.1:9495/v1/ping -Headers @{ Authorization = "Bearer $key" }
           if (-not $ping.ok) { throw "a refused NODE_KEY stopped the running node" }
           "ok   a short NODE_KEY is refused and the running node is left as it was"
+          # Nor can another program take the node's port beside it, even by asking to share it.
+          $intruder = [System.Net.Sockets.Socket]::new("InterNetwork", "Stream", "Tcp")
+          $intruder.SetSocketOption("Socket", "ReuseAddress", $true)
+          $shared = $true
+          try {
+            $intruder.Bind([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Loopback, 9495))
+          } catch { $shared = $false }
+          $intruder.Dispose()
+          if ($shared) { throw "another program could bind the node's port" }
+          "ok   the node's port can't be shared"
           $info = Invoke-RestMethod http://127.0.0.1:9495/v1/info -Headers @{
             Authorization = "Bearer $key"; "X-MPG-Node-Protocol" = "1"
           }

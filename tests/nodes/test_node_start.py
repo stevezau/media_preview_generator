@@ -52,10 +52,10 @@ def test_a_new_identity_is_private_and_on_disk_before_the_node_goes_on(tmp_path,
     monkeypatch.setattr(os, "fsync", fsync)
     monkeypatch.setattr(os, "replace", replace)
 
-    created, made = identity._load_or_create(str(tmp_path / "config"))
+    created = identity._load_or_create(str(tmp_path / "config"))
 
     path = tmp_path / "config" / "node.json"
-    assert made is True and json.loads(path.read_text()) == created
+    assert json.loads(path.read_text()) == created
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert steps == ["file synced", "renamed into place", "folder synced"]
     assert os.listdir(path.parent) == ["node.json"]

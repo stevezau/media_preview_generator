@@ -193,6 +193,7 @@ def test_the_temp_folders_own_name_doesnt_choose_the_advice():
     answer["worker"]["temp"] = {
         "path": "/mnt/quota/mpg",
         "problem": "The node can't write to its temp folder /mnt/quota/mpg (Read-only file system)",
+        "problem_kind": "read_only",
     }
     view = Nodes().check(answer)
     assert view.state == reg.STATE_TEMP_PROBLEM

@@ -14,14 +14,12 @@ from loguru import logger
 
 from media_preview_generator.markers.credits import textdet_helper
 from media_preview_generator.nodes.server import info, nodelog
+from media_preview_generator.nodes.temp_problem import TempProblem
 
+# ``block()`` asks FFmpeg for its version on first use; no test here may start the host's. The fixture stubs that, and
+# the tests of the real one call it through the name bound here.
+pytestmark = pytest.mark.usefixtures("clean_node_env")
 _REAL_FFMPEG = info._ffmpeg
-
-
-@pytest.fixture(autouse=True)
-def _no_real_ffmpeg(monkeypatch):
-    """``block()`` asks FFmpeg for its version on first use; no test here may start the host's."""
-    monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})
 
 
 def _until(check, timeout: float = 10.0) -> None:
@@ -86,7 +84,7 @@ class TestDetection:
 
         block = worker.block(busy=0)
 
-        assert block["gpus"] == [] and block["gpu_checked_at"] is not None
+        assert block["gpus"] == []
         assert block["gpu_error"] == "OSError: vulkaninfo: device lost"
 
     def test_a_detection_that_raises_keeps_the_last_gpu_list(self, tmp_path):
@@ -371,7 +369,7 @@ class TestTempFolderInTheNodesLog:
         logger.remove(sink)
 
     @staticmethod
-    def _worker(tmp_path, monkeypatch, problems: list[str | None]) -> info.WorkerInfo:
+    def _worker(tmp_path, monkeypatch, problems: list[TempProblem | None]) -> info.WorkerInfo:
         answers = iter(problems)
         monkeypatch.setattr(info, "probe_temp_folder", lambda root: next(answers))
         return info.WorkerInfo(temp_root=str(tmp_path), recheck_s=3600, detect=list)
@@ -404,7 +402,8 @@ class TestTempFolderInTheNodesLog:
     def test_a_problem_is_logged_once_while_it_lasts_again_when_it_changes_and_when_it_ends(
         self, tmp_path, monkeypatch, lines
     ):
-        full, read_only = f"The node's temp folder {tmp_path} is full", f"The node can't write to {tmp_path}"
+        full = TempProblem(f"The node's temp folder {tmp_path} is full", "full")
+        read_only = TempProblem(f"The node can't write to {tmp_path}", "read_only")
         worker = self._worker(tmp_path, monkeypatch, [None, full, full, full, read_only, None, None])
         worker.start()
         for _ in range(6):  # every /v1/info checks the folder; the app asks every few seconds
@@ -412,8 +411,8 @@ class TestTempFolderInTheNodesLog:
         worker.stop()
 
         assert [line for line in lines if "temp folder" in line or "can't write" in line] == [
-            f"WARNING {full}: the app sends this node no files until that's fixed",
-            f"WARNING {read_only}: the app sends this node no files until that's fixed",
+            f"WARNING {full.message}: the app sends this node no files until that's fixed",
+            f"WARNING {read_only.message}: the app sends this node no files until that's fixed",
             f"INFO The node's temp folder {tmp_path} can be used again",
         ]
 

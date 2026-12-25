@@ -277,6 +277,7 @@ class TestATempFolderTheNodeCantWrite:
         problem = _client(node[0]).info()["worker"]["temp"]["problem"]
 
         assert problem == f"The node can't write to its temp folder {read_only_temp} (Permission denied)"
+        assert _client(node[0]).info()["worker"]["temp"]["problem_kind"] == "permission"
 
     def test_a_writable_temp_folder_has_no_problem(self, node):
         assert _client(node[0]).info()["worker"]["temp"]["problem"] is None
@@ -322,6 +323,7 @@ class TestATempFolderThatFillsMidTask:
 
         temp = client.info()["worker"]["temp"]
         assert temp["problem"] == f"The node's temp folder {temp['path']} filled up while working on a file (4 MB free)"
+        assert temp["problem_kind"] == "full"
 
     def test_ffmpeg_filling_it_sends_no_frames_and_the_file_goes_back_in_the_queue(self, node, tmp_path, monkeypatch):
         # The node's real preview op: FFmpeg stopped with "No space left on device" (exit 228) after 2 of the 44
@@ -547,10 +549,12 @@ class TestAPlexDatabaseNodeSwappedAtItsAddress:
         assert _served(machines["b"][1]) == []
         assert get_registry().plex_db_hold("n1") is not None  # its work waits while it is checked again, at once
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and "reports a new id" not in get_registry().plex_db_refusal("n1"):
+        hold = get_registry().plex_db_hold("n1")
+        while time.monotonic() < deadline and "reports a new id" not in hold.message:
             time.sleep(0.02)
+            hold = get_registry().plex_db_hold("n1")
         # It has another id, and nothing ties it to the server's Plex: held until its key is typed again.
-        assert "reports a new id" in get_registry().plex_db_refusal("n1")
+        assert "reports a new id" in hold.message
 
     def test_the_other_machine_registers_no_chapters_and_the_app_holds_the_node(self, swapped, monkeypatch):
         from types import SimpleNamespace

@@ -19,8 +19,8 @@ def test_requests_from_two_threads_go_through_two_sessions(monkeypatch):
 
     monkeypatch.setattr(requests.Session, "request", request)
     client = NodeClient(NodeAddress("http://nuc:9494", "k"))
-    client.health()
-    worker = threading.Thread(target=client.health)
+    client.info()
+    worker = threading.Thread(target=client.info)
     worker.start()
     worker.join()
     assert len(used) == 2 and used[0] != used[1]

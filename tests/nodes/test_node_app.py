@@ -64,10 +64,14 @@ def _fake_plex_db(
 ) -> None:
     """Stand a fake Plex database role in for the real module. ``calls`` collects what it was registered with."""
     fake = types.ModuleType("media_preview_generator.nodes.server.plex_db")
-    fake.register_plex_db = lambda app, **kwargs: None if calls is None else calls.append(kwargs)
-    fake.agent_block = lambda: agent_block or {}
-    if info_block is not None:
-        fake.info_block = lambda: info_block
+    role = types.SimpleNamespace(agent_block=lambda: agent_block or {}, info_block=lambda: info_block)
+
+    def register_plex_db(app, **kwargs):
+        if calls is not None:
+            calls.append(kwargs)
+        return role
+
+    fake.register_plex_db = register_plex_db
     monkeypatch.setitem(sys.modules, fake.__name__, fake)
     # `from . import plex_db` reads the package attribute first once the real module has been imported.
     monkeypatch.setattr(server_package, "plex_db", fake, raising=False)
@@ -199,7 +203,7 @@ class TestInfo:
         assert worker["temp"]["path"] == os.environ["NODE_TEMP_DIR"] and worker["temp"]["free_bytes"] > 0
         assert worker["busy"] == 0
         assert worker["ffmpeg"] == {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"}
-        assert worker["gpu_checked_at"] is not None and worker["gpu_error"] is None
+        assert worker["gpu_error"] is None
         assert "plex_db" not in body
 
     def test_info_still_answers_when_gpu_detection_raises(self, make_app, monkeypatch):
@@ -229,7 +233,6 @@ class TestInfo:
         body = client.post("/v1/gpus/rescan", headers=HEADERS).get_json()
 
         assert [g["device"] for g in body["worker"]["gpus"]] == ["cuda:0"]
-        assert body["worker"]["gpu_checked_at"] is not None
 
 
 class TestAccessCheck:

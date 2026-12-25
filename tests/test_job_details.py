@@ -506,7 +506,7 @@ class TestCompiledLibraryScope:
         configs = saved_server_configs([server])
         paths = [f"/media/tv/show{i}/episode.mkv" for i in range(10000)]
         with (
-            patch.object(job_details, "apply_path_mappings", wraps=job_details.apply_path_mappings) as mapping,
+            patch.object(job_details, "library_local_folders", wraps=job_details.library_local_folders) as mapping,
             patch.object(job_details, "webhook_path_candidates", wraps=job_details.webhook_path_candidates) as aliases,
         ):
             scope = job_library_scope(_job({"file_paths": paths}), configs)

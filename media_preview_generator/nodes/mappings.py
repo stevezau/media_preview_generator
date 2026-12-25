@@ -75,7 +75,7 @@ def library_roots(servers: list[dict]) -> list[LibraryRoot]:
     Returns:
         One entry per distinct (server, library, folder), in settings order.
     """
-    from ..servers.ownership import apply_path_mappings
+    from ..servers.ownership import library_local_folders
     from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
 
     out: list[LibraryRoot] = []
@@ -91,7 +91,7 @@ def library_roots(servers: list[dict]) -> list[LibraryRoot]:
             if not lib.enabled:
                 continue
             for remote in lib.remote_paths:
-                for local in apply_path_mappings(remote, cfg.path_mappings):
+                for local in library_local_folders(remote, cfg.path_mappings):
                     root = local.rstrip("/") or "/"
                     key = (cfg.id, lib.id, root)
                     if key in seen:
@@ -112,24 +112,10 @@ class _Sampling:
     done: threading.Event = field(default_factory=threading.Event)
 
 
-def sample_files(root: str, *, limit: int = SAMPLES_PER_ROOT, walk_limit: int = WALK_LIMIT) -> list[dict]:
-    """Up to ``limit`` video files under ``root``, breadth first, with their size and ``mtime_ns``.
-
-    Args:
-        root: A folder as this app sees it.
-        limit: Files wanted.
-        walk_limit: Directory entries looked at before stopping.
-
-    Returns:
-        ``[{"path", "size", "mtime_ns"}]``; empty when the folder is missing or holds no video in reach.
-    """
-    sampling = _Sampling()
-    _sample_into(sampling, root, limit=limit, walk_limit=walk_limit, deadline=None)
-    return sampling.found
-
-
 def _sample_into(sampling: _Sampling, root: str, *, limit: int, walk_limit: int, deadline: float | None) -> None:
-    """:func:`sample_files` into ``sampling``, stopping (``timed_out``) at ``deadline`` between directory reads."""
+    """Put up to ``limit`` video files under ``root`` into ``sampling``, breadth first, with their size and
+    ``mtime_ns``; nothing when the folder is missing or holds no video within ``walk_limit`` entries. Past ``deadline``
+    it stops between directory reads and marks ``sampling.timed_out``."""
     found = sampling.found
     seen = 0
     queue: deque[str] = deque([root])
@@ -439,6 +425,9 @@ def run_test_access(
     for root in roots:
         picked = samples[root]
         sampling = samplings[root]
+        if root not in inside and not picked and not sampling.opened and not sampling.timed_out:
+            if (root.server_id, root.library_id, root.remote) in held:
+                continue
         if not covered(root):
             libraries.append(
                 {
@@ -457,9 +446,6 @@ def run_test_access(
                 }
             )
             continue
-        if root not in inside and not picked and not sampling.opened and not sampling.timed_out:
-            if (root.server_id, root.library_id, root.remote) in held:
-                continue
         rows = []
         for f in picked:
             result = results.get(f["path"]) or {}
@@ -515,8 +501,8 @@ def quick_access_check(client: NodeClient, mappings: list[PathMapping], servers:
     Every library a row covers, as Test access samples them: one file per mapping row passes while a library under
     the same row is out of the node's sight. A library holding rows inside it is checked through those rows' folders,
     and fails as in Test access when this app can't open one of them or reads no file from it in time. Reading this
-    app's folders has the same budget as Test access, so a stalled mount fails the check instead of holding up the
-    node's check.
+    app's folders has the same budget as Test access; a covered library folder that doesn't answer in it is left out,
+    as Test access leaves it out, and the files sampled are judged.
 
     Args:
         client: The node.
@@ -533,13 +519,11 @@ def quick_access_check(client: NodeClient, mappings: list[PathMapping], servers:
     folders = list(dict.fromkeys(whole + inner))
     samplings = _sample_folders(folders, SAMPLE_BUDGET_S, limit=1)
     by_folder = dict(zip(folders, samplings, strict=True))
-    if any(by_folder[folder].timed_out for folder in whole):
-        logger.debug("Quick access check gave up: this app's own library folder didn't answer")
-        return False
     if any(_inner_row_problem(folder, by_folder[folder]) for folder in inner):
         logger.debug("Quick access check failed: a mapped folder inside a library can't be read here")
         return False
-    files = [f for sampling in samplings for f in sampling.found]
+    # A copy: a thread that timed out may still be adding to its list.
+    files = [f for sampling in samplings for f in list(sampling.found)]
     if not files:
         return False
     try:

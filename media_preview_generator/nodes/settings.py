@@ -6,8 +6,8 @@ itself reports, recorded on contact. A reinstalled worker node reports a new id,
 saved key at the saved address is what makes it this node; the id tells Add node that a node is already added. A
 Plex database node's new id replaces the old one only when its Plex is the server's; otherwise typing its key again
 (which clears the saved id) confirms it. The key
-is a secret: it leaves the app only in the node's Authorization header. The API never returns it, and posting ``****``
-for it keeps the stored one.
+is a secret: it leaves the app only in the node's Authorization header. The API never returns it in any form; posting
+``****`` for it keeps the stored one.
 """
 
 from __future__ import annotations
@@ -299,13 +299,6 @@ def validate_nodes(raw: object, saved: list[dict] | None = None) -> tuple[list[d
             return None, f"{_record_label(entry, node_id)}: {err}"
         out.append(record)
     return out, ""
-
-
-def mask_node(node: dict) -> dict:
-    """A copy of a node record safe to send to a browser: the key becomes ``****``."""
-    out = copy.deepcopy(node)
-    out["key"] = KEY_MASK if node.get("key") else ""
-    return out
 
 
 def find_node(nodes: object, node_id: object) -> dict | None:

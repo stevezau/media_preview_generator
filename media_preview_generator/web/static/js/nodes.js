@@ -1227,7 +1227,7 @@
     function renderSettings(node) {
         $('#nodeSetName').value = node.name || '';
         $('#nodeSetUrl').value = node.url || '';
-        // The stored key comes back masked; posting the mask back keeps it.
+        // The API never returns the key; posting the mask keeps the stored one.
         $('#nodeSetKey').value = '****';
         $('#nodeSetEnabled').checked = node.enabled !== false;
     }

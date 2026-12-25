@@ -24,6 +24,7 @@ from ...gpu import vulkan_check
 from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError
 from ...gpu.vulkan_check import clear_vulkan_check_cache, diagnose_nvidia_environment, log_vulkan_warnings
 from ...utils import available_cores
+from ..temp_problem import TempProblem
 from . import nodelog
 from .tasks import probe_temp_folder
 
@@ -45,8 +46,8 @@ def _gpu_entry(raw: object) -> dict[str, Any]:
     details = details if isinstance(details, dict) else {}
     error = details.get("error")
     device = str(device or "")
-    # An NVIDIA card that passes its test is cuda:<index>; one that fails it (and Windows' single card) comes back as
-    # bare "cuda". Both mean the first card, and a worker group member saved as cuda:0 must still find it.
+    # NVIDIA cards nvidia-smi lists are cuda:<index>. Bare "cuda" (Windows' single card, or a Linux card nvidia-smi
+    # didn't list, as under WSL2) means the first card, and a worker group member saved as cuda:0 must still find it.
     if device == "cuda":
         device = "cuda:0"
     return {
@@ -228,7 +229,6 @@ class WorkerInfo:
         self._recheck_s = recheck_s
         self._detect = detect
         self._gpus: list[dict[str, Any]] | None = None
-        self._checked_at: float | None = None
         self._gpu_error: str | None = None
         self._ffmpeg: dict[str, Any] | None = None
         self._ffmpeg_retry_s = ffmpeg_retry_s
@@ -357,7 +357,7 @@ class WorkerInfo:
                 error = f"{type(exc).__name__}: {exc}"
             with self._cache_lock:
                 changed = (found, error) != (self._gpus, self._gpu_error)
-                self._gpus, self._checked_at, self._gpu_error = found, time.time(), error
+                self._gpus, self._gpu_error = found, error
             self._detected.set()
             for level, message in held:
                 logger.log(level if changed else "DEBUG", "{}", message)
@@ -389,8 +389,8 @@ class WorkerInfo:
         """The cached GPU list, with ``credit_text`` where known (see :meth:`_gpu_report`)."""
         return self._gpu_report()[0]
 
-    def _gpu_report(self) -> tuple[list[dict[str, Any]], float | None, str | None]:
-        """The GPU list, when it was checked and why that failed, all from one detection.
+    def _gpu_report(self) -> tuple[list[dict[str, Any]], str | None]:
+        """The GPU list and why checking it failed, both from one detection.
 
         Before any detection has answered, it waits up to :data:`FIRST_DETECTION_WAIT_S` for the background loop's
         first pass (one detection, not a second of its own after it), then answers no GPUs with
@@ -402,13 +402,13 @@ class WorkerInfo:
             while not self._detected.is_set() and thread.is_alive() and (left := deadline - time.monotonic()) > 0:
                 self._detected.wait(min(left, 1.0))
             if not self._detected.is_set() and thread.is_alive():
-                return [], None, STILL_CHECKING_GPUS
+                return [], STILL_CHECKING_GPUS
         with self._cache_lock:
             cached = self._gpus
         if cached is None:
             self.rescan()
         with self._cache_lock:
-            found, checked_at, error = self._gpus or [], self._checked_at, self._gpu_error
+            found, error = self._gpus or [], self._gpu_error
         out = []
         for entry in found:
             row = dict(entry)
@@ -419,25 +419,22 @@ class WorkerInfo:
             if credit is not None:
                 row["credit_text"] = credit
             out.append(row)
-        return out, checked_at, error
-
-    @property
-    def gpu_checked_at(self) -> float | None:
-        return self._checked_at
+        return out, error
 
     @property
     def gpu_error(self) -> str | None:
         """Why the last GPU detection failed, or None when it worked."""
         return self._gpu_error
 
-    def _note_temp_problem(self, problem: str | None) -> None:
+    def _note_temp_problem(self, found: TempProblem | None) -> None:
         """Log the temp folder's problem when it appears or changes, and when it is gone.
 
         The app holds a node with one, and the node's own log is where someone setting it up looks first.
 
         Args:
-            problem: What the temp folder's check found, or None when it can be used.
+            found: What the temp folder's check found, or None when it can be used.
         """
+        problem = found.message if found is not None else None
         with self._temp_lock:
             if problem == self._temp_logged:
                 return
@@ -447,7 +444,7 @@ class WorkerInfo:
         else:
             logger.info("The node's temp folder {} can be used again", self._temp_root)
 
-    def block(self, *, busy: int, filled: str | None = None) -> dict[str, Any]:
+    def block(self, *, busy: int, filled: TempProblem | None = None) -> dict[str, Any]:
         """The ``worker`` block of /v1/info.
 
         Args:
@@ -458,7 +455,7 @@ class WorkerInfo:
         Returns:
             The block.
         """
-        gpus, checked_at, gpu_error = self._gpu_report()
+        gpus, gpu_error = self._gpu_report()
         ram_total, ram_available = _memory()
         cores = available_cores()
         # The load average is the whole host's: beside a node held to fewer cores (--cpus, --cpuset-cpus) it reads as
@@ -484,9 +481,13 @@ class WorkerInfo:
                 "ram_total": ram_total,
                 "ram_available": ram_available,
             },  # fmt: skip
-            "temp": {"path": self._temp_root, "free_bytes": free_bytes, "problem": temp_problem},
+            "temp": {
+                "path": self._temp_root,
+                "free_bytes": free_bytes,
+                "problem": temp_problem.message if temp_problem else None,
+                "problem_kind": temp_problem.kind if temp_problem else None,
+            },  # fmt: skip
             "busy": busy,
             **ffmpeg,
-            "gpu_checked_at": checked_at,
             "gpu_error": gpu_error,
         }

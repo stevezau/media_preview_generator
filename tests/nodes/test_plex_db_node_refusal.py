@@ -86,7 +86,6 @@ def node(tmp_path):
     registry = MagicMock()
     set_registry(registry)
     yield configure
-    set_registry(None)
     reset_settings_manager()
 
 
@@ -518,7 +517,6 @@ def held(tmp_path, monkeypatch):
     db = plex_database(settings, path_provider=lambda: None, label="Plex", session=session)
     publisher = PlexMarkerPublisher(server, config, settings, db=db, ui_details=False)
     yield harness, config, publisher, session
-    reg.set_registry(None)
     harness.registry.stop()
     reset_settings_manager()
 

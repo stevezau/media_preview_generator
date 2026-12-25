@@ -700,14 +700,23 @@ class TestQuickAccessCheck:
         servers = self._media(tmp_path)
         assert nm.quick_access_check(FakeClient(visible=lambda p: False), self.ROWS, servers) is False
 
-    def test_a_folder_that_hangs_fails_it_within_the_budget(self, tmp_path, stall):
+    def test_a_folder_that_hangs_is_skipped_within_the_budget(self, tmp_path, stall):
+        # This app's own stalled mount says nothing about the node: the other libraries are judged, as Test access does.
         servers = self._media(tmp_path)
         stall(tmp_path / "media" / "Open Films", 0.5)
         client = FakeClient()
         started = time.monotonic()
         passed = nm.quick_access_check(client, self.ROWS, servers)
         assert time.monotonic() - started < 5
-        assert passed is False
+        assert passed is True
+        assert [os.path.basename(f["path"]) for f in client.requests[0][1]] == ["a.mkv"]
+
+    def test_every_folder_hanging_leaves_nothing_to_check_so_it_fails(self, tmp_path, stall):
+        servers = [_server(tmp_path, [self.LIBRARIES[1]])]
+        _video(tmp_path / "media" / "Open Films" / "c.mkv")
+        stall(tmp_path / "media" / "Open Films", 0.5)
+        client = FakeClient()
+        assert nm.quick_access_check(client, self.ROWS, servers) is False
         assert client.requests == []
 
     def test_nothing_to_check_does_not_pass(self, tmp_path):
@@ -803,6 +812,54 @@ class TestAStalledMount:
         sampling = nm._Sampling()
         nm._sample_into(sampling, str(tmp_path / "lib"), limit=3, walk_limit=500, deadline=time.monotonic() - 1)
         assert sampling.timed_out is True and sampling.found == []
+
+
+class TestCoveredLibraryOneRule:
+    """Test access and the quick access check judge a library a row covers on the same terms."""
+
+    @pytest.mark.parametrize(
+        ("case", "passes"),
+        [("fine", True), ("cant_open", True), ("empty", True), ("timed_out", True), ("not_visible", False)],
+    )
+    def test_both_checks_agree(self, tmp_path, stall, case, passes):
+        _video(tmp_path / "media" / "TV" / "t.mkv")
+        movies = tmp_path / "media" / "Movies"
+        if case != "cant_open":
+            movies.mkdir()
+        if case in ("fine", "timed_out", "not_visible"):
+            _video(movies / "m.mkv")
+        if case == "timed_out":
+            stall(movies, 0.5)
+        servers = [
+            _server(
+                tmp_path,
+                [
+                    {"id": "1", "name": "Movies", "remote_paths": ["/plexmedia/Movies"]},
+                    {"id": "2", "name": "TV", "remote_paths": ["/plexmedia/TV"]},
+                ],
+            )
+        ]
+        rows = [PathMapping(str(tmp_path / "media"), "/media")]
+        visible = (lambda p: "Movies" not in p) if case == "not_visible" else (lambda p: True)
+
+        result = nm.run_test_access(FakeClient(visible=visible), rows, servers)
+        quick = nm.quick_access_check(FakeClient(visible=visible), rows, servers)
+
+        assert (reg.access_passed(result), quick) == (passes, passes)
+
+
+@pytest.mark.parametrize(
+    ("prefixes", "path"),
+    [(["//"], "/data/tv"), (["/a//", "/a/b"], "/a/b/x"), (["/a/b", "/a//"], "/a/b/x"), (["/", "/a"], "/a/x")],
+)
+def test_the_row_test_access_picks_is_the_row_a_file_is_mapped_by(prefixes, path):
+    rows = [PathMapping(prefix, f"/node{index}") for index, prefix in enumerate(prefixes)]
+
+    row = protocol.covering_row(path, rows)
+
+    mapped = map_app_path(path, rows)
+    assert (row is None) == (mapped is None)
+    assert row is None or mapped == map_app_path(path, [row])
 
 
 class TestInnerRowsOneRule:

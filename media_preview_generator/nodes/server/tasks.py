@@ -1,9 +1,9 @@
 """The node's task table: each task is one op run on one file, in its own thread, polled by the app.
 
-A task lives only in this process's memory (the node is served by one process for that reason). The app polls it about once a
-second; one nobody has polled for ``unpolled_expiry_s`` is cancelled and its temp dir removed, so an app that
-restarted mid-task never leaves FFmpeg running here. A finished task is kept ``finished_keep_s`` after its last poll
-so the app can still fetch the artifact, unless the app deletes it first.
+A task lives only in this process's memory (the node is served by one process for that reason). The app polls it
+about once a second; one nobody has polled for ``unpolled_expiry_s`` is cancelled and its temp dir removed, so an app
+that restarted mid-task never leaves FFmpeg running here. A finished task is kept ``finished_keep_s`` after its last
+poll so the app can still fetch the artifact, unless the app deletes it first.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from typing import Any
 
 from loguru import logger
 
-from ...utils import FFMPEG_LOG_PREFIX, cause_chain, is_inside, node_temp_root
+from ...utils import FFMPEG_LOG_PREFIX, cause_chain, is_inside
 from ..protocol import (
     CLIENT_TASK_ID_FIELD,
     CLIENT_TASK_ID_PATTERN,
@@ -44,6 +44,14 @@ from ..protocol import (
     OpError,
     OpFn,
     PathMapping,
+)
+from ..temp_problem import (
+    TEMP_FULL,
+    TEMP_MISSING,
+    TEMP_OTHER,
+    TEMP_PERMISSION,
+    TEMP_READ_ONLY,
+    TempProblem,
 )
 from . import access, nodelog
 
@@ -94,12 +102,7 @@ _TEMP_PERMISSION_ERRNOS = frozenset({errno.EACCES, errno.EPERM})
 TEMP_ROOM_MADE_BYTES = 1 << 20
 
 
-def default_temp_root() -> str:
-    """``NODE_TEMP_DIR``, or ``<system temp>/mpg-node``: where FFmpeg's logs go too (``utils.scratch_dir``)."""
-    return node_temp_root()
-
-
-def temp_folder_problem(temp_root: str, exc: OSError) -> str:
+def temp_folder_problem(temp_root: str, exc: OSError) -> TempProblem:
     """Why the node can't use its temp folder, from the error a write there raised.
 
     Args:
@@ -107,12 +110,20 @@ def temp_folder_problem(temp_root: str, exc: OSError) -> str:
         exc: The error.
 
     Returns:
-        A sentence naming the folder and the cause.
+        The sentence naming the folder, and the cause.
     """
     why = exc.strerror or str(exc) or type(exc).__name__
     if exc.errno in _TEMP_FULL_ERRNOS:
-        return f"The node's temp folder {temp_root} is full ({why})"
-    return f"The node can't write to its temp folder {temp_root} ({why})"
+        return TempProblem(f"The node's temp folder {temp_root} is full ({why})", TEMP_FULL)
+    if exc.errno == errno.EROFS:
+        kind = TEMP_READ_ONLY
+    elif exc.errno in _TEMP_PERMISSION_ERRNOS:
+        kind = TEMP_PERMISSION
+    elif exc.errno == errno.ENOENT:
+        kind = TEMP_MISSING
+    else:
+        kind = TEMP_OTHER
+    return TempProblem(f"The node can't write to its temp folder {temp_root} ({why})", kind)
 
 
 def _free_bytes(path: str) -> int | None:
@@ -122,7 +133,7 @@ def _free_bytes(path: str) -> int | None:
         return None
 
 
-def probe_temp_folder(temp_root: str) -> str | None:
+def probe_temp_folder(temp_root: str) -> TempProblem | None:
     """Make and remove a folder in the temp root, as each task's start does.
 
     Args:
@@ -427,12 +438,12 @@ class TaskTable:
     def start(self, spec: object) -> str:
         """Validate a TASK_SPEC and start its op in a thread.
 
-        Args:
-            spec: The request body.
-
         A spec carrying ``client_task_id`` gets that as its id; a repeated start with the same id answers the task
         already there (running or finished) and starts nothing, and a start whose id was deleted before it arrived
         starts nothing either.
+
+        Args:
+            spec: The request body.
 
         Returns:
             The task id (the op is still running).
@@ -500,28 +511,28 @@ class TaskTable:
             free = _free_bytes(self.temp_root)
             return tempfile.mkdtemp(prefix=f"{TASK_DIR_PREFIX}{task_id[:8]}-", dir=self.temp_root), free
         except OSError as exc:
-            message = temp_folder_problem(self.temp_root, exc)
+            message = temp_folder_problem(self.temp_root, exc).message
             logger.warning("Task {} not started: {}", task_id[:8], message)
             raise TaskStartError(message) from exc
 
-    def _temp_folder_failure(self, exc: BaseException) -> tuple[str, bool] | None:
-        """Why an op stopped, when the temp folder filled up, went read-only or can't be written by the node's user, and
-        whether it filled up; else None."""
+    def _temp_folder_failure(self, exc: BaseException) -> TempProblem | None:
+        """Why an op stopped, when the temp folder filled up, went read-only or can't be written by the node's user;
+        else None."""
         if self.temp_root is None:
             return None
         for seen in cause_chain(exc):
             if isinstance(seen, OSError):
                 written = seen.filename if isinstance(seen.filename, str) else None
                 if blames_temp_folder(self.temp_root, seen.errno, written):
-                    message = temp_folder_problem(self.temp_root, seen)
-                    filled = seen.errno in _TEMP_FULL_ERRNOS
-                    if filled:
+                    problem = temp_folder_problem(self.temp_root, seen)
+                    if problem.kind == TEMP_FULL:
                         # The preview op holds its JPEGs and their tar there at once.
-                        message += "; a preview needs about twice its frames' size there"
-                    return message, filled
+                        message = f"{problem.message}; a preview needs about twice its frames' size there"
+                        problem = problem._replace(message=message)
+                    return problem
         return None
 
-    def filled_problem(self) -> str | None:
+    def filled_problem(self) -> TempProblem | None:
         """The temp folder's problem after a task filled it up, while it lasts; None when no task did.
 
         Once the task's folder is removed the folder has room again, and a fresh check of it finds nothing wrong, so
@@ -532,7 +543,7 @@ class TaskTable:
         finishes clears it too.
 
         Returns:
-            A sentence naming the folder and the free space that turned out too little, or None.
+            The problem, naming the folder and the free space that turned out too little, or None.
         """
         with self._lock:
             filled = self._filled
@@ -552,7 +563,9 @@ class TaskTable:
                     self._filled = None
             return None
         room = f" ({free_then / (1 << 20):,.0f} MB free)" if free_then is not None else ""
-        return f"The node's temp folder {self.temp_root} filled up while working on a file{room}"
+        return TempProblem(
+            f"The node's temp folder {self.temp_root} filled up while working on a file{room}", TEMP_FULL
+        )
 
     def _run(self, task: NodeTask) -> None:
         try:
@@ -599,17 +612,16 @@ class TaskTable:
             if task.cancel_check():
                 task.finish(STATUS_CANCELLED, error={"kind": KIND_CANCELLED, "message": "Cancelled"})
                 return
-            temp_failure = self._temp_folder_failure(exc)
-            if temp_failure is not None:
-                temp_problem, filled = temp_failure
-                if filled:
+            temp_problem = self._temp_folder_failure(exc)
+            if temp_problem is not None:
+                if temp_problem.kind == TEMP_FULL:
                     with self._lock:
                         # A finished task's files (waiting for the app's DELETE) were there when this one started.
                         shared = any(other is not task and not other.is_finished for other in self._tasks.values())
                         self._filled = (time.monotonic(), task.temp_free_at_start, shared)
                 # The node's condition, not a bug: no traceback.
-                quiet.warning("Task {} ({}) failed: {}", task.id[:8], task.op, temp_problem)
-                task.finish(STATUS_FAILED, error={"kind": KIND_TEMP_FOLDER, "message": temp_problem})
+                quiet.warning("Task {} ({}) failed: {}", task.id[:8], task.op, temp_problem.message)
+                task.finish(STATUS_FAILED, error={"kind": KIND_TEMP_FOLDER, "message": temp_problem.message})
                 return
             quiet.opt(exception=exc).error("Task {} ({}) failed", task.id[:8], task.op)
             task.finish(STATUS_FAILED, error={"kind": KIND_FAILED, "message": f"{type(exc).__name__}: {exc}"})

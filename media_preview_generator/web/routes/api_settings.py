@@ -1903,6 +1903,7 @@ def _put_back(name: str, src_path: str, live: str, settings: Any) -> tuple[bool,
             # Read before the snapshot: trimming the backups to the number kept (or by age) can delete this one.
             restored = Path(src_path).read_bytes()
             _snapshot_before_restore(live)
+            # The temp file it writes through is readable by this app's user alone, and so is the restored file.
             atomic_write_bytes(live, restored)
             replaced = True
             if name == "settings.json":

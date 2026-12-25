@@ -14,6 +14,8 @@ from typing import NamedTuple
 # passes a mount table of its own.
 _DARWIN = sys.platform == "darwin"
 PROC_MOUNTINFO = "/proc/self/mountinfo"
+# SQLite's WAL index ("-shm") dead-man-switch byte: every open WAL connection holds a shared lock on it.
+SHM_DMS_BYTE = 128
 
 # Docker Desktop shares (fakeowner, grpcfuse, virtiofs) and WSL 9p are network-backed even when they look local. FUSE
 # drivers are named one by one, never by the ``fuse.`` prefix: shfs and mergerfs are FUSE over local disks.

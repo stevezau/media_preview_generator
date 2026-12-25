@@ -1068,12 +1068,12 @@ class TestScratchDir:
         # <system temp>/mpg-node for the ones a killed node left behind.
         import tempfile
 
-        from media_preview_generator.nodes.server.tasks import default_temp_root
+        from media_preview_generator.utils import node_temp_root
 
         monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
         monkeypatch.setenv("MODE", "node")
         monkeypatch.setenv("NODE_TEMP_DIR", "")
-        assert scratch_dir() == default_temp_root() == str(tmp_path / "mpg-node")
+        assert scratch_dir() == node_temp_root() == str(tmp_path / "mpg-node")
         monkeypatch.delenv("MODE")
         monkeypatch.setenv("NODE_TEMP_DIR", "/elsewhere")  # a node's setting: the app has no use for it
         assert scratch_dir() == str(tmp_path)

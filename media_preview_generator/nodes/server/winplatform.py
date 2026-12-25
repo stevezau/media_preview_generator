@@ -5,9 +5,10 @@ a local disk from a network share with ``/proc/self/mountinfo`` (``markers/fs.py
 those exist on Windows. Here the same answers come from Restart Manager and ``LockFileEx`` (who has the database
 open), ``GetDriveTypeW`` (where it sits) and the file's own access check and owner (who may write it).
 
-Pure ctypes and the standard library, so the Windows build needs nothing more and the module imports anywhere: each
-function that needs Windows raises :class:`WindowsOnlyError` elsewhere. Facts measured on a Windows runner: a live WAL
-connection holds a shared lock on exactly byte 128 of ``<db>-shm``; an exclusive ``LockFileEx`` probe on it fails with error 33 while one is open; ``GetDriveTypeW`` answers 3
+Only ctypes and the standard library (``markers.fs`` too), so the Windows build needs nothing more and the module
+imports anywhere: each function that needs Windows raises :class:`WindowsOnlyError` elsewhere. Facts measured on a
+Windows runner: a live WAL connection holds a shared lock on exactly byte 128 of ``<db>-shm``; an exclusive
+``LockFileEx`` probe on it fails with error 33 while one is open; ``GetDriveTypeW`` answers 3
 for C:\\ and a ``subst`` drive, 4 for a mapped drive and a UNC path.
 """
 
@@ -20,10 +21,9 @@ import sys
 from ctypes import wintypes
 from types import SimpleNamespace
 
-IS_WINDOWS = sys.platform == "win32"
+from ...markers.fs import SHM_DMS_BYTE
 
-# SQLite's WAL index ("-shm") dead-man-switch byte: every open WAL connection holds a shared lock on it.
-SHM_DMS_BYTE = 128
+IS_WINDOWS = sys.platform == "win32"
 
 DRIVE_UNKNOWN, DRIVE_NO_ROOT_DIR, DRIVE_REMOVABLE, DRIVE_FIXED, DRIVE_REMOTE, DRIVE_CDROM, DRIVE_RAMDISK = range(7)
 # What ``file_checks`` reports as the database's filesystem for a drive that isn't a fixed disk. "network drive" is in

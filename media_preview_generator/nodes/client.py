@@ -33,12 +33,14 @@ CONNECT_TIMEOUT_S = 3.0
 READ_TIMEOUT_S = 10.0
 # The read timeout is the longest wait for the next byte, so an answer sent a byte at a time never ran out of it. Each
 # answer must arrive whole within the connect and read timeouts together, counted from when its headers arrive (a slow
-# start doesn't take the body's time): what a node that sends nothing gets. Its largest real answer (a poll's 1.3 MB) takes 0.1 s on a 100 Mbit link.
-# /v1/info waits at most a few seconds for the first GPU detection and never for a re-check, so a node that doesn't answer it this fast is stuck; three tries of it then
-# call a hung node offline within a minute, however slowly it sends, while the files it dropped are held back from it.
+# start doesn't take the body's time): what a node that sends nothing gets. Its largest real answer (a poll's 1.3 MB)
+# takes 0.1 s on a 100 Mbit link.
+# /v1/info waits at most a few seconds for the first GPU detection and never for a re-check, so a node that doesn't
+# answer it this fast is stuck; three tries of it then call a hung node offline within a minute, however slowly it
+# sends, while the files it dropped are held back from it.
 INFO_TIMEOUT_S = 10.0
-# A rescan runs GPU detection and the Vulkan probe while the request waits (measured 0.7-1.3 s). FFmpeg's own time limits
-# can add up to about 100 s on a slow or wedged GPU; giving up earlier would leave a lost GPU unnoticed.
+# A rescan runs GPU detection and the Vulkan probe while the request waits (measured 0.7-1.3 s). FFmpeg's own time
+# limits can add up to about 100 s on a slow or wedged GPU; giving up earlier would leave a lost GPU unnoticed.
 GPU_RESCAN_TIMEOUT_S = 120.0
 # The longest wait for the next byte of a task's frames. The node sends the tar it already wrote, so bytes start at
 # once and keep coming however slow the link: this long with none is a stalled link. A job's cancel, or the app's
@@ -98,7 +100,8 @@ def unreachable_advice(
     if connected and not https:
         return f"{name} accepts connections but doesn't answer. It may be stuck or overloaded: restart it."
     if stalled:
-        # The headers came, so whatever is there speaks the scheme used (a working https proxy, say): not a wrong scheme.
+        # The headers came, so whatever is there speaks the scheme used (a working https proxy, say): not a wrong
+        # scheme.
         return f"{name} stopped answering partway. It may be stuck or overloaded: try again, or restart it."
     if reason == UNREACHABLE_DNS:
         host = urlsplit(url).hostname or "that machine"
@@ -117,7 +120,7 @@ def unreachable_advice(
         )
     if reason == UNREACHABLE_REFUSED:
         return (
-            "Nothing is listening on that port. Check the port (9494 unless you set NODE_PORT), and that the node "
+            f"Nothing is listening on that port. Check the port ({protocol.DEFAULT_PORT} unless you set NODE_PORT), and that the node "
             "is running."
         )
     if reason == UNREACHABLE_TIMEOUT:
@@ -473,16 +476,12 @@ class NodeClient:
             session = self._local.session = new_session()
         return session
 
-    @property
-    def url(self) -> str:
-        return self._address.base
-
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._address.key}", protocol.PROTOCOL_HEADER: str(protocol.NODE_PROTOCOL)}
 
     def _call(
         self, method: str, path: str, *, json: dict | None = None, read_timeout: float | None = None,
-        auth: bool = True, raw: bool = False, limit: int = MAX_ANSWER_BYTES, deadline_s: float | None = None,
+        raw: bool = False, limit: int = MAX_ANSWER_BYTES, deadline_s: float | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> Any:  # fmt: skip
         if read_timeout is None:
@@ -494,7 +493,7 @@ class NodeClient:
         # An artifact's headers wait for a busy node's queue; once its bytes flow, a stall is read_timeout long.
         headers_timeout = ARTIFACT_HEADERS_TIMEOUT_S if raw else read_timeout
         # A node never compresses its answers, and requests would inflate a compressed one in memory past any cap.
-        headers = {"Accept-Encoding": "identity", **(self._headers() if auth else {})}
+        headers = {"Accept-Encoding": "identity", **self._headers()}
         try:
             response = self._session.request(
                 method,
@@ -626,10 +625,6 @@ class NodeClient:
         if response.status_code >= 400:
             raise NodeProtocolError(f"{self._address.base} answered HTTP {response.status_code}: {message}")
         return body
-
-    def health(self) -> dict:
-        """``GET /v1/health`` (no key needed): the node block, or the legacy agent block of an old helper."""
-        return self._call("GET", protocol.ROUTE_HEALTH, auth=False)
 
     def info(self) -> dict:
         """``GET /v1/info``: identity, roles, GPUs, CPU/RAM/temp, Plex database facts."""

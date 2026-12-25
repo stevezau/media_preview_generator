@@ -131,7 +131,7 @@ def _wire_error(exc: BaseException, fault: type[Exception], base: type[Exception
 def _op_error(
     ctx: TaskContext, exc: BaseException, *, gpu_failed: bool = False, error_type: str = "", **extra: object
 ) -> OpError:
-    """The OpError for an exception the app raises again by name: cancelled once the job is, else a GPU or plain failure."""
+    """The OpError for an exception the app raises again by name: cancelled with the job, else GPU or plain failure."""
     if ctx.cancel_check():
         kind = protocol.KIND_CANCELLED
     elif gpu_failed and ctx.gpu is not None:

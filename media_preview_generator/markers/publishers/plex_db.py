@@ -39,7 +39,13 @@ from ...nodes.protocol import relayed_text
 from ...rating_key import bare_rating_key
 from ...utils import log_swallowed
 from ..decide import FileLimits, fit_markers_to_end, unusable_server_marker
-from ..fs import PROC_MOUNTINFO, filesystem_type, is_local_filesystem, is_network_filesystem
+from ..fs import (
+    PROC_MOUNTINFO,
+    SHM_DMS_BYTE,
+    filesystem_type,
+    is_local_filesystem,
+    is_network_filesystem,
+)
 from ..models import Candidate, Marker, MarkerType, Source
 from .base import (
     NEXT_RUN,
@@ -183,8 +189,6 @@ _trust_guard = threading.Lock()
 # Check servers reads Plex items back one read-only connection each, like a single file's read-back, and leaves this
 # process's lock on the database free this long between them, so a write from another job waiting for it gets it.
 READ_BACK_PAUSE_S = 0.001
-# SQLite's WAL "dead-man switch": every process with the database open holds a read lock on this byte of <db>-shm.
-_SHM_DMS_BYTE = 128
 # What a Plex database node advertises when it can run ``PlexDatabase.remove_own_rows``, and the node build that
 # first does; named in the "update the node" message.
 REMOVE_OWN_CAPABILITY = "remove_own_markers"
@@ -660,7 +664,7 @@ def _shm_dms_locked_elsewhere(db_path: str) -> bool:
     except OSError:
         return False
     try:
-        lock_type = _flock_type(fcntl.fcntl(fd, fcntl.F_GETLK, _flock_request(fcntl.F_WRLCK, _SHM_DMS_BYTE, 1)))
+        lock_type = _flock_type(fcntl.fcntl(fd, fcntl.F_GETLK, _flock_request(fcntl.F_WRLCK, SHM_DMS_BYTE, 1)))
     except OSError:
         return False
     finally:

@@ -6542,6 +6542,32 @@ class TestBackupRestore:
         snapshots = [p for p in timestamped_backups(live) if p != target]
         assert 9 in [self._retention_in(p) for p in snapshots]
 
+    def test_the_restored_backup_is_on_disk_before_it_replaces_the_live_file(self, client):
+        sm, live = self._live_settings_without_backups()
+        target = self._write_backup(live, "20260101-100000", 3)
+        synced: set[int] = set()
+        unsynced_renames: list[str] = []
+        real_fsync, real_replace = os.fsync, os.replace
+
+        def fsync(fd):
+            synced.add(os.fstat(fd).st_ino)
+            real_fsync(fd)
+
+        def replace(source, destination):
+            if str(destination) == live and os.stat(source).st_ino not in synced:
+                unsynced_renames.append(str(source))
+            real_replace(source, destination)
+
+        with patch("os.fsync", side_effect=fsync), patch("os.replace", side_effect=replace):
+            resp = client.post(
+                "/api/settings/backups/restore",
+                headers=_api_headers(),
+                json={"file": "settings.json", "backup": os.path.basename(target)},
+            )
+
+        assert resp.status_code == 200
+        assert unsynced_renames == []
+
     def test_restore_reloads_settings_so_the_next_save_keeps_it(self, client):
         """The manager holds settings in memory: after a restore it must re-read the file, else the next save
         writes the pre-restore values back over it."""

@@ -1239,15 +1239,16 @@ class TestTheAgentBlock:
 class TestTheInfoBlock:
     def test_it_names_the_folder_whether_the_database_is_there_and_which_plex(self, plex_config):
         (plex_config / "Preferences.xml").write_text('<Preferences ProcessedMachineIdentifier="plex-aaa"/>')
-        node_app(str(plex_config))
-        assert plex_db_role.info_block() == {
+        role = node_app(str(plex_config)).extensions[plex_db_role.EXTENSION]
+        assert role.info_block() == {
             "config_dir": str(plex_config),
             "db_present": True,
             "machine_identifier": "plex-aaa",
         }
 
     def test_a_folder_without_a_database_says_so(self, tmp_path):
-        assert plex_db_role.info_block(str(tmp_path)) == {
+        role = node_app(str(tmp_path)).extensions[plex_db_role.EXTENSION]
+        assert role.info_block() == {
             "config_dir": str(tmp_path),
             "db_present": False,
             "machine_identifier": "",

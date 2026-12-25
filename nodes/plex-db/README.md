@@ -285,4 +285,5 @@ JPEGs must exist and match their submitted SHA-256 digests. The node derives eve
 The node adds content revisions to image URLs, but Plex's normal file checks can remove them.
 Plex may continue serving older cached thumbnails after replacement, including after its own native generation;
 these revisions do not guarantee cache invalidation. See the [chapter thumbnail cache limitation](../../docs/guides.md#plex-chapter-thumbnails).
-Multipart and multiple-version items are refused until their chapter ownership has been verified.
+A version split into several files is refused. With several versions of a title, registration is refused when Plex's
+thumbnails or chapter list come from another version.

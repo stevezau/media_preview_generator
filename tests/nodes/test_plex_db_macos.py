@@ -226,13 +226,13 @@ class TestPlexsPreferences:
         _write_prefs(home, {"ProcessedMachineIdentifier": MACHINE})
         monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_REGISTRY", False)
         monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_PLIST", True)
-        assert plex_db_role.machine_identifier(macplatform.default_plex_config_dir()) == MACHINE
+        assert plex_db_role.plex_machine_identifier(macplatform.default_plex_config_dir()) == MACHINE
 
     def test_off_macos_the_plist_is_never_read(self, home, monkeypatch):
         _write_prefs(home, {"ProcessedMachineIdentifier": MACHINE})
         monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_REGISTRY", False)
         monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_PLIST", False)
-        assert plex_db_role.machine_identifier(macplatform.default_plex_config_dir()) == ""
+        assert plex_db_role.plex_machine_identifier(macplatform.default_plex_config_dir()) == ""
 
 
 class TestALinuxPlexSharedIntoTheMac:

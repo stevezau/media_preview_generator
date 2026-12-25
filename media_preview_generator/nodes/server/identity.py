@@ -204,7 +204,6 @@ class NodeIdentity:
     name: str
     key: str
     key_source: str
-    key_generated: bool
 
     def __repr__(self) -> str:
         return f"NodeIdentity(id={self.id!r}, name={self.name!r}, key_source={self.key_source!r})"
@@ -290,7 +289,7 @@ def _unreadable(path: str, exc: OSError) -> str:
     )
 
 
-def _load_or_create(config_dir: str) -> tuple[dict[str, Any], bool]:
+def _load_or_create(config_dir: str) -> dict[str, Any]:
     path = os.path.join(config_dir, IDENTITY_FILE)
     # Regenerating would silently give the node a new id and key, and every app that added it would refuse it; so the
     # node stops, and says what deleting the file costs.
@@ -312,7 +311,7 @@ def _load_or_create(config_dir: str) -> tuple[dict[str, Any], bool]:
             or not isinstance(stored.get("key"), str)
         ):
             raise SystemExit(f"{path} isn't a node identity file; restore it from a backup and restart. {rekeys}")
-        return {"id": stored["id"], "key": stored["key"], "announced": stored.get("announced") is True}, False
+        return {"id": stored["id"], "key": stored["key"], "announced": stored.get("announced") is True}
     data = {"id": uuid.uuid4().hex, "key": secrets.token_urlsafe(32), "announced": False}
     try:
         _write_private(path, data)
@@ -321,7 +320,7 @@ def _load_or_create(config_dir: str) -> tuple[dict[str, Any], bool]:
             f"Can't write {path} ({exc.strerror or type(exc).__name__}); make the config folder writable for "
             f"{node_user()} and restart."
         ) from exc
-    return data, True
+    return data
 
 
 def _announce_key(key: str, config_dir: str) -> None:
@@ -357,7 +356,7 @@ def store_key(config_dir: str, key: str) -> None:
         SystemExit: The key fails :func:`check_key`, or node.json can't be read or written.
     """
     chosen = check_key(key.strip(), "NODE_KEY", min_length=MIN_KEY_LENGTH)
-    stored, _created = _load_or_create(config_dir)
+    stored = _load_or_create(config_dir)
     path = os.path.join(config_dir, IDENTITY_FILE)
     try:
         _write_private(path, {**stored, "key": chosen, "announced": True})
@@ -377,7 +376,7 @@ def stored_key(config_dir: str) -> str:
     Raises:
         SystemExit: node.json can't be read or written.
     """
-    stored, _created = _load_or_create(config_dir)
+    stored = _load_or_create(config_dir)
     if not stored["announced"]:
         _mark_announced(config_dir, stored)
     return str(stored["key"])
@@ -398,7 +397,7 @@ def load_identity(config_dir: str | None = None, *, key: str | None = None) -> N
             (from ``NODE_KEY``) is shorter than :data:`MIN_KEY_LENGTH`.
     """
     folder = config_dir or default_config_dir()
-    stored, created = _load_or_create(folder)
+    stored = _load_or_create(folder)
     name = os.environ.get("NODE_NAME", "").strip() or socket.gethostname()
     if key is not None:
         chosen, source = check_key(key.strip(), "The node key"), "argument"
@@ -420,6 +419,4 @@ def load_identity(config_dir: str | None = None, *, key: str | None = None) -> N
         if not stored["announced"]:
             _announce_key(chosen, folder)
             _mark_announced(folder, stored)
-    return NodeIdentity(
-        id=stored["id"], name=name, key=chosen, key_source=source, key_generated=created and source == IDENTITY_FILE
-    )
+    return NodeIdentity(id=stored["id"], name=name, key=chosen, key_source=source)

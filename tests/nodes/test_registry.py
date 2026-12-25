@@ -48,6 +48,12 @@ def _info(uid="uid-1", version=APP_VERSION, roles=(ROLE_WORKER,), gpus=None, **e
     }
 
 
+def plex_db_refusal(registry, node_id):
+    """Why the registry holds Plex database work back from the node, "" when it sends it."""
+    hold = registry.plex_db_hold(node_id)
+    return hold.message if hold is not None else ""
+
+
 GPU_OK = {"type": "NVIDIA", "device": "cuda:0", "name": "RTX", "status": "ok", "error": None}
 GPU_BAD = {**GPU_OK, "status": "failed", "error": "driver gone"}
 
@@ -468,7 +474,12 @@ class TestStates:
         # Every start there would be refused, so a "ready" node would take each file and give it straight back.
         info = _info()
         problem = "The node can't write to its temp folder /node-tmp (Permission denied)"
-        info["worker"]["temp"] = {"path": "/node-tmp", "free_bytes": 10**9, "problem": problem}
+        info["worker"]["temp"] = {
+            "path": "/node-tmp",
+            "free_bytes": 10**9,
+            "problem": problem,
+            "problem_kind": "permission",
+        }
         h.client().default_info = info
 
         view = h.registry.check_now("n1")
@@ -479,27 +490,31 @@ class TestStates:
         assert h.registry.capacity("n1") == reg.NodeCapacity(False, False, "node's temp folder can't be used")
 
     @pytest.mark.parametrize(
-        ("problem", "advice"),
+        ("cause", "advice"),
         [
             (errno.EROFS, "Mount it writable (not read-only)"),
             (errno.ENOSPC, "Free up space there"),
             (errno.EDQUOT, "Free up space there"),
-            ("The node's temp folder /node-tmp filled up while working on a file (300 MB free)", "Free up space there"),
             (errno.EACCES, "Let the node's user write to it (in Docker, check PUID and PGID)"),
             (errno.EPERM, "Let the node's user write to it (in Docker, check PUID and PGID)"),
             (errno.ENOENT, "Create or mount that folder"),
             (errno.EIO, "Set NODE_TEMP_DIR on the node to a folder it can write to."),
         ],
-        ids=["read-only", "full", "over-quota", "filled-by-a-task", "permission", "not-permitted", "missing", "other"],
+        ids=["read-only", "full", "over-quota", "permission", "not-permitted", "missing", "other"],
     )
-    def test_the_temp_folder_advice_fits_its_cause(self, h, problem, advice):
-        # "Free up space there" was the advice for every cause, a read-only or unwritable folder too.
+    def test_the_temp_folder_advice_fits_its_cause(self, h, cause, advice):
+        # "Free up space there" was the advice for every cause, a read-only or unwritable folder too. The node names
+        # the cause: the app used to guess it from the sentence, which the OS words in the node's own language.
         from media_preview_generator.nodes.server.tasks import temp_folder_problem
 
-        if isinstance(problem, int):
-            problem = temp_folder_problem("/node-tmp", OSError(problem, os.strerror(problem)))
+        found = temp_folder_problem("/node-tmp", OSError(cause, "l'erreur dans la langue du systeme"))
         info = _info()
-        info["worker"]["temp"] = {"path": "/node-tmp", "free_bytes": 10**9, "problem": problem}
+        info["worker"]["temp"] = {
+            "path": "/node-tmp",
+            "free_bytes": 10**9,
+            "problem": found.message,
+            "problem_kind": found.kind,
+        }
         h.client().default_info = info
 
         reason = h.registry.check_now("n1").reason
@@ -1069,21 +1084,18 @@ class TestGpuLost:
 
         self._gpu_detection_broken(h)
         reg.set_registry(h.registry)
-        try:
-            pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
-            worker = Worker(0, "CPU", node_id="n1", node_name="nuc")
-            worker._done_event = pool._worker_done_event
-            pool.workers.append(worker)
-            pool.mark_node_suspect("n1")
-            self._drop(h)
-            assert pool._find_available_worker(kind="intro_credits") is None
+        pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
+        worker = Worker(0, "CPU", node_id="n1", node_name="nuc")
+        worker._done_event = pool._worker_done_event
+        pool.workers.append(worker)
+        pool.mark_node_suspect("n1")
+        self._drop(h)
+        assert pool._find_available_worker(kind="intro_credits") is None
 
-            h.registry.check_now("n1")
-            pool.refresh_suspect_nodes()
+        h.registry.check_now("n1")
+        pool.refresh_suspect_nodes()
 
-            assert pool._find_available_worker(kind="intro_credits") is worker
-        finally:
-            reg.set_registry(None)
+        assert pool._find_available_worker(kind="intro_credits") is worker
 
     def test_a_plex_database_only_node_with_a_detection_error_stays_ready(self, h):
         failing = _info(roles=(ROLE_PLEX_DB,))
@@ -1619,12 +1631,12 @@ class TestNewPlexDatabaseNodeId:
         h = self._harness(served)
         self._answer(h, "uid-2", machine_identifier)
         assert (h.uids == [("n1", "uid-2")]) is recorded
-        assert (h.registry.plex_db_refusal("n1") == "") is recorded
+        assert (plex_db_refusal(h.registry, "n1") == "") is recorded
 
     def test_a_worker_node_no_server_writes_through_is_recorded_with_its_new_id(self):
         h = self._harness([])
         self._answer(h, "uid-2", "", roles=(ROLE_WORKER,))
-        assert h.uids == [("n1", "uid-2")] and h.registry.plex_db_refusal("n1") == ""
+        assert h.uids == [("n1", "uid-2")] and plex_db_refusal(h.registry, "n1") == ""
 
     def test_a_new_id_without_the_role_is_held_while_a_server_writes_through_the_node(self):
         # Taken because this answer named no Plex database role, the id would already match when the next answer
@@ -1632,7 +1644,7 @@ class TestNewPlexDatabaseNodeId:
         h = self._harness(["plex-a"])
         self._answer(h, "uid-2", "", roles=(ROLE_WORKER,))
         assert h.uids == []
-        assert "Type the node's key again" in h.registry.plex_db_refusal("n1")
+        assert "Type the node's key again" in plex_db_refusal(h.registry, "n1")
 
     def test_a_new_id_waits_for_the_next_check_while_the_servers_using_the_node_cant_be_read(self):
         # Unread settings can't say a server writes through the node, so they can't say none does either: taking
@@ -1652,14 +1664,14 @@ class TestNewPlexDatabaseNodeId:
         h.served_plex_ids = lambda node_id: ["plex-a"]
         self._answer(h, "uid-2", "", roles=(ROLE_WORKER,))
         assert h.uids == []
-        assert "Type the node's key again" in h.registry.plex_db_refusal("n1")
+        assert "Type the node's key again" in plex_db_refusal(h.registry, "n1")
 
     def test_a_hold_is_lifted_by_the_check_it_just_started(self):
         # The hold was returned the moment its lifting check began, so one more file was skipped after the impostor
         # had left the address.
         h = self._harness(["plex-a"])
         self._answer(h, "uid-2", "")
-        assert "Type the node's key again" in h.registry.plex_db_refusal("n1")
+        assert "Type the node's key again" in plex_db_refusal(h.registry, "n1")
         self._answer(h, "uid-1", "plex-a")  # the saved machine is back; the registry hasn't yet checked
         h.registry._nodes["n1"].unconfirmed_uid = "uid-2"
         h.registry._nodes["n1"].next_check = 0.0
@@ -1669,17 +1681,17 @@ class TestNewPlexDatabaseNodeId:
     def test_the_refusal_lifts_when_the_saved_id_is_cleared(self):
         h = self._harness(["plex-a"])
         self._answer(h, "uid-2", "")
-        assert "Type the node's key again" in h.registry.plex_db_refusal("n1")
+        assert "Type the node's key again" in plex_db_refusal(h.registry, "n1")
 
         h.change(node_uid=None)
 
-        assert h.registry.plex_db_refusal("n1") == ""
+        assert plex_db_refusal(h.registry, "n1") == ""
 
     def test_the_old_id_answering_again_lifts_the_refusal(self):
         h = self._harness(["plex-a"])
         self._answer(h, "uid-2", "")
         self._answer(h, "uid-1", "")
-        assert h.registry.plex_db_refusal("n1") == ""
+        assert plex_db_refusal(h.registry, "n1") == ""
 
     UNCONFIRMED = reg.PlexDbHold(
         "nuc reports a new id and this app can't confirm it is the same Plex. Type the node's key again on its "
@@ -1822,7 +1834,7 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
         assert h.registry._nodes["n1"].next_check == h.clock.now + reg.WAITING_RECHECK_S
         h.clock.now += reg.WAITING_RECHECK_S
         h.registry.plex_db_hold("n1")
-        assert wait_for(lambda: "reports a new id" in h.registry.plex_db_refusal("n1"))
+        assert wait_for(lambda: "reports a new id" in plex_db_refusal(h.registry, "n1"))
 
     def test_work_asked_for_while_it_is_down_keeps_its_check_back_off(self, h):
         # Each request for Plex database work started a check of a node that was down: 8 s checks back to back.
@@ -2128,7 +2140,7 @@ class TestTwinOfAPlexDatabaseNode:
         self._answer(h, "n2", "uid-a")
 
         assert h.registry.view("n2").state == reg.STATE_DUPLICATE
-        refusal = h.registry.plex_db_refusal("n2")
+        refusal = plex_db_refusal(h.registry, "n2")
         assert "nuc-b is nuc-a again" in refusal and "Plex's database" in refusal
         assert h.uids == []
 
@@ -2146,7 +2158,7 @@ class TestTwinOfAPlexDatabaseNode:
         h.nodes = [h.nodes[1]]  # B alone first: A answers there with a new id, held back
         h.revision += 1
         self._answer(h, "n2", "uid-a")
-        assert "Type the node's key again" in h.registry.plex_db_refusal("n2")
+        assert "Type the node's key again" in plex_db_refusal(h.registry, "n2")
 
         h.nodes = [_record(id="n1", name="nuc-a", url="http://a:9494", node_uid="uid-a"), h.nodes[0]]
         h.revision += 1
@@ -2224,7 +2236,7 @@ class TestServersThatWriteThroughANode:
         info["plex_db"] = {"machine_identifier": "plex-a"}
         h.client().default_info = info
         h.registry.check_now("n1")
-        assert h.uids == [("n1", "uid-2")] and h.registry.plex_db_refusal("n1") == ""
+        assert h.uids == [("n1", "uid-2")] and plex_db_refusal(h.registry, "n1") == ""
 
 
 class TestRecordedNodeId:

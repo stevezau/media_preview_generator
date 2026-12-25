@@ -18,6 +18,7 @@ from loguru import logger
 from werkzeug.exceptions import HTTPException
 
 from ... import __version__
+from ...utils import node_temp_root
 from .. import protocol
 from ..protocol import OpFn
 from . import access, identity, nodelog, tasks
@@ -49,7 +50,7 @@ class NodeServerState:
     log: nodelog.NodeLogBuffer
     tasks: tasks.TaskTable
     worker_info: Any = None
-    plex_db_module: Any = None
+    plex_db: Any = None  # plex_db.PlexDbRole, imported only when the role is on
 
     def close(self, wait_s: float = 0.0) -> None:
         """Stop the background threads and cancel every task.
@@ -136,7 +137,7 @@ def _worker_temp_root() -> str:
     """
     chosen = os.environ.get("NODE_TEMP_DIR", "").strip()
     try:
-        root = tasks.default_temp_root()
+        root = node_temp_root()
     except OSError as exc:
         raise SystemExit(
             f"The node found no temp folder it can write to ({exc.strerror or exc}). Set NODE_TEMP_DIR to one "
@@ -248,8 +249,7 @@ def create_node_app(
     if plex_config_dir is not None:
         from . import plex_db
 
-        plex_db.register_plex_db(app, plex_config_dir=plex_config_dir, key=me.key, node_uid=me.id)
-        state.plex_db_module = plex_db
+        state.plex_db = plex_db.register_plex_db(app, plex_config_dir=plex_config_dir, key=me.key, node_uid=me.id)
 
     logger.info(
         "Node {} ({}) ready: version {}, roles {}, key from {}",
@@ -319,8 +319,8 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
     def health() -> Any:
         """Liveness for the container's HEALTHCHECK: no key needed, nothing about the media."""
         body: dict[str, Any] = {"stopping": table.stopping}
-        if state.plex_db_module is not None:
-            body["agent"] = state.plex_db_module.agent_block()
+        if state.plex_db is not None:
+            body["agent"] = state.plex_db.agent_block()
         return answer(body)
 
     @bp.get(protocol.ROUTE_INFO)
@@ -332,10 +332,10 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
         }
         if state.worker_info is not None:
             body["worker"] = state.worker_info.block(busy=table.busy(), filled=table.filled_problem())
-        if state.plex_db_module is not None:
-            body["plex_db"] = state.plex_db_module.info_block()
+        if state.plex_db is not None:
+            body["plex_db"] = state.plex_db.info_block()
             # The app's health check reads the role's version here (its MIN_AGENT_VERSION rule).
-            body["agent"] = state.plex_db_module.agent_block()
+            body["agent"] = state.plex_db.agent_block()
         return answer(body)
 
     @bp.post(protocol.ROUTE_GPUS_RESCAN)
@@ -347,7 +347,6 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
             {
                 "worker": {
                     "gpus": state.worker_info.gpus(),
-                    "gpu_checked_at": state.worker_info.gpu_checked_at,
                     "gpu_error": state.worker_info.gpu_error,
                 }
             }

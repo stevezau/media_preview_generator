@@ -16,6 +16,8 @@ from collections.abc import Callable, Iterator
 
 import pytest
 
+from tests.nodes.conftest import NODE_ENV_VARS
+
 KEY = "wsgi-test-key-0123456789"
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -34,7 +36,7 @@ def _free_port() -> int:
 
 
 def _env(tmp_path, **extra: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k not in ("NODE_KEY", "AGENT_TOKEN", "NODE_ROLES", "NODE_PORT")}
+    env = {k: v for k, v in os.environ.items() if k not in NODE_ENV_VARS}
     # The Plex database role: no GPU detection running in the background of a test.
     plex = tmp_path / "plex"
     plex.mkdir(exist_ok=True)
@@ -117,16 +119,13 @@ def test_a_worker_node_whose_temp_folder_cant_be_made_exits_once_without_a_trace
 
 
 @pytest.fixture
-def node_env(tmp_path, monkeypatch):
+def node_env(clean_node_env, monkeypatch):
     from loguru import logger
 
     from media_preview_generator.nodes.server import wsgi
 
-    for name in ("NODE_PORT", "NODE_HOST", "LOG_LEVEL", "AGENT_TOKEN", "NODE_ROLES"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("LOG_LEVEL", raising=False)
     monkeypatch.setenv("MODE", "node")  # main() setdefaults it; set here, it is undone after the test
-    monkeypatch.setenv("NODE_TEMP_DIR", str(tmp_path / "tmp"))
-    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("NODE_KEY", KEY)
     monkeypatch.setattr(wsgi, "_setup_logging", lambda: None)
     lines: list[str] = []
@@ -305,6 +304,46 @@ def test_a_node_listens_on_agent_port_when_node_port_isnt_set(monkeypatch):
     assert wsgi._port(wsgi._parse([]).port) == 9601
     monkeypatch.setenv("NODE_PORT", "9602")
     assert wsgi._port(wsgi._parse([]).port) == 9602
+
+
+@pytest.fixture
+def windows_sockets(monkeypatch):
+    """The node binds its own sockets, as on Windows. SO_EXCLUSIVEADDRUSE exists only there, so another on/off socket
+    option stands in for it."""
+    from media_preview_generator.nodes.server import wsgi
+
+    monkeypatch.setattr(wsgi, "_SO_EXCLUSIVEADDRUSE", socket.SO_KEEPALIVE)
+
+
+def test_on_windows_the_node_listens_on_a_socket_no_other_program_can_share(windows_sockets):
+    import threading
+
+    from media_preview_generator.nodes.server import wsgi
+
+    def app(environ, start_response):
+        start_response("200 OK", [("Content-Type", "text/plain")])
+        return [b"here"]
+
+    server = wsgi.create_node_server(app, host="127.0.0.1", port=0, threads=1)
+    serving = threading.Thread(target=server.run, daemon=True)
+    serving.start()
+    try:
+        assert server.socket.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+        url = f"http://127.0.0.1:{server.effective_port}/"
+        with urllib.request.urlopen(url, timeout=10) as response:  # nosec B310
+            assert response.read() == b"here"
+    finally:
+        server.close()
+
+
+def test_on_windows_a_taken_port_is_refused_like_anywhere_else(windows_sockets):
+    from media_preview_generator.nodes.server import wsgi
+
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        with pytest.raises(OSError):
+            wsgi.create_node_server(lambda *a: [], host="127.0.0.1", port=other.getsockname()[1], threads=1)
 
 
 def test_the_node_server_refuses_an_oversized_chunked_body_before_buffering_it():

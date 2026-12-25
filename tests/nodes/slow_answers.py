@@ -136,7 +136,15 @@ def headers_dripping_server(
 
     Yields:
         The listener's URL.
+
+    Raises:
+        ValueError: ``drip_s / gap_s`` asks for fewer bytes than the status line and headers have.
     """
+    start, end = b"HTTP/1.1 200 OK\r\nX-Pad: ", b"\r\nContent-Type: application/json\r\n"
+    padding = round(drip_s / gap_s) - len(start) - len(end)
+    if padding < 1:
+        raise ValueError(f"drip_s / gap_s must be at least {len(start) + len(end) + 1}: a shorter drip can't be sent")
+    head = start + b"a" * padding + end
     answered = [0]
 
     def handle(conn: socket.socket, stop: threading.Event) -> None:
@@ -150,8 +158,6 @@ def headers_dripping_server(
                     if not chunk:
                         return
                     received += chunk
-                start, end = b"HTTP/1.1 200 OK\r\nX-Pad: ", b"\r\nContent-Type: application/json\r\n"
-                head = start + b"a" * max(1, round(drip_s / gap_s) - len(start) - len(end)) + end
                 drips = dripped is None or answered[0] < dripped
                 answered[0] += 1
                 if drips:

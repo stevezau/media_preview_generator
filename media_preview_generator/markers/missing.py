@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from ..servers.ownership import path_mapping_candidates
+from ..servers.ownership import library_local_folders, path_mapping_candidates
 from ..utils import log_swallowed
 from .fs import gone_from_disk
 from .locks import FILE_RUN_LOCKS
@@ -63,12 +63,16 @@ def library_folders(configs: Iterable[ServerConfig]) -> Iterator[list[tuple[str,
             continue
         mappings = list(cfg.path_mappings or [])
         for library in cfg.libraries:
-            yield [
-                (local.rstrip("/"), mapping_root)
-                for remote in library.remote_paths
-                if (remote or "").strip()
-                for local, mapping_root in path_mapping_candidates(remote, mappings)
-            ]
+            folders: list[tuple[str, str | None]] = []
+            for remote in library.remote_paths:
+                if not (remote or "").strip():
+                    continue
+                mapped = path_mapping_candidates(remote, mappings)
+                # A mapping naming a folder inside the library folder (one library over several disks) follows those,
+                # and is its own mapping folder.
+                mapped += [(inner, inner) for inner in library_local_folders(remote, mappings)[len(mapped) :]]
+                folders.extend((local.rstrip("/"), mapping_root) for local, mapping_root in mapped)
+            yield folders
 
 
 def disk_roots(canonical_path: str, configs: Iterable[ServerConfig]) -> tuple[str, ...]:

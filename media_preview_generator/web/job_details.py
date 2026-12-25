@@ -14,7 +14,7 @@ from loguru import logger
 
 from ..job_kinds import JOB_KIND_PREVIEWS
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig
-from ..servers.ownership import OwnershipMatch, apply_path_mappings, webhook_path_candidates
+from ..servers.ownership import OwnershipMatch, library_local_folders, webhook_path_candidates
 from ..servers.registry import server_config_from_dict
 from .jobs import Job, JobStatus, is_user_visible_job
 
@@ -237,7 +237,7 @@ def _library_index(configs: Sequence[ServerConfig]) -> LibraryIndex:
             for remote in library.remote_paths:
                 if not (remote or "").strip():
                     continue
-                for local in apply_path_mappings(remote, server.path_mappings):
+                for local in library_local_folders(remote, server.path_mappings):
                     if (local or "").strip():
                         prefix = unicodedata.normalize("NFC", local.replace("\\", "/").rstrip("/")) + "/"
                         prefixes.append((prefix, OwnershipMatch(server.id, library.id, library.name, local)))

@@ -18,8 +18,11 @@ from packaging.version import Version
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / "Dockerfile"
 PLEX_DB = ROOT / "nodes" / "plex-db" / "Dockerfile"
-# Runs the HEALTHCHECK's Python with urlopen printing the URL it was given instead of calling it.
-_RECORD_URL = "import sys, urllib.request; urllib.request.urlopen = lambda url, **_: print(url); exec(sys.argv[1])"
+# Runs the HEALTHCHECK's module with urlopen printing the URL it was given instead of calling it.
+_RECORD_URL = (
+    "import runpy, sys, urllib.request; urllib.request.urlopen = lambda url, **_: print(url); "
+    "sys.argv = sys.argv[1:]; runpy.run_module(sys.argv[0], run_name='__main__', alter_sys=True)"
+)
 
 
 def _instructions(dockerfile: Path) -> list[str]:
@@ -27,11 +30,12 @@ def _instructions(dockerfile: Path) -> list[str]:
     return [line.strip() for line in joined.splitlines() if line.strip() and not line.lstrip().startswith("#")]
 
 
-def _healthcheck_code(dockerfile: Path) -> str:
+def _healthcheck_module(dockerfile: Path) -> list[str]:
+    """The module the HEALTHCHECK runs, and its arguments."""
     [line] = [line for line in _instructions(dockerfile) if line.startswith("HEALTHCHECK ")]
     command = shlex.split(line.split(" CMD ", 1)[1])
-    assert command[:3] == ["exec", "python3", "-c"], command
-    return command[3]
+    assert command[:3] == ["exec", "python3", "-m"], command
+    return command[3:]
 
 
 # Every setting the node's port and host come from (nodes/server/wsgi.py), with the file form of each.
@@ -43,7 +47,8 @@ _NODE_ADDRESS_SETTINGS = (
 def _url(dockerfile: Path, **env: str) -> str:
     clean = {k: v for k, v in os.environ.items() if k not in ("MODE", "WEB_PORT", *_NODE_ADDRESS_SETTINGS)}
     done = subprocess.run(
-        [sys.executable, "-c", _RECORD_URL, _healthcheck_code(dockerfile)],
+        [sys.executable, "-c", _RECORD_URL, *_healthcheck_module(dockerfile)],
+        cwd=ROOT,
         env={**clean, **env},
         capture_output=True,
         text=True,
@@ -114,7 +119,7 @@ def _wrapper_starts(tmp_path: Path, mode: str) -> str:
         check=True,
     )
     started = done.stdout.strip().splitlines()[-1]
-    if started.startswith("python3 -m media_preview_generator.nodes.server.wsgi "):
+    if started.startswith("python3 -m media_preview_generator.nodes.server.wsgi"):
         return "node"
     assert started.startswith("gunicorn "), done.stdout
     return "app"

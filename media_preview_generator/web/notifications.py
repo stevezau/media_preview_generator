@@ -778,7 +778,7 @@ def _build_node_notifications() -> list[dict[str, Any]]:
 
 
 def _unconfirmed_node_card(node_id: str, name: str) -> dict[str, Any]:
-    """The card for a Plex database node that reports a new id (``NodeRegistry.plex_db_refusal``)."""
+    """The card for a Plex database node that reports a new id (``NodeRegistry.plex_db_hold``)."""
     return {
         "id": node_notification_id(node_id, NODE_UNCONFIRMED),
         "severity": "warning",

@@ -34,6 +34,7 @@ from .client import (
 )
 from .protocol import PathMapping
 from .settings import find_node, node_mappings, server_agent
+from .temp_problem import TEMP_FULL, TEMP_MISSING, TEMP_PERMISSION, TEMP_READ_ONLY
 
 STATE_CONNECTING = "connecting"
 STATE_READY = "ready"
@@ -108,6 +109,13 @@ LOOP_TICK_S = 1.0
 FIRST_CHECK_WAIT_S = 5.0
 # The node's own words for its temp folder's problem go into the reason; a node can't make it any longer than this.
 TEMP_PROBLEM_MAX = 300
+_TEMP_ADVICE = {
+    TEMP_FULL: "Free up space there, or set NODE_TEMP_DIR on the node to a folder with more room.",
+    TEMP_READ_ONLY: "Mount it writable (not read-only), or set NODE_TEMP_DIR on the node to a folder it can write to.",
+    TEMP_PERMISSION: "Let the node's user write to it (in Docker, check PUID and PGID), or set NODE_TEMP_DIR on the "
+    "node to a folder it can write to.",
+    TEMP_MISSING: "Create or mount that folder, or set NODE_TEMP_DIR on the node to a folder it can write to.",
+}
 
 # The short reason a worker member shows when its node gives it no workers.
 _CAPACITY_REASONS = {
@@ -380,29 +388,16 @@ def _default_library_names(app_paths: list[str]) -> list[str]:
     return names
 
 
-def _temp_folder_advice(problem: str, path: str) -> str:
-    """What to do about a node's temp folder, by the cause in the node's words (its own, or the OS's error text).
+def _temp_folder_advice(kind: str) -> str:
+    """What to do about a node's temp folder, by the cause the node named (``temp.problem_kind``).
 
     Args:
-        problem: The node's sentence about its temp folder.
-        path: The folder, which the sentence names: its own words ("quota", "read-only") aren't the cause.
+        kind: One of the ``temp_problem.TEMP_*`` causes; anything else gets the general advice.
 
     Returns:
         One sentence of advice.
     """
-    said = (problem.replace(path, "") if path else problem).lower()
-    if any(cause in said for cause in (" is full", "filled up", "no space left", "quota")):
-        return "Free up space there, or set NODE_TEMP_DIR on the node to a folder with more room."
-    if "read-only" in said:
-        return "Mount it writable (not read-only), or set NODE_TEMP_DIR on the node to a folder it can write to."
-    if any(cause in said for cause in ("permission denied", "access is denied", "not permitted")):
-        return (
-            "Let the node's user write to it (in Docker, check PUID and PGID), or set NODE_TEMP_DIR on the node to a "
-            "folder it can write to."
-        )
-    if any(cause in said for cause in ("no such file", "cannot find")):
-        return "Create or mount that folder, or set NODE_TEMP_DIR on the node to a folder it can write to."
-    return "Set NODE_TEMP_DIR on the node to a folder it can write to."
+    return _TEMP_ADVICE.get(kind, "Set NODE_TEMP_DIR on the node to a folder it can write to.")
 
 
 def minutes_text(seconds: float) -> str:
@@ -724,11 +719,6 @@ class NodeRegistry:
             if state in _CAUSE_STATES and live.probe_cause in _CAUSE_CAPACITY_REASONS:
                 return NodeCapacity(False, False, _CAUSE_CAPACITY_REASONS[live.probe_cause])
             return NodeCapacity(False, False, _CAPACITY_REASONS.get(state, reason))
-
-    def plex_db_refusal(self, node_id: str) -> str:
-        """Why this app sends no Plex database work to the node now ("" when it may); see :meth:`plex_db_hold`."""
-        hold = self.plex_db_hold(node_id)
-        return hold.message if hold is not None else ""
 
     def plex_db_hold(self, node_id: str) -> PlexDbHold | None:
         """Why this app sends no Plex database work to the node now, or None when it may.
@@ -1698,15 +1688,15 @@ class NodeRegistry:
                 **outcome,
             )
         temp = worker.get("temp") if isinstance(worker, dict) else None
-        temp_problem = temp.get("problem") if isinstance(temp, dict) else None
-        temp_path = str(temp.get("path") or "") if isinstance(temp, dict) else ""
+        temp = temp if isinstance(temp, dict) else {}
+        temp_problem = temp.get("problem")
         if protocol.ROLE_WORKER in roles and isinstance(temp_problem, str) and temp_problem.strip():
             # The node refuses every start while it can't make a task folder there.
             said = temp_problem.strip()[:TEMP_PROBLEM_MAX]
             return _Outcome(
                 STATE_TEMP_PROBLEM,
                 f"{name}'s temp folder can't be used, so it gets no files: {said[:1].lower()}{said[1:]}. "
-                f"{_temp_folder_advice(temp_problem, temp_path)}",
+                f"{_temp_folder_advice(str(temp.get('problem_kind')))}",
                 **outcome,
             )
         agent = info.get("agent")

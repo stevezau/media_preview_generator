@@ -23,12 +23,14 @@ import socket
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from types import FrameType
 from typing import Any
 
 from loguru import logger
 
 from ...worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
+from ..protocol import DEFAULT_PORT
 from .app import (
     CONTAINER_SETTINGS,
     EXTENSION,
@@ -42,7 +44,6 @@ from .identity import caller_key, caller_network
 
 # Every interface: the app on another machine is the whole point.
 DEFAULT_HOST = "0.0.0.0"  # nosec B104
-DEFAULT_PORT = 9494
 DEFAULT_THREADS = 16
 # A connection with no whole request for this long is closed: one sending a request slowly can't keep its slot.
 CHANNEL_TIMEOUT_S = 60
@@ -56,9 +57,9 @@ SELECT_CONNECTION_LIMIT = 500
 USE_POLL = hasattr(select, "poll") and sys.platform != "darwin"
 # Connections one address may hold at once. Each of the app's workers running a file here keeps one open (a keep-alive
 # per worker thread), and one app can give a node up to MAX_CPU_WORKERS + MAX_GPU_WORKERS of them, plus its checks,
-# clean-ups and pages (a few dozen at most). An address at the limit only loses an idle keep-alive, which it opens again,
-# so this needn't be more; it leaves room for six such machines (three on Windows) before the node is full (waitress has
-# no per-address limit of its own).
+# clean-ups and pages (a few dozen at most). An address at the limit only loses an idle keep-alive, which it opens
+# again, so this needn't be more; it leaves room for six such machines (three on Windows) before the node is full
+# (waitress has no per-address limit of its own).
 CONNECTIONS_PER_ADDRESS = MAX_CPU_WORKERS + MAX_GPU_WORKERS + 32
 # Connections one IPv6 /64 may hold at once (``identity.caller_network``): a machine there can take a new address for
 # every connection, and every other machine of its network shares the /64. Half of Windows' smaller limit.
@@ -97,6 +98,9 @@ REQUEST_BYTES_PER_CALLER = REQUEST_BYTES_BUDGET // 4
 # in the image s6 kills the node sooner, 3 s after the SIGTERM (see tasks.STOP_TELL_WAIT_S).
 SHUTDOWN_WAIT_S = 5.0
 STOP_POLL_S = 0.2
+# Windows only (None elsewhere). Without it another program there can bind the port this node listens on, with the
+# SO_REUSEADDR that waitress itself sets, and answer the app in the node's place.
+_SO_EXCLUSIVEADDRUSE = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
 
 
 def _setup_logging() -> None:
@@ -297,6 +301,32 @@ class QueueDepthWarnings(logging.Filter):
             return True
 
 
+def _exclusive_sockets(host: str, port: int, exclusive: int) -> list[socket.socket]:
+    """Sockets no other program can bind beside, one per address ``host`` names (as waitress would bind them itself).
+
+    The option can't be added to a server waitress has made: it binds in its constructor.
+
+    Raises:
+        OSError: An address can't be bound (most often: the port is taken).
+    """
+    sockets: list[socket.socket] = []
+    try:
+        for family, socktype, proto, _, address in socket.getaddrinfo(
+            host.strip("[]"), port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP, flags=socket.AI_PASSIVE
+        ):
+            listener = socket.socket(family, socktype, proto)
+            sockets.append(listener)
+            if family == socket.AF_INET6:
+                listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            listener.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+            listener.bind(address)
+    except OSError:
+        for listener in sockets:
+            listener.close()
+        raise
+    return sockets
+
+
 def create_node_server(app: Any, *, host: str, port: int, threads: int, ident: str = "mpg-node") -> Any:
     """The waitress server for a node app, with the limits that keep slow or oversized requests from tying it up.
 
@@ -325,11 +355,13 @@ def create_node_server(app: Any, *, host: str, port: int, threads: int, ident: s
         # The Plex database role leaves some of them free for the requests that never wait on Plex (plex_db.py).
         config[SERVER_THREADS] = threads
     listen_map: dict = {}
+    listen: dict[str, Any] = {"host": host, "port": port}
+    if _SO_EXCLUSIVEADDRUSE is not None:
+        listen = {"sockets": _exclusive_sockets(host, port, _SO_EXCLUSIVEADDRUSE)}
     server = create_server(
         app,
         map=listen_map,
-        host=host,
-        port=port,
+        **listen,
         threads=threads,
         channel_timeout=CHANNEL_TIMEOUT_S,
         connection_limit=CONNECTION_LIMIT if USE_POLL else SELECT_CONNECTION_LIMIT,
@@ -348,12 +380,26 @@ def create_node_server(app: Any, *, host: str, port: int, threads: int, ident: s
     return server
 
 
+def listen_address(environ: Mapping[str, str]) -> tuple[str, str]:
+    """Where the node listens, by its settings (``healthcheck`` asks there).
+
+    Args:
+        environ: The environment, its ``FILE__`` values already read.
+
+    Returns:
+        The host, and the port as it was written (:func:`_port` checks it). ``AGENT_PORT`` is the Plex marker agent's
+        name for the port, still read when ``NODE_PORT`` isn't set.
+    """
+    host = environ.get("NODE_HOST", "").strip() or DEFAULT_HOST
+    port = environ.get("NODE_PORT", "").strip() or environ.get("AGENT_PORT", "").strip() or str(DEFAULT_PORT)
+    return host, port
+
+
 def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Media Preview Generator node")
-    parser.add_argument("--host", default=os.environ.get("NODE_HOST", "").strip() or DEFAULT_HOST)
-    # AGENT_PORT: the Plex marker agent's name for it, still read when NODE_PORT isn't set. Checked in _serve, once
-    # logging is up: a bad NODE_PORT is one logged line, not argparse's usage or a traceback.
-    port = os.environ.get("NODE_PORT", "").strip() or os.environ.get("AGENT_PORT", "").strip() or str(DEFAULT_PORT)
+    host, port = listen_address(os.environ)
+    parser.add_argument("--host", default=host)
+    # Checked in _serve, once logging is up: a bad NODE_PORT is one logged line, not argparse's usage or a traceback.
     parser.add_argument("--port", default=port)
     parser.add_argument("--threads", type=int, default=DEFAULT_THREADS, help="requests served at once")
     return parser.parse_args(argv)
@@ -376,7 +422,7 @@ def _port(value: str) -> int | None:
     return port if 1 <= port <= 65535 else None
 
 
-def _host_port(host: str, port: int) -> str:
+def _host_port(host: str, port: int | str) -> str:
     """``host:port`` as a URL writes it: an IPv6 address in brackets (``[::]:9494``, not ``:::9494``)."""
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 

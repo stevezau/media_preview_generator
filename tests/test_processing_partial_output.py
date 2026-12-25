@@ -42,6 +42,7 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.logging_config import _app_sink_filter
+from media_preview_generator.nodes.temp_problem import TempProblem
 from media_preview_generator.processing.ffmpeg_runner import STALL_WATCHDOG_LINE
 from media_preview_generator.processing.generator import (
     FFMPEG_STALL_TIMEOUT_SEC,
@@ -836,7 +837,9 @@ class TestTheRunnersFailureLines:
         if temp_root_refuses:
             monkeypatch.setattr(
                 "media_preview_generator.nodes.server.tasks.probe_temp_folder",
-                lambda temp_root: f"The node can't write to its temp folder {temp_root} (Permission denied)",
+                lambda temp_root: TempProblem(
+                    f"The node can't write to its temp folder {temp_root} (Permission denied)", "permission"
+                ),
             )
 
         with (

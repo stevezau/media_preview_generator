@@ -223,11 +223,9 @@ def create_intro_credits_job(
 
 def _queued_in_waiting_follow_ups(
     jm,
-    configs: list[ServerConfig] | None = None,
+    configs: list[ServerConfig],
     server_id: str | None = None,
     source: str | None = None,
-    *,
-    kind: str = JOB_KIND_INTRO_CREDITS,
 ) -> set[str]:
     """Local paths (every candidate) of the files webhook follow-ups that have never started list.
 
@@ -239,10 +237,9 @@ def _queued_in_waiting_follow_ups(
 
     Args:
         jm: The job manager.
-        configs: Server configs; read from settings only when a waiting follow-up needs them.
+        configs: Server configs.
         server_id: The request's pin (``job_runner.server_pin``); None = every server with Intro & Credits on.
         source: The request's source; None = any waiting follow-up covers it.
-        kind: The feature's job kind; jobs of other kinds cannot cover this request.
 
     Returns:
         The covered local paths.
@@ -250,7 +247,7 @@ def _queued_in_waiting_follow_ups(
     queued: set[str] = set()
     for job in jm.get_pending_jobs():
         cfg = job.config or {}
-        if job.kind != kind or job.started_at is not None:
+        if job.kind != JOB_KIND_INTRO_CREDITS or job.started_at is not None:
             continue
         if not cfg.get(WEBHOOK_FILES) or cfg.get("force"):
             continue
@@ -258,8 +255,6 @@ def _queued_in_waiting_follow_ups(
             continue
         if source is not None and sent_by_a_sender(source) and not sent_by_a_sender(cfg.get("source")):
             continue
-        if configs is None:
-            configs = _server_configs()
         for path in cfg.get("file_paths") or []:
             queued |= _local_candidates(str(path), configs)
     return queued

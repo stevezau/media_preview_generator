@@ -118,7 +118,7 @@ AGENT_NO_ROLE = "no_role"
 # The app refuses to send anything (``node_refusal``): the node is turned off, or the server's node record is gone.
 AGENT_DISABLED = "disabled"
 AGENT_NO_NODE = "no_node"
-# The node reports a new id this app can't tie to the server's Plex (``NodeRegistry.plex_db_refusal``).
+# The node reports a new id this app can't tie to the server's Plex (``NodeRegistry.plex_db_hold``).
 AGENT_UNCONFIRMED_NODE = "unconfirmed_node"
 # What "Can't reach the Plex database node" goes on to say, per feature (``AgentClient.post``).
 MARKERS_WAIT_FOR_THE_NODE = "Markers wait here until it answers again; nothing is lost."

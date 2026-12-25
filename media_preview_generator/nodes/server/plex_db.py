@@ -23,8 +23,8 @@ The wire protocol, where "agent" is still the name, is the old helper's (``marke
 old Plex helper keeps working. ``/v1/health`` belongs to the node server (``nodes.server.app``), which carries
 :func:`agent_block` on it while this role is on.
 
-Run it in one process (``nodes.server.wsgi`` serves one): the app's "one writer at a time" guarantee is a lock inside one
-process, and the database's own lock proof assumes this process is the only one of ours holding it.
+Run it in one process (``nodes.server.wsgi`` serves one): the app's "one writer at a time" guarantee is a lock inside
+one process, and the database's own lock proof assumes this process is the only one of ours holding it.
 
 Import-light on purpose: Flask, loguru and the app's ``markers/publishers``, ``loudness`` database and
 ``library_health.plex_rows`` modules only, so the slim Plex database image (no ffmpeg, no numpy) can run it.
@@ -142,6 +142,8 @@ ROWS_KEEPALIVE_S = 1.0
 _TIME_LIMITS_S = {"deadline_s": MAX_DEADLINE_S, "budget_s": MAX_BUDGET_S, "timeout_s": MAX_DEADLINE_S}
 
 _ON_WINDOWS = winplatform.IS_WINDOWS
+# ``app.extensions`` key of the node app's :class:`PlexDbRole`.
+EXTENSION = "mpg_plex_db"
 # How undo_record_problem tells a container's image layers from the machine's own disk.
 _IMAGE_ROOT_FS = frozenset({"overlay", "fuse.fuse-overlayfs"})
 # Filesystems in memory: gone at every restart of the container (or the machine).
@@ -149,24 +151,6 @@ _MEMORY_FS = frozenset({"tmpfs", "ramfs"})
 # The volume Docker (and Podman) make for an image's ``VOLUME`` when no ``-v`` names one: 64 hex characters under the
 # engine's ``volumes`` folder. ``docker rm`` + ``docker run`` starts the new container on a new, empty one.
 _UNNAMED_VOLUME_ROOT = re.compile(r"(?:^|/)volumes/[0-9a-f]{64}/_data$")
-# The folder the last register_plex_db call serves, for info_block() (one node process serves one Plex).
-_registered_config_dir = ""
-
-
-def machine_identifier(config_dir: str) -> str:
-    """Plex's own server id, from its preferences beside the database, or "" when it can't be read.
-
-    The app compares it with the machineIdentifier its Plex reports, so a node set up beside the wrong Plex (or a
-    different node answering at a node's address) is refused instead of writing another server's database. Read per
-    request: it changes when a server is claimed.
-
-    Args:
-        config_dir: Plex's config folder as this node sees it.
-
-    Returns:
-        The identifier, or "" — which the app treats as "unknown", never as a mismatch.
-    """
-    return plex_machine_identifier(config_dir)
 
 
 def _in_container(root_fs: str | None) -> bool:
@@ -182,8 +166,8 @@ def undo_record_problem(*, mountinfo_path: str = PROC_MOUNTINFO) -> str:
     ``CONFIG_DIR`` is no mount of its own, it lives in the container's writable layer and goes with the container on
     the next update (and so do the node's id and generated key), whatever storage driver that layer sits on (overlay,
     rootless Podman's fuse-overlayfs, unRAID's btrfs, ZFS). The Windows and macOS nodes keep it in their own folder
-    (``%LOCALAPPDATA%``, ``~/Library/Application Support``; the entry point sets ``CONFIG_DIR`` to it), and a Linux node outside a container keeps it on
-    the machine's own disk; neither needs a volume.
+    (``%LOCALAPPDATA%``, ``~/Library/Application Support``; the entry point sets ``CONFIG_DIR`` to it), and a Linux node
+    outside a container keeps it on the machine's own disk; neither needs a volume.
 
     The plex-db image declares ``VOLUME /config``, so a container started without a volume of its own gets an unnamed
     one there: it is a mount, but the next ``docker rm`` + ``docker run`` leaves it behind for a new, empty one, so it
@@ -309,23 +293,6 @@ def wait_limit(threads: Any) -> int | None:
     """How many of this role's requests may wait for a slot at once: all the threads left but one (None: not known)."""
     limit = slot_limit(threads)
     return None if limit is None else max(0, threads - limit - 1)
-
-
-def info_block(plex_config_dir: str | None = None) -> dict:
-    """The role's part of the node's ``/v1/info``: which folder it serves, whether the database is there, which Plex.
-
-    Args:
-        plex_config_dir: Plex's config folder; default: the one :func:`register_plex_db` was given.
-
-    Returns:
-        ``{"config_dir", "db_present", "machine_identifier"}``.
-    """
-    folder = _registered_config_dir if plex_config_dir is None else plex_config_dir
-    return {
-        "config_dir": folder,
-        "db_present": bool(folder) and os.path.isfile(plex_db_path(folder)),
-        "machine_identifier": machine_identifier(folder) if folder else "",
-    }
 
 
 def _not_on_a_local_disk(db_path: str, mountinfo_path: str) -> str:
@@ -615,6 +582,26 @@ class PlexDbRole:
     wrong_keys: WrongKeyLimit
     slots: RequestSlots = field(default_factory=RequestSlots)
 
+    def agent_block(self) -> dict:
+        """What ``/v1/health`` and ``/v1/info`` say about the role's version (:func:`agent_block`)."""
+        return agent_block()
+
+    def info_block(self) -> dict:
+        """The role's part of the node's ``/v1/info``: which folder it serves, whether the database is there, what Plex.
+
+        Plex's identifier is read each time, as it changes when a server is claimed. The app compares it with the
+        machineIdentifier its Plex reports, so a node beside the wrong Plex is refused instead of writing another
+        server's database; "" is "unknown" to the app, never a mismatch.
+
+        Returns:
+            ``{"config_dir", "db_present", "machine_identifier"}``.
+        """
+        return {
+            "config_dir": self.folder,
+            "db_present": os.path.isfile(plex_db_path(self.folder)),
+            "machine_identifier": plex_machine_identifier(self.folder),
+        }
+
 
 def _add_guard(bp: Blueprint, role: PlexDbRole) -> None:
     """What every route checks first, and the slot a request holds until it is answered."""
@@ -718,7 +705,7 @@ def _add_marker_routes(bp: Blueprint, role: PlexDbRole) -> None:
         return _ok(
             {
                 "db_present": os.path.isfile(plex_db_path(role.folder)),
-                "machine_identifier": machine_identifier(role.folder),
+                "machine_identifier": plex_machine_identifier(role.folder),
             }
         )
 
@@ -730,7 +717,7 @@ def _add_marker_routes(bp: Blueprint, role: PlexDbRole) -> None:
         # The identity travels with the file checks so the app can refuse a node next to a different Plex before
         # it writes anything (``PlexMarkerPublisher._another_plexs_node``).
         return _ok(
-            {"report": plex_remote.report_to_json(report), "machine_identifier": machine_identifier(role.folder)}
+            {"report": plex_remote.report_to_json(report), "machine_identifier": plex_machine_identifier(role.folder)}
         )
 
     @bp.post("/v1/checks/db")
@@ -999,7 +986,7 @@ def _add_library_health_routes(bp: Blueprint, role: PlexDbRole) -> None:
         asked = body.get("machine_identifier", "")
         if not isinstance(asked, str):
             return _bad_request("machine_identifier must be a string")
-        here = machine_identifier(role.folder)
+        here = plex_machine_identifier(role.folder)
         if asked and here and asked != here:
             return _refused(
                 PublishError(
@@ -1049,7 +1036,7 @@ def register_plex_db(
     key: str,
     node_uid: str = "",
     mountinfo_path: str = PROC_MOUNTINFO,
-) -> None:
+) -> PlexDbRole:
     """Add the Plex database role's routes to a node app.
 
     Every route here sits behind its own guard (the shared key, then the node protocol header, then the node id the
@@ -1065,16 +1052,16 @@ def register_plex_db(
             request naming an id is.
         mountinfo_path: For tests.
 
+    Returns:
+        The role, also kept in ``app.extensions[EXTENSION]``.
+
     Raises:
         SystemExit: No usable key, or no Plex config folder.
     """
-    global _registered_config_dir
     folder = (plex_config_dir or "").strip()
     shared_key = _check_key(key)
     if not folder:
         raise SystemExit("Set PLEX_CONFIG_DIR to Plex's config folder as this container sees it.")
-    _registered_config_dir = folder
-
     role = PlexDbRole(
         folder=folder,
         own_uid=(node_uid or "").strip(),
@@ -1095,16 +1082,18 @@ def register_plex_db(
     ):
         add_routes(bp, role)
     app.register_blueprint(bp)
+    app.extensions[EXTENSION] = role
     logger.info("Plex database role {} ready; Plex database: {}", AGENT_VERSION, plex_db_path(folder))
+    return role
 
 
 __all__ = [
     "AGENT_VERSION",
     "CAPABILITIES",
+    "EXTENSION",
     "PROTOCOLS",
+    "PlexDbRole",
     "agent_block",
-    "info_block",
-    "machine_identifier",
     "register_plex_db",
     "undo_record_problem",
 ]

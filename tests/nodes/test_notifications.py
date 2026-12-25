@@ -76,7 +76,6 @@ def _clean(tmp_path, monkeypatch):
     get_settings_manager(str(tmp_path)).apply_changes(updates={"worker_groups": _group_on("abc123")})
     yield
     notif.reset_session()
-    reg.set_registry(None)
     reset_settings_manager()
 
 
