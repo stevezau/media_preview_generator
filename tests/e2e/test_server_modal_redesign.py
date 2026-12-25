@@ -15,7 +15,16 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import PHONE, _libraries, expect_modal_shown, open_add_server, touch_edit_form, watch_modal_shown
+from ._helpers import (
+    PHONE,
+    _libraries,
+    expect_modal_shown,
+    open_add_server,
+    settle,
+    touch_edit_form,
+    wait_until,
+    watch_modal_shown,
+)
 from ._mocks import _fulfill_json
 
 pytestmark = pytest.mark.e2e
@@ -279,6 +288,22 @@ def _open_edit(page: Page, app_url: str, server_id: str) -> None:
     button.click()
     expect(page.locator("#editServerModal")).to_be_visible(timeout=5000)
     expect_modal_shown(page, "editServerModal")
+
+
+def _switch_to(page: Page, server_id: str) -> None:
+    """Close the open Edit dialog and open another server's, without loading the page again."""
+    page.locator("#editServerModal .btn-close").first.click()
+    expect(page.locator("#editServerModal")).to_be_hidden()
+    watch_modal_shown(page, "editServerModal")
+    page.locator(f".edit-server-btn[data-id='{server_id}']").click()
+    expect_modal_shown(page, "editServerModal")
+
+
+def _hold(page: Page, pattern: str) -> list[Route]:
+    """Route ``pattern`` to a list the test answers when it chooses to."""
+    held: list[Route] = []
+    page.route(pattern, lambda route: held.append(route))
+    return held
 
 
 def _tab(page: Page, tab: str) -> None:
@@ -673,6 +698,53 @@ class TestEditModalBehaviour:
         expect(result).to_contain_text("URL is not reachable", timeout=5000)
         expect(authed_page.locator("#editServerModal")).to_be_visible()
         expect(authed_page.locator("#editServerSave")).to_be_enabled()
+
+    def test_late_webhook_status_of_another_server_is_dropped(self, authed_page: Page, app_url: str) -> None:
+        first, second = _server("plex", "plex-a"), _server("plex", "plex-b")
+        _mock_api(authed_page, [first, second])
+        held: list[Route] = []
+
+        def status(route: Route) -> None:
+            if route.request.url.endswith("plex-a"):
+                held.append(route)
+                return
+            _fulfill_json(route, {"registered_in_plex": False, "public_url": "http://second.invalid/hook"})
+
+        authed_page.route("**/api/settings/plex_webhook/status*", status)
+        _open_edit(authed_page, app_url, first["id"])
+        wait_until(authed_page, lambda: held)
+        _switch_to(authed_page, second["id"])
+        url = authed_page.locator("#plexWebhookPublicUrl")
+        expect(url).to_have_value("http://second.invalid/hook")
+
+        _fulfill_json(held[0], {"registered_in_plex": True, "public_url": "http://first.invalid/hook"})
+        settle(authed_page)
+
+        expect(url).to_have_value("http://second.invalid/hook")
+        expect(authed_page.locator("#plexWebhookStatusBadge")).to_have_text("Not registered")
+
+    def test_late_answers_of_another_server_stay_out_of_the_dialog(self, authed_page: Page, app_url: str) -> None:
+        emby, jellyfin = _server("emby"), _server("jellyfin")
+        _mock_api(authed_page, [emby, jellyfin])
+        refreshes = _hold(authed_page, "**/api/servers/emby-1/refresh-libraries")
+        tests = _hold(authed_page, "**/api/servers/emby-1/test-connection")
+        _open_edit(authed_page, app_url, emby["id"])
+        _tab(authed_page, "libraries")
+        authed_page.locator("#editRefreshLibrariesBtn").click()
+        _tab(authed_page, "general")
+        authed_page.locator("#editTestConnectionBtn").click()
+        wait_until(authed_page, lambda: refreshes and tests)
+        _switch_to(authed_page, jellyfin["id"])
+        # What a refresh of the first server's libraries would now read back.
+        renamed = _server("emby", libraries=[{"id": "9", "name": "OnlyEmby", "kind": "movie", "enabled": True}])
+        authed_page.route("**/api/servers/emby-1", lambda route: _fulfill_json(route, renamed))
+
+        _fulfill_json(refreshes[0], {"ok": True})
+        _fulfill_json(tests[0], {"ok": False, "message": "FIRST SERVER'S RESULT"})
+        settle(authed_page)
+
+        expect(authed_page.locator("#editLibraryList")).not_to_contain_text("OnlyEmby")
+        expect(authed_page.locator("#editTestConnectionResult")).to_have_text("")
 
     def test_phone_sheet_is_full_screen_and_usable_when_viewport_is_390(self, authed_page: Page, app_url: str) -> None:
         authed_page.set_viewport_size(PHONE)
