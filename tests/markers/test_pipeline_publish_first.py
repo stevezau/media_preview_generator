@@ -22,7 +22,17 @@ media = pipeline_helpers.media
 find = test_pipeline_credits_text.find
 T = MarkerType
 DECIDED_START_MS = 1_289_000
+TWO_SECTIONS = detector.CreditsTextResult(
+    1_291.0,
+    None,
+    (),
+    (),
+    (),
+    sections=(detector.Section(1_100.0, 1_150.0, ("DIRECTED BY",)), detector.Section(1_291.0, None, ("CAST",))),
+)
 SERVER_TYPES = [ServerType.PLEX, ServerType.EMBY, ServerType.JELLYFIN]
+# The fake publisher takes its write behaviour (atomic or not, item files or none) from the publisher's name.
+PUBLISHER_NAMES = {ServerType.PLEX: "plex_db", ServerType.EMBY: "emby_bridge", ServerType.JELLYFIN: "jellyfin_bridge"}
 
 
 def online_agree():
@@ -57,7 +67,7 @@ def decided_credits(store, media):
 @pytest.mark.parametrize("server_type", SERVER_TYPES, ids=lambda t: t.value)
 def test_decided_file_publishes_before_the_reader_reads(store, media, find, server_type):
     sid = f"{server_type.value}-1"
-    publisher = ready_publisher()
+    publisher = ready_publisher(PUBLISHER_NAMES[server_type])
 
     handed_on, _ = _run(ctx_for(store, media, server_type), media, {sid: publisher}, stage="check")
 
@@ -78,7 +88,7 @@ def test_decided_file_publishes_before_the_reader_reads(store, media, find, serv
 def test_reader_answer_that_changes_nothing_publishes_nothing(store, media, find, log_lines, server_type):
     sid = f"{server_type.value}-1"
     ctx = ctx_for(store, media, server_type)
-    publisher = ready_publisher()
+    publisher = ready_publisher(PUBLISHER_NAMES[server_type])
     _run(ctx, media, {sid: publisher}, stage="check")
     assert publisher.write.call_count == 1
     find.answer = 1_289.75  # agrees with the decided start
@@ -93,21 +103,17 @@ def test_reader_answer_that_changes_nothing_publishes_nothing(store, media, find
 
 
 @pytest.mark.parametrize("server_type", SERVER_TYPES, ids=lambda t: t.value)
-def test_reader_sections_republish_the_new_spans(store, media, find, monkeypatch, log_lines, server_type):
+def test_reader_sections_republish_the_new_spans(store, media, find, log_lines, server_type):
     sid = f"{server_type.value}-1"
     ctx = ctx_for(store, media, server_type)
-    publisher = ready_publisher()
+    publisher = ready_publisher(PUBLISHER_NAMES[server_type])
     _run(ctx, media, {sid: publisher}, stage="check")
-    sections = (detector.Section(1_100.0, 1_150.0, ("DIRECTED BY",)), detector.Section(1_291.0, None, ("CAST",)))
-
-    def two_sections(path, **kwargs):
-        return detector.CreditsTextResult(1_291.0, None, (), (), (), sections=sections)
-
-    monkeypatch.setattr(detector, "find_credits", two_sections)
+    find.answer = TWO_SECTIONS
 
     out, _ = _run(ctx, media, {sid: publisher}, stage="process")
 
     assert out.outcome_key == FileOutcome.PUBLISHED.value
+    assert len(find.calls) == 1
     assert publisher.write.call_count == 2
     last = publisher.write.call_args
     assert [(m.start_ms, m.end_ms) for m in last.args[1]] == [(1_100_000, 1_150_000), (1_291_000, DUR)]
@@ -202,20 +208,16 @@ def test_early_publish_counts_as_published_once(store, media, find):
     assert publisher["plex-1"].write.call_count == 1
 
 
-def test_reader_change_after_early_publish_counts_once(store, media, find, monkeypatch):
+def test_reader_change_after_early_publish_counts_once(store, media, find):
     ctx = ctx_for(store, media)
     publisher = {"plex-1": ready_publisher()}
     _run(ctx, media, publisher, stage="check")
-    sections = (detector.Section(1_100.0, 1_150.0, ("DIRECTED BY",)), detector.Section(1_291.0, None, ("CAST",)))
-
-    def two_sections(path, **kwargs):
-        return detector.CreditsTextResult(1_291.0, None, (), (), (), sections=sections)
-
-    monkeypatch.setattr(detector, "find_credits", two_sections)
+    find.answer = TWO_SECTIONS
 
     out, _ = _run(ctx, media, publisher, stage="process")
 
     assert out.outcome_key == FileOutcome.PUBLISHED.value
+    assert len(find.calls) == 1
     assert publisher["plex-1"].write.call_count == 2  # both writes happened
     assert ctx._sent == {"PLEX-1": 1}  # one file
 
@@ -258,7 +260,7 @@ def test_an_early_write_that_fails_on_one_server_is_sent_by_the_worker_and_count
         detectors=(detector.credits_text_spec(),),
         clients=online_agree(),
     )
-    plex, jellyfin = ready_publisher(), ready_publisher()
+    plex, jellyfin = ready_publisher(), ready_publisher(PUBLISHER_NAMES[ServerType.JELLYFIN])
     publishers = {"plex-1": plex, "jellyfin-1": jellyfin}
     plex.write.side_effect = RuntimeError("database is busy")
     _run(ctx, media, publishers, stage="check")
@@ -297,22 +299,16 @@ def test_a_busy_database_at_the_worker_keeps_the_early_row_when_the_read_changed
     assert ctx._sent == {"PLEX-1": 1}
 
 
-def test_a_busy_database_at_the_worker_fails_the_file_when_the_read_changed_the_markers(
-    store, media, find, monkeypatch
-):
+def test_a_busy_database_at_the_worker_fails_the_file_when_the_read_changed_the_markers(store, media, find):
     ctx = ctx_for(store, media)
     publisher = ready_publisher()
     _run(ctx, media, {"plex-1": publisher}, stage="check")
     _plex_database_busy(ctx, publisher)
-    sections = (detector.Section(1_100.0, 1_150.0, ("DIRECTED BY",)), detector.Section(1_291.0, None, ("CAST",)))
-    monkeypatch.setattr(
-        detector,
-        "find_credits",
-        lambda path, **kwargs: detector.CreditsTextResult(1_291.0, None, (), (), (), sections=sections),
-    )
+    find.answer = TWO_SECTIONS
 
     out, _ = _run(ctx, media, {"plex-1": publisher}, stage="process")
 
+    assert len(find.calls) == 1
     assert out.outcome_key != FileOutcome.PUBLISHED.value
     assert [r["status"] for r in out.publisher_rows] == ["failed"]  # not the early row: it is out of date
     assert publisher.write.call_count == 1

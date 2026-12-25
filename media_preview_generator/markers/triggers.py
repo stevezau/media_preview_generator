@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -72,6 +72,9 @@ def _server_configs() -> list[ServerConfig]:
             configs.append(server_config_from_dict(entry))
         except UnsupportedServerTypeError:
             continue
+        except (ValueError, TypeError, KeyError) as exc:
+            # A hand-edited entry costs only itself. ``ServerRegistry.from_settings`` warns about it once per job.
+            logger.debug("Skipping media server {!r}: its settings can't be read: {}", entry.get("name"), exc)
     return configs
 
 
@@ -286,6 +289,24 @@ def _joinable_follow_ups(jm, configs: list[ServerConfig]) -> list[tuple[Job, set
     return joinable
 
 
+def _files_name(label: str, count: int) -> str:
+    return f"{label} · {count} files"
+
+
+def _follow_up_name(label: str, rest: list[str], paths: list[str], preview: Job | None) -> str:
+    """A follow-up's title: its preview job's name while it keeps every file, else the one file or the count."""
+    if len(rest) == len(paths) and preview is not None and preview.library_name:
+        return f"{label} · {preview.library_name}"
+    if len(rest) == 1:
+        return f"{label} · {os.path.basename(rest[0])}"
+    return _files_name(label, len(rest))
+
+
+def _follow_up_priority(preview: Job | None) -> int:
+    # Never ahead of the preview job it follows: with incoming jobs set to Low, previews still drain first.
+    return max(PRIORITY_NORMAL, preview.priority if preview is not None else incoming_job_priority())
+
+
 def _join(jm, job: Job, paths: list[str], hints: dict[str, dict[str, str]] | None) -> bool:
     """Add episodes (and their item id hints) to a waiting follow-up's config.
 
@@ -303,7 +324,7 @@ def _join(jm, job: Job, paths: list[str], hints: dict[str, dict[str, str]] | Non
     cfg["webhook_item_id_hints"] = joined_hints
     if not jm.update_job_config_if_pending(job.id, cfg):
         return False
-    jm.update_job_library_name(job.id, f"Intro & Credits · {len(cfg['file_paths'])} files")
+    jm.update_job_library_name(job.id, _files_name("Intro & Credits", len(cfg["file_paths"])))
     return True
 
 
@@ -319,10 +340,10 @@ def submit_webhook_follow_up(
     """Queue the Intro & Credits job for a webhook's or a Recently Added scan's files.
 
     Only files a server with Intro & Credits on holds are queued (the pinned server, for a pinned job), and not files a
-    waiting job that publishes at least as widely already lists. Vendor webhooks arrive one episode at a time: an
-    episode whose season folder a waiting job with the same pin already covers joins it while that job stays within
-    500 files. A new job runs at NORMAL, or at the preview job's priority when that is lower, and starts ``delay_s``
-    later; it never waits for another job.
+    waiting job that publishes at least as widely already lists. Vendor webhooks arrive one at a time: a webhook's
+    files join the waiting job of the same sender and pin, and an episode whose season folder a waiting job with the
+    same pin already covers joins that one, while the job stays within 500 files. A new job runs at NORMAL, or at the
+    preview job's priority when that is lower, and starts ``delay_s`` later; it never waits for another job.
 
     Args:
         preview_job_id: The Recently Added preview job that listed the files, shown as the job's companion; None for a
@@ -372,27 +393,22 @@ def submit_webhook_follow_up(
             if not _join(jm, waiting, mine, item_id_hints):
                 continue
             logger.info(
-                "Intro & Credits for {}: {} episode(s) join job {} of the same season",
+                "Intro & Credits for {}: {} {} job {} {}",
                 origin,
                 len(mine),
+                "file(s) join" if same_batch else "episode(s) join",
                 waiting.id[:8],
+                "from the same sender" if same_batch else "of the same season",
             )
             rest = [p for p in rest if p not in mine]
             joined_id = joined_id or waiting.id
         if not rest:
             return joined_id
         preview = jm.get_job(preview_job_id) if preview_job_id else None
-        if len(rest) == len(paths) and preview is not None and preview.library_name:
-            name = f"Intro & Credits · {preview.library_name}"
-        elif len(rest) == 1:
-            name = f"Intro & Credits · {os.path.basename(rest[0])}"
-        else:
-            name = f"Intro & Credits · {len(rest)} files"
         hints = {p: h for p, h in (item_id_hints or {}).items() if p in rest}
         job = create_intro_credits_job(
-            library_name=name,
-            # Never ahead of the preview job it follows: with incoming jobs set to Low, previews still drain first.
-            priority=max(PRIORITY_NORMAL, preview.priority if preview is not None else incoming_job_priority()),
+            library_name=_follow_up_name("Intro & Credits", rest, paths, preview),
+            priority=_follow_up_priority(preview),
             source=source,
             file_paths=rest,
             follows_job_id=preview_job_id,
@@ -468,10 +484,11 @@ def submit_webhook_jobs(
     item_id_hints: dict[str, dict[str, str]] | None = None,
     delay_s: int = 0,
 ) -> list[str]:
-    """Queue a webhook's Intro & Credits, Plex loudness and Plex voice activity jobs, each only where that feature is on for the files.
+    """Queue a webhook's Intro & Credits, Plex loudness and Plex voice activity jobs.
 
-    The webhook calls this when it arrives, beside its preview job (queued only when Previews is on for the files):
-    none of these jobs waits for another. Each starts ``delay_s`` later, so the servers can add the files first.
+    Each only where that feature is on for the files. The webhook calls this when it arrives, beside its preview job
+    (queued only when Previews is on for the files): none of these jobs waits for another. Each starts ``delay_s``
+    later, so the servers can add the files first.
     Never raises: a markers, loudness or voice activity problem must not cost the files their previews.
 
     Args:
@@ -612,9 +629,9 @@ def _submit_audio_follow_up(
             return []
         with spec.lock:
             return _queue_audio_paths(jm, configs, preview_job_id, paths, source, pin, spec, delay_s=delay_s)
-    except Exception as exc:
+    except Exception:
         origin = f"preview job {preview_job_id[:8]}" if preview_job_id else f"a {source} webhook"
-        logger.warning("Couldn't create the {} job for {}: {}", spec.label, origin, exc)
+        logger.exception("Couldn't create the {} job for {}", spec.label, origin)
         return []
 
 
@@ -647,24 +664,16 @@ def _queue_audio_paths(
     queued: set[str] = set()
     for earlier in jm.get_all_jobs() if preview_job_id else []:
         cfg = earlier.config or {}
-        # Jobs queued before loudness stopped waiting list the preview in follows_job_ids instead.
-        origins = [cfg.get("follows_job_id"), *(cfg.get("follows_job_ids") or [])]
-        if earlier.kind == spec.kind and preview_job_id in origins and server_pin(cfg) in (None, pin):
+        if earlier.kind == spec.kind and cfg.get("follows_job_id") == preview_job_id and server_pin(cfg) in (None, pin):
             for path in read_file_paths(jm.config_dir, cfg):
                 queued |= _local_candidates(path, configs)
     rest = [path for path in paths if not (_local_candidates(path, configs) & queued)]
     if not rest:
         return []
     preview = jm.get_job(preview_job_id) if preview_job_id else None
-    if len(rest) == len(paths) and preview is not None and preview.library_name:
-        name = f"{spec.label} · {preview.library_name}"
-    elif len(rest) == 1:
-        name = f"{spec.label} · {os.path.basename(rest[0])}"
-    else:
-        name = f"{spec.label} · {len(rest)} files"
     job = spec.create(
-        library_name=name,
-        priority=max(PRIORITY_NORMAL, preview.priority if preview is not None else incoming_job_priority()),
+        library_name=_follow_up_name(spec.label, rest, paths, preview),
+        priority=_follow_up_priority(preview),
         source=source,
         file_paths=rest,
         follows_job_id=preview_job_id,
@@ -707,9 +716,29 @@ def _join_waiting_audio_job(
         if new:
             if not jm.update_job_config_if_pending(job.id, {**cfg, "file_paths": listed + new}):
                 continue
-            jm.update_job_library_name(job.id, f"{spec.label} · {len(listed) + len(new)} files")
+            jm.update_job_library_name(job.id, _files_name(spec.label, len(listed) + len(new)))
         return job.id
     return None
+
+
+def _reuse_or_create(
+    jobs: Iterable[Job], reusable: Callable[[Job, dict[str, Any]], bool], what: str, create: Callable[[], Job]
+) -> str:
+    """The id of the first Intro & Credits job among ``jobs`` that ``reusable`` accepts, else of a new one.
+
+    Call under ``_redetect_lock``, with ``jobs`` listed under it.
+
+    Args:
+        jobs: The queued or running jobs to look through.
+        reusable: Whether a job (and its config) already does what was asked.
+        what: What was asked, as the log names it.
+        create: Creates the job when none does.
+    """
+    for job in jobs:
+        if job.kind == JOB_KIND_INTRO_CREDITS and reusable(job, job.config or {}):
+            logger.info("{} is already pending as job {}", what, job.id[:8])
+            return job.id
+    return create().id
 
 
 def submit_redetect(path: str) -> str:
@@ -726,26 +755,24 @@ def submit_redetect(path: str) -> str:
     """
     jm = get_job_manager()
     with _redetect_lock:
-        for job in [*jm.get_pending_jobs(), *jm.get_running_jobs()]:
-            cfg = job.config or {}
-            if (
-                job.kind == JOB_KIND_INTRO_CREDITS
-                and cfg.get("source") == _REDETECT_SOURCE
-                and cfg.get("force")
+        return _reuse_or_create(
+            [*jm.get_pending_jobs(), *jm.get_running_jobs()],
+            lambda _job, cfg: (
+                cfg.get("source") == _REDETECT_SOURCE
+                and bool(cfg.get("force"))
                 and list(cfg.get("file_paths") or []) == [path]
                 # A job only counting down to its retry has done its forced run; its retry forces nothing.
                 and not is_live_retry_chain(cfg)
-            ):
-                logger.info("Re-detect for {} is already pending as job {}", os.path.basename(path), job.id[:8])
-                return job.id
-        job = create_intro_credits_job(
-            library_name=f"Intro & Credits: {os.path.basename(path)}",
-            priority=PRIORITY_HIGH,
-            source=_REDETECT_SOURCE,
-            file_paths=[path],
-            force=True,
+            ),
+            f"Re-detect for {os.path.basename(path)}",
+            lambda: create_intro_credits_job(
+                library_name=f"Intro & Credits: {os.path.basename(path)}",
+                priority=PRIORITY_HIGH,
+                source=_REDETECT_SOURCE,
+                file_paths=[path],
+                force=True,
+            ),
         )
-    return job.id
 
 
 def submit_publish_retry(path: str) -> str:
@@ -766,26 +793,24 @@ def submit_publish_retry(path: str) -> str:
     """
     jm = get_job_manager()
     with _redetect_lock:
-        for job in jm.get_pending_jobs():
-            cfg = job.config or {}
-            if (
-                job.kind == JOB_KIND_INTRO_CREDITS
-                and job.started_at is None
+        return _reuse_or_create(
+            jm.get_pending_jobs(),
+            lambda job, cfg: (
+                job.started_at is None
                 and cfg.get("source") == _REDETECT_SOURCE
                 and list(cfg.get("file_paths") or []) == [path]
                 # A retry counting down to its due time could be an hour away.
                 and not cfg.get("retry_not_before")
                 and not is_live_retry_chain(cfg)
-            ):
-                logger.info("Intro & Credits for {} is already pending as job {}", os.path.basename(path), job.id[:8])
-                return job.id
-        job = create_intro_credits_job(
-            library_name=f"Intro & Credits: {os.path.basename(path)}",
-            priority=PRIORITY_HIGH,
-            source=_REDETECT_SOURCE,
-            file_paths=[path],
+            ),
+            f"Intro & Credits for {os.path.basename(path)}",
+            lambda: create_intro_credits_job(
+                library_name=f"Intro & Credits: {os.path.basename(path)}",
+                priority=PRIORITY_HIGH,
+                source=_REDETECT_SOURCE,
+                file_paths=[path],
+            ),
         )
-    return job.id
 
 
 def _season_job_name(episode: str, folder: str) -> str:
@@ -799,12 +824,13 @@ def _season_job_name(episode: str, folder: str) -> str:
 
 
 def submit_season_publish(episode: str) -> str:
-    """Queue the Season view's "Publish": a NORMAL-priority, not forced job over the episodes of an episode's season group.
+    """Queue the Season view's "Publish": a NORMAL-priority, not forced job over an episode's season group.
 
     The group is the one the Season view lists (``season_group``: the same show's season folders on every disk of the
     library, the same season number, at most the 40 nearest), so a flat folder holding several seasons sends only this
     season. Jobs publish every decided marker, so decided episodes go to every server that doesn't show them yet and
-    undecided ones are checked again. While a Publish of exactly these episodes is still queued or running, that job is returned instead.
+    undecided ones are checked again. While a Publish of exactly these episodes is still queued or running, that job is
+    returned instead.
 
     Args:
         episode: The local path of any episode of the season, already validated by the caller.
@@ -817,21 +843,19 @@ def submit_season_publish(episode: str) -> str:
     jm = get_job_manager()
     # Shared with re-detect: a double-click on either Inspector button queues one job.
     with _redetect_lock:
-        for job in [*jm.get_pending_jobs(), *jm.get_running_jobs()]:
-            cfg = job.config or {}
-            if (
-                job.kind == JOB_KIND_INTRO_CREDITS
-                and cfg.get("source") == _SEASON_PUBLISH_SOURCE
+        return _reuse_or_create(
+            [*jm.get_pending_jobs(), *jm.get_running_jobs()],
+            lambda _job, cfg: (
+                cfg.get("source") == _SEASON_PUBLISH_SOURCE
                 and sorted(cfg.get("file_paths") or []) == episodes
                 # A job only counting down to its retry has published; its retry lists only the files still waiting.
                 and not is_live_retry_chain(cfg)
-            ):
-                logger.info("Publish for {} is already pending as job {}", os.path.basename(group.folder), job.id[:8])
-                return job.id
-        job = create_intro_credits_job(
-            library_name=_season_job_name(episode, group.folder),
-            priority=PRIORITY_NORMAL,
-            source=_SEASON_PUBLISH_SOURCE,
-            file_paths=episodes,
+            ),
+            f"Publish for {os.path.basename(group.folder)}",
+            lambda: create_intro_credits_job(
+                library_name=_season_job_name(episode, group.folder),
+                priority=PRIORITY_NORMAL,
+                source=_SEASON_PUBLISH_SOURCE,
+                file_paths=episodes,
+            ),
         )
-    return job.id

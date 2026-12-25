@@ -47,8 +47,7 @@ def test_generated_mkv_with_chapters(tmp_path):
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")
 def test_generated_mkv_generic_intro_dropped_next_to_op(tmp_path):
-    """End to end: a generic "Intro" chapter next to "OP" (the cold open) must not publish
-    ."""
+    """End to end: a generic "Intro" chapter next to "OP" (the cold open) must not publish."""
     meta = tmp_path / "meta.txt"
     meta.write_text(
         ";FFMETADATA1\n"

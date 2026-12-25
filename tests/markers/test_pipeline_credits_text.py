@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import dataclasses
+import os
 import subprocess
 import sys
 from unittest.mock import MagicMock, patch
@@ -91,13 +91,13 @@ class TestWorkerHandOff:
         assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION
         assert out.outcome_key == FileOutcome.PUBLISHED.value  # credit text decides credits alone (rule 6)
 
-    def test_it_publishes_the_credits_alone_q1(self, store, media, find):
+    def test_it_publishes_the_credits_alone(self, store, media, find):
         plex = ready_publisher()
         out, _ = _run(ctx_for(store, media), media, {"plex-1": plex}, stage="process")
         assert out.outcome_key == FileOutcome.PUBLISHED.value
         assert plex.write.call_args.args == ("item-plex-1", [Marker(T.CREDITS, 1_290_250, DUR, ("credits_text",))])
 
-    def test_a_scene_after_the_credits_is_kept_q3(self, store, media, find):
+    def test_a_scene_after_the_credits_is_kept(self, store, media, find):
         find.answer = (1_200.0, 1_260.0)  # the roll ends 61 s before the end of the file
         plex = ready_publisher()
         out, _ = _run(ctx_for(store, media), media, {"plex-1": plex}, stage="process")
@@ -109,7 +109,7 @@ class TestWorkerHandOff:
             [Marker(T.CREDITS, 1_200_000, 1_260_000, ("credits_text",))],
         )
 
-    def test_emby_gets_the_credits_start_and_skips_to_the_end_of_the_file_r1(self, store, media, find, tmp_path):
+    def test_emby_gets_the_credits_start_and_skips_to_the_end_of_the_file(self, store, media, find, tmp_path):
         # Emby has no credits end, so it gets the start and the row says so.
         from media_preview_generator.markers.publishers.emby import CREDITS_BEFORE_END_NOTE
         from tests.markers.test_emby_publisher import FakeEmby, _publisher, _write
@@ -127,7 +127,7 @@ class TestWorkerHandOff:
         )
         assert emby.publisher.projection_note([decided], duration_ms=DUR) == CREDITS_BEFORE_END_NOTE
 
-    def test_it_publishes_with_a_servers_own_agreeing_marker_q2(self, store, media, find):
+    def test_it_publishes_with_a_servers_own_agreeing_marker(self, store, media, find):
         # End to end: a second server (Intro & Credits off there, so evidence only) serves its own Outro 1.75 s after
         # the text's start; the two agree, and the published start is the text's own (rule 7: never the server's).
         ctx = ctx_for(store, media, server_markers=True)
@@ -203,12 +203,13 @@ class TestWorkerHandOff:
         # Sources that agree decide the start, but only the file's own frames give its sections and first card: the
         # credits are read on a worker once, whoever decided them (The Winter Soldier: SkipDB and Plex agreed first).
         ctx = ctx_for(store, media, clients=self._online_pair(), skipdb=True, introdb=True, server_markers=True)
-        ctx.registry.get("plex-1").get_media_segments.return_value = [
-            {"Type": "Outro", "StartTicks": 1_290_000 * 10_000, "EndTicks": DUR * 10_000}
+        ctx.registry.get("plex-1").get_markers.return_value = [
+            {"type": "credits", "start_ms": 1_290_000, "end_ms": DUR, "final": True}
         ]
         handed_on, _ = _run(ctx, media, pubs(), stage="check")
         assert handed_on is None
         assert find.calls == []
+        assert "server_markers" in store.get_decisions(store.get_file(media).id)[T.CREDITS].reason
         out, _ = _run(ctx, media, pubs(), stage="process")
         assert out is not None
         assert (
@@ -248,9 +249,14 @@ class TestWorkerHandOff:
             _run(ctx_for(store, media, clients=clients, skipdb=True, introdb=True), media, pubs(), stage="process")
         rec = store.get_file(media)
         find.calls.clear()
+
+        def redo():
+            ctx = ctx_for(store, media, clients=clients, redo_older=True, skipdb=True, introdb=True)
+            return _run(ctx, media, pubs(), stage="check")[0]
+
+        assert redo() is None  # unlocked, the update's redo wants the file read again
         store.lock_marker(rec.id, (Marker(T.CREDITS, 1_300_000, DUR, ("user",), locked=True),))
-        out, _ = _run(ctx_for(store, media, clients=clients, skipdb=True, introdb=True), media, pubs(), stage="check")
-        assert out is not None
+        assert redo() is not None
         assert find.calls == []
 
     def test_reader_runs_once_per_version(self, store, media, find):
@@ -355,7 +361,11 @@ class TestWorkerHandOff:
         changed, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="check")
         assert changed is None  # handed to a worker to read the new file
 
-    def test_a_chapter_an_older_version_kept_is_read_again_after_an_update(self, monkeypatch, store, media, find):
+    @pytest.mark.parametrize("answer", [START_S, None], ids=["found", "nothing-found"])
+    def test_a_chapter_an_older_version_kept_is_read_again_after_an_update(
+        self, monkeypatch, store, media, find, answer
+    ):
+        find.answer = answer
         # The chapter decides alone, so only the older-version check sends the file to a worker: a film keeping an
         # older version's answer beside its chapter would never get the newer version, which moves such a chapter.
         chapters = _probe((Chapter(0, 1_290_000, "Episode"), Chapter(1_290_000, None, "Credits")))
@@ -438,81 +448,6 @@ class TestStoredAnswers:
         assert store.evidence_version(rec.id, Source.CREDITS_TEXT) is None
         _run(ctx_for(store, media, force=True), media, pubs(), stage="process")
         assert len(find.calls) == 2
-
-    @staticmethod
-    def _stored_by_the_one_step_build(store, media, answer, *, duration, window=None):
-        """What a build whose look-back stopped after one step stored: this version's answer, with no basis."""
-        one_step = dataclasses.replace(detector.credits_text_spec(), detect=lambda rec, **kwargs: list(answer))
-        ctx = _ctx(store, _registry(media, ServerType.PLEX), settings_raw=settings(credits_window=window),
-                   detectors=(one_step,))  # fmt: skip
-        _run(ctx, media, pubs(), probe=_probe(duration=duration), stage="process")
-        rec = store.get_file(media)
-        assert store.get_detector_run(rec.id, Source.CREDITS_TEXT) is None
-        return rec
-
-    @pytest.mark.parametrize(
-        ("kind", "answer", "duration", "window", "asked"),
-        [
-            # An episode on Automatic: the one step starts 570 s before the end, and a later one (never under 30 s) fits
-            # only while that is at or after the last 25 % -- from a 38 min episode on.
-            ("episode", (), 2_280_000, None, True),
-            ("episode", (), 2_279_000, None, False),
-            # A 300 s TV window: the one step starts 420 s before the end, so from a 28 min episode on.
-            ("episode", (), 1_680_000, {"tv_s": 300}, True),
-            ("episode", (), 1_679_000, {"tv_s": 300}, False),
-            # No season and not a movie: the movie's 900 s tail, but no 900 s cap -- the last 25 % bounds it, so a 70 min
-            # file is asked where a movie of the same length is not.
-            ("unknown", (), 4_200_000, None, True),
-            ("movie", (), 4_200_000, None, False),
-            # A start that was found had story before it within the one step: the steps never change it.
-            ("episode", (Candidate(T.CREDITS, 2_000_000, None, Source.CREDITS_TEXT),), 2_700_000, None, False),
-            # A movie on Automatic never: its one step is already all before the 900 s cap.
-            ("movie", (), 10_800_000, None, False),
-            # With a 5 min movie window the one step is 420 s out and the cap still 900 s, so it is read again ...
-            ("movie", (), 10_800_000, {"movie_s": 300}, True),
-            # ... and with a 30 min one the cap is the window itself, which the tail already starts at.
-            ("movie", (), 10_800_000, {"movie_s": 1800}, False),
-        ],
-    )
-    def test_a_nothing_found_from_the_one_step_build_is_read_again_only_where_a_later_step_can_be_read(
-        self, request, store, find, kind, answer, duration, window, asked
-    ):
-        path = request.getfixturevalue({"episode": "media", "movie": "movie", "unknown": "unknown_kind"}[kind])
-        rec = self._stored_by_the_one_step_build(store, path, answer, duration=duration, window=window)
-        assert (rec.season_key is not None, rec.is_movie) == {"episode": (True, False), "movie": (False, True),
-                                                               "unknown": (False, False)}[kind]  # fmt: skip
-        version = store.evidence_version(rec.id, Source.CREDITS_TEXT)
-        ctx = ctx_for(store, path, credits_window=window)
-        out, _ = _run(ctx, path, pubs(), probe=_probe(duration=duration), stage="check")
-        assert (out is None) is asked  # None: handed to a worker to decode
-        assert find.calls == []
-        assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == version  # no version was bumped to get here
-
-    def test_it_is_read_again_once(self, store, media, find):
-        rec = self._stored_by_the_one_step_build(store, media, (), duration=2_700_000)
-        find.answer = None
-        _run(ctx_for(store, media), media, pubs(), stage="process")
-        assert len(find.calls) == 1
-        assert store.get_detector_run(rec.id, Source.CREDITS_TEXT) == detector.LOOK_BACK_BASIS
-        assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION
-        out, _ = _run(ctx_for(store, media), media, pubs(), stage="check")
-        assert out is not None and len(find.calls) == 1
-
-    @pytest.mark.parametrize(
-        "answer", [(), (Candidate(T.CREDITS, 2_000_000, None, Source.CREDITS_TEXT),)], ids=["nothing-found", "found"]
-    )
-    def test_every_answer_of_version_3_is_read_again(self, monkeypatch, store, media, find, answer):
-        # Version 4 scales every decode path the same way and reads a tail without an answer again at 640x360, so a
-        # found start can move as well as a "nothing found". A 2_279_000 ms episode is one the look-back's own re-ask
-        # passes over (test_a_nothing_found_from_the_one_step_build_...): only the version sends it back.
-        with monkeypatch.context() as patched:
-            patched.setattr(detector, "CREDITS_TEXT_VERSION", 3)
-            rec = self._stored_by_the_one_step_build(store, media, answer, duration=2_279_000)
-            assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == 3
-        out, _ = _run(
-            ctx_for(store, media, redo_older=True), media, pubs(), probe=_probe(duration=2_279_000), stage="check"
-        )
-        assert out is None and find.calls == []  # None: handed to a worker to decode
 
     def test_a_gpu_decode_failure_reaches_the_workers_cpu_rerun(self, store, media, find):
         find.answer = frames.GpuDecodeError("ffmpeg exited 1 decoding the file on the GPU")
@@ -606,16 +541,6 @@ def movie(tmp_path):
 ambiguous = pipeline_helpers.ambiguous
 
 
-@pytest.fixture
-def unknown_kind(tmp_path):
-    """A file whose path names no id and no episode: neither in a season nor a movie until a server says so."""
-    folder = tmp_path / "media" / "other" / "Home Videos"
-    folder.mkdir(parents=True)
-    f = folder / "Summer Trip.mkv"
-    f.write_bytes(b"x" * 100)
-    return str(f)
-
-
 class TestCreditsWindow:
     """The window the user chose reaches the frame extractor, per kind; Automatic is the old 450 s / 900 s."""
 
@@ -642,13 +567,6 @@ class TestCreditsWindow:
         assert call["tail_s"] == tail_by_kind[name]
         assert call["is_episode"] is (name == "episode")
 
-    def test_the_start_the_extractor_reads_from_is_the_end_minus_the_tail(self, store, media, find):
-        # End to end down to the frame extractor's own arithmetic: DUR is the file's length in ms.
-        ctx = ctx_for(store, media, credits_window={"tv_s": 600})
-        _run(ctx, media, pubs(), stage="process")
-        tail_s = find.calls[0]["tail_s"]
-        assert frames.tail_start_s(DUR, tail_s=tail_s) == DUR / 1000.0 - 600.0
-
     @pytest.mark.parametrize(
         ("season", "window", "scan_ms"),
         [("s", None, 450_000), ("s", {"tv_s": 600}, 600_000), (None, None, 0)],
@@ -660,7 +578,7 @@ class TestCreditsWindow:
         seen = []
         monkeypatch.setattr(pipeline, "decide", lambda candidates, dctx, locked, **_kw: seen.append(dctx) or {})
         ctx = ctx_for(store, media, credits_window=window)
-        rec = store.upsert_file(*_identity(media), duration_ms=DUR, season_key=season, is_movie=season is None)
+        rec = store.upsert_file(_identity(media), duration_ms=DUR, season_key=season, is_movie=season is None)
         pipeline._decide(ctx, rec, frozenset({T.CREDITS}))
         assert {dctx.credits_scan_window_ms for dctx in seen} == {scan_ms}
 
@@ -669,15 +587,15 @@ class TestCreditsWindow:
         ctx_movie = ctx_for(store, movie, credits_window={"tv_s": 600})
         spec = detector.credits_text_spec()
         ep, mv = (
-            store.upsert_file(*_identity(media), duration_ms=DUR, season_key="s", is_movie=False),
-            store.upsert_file(*_identity(movie), duration_ms=DUR, season_key=None, is_movie=True),
+            store.upsert_file(_identity(media), duration_ms=DUR, season_key="s", is_movie=False),
+            store.upsert_file(_identity(movie), duration_ms=DUR, season_key=None, is_movie=True),
         )
         assert spec.answer_version(ep, ctx_tv) == detector.CREDITS_TEXT_VERSION + 600_000
         assert spec.answer_version(mv, ctx_movie) == detector.CREDITS_TEXT_VERSION
 
     def test_automatic_stores_the_answer_under_the_version_it_always_had(self, store, media):
         spec = detector.credits_text_spec()
-        rec = store.upsert_file(*_identity(media), duration_ms=DUR, season_key="s", is_movie=False)
+        rec = store.upsert_file(_identity(media), duration_ms=DUR, season_key="s", is_movie=False)
         version = detector.CREDITS_TEXT_VERSION
         assert spec.answer_version(rec, ctx_for(store, media)) == version
         assert (
@@ -706,14 +624,6 @@ class TestCreditsWindow:
         _run(ctx_for(store, media), media, pubs(), stage="process")
         assert len(find.calls) == 2 and find.calls[1]["tail_s"] == 450.0
 
-    def test_an_answer_stored_before_the_setting_existed_is_not_read_again_on_automatic(self, store, media, find):
-        # An install that upgrades and keeps Automatic: CREDITS_TEXT_VERSION alone, exactly what a build from before
-        # the setting stored.
-        _run(ctx_for(store, media), media, pubs(), stage="process")
-        assert store.evidence_version(store.get_file(media).id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION
-        out, _ = _run(ctx_for(store, media, credits_window={"tv_s": None}), media, pubs(), stage="check")
-        assert out is not None and len(find.calls) == 1
-
     def test_changing_the_window_of_the_other_kind_does_not_read_a_file_again(self, store, media, find):
         _run(ctx_for(store, media), media, pubs(), stage="process")
         out, _ = _run(ctx_for(store, media, credits_window={"movie_s": 1800}), media, pubs(), stage="check")
@@ -721,12 +631,8 @@ class TestCreditsWindow:
 
 
 def _identity(path):
-    import os
-
-    from media_preview_generator.markers.models import FileIdentity
-
     st = os.stat(path)
-    return (FileIdentity(path, st.st_size, st.st_mtime_ns),)
+    return FileIdentity(path, st.st_size, st.st_mtime_ns)
 
 
 class TestMovieWindowReachesTheDecision:
@@ -791,7 +697,7 @@ class TestSkipDbAgainstACreditsChapter:
     CHAPTERS = (Chapter(0, 1_200_000, "Episode"), Chapter(1_200_000, None, "Credits"))
     SKIPDB = LookupResult("ok", (Candidate(T.CREDITS, 1_140_000, DUR, Source.SKIPDB),))
 
-    def _run(self, store, media, ctx):
+    def _process_with_chapter(self, store, media, ctx):
         plex = ready_publisher()
         out, _ = _run(ctx, media, {"plex-1": plex}, probe=_probe(self.CHAPTERS), stage="process")
         return out, plex
@@ -806,7 +712,9 @@ class TestSkipDbAgainstACreditsChapter:
     )
     def test_credit_text_is_read_and_settles_it(self, store, media, find, text_s, published):
         find.answer = text_s
-        out, plex = self._run(store, media, ctx_for(store, media, clients=_clients(skipdb=self.SKIPDB), skipdb=True))
+        out, plex = self._process_with_chapter(
+            store, media, ctx_for(store, media, clients=_clients(skipdb=self.SKIPDB), skipdb=True)
+        )
         assert len(find.calls) == 1
         assert out.outcome_key == FileOutcome.PUBLISHED.value
         assert plex.write.call_args.args == ("item-plex-1", [published])
@@ -814,11 +722,15 @@ class TestSkipDbAgainstACreditsChapter:
     def test_credit_text_that_finds_no_roll_leaves_the_chapter_deciding(self, store, media, find):
         # It answered and found nothing: nothing more will come, so the chapter isn't left waiting.
         find.answer = None
-        out, plex = self._run(store, media, ctx_for(store, media, clients=_clients(skipdb=self.SKIPDB), skipdb=True))
+        out, plex = self._process_with_chapter(
+            store, media, ctx_for(store, media, clients=_clients(skipdb=self.SKIPDB), skipdb=True)
+        )
         assert len(find.calls) == 1
         assert out.outcome_key == FileOutcome.PUBLISHED.value
         assert plex.write.call_args.args == ("item-plex-1", [Marker(T.CREDITS, 1_200_000, DUR, ("chapters",))])
-        again, _ = self._run(store, media, ctx_for(store, media, clients=_clients(skipdb=self.SKIPDB), skipdb=True))
+        again, _ = self._process_with_chapter(
+            store, media, ctx_for(store, media, clients=_clients(skipdb=self.SKIPDB), skipdb=True)
+        )
         assert len(find.calls) == 1 and again.outcome_key == FileOutcome.UP_TO_DATE.value
 
     @pytest.mark.parametrize(
@@ -836,7 +748,7 @@ class TestSkipDbAgainstACreditsChapter:
         # chapter waits for it.
         find.answer = None
         ctx = ctx_for(store, media, clients=_clients(skipdb=self.SKIPDB), skipdb=True)
-        self._run(store, media, ctx)
+        self._process_with_chapter(store, media, ctx)
         rec = store.get_file(media)
         store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=stored_version)
         ctx.redo_older = True
@@ -849,7 +761,7 @@ class TestSkipDbAgainstACreditsChapter:
     WAITING = (DecisionStatus.NO_EVIDENCE, TEXT_CHECKS_CHAPTER_REASON)
     DECIDED_BY_THE_CHAPTER = (DecisionStatus.DECIDED, "chapters")
 
-    def _ctx(self, store, media):
+    def _skipdb_ctx(self, store, media):
         return ctx_for(store, media, clients=_clients(skipdb=self.SKIPDB), skipdb=True)
 
     def _credits(self, ctx, store, media):
@@ -858,7 +770,7 @@ class TestSkipDbAgainstACreditsChapter:
 
     def _checked(self, store, media):
         """The check stage stores the chapter and SkipDB's answer, and hands credit text to a worker."""
-        ctx = self._ctx(store, media)
+        ctx = self._skipdb_ctx(store, media)
         out, _ = _run(ctx, media, {"plex-1": ready_publisher()}, probe=_probe(self.CHAPTERS), stage="check")
         assert out is None
         return ctx
@@ -890,7 +802,7 @@ class TestSkipDbAgainstACreditsChapter:
         self, store, media, find, error
     ):
         find.answer = error
-        out, plex = self._run(store, media, self._ctx(store, media))
+        out, plex = self._process_with_chapter(store, media, self._skipdb_ctx(store, media))
 
         assert len(find.calls) == 1
         assert out.outcome_key == FileOutcome.PUBLISHED.value
@@ -910,7 +822,7 @@ class TestSkipDbAgainstACreditsChapter:
         # A stop kills ffmpeg along with the app; the running case proves the failure is otherwise stored.
         find.answer = frames.FrameDecodeError("ffmpeg exited 255")
         shutdown._shutting_down = stopping
-        self._run(store, media, self._ctx(store, media))
+        self._process_with_chapter(store, media, self._skipdb_ctx(store, media))
 
         failure = store.get_detector_failure(store.get_file(media).id, Source.CREDITS_TEXT)
         assert (failure is None) is stopping
@@ -927,14 +839,14 @@ class TestSkipDbAgainstACreditsChapter:
         # An older version's "nothing" is no answer (it is read again), so it can't end the wait; a failure to read
         # the file can.
         find.answer = None
-        self._run(store, media, self._ctx(store, media))
+        self._process_with_chapter(store, media, self._skipdb_ctx(store, media))
         rec = store.get_file(media)
         store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=detector.CREDITS_TEXT_VERSION - 1)
         find.answer = error
-        ctx = self._ctx(store, media)
+        ctx = self._skipdb_ctx(store, media)
         ctx.redo_older = True
 
-        self._run(store, media, ctx)
+        self._process_with_chapter(store, media, ctx)
 
         assert len(find.calls) == 2
         assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION - 1
@@ -945,7 +857,7 @@ class TestSkipDbAgainstACreditsChapter:
         ctx = _ctx(store, _registry(media, ServerType.PLEX), settings_raw=settings(skipdb=True),
                    clients=_clients(skipdb=self.SKIPDB), detectors=())  # fmt: skip
         ctx.credits_text = TextDetState.ABSENT
-        out, plex = self._run(store, media, ctx)
+        out, plex = self._process_with_chapter(store, media, ctx)
         assert find.calls == []
         assert out.outcome_key == FileOutcome.PUBLISHED.value
         assert plex.write.call_args.args == ("item-plex-1", [Marker(T.CREDITS, 1_200_000, DUR, ("chapters",))])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from unittest.mock import MagicMock, create_autospec
 
 import pytest
@@ -246,15 +247,21 @@ def test_write_omits_file_size_when_file_cannot_be_statted():
     server.put_bridge_markers.assert_called_once_with("abc", [INTRO], file_size=None)
 
 
-def test_write_accepts_other_providers_segments_next_to_ours():
+@pytest.mark.parametrize("locked", [False, True], ids=["unlocked", "locked"])
+def test_write_accepts_other_providers_segments_next_to_ours(locked):
+    # Core /MediaSegments serves every provider side by side: there is nothing to keep, and a lock overrides nothing.
     server = _server()
     server.put_bridge_markers.return_value = _resp(200, {"stored": 1})
     server.get_media_segments.return_value = _core(
         INTRO, other_provider=[{"type": "Intro", "startTicks": 1, "endTicks": 900_000_000}]
     )
-    ours = _pub(server).write("abc", [INTRO_MARKER], previous=[], duration_ms=1_321_472, canonical_path=MISSING)
-    assert ours == [INTRO_MARKER]
+    publisher = _pub(server)
+    marker = replace(INTRO_MARKER, locked=locked)
+    ours = publisher.write("abc", [marker], previous=[], duration_ms=1_321_472, canonical_path=MISSING)
+    assert ours == [marker]
+    server.put_bridge_markers.assert_called_once_with("abc", [INTRO], file_size=None)
     server.get_media_segments.assert_called_once_with("abc")
+    assert (publisher.last_kept_types, publisher.last_replaced_own_types) == (frozenset(), frozenset())
 
 
 def test_write_replaces_even_when_previous_had_other_types(tmp_path):

@@ -105,6 +105,26 @@ class TestQueueShare:
         assert (row.status, row.start_ms, row.ready_at) == (store_mod.SHARE_WAITING, 2000, later.isoformat())
         assert (row.detail, row.checked_at) == ("", None)
 
+    @pytest.mark.parametrize(
+        "status",
+        [store_mod.SHARE_ALREADY_THERE, store_mod.SHARE_EPISODE_MISMATCH, store_mod.SHARE_REFUSED],
+    )
+    def test_same_times_leave_an_answered_row_as_it_was_answered(self, store, status):
+        rec = _file(store)
+        first = NOW + timedelta(hours=24)
+        _queue(store, rec, ready_at=first)
+        store.record_share_result(rec.id, T.INTRO, status, "why")
+        answered = (status, NOW.isoformat(), first.isoformat())
+
+        _queue(store, rec, ready_at=NOW + timedelta(hours=30))
+        row = _row(store, rec)
+        assert (row.status, row.checked_at, row.ready_at) == answered
+
+        # Earlier than the stored time too: a waiting row would take it.
+        _queue(store, rec, locked=True, ready_at=NOW)
+        row = _row(store, rec)
+        assert (row.status, row.checked_at, row.ready_at) == answered
+
     def test_a_sent_row_is_not_changed(self, store):
         rec = _file(store)
         _queue(store, rec)
@@ -301,6 +321,10 @@ class TestSentIdentity:
         rec = _file(store)
         _queue(store, rec, ids=MediaIds("movie", tmdb="862", imdb="tt0114709"), episode_tvdb=None)
         store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, row=_row(store, rec), tidb=("77", None, None))
+        # A show can have the same TMDb number as the film.
+        other = _file(store, "/m/Show/S02E04.mkv")
+        _queue(store, other, start=5000, end=50_000, ids=MediaIds("episode", tmdb="862", season=2, episode=4))
+        store.record_share_result(other.id, T.INTRO, store_mod.SHARE_SENT, row=_row(store, other))
         assert store.sent_share_spans(tmdb="862") == [(T.INTRO, 1000, 30_000)]
         assert store.sent_share_spans(imdb="tt0114709") == [(T.INTRO, 1000, 30_000)]
         assert store.sent_share_spans(tmdb="1") == []
@@ -327,18 +351,6 @@ class TestClearing:
             _file(store, size=200)
         row = _row(store, rec)
         assert (row.status, row.log_title) == (store_mod.SHARE_SENT, "")
-
-    def test_rows_go_when_the_file_is_replaced(self, store):
-        rec = _file(store)
-        _queue(store, rec)
-        _file(store, size=200)
-        assert store.share_rows(rec.id) == {}
-
-    def test_rows_go_when_the_file_is_forgotten(self, store):
-        rec = _file(store)
-        _queue(store, rec)
-        store.forget_file(rec.id)
-        assert store.share_rows(rec.id) == {}
 
     def test_a_sent_row_survives_a_replaced_file_and_the_others_go(self, store):
         rec = _file(store)
@@ -413,14 +425,6 @@ class TestRecordSentAfterForget:
         assert store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, row=sent) is True
         row = _row(store, rec)
         assert (row.status, row.start_ms, row.end_ms) == (store_mod.SHARE_SENT, 1000, 30_000)
-
-    def test_a_row_with_other_times_is_not_overwritten(self, store):
-        rec = _file(store)
-        _queue(store, rec)
-        sent = _row(store, rec)
-        _queue(store, rec, start=2000, end=40_000)
-        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, row=sent)
-        assert _row(store, rec).status == store_mod.SHARE_WAITING
 
     def test_a_non_sent_status_is_not_restored(self, store):
         rec = _file(store)

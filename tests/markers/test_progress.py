@@ -3,22 +3,15 @@
 from __future__ import annotations
 
 import io
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 from media_preview_generator.markers.progress import StepProgress, read_progress
-
-
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 100.0
-
-    def __call__(self) -> float:
-        return self.now
+from tests.markers.fakes import SettableClock
 
 
 def test_percent_is_clamped_to_the_steps_length():
     callback = MagicMock()
-    step = StepProgress(callback, total_s=60.0, clock=_Clock())
+    step = StepProgress(callback, total_s=60.0, clock=SettableClock(100.0))
     step.update(30.0)
     step.update(90.0)
     step.update(-5.0)
@@ -27,7 +20,7 @@ def test_percent_is_clamped_to_the_steps_length():
 
 
 def test_speed_and_remaining_are_computed_from_the_clock():
-    clock, callback = _Clock(), MagicMock()
+    clock, callback = SettableClock(100.0), MagicMock()
     step = StepProgress(callback, total_s=100.0, clock=clock)
     step.update(10.0)
     assert callback.call_args.args[3:] == (None, None)  # too early for a speed
@@ -39,7 +32,7 @@ def test_speed_and_remaining_are_computed_from_the_clock():
 
 
 def test_speed_comes_from_the_pause_aware_clock_not_ffmpegs():
-    clock, callback = _Clock(), MagicMock()
+    clock, callback = SettableClock(100.0), MagicMock()
     step = StepProgress(callback, total_s=100.0, clock=clock)
     clock.now += 10.0  # the clock leaves paused time out, so only 10 s of running time passed
     step.update(20.0)
@@ -51,7 +44,7 @@ def test_a_failing_callback_is_swallowed_and_logged_once(monkeypatch):
 
     warnings = MagicMock()
     monkeypatch.setattr(progress.logger, "warning", warnings)
-    step = StepProgress(MagicMock(side_effect=RuntimeError("boom")), total_s=10.0, clock=_Clock())
+    step = StepProgress(MagicMock(side_effect=RuntimeError("boom")), total_s=10.0, clock=SettableClock(100.0))
     step.update(1.0)
     step.update(2.0)
     assert warnings.call_count == 1
@@ -65,6 +58,11 @@ def test_maybe_gives_nothing_without_a_callback_or_a_length():
 
 
 def test_read_progress_reports_each_block_and_survives_a_failing_callback():
-    seen = []
-    read_progress(io.BytesIO(b"out_time_us=2000000\nspeed=1.4x\nprogress=continue\n"), lambda s, x: seen.append((s, x)))
-    assert seen == [(2.0, 1.4)]
+    callback = MagicMock(side_effect=RuntimeError("boom"))
+    stream = io.BytesIO(
+        b"out_time_us=2000000\nspeed=1.4x\nprogress=continue\nout_time_us=4000000\nspeed=N/A\nprogress=end\n"
+    )
+
+    read_progress(stream, callback)
+
+    assert callback.call_args_list == [call(2.0, 1.4), call(4.0, None)]
