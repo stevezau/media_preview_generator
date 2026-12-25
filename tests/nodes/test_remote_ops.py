@@ -41,8 +41,13 @@ FFMPEG = "/usr/bin/ffmpeg"
 GPU = ("NVIDIA", "cuda:0")
 
 
+# Where the running test's loopback node makes its task folders: its ``tmp_path``.
+_NODE_TEMP: dict[str, str] = {}
+
+
 @pytest.fixture(autouse=True)
-def _fast(monkeypatch):
+def _fast(monkeypatch, tmp_path):
+    monkeypatch.setitem(_NODE_TEMP, "root", str(tmp_path))
     monkeypatch.setattr(executor, "POLL_INTERVAL_S", 0.0)
     monkeypatch.setattr(ops, "_node_ffmpeg", lambda: FFMPEG)
     yield
@@ -55,7 +60,7 @@ def media(tmp_path):
 
 
 def _node(gpu=None):
-    client = LoopbackClient(gpu)
+    client = LoopbackClient(_NODE_TEMP["root"], gpu)
     registry = identity_registry(client)
     set_registry(registry)
     return client, registry

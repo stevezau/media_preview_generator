@@ -141,9 +141,18 @@ class FakeTaskContext:
 
 class LoopbackClient:
     """A node in this process: runs ``ops.OPS`` on the app's own path when the task starts, answers polls with the
-    finished state. The mapping is checked (it must be the identity the test registry gives for ``/``)."""
+    finished state. The mapping is checked (it must be the identity the test registry gives for ``/``).
 
-    def __init__(self, gpu: tuple[str, str] | None = None, *, map_path: Callable[[str], str] = lambda p: p) -> None:
+    Each task's temp folder is made under ``temp_root``: give it the test's ``tmp_path``, which is cleaned up."""
+
+    def __init__(
+        self,
+        temp_root: str,
+        gpu: tuple[str, str] | None = None,
+        *,
+        map_path: Callable[[str], str] = lambda p: p,
+    ) -> None:
+        self.temp_root = temp_root
         self.gpu = gpu
         self.map_path = map_path
         self.state: dict = {}
@@ -154,7 +163,7 @@ class LoopbackClient:
         from media_preview_generator.nodes.server.ops import OPS
 
         self.specs.append(spec)
-        self.ctx = ctx = FakeTaskContext(tempfile.mkdtemp(prefix="loopback-"), self.gpu)
+        self.ctx = ctx = FakeTaskContext(tempfile.mkdtemp(prefix="loopback-", dir=self.temp_root), self.gpu)
         try:
             result = OPS[spec["op"]](ctx, self.map_path(spec["path"]), spec["params"])
             state = finished(protocol.STATUS_DONE, result=result)
