@@ -1,6 +1,6 @@
 # Media Preview Bridge for Jellyfin
 
-Lets [Media Preview Generator](https://github.com/stevezau/media_preview_generator) register the trickplay tiles it wrote, so the previews appear in the player without Jellyfin running its own FFmpeg pass. It also lets the app push Skip Intro and Skip Credits markers, which Jellyfin serves as media segments. Any tool that writes Jellyfin's trickplay tile format to disk, or knows where an intro starts and ends, can use the API below.
+Lets [Media Preview Generator](https://github.com/stevezau/media_preview_generator) register the trickplay it wrote, so the previews appear in the player without Jellyfin running its own FFmpeg pass. It also lets the app push Skip Intro and Skip Credits markers, which Jellyfin serves as media segments. Any tool that writes Jellyfin's trickplay tile format to disk, or knows where an intro starts and ends, can use the API below.
 
 ## Install
 
@@ -12,7 +12,7 @@ Needs Jellyfin 10.11 or 12.0.
 
 ## Why it exists
 
-Jellyfin registers new trickplay only through the per-library "Extract trickplay images during library scan" setting. If you turn that off because an external tool makes the tiles, Jellyfin doesn't see the tiles on disk and the player can't show them. This plugin gives the tool an HTTP endpoint that registers the tiles with Jellyfin directly.
+Jellyfin registers new trickplay only through the per-library "Extract trickplay images during library scan" setting. If you turn that off because an external tool makes the previews, Jellyfin doesn't see the previews on disk and the player can't show them. This plugin gives the tool an HTTP endpoint that registers them with Jellyfin directly.
 
 Jellyfin's `/MediaSegments` endpoint is read-only, and it serves only segments from a registered segment provider. This plugin stores the markers you push and registers a segment provider named **Media Preview Bridge** that hands them to Jellyfin. The markers show up straight away and survive library scans, metadata refreshes, restarts and the Media Segment Scan task.
 
@@ -22,22 +22,22 @@ Jellyfin's `/MediaSegments` endpoint is read-only, and it serves only segments f
 |---|---|---|
 | `GET /MediaPreviewBridge/Ping` | anonymous | Returns `{plugin, version, ok:true, trickplayRoot, features}`. Use `ok` to detect whether the plugin is installed. `trickplayRoot` is Jellyfin's data-folder trickplay directory relative to the config root (for example `data/trickplay`), for off-media publishing. `features` lists what this build supports (`["trickplay", "markers", "refresh-if-changed"]`). |
 | `GET /MediaPreviewBridge/ResolvePath?path=/media/Show/S01E01.mkv` | admin | Finds the item whose file is at `path` (as Jellyfin sees it, matched exactly) with one indexed lookup, so file names with brackets or tags like `HDR` resolve where Jellyfin's title search fails. On Jellyfin 12 it also finds a merged alternate version's file. Returns `{itemId, name, type}`; 400 if `path` is missing, 404 if no item has that path. |
-| `POST /MediaPreviewBridge/Trickplay/{itemId}?width=320&intervalMs=10000&saveWithMedia=true` | admin | Looks in the trickplay folder Jellyfin expects for this item (asked from Jellyfin itself), counts the thumbnails and registers the trickplay row with Jellyfin. `intervalMs` is the time between two thumbnails. The count uses it together with the item's length. Returns 204 on success, 404 if the item or tile folder isn't found. |
-| `POST /MediaPreviewBridge/RefreshIfChanged/{itemId}` | admin | If the item's file changed since Jellyfin last read it, refreshes the item and answers when the refresh is done. Jellyfin deletes an item's trickplay on its first refresh after the file changes, so call this before writing new tiles for the file. Returns `{refreshed}`; 404 if the item doesn't exist. |
+| `POST /MediaPreviewBridge/Trickplay/{itemId}?width=320&intervalMs=10000&saveWithMedia=true` | admin | Looks in the trickplay folder Jellyfin expects for this item (asked from Jellyfin itself), counts the thumbnails and registers the trickplay row with Jellyfin. `intervalMs` is the time between two thumbnails. The count uses it together with the item's length. Returns 204 on success, 404 if the item or trickplay folder isn't found. |
+| `POST /MediaPreviewBridge/RefreshIfChanged/{itemId}` | admin | If the item's file changed since Jellyfin last read it, refreshes the item and answers when the refresh is done. Jellyfin deletes an item's trickplay on its first refresh after the file changes, so call this before writing new trickplay for the file. Returns `{refreshed}`; 404 if the item doesn't exist. |
 | `GET /MediaPreviewBridge/Markers/{itemId}` | admin | The markers stored for the item: `{itemId, fileSize, stale, segments: [{type, startTicks, endTicks}]}`. `fileSize` is left out when none was stored. `stale` is `true` when the stored `fileSize` differs from the file on disk, and those markers aren't served. 404 if the item doesn't exist. |
 | `POST /MediaPreviewBridge/Markers/{itemId}` | admin | Replaces the item's markers and publishes them straight away. Body `{segments, fileSize?}`. Returns `{itemId, stored}`. Answers 400 for missing `segments`, more than 64 segments, an unsupported type, `endTicks <= startTicks`, a negative start, `fileSize <= 0` or a non-video item, and 404 if the item doesn't exist. |
 | `DELETE /MediaPreviewBridge/Markers/{itemId}` | admin | Removes the item's markers (only the ones this plugin published). Returns 204; 404 if the item doesn't exist. |
 
 ### `saveWithMedia` (default `true`)
 
-Selects which layout the plugin reads. It must match where the caller wrote the tiles and the library's `SaveTrickplayWithMedia` option.
+Selects which layout the plugin reads. It must match where the caller wrote the previews and the library's `SaveTrickplayWithMedia` option.
 
-- `true` puts the tiles next to the media file:
+- `true` puts the previews next to the media file:
   ```
   <media_dir>/<basename>.trickplay/<width> - <tileW>x<tileH>/<n>.jpg
   # e.g. /data/movies/Inception (2010)/Inception (2010).trickplay/320 - 10x10/0.jpg
   ```
-- `false` puts the tiles in Jellyfin's data folder, which keeps the media drive clean:
+- `false` puts the previews in Jellyfin's data folder, which keeps the media drive clean:
   ```
   <config>/data/trickplay/<id[..2]>/<id>/<width> - <tileW>x<tileH>/<n>.jpg
   # <id> = the item GUID in dashed lowercase form

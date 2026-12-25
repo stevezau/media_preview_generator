@@ -1575,7 +1575,7 @@ class JellyfinServer(EmbyishHealthClient):
                 why.append(
                     "Plugin required because this server stores trickplay off the media "
                     "drive (in Jellyfin's data folder). Only the Media Preview Bridge "
-                    "plugin can register those tiles with the correct thumbnail count: "
+                    "plugin can register those previews with the correct thumbnail count: "
                     "without it, scrubbing previews will not render. Install the plugin, "
                     "or turn off 'Store trickplay off the media drive' for this server."
                 )
