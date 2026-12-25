@@ -722,7 +722,9 @@ def _editor_server_row(
         m.type is MarkerType.CREDITS for m in saved
     )
     if server_type is ServerType.EMBY and took_credits:
-        native = registry is not None and native_credits_supported(registry.get(row["server_id"]))
+        # None when there's no registry or no client could be built for this server: what it keeps isn't known.
+        server = registry.get(row["server_id"]) if registry is not None else None
+        native = server is not None and native_credits_supported(server)
         # On legacy Emby an edited credits END is accepted but published start-only, and any Emby shows one credits span,
         # so the editor says what Emby will do with it. `can_show` is type-level and can't carry this.
         note = credits_note(saved, duration_ms, native=native)
