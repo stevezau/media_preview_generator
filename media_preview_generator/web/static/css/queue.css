@@ -161,7 +161,7 @@
 .dashboard-layout .job-expanded-content { max-width: none; padding: 16px 18px 14px 64px; font-size: 13px; }
 .dashboard-layout .queue-detail-grid { display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: flex-start; }
 @media (min-width: 1101px) {
-    .dashboard-layout .queue-detail-summary > .queue-results { flex: 1 1 min(300px, 100%); max-width: 300px; }
+    .dashboard-layout .queue-detail-summary > .queue-results { max-width: 300px; }
 }
 .dashboard-layout .queue-detail-summary { display: contents; }
 .dashboard-layout .queue-detail-summary > .job-detail-error, .dashboard-layout .queue-detail-summary > .job-current-activity { flex: 1 1 100%; }

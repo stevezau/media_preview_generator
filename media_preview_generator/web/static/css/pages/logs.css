@@ -16,7 +16,6 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 .log-heading { margin-bottom: 0; flex-shrink: 0; }
 .log-heading .page-title { font-weight: 600; }
 .log-heading .page-subtitle { color: var(--muted); font-size: 14px; max-width: 70ch; }
-.log-crumb { margin-bottom: 4px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
 
 /* Toolbar follows the theme; only the log body below is forced dark. */
 .log-toolbar { flex-shrink: 0; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 12px; border-radius: var(--radius-card); }
@@ -163,6 +162,5 @@ html[data-bs-theme="light"] #logContainer { --log-bg: #1e293b; --log-text: #cbd5
     .log-search input { height: 44px; padding-right: 100px; }
     .log-ibtn, .log-nav-btn { width: 44px; height: 44px; }
     .log-fbtn, .log-seg button { min-height: 44px; }
-    .log-seg button { height: 38px; }
     .log-search-inline button { height: 40px; min-width: 40px; }
 }

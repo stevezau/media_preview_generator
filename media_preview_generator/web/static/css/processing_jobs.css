@@ -11,10 +11,7 @@
 #editServerModal .processing-feature p { max-width: 75ch; }
 #editServerModal .nav-link,
 #editServerModal .modal-footer .btn,
-#editTestConnectionBtn,
-#serverList .card-footer .btn { min-height: 44px; }
-#serverList .card-footer { gap: .5rem !important; }
-#serverList .card-footer > div { gap: .5rem !important; }
+#editTestConnectionBtn { min-height: 44px; }
 #editServerModal .markers-opt { gap: 1rem; }
 #editServerModal .processing-feature,
 #editServerModal #markersAgentState { overflow-wrap: anywhere; }

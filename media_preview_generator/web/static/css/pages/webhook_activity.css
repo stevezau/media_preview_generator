@@ -1,6 +1,5 @@
 /* Webhook activity page. Tokens live in style.css; the pill, segmented tab and icon-button primitives are redefined
  * here because the shared ones are scoped to the dashboard layout. */
-.wh-crumb { margin-bottom: 4px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
 .wh-page .page-header .page-title { font-weight: 600; }
 .wh-page .page-header .page-subtitle { color: var(--muted); font-size: 14px; max-width: 70ch; }
 

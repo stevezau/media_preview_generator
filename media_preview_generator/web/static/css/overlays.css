@@ -28,7 +28,6 @@ html[data-bs-theme="light"] { --ov-panel: #fbfcfd; }
 .ov-sum b { color: var(--bs-body-color); }
 .ov-task { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 7px; background: var(--tk-soft); color: var(--tk); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .ov-sp { flex: 1; }
-.ov-row { display: flex; align-items: center; gap: 8px; }
 
 /* ---- sections, fields ---- */
 .ov-sec { display: grid; gap: 12px; }
@@ -385,7 +384,6 @@ body.modal-open .toast-container { top: calc(var(--navbar-h) + 8px); bottom: aut
     .offcanvas-foot .nav-link { justify-content: center; min-height: 44px; border: 1px solid var(--line); }
     .offcanvas-foot form > #navLogoutBtn { width: 100%; }
 }
-.ov-modal .info-icon-more::after { display: none; }
 .notification-bell-wrapper .dropdown-menu.notification-dropdown strong.notification-title { text-transform: none; letter-spacing: 0; font-size: 14px; font-weight: 600; color: var(--bs-body-color); }
 @media (max-width: 639.98px) {
     #logsModal .modal-footer .ov-sp { display: none; }

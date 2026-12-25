@@ -38,7 +38,6 @@
 .sm-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
 .sm-fld { display: grid; gap: 6px; align-content: start; min-width: 0; }
 .sm-lab { display: flex; align-items: center; gap: 4px; margin: 0; font-size: 13px; font-weight: 600; color: var(--sm-text); }
-.sm-strong { color: var(--sm-text); }
 .sm-hint { font-size: 12.5px; line-height: 1.4; color: var(--muted); min-width: 0; }
 .sm-hint code, .sm-lead code { padding: 1px 5px; border-radius: 4px; background: var(--inset); color: var(--sm-text); font-size: 12px; }
 .sm-hint a, .sm-lead a, .sm-ex a { text-decoration: underline; text-underline-offset: 2px; }

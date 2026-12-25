@@ -270,14 +270,12 @@ html[data-bs-theme="light"] .card-header > .bi {
  * Alerts get the same treatment so info / success banners feel
  * informative rather than urgent.
  * ────────────────────────────────────────────────────────────────────── */
-html[data-bs-theme="light"] .badge.bg-primary,
-html[data-bs-theme="light"] .alert-primary {
+html[data-bs-theme="light"] .badge.bg-primary {
     background-color: var(--bs-primary-bg-subtle) !important;
     color: var(--bs-primary-text-emphasis) !important;
     border-color: transparent;
 }
-html[data-bs-theme="light"] .badge.bg-secondary,
-html[data-bs-theme="light"] .alert-secondary {
+html[data-bs-theme="light"] .badge.bg-secondary {
     background-color: var(--bs-secondary-bg-subtle) !important;
     color: var(--bs-secondary-text-emphasis) !important;
     border-color: transparent;
