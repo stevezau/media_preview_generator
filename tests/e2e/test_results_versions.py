@@ -9,13 +9,10 @@ from __future__ import annotations
 import json
 
 import pytest
-import requests
 from playwright.sync_api import Page, expect
 
+from ._backend import api
 from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_worker_groups
-
-_AUTH_HEADERS = {"X-Auth-Token": "e2e-test-token"}
-_API_TIMEOUT = 60
 
 _INTRO_LINE = "12 files were read by an earlier version of Intro & Credits."
 _PREVIEWS_LINE = "Previews made before 7 Dec 2026 use an earlier version."
@@ -292,6 +289,6 @@ def test_real_backend_redo_starts_a_job_and_card_goes_away(shared_backend_page: 
     entry.get_by_role("button", name="Redo them").click()
 
     expect(entry).to_have_count(0, timeout=10000)
-    jobs = requests.get(f"{app_url}/api/jobs", headers=_AUTH_HEADERS, timeout=_API_TIMEOUT).json()["jobs"]
+    jobs = api("GET", app_url, "/api/jobs").json()["jobs"]
     redo_jobs = [j for j in jobs if (j.get("config") or {}).get("results_versions_redo") == "previews"]
     assert len(redo_jobs) == 1, json.dumps(jobs)[:500]

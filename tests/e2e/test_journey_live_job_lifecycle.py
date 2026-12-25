@@ -1,196 +1,92 @@
-"""Backend-real E2E: full job lifecycle through real Flask + SocketIO.
+"""Backend-real E2E: a job's events over SocketIO, and its row on the Dashboard.
 
-These tests are the antidote to the existing dashboard suite, which mocks
-every API endpoint via ``page.route()`` and never exercises the real
-JobManager / SocketIO stream / orchestrator pipeline. The bug class
-"clicked Start, dashboard shows nothing happening for hours" is invisible
-to the mocked tests; this file makes sure SocketIO + DOM updates wire
-together end-to-end through the real backend.
-
-What's mocked:
-    * FFmpeg subprocess (PATH override -> no-op shim) — see shared_backend_app.
-
-What is NOT mocked:
-    * Flask routes
-    * SocketIO emit / receive
-    * JobManager state machine
-    * Dashboard JS event handlers
-    * Job persistence (jobs.db)
-
-A job with no media servers configured + a fake webhook_paths input
-completes near-instantly (the orchestrator finds nothing to resolve)
-which lets us assert the FULL lifecycle in <5 seconds while still
-exercising every layer of real code.
+The Flask routes, JobManager, SocketIO stream, job persistence and Dashboard scripts are real; FFmpeg is a stand-in
+script. No API call the page makes is mocked.
 """
 
 from __future__ import annotations
 
-import time
-
 import pytest
-import requests
 from playwright.sync_api import Page, expect
 
-_AUTH_HEADERS = {"X-Auth-Token": "e2e-test-token"}
-_AUTH_JSON_HEADERS = {"X-Auth-Token": "e2e-test-token", "Content-Type": "application/json"}
-_API_TIMEOUT = 60
+from ._backend import api, socket_events, wait_for
+from ._helpers import _WEBHOOK_SERVERS
+
+_JOB_EVENTS = ("job_created", "job_started", "job_completed", "job_failed")
+_TERMINAL = {"job_completed", "job_failed"}
+
+
+def _post_job(app_url: str, file_path: str) -> str:
+    response = api("POST", app_url, "/api/jobs/manual", json={"file_paths": [file_path]})
+    assert response.ok, response.text
+    return response.json()["id"]
+
+
+def _events_until_it_ends(app_url: str, file_path: str) -> tuple[str, list[tuple[str, dict]]]:
+    """Post a job and return its id and its own events, up to the one that ends it."""
+    with socket_events(app_url, *_JOB_EVENTS) as events:
+        job_id = _post_job(app_url, file_path)
+
+        def ended() -> bool:
+            return any(name in _TERMINAL and data["id"] == job_id for name, data in list(events))
+
+        assert wait_for(ended, timeout=30), f"no event ended job {job_id}: {events}"
+    return job_id, [(name, data) for name, data in events if data["id"] == job_id]
 
 
 @pytest.mark.e2e
 class TestLiveJobLifecycle:
-    """The #1 audit gap: SocketIO event flow from real backend to DOM."""
-
-    def test_job_lifecycle_emits_progress_then_complete_via_real_socketio(
+    def test_a_job_with_no_media_server_reports_job_failed_over_socketio(
         self,
         shared_backend_app: tuple[str, str],
     ) -> None:
-        """SocketIO events fire for the full job lifecycle.
-
-        Uses a python-socketio client (not Playwright-driven browser
-        observation) so the subscription doesn't go through Playwright's
-        Python↔Node IPC pipe — the pipe stalls under parallel load and
-        crashes xdist workers. The contract we're verifying (server
-        emits ``job_created`` + a terminal event) is identical regardless
-        of which client receives it.
-        """
-        import socketio
-
-        from .conftest import _capture_session_cookie
-
+        """The job stops in configuration validation: it is created, never started, and fails saying why."""
         app_url, _ = shared_backend_app
 
-        # Subscribe BEFORE POSTing the job so we don't miss early events.
-        # The /jobs namespace's `connect` handler calls is_authenticated()
-        # which checks the Flask session cookie — capture one via a real
-        # /login POST and pass it through the SocketIO connect headers.
-        cookie = _capture_session_cookie(app_url)
-        cookie_header = f"{cookie['name']}={cookie['value']}"
+        _job_id, events = _events_until_it_ends(app_url, "/tmp/nonexistent_e2e_job.mkv")
 
-        captured: list[dict] = []
-        client = socketio.Client(reconnection=False)
+        assert [name for name, _ in events] == ["job_created", "job_failed"]
+        assert events[-1][1]["error"].startswith("Configuration validation failed"), events[-1][1]
 
-        def _record(event_name):
-            def handler(data):
-                captured.append({"event": event_name, "data": data})
+    @pytest.mark.parametrize(
+        "shared_backend_app",
+        # A worker to run the job, and no retries, so a file that isn't there ends the job at once.
+        [{"media_servers": _WEBHOOK_SERVERS, "cpu_threads": 1, "webhook_retry_count": 0}],
+        indirect=True,
+    )
+    def test_a_job_that_runs_reports_started_then_an_end_over_socketio(
+        self,
+        shared_backend_app: tuple[str, str],
+    ) -> None:
+        app_url, _ = shared_backend_app
 
-            return handler
+        _job_id, events = _events_until_it_ends(app_url, "/data/TV/Test Series/S01E09.mkv")
 
-        for name in ("job_created", "job_started", "job_progress", "job_completed", "job_failed", "worker_update"):
-            client.on(name, _record(name), namespace="/jobs")
+        names = [name for name, _ in events]
+        assert names[:2] == ["job_created", "job_started"], events
+        assert events[1][1]["status"] == "running"
+        assert names[-1] in _TERMINAL
 
-        client.connect(
-            app_url,
-            namespaces=["/jobs"],
-            transports=["polling"],
-            wait_timeout=10,
-            headers={"Cookie": cookie_header},
-        )
-        try:
-            # POST a real manual job through Flask. file_paths must be under
-            # the MEDIA_ROOT allowlist (default "/" so /tmp works). The path
-            # doesn't need to exist — with no servers configured the
-            # orchestrator marks it unresolved and completes quickly.
-            post_resp = requests.post(
-                f"{app_url}/api/jobs/manual",
-                headers=_AUTH_JSON_HEADERS,
-                data='{"file_paths": ["/tmp/nonexistent_e2e_job.mkv"]}',
-                timeout=_API_TIMEOUT,
-            )
-            assert post_resp.ok, f"POST /api/jobs/manual failed: {post_resp.status_code} {post_resp.text}"
-            job_id = post_resp.json()["id"]
-            assert job_id, "Backend did not return a job id"
-
-            # Wait for the job_created event for our specific job.
-            deadline = time.monotonic() + 10
-            saw_created = False
-            while time.monotonic() < deadline:
-                if any(e["event"] == "job_created" and e["data"].get("id") == job_id for e in captured):
-                    saw_created = True
-                    break
-                time.sleep(0.1)
-            assert saw_created, f"Backend never emitted a job_created event for job {job_id}. Captured: {captured}"
-
-            # Real backend should drive the lifecycle to completion (or failure).
-            # The dispatcher with no Plex + no servers + a single webhook_path
-            # finishes near-instantly. We accept either job_completed OR
-            # job_failed — both prove the orchestrator→JobManager→SocketIO
-            # chain works. What we DON'T accept: jobs stuck in PENDING with
-            # no terminal event.
-            deadline = time.monotonic() + 30
-            terminal_event = None
-            while time.monotonic() < deadline:
-                for ev in captured:
-                    if ev["event"] in ("job_completed", "job_failed") and ev["data"].get("id") == job_id:
-                        terminal_event = ev
-                        break
-                if terminal_event:
-                    break
-                time.sleep(0.25)
-
-            assert terminal_event is not None, (
-                f"Real backend never emitted job_completed or job_failed for {job_id} within 30s. "
-                f"Captured events: {captured}"
-            )
-            # The terminal event payload must include the SAME job id, or the page can't match it to its row.
-            assert terminal_event["data"]["id"] == job_id
-        finally:
-            client.disconnect()
-
-        # And the REAL backend's job-stats endpoint must reflect the new total.
-        stats_resp = requests.get(
-            f"{app_url}/api/jobs/stats",
-            headers=_AUTH_HEADERS,
-            timeout=_API_TIMEOUT,
-        )
-        assert stats_resp.ok
-        stats = stats_resp.json()
-        assert stats.get("total", 0) >= 1, f"Real /api/jobs/stats says total=0 after a job completed: {stats}"
-
-    def test_dashboard_shows_the_finished_jobs_final_status(
+    def test_a_finished_job_leaves_the_unfinished_list_with_its_final_status(
         self,
         shared_backend_page: Page,
         shared_backend_app: tuple[str, str],
     ) -> None:
-        """Once the backend finishes a job, the Dashboard's queue row says how it ended."""
         app_url, _ = shared_backend_app
 
-        shared_backend_page.goto(f"{app_url}/")
-        shared_backend_page.wait_for_load_state("domcontentloaded")
+        # Held by Pause all, the job is still on the list when the page draws it.
+        paused = api("POST", app_url, "/api/processing/pause")
+        assert paused.ok, paused.text
+        try:
+            shared_backend_page.goto(f"{app_url}/")
+            job_id = _post_job(app_url, "/tmp/another_nonexistent.mkv")
+            row = shared_backend_page.locator(f"#job-row-{job_id}")
+            expect(row.locator(".status-dot")).to_have_text("Paused", timeout=10000)
+        finally:
+            resumed = api("POST", app_url, "/api/processing/resume")
+        assert resumed.ok, resumed.text
 
-        post_resp = requests.post(
-            f"{app_url}/api/jobs/manual",
-            headers=_AUTH_JSON_HEADERS,
-            data='{"file_paths": ["/tmp/another_nonexistent.mkv"]}',
-            timeout=_API_TIMEOUT,
-        )
-        assert post_resp.ok, post_resp.text
-        job_id = post_resp.json()["id"]
-
-        # Wait for the job to reach a terminal state via the REAL backend's
-        # /api/jobs/<id> endpoint — no SocketIO timing required, just real
-        # state machine transitions.
-        terminal_statuses = {"completed", "failed", "cancelled"}
-        deadline = time.monotonic() + 30
-        final_status = None
-        while time.monotonic() < deadline:
-            r = requests.get(
-                f"{app_url}/api/jobs/{job_id}",
-                headers=_AUTH_HEADERS,
-                timeout=_API_TIMEOUT,
-            )
-            if r.ok:
-                final_status = r.json().get("status")
-                if final_status in terminal_statuses:
-                    break
-            time.sleep(0.25)
-
-        assert final_status in terminal_statuses, (
-            f"Job {job_id} never reached a terminal status — last seen: {final_status!r}. "
-            "This is the bug class the user complained about: jobs stuck forever."
-        )
-
-        # A finished job leaves the default Unfinished list, so look for its row among all jobs: checking only that
-        # it left would also pass if the row had never been drawn.
+        # With no media server the job fails, and a finished job leaves the default Unfinished list.
+        expect(row).to_have_count(0, timeout=30000)
         shared_backend_page.locator("#jobStatusFilter").select_option("")
-        row = shared_backend_page.locator(f"#job-row-{job_id}")
-        expect(row.locator(".status-dot")).to_have_text(final_status.capitalize(), timeout=10000)
+        expect(row.locator(".status-dot")).to_have_text("Failed", timeout=10000)

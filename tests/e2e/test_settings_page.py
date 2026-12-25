@@ -122,9 +122,7 @@ class TestSettingsAuth:
             accept_app_confirm(authed_page)
         req_info.value  # noqa: B018 — waiting for the response, not the request, means the mock has recorded the body
         assert captured, "POST /api/token/set never fired"
-        # Pin the payload: the token field must equal the typed value.
-        # A regression that always sent an empty/wrong token would have
-        # silently passed the call-count check (audit P2 finding).
+        # The payload, not just the call: an empty or wrong token would still be one POST.
         assert captured[0].get("token") == "brand-new-tok-1", (
             f"POST /api/token/set body must carry the typed token; got {captured[0]!r}"
         )

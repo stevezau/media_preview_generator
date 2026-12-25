@@ -1,20 +1,7 @@
-"""Jellyfin happy-path wizard flow through all 5 steps.
+"""The setup wizard for Jellyfin, end to end: add the server with Quick Connect, then steps 3, 4 and 5.
 
-The audit identified this gap explicitly: existing wizard tests cover
-Plex (test_wizard_full_flows.py::TestPlexHappyPath) and Emby
-(test_wizard_full_flows.py::TestEmbyHappyPath) but **NO Jellyfin** full
-walk through every step. The Quick-Connect inline test only verifies
-the step-1 to step-4 jump, not the full step-5 token + complete flow.
-
-Pattern follows TestEmbyHappyPath (Jellyfin also skips steps 2+3 because
-those are Plex-specific) — but uses the Quick Connect device-code flow
-so the full Jellyfin authentication ceremony is exercised.
-
-Mirrors the existing wizard pattern: vendor APIs are mocked client-side
-because the wizard subprocess otherwise has no connectivity to a real
-Jellyfin. The signal is "the wizard JS sequences the steps + emits the
-right events to the real Flask backend." Full real-backend wizard
-coverage would require a live Jellyfin and is out of scope.
+Step 2 (library choice) is for Plex only. The media server is mocked in the browser, since the wizard app has no
+Jellyfin to reach.
 """
 
 from __future__ import annotations
@@ -40,7 +27,7 @@ from ._mocks import (
 
 @pytest.mark.e2e
 class TestJellyfinFullWizard:
-    def test_jellyfin_quick_connect_full_5_step_flow(self, wizard_page: Page, app_url_wizard: str) -> None:
+    def test_jellyfin_quick_connect_walk_to_finish(self, wizard_page: Page, app_url_wizard: str) -> None:
         # Mock every endpoint the Jellyfin wizard touches.
         capture_settings_save(wizard_page)
         mock_setup_status(wizard_page, complete=False)

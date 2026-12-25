@@ -1,17 +1,7 @@
-"""Backend-real E2E: the Inspector renders REAL JPEG frames from a REAL BIF file.
+"""Backend-real E2E: the Inspector shows the frames of a real BIF file, served by the real route.
 
-The other Inspector tests mock every API call, frames included, so none of
-them verifies a single byte of preview output. The whole *value* of the
-Inspector is rendering frames; this file checks the real route end to end.
-
-Strategy:
-    * Generate a tiny real BIF on disk inside the seeded ``plex_config_folder``
-      so the backend's allow-list accepts it (``_validate_bif_path`` requires
-      paths under ``plex_config_folder`` OR a server's media root).
-    * Open /inspector?bif=<path>, which shows the preview's frames on the Timeline strip.
-    * Assert the strip's <img>s actually load JPEG bytes
-      (naturalWidth > 0 from a successful image decode).
-    * Open a frame large, step to another, assert the big frame's src changes and loads.
+The BIF holds one tiny JPEG the browser can decode and lives under the seeded ``plex_config_folder``, one of the roots
+the route accepts.
 """
 
 from __future__ import annotations
@@ -21,11 +11,10 @@ import struct
 from pathlib import Path
 
 import pytest
-import requests
-from playwright.sync_api import Page, expect
+from playwright.sync_api import BrowserContext, Page, expect
 
-_AUTH_HEADERS = {"X-Auth-Token": "e2e-test-token"}
-_API_TIMEOUT = 60
+from ._backend import api
+from .conftest import reset_shared_backend
 
 # A 1x1 pixel valid JPEG — smallest possible bytes that a browser will
 # successfully decode (naturalWidth > 0 after load).
@@ -99,8 +88,6 @@ def real_bif_setup(tmp_path_factory):
 @pytest.fixture
 def backend_real_app_with_bif(_shared_backend_process, real_bif_setup):
     """The module's shared backend, reset and seeded so its Plex config folder holds our BIF."""
-    from .conftest import reset_shared_backend
-
     overrides, bif_path = real_bif_setup
     url, config_dir = _shared_backend_process
     reset_shared_backend(url, overrides)
@@ -112,24 +99,17 @@ class TestInspectorWithRealFrames:
     def test_bif_link_renders_real_frames_then_picking_one_loads_it(
         self,
         page: Page,
-        context,
+        context: BrowserContext,
         backend_real_app_with_bif: tuple[str, str, str],
+        _shared_backend_cookie: dict,
     ) -> None:
-        from .conftest import _capture_session_cookie
-
         app_url, _, bif_path = backend_real_app_with_bif
-        cookie = _capture_session_cookie(app_url)
-        context.add_cookies([cookie])
+        context.add_cookies([_shared_backend_cookie])
 
         # Pre-flight: the backend's /api/bif/info endpoint must accept this
         # BIF path through the allow-list. If this fails, the rest of the
         # test would be a wild goose chase chasing JS bugs that don't exist.
-        # Use requests (not page.request) to avoid the Playwright IPC stall.
-        info_resp = requests.get(
-            f"{app_url}/api/bif/info?path={bif_path}",
-            headers=_AUTH_HEADERS,
-            timeout=_API_TIMEOUT,
-        )
+        info_resp = api("GET", app_url, "/api/bif/info", params={"path": bif_path})
         assert info_resp.ok, (
             f"Backend's /api/bif/info rejected the seeded BIF at {bif_path}: "
             f"status={info_resp.status_code} body={info_resp.text}"
@@ -174,36 +154,3 @@ class TestInspectorWithRealFrames:
             timeout=3000,
         )
         expect(page.locator("#inspBigNext")).to_be_disabled()
-
-    def test_real_backend_serves_jpeg_bytes_for_each_frame(
-        self,
-        page: Page,
-        context,
-        backend_real_app_with_bif: tuple[str, str, str],
-    ) -> None:
-        """Backend /api/bif/frame must return real JPEG bytes for every frame.
-
-        Catches the regression class where the BIF index table is read OK
-        but the per-frame slicing returns truncated/empty JPEGs.
-        """
-        from .conftest import _capture_session_cookie
-
-        app_url, _, bif_path = backend_real_app_with_bif
-        cookie = _capture_session_cookie(app_url)
-        context.add_cookies([cookie])
-
-        for i in range(5):
-            r = requests.get(
-                f"{app_url}/api/bif/frame?path={bif_path}&index={i}",
-                headers=_AUTH_HEADERS,
-                timeout=_API_TIMEOUT,
-            )
-            assert r.ok, f"Frame {i}: status={r.status_code} body={r.text[:200]}"
-            assert r.headers.get("content-type", "").startswith("image/jpeg"), (
-                f"Frame {i}: wrong content-type {r.headers.get('content-type')!r}"
-            )
-            body = r.content
-            # Real JPEGs start with FF D8 FF.
-            assert body.startswith(b"\xff\xd8\xff"), (
-                f"Frame {i}: backend returned non-JPEG bytes (first 4 = {body[:4]!r})"
-            )

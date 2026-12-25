@@ -1,33 +1,20 @@
-"""Backend-real E2E: boot the app against an older settings.json schema.
+"""Backend-real E2E: the app boots on an older settings.json and migrates it, the path an image upgrade takes.
 
-Audit gap #9: ``upgrade.py`` has unit tests, but no e2e test boots the
-real Flask subprocess with a known-old settings file and asserts:
-
-* Boot succeeds (no crash, schema migration runs cleanly)
-* Migrated keys are present with the expected shape
-* Old/legacy keys that v7 promotes are reflected in the new structure
-
-Bug class caught: migration silently dropping fields, infinite migration
-loop, "settings corrupted" lockout when an existing user upgrades the
-container image. This is the upgrade path users actually walk.
-
-We seed a v7-era settings.json (the schema before frame_reuse was added)
-with the legacy plex_* flat keys that v7 promotes into media_servers, and
-assert v8/v9/v10/v11 all run without dropping data.
+Settings are seeded before the app starts, in the v6 or v7 shape with flat ``plex_*`` keys, or in the current one.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import urllib.request
 from contextlib import AbstractContextManager
 from pathlib import Path
 
 import pytest
 
 from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
-from tests.e2e.conftest import _build_fake_ffmpeg_path, _capture_session_cookie, e2e_app
+from tests.e2e._backend import api
+from tests.e2e.conftest import _build_fake_ffmpeg_path, e2e_app
 
 
 def _write_legacy_settings(config_dir: Path, schema_version: int) -> None:
@@ -76,14 +63,10 @@ def _app_for_migration(config_dir: Path) -> AbstractContextManager[str]:
 
 
 def _get_servers(app_url: str) -> dict:
-    """GET /api/servers with a real signed-in session; proves the booted app serves requests."""
-    cookie = _capture_session_cookie(app_url)
-    req = urllib.request.Request(
-        f"{app_url}/api/servers",
-        headers={"Cookie": f"{cookie['name']}={cookie['value']}", "X-Auth-Token": "e2e-test-token"},
-    )
-    with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310 (test-only localhost)
-        return json.loads(resp.read().decode())
+    """GET /api/servers, which proves the booted app serves requests."""
+    response = api("GET", app_url, "/api/servers")
+    assert response.ok, response.text
+    return response.json()
 
 
 @pytest.mark.e2e

@@ -587,6 +587,12 @@ class TestNotificationsToastsAndInfo:
                 "button", name="Dismiss permanently"
             )
         ).to_have_count(0)
+        # A session-only card still offers Dismiss.
+        expect(
+            page.locator('.notification-entry[data-notification-id="mnt"]').get_by_role(
+                "button", name="Dismiss", exact=True
+            )
+        ).to_be_visible()
         expect(page.locator("#notificationResetBtn")).to_have_text("Restore dismissed")
 
     def test_toasts_stack_up_to_three_and_errors_stay_until_closed(self, overlay_page) -> None:

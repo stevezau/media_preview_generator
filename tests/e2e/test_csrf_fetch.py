@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from ._backend import TOKEN
 from .app_harness import get_free_port
 
 # ``fetch`` with no X-CSRFToken header, the way a call site that forgot it would send it.
@@ -85,7 +86,7 @@ class TestLoginFormWithCsrf:
     def test_an_expired_sign_in_page_says_so(self, page: Page, app_url: str) -> None:
         page.goto(f"{app_url}/login")
         page.context.clear_cookies()  # the session holding the form's token is gone, as after a restart
-        page.locator("#token").fill("e2e-test-token")
+        page.locator("#token").fill(TOKEN)
         page.locator('button[type="submit"]').click()
 
         expect(page.locator(".alert-warning")).to_contain_text("This sign-in page expired.", timeout=3000)

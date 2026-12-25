@@ -580,6 +580,20 @@ def _seeded_server() -> dict:
     }
 
 
+# A webhook makes a preview job only for a file in a library with Previews on, so this server holds /data/TV.
+_WEBHOOK_SERVERS = [
+    {
+        "id": "jf-1",
+        "type": "jellyfin",
+        "name": "Jellyfin",
+        "enabled": True,
+        "url": "http://127.0.0.1:9",
+        "auth": {"method": "api_key", "api_key": "k"},
+        "libraries": [{"id": "1", "name": "TV", "remote_paths": ["/data/TV"], "enabled": True}],
+    }
+]
+
+
 # Logs and activity
 
 

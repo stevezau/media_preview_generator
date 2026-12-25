@@ -31,15 +31,13 @@ from urllib.parse import urlparse
 import pytest
 from playwright.sync_api import BrowserContext, Page, Route, expect
 
+from ._backend import TOKEN
 from ._helpers import _LIBRARIES, _MANUAL_SERVERS, _SERVERS, _serve_file_lists, _serve_jobs
 from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status
 
 # app_boot_payload: tests/test_e2e_dotenv_isolation.py takes it from here.
 from .app_harness import app_boot_payload as app_boot_payload
 from .app_harness import complete_setup, login_cookie, reset_app, running_app
-
-TOKEN = "e2e-test-token"
-
 
 # ---------------------------------------------------------------------------
 # App subprocesses

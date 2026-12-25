@@ -10,14 +10,13 @@ The layout tests run twice: in this machine's font and in DejaVu Sans, a wide fo
 
 from __future__ import annotations
 
-import json
 import re
-import urllib.request
 from collections.abc import Generator
 
 import pytest
 from playwright.sync_api import BrowserContext, Page, expect
 
+from ._backend import api
 from .conftest import _capture_session_cookie, _seed_settings_complete, e2e_app
 
 KOFI = "https://ko-fi.com/stevezau"
@@ -43,15 +42,9 @@ RELEASE_UPDATE = {
 }
 
 
-def _call(url: str, body: dict | None = None) -> None:
-    req = urllib.request.Request(
-        url,
-        method="POST" if body is not None else "GET",
-        headers={"X-Auth-Token": "e2e-test-token", "Content-Type": "application/json"},
-        data=json.dumps(body).encode() if body is not None else None,
-    )
-    with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310 (test-only localhost)
-        assert resp.status == 200
+def _pin_version_check(app_url: str, check: dict) -> None:
+    response = api("POST", app_url, "/api/__test/version-cache", json=check)
+    assert response.ok, response.text
 
 
 @pytest.fixture(scope="module")
@@ -68,7 +61,7 @@ def dev_app(tmp_path_factory) -> Generator[str, None, None]:
     }
     with e2e_app(config_dir, extra_env) as url:
         # Let the startup check finish (it fails fast on the dead proxy) before any test pins the cache.
-        _call(f"{url}/api/system/version")
+        assert api("GET", url, "/api/system/version").ok
         yield url
 
 
@@ -84,7 +77,7 @@ def dev_page(page: Page, context: BrowserContext, dev_cookie: dict) -> Page:
 
 
 def _open(page: Page, app: str, check: dict, viewport: dict, path: str = "/", font: str = "page-font") -> None:
-    _call(f"{app}/api/__test/version-cache", check)
+    _pin_version_check(app, check)
     page.set_viewport_size(viewport)
     page.goto(f"{app}{path}")
     expect(page.locator("nav.navbar")).to_be_visible()
