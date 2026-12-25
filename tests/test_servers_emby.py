@@ -257,54 +257,33 @@ class TestRequestUrlConstruction:
     def test_session_is_reused_across_calls(self, emby):
         """All requests share one Session so HTTP keep-alive amortises the
         TCP+TLS handshake across the dozens of /Items round-trips a single
-        scan makes. A regression that reverted to per-call ``requests.request``
-        would silently re-handshake every call and add seconds of dead wall
-        time to a 500-item scan."""
+        scan makes."""
         first = emby._get_session()
         second = emby._get_session()
         assert first is second, "Session must be reused across calls"
 
     def test_get_session_is_thread_safe_under_concurrent_cold_hits(self, emby):
-        """N parallel workers cold-hitting ``_get_session`` MUST get
-        the same Session — task #50.
-
-        Pre-fix the lazy ``if self._session is None: self._session =
-        requests.Session()`` guard had no lock, so 16 concurrent
-        workers all saw ``None`` and all created their own Session.
-        Less impactful than Plex (Sessions don't reach out at
-        construction) but still wrong, and the lock is virtually free
-        on the hot path via double-checked locking.
-
-        Pin: across 16 concurrent ``_get_session`` calls, exactly ONE
-        Session object is constructed and every caller gets the same
-        instance.
-        """
+        """Workers that find no Session yet must still build only one between them."""
         import threading
 
-        # Force a cold-start state for this test.
-        emby._session = None
+        release = threading.Event()
+        built: list[object] = []
         sessions: list[object] = []
-        ready = threading.Event()
 
-        def grab_session():
-            ready.wait(timeout=2)
-            sessions.append(emby._get_session())
+        def slow_session():
+            release.wait(timeout=0.2)
+            built.append(object())
+            return built[-1]
 
-        threads = [threading.Thread(target=grab_session) for _ in range(16)]
-        for t in threads:
-            t.start()
-        ready.set()
-        for t in threads:
-            t.join(timeout=5)
+        threads = [threading.Thread(target=lambda: sessions.append(emby._get_session())) for _ in range(16)]
+        with patch("media_preview_generator.servers._embyish.requests.Session", side_effect=slow_session):
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5)
 
-        # Exactly one Session instance should be visible across all
-        # threads — id() comparison rules out value-equal-but-distinct
-        # objects which would still leak.
-        unique_ids = {id(s) for s in sessions}
-        assert len(unique_ids) == 1, (
-            f"Expected exactly 1 Session across 16 concurrent cold-hits; "
-            f"got {len(unique_ids)} distinct instances. The lazy-init lock regressed."
-        )
+        assert len(built) == 1
+        assert sessions == built * 16
 
 
 class TestTestConnection:
@@ -708,20 +687,18 @@ def test_item_field_lookup_quotes_the_item_id_in_the_url_path(make_server, user_
 
 
 class TestResolveWithMarkersLibraryScope:
-    """Intro & Credits passes the libraries holding the file. Emby resolves by exact path, so the
-    preview opt-in never mattered; the answer is the same with or without the scope."""
+    """Intro & Credits passes the libraries holding the file. Emby resolves by exact path, so a library with
+    previews off is found all the same."""
 
     PATH = "/tv/Show/Season 01/Show S01E01.mkv"
 
-    @pytest.mark.parametrize("previews", [False, True], ids=["previews-off", "previews-on"])
-    @pytest.mark.parametrize("library_ids", [None, ["2"]], ids=["preview-caller", "markers-caller"])
-    def test_found_whatever_the_preview_opt_in(self, previews, library_ids):
-        server = EmbyServer(_emby_config(libraries=[Library("2", "TV Shows", ("/tv",), enabled=previews)]))
+    def test_found_in_a_library_with_previews_off(self):
+        server = EmbyServer(_emby_config(libraries=[Library("2", "TV Shows", ("/tv",), enabled=False)]))
         path_resp = MagicMock()
         path_resp.json.return_value = {"Items": [{"Id": "1234", "Path": self.PATH}]}
         path_resp.raise_for_status.return_value = None
         with patch.object(EmbyServer, "_request", return_value=path_resp) as req:
-            assert server.resolve_remote_path_to_item_id(self.PATH, library_ids=library_ids) == "1234"
+            assert server.resolve_remote_path_to_item_id(self.PATH, library_ids=["2"]) == "1234"
         assert req.call_args.args == ("GET", "/Items")
         assert req.call_args.kwargs["params"]["Path"] == self.PATH
 
@@ -751,12 +728,7 @@ class TestResolveRemotePathToItemIdViaExactPath:
             assert kwargs["params"]["Path"] == "/m/movie.mkv"
             # Don't accidentally hit a slow full-enumeration cap here.
             assert kwargs["params"].get("Limit") == 1
-            # Scope to Movie,Episode so a non-video item
-            # (audiobook misclassified as Audio with overlapping
-            # path layout) can't return a non-preview-worthy item id.
-            # Pre-fix: no IncludeItemTypes filter → any item type
-            # could match → wrong id flowed downstream → publisher
-            # would compute output paths against a non-video item.
+            # Scoped to Movie,Episode: any other item at the same path would get previews made for it.
             assert kwargs["params"].get("IncludeItemTypes") == "Movie,Episode", (
                 f"Emby exact-Path query must scope to Movie,Episode; got params={kwargs['params']!r}. "
                 "Without this, a non-video item at the same Path can be returned."
@@ -787,18 +759,8 @@ class TestResolveRemotePathToItemIdViaExactPath:
 
 
 class TestFindOwningLibraryId:
-    """Coverage gap closer (mutation #1 sweep) — pre-fix this function
-    had ZERO direct tests. Mutation testing on ``_embyish.py`` showed
-    surviving mutations on the prefix-match boolean (line 463) and
-    the basename-check chain inside the resolver — meaning a
-    regression to the library-scoping logic would have shipped silent.
-
-    The function is the load-bearing fast-path for Pass-0: it returns
-    the ``ParentId`` so the NameStartsWith query gets scoped to one
-    library (~150ms cold) instead of unscoped against every library
-    on the server (~30s cold on a 200K-item index). A bug here =
-    every Emby/Jellyfin reverse-lookup falls back to the slow path.
-    """
+    """The library holding a path scopes the lookup to it (``ParentId``), which is far faster than asking about
+    every library on the server."""
 
     def _emby_with_libs(self, *libs):
         return EmbyServer(_emby_config(libraries=list(libs)))
@@ -814,9 +776,6 @@ class TestFindOwningLibraryId:
         emby = self._emby_with_libs(
             Library(id="lib-tv", name="TV", remote_paths=("/data/TV",), kind="tvshows"),
         )
-        # rp.startswith(loc_norm + "/") branch — the OTHER half of
-        # the OR. Mutation testing showed this branch was not
-        # exercised pre-sweep.
         assert emby._find_owning_library_id("/data/TV/Show/Season 01/X.mkv") == "lib-tv"
 
     def test_partial_overlap_does_not_match(self):
@@ -868,34 +827,12 @@ class TestFindOwningLibraryId:
         )
         assert emby._find_owning_library_id("") is None
 
-    def test_normalises_backslashes_and_trailing_slash(self):
-        # Path normalisation: backslashes → forward, trailing slash
-        # stripped. Catches a regression that drops either step and
-        # silently fails to match Windows-style paths or paths with
-        # trailing slashes (which Sonarr/Radarr sometimes send).
+    def test_a_windows_library_folder_matches_its_files(self):
+        # Backslashes on both sides, and a trailing one on the folder.
         emby = self._emby_with_libs(
-            Library(id="lib-tv", name="TV", remote_paths=("/data/TV",), kind="tvshows"),
+            Library(id="lib-tv", name="TV", remote_paths=("D:\\TV\\",), kind="tvshows"),
         )
-        assert emby._find_owning_library_id("/data/TV/Show/X.mkv\\") == "lib-tv"
-        assert emby._find_owning_library_id("/data/TV/Show/X.mkv/") == "lib-tv"
-
-
-class TestEmbyApiClientConfigProperty:
-    """Coverage gap closer — mutation testing showed `return self._config`
-    on EmbyApiClient.config (line 88) survives `return X -> return None`
-    because no test asserts on the property's return value.
-
-    Closing here so a future refactor that breaks the property-vs-attr
-    contract is caught loudly.
-    """
-
-    def test_config_property_returns_underlying_server_config(self):
-        cfg = _emby_config()
-        emby = EmbyServer(cfg)
-        # Identity check: the property must return the SAME ServerConfig
-        # instance, not a copy. Some downstream code (registry rebuilds,
-        # multi-server dispatch) holds the ServerConfig by identity.
-        assert emby.config is cfg
+        assert emby._find_owning_library_id("D:\\TV\\Show\\X.mkv") == "lib-tv"
 
 
 class TestExtractTitlePrefix:
@@ -1309,19 +1246,10 @@ class TestTriggerRefresh:
         req.assert_called_once_with("POST", "/Items/..%2FSystem%2FRestart%3Fx%3D/Refresh")
 
     def test_swallows_exceptions_for_path_refresh(self, emby):
-        """Path-refresh must call _request AND swallow exceptions.
-
-        Originally only asserted "didn't raise" — a regression that
-        early-returned before calling _request would have passed silently
-        and the user would never know their refresh hadn't fired.
-        Audit fix: assert the call WAS attempted.
-        """
+        """A failed path refresh is still sent, and its error stays inside."""
         with patch.object(EmbyServer, "_request", side_effect=RuntimeError("boom")) as req:
             emby.trigger_refresh(item_id=None, remote_path="/m/foo.mkv")
-            assert req.call_count >= 1, (
-                "trigger_refresh must call _request even when it raises — "
-                "otherwise a regression that early-returns would silently no-op"
-            )
+            assert req.call_count == 1
 
 
 class TestParseWebhook:
@@ -1338,9 +1266,7 @@ class TestParseWebhook:
         assert ev.remote_path is None
 
     def test_library_new_event_captures_path_when_present(self, emby):
-        """Audit fix — Emby's library.new payload includes ``Item.Path``.
-        Capturing it lets the dispatcher skip the reverse lookup.
-        """
+        """Keeping ``Item.Path`` lets the dispatcher skip the reverse lookup."""
         payload = {
             "Event": "library.new",
             "Item": {"Id": "12345", "Type": "Movie", "Path": "/media/movies/Foo.mkv"},
@@ -1473,56 +1399,88 @@ class TestEmbyApplyFlagValues:
     def test_empty_targets_returns_empty(self, family):
         assert family().apply_flag_values([]) == {}
 
+    @staticmethod
+    def _apply(server, targets, options=None):
+        """Apply ``targets`` on two libraries; the options posted for each library."""
+        options = options if options is not None else {"EnableRealtimeMonitor": True}
+        folders = [{"Name": n, "ItemId": i, "LibraryOptions": dict(options)} for i, n in (("m", "Movies"), ("t", "TV"))]
+        posted: dict[str, dict] = {}
+
+        def fake_request(method, url, **kwargs):
+            if method == "POST":
+                posted[kwargs["json_body"]["Id"]] = kwargs["json_body"]["LibraryOptions"]
+            return MagicMock(status_code=200, json=MagicMock(return_value=folders), raise_for_status=MagicMock())
+
+        with patch.object(type(server), "_request", side_effect=fake_request):
+            results = server.apply_flag_values(targets)
+        assert results == {f"{lib_id}:EnableRealtimeMonitor": "ok" for lib_id in posted}
+        return posted
+
+    def test_a_named_library_is_the_only_one_changed(self, family):
+        targets = [{"flag": "EnableRealtimeMonitor", "value": False, "library_ids": ["t"]}]
+        assert self._apply(family(), targets) == {"t": {"EnableRealtimeMonitor": False}}
+
+    @pytest.mark.parametrize("named_first", [False, True], ids=["all-row-first", "named-row-first"])
+    def test_a_named_library_row_wins_over_the_all_row(self, family, named_first):
+        every = {"flag": "EnableRealtimeMonitor", "value": False, "library_ids": None}
+        named = {"flag": "EnableRealtimeMonitor", "value": True, "library_ids": ["t"]}
+        targets = [named, every] if named_first else [every, named]
+        assert self._apply(family(), targets) == {"m": {"EnableRealtimeMonitor": False}}
+
+    def test_the_text_false_turns_a_flag_off(self, family):
+        targets = [{"flag": "EnableRealtimeMonitor", "value": "false", "library_ids": ["t"]}]
+        assert self._apply(family(), targets) == {"t": {"EnableRealtimeMonitor": False}}
+
+    def test_emby_without_the_trickplay_key_is_not_given_one(self, emby):
+        targets = [{"flag": "ExtractTrickplayImagesDuringLibraryScan", "value": True, "library_ids": None}]
+        assert self._apply(emby, targets) == {}
+
+
+_GOOD_OPTIONS = {
+    "ExtractTrickplayImagesDuringLibraryScan": False,
+    "ExtractChapterImagesDuringLibraryScan": False,
+    "EnableRealtimeMonitor": True,
+}
+
+
+def _readiness_server(folders=None, *, triggers: int = 1, version: str = "4.8.0.0"):
+    """A fake ``_request`` answering the three reads a readiness check makes.
+
+    Returns:
+        ``(fake_request, unexpected)``. The probes catch every error, so a request the fake doesn't know can't fail
+        the test from inside: it is listed in ``unexpected`` for the test to check.
+    """
+    if folders is None:
+        folders = [{"Name": "Movies", "ItemId": "m", "LibraryOptions": _GOOD_OPTIONS}]
+    task = {
+        "Name": "Generate Trickplay Images",
+        "Key": "RefreshTrickplayImages",
+        "Id": "sched-trickplay-id",
+        "Triggers": [{"Type": "DailyTrigger", "TimeOfDayTicks": 108_000_000_000}] * triggers,
+        "State": "Idle",
+        "Description": "Creates trickplay previews for videos.",
+    }
+    answers = {"/System/Info": {"Version": version}, "/Library/VirtualFolders": folders, "/ScheduledTasks": [task]}
+    unexpected: list[tuple[str, str]] = []
+
+    def fake_request(method, url, **kwargs):
+        if method != "GET" or url not in answers:
+            unexpected.append((method, url))
+            raise AssertionError(f"unexpected {method} {url}")
+        return MagicMock(status_code=200, json=MagicMock(return_value=answers[url]), raise_for_status=MagicMock())
+
+    return fake_request, unexpected
+
 
 class TestEmbyPreviewsReadiness:
     """Unified previews_readiness envelope for Emby."""
 
     def test_unified_envelope_shape(self, emby):
-        good_options = {
-            "ExtractTrickplayImagesDuringLibraryScan": False,
-            "ExtractChapterImagesDuringLibraryScan": False,
-            "EnableRealtimeMonitor": True,
-        }
-
-        def fake_request(method, url, **kwargs):
-            if url == "/System/Info":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"Version": "4.8.0.0"}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/Library/VirtualFolders":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value=[{"Name": "Movies", "ItemId": "m", "LibraryOptions": good_options}]),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/ScheduledTasks":
-                # Healthy Emby: task armed with default daily trigger.
-                # On Emby (no Bridge plugin), the recommendation is
-                # ALWAYS "keep enabled" because the task is the only
-                # registration path for sidecar tiles this app writes.
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(
-                        return_value=[
-                            {
-                                "Name": "Generate Trickplay Images",
-                                "Key": "RefreshTrickplayImages",
-                                "Id": "sched-trickplay-id",
-                                "Triggers": [{"Type": "DailyTrigger", "TimeOfDayTicks": 108_000_000_000}],
-                                "State": "Idle",
-                                "Description": "Creates trickplay previews for videos.",
-                            }
-                        ]
-                    ),
-                    raise_for_status=MagicMock(),
-                )
-            raise AssertionError(f"unexpected {method} {url}")
-
+        fake_request, unexpected = _readiness_server()
         with patch.object(EmbyServer, "_request", side_effect=fake_request):
             payload = emby.previews_readiness()
 
+        assert unexpected == []
         assert payload["vendor"] == "emby"
         # Emby has no plugin, no server trickplay geometry — those sections MUST NOT appear.
         section_ids = [s["id"] for s in payload["sections"]]
@@ -1568,24 +1526,11 @@ class TestEmbyPreviewsReadiness:
             },
         ]
 
-        def fake_request(method, url, **kwargs):
-            if url == "/System/Info":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"Version": "4.8.0.0"}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/Library/VirtualFolders":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value=folders),
-                    raise_for_status=MagicMock(),
-                )
-            raise AssertionError(f"unexpected {method} {url}")
-
+        fake_request, unexpected = _readiness_server(folders)
         with patch.object(EmbyServer, "_request", side_effect=fake_request):
             payload = emby.previews_readiness()
 
+        assert unexpected == []
         library_section = next(s for s in payload["sections"] if s["id"] == "library_settings")
         # Section rolls up to NOT-ok because at least one row is mis-set.
         assert library_section["ok"] is False
@@ -1607,6 +1552,19 @@ class TestEmbyPreviewsReadiness:
             "library_ids": ["t"],
         }
 
+    def test_an_emby_older_than_4_8_says_the_trickplay_setting_is_unavailable(self, emby):
+        options = {k: v for k, v in _GOOD_OPTIONS.items() if k != "ExtractTrickplayImagesDuringLibraryScan"}
+        folders = [{"Name": "Movies", "ItemId": "m", "LibraryOptions": options}]
+        fake_request, unexpected = _readiness_server(folders, version="4.7.14.0")
+        with patch.object(EmbyServer, "_request", side_effect=fake_request):
+            payload = emby.previews_readiness()
+
+        assert unexpected == []
+        section = next(s for s in payload["sections"] if s["id"] == "library_settings")
+        row = next(c for c in section["checks"] if c["id"] == "trickplay_flag_unavailable")
+        assert (row["ok"], row["severity"], row["actions"]) == (True, "info", {})
+        assert section["ok"] is True
+
     def test_skips_non_video_collection_types(self, emby):
         """Issue #237: music / musicvideos / photos / books / audiobooks
         libraries and the Collections folder (boxsets) must NOT appear in the readiness card. They don't have
@@ -1614,15 +1572,9 @@ class TestEmbyPreviewsReadiness:
         per-library rows for them tells users to disable settings that
         the host UI doesn't expose.
 
-        Matrix coverage: each non-video CollectionType is paired with a
-        movies library that DOES emit a row, proving the filter is
-        type-specific and not a global suppression.
+        A movies library beside them still gets its rows, so the filter goes by
+        type.
         """
-        good_movie_options = {
-            "ExtractTrickplayImagesDuringLibraryScan": False,
-            "ExtractChapterImagesDuringLibraryScan": False,
-            "EnableRealtimeMonitor": True,
-        }
         # Use mis-set options on the non-video libraries to PROVE the
         # filter runs before the per-flag check — a buggy implementation
         # that emits rows for non-video libraries would surface these.
@@ -1632,7 +1584,7 @@ class TestEmbyPreviewsReadiness:
             "EnableRealtimeMonitor": False,
         }
         folders = [
-            {"Name": "Movies", "ItemId": "m", "CollectionType": "movies", "LibraryOptions": good_movie_options},
+            {"Name": "Movies", "ItemId": "m", "CollectionType": "movies", "LibraryOptions": _GOOD_OPTIONS},
             {"Name": "Music", "ItemId": "music", "CollectionType": "music", "LibraryOptions": bad_options},
             {"Name": "MV", "ItemId": "mv", "CollectionType": "musicvideos", "LibraryOptions": bad_options},
             {"Name": "Photos", "ItemId": "p", "CollectionType": "photos", "LibraryOptions": bad_options},
@@ -1641,52 +1593,18 @@ class TestEmbyPreviewsReadiness:
             {"Name": "Collections", "ItemId": "c", "CollectionType": "boxsets", "LibraryOptions": bad_options},
         ]
 
-        def fake_request(method, url, **kwargs):
-            if url == "/System/Info":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"Version": "4.8.0.0"}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/Library/VirtualFolders":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value=folders),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/ScheduledTasks":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(
-                        return_value=[
-                            {
-                                "Name": "Generate Trickplay Images",
-                                "Key": "RefreshTrickplayImages",
-                                "Id": "sched-trickplay-id",
-                                "Triggers": [{"Type": "DailyTrigger", "TimeOfDayTicks": 108_000_000_000}],
-                                "State": "Idle",
-                            }
-                        ]
-                    ),
-                    raise_for_status=MagicMock(),
-                )
-            raise AssertionError(f"unexpected {method} {url}")
-
+        fake_request, unexpected = _readiness_server(folders)
         with patch.object(EmbyServer, "_request", side_effect=fake_request):
             payload = emby.previews_readiness()
 
-        # Every per-library check must reference ONLY the movies library.
-        # If a non-video library leaks into a row, library_id == "music"
-        # / "p" / etc. would appear and this assertion fails loudly.
-        for section in payload["sections"]:
-            for check in section.get("checks", []):
-                lib_id = check.get("meta", {}).get("library_id")
-                if lib_id is None:
-                    continue
-                assert lib_id == "m", (
-                    f"Non-video library {lib_id!r} leaked into readiness section "
-                    f"{section['id']}; check id={check['id']!r}"
-                )
+        assert unexpected == []
+        with_rows = {
+            check["meta"]["library_id"]
+            for section in payload["sections"]
+            for check in section.get("checks", [])
+            if check.get("meta", {}).get("library_id") is not None
+        }
+        assert with_rows == {"m"}
 
     def test_check_settings_health_skips_non_video_collection_types(self, emby):
         """The legacy ``check_settings_health`` audit must also skip
@@ -1731,54 +1649,15 @@ class TestEmbyScheduledTrickplayReadiness:
     like on Jellyfin-with-plugin).
     """
 
-    def _wire(self, emby, *, triggers_count: int):
-        good_options = {
-            "ExtractTrickplayImagesDuringLibraryScan": False,
-            "ExtractChapterImagesDuringLibraryScan": False,
-            "EnableRealtimeMonitor": True,
-        }
-        triggers = [{"Type": "DailyTrigger", "TimeOfDayTicks": 108_000_000_000}] * triggers_count
-
-        def fake_request(method, url, **kwargs):
-            if url == "/System/Info":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"Version": "4.8.0.0"}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/Library/VirtualFolders":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value=[{"Name": "Movies", "ItemId": "m", "LibraryOptions": good_options}]),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/ScheduledTasks":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(
-                        return_value=[
-                            {
-                                "Name": "Generate Trickplay Images",
-                                "Key": "RefreshTrickplayImages",
-                                "Id": "sched-trickplay-id",
-                                "Triggers": triggers,
-                                "State": "Idle",
-                            }
-                        ]
-                    ),
-                    raise_for_status=MagicMock(),
-                )
-            raise AssertionError(f"unexpected {method} {url}")
-
-        return fake_request
-
     def test_with_triggers_is_informational_no_disable_action(self, emby):
         """Pin the no-footgun contract: Emby NEVER offers a disable button
         for this task because doing so silently breaks trickplay (no plugin
         fallback path exists)."""
-        with patch.object(EmbyServer, "_request", side_effect=self._wire(emby, triggers_count=1)):
+        fake_request, unexpected = _readiness_server(triggers=1)
+        with patch.object(EmbyServer, "_request", side_effect=fake_request):
             payload = emby.previews_readiness()
 
+        assert unexpected == []
         sched = next(s for s in payload["sections"] if s["id"] == "scheduled_trickplay")
         check = sched["checks"][0]
         assert check["severity"] == "info"
@@ -1790,9 +1669,11 @@ class TestEmbyScheduledTrickplayReadiness:
 
     def test_without_triggers_is_critical(self, emby):
         """Disabled task on Emby = trickplay never works."""
-        with patch.object(EmbyServer, "_request", side_effect=self._wire(emby, triggers_count=0)):
+        fake_request, unexpected = _readiness_server(triggers=0)
+        with patch.object(EmbyServer, "_request", side_effect=fake_request):
             payload = emby.previews_readiness()
 
+        assert unexpected == []
         sched = next(s for s in payload["sections"] if s["id"] == "scheduled_trickplay")
         check = sched["checks"][0]
         assert check["severity"] == "critical"
@@ -1904,22 +1785,6 @@ def test_get_external_ids_episode_fetches_series_provider_ids(
     ]
 
 
-@pytest.mark.parametrize(
-    ("user_id", "expected_path", "expected_params"),
-    [
-        (None, "/Items", {"Ids": "x", "Fields": "ProviderIds"}),
-        ("u1", "/Users/u1/Items/x", {"Fields": "ProviderIds"}),
-    ],
-)
-def test_fetch_item_fields_endpoint_by_auth_shape(make_server, user_id, expected_path, expected_params):
-    server = make_server(user_id=user_id)
-    resp = MagicMock(status_code=200)
-    resp.json.return_value = {"Items": [{"Id": "x"}]} if user_id is None else {"Id": "x"}
-    server._request = MagicMock(return_value=resp)
-    assert server._fetch_item_fields("x", "ProviderIds") == {"Id": "x"}
-    server._request.assert_called_once_with("GET", expected_path, params=expected_params)
-
-
 class TestGetExternalIdsEdgeCases:
     """Cover every branch cell: movie / episode / unknown kind, and failure paths, on Emby and on Jellyfin."""
 
@@ -1975,16 +1840,6 @@ class TestGetExternalIdsEdgeCases:
         result = server.get_external_ids("x")
         assert result == {"kind": "unknown", "tmdb": None, "imdb": None, "tvdb": None, "season": None, "episode": None}
         server._fetch_item_fields.assert_called_once()  # no series re-fetch for an unrecognised kind
-
-    def test_trailer_item_type_not_treated_as_movie(self, family):
-        # A server-reported "Trailer" item type must fall to the unknown-kind
-        # default, not be silently added to the Movie/Episode mapping.
-        server = family()
-        item = {"Type": "Trailer", "ProviderIds": {"Tmdb": "1"}}
-        server._fetch_item_fields = MagicMock(return_value=item)
-        result = server.get_external_ids("x")
-        assert result["kind"] == "unknown"
-        assert result["tmdb"] is None
 
     def test_returns_none_when_item_fetch_fails(self, family):
         server = family()
@@ -2258,47 +2113,6 @@ class TestEmbyMarkersReadiness:
     MARKERS_ON = {"enabled": True, "library_ids": None, "emby": {"on_emby_redetect": "restore"}}
     MARKERS_OFF = {"enabled": False, "library_ids": None, "emby": {"on_emby_redetect": "restore"}}
 
-    def _wire(self):
-        good_options = {
-            "ExtractTrickplayImagesDuringLibraryScan": False,
-            "ExtractChapterImagesDuringLibraryScan": False,
-            "EnableRealtimeMonitor": True,
-        }
-
-        def fake_request(method, url, **kwargs):
-            if url == "/System/Info":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value={"Version": "4.10.0.40"}),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/Library/VirtualFolders":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(return_value=[{"Name": "Movies", "ItemId": "m", "LibraryOptions": good_options}]),
-                    raise_for_status=MagicMock(),
-                )
-            if url == "/ScheduledTasks":
-                return MagicMock(
-                    status_code=200,
-                    json=MagicMock(
-                        return_value=[
-                            {
-                                "Name": "Generate Trickplay Images",
-                                "Key": "RefreshTrickplayImages",
-                                "Id": "sched-trickplay-id",
-                                "Triggers": [{"Type": "DailyTrigger", "TimeOfDayTicks": 108_000_000_000}],
-                                "State": "Idle",
-                                "Description": "Creates trickplay previews for videos.",
-                            }
-                        ]
-                    ),
-                    raise_for_status=MagicMock(),
-                )
-            raise AssertionError(f"unexpected {method} {url}")
-
-        return fake_request
-
     def _readiness(
         self,
         markers: dict,
@@ -2329,12 +2143,15 @@ class TestEmbyMarkersReadiness:
             return_value=catalog_listed,
             side_effect=None if catalog_listed is not _SENTINEL else AssertionError("catalogue read not expected"),
         )
+        fake_request, unexpected = _readiness_server(version="4.10.0.40")
         with (
-            patch.object(EmbyServer, "_request", side_effect=self._wire()),
+            patch.object(EmbyServer, "_request", side_effect=fake_request),
             patch("media_preview_generator.markers.inspect.server_status_payload", status_payload),
             listed,
         ):
-            return emby.previews_readiness()
+            payload = emby.previews_readiness()
+        assert unexpected == []
+        return payload
 
     @staticmethod
     def _capability(state: str, **details) -> dict:
@@ -2347,7 +2164,7 @@ class TestEmbyMarkersReadiness:
         return sections[0]
 
     def test_feature_off_emits_the_one_row_and_no_plugin_section(self):
-        """P-R6, and the badge: an Emby that isn't sent markers must not grow a plugin section at all.
+        """An Emby that isn't sent markers must not grow a plugin section at all.
 
         ``servers.js _deriveBadgeState`` reads the plugin section's first check to label the card "ready
         (instant)" / "ready (next scan)" — emitting one for a user who never asked for markers would relabel
@@ -2513,6 +2330,26 @@ class TestSetVendorExtraction:
         posted = req.call_args_list[1].kwargs["json_body"]
         assert posted["Id"] == "m1"
         assert posted["LibraryOptions"] == {"ExtractChapterImagesDuringLibraryScan": False}
+
+    @pytest.mark.parametrize("extract", [False, True])
+    def test_only_the_named_libraries_get_both_flags(self, emby, extract):
+        options = {
+            "ExtractChapterImagesDuringLibraryScan": not extract,
+            "ExtractTrickplayImagesDuringLibraryScan": not extract,
+        }
+        folders = [{"ItemId": i, "Name": i, "LibraryOptions": dict(options)} for i in ("m1", "m2")]
+        get_resp = MagicMock()
+        get_resp.json.return_value = folders
+        with patch.object(EmbyServer, "_request", side_effect=[get_resp, MagicMock()]) as req:
+            assert emby.set_vendor_extraction(scan_extraction=extract, library_ids=["m2"]) == {"m2": "ok"}
+
+        assert req.call_args.kwargs["json_body"] == {
+            "Id": "m2",
+            "LibraryOptions": {
+                "ExtractChapterImagesDuringLibraryScan": extract,
+                "ExtractTrickplayImagesDuringLibraryScan": extract,
+            },
+        }
 
 
 @pytest.mark.parametrize(

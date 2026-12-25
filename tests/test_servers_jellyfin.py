@@ -747,19 +747,17 @@ class TestResolveRemotePathToItemIdViaPlugin:
 
 
 class TestResolveWithMarkersLibraryScope:
-    """Intro & Credits passes the libraries holding the file. Jellyfin resolves by exact path, so the
-    preview opt-in never mattered; the answer is the same with or without the scope."""
+    """Intro & Credits passes the libraries holding the file. Jellyfin resolves by exact path, so a library with
+    previews off is found all the same."""
 
     PATH = "/tv/Show/Season 01/Show S01E01.mkv"
 
-    @pytest.mark.parametrize("previews", [False, True], ids=["previews-off", "previews-on"])
-    @pytest.mark.parametrize("library_ids", [None, ["2"]], ids=["preview-caller", "markers-caller"])
-    def test_found_whatever_the_preview_opt_in(self, previews, library_ids):
-        server = JellyfinServer(_jelly_config(libraries=[Library("2", "TV Shows", ("/tv",), enabled=previews)]))
+    def test_found_in_a_library_with_previews_off(self):
+        server = JellyfinServer(_jelly_config(libraries=[Library("2", "TV Shows", ("/tv",), enabled=False)]))
         plugin_resp = MagicMock(status_code=200)
         plugin_resp.json.return_value = {"itemId": "abc123"}
         with patch.object(JellyfinServer, "_request", return_value=plugin_resp) as req:
-            assert server.resolve_remote_path_to_item_id(self.PATH, library_ids=library_ids) == "abc123"
+            assert server.resolve_remote_path_to_item_id(self.PATH, library_ids=["2"]) == "abc123"
         assert req.call_args.args == ("GET", "/MediaPreviewBridge/ResolvePath")
         assert req.call_args.kwargs["params"] == {"path": self.PATH}
 

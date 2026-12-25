@@ -185,10 +185,6 @@ class EmbyApiClient(MediaServer):
         self._reverse_lookup_cache: dict[str, tuple[float, str]] = {}
         self._reverse_lookup_lock = threading.Lock()
 
-    @property
-    def config(self) -> ServerConfig:
-        return self._config
-
     def _get_session(self) -> requests.Session:
         """Return the lazy-init requests.Session for this client.
 
