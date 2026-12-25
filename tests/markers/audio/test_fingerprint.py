@@ -591,10 +591,10 @@ class TestPause:
         paused = threading.Event()
         thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=paused.is_set, timeout_s=2.0)
         try:
-            assert wait_for(lambda: _progress(progress) >= 3)
+            wait_for(lambda: _progress(progress) >= 3)
             paused.set()
             pid = int((tmp_path / "ffmpeg.pid").read_text())
-            assert wait_for(lambda: _state(pid) == "T")
+            wait_for(lambda: _state(pid) == "T")
             frozen_at = _progress(progress)
             time.sleep(2.3)  # past the 2 s limit
             assert _state(pid) == "T" and _progress(progress) == frozen_at
@@ -610,10 +610,10 @@ class TestPause:
         paused, cancelled = threading.Event(), threading.Event()
         thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=paused.is_set,
                                           cancel_check=cancelled.is_set)  # fmt: skip
-        assert wait_for(lambda: _progress(tmp_path / "progress") >= 2)
+        wait_for(lambda: _progress(tmp_path / "progress") >= 2)
         paused.set()
         pid = int((tmp_path / "ffmpeg.pid").read_text())
-        assert wait_for(lambda: _state(pid) == "T")
+        wait_for(lambda: _state(pid) == "T")
         started = time.monotonic()
         cancelled.set()
         thread.join(10)
@@ -947,10 +947,7 @@ class TestStalledFfmpegs:
         self._stall(store, first)
         self._stall(store, second)
         stuck[0].released.set()  # the stall ends for one of them
-        deadline = time.monotonic() + 5
-        while fpmod.stalled_ffmpegs() != 1 and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert fpmod.stalled_ffmpegs() == 1
+        wait_for(lambda: fpmod.stalled_ffmpegs() == 1, what="one stalled ffmpeg")
         raw = np.array([7, 8], dtype="<u4").tobytes()
         with patch.object(fpmod.subprocess, "Popen", return_value=_proc(stdout=raw)) as popen:
             assert fpmod.ensure_fingerprint(store, third, ffmpeg="ffmpeg").tolist() == [7, 8]

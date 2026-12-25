@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from collections import deque
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
@@ -32,6 +31,7 @@ from media_preview_generator.worker_groups import (
     validate_worker_groups,
 )
 from tests.helpers import worker_groups as shapes
+from tests.helpers.waiting import wait_for
 from tests.helpers.worker_groups import NODE_GPU, group, member
 
 LOCAL_GPU = [("nvidia", "cuda:0", {"name": "Local RTX", "ffmpeg_threads": 3})]
@@ -522,9 +522,10 @@ class TestWaitingForAnAwayNode:
                     handlers=handlers,
                     callbacks={"progress_callback": lambda _done, _total, message, **_k: messages.append(message)},
                 )
-                deadline = time.monotonic() + 8
-                while time.monotonic() < deadline and "Waiting for a node: nuc: node offline" not in messages:
-                    time.sleep(0.05)
+                wait_for(
+                    lambda: "Waiting for a node: nuc: node offline" in messages,
+                    what=lambda: f"the wait line, got {messages}",
+                )
                 assert messages[-1] == "Waiting for a node: nuc: node offline", messages
                 assert seen == ["tower"] and not pool.has_busy_workers()
 

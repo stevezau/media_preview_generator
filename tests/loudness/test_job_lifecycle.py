@@ -13,6 +13,7 @@ from media_preview_generator.markers import job_runner as shared_runner
 from media_preview_generator.servers.base import Library
 from media_preview_generator.web import jobs
 from media_preview_generator.web.jobs import JobManager, JobStatus, is_user_visible_job
+from tests.helpers.waiting import wait_for
 
 from .conftest import Lifecycle
 
@@ -314,7 +315,6 @@ def test_large_remapped_retry_survives_restart_without_omitting_waiting_files(
 @pytest.mark.parametrize("restart", [False, True], ids=["same-process", "restart"])
 def test_capacity_closure_parks_same_job_and_resumes_only_unfinished_work(lifecycle, monkeypatch, restart):
     import threading
-    import time
 
     from media_preview_generator.jobs import group_runtime
 
@@ -359,10 +359,9 @@ def test_capacity_closure_parks_same_job_and_resumes_only_unfinished_work(lifecy
     )
     runner.start()
     try:
-        deadline = time.monotonic() + 8
-        while not parent.config.get("parked_checkpoint") and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert parent.config.get("parked_checkpoint"), parent.to_dict()
+        wait_for(
+            lambda: parent.config.get("parked_checkpoint"), what=lambda: f"the job to park, got {parent.to_dict()}"
+        )
         assert parent.status is JobStatus.PENDING
         assert parent.progress.processed_items == 1
         assert lifecycle.manager.get_running_jobs() == []

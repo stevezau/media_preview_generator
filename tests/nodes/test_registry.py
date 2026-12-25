@@ -86,7 +86,7 @@ def _gpu_lost(h: Harness) -> None:
     _ready_with_gpu(h)
     h.client().rescans = [_rescan_answer(GPU_BAD)]
     h.registry.report_gpu_error("n1", "cuda:0")
-    assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_GPU_LOST)
+    wait_for(lambda: h.registry.view("n1").state == reg.STATE_GPU_LOST)
 
 
 class TestStates:
@@ -748,26 +748,26 @@ class TestAccessProblem:
 
         live.next_check = h.clock.now
         h.registry._tick()
-        assert wait_for(lambda: not live.checking)
+        wait_for(lambda: not live.checking)
         assert h.registry.view("n1").state == reg.STATE_ACCESS_PROBLEM
 
         h.quick = False
         h.clock.now += reg.ACCESS_PROBLEM_RECHECK_S
         live.next_check = h.clock.now
         h.registry._tick()
-        assert wait_for(lambda: not live.checking)
+        wait_for(lambda: not live.checking)
         assert h.registry.view("n1").state == reg.STATE_ACCESS_PROBLEM
 
         h.quick = True
         live.next_check = h.clock.now
         h.registry._tick()
-        assert wait_for(lambda: not live.checking)
+        wait_for(lambda: not live.checking)
         assert h.registry.view("n1").state == reg.STATE_ACCESS_PROBLEM
 
         h.clock.now += reg.ACCESS_PROBLEM_RECHECK_S
         live.next_check = h.clock.now
         h.registry._tick()
-        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
+        wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
         # The files it couldn't see are checked again, not only one file per library.
         assert h.unseen_asked[-1] == ["/data/a.mkv", "/data/b.mkv", "/data/c.mkv"]
 
@@ -778,13 +778,13 @@ class TestAccessProblem:
         h.client().infos = [NodeUnreachableError("gone")] * reg.CHECK_ATTEMPTS
         live.next_check = h.clock.now
         h.registry._tick()
-        assert wait_for(lambda: not live.checking)
+        wait_for(lambda: not live.checking)
         assert h.unseen_asked == []
 
         h.clock.now += 1
         live.next_check = h.clock.now
         h.registry._tick()
-        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
+        wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
 
     def test_a_quick_check_that_passes_after_a_new_pause_leaves_the_new_one(self, h):
         """A Test access cleared the pause it was checking and new misses raised another while it ran."""
@@ -850,7 +850,7 @@ class TestGpuLost:
         _ready_with_gpu(h)
         h.client().rescans = [{"worker": {"gpus": []}}]
         h.registry.report_gpu_error("n1", "cuda:0")
-        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_GPU_LOST)
+        wait_for(lambda: h.registry.view("n1").state == reg.STATE_GPU_LOST)
         assert "no longer finds it" in h.registry.view("n1").reason
 
     def test_a_gpu_error_whose_rescan_is_fine_changes_nothing(self, h):
@@ -944,7 +944,7 @@ class TestGpuLost:
 
         h.registry._tick()
 
-        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
+        wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
         assert h.client().rescan_calls == 1
 
     def test_a_rescan_that_still_cant_detect_keeps_the_check_pending(self, h):
@@ -1086,7 +1086,7 @@ class TestLoop:
     def test_the_loop_checks_new_nodes_and_stops(self, h):
         h.registry.start()
         h.registry.start()  # idempotent
-        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
+        wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
         h.registry.stop()
         assert h.registry._thread is None
 
@@ -1095,14 +1095,14 @@ class TestLoop:
         client = h.client()
         client.default_info = NodeUnreachableError("gone")
         h.registry.report_unavailable("n1")
-        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_OFFLINE)
+        wait_for(lambda: h.registry.view("n1").state == reg.STATE_OFFLINE)
 
     def test_report_unavailable_wakes_the_running_loop(self, h):
         h.registry.start()
-        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
+        wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
         h.client().default_info = NodeUnreachableError("gone")
         h.registry.report_unavailable("n1")
-        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_OFFLINE)
+        wait_for(lambda: h.registry.view("n1").state == reg.STATE_OFFLINE)
 
     def test_only_a_check_begun_after_a_drop_vouches_for_the_node(self, h):
         h.registry.check_now("n1")
@@ -1137,7 +1137,7 @@ class TestLoop:
         """16 busy workers on a node recreated with another key: each refused poll is reported, and a check per report
         (one more wrong key each) tripped the node's wrong-key limit, so it held back the right key pasted next."""
         h.registry.start()
-        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
+        wait_for(lambda: h.registry.view("n1").state == reg.STATE_READY)
         client = h.client()
         checks_before = client.info_calls
         client.default_info = NodeAuthError("http://nuc:9494 refused the key")
@@ -1151,7 +1151,7 @@ class TestLoop:
             task.start()
         for task in tasks:
             task.join(5)
-        assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_KEY_REFUSED)
+        wait_for(lambda: h.registry.view("n1").state == reg.STATE_KEY_REFUSED)
         time.sleep(0.3)  # a check a report asked for would have run by now
 
         assert client.info_calls - checks_before == 1
@@ -1249,11 +1249,11 @@ class TestRequestedChecks:
 
             assert time.monotonic() - started < reg.ATTEMPT_GAP_S  # it didn't sit out the gap between attempts
             assert view.checking is True
-            assert wait_for(lambda: client.info_calls == 1)
+            wait_for(lambda: client.info_calls == 1)
             assert h.registry.view("n1").checking is True
         finally:
             h.registry.stop()  # ends the wait before its next attempt
-        assert wait_for(lambda: not h.registry.view("n1").checking)
+        wait_for(lambda: not h.registry.view("n1").checking)
         assert h.registry.view("n1").state == reg.STATE_OFFLINE
 
     def test_asking_again_while_a_check_runs_starts_no_second_one(self, h):
@@ -1265,7 +1265,7 @@ class TestRequestedChecks:
         assert h.registry.request_check("n1").checking is True
 
         release.set()
-        assert wait_for(lambda: not h.registry.view("n1").checking)
+        wait_for(lambda: not h.registry.view("n1").checking)
         time.sleep(0.3)  # long enough for a second attempt to have started
         assert client.info_calls <= 1
         assert h.registry.view("n1").state == reg.STATE_READY
@@ -1282,7 +1282,7 @@ class TestRequestedChecks:
         h.registry.request_check("n1")
         release.set()
 
-        assert wait_for(lambda: not h.registry.view("n1").checking)
+        wait_for(lambda: not h.registry.view("n1").checking)
         assert h.registry.view("n1").state == reg.STATE_READY
 
     def test_a_turned_off_or_unknown_node_is_not_checked(self, h):
@@ -1734,7 +1734,7 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
         assert h.registry._nodes["n1"].next_check == h.clock.now + reg.WAITING_RECHECK_S
         h.clock.now += reg.WAITING_RECHECK_S
         h.registry.plex_db_hold("n1")
-        assert wait_for(lambda: "reports a new id" in _refusal(h.registry, "n1"))
+        wait_for(lambda: "reports a new id" in _refusal(h.registry, "n1"))
 
     def test_work_asked_for_while_it_is_down_keeps_its_check_back_off(self, h):
         # Each request for Plex database work started a check of a node that was down: 8 s checks back to back.
@@ -1745,7 +1745,7 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
 
         for _ in range(3):
             assert h.registry.plex_db_hold("n1").waits
-            assert wait_for(lambda: not live.checking)
+            wait_for(lambda: not live.checking)
 
         assert client.info_calls == reg.CHECK_ATTEMPTS
 
@@ -1817,7 +1817,7 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
         client.default_info = self._answer("uid-1")  # the saved machine is back at the address
         h.clock.now += reg.WAITING_RECHECK_S
         h.registry._tick()
-        assert wait_for(lambda: not h.registry.view("n1").checking)
+        wait_for(lambda: not h.registry.view("n1").checking)
         assert h.registry.plex_db_hold("n1") is None
 
     def test_a_node_that_refuses_the_key_without_an_id_is_held_with_its_own_reason(self, h):

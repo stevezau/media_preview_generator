@@ -7,7 +7,9 @@ import time
 import pytest
 from playwright.sync_api import Page, expect
 
-from ._backend import api, socket_events, wait_for
+from tests.helpers.waiting import wait_for
+
+from ._backend import api, socket_events
 
 
 def _paused(app_url: str) -> bool:
@@ -51,7 +53,7 @@ class TestPauseResumeScan:
             resume.click()
             expect(pause).to_be_visible()
             assert _paused(app_url) is False
-            assert wait_for(lambda: status() != "pending"), "the held job never moved after Resume"
+            wait_for(lambda: status() != "pending", what="the held job never moved after Resume")
         finally:
             api("POST", app_url, "/api/processing/resume")
 
@@ -67,6 +69,7 @@ class TestPauseResumeScan:
                 events.clear()
                 response = api("POST", app_url, f"/api/processing/{action}")
                 assert response.ok, response.text
-                assert wait_for(lambda paused=paused: any(data["paused"] is paused for _, data in list(events))), (
-                    f"{action} sent no processing_paused_changed(paused={paused})"
+                wait_for(
+                    lambda paused=paused: any(data["paused"] is paused for _, data in list(events)),
+                    what=f"{action} to send processing_paused_changed(paused={paused})",
                 )

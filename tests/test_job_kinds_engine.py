@@ -21,6 +21,7 @@ from media_preview_generator.processing.generator import (
 )
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
+from tests.helpers.waiting import wait_for
 
 pytest_plugins = ("tests.helpers.dispatcher",)
 
@@ -788,9 +789,7 @@ def test_no_file_is_handed_to_a_worker_while_check_threads_cannot_start(make_dis
         with patch.object(dispatcher, "_assign_tasks") as assign:
             dispatcher._has_work.set()
             dispatcher._ensure_dispatch_running()
-            deadline = time.monotonic() + 10
-            while (len(ticks) < 3 or not progress.called) and time.monotonic() < deadline:
-                time.sleep(0.01)
+            wait_for(lambda: len(ticks) >= 3 and progress.called, what="three passes and a progress report")
     finally:
         dispatcher.shutdown()
     assign.assert_not_called()

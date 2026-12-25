@@ -13,7 +13,7 @@ import sqlite3
 import threading
 import time
 import tomllib
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -37,6 +37,7 @@ from media_preview_generator.nodes.server import app as app_module
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.nodes.server import winplatform
 from media_preview_generator.servers.base import ServerConfig, ServerType
+from tests.helpers.waiting import wait_for
 from tests.markers.plex_db_fixture import _make_db, _mountinfo, linux_mount_table, windows_only
 from tests.nodes import plex_db_harness
 from tests.nodes.plex_db_harness import (
@@ -115,16 +116,9 @@ def _keep_request_slots(monkeypatch: pytest.MonkeyPatch) -> list:
     return built
 
 
-def _wait_for_state(state: Callable[[], bool]) -> None:
-    deadline = time.monotonic() + 10
-    while not state():
-        assert time.monotonic() < deadline, "the node never got there"
-        time.sleep(0.01)
-
-
 def _wait_until_node_is_full(slots) -> None:
     """A four-thread node's two slots taken and its one waiter waiting."""
-    _wait_for_state(lambda: len(slots._started) == 2 and slots._waiting == 1)
+    wait_for(lambda: len(slots._started) == 2 and slots._waiting == 1)
 
 
 def _add_plex_own_intro(plex_config: Path, *, index: int) -> None:
@@ -743,7 +737,7 @@ class TestABusyPlexLeavesTheNodeAnswering:
         waiter = threading.Thread(target=lambda: app.test_client().post("/v1/item/exists", json=body, headers=AUTH))
         waiter.start()
         slots = app.extensions["test_request_slots"]
-        _wait_for_state(lambda: slots._waiting == 1)
+        wait_for(lambda: slots._waiting == 1)
         started = time.monotonic()
         answer = app.test_client().post("/v1/item/exists", json=body, headers=AUTH)
         assert time.monotonic() - started < 5.0  # refused without waiting out SLOT_WAIT_S

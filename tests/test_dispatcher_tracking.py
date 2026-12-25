@@ -18,6 +18,7 @@ from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing.generator import failure_scope, set_file_result_callback
 from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
+from tests.helpers.waiting import wait_for
 
 KIND = "intro_credits"
 KEYS = ("markers_published", "failed")
@@ -57,13 +58,6 @@ def _handlers():
 
 def _tracker(*paths, job_id="job", **kwargs):
     return JobTracker(job_id, _items(*paths), _config(), MagicMock(), **kwargs)
-
-
-def _wait_until(condition, timeout=10.0):
-    deadline = time.monotonic() + timeout
-    while not condition():
-        assert time.monotonic() < deadline, "condition never came true"
-        time.sleep(0.01)
 
 
 def test_a_file_found_on_a_sibling_mount_is_recorded_under_its_queued_path(dispatcher):
@@ -112,7 +106,7 @@ def test_a_finished_file_leaves_no_node_history_behind(dispatcher):
         dispatcher._ensure_dispatch_running()
         dispatcher._has_work.set()
         assert tracker.wait(timeout=10)
-        _wait_until(lambda: tracker.active_processing == 0 and not tracker.dropped_on)
+        wait_for(lambda: tracker.active_processing == 0 and not tracker.dropped_on)
 
     assert tracker.successful == 1
     assert _history(tracker) == [{}] * 7
@@ -172,7 +166,7 @@ def test_a_paused_job_does_not_spin_the_dispatch_loop(dispatcher):
 
     dispatcher._handle_cancellations = count_pass
     dispatcher.submit_items("job", _items("/m/a.mkv"), _config(), MagicMock(), callbacks={"pause_check": lambda: True})
-    _wait_until(lambda: passes)
+    wait_for(lambda: passes)
     before = len(passes)
     time.sleep(0.5)
 

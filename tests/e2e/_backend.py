@@ -7,8 +7,7 @@ calls at its fixed 30 s timeout, and these calls need no browser state. SocketIO
 
 from __future__ import annotations
 
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TypeVar
 
@@ -29,18 +28,6 @@ def api(method: str, app_url: str, path: str, **kwargs) -> requests.Response:
     headers = {"X-Auth-Token": TOKEN, **kwargs.pop("headers", {})}
     kwargs.setdefault("timeout", API_TIMEOUT)
     return requests.request(method, f"{app_url}{path}", headers=headers, **kwargs)
-
-
-def wait_for(read: Callable[[], _Read], timeout: float = 10.0, interval: float = 0.1) -> _Read:
-    """Call ``read`` until it returns something truthy, or ``timeout`` seconds pass; return what it last returned.
-
-    For waits on the app or its files. A wait on the browser goes through ``expect`` or ``_helpers.wait_until``,
-    which keep Playwright's route handlers running.
-    """
-    deadline = time.monotonic() + timeout
-    while not (value := read()) and time.monotonic() < deadline:
-        time.sleep(interval)
-    return value
 
 
 @contextmanager

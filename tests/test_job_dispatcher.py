@@ -18,6 +18,7 @@ from media_preview_generator.jobs.dispatcher import (
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from tests.conftest import _ms, _pi
+from tests.helpers.waiting import wait_for
 
 pytest_plugins = ("tests.helpers.dispatcher",)
 
@@ -616,9 +617,7 @@ class TestDispatchLoopOrdering:
 
         def start_checks_and_wait_for_them():
             start_checks()
-            deadline = time.monotonic() + 10
-            while dispatcher._checks_in_flight and time.monotonic() < deadline:
-                time.sleep(0.001)
+            wait_for(lambda: not dispatcher._checks_in_flight, what="the checks in flight to finish")
 
         dispatcher._submit_checks = start_checks_and_wait_for_them
 
@@ -1249,15 +1248,9 @@ class TestDispatchLoopWakesOnEvents:
                 config=_make_config(cpu_threads=2),
                 registry=MagicMock(),
             )
-            deadline = time.monotonic() + 10
-            while not pool.has_busy_workers() and time.monotonic() < deadline:
-                time.sleep(0.01)
-            assert pool.has_busy_workers()
+            wait_for(pool.has_busy_workers, what="a busy worker")
             # Settled: no pass for 0.3 s means the loop is asleep in the 30 s wait.
-            settle_deadline = time.monotonic() + 10
-            while time.monotonic() < settle_deadline and (not passes or time.monotonic() - passes[-1] < 0.3):
-                time.sleep(0.05)
-            assert passes and time.monotonic() - passes[-1] >= 0.3, "the loop never went to sleep"
+            wait_for(lambda: passes and time.monotonic() - passes[-1] >= 0.3, what="the loop to go to sleep")
             yield dispatcher, tracker, passes
             gate.set()
             dispatcher.shutdown()

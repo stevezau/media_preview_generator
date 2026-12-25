@@ -40,6 +40,7 @@ from tests.dispatcher_helpers import (
     run_dispatch,
 )
 from tests.helpers import worker_groups as shapes
+from tests.helpers.waiting import wait_for
 from tests.nodes.registry_harness import Harness
 
 
@@ -269,10 +270,7 @@ class TestNodeDrops:
                     "F", queued_items("/m/frozen.mkv"), dispatch_config(), MagicMock(), kind="intro_credits",
                     handlers=handlers(frozen_job),
                 )  # fmt: skip
-                deadline = time.monotonic() + 5
-                while not pool.workers[0].is_busy and time.monotonic() < deadline:
-                    time.sleep(0.02)
-                assert pool.workers[0].is_busy, "job F's file should hold this app's worker"
+                wait_for(lambda: pool.workers[0].is_busy, what="job F's file to hold this app's worker")
                 webhook = dispatcher.submit_items(
                     "W", queued_items("/m/new-episode.mkv"), dispatch_config(), MagicMock(), kind="intro_credits",
                     handlers=handlers(webhook_job),
@@ -324,10 +322,7 @@ class TestNodeDrops:
                     "F", queued_items("/m/long.mkv"), dispatch_config(), MagicMock(), kind="intro_credits",
                     handlers=handlers(frozen_job),
                 )  # fmt: skip
-                deadline = time.monotonic() + 5
-                while not pool.workers[0].is_busy and time.monotonic() < deadline:
-                    time.sleep(0.02)
-                assert pool.workers[0].is_busy, "job F's file should hold this app's worker"
+                wait_for(lambda: pool.workers[0].is_busy, what="job F's file to hold this app's worker")
                 job = dispatcher.submit_items(
                     "W",
                     queued_items("/m/x.mkv"),
@@ -373,9 +368,10 @@ class TestNodeDrops:
                     ),
                     callbacks={"progress_callback": lambda _done, _total, message, **_k: messages.append(message)},
                 )  # fmt: skip
-                deadline = time.monotonic() + 8
-                while time.monotonic() < deadline and messages[-1:] != ["Waiting for a node: A: checking it again"]:
-                    time.sleep(0.05)
+                wait_for(
+                    lambda: messages[-1:] == ["Waiting for a node: A: checking it again"],
+                    what=lambda: f"the check, got {messages}",
+                )
                 assert tracker.progress_message() == "Waiting for a node: A: checking it again", messages
                 assert tries == ["a"]
 

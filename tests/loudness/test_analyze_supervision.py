@@ -9,6 +9,7 @@ import pytest
 
 from media_preview_generator.audio_jobs import supervise
 from media_preview_generator.loudness import analyze
+from tests.helpers.waiting import wait_for
 
 
 def _cancel_once(monkeypatch, tmp_path, body: str) -> float:
@@ -58,10 +59,7 @@ def test_a_cancel_kills_ffmpegs_whole_process_group(monkeypatch, tmp_path):
     _cancel_once(monkeypatch, tmp_path, body)
 
     pid = int((tmp_path / "child").read_text())
-    deadline = time.monotonic() + 3
-    while _running(pid) and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert not _running(pid), f"process {pid} of the group outlived the cancel"
+    wait_for(lambda: not _running(pid), what=f"process {pid} of the group to end after the cancel")
 
 
 def test_output_held_outside_the_group_is_left_to_finish_without_holding_the_caller(monkeypatch, tmp_path):
@@ -75,9 +73,7 @@ def test_output_held_outside_the_group_is_left_to_finish_without_holding_the_cal
         assert _cancel_once(monkeypatch, tmp_path, body) < 3.0
         # communicate() would read the pipes the readers still own, so ffmpeg is only waited for.
         assert collected == []
-        deadline = time.monotonic() + 3
-        while supervise.stuck_processes(analyze.REAPER) > before and time.monotonic() < deadline:
-            time.sleep(0.02)
+        wait_for(lambda: supervise.stuck_processes(analyze.REAPER) <= before, what="the stuck ffmpeg to be reaped")
         assert supervise.stuck_processes(analyze.REAPER) == before
     finally:
         if (tmp_path / "child").exists():

@@ -12,7 +12,9 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, expect
 
-from ._backend import api, wait_for
+from tests.helpers.waiting import wait_for
+
+from ._backend import api
 from ._helpers import _seeded_server
 
 
@@ -29,7 +31,7 @@ def _wait_for_settings_on_disk(config_dir: str, accept: Callable[[dict], bool], 
             on_disk = {}
         return accept(on_disk)
 
-    wait_for(read, timeout=timeout, interval=0.05)
+    wait_for(read, timeout=timeout, what=lambda: f"the settings on disk, got {on_disk}")
     return on_disk
 
 
@@ -122,7 +124,7 @@ class TestSettingsSaveAndReloadPersists:
         assert saved.value.request.post_data_json["log_level"] == "DEBUG"
         # Any later save writes a DEBUG line, which the old level would have dropped.
         assert api("POST", app_url, "/api/settings", json={"thumbnail_quality": 3}).ok
-        assert wait_for(lambda: debug_lines() > before), "the app kept logging at the old level"
+        wait_for(lambda: debug_lines() > before, what="the app kept logging at the old level")
 
         page.reload()
         expect(page.locator("#logLevel")).to_have_value("DEBUG", timeout=5000)

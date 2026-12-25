@@ -9,7 +9,9 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from ._backend import api, socket_events, wait_for
+from tests.helpers.waiting import wait_for
+
+from ._backend import api, socket_events
 from ._helpers import _WEBHOOK_SERVERS
 
 _JOB_EVENTS = ("job_created", "job_started", "job_completed", "job_failed")
@@ -30,7 +32,7 @@ def _events_until_it_ends(app_url: str, file_path: str) -> tuple[str, list[tuple
         def ended() -> bool:
             return any(name in _TERMINAL and data["id"] == job_id for name, data in list(events))
 
-        assert wait_for(ended, timeout=30), f"no event ended job {job_id}: {events}"
+        wait_for(ended, timeout=30, what=lambda: f"no event ended job {job_id}: {events}")
     return job_id, [(name, data) for name, data in events if data["id"] == job_id]
 
 

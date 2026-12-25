@@ -26,6 +26,7 @@ from media_preview_generator.markers.probe import (
     probe_media,
     video_packets,
 )
+from tests.helpers.waiting import wait_for
 
 RUN = "media_preview_generator.markers.probe.subprocess.Popen"
 # Display matrices as ffprobe prints them (``-show_entries stream_side_data=displaymatrix``) for ``-display_rotation
@@ -415,10 +416,12 @@ def test_a_stalled_ffprobe_never_holds_its_caller(tmp_path, monkeypatch, holds_o
     def popen(*args, **kwargs):
         started.append(real_popen(*args, **kwargs))
         # On a loaded runner the shell may not have written the pid yet: the timeout must start after it has.
-        deadline = time.monotonic() + 30
-        while holds_output and not (pid_file.exists() and pid_file.read_text().strip()):
-            assert time.monotonic() < deadline, "the fake ffprobe never wrote its pid file"
-            time.sleep(0.01)
+        if holds_output:
+            wait_for(
+                lambda: pid_file.exists() and pid_file.read_text().strip(),
+                timeout=30,
+                what="the fake ffprobe to write its pid file",
+            )
         return started[-1]
 
     monkeypatch.setattr("media_preview_generator.markers.probe.subprocess.Popen", popen)
@@ -628,9 +631,7 @@ def test_two_stuck_ffprobes_keep_a_third_from_starting(monkeypatch):
         assert isinstance(caught.value, ProbeError) and not isinstance(caught.value, ProbeTimeoutError)
         assert len(started) == 2  # no ffprobe started for the third file
         started[0].released.set()  # one stall ends
-        deadline = time.monotonic() + 5
-        while probe.stuck_processes(probe.FFPROBE_REAPER) != 1 and time.monotonic() < deadline:
-            time.sleep(0.02)
+        wait_for(lambda: probe.stuck_processes(probe.FFPROBE_REAPER) == 1, what="one stuck ffprobe")
         monkeypatch.setattr("media_preview_generator.markers.probe.subprocess.Popen", lambda *a, **k: _ok({}))
         assert probe_media("/m/c.mkv", ffprobe="ffprobe").duration_ms is None  # room again: it runs
     finally:

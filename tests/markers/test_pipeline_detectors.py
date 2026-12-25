@@ -723,7 +723,7 @@ class TestAnotherJobsRunOfTheFile:
         waiter = self._waiter(store, scene, retries=True, cap=1)
         paused = threading.Event()
         out, thread = scene.wait_for_it(waiter, pause_check=paused.is_set)
-        assert wait_for(scene.waiting_now, timeout=5)
+        wait_for(scene.waiting_now, timeout=5)
         assert waiter.promise_busy_retry("/media/other.mkv")  # the only place left
         paused.set()  # a paused job gives a file back at once when it can promise a retry
         thread.join(1.5)

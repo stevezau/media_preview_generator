@@ -39,6 +39,7 @@ from media_preview_generator.utils import (
     scratch_dir,
     setup_working_directory,
 )
+from tests.helpers.waiting import wait_for
 
 
 class TestRedactSecrets:
@@ -510,17 +511,13 @@ class TestDiesWithCaller:
         )  # fmt: skip
         try:
             pid = int(started.stdout.readline().strip())
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline and not _is_the_child(pid):
-                time.sleep(0.02)  # setpriv becomes the child (same pid) once it has set the signal
-            assert _is_the_child(pid)
+            # setpriv becomes the child (same pid) once it has set the signal
+            wait_for(lambda: _is_the_child(pid), what="the child to start")
             started.kill()  # SIGKILL: the node gets no chance to stop its FFmpeg itself
             started.wait(10)
         finally:
             started.stdout.close()
-        deadline = time.monotonic() + 10
-        while _running(pid) and time.monotonic() < deadline:
-            time.sleep(0.05)
+        wait_for(lambda: not _running(pid), what="the child to die with its parent")
         still_running = _running(pid)
         if still_running:
             os.kill(pid, signal.SIGKILL)
@@ -563,17 +560,12 @@ class TestDiesWithParent:
         started = subprocess.Popen([sys.executable, "-c", parent], cwd=repo, stdout=subprocess.PIPE, text=True)
         try:
             pid = int(started.stdout.readline().strip())
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline and not _is_the_child(pid):
-                time.sleep(0.02)
-            assert _is_the_child(pid)
+            wait_for(lambda: _is_the_child(pid), what="the child to start")
             started.kill()
             started.wait(10)
         finally:
             started.stdout.close()
-        deadline = time.monotonic() + 10
-        while _running(pid) and time.monotonic() < deadline:
-            time.sleep(0.05)
+        wait_for(lambda: not _running(pid), what="the child to die with its parent")
         still_running = _running(pid)
         if still_running:
             os.kill(pid, signal.SIGKILL)

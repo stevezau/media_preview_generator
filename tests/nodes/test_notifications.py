@@ -147,7 +147,7 @@ def _gpu_lost():
     h, node_id = _checked(_info(gpus=[GPU_OK]))
     h.client().rescans = [{"worker": {"gpus": [GPU_BAD], "gpu_error": None}}]
     h.registry.report_gpu_error(node_id, "cuda:0")
-    assert wait_for(lambda: h.registry.view(node_id).state == reg.STATE_GPU_LOST)
+    wait_for(lambda: h.registry.view(node_id).state == reg.STATE_GPU_LOST)
     return h, node_id
 
 

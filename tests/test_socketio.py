@@ -12,6 +12,7 @@ import os
 import pytest
 
 from media_preview_generator.web.app import create_app, socketio
+from tests.helpers.waiting import wait_for
 from tests.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
@@ -108,17 +109,13 @@ def _wait_for_event(sio_client, event_name: str, timeout: float = 2.0) -> list:
     where the sender thread gets scheduled unpredictably. Poll instead of
     read-once.
     """
-    import time as _time
-
-    deadline = _time.monotonic() + timeout
     collected: list = []
-    while _time.monotonic() < deadline:
-        batch = sio_client.get_received(namespace="/jobs")
-        if batch:
-            collected.extend(batch)
-            if any(r["name"] == event_name for r in collected):
-                return collected
-        _time.sleep(0.01)
+
+    def arrived() -> bool:
+        collected.extend(sio_client.get_received(namespace="/jobs"))
+        return any(r["name"] == event_name for r in collected)
+
+    wait_for(arrived, timeout=timeout, what=f"a {event_name} event")
     return collected
 
 

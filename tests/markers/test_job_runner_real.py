@@ -828,22 +828,24 @@ class TestRealJobThread:
         job = triggers.create_intro_credits_job(library_name="real thread", priority=3, source="manual")
         jm, gate = engine.jm, engine.gate
         try:
-            assert wait_for(lambda: "/m/slow.mkv" in checked), "the job thread never dispatched"
+            wait_for(lambda: "/m/slow.mkv" in checked, what="the job thread never dispatched")
             assert jm.get_job(job.id).status is JobStatus.RUNNING
-            assert wait_for(lambda: gate.snapshot()[0] == 0), "a submitted job kept its start-up slot"
+            wait_for(lambda: gate.snapshot()[0] == 0, what="a submitted job kept its start-up slot")
             assert jm.request_pause(job.id)
             assert gate.acquire(1, cancel_check=lambda: False) is True  # a HIGH preview job starts up at once
             gate.release()
             release_item.set()
             assert jm.request_resume(job.id)
-            assert wait_for(lambda: jm.get_job(job.id).status is JobStatus.COMPLETED), jm.get_job(job.id).status
+            wait_for(
+                lambda: jm.get_job(job.id).status is JobStatus.COMPLETED, what=lambda: f"{jm.get_job(job.id).status}"
+            )
         finally:
             release_item.set()
         assert _outcome(jm, job.id) == {"markers_published": 3}
         # The job is marked completed before its thread's teardown gives the slot back.
-        assert wait_for(lambda: gate.snapshot()[0] == 0), "the finished job kept its slot"
+        wait_for(lambda: gate.snapshot()[0] == 0, what="the finished job kept its slot")
         assert sorted(r["file"] for r in jm.get_file_results(job.id)) == ["/m/a.mkv", "/m/c.mkv", "/m/slow.mkv"]
-        assert wait_for(lambda: job.id not in admission._inflight_jobs)
+        wait_for(lambda: job.id not in admission._inflight_jobs)
 
 
 class TestCreditTextOnTheWorkers:
@@ -1334,7 +1336,7 @@ class TestACancelStopsTheFileWheneverItLands:
         for pid, _argv in started():
             if _running(pid):
                 os.kill(pid, signal.SIGKILL)
-        assert wait_for(lambda: not TestCreditTextOnTheWorkers._worker().is_busy, timeout=15)
+        wait_for(lambda: not TestCreditTextOnTheWorkers._worker().is_busy, timeout=15)
         store.close()
 
     @staticmethod
@@ -1349,7 +1351,7 @@ class TestACancelStopsTheFileWheneverItLands:
         runner = threading.Thread(target=job_runner.run_intro_credits_job, args=(job.id,), daemon=True)
         runner.start()
         if arm_on is not None:
-            assert wait_for(lambda: any(arm_on in argv for _pid, argv in lab.started())), lab.started()
+            wait_for(lambda: any(arm_on in argv for _pid, argv in lab.started()), what=lambda: f"{lab.started()}")
             lab.hold.armed.set()
         assert lab.hold.reached.wait(10), f"the file never reached the {hold_at}"
         if before_cancel is not None:
@@ -1369,7 +1371,9 @@ class TestACancelStopsTheFileWheneverItLands:
     @staticmethod
     def _assert_stopped_with_nothing_kept(engine, lab, job, stored, *, decodes):
         worker = TestCreditTextOnTheWorkers._worker()
-        assert wait_for(lambda: not worker.is_busy, timeout=5), f"the file ran on after the cancel: {lab.started()}"
+        wait_for(
+            lambda: not worker.is_busy, timeout=5, what=lambda: f"the file ran on after the cancel: {lab.started()}"
+        )
         assert len(lab.started()) == decodes, lab.started()
         assert not [pid for pid, _argv in lab.started() if _running(pid)], "a decode outlived the cancel"
         assert lab.snapshot() == stored  # no answer, fingerprint, end picture or decision stored after the cancel
@@ -1387,7 +1391,7 @@ class TestACancelStopsTheFileWheneverItLands:
 
         def other_queued(job):
             tracker = get_dispatcher()._trackers[job.id]
-            assert wait_for(lambda: len(tracker.item_queue) == 1)
+            wait_for(lambda: len(tracker.item_queue) == 1)
             queued.extend(item.canonical_path for item in tracker.item_queue)
 
         job, stored = self._cancel_while_held(engine, lab, [first, second], hold_at="pickup",
@@ -1410,8 +1414,10 @@ class TestACancelStopsTheFileWheneverItLands:
     def _decode_ends_while_held(lab):
         # The request is still busy (a helper starting takes 10-14 s): the decode must already be gone, not wait for it.
         def check():
-            assert wait_for(lambda: not [pid for pid, _argv in lab.started() if _running(pid)], timeout=3), (
-                "the decode ran on while text detection was busy"
+            wait_for(
+                lambda: not [pid for pid, _argv in lab.started() if _running(pid)],
+                timeout=3,
+                what="the decode ran on while text detection was busy",
             )
 
         return check
