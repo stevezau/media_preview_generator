@@ -1,9 +1,10 @@
 """Plain-words job log lines for Intro & Credits: what each source answered, what was decided and what was sent where.
 
-Every line is its own log record, logged the moment that step happens -- not batched until the file finishes. A
-worker's pickup line names the file and what it's checked for in one line; every line after that for the same file
-starts with its short title and " · ", so lines from several workers (or the checking thread and a worker) can
-interleave in the log and still be read one file at a time (``titled``)::
+Every line is its own log record, logged the moment its step happens, except while the checking thread is only
+re-reading what's stored and asking the online sources: those lines are held (below). A worker's pickup line names the
+file and what it's checked for in one line; every line after that for the same file starts with its short title and
+" · ", so lines from several workers (or the checking thread and a worker) can interleave in the log and still be read
+one file at a time (``titled``)::
 
     GPU Worker 2 (Intel UHD 770) picked up: Accused S04E05, checking intro and credits
     Accused S04E05 · Checking chapters… none
@@ -22,9 +23,10 @@ A file with no worker (everything decided on the checking thread) opens with its
 "Reading … on the GPU/CPU…" line when it starts and its result as its own line when it finishes; a fallback, a retry
 or an error is logged live too, with the reason.
 
-Every file gets the same lines, whatever it did: an unchanged file logs every source's check too -- a source's own
-answer this job didn't ask for again shows the stored answer with "saved <date>" it was last stored (``_saved_note``),
-and a source not read or not asked always says why. Every job starts with ``start_line`` and ends with a totals line
+Lines the checking thread finds are held until the file is read, picked up by a worker, fails or has something to
+report, and are written then, in order; a file that ends with nothing new to send drops them and logs only its "done"
+line, at DEBUG, like an unchanged preview. In a file that logs, a stored answer this job didn't ask for again shows
+"saved <date>" (``_saved_note``), and a source not read or not asked says why. Every job starts with ``start_line`` and ends with a totals line
 (``totals_line``), after every file's lines and summary line.
 """
 
@@ -118,7 +120,7 @@ ASKED_NOW = "asked now"
 # "asked now".
 DROPPED_NOW = "dropped now"
 _SEP = " · "
-# The decision reason of a type a chapter decides alone (``decide._chapter_decision``).
+# The decision reason of a type a chapter decides alone (``decide._decide_from_chapters``).
 _CHAPTER_RULE = "chapters"
 # Release tags and ids in a folder or file name ("{tvdb-275274}", "[imdbid-tt0944947]", "[1080p]").
 _TAG_RE = re.compile(r"[\{\[][^\}\]]*[\}\]]")
