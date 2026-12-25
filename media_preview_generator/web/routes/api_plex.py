@@ -76,8 +76,8 @@ def create_plex_pin():
 def check_plex_pin(pin_id: int):
     """Check if a PIN has been authenticated.
 
-    A POST because it can store a token, so the CSRF check covers it. The token is saved only while the Setup Wizard
-    is unfinished; after that it goes back to the page, which puts it on the server being added.
+    A POST so the CSRF check covers it: the answer carries the account's Plex token. Nothing is saved here; the page
+    puts the token on the server being added.
     """
     import requests
 

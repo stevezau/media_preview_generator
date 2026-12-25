@@ -11,6 +11,7 @@ from typing import Any, cast
 from flask import jsonify, request
 from loguru import logger
 
+from ...config.limits import DEFAULT_SERVER_TIMEOUT
 from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config, pick_filter_config
 from ..auth import api_token_required
 from ..jobs import PRIORITY_LOW
@@ -195,7 +196,7 @@ def server_registry(*, timeout_s: int | None = None) -> Any:
 def _capped_timeout(stored: object, cap: int) -> int:
     """``stored`` seconds, never above ``cap``; the cap alone when settings.json holds something that isn't a number."""
     try:
-        return min(int(cast(Any, stored) or 30), cap)
+        return min(int(cast(Any, stored) or DEFAULT_SERVER_TIMEOUT), cap)
     except (TypeError, ValueError):
         return cap
 

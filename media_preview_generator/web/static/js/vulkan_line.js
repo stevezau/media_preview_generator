@@ -15,7 +15,8 @@
         const copy = options && options.bundle
             ? '<button type="button" class="btn btn-sm btn-outline-secondary mt-1 vk-copy"><i class="bi bi-clipboard me-1"></i>Copy diagnostic bundle</button>'
             : '';
-        // Where this GPU tone-maps Dolby Vision Profile 5 without Vulkan, only credits text needs it.
+        // Where Dolby Vision Profile 5 is tone-mapped without this GPU's Vulkan (on CUDA, VAAPI or another GPU's
+        // Vulkan), only credits text needs it.
         const uses = vulkan.dv5_needs_vulkan === false ? 'credits text' : 'credits text, Dolby Vision Profile 5';
         return '<div class="vk-line"><span class="vk-bad" aria-hidden="true">✕</span> Vulkan (' + uses + ') '
             + '<span class="vk-detail">' + escapeHtml(vulkan.title || '') + '</span> '
