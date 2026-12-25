@@ -212,8 +212,9 @@ def _apply_job_config(config, job, config_overrides: dict | None, settings) -> N
     """
     overrides = config_overrides or {}
     media_servers = settings.get("media_servers") or []
-    # A job pinned to one server takes its URL, token, config folder and path mappings from that entry, not from
-    # whatever media_servers[0] has. The view is layered over the legacy flat keys as load_config does.
+    # A job pinned to a Plex server takes its URL, token, config folder and path mappings from that entry, not from
+    # the first Plex entry; a job pinned to an Emby or Jellyfin server still gets the first enabled Plex's. The view
+    # is layered over the legacy flat keys as load_config does.
     pinned_server_id = overrides.get("server_id") or None
     effective = {**settings.get_all(), **derive_legacy_plex_view(media_servers, server_id=pinned_server_id)}
 
@@ -859,7 +860,7 @@ def _build_selected_gpus(settings, detected: list[dict] | None = None) -> list:
     return selected
 
 
-def fit_pool_to_settings(pool, settings, config=None) -> None:
+def fit_pool_to_settings(pool, settings, config=None) -> bool:
     """Give a running pool the workers the saved settings and the detected GPUs ask for.
 
     Register the pool first, so a save that lands later finds it. The settings are read and applied under their lock,
@@ -869,20 +870,31 @@ def fit_pool_to_settings(pool, settings, config=None) -> None:
         pool: The running worker pool.
         settings: SettingsManager instance.
         config: The job's config, when a job starts.
+
+    Returns:
+        False when the pool couldn't be fitted and keeps the workers it has; the reason is logged as a warning.
     """
     from ...jobs.group_runtime import refresh_worker_groups
     from ._helpers import _ensure_gpu_cache
 
-    detected = None
-    # Again when a late GPU check or a rescan ended meanwhile: the older list would undo the workers it added.
-    while detected != (latest := _ensure_gpu_cache()):
-        detected = latest
-        with settings.locked():
-            selected = _build_selected_gpus(settings, detected=detected)
-            if not refresh_worker_groups(pool, config, selected, force=True):
-                if selected:
-                    pool.reconcile_gpu_workers(selected)
-                pool.reconcile_cpu_workers(settings.cpu_threads)
+    try:
+        detected = None
+        # Again when a late GPU check or a rescan ended meanwhile: the older list would undo the workers it added.
+        while detected != (latest := _ensure_gpu_cache()):
+            detected = latest
+            with settings.locked():
+                selected = _build_selected_gpus(settings, detected=detected)
+                if not refresh_worker_groups(pool, config, selected, force=True):
+                    if selected:
+                        pool.reconcile_gpu_workers(selected)
+                    pool.reconcile_cpu_workers(settings.cpu_threads)
+    except Exception:
+        logger.opt(exception=True).warning(
+            "Couldn't match the running workers to the saved worker settings, so they stay as they were. "
+            "See the traceback below."
+        )
+        return False
+    return True
 
 
 def _is_force_fire_now_set(job_manager, job_id: str) -> bool:
@@ -1612,13 +1624,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                             job_manager.clear_active_worker_pool(job_id)
                             return
                         job_manager.set_active_worker_pool(job_id, pool)
-                        try:
-                            fit_pool_to_settings(pool, get_settings_manager(), config)
-                        except Exception:
-                            logger.debug(
-                                "Could not reconcile pool on dispatch",
-                                exc_info=True,
-                            )
+                        fit_pool_to_settings(pool, get_settings_manager(), config)
 
                     def _tracker_wait(dispatcher, tracker):
                         from ...jobs.parking import park_if_unavailable
@@ -1711,14 +1717,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
 
                     # Anything left in ``unresolved_paths`` is owned by no enabled server.
                     generic_detail = "file may not be scanned yet, or the server's path mappings (Edit server, Path mappings tab) may need adjusting"
-                    # Legacy fallback: when ``path_hint_map`` isn't
-                    # populated (older payloads, single-path callers
-                    # that didn't bother building a map), fall back to
-                    # ``path_hints[0]`` for every row. Worse than
-                    # per-path correspondence but better than the
-                    # generic message \u2014 and only fires when we know
-                    # there's exactly one mismatch class in play.
-                    legacy_single_hint = path_hints[0] if path_hints and not path_hint_map else None
                     unresolved_outcome = "unresolved_vendor"
                     unresolved_label = "Not found on any configured media server"
                     # Retry Jobs append to the PARENT's JSONL (see
@@ -1729,7 +1727,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     ) or job_id
                     for upath in unresolved_paths:
                         # This path's own hint: paths in one webhook can have different mismatches.
-                        per_path_detail = path_hint_map.get(upath) or legacy_single_hint or generic_detail
+                        per_path_detail = path_hint_map.get(upath) or generic_detail
                         job_manager.record_file_result(
                             _unresolved_target,
                             upath,

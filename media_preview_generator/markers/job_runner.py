@@ -1658,10 +1658,7 @@ def _start_dispatcher(jm, settings, job_id: str, config, state: _PassState, ctx:
     jm.set_active_worker_pool(job_id, dispatcher.worker_pool)
     # The saved settings, not the config read before the files were listed: a count saved, or a GPU found, while no
     # pool was registered had nothing to resize.
-    try:
-        fit_pool_to_settings(dispatcher.worker_pool, settings, config)
-    except Exception as exc:
-        logger.debug("Could not reconcile the worker pool with the saved settings: {}", exc)
+    fit_pool_to_settings(dispatcher.worker_pool, settings, config)
     return dispatcher
 
 

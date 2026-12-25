@@ -1015,6 +1015,24 @@ def test_a_gpu_found_while_the_pool_is_being_fitted_keeps_its_workers(app, monke
     assert len(_gpu_workers(pool)) == 2
 
 
+def test_a_pool_that_cannot_be_fitted_is_warned_about_and_the_save_says_so(app, monkeypatch, loguru_caplog):
+    from media_preview_generator.web.routes import api_jobs, api_worker_groups, job_runner
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("no GPU list")
+
+    pool = _live_pool(app, cpu=1)
+    monkeypatch.setattr(job_runner, "_build_selected_gpus", broken)
+    monkeypatch.setattr(api_jobs, "_get_shared_worker_pool", lambda: pool)
+    with app.app_context(), loguru_caplog.at_level("WARNING"):
+        warning = api_worker_groups.reconcile_group_settings(get_settings_manager())
+
+    assert "live worker refresh failed" in warning
+    logged = [r for r in loguru_caplog.records if "match the running workers" in r.getMessage()]
+    assert [r.levelname for r in logged] == ["WARNING"]
+    assert "no GPU list" in loguru_caplog.text
+
+
 def test_a_gpu_found_by_a_late_check_gets_its_workers_in_the_running_pool(app, monkeypatch):
     from media_preview_generator.gpu.ffmpeg_capabilities import FFmpegNoAnswerError
     from media_preview_generator.web.routes import _helpers
