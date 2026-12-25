@@ -618,11 +618,13 @@ def get_vulkan_checks(
 
 def startup_warning(gpu: dict[str, Any], check: VulkanCheck) -> str:
     """The one-line startup WARNING for a GPU that can't use Vulkan."""
-    from ..markers.credits.textdet_helper import _WEBGPU_VENDORS
+    from ..markers.credits.textdet_helper import VULKAN_WEBGPU_VENDORS
     from .ffmpeg_capabilities import dv5_uses_cuda
 
     credits_clause = (
-        "credits text is read on the CPU (just as accurate, slower) and " if gpu.get("type") in _WEBGPU_VENDORS else ""
+        "credits text is read on the CPU (just as accurate, slower) and "
+        if gpu.get("type") in VULKAN_WEBGPU_VENDORS
+        else ""
     )
     dv5_clause = (
         "Dolby Vision Profile 5 is tone-mapped with CUDA, without a Vulkan retry if that fails for a file"

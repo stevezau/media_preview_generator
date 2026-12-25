@@ -77,9 +77,12 @@ SCRIPT_DIR_ENV = "MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR"
 DEFAULT_SCRIPT_DIR = "/app/models"
 CPU_KEY = "cpu"
 CREDITS_ON_CPU_PREFIX = "Credits read on the CPU"
-# For a device whose credits stay on the CPU for the process (no WebGPU path, software Vulkan, failed self-test). The
-# worker leaves such files out of the "GPU keeps failing" streak by this prefix, which reaches it from a node's run too.
+# For a device whose credits stay on the CPU for the process (software Vulkan, failed self-test). The worker leaves such
+# files out of the "GPU keeps failing" streak by this prefix, which reaches it from a node's run too.
 CREDITS_KEPT_ON_CPU_PREFIX = "Credits read on the CPU until restart"
+# For a GPU type with no WebGPU path in this app, which a restart doesn't change. Left out of that streak too.
+GPU_UNSUPPORTED = "this app can't read credits on this type of GPU. Previews still use the GPU."
+CREDITS_GPU_UNSUPPORTED = f"{CREDITS_ON_CPU_PREFIX}: {GPU_UNSUPPORTED}"
 # For a request made before the app knows whether the GPU has Vulkan. Says nothing about the GPU either.
 VULKAN_CHECK_UNFINISHED = "the Vulkan check didn't finish. It's tried again shortly."
 CREDITS_VULKAN_UNKNOWN = f"{CREDITS_ON_CPU_PREFIX}: {VULKAN_CHECK_UNFINISHED}"
@@ -126,7 +129,13 @@ STDERR_TAIL_BYTES = 1000
 WRITER_UNWIND_S = 1.0
 # A helper this close to its idle exit is replaced before a request instead of racing its exit timer.
 IDLE_RESTART_MARGIN_S = 5.0
-_WEBGPU_VENDORS = frozenset({"NVIDIA", "INTEL", "AMD"})
+# How often a helper checks that the app that started it is still there.
+PARENT_CHECK_S = 5.0
+# The GPU types WebGPU reaches through Vulkan, and through Metal (a Mac has no Vulkan to check first).
+VULKAN_WEBGPU_VENDORS = frozenset({"NVIDIA", "INTEL", "AMD"})
+METAL_WEBGPU_VENDORS = frozenset({"APPLE"})
+# The kernel log the driver hints point to: a Mac has none that names a GPU hang.
+_HAS_LINUX_KERNEL_LOG = sys.platform != "darwin"
 # VkPhysicalDeviceType values.
 VK_OTHER, VK_INTEGRATED_GPU, VK_DISCRETE_GPU, VK_VIRTUAL_GPU, VK_CPU = range(5)
 # Vulkan device names of software renderers, whatever device type their driver reports.
@@ -979,7 +988,7 @@ class TextDetectorPool:
         self._raise_if_closed()
         if key != CPU_KEY:
             # Before the lock: a probe due again takes seconds, which this device's other workers needn't wait for.
-            vulkan = self._vulkan_info() if gpu in _WEBGPU_VENDORS else None
+            vulkan = self._vulkan_info() if gpu in VULKAN_WEBGPU_VENDORS else None
             # The device's state is read inside its lock: a second worker reading it while the first is still in the
             # self-test would act on a stale "GPU allowed" and start a second, un-self-tested GPU helper.
             with self._locks.hold(key):
@@ -1002,7 +1011,7 @@ class TextDetectorPool:
                             return answer
                         cpu_reason = self._cpu_reason(key)  # the helper just gave the device its CPU verdict
                 # Read with the reason: after the lock another worker could change the verdict.
-                kept = self._has_cpu_verdict(key)
+                kept = self._has_cpu_verdict(key) and cpu_reason != GPU_UNSUPPORTED
             _report_cpu_fallback(on_cpu, cpu_reason, kept=kept)
         return self._on_cpu(
             planes,
@@ -1100,9 +1109,9 @@ class TextDetectorPool:
             verdict, retry_at = state.verdict, state.retry_at
         if verdict == "cpu" or _monotonic() < retry_at:
             return self._cpu_reason(key)
-        if verdict is None:
+        if verdict is None and gpu not in METAL_WEBGPU_VENDORS:
             if vulkan is None:
-                self._use_cpu(key, f"{gpu} GPUs have no WebGPU path in this app")
+                self._use_cpu(key, GPU_UNSUPPORTED)
                 return self._cpu_reason(key)
             if vulkan.failure:
                 return VULKAN_CHECK_UNFINISHED
@@ -1195,7 +1204,7 @@ class TextDetectorPool:
         if boxes_differ:
             hint = (
                 'That usually points to a GPU driver problem: check the host\'s kernel log for "GPU HANG".'
-                if _driver_suspect(selftest)
+                if _HAS_LINUX_KERNEL_LOG and _driver_suspect(selftest)
                 else "A GPU that reads text differently could put credits markers in the wrong place, so it isn't "
                 "used for credits."
             )
@@ -1228,10 +1237,10 @@ class TextDetectorPool:
             back_off = min(GPU_RETRY_BASE_S * 2 ** min(failures - 1, 32), GPU_RETRY_MAX_S)
             state.retry_at = _monotonic() + back_off
             state.cpu_reason = reason
-        # A helper that couldn't even be spawned is this container, not the GPU driver.
+        # A helper that couldn't even be spawned is this machine, not the GPU driver.
         hint = (
             ""
-            if plain == NOT_SPAWNED
+            if plain == NOT_SPAWNED or not _HAS_LINUX_KERNEL_LOG
             else " If this keeps happening, it's usually the GPU driver: check the host's kernel log for \"GPU HANG\"."
         )
         log = logger.warning if failures == 1 else logger.debug
@@ -1838,6 +1847,19 @@ def _start_detector(textdet: Any, textrec: Any, args: argparse.Namespace) -> tup
     return cpu(), ready("cpu", asdict(result), result.cpu_reason())
 
 
+def _exit_with_parent() -> None:
+    """Stop this helper soon after the app that started it is gone. An idle helper sees its stdin close; one stuck in
+    the GPU driver doesn't, and on a Mac node no container's end stops it."""
+    parent = os.getppid()
+
+    def watch() -> None:
+        while os.getppid() == parent:
+            time.sleep(PARENT_CHECK_S)
+        os._exit(0)
+
+    threading.Thread(target=watch, name="parent-check", daemon=True).start()
+
+
 def _serve(engine: Any, protocol: BinaryIO, idle_exit_s: float) -> int:
     stdin = sys.stdin.buffer
     # poll, not select: select() raises ValueError for any descriptor at or above FD_SETSIZE (1024).
@@ -1887,6 +1909,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-selftest", dest="selftest", action="store_false")
     parser.add_argument("--idle-exit-s", type=float, default=IDLE_EXIT_S)
     args = parser.parse_args(argv)
+    _exit_with_parent()
     protocol = os.fdopen(os.dup(1), "wb", buffering=0)
     os.dup2(2, 1)  # a native library printing to stdout must not corrupt the protocol
     try:

@@ -267,14 +267,23 @@ class TestRouting:
         assert started["DRI_PRIME"] == "pci-0000_00_02_0"
         assert started["MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE"] == "1"
 
-    @pytest.mark.parametrize(
-        ("gpu", "path"), [("APPLE", "videotoolbox"), ("WINDOWS_GPU", "d3d11va"), ("ARM", "/dev/dri/renderD128")]
-    )
+    @pytest.mark.parametrize(("gpu", "path"), [("WINDOWS_GPU", "d3d11va"), ("ARM", "/dev/dri/renderD128")])
     def test_gpus_without_a_webgpu_path_use_the_cpu(self, envs, gpu, path):
         env = envs()
         assert env.pool.detect_boxes(PLANES, gpu=gpu, gpu_device_path=path) == ANSWER
         assert env.backends() == [("cpu", "cpu", False)]
         assert env.pool.backend_of(gpu, path) == "cpu"
+
+    @pytest.mark.parametrize("vulkan", [NO_VULKAN, SOFTWARE, UNANSWERED], ids=["none", "software", "unanswered"])
+    def test_an_apple_gpu_reads_on_the_gpu_whatever_vulkan_says(self, envs, vulkan):
+        # WebGPU runs on Metal on a Mac, which has no Vulkan of its own.
+        env = envs(vulkan=vulkan)
+        reported: list[str] = []
+        ask = {"gpu": "APPLE", "gpu_device_path": "videotoolbox", "on_cpu": reported.append}
+        assert env.pool.detect_boxes(PLANES, **ask) == ANSWER
+        assert env.backends() == [("videotoolbox", "webgpu", True)]
+        assert env.pool.backend_of("APPLE", "videotoolbox") == "webgpu"
+        assert reported == []
 
     def test_other_scripts_read_on_the_cpu_are_logged_and_the_gpu_still_serves(self, envs, loguru_caplog):
         env = envs(modes={"webgpu": "scripts-on-cpu"})
@@ -503,12 +512,12 @@ class TestCpuFallbackOnTheWorkerRow:
             ),
             ("NVIDIA", {"webgpu": ["bad-ready", "ok"]}, 2, "the GPU gave an unreadable answer while starting up"),
             ("NVIDIA", {"webgpu": "selftest-cpu"}, 2, "failed its accuracy check"),  # the verdict, every request
-            ("APPLE", {}, 1, "no WebGPU path"),
+            ("APPLE", {"webgpu": "selftest-cpu"}, 2, "failed its accuracy check"),
         ],
-        ids=["request-failed", "start-failed-then-cool-down", "boxes-differ", "no-webgpu-path"],
+        ids=["request-failed", "start-failed-then-cool-down", "boxes-differ", "boxes-differ-on-a-mac"],
     )
     def test_a_gpu_workers_request_read_on_the_cpu_is_reported(self, envs, gpu, modes, requests, reason):
-        kept = th.CREDITS_KEPT_ON_CPU_PREFIX if reason in ("failed its accuracy check", "no WebGPU path") else None
+        kept = th.CREDITS_KEPT_ON_CPU_PREFIX if reason == "failed its accuracy check" else None
         env = envs(modes=modes)
         reported: list[str] = []
         device = "cuda:0" if gpu == "NVIDIA" else "videotoolbox"
@@ -519,6 +528,16 @@ class TestCpuFallbackOnTheWorkerRow:
         # A standing verdict says "until restart"; a failure that is retried (crash, cool-down) must not.
         assert all(
             r.startswith(f"{kept}: ") if kept else not r.startswith(th.CREDITS_KEPT_ON_CPU_PREFIX) for r in reported
+        )
+
+    def test_a_gpu_the_app_cant_use_for_credits_doesnt_promise_that_a_restart_helps(self, envs):
+        env = envs()
+        reported: list[str] = []
+        for _ in range(2):
+            env.pool.detect_boxes(PLANES, gpu="WINDOWS_GPU", gpu_device_path="d3d11va", on_cpu=reported.append)
+        assert reported == [th.CREDITS_GPU_UNSUPPORTED] * 2
+        assert th.CREDITS_GPU_UNSUPPORTED == (
+            "Credits read on the CPU: this app can't read credits on this type of GPU. Previews still use the GPU."
         )
 
     def test_a_gpu_with_software_vulkan_is_reported_as_kept_on_the_cpu(self, envs):
@@ -765,7 +784,7 @@ class TestCpuHelpers:
         # the same worker: it neither waits for a CPU worker's helper nor counts against the CPU worker count.
         env = envs(modes={"cpu": "held"}, cpu_workers=cpu_workers)
         flight = InFlight(monkeypatch, wanted=3 + cpu_workers)
-        calls = [lambda: env.pool.detect_boxes(PLANES, gpu="APPLE", gpu_device_path="videotoolbox")] * 3
+        calls = [lambda: env.pool.detect_boxes(PLANES, gpu="WINDOWS_GPU", gpu_device_path="d3d11va")] * 3
         calls += [cpu_request(env)] * cpu_workers
         pending = iter(calls)
         lock = threading.Lock()
@@ -890,7 +909,7 @@ class TestCpuHelpers:
         env = envs(modes={"cpu": "held"}, cpu_workers=2)
         flight = InFlight(monkeypatch, wanted=3)
         calls = iter([cpu_request(env), cpu_request(env),
-                      lambda: env.pool.detect_boxes(PLANES, gpu="APPLE", gpu_device_path="videotoolbox")])  # fmt: skip
+                      lambda: env.pool.detect_boxes(PLANES, gpu="WINDOWS_GPU", gpu_device_path="d3d11va")])  # fmt: skip
         lock = threading.Lock()
 
         def next_call():
@@ -2124,6 +2143,26 @@ class TestProtocol:
         assert written == b""
         assert 0.15 <= waited < 5.0
 
+    def test_a_hung_helper_stops_when_the_app_is_killed(self):
+        # Stuck in the GPU driver it never sees its stdin close, and a Mac node has no container whose end stops it.
+        helper = (
+            "import time\n"
+            f"import {th.MODULE} as th\n"
+            "th.PARENT_CHECK_S = 0.1\n"
+            "def hang(*_):\n"
+            "    print('hung', flush=True)\n"
+            "    time.sleep(60)\n"
+            "th._start_detector = hang\n"
+            "th.main([])\n"
+        )
+        app = "import subprocess, sys; subprocess.run([sys.executable, '-c', sys.argv[1]], start_new_session=True)"
+        proc = subprocess.Popen(
+            [sys.executable, "-c", app, helper], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0
+        )
+        assert b"hung\n" in proc.stdout  # reads up to that line: ONNX Runtime may print a warning of its own first
+        proc.kill()
+        proc.communicate(timeout=20)  # its output ends only when the helper, which shares it, is gone too
+
     def test_the_helper_exits_0_when_the_parent_closes_stdin(self, monkeypatch):
         read_fd, write_fd = os.pipe()
         os.close(write_fd)
@@ -2509,6 +2548,15 @@ class TestWhatTheUserSees:
             }
         ]
 
+    def test_a_mac_gets_no_linux_kernel_log_hint(self, envs, monkeypatch, loguru_caplog):
+        monkeypatch.setattr(th, "_HAS_LINUX_KERNEL_LOG", False)
+        env = envs(modes={"webgpu": "selftest-blank"})
+        env.pool.detect_boxes(PLANES, gpu="APPLE", gpu_device_path="videotoolbox")
+        env.pool._gpu_failed("videotoolbox", th.HelperError("the helper exited (-6)", plain="crashed"))
+        verdict, failure = warnings_in(loguru_caplog)
+        assert "read on the CPU until the app restarts" in verdict and "the GPU crashed" in failure
+        assert "kernel log" not in verdict + failure
+
     def test_a_gpu_that_finds_other_boxes_gets_the_wrong_place_hint_not_the_driver_one(self, envs, loguru_caplog):
         env = envs(modes={"webgpu": "selftest-cpu"})
         env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0")
@@ -2521,7 +2569,7 @@ class TestWhatTheUserSees:
     def test_only_a_self_test_verdict_is_listed(self, envs):
         env = envs(modes={"webgpu": "software-adapter"})
         env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0")
-        env.pool.detect_boxes(PLANES, gpu="APPLE", gpu_device_path="videotoolbox")
+        env.pool.detect_boxes(PLANES, gpu="WINDOWS_GPU", gpu_device_path="d3d11va")
         assert env.pool.backend_of("NVIDIA", "cuda:0") == "cpu"
         assert env.pool.credits_on_cpu() == []
 
