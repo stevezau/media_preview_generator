@@ -16,6 +16,7 @@ from media_preview_generator.servers.base import ServerType
 from tests.markers.conftest import api_headers as _api_headers
 from tests.markers.fakes import editor_server, ready_publisher
 from tests.markers.pipeline_helpers import DUR, _ctx, _registry, _run, detector_answer, store_file
+from tests.markers.store_seeds import lock_marker
 
 T = MarkerType
 STEP = 1_000
@@ -115,7 +116,7 @@ def test_rolled_back_newer_answer_counts_as_current(store, episode):
 
 def test_locked_type_is_not_redone(store, episode):
     rec = _stored(store, episode, CURRENT - 1)
-    store.lock_marker(rec.id, (Marker(T.CREDITS, 1_290_000, DUR, ("credits_text",), locked=True),))
+    lock_marker(store, rec.id, (Marker(T.CREDITS, 1_290_000, DUR, ("credits_text",), locked=True),))
 
     assert _pending(_ctx_for(store, episode, redo_older=True), rec) is False
     assert versions.count_files_with_older_answers(store.db_path) == 0
@@ -135,6 +136,16 @@ def _file(store, path, source, version):
     rec = store_file(store, path, is_movie=True)
     store.replace_evidence(rec.id, source, [], version=version)
     return rec
+
+
+@pytest.mark.parametrize("key", ["credits_text", "season_audio"], ids=["with-a-step", "without"])
+@pytest.mark.parametrize(("difference", "older"), [(-1, True), (0, False), (1, False)], ids=["older", "same", "newer"])
+def test_a_stored_version_is_older_only_when_the_code_part_is(key, difference, older):
+    answer = next(a for a in versions.answer_versions() if a.key == key)
+    assert answer.is_older(answer.version + difference) is older
+    if answer.version_step:
+        # The user's window, above the step, is no part of the code's version.
+        assert answer.is_older(answer.version + difference + 25 * answer.version_step) is older
 
 
 def test_count_files_with_older_answers(store, tmp_path):

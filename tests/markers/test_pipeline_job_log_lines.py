@@ -22,6 +22,7 @@ from tests.markers.pipeline_helpers import (
     _registry,
     _run,
 )
+from tests.markers.store_seeds import duration_remeasured
 
 # Longer than any real video (a subtitle track's garbage length), so it is measured again.
 OVERLONG_MS = 4_297_767_936
@@ -140,7 +141,7 @@ class TestRemeasure:
         run(probe=_probe(duration=OVERLONG_MS))
         file_id = store.get_file(media).id
         unstamp(store, file_id)  # stored by a build from before the stamp
-        assert not store.duration_remeasured(file_id)
+        assert not duration_remeasured(store, file_id)
 
         run(probe_effect=failure)
         _, probe = run(probe=_probe(duration=DUR))

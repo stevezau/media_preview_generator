@@ -6,13 +6,9 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 
+from media_preview_generator.markers.importers import imported_detail, importer_database, importer_plugin
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
-from media_preview_generator.markers.sources.server_markers import (
-    imported_detail,
-    importer_database,
-    importer_plugin,
-    read_server_markers,
-)
+from media_preview_generator.markers.sources.server_markers import read_server_markers
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.emby import NOTHING_STORED, EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer

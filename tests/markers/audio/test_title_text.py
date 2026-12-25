@@ -29,6 +29,7 @@ from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, Audio, Plant,
 from tests.markers.audio.season_helpers import episode_files, season_context
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _run
+from tests.markers.store_seeds import lock_marker, set_detector_run
 
 PATH = "/tv/Top Gear (2002) {tvdb-1}/Season 32/Top Gear (2002) - S32E03 - Episode 3.mkv"
 
@@ -577,7 +578,7 @@ class TestAnOpeningListedAsLonger:
         store.replace_evidence(
             rec.id, Source.SEASON_AUDIO, answer.candidates, version=season.SEASON_AUDIO_ANSWER_VERSION
         )
-        store.set_detector_run(rec.id, Source.SEASON_AUDIO, answer.signature)
+        set_detector_run(store, rec.id, Source.SEASON_AUDIO, answer.signature)
         with Audio(points=_points(14.0)):
             decision = pipeline._decide(season_context(store, named[0]), rec, frozenset({MarkerType.INTRO}))[
                 MarkerType.INTRO
@@ -630,7 +631,7 @@ class TestAnOpeningListedAsLonger:
         store.replace_evidence(
             rec.id, Source.SEASON_AUDIO, answer.candidates, version=season.SEASON_AUDIO_ANSWER_VERSION
         )
-        store.set_detector_run(rec.id, Source.SEASON_AUDIO, answer.signature)
+        set_detector_run(store, rec.id, Source.SEASON_AUDIO, answer.signature)
         with Audio(points=_points(14.0)) as audio:
             ctx = season_context(store, named[0])
             assert not season.season_audio_due(rec, ctx) and not season.season_audio_needs_worker(rec, ctx)
@@ -652,7 +653,7 @@ def _look(store, path, raw=SEASON_RAW, **kwargs):
     answer = season.detect_season_audio(rec, ctx=ctx)
     version = season.SEASON_AUDIO_ANSWER_VERSION
     store.replace_evidence(rec.id, Source.SEASON_AUDIO, answer.candidates, version=version)
-    store.set_detector_run(rec.id, Source.SEASON_AUDIO, answer.signature)
+    set_detector_run(store, rec.id, Source.SEASON_AUDIO, answer.signature)
     types = frozenset({MarkerType.INTRO})
     decision = pipeline._decide(season_context(store, path, raw), rec, types)[MarkerType.INTRO]
     store.save_decisions(rec.id, {MarkerType.INTRO: decision}, settings_fingerprint="f")
@@ -737,7 +738,7 @@ class TestTitlesListedOnline:
                 for path in episodes[1:3]:
                     start_ms = round(starts[path] * 1000)
                     known = Marker(MarkerType.INTRO, start_ms, start_ms + 8_000, ())
-                    store.lock_marker(store.get_file(path).id, (known,))
+                    lock_marker(store, store.get_file(path).id, (known,))
             audio.read.clear()
             _look(store, episodes[0], raw)
         assert audio.read == []

@@ -2651,6 +2651,7 @@ class TestRetryChain:
             "Lookup",
             servers=[_row("markers_written", "2 marker(s)")],
             server_messages=True,
+            uncapped=True,
         )
         # Nothing left waiting: the chain ends completed, as a preview chain does.
         assert (completed["originating_job_id"], completed["outcome"], completed["reason"]) == (

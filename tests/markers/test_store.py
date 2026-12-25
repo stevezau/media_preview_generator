@@ -1,4 +1,6 @@
 import sqlite3
+import subprocess
+import sys
 import threading
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
@@ -7,9 +9,10 @@ import pytest
 
 from media_preview_generator.markers import store as store_mod
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
+from media_preview_generator.markers.importers import imported_detail
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
-from media_preview_generator.markers.sources.server_markers import imported_detail
 from media_preview_generator.markers.store import MarkerStore, get_marker_store, reset_marker_store
+from tests.markers.store_seeds import count_rows, duration_remeasured, lock_marker
 
 T = MarkerType
 
@@ -104,7 +107,7 @@ def test_identity_change_invalidates_evidence_decisions_and_unlocked_markers(sto
     rec = store.upsert_file(_ident(), duration_ms=1_000_000, season_key=None, is_movie=True)
     store.replace_evidence(rec.id, Source.SKIPDB, [Candidate(T.CREDITS, 900_000, None, Source.SKIPDB)], version=1)
     store.save_decisions(rec.id, {T.CREDITS: _decided(T.CREDITS, 900_000, 1_000_000)}, settings_fingerprint="f")
-    store.lock_marker(rec.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
+    lock_marker(store, rec.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
     published = [Marker(T.CREDITS, 900_000, 1_000_000, ("chapters",))]
     store.set_publish_state(rec.id, "plex-1", item_id="7", markers=published, status="written")
     store.set_publish_basis(rec.id, "plex-1", decided_hash="h", item_version=1)
@@ -199,13 +202,11 @@ def test_save_decisions_refuses_spans_that_break_the_rules_and_saves_nothing(sto
     assert store.get_markers(rec.id) == {}
 
 
-def test_lock_marker_refuses_no_spans_and_broken_spans(store):
+def test_save_user_markers_refuses_a_second_intro(store):
     rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=True)
-    with pytest.raises(ValueError, match="no spans given"):
-        store.lock_marker(rec.id, ())
-    two_intros = (Marker(T.INTRO, 0, 10_000, ("user",)), Marker(T.INTRO, 20_000, 30_000, ("user",)))
+    two_intros = [Marker(T.INTRO, 0, 10_000, ("user",), True), Marker(T.INTRO, 20_000, 30_000, ("user",), True)]
     with pytest.raises(ValueError, match="intro can have only one section"):
-        store.lock_marker(rec.id, two_intros)
+        store.save_user_markers(rec.id, two_intros, settings_fingerprint="f")
     assert store.get_markers(rec.id) == {}
 
 
@@ -291,7 +292,7 @@ def test_a_legacy_needs_review_row_reads_as_no_evidence(store):
 def test_save_decisions_never_overwrites_locked_marker(store):
     rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=False)
     locked = Marker(T.INTRO, 1000, 30_000, ("user",), locked=True)
-    store.lock_marker(rec.id, (locked,))
+    lock_marker(store, rec.id, (locked,))
     store.save_decisions(rec.id, {T.INTRO: _decided(T.INTRO, 11_000, 37_000)}, settings_fingerprint="f")
     assert store.get_markers(rec.id)[T.INTRO][0] == locked
     assert store.get_locked(rec.id) == {T.INTRO: (locked,)}
@@ -466,7 +467,7 @@ def test_concurrent_writers(store):
     for t in threads:
         t.join()
     assert errors == []
-    assert store._count("files") == 160 and store._count("evidence") == 160
+    assert count_rows(store, "files") == 160 and count_rows(store, "evidence") == 160
 
 
 def test_persists_across_reopen(tmp_path):
@@ -487,7 +488,7 @@ def test_identity_change_leaves_other_files_alone(store):
     for r in (rec, other):
         store.replace_evidence(r.id, Source.SKIPDB, [Candidate(T.CREDITS, 900_000, None, Source.SKIPDB)])
         store.save_decisions(r.id, {T.CREDITS: _decided(T.CREDITS, 900_000, 1_000_000)}, settings_fingerprint="f")
-        store.lock_marker(r.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
+        lock_marker(store, r.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
         assert store.set_fingerprint(
             r.id, size=r.size, mtime_ns=r.mtime_ns, window="intro", start_s=0.0, length_s=10.0, algorithm=1, points=b""
         )
@@ -503,7 +504,7 @@ def test_identity_change_leaves_other_files_alone(store):
     assert T.CREDITS in store.get_decisions(other.id)
     assert T.CREDITS in store.get_markers(other.id)
     assert T.INTRO in store.get_markers(other.id)
-    assert store._count("fingerprints") == 1
+    assert count_rows(store, "fingerprints") == 1
 
     # A mutant dropping WHERE id=? from upsert_file's changed-branch UPDATE would blast every
     # file's row to A's new size/mtime/duration.
@@ -534,6 +535,17 @@ def test_evidence_version_is_stored_per_lookup_and_goes_with_its_rows(store):
     store.replace_evidence(rec.id, Source.CHAPTERS, [chapter])
     assert store.evidence_version(rec.id, Source.CHAPTERS) is None
     assert store.evidence_version(other.id, Source.CHAPTERS) == 3
+
+
+def test_opening_the_store_does_not_load_the_server_clients():
+    # markers.db is the lowest layer: its imports must not pull in the servers package or the publishers.
+    code = (
+        "import sys, media_preview_generator.markers.store; "
+        "loaded = [m for m in sys.modules if m.startswith('media_preview_generator.servers') or '.publishers' in m]; "
+        "sys.exit(', '.join(loaded) or 0)"
+    )
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert run.returncode == 0, run.stderr
 
 
 @pytest.mark.parametrize(
@@ -728,18 +740,19 @@ def test_clock_is_used_for_every_written_timestamp(tmp_path):
         s.close()
 
 
-def test_get_marker_store_is_a_singleton_ignoring_later_config_dir(tmp_path):
+def test_get_marker_store_is_a_singleton_ignoring_later_config_dir(tmp_path, monkeypatch):
     reset_marker_store()
     try:
-        a = get_marker_store(str(tmp_path / "first"))
-        b = get_marker_store(str(tmp_path / "second"))
-        assert a is b
+        monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "first"))
+        a = get_marker_store()
+        monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "second"))
+        assert get_marker_store() is a
         assert a.db_path == str(tmp_path / "first" / "markers.db")
     finally:
         reset_marker_store()
 
 
-def test_get_marker_store_falls_back_to_config_dir_env(tmp_path, monkeypatch):
+def test_get_marker_store_opens_under_config_dir(tmp_path, monkeypatch):
     reset_marker_store()
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     try:
@@ -749,8 +762,9 @@ def test_get_marker_store_falls_back_to_config_dir_env(tmp_path, monkeypatch):
         reset_marker_store()
 
 
-def test_get_marker_store_created_once_under_concurrent_first_access(tmp_path):
+def test_get_marker_store_created_once_under_concurrent_first_access(tmp_path, monkeypatch):
     reset_marker_store()
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     n = 32
     barrier = threading.Barrier(n)
     stores: list[MarkerStore] = []
@@ -758,7 +772,7 @@ def test_get_marker_store_created_once_under_concurrent_first_access(tmp_path):
 
     def worker():
         barrier.wait()
-        s = get_marker_store(str(tmp_path))
+        s = get_marker_store()
         with append_lock:
             stores.append(s)
 
@@ -816,7 +830,7 @@ def test_locked_marker_on_one_file_does_not_block_decisions_for_another(store):
     look like it also covers B, silently dropping B's decided marker."""
     a = store.upsert_file(_ident("/m/a.mkv"), duration_ms=1_000_000, season_key=None, is_movie=False)
     b = store.upsert_file(_ident("/m/b.mkv"), duration_ms=1_000_000, season_key=None, is_movie=False)
-    store.lock_marker(a.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
+    lock_marker(store, a.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
     store.save_decisions(b.id, {T.INTRO: _decided(T.INTRO, 5_000, 25_000)}, settings_fingerprint="f")
     assert store.get_markers(b.id) == {T.INTRO: (Marker(T.INTRO, 5_000, 25_000, ("chapters",)),)}
 
@@ -1491,7 +1505,7 @@ class TestUseOurs:
         with store._lock:
             store._conn.execute("DELETE FROM files WHERE id=?", (rec.id,))
             store._conn.commit()
-        assert store._count("file_use_ours") == 0
+        assert count_rows(store, "file_use_ours") == 0
 
 
 # Tables with a file_id (or file_a/file_b) column that forget_file leaves alone, and why. A new table with one of those
@@ -1578,7 +1592,7 @@ class TestForgetFile:
         rec = store.upsert_file(_ident(), duration_ms=1_000_000, season_key=None, is_movie=True)
         store.replace_evidence(rec.id, Source.SKIPDB, [Candidate(T.CREDITS, 900_000, None, Source.SKIPDB)])
         store.save_decisions(rec.id, {T.CREDITS: _decided(T.CREDITS, 900_000, 1_000_000)}, settings_fingerprint="f")
-        store.lock_marker(rec.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
+        lock_marker(store, rec.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
         published = [Marker(T.CREDITS, 900_000, 1_000_000, ("chapters",))]
         store.set_publish_state(rec.id, "plex-1", item_id="7", markers=published, status="written")
         store.set_publish_basis(rec.id, "plex-1", decided_hash="h", item_version=1)
@@ -1612,7 +1626,7 @@ class TestDurationRemeasured:
     def test_a_new_file_was_not_remeasured(self, store):
         rec = store.upsert_file(_ident(), duration_ms=1, season_key=None, is_movie=False)
 
-        assert store.duration_remeasured(rec.id) is False
+        assert duration_remeasured(store, rec.id) is False
 
     def test_marked_stays_marked_for_the_same_file_and_leaves_chapters_alone(self, store):
         rec = store.upsert_file(_ident(), duration_ms=1, season_key=None, is_movie=False)
@@ -1621,7 +1635,7 @@ class TestDurationRemeasured:
         store.mark_duration_remeasured(rec.id)
         same = store.upsert_file(_ident(), duration_ms=2, season_key=None, is_movie=False)
 
-        assert store.duration_remeasured(same.id) is True
+        assert duration_remeasured(store, same.id) is True
         assert store.evidence_version(rec.id, Source.CHAPTERS) == 7
         assert len(store.get_evidence(rec.id)) == 0
 
@@ -1630,10 +1644,10 @@ class TestDurationRemeasured:
         with patch("media_preview_generator.markers.store.DURATION_REMEASURE_VERSION", 1):
             store.mark_duration_remeasured(rec.id)
 
-        assert store.duration_remeasured(rec.id) is False
+        assert duration_remeasured(store, rec.id) is False
         assert store.duration_remeasure_stamp(rec.id) == 1
         store.mark_duration_remeasured(rec.id)
-        assert store.duration_remeasured(rec.id) is True
+        assert duration_remeasured(store, rec.id) is True
         assert store.duration_remeasure_stamp(rec.id) == 2
 
     def test_the_season_step_stamps_a_new_file_and_leaves_a_stored_one_to_the_repair(self, store):
@@ -1669,4 +1683,4 @@ class TestDurationRemeasured:
 
         replaced = store.upsert_file(_ident(size=101), duration_ms=2, season_key=None, is_movie=False)
 
-        assert store.duration_remeasured(replaced.id) is False
+        assert duration_remeasured(store, replaced.id) is False

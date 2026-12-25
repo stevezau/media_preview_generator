@@ -88,6 +88,7 @@ from tests.markers.pipeline_helpers import (
     detector_answer,
     store_file,
 )
+from tests.markers.store_seeds import duration_remeasured, lock_marker, set_detector_run
 from tests.markers.test_external_ids import EXTRA_SUFFIXES, EXTRAS_FOLDERS
 
 
@@ -1133,7 +1134,7 @@ class TestEvidenceAndDecisions:
     ):
         # Season audio decides an intro alone when nothing else answers, but the online sources are
         # still asked on their schedule (a "no entry" again after NO_DATA_RETRY): one that later agrees confirms it; one
-        # that disagrees leaves the intro undecided (an intro disagreement writes nothing), a new
+        # that disagrees shares nothing with it, so the intro is left undecided, a new
         # answer, so the published marker isn't kept. TheIntroDB isn't kept for chapters-only files here, even at Low.
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
@@ -1335,7 +1336,7 @@ class TestEvidenceAndDecisions:
         plex = ready_publisher()
         rec = store_file(store, media)
         locked = Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True)
-        store.lock_marker(rec.id, (locked,))
+        lock_marker(store, rec.id, (locked,))
         clients = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
         out, _ = _run(
             _ctx(store, reg, clients=clients, settings_raw={**INTRO_ONLY, **old_setting}),
@@ -1353,7 +1354,7 @@ class TestEvidenceAndDecisions:
         ctx = _ctx(store, reg)
         _run(ctx, media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
         locked = Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True)
-        store.lock_marker(store.get_file(media).id, (locked,))
+        lock_marker(store, store.get_file(media).id, (locked,))
         out, _ = _run(ctx, media, {"plex-1": plex})
         assert plex.write.call_args.args[1] == [locked, CREDITS_CH]
         os.utime(media, ns=(4, 4))
@@ -3699,7 +3700,7 @@ class TestPublishFanOut:
         plex = ready_publisher()
         raw = {"detect": {"intro": False, "credits": False}}
         rec = store_file(store, media)
-        store.lock_marker(rec.id, (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),))
+        lock_marker(store, rec.id, (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),))
         ctx = _ctx(store, reg, settings_raw=raw)
         out, _ = _run(ctx, media, {"plex-1": plex})
         assert plex.write.call_args.args[1] == [Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True)]
@@ -4661,7 +4662,7 @@ class TestDecideRulesVersion:
             older.setattr(decide, "_AGREEMENT_ONLY", decide._AGREEMENT_ONLY - {Source.SKIPDB})
             if not published:
                 plex.capability.return_value = CapabilityReport(Capability.UNREACHABLE, "Plex is down")
-            out = self._run(store, reg, plex, clients)
+            out = self._run_with_skipdb(store, reg, plex, clients)
             plex.capability.return_value = CapabilityReport(Capability.READY, "ok")
         rec = store.get_file(media)
         store.record_version_reruns([(media, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
@@ -4673,7 +4674,7 @@ class TestDecideRulesVersion:
     def _media_path(self, media):
         self.media = media
 
-    def _run(self, store, reg, plex, clients, settings_raw=None):
+    def _run_with_skipdb(self, store, reg, plex, clients, settings_raw=None):
         ctx = _ctx(store, reg, clients=clients, settings_raw=settings_raw or self.SKIPDB_ONLY)
         return _run(ctx, self.media, {"plex-1": plex})[0]
 
@@ -4687,7 +4688,7 @@ class TestDecideRulesVersion:
         reg, rec = self._publish_under_older_rules(store, media, monkeypatch, plex, clients)
         assert store.version_rerun(rec.id, DECIDE_RULES) == DECIDE_RULES_VERSION - 1
 
-        out = self._run(store, reg, plex, clients)
+        out = self._run_with_skipdb(store, reg, plex, clients)
 
         decision = store.get_decisions(rec.id)[T.INTRO]
         assert decision.status is DecisionStatus.DECIDED
@@ -4701,7 +4702,7 @@ class TestDecideRulesVersion:
         assert store.version_rerun(rec.id, DECIDE_RULES) == DECIDE_RULES_VERSION
 
         # Later runs, under today's rules all along, keep it too.
-        assert self._run(store, reg, plex, clients).outcome_key == FileOutcome.UP_TO_DATE.value
+        assert self._run_with_skipdb(store, reg, plex, clients).outcome_key == FileOutcome.UP_TO_DATE.value
         assert store.get_markers(rec.id) == {T.INTRO: (self.SKIPDB_MARKER,)}
 
     @pytest.mark.parametrize(
@@ -4806,10 +4807,10 @@ class TestDecideRulesVersion:
         )
         reg, rec = self._publish_under_older_rules(store, media, monkeypatch, plex, clients)
         if arrives == "on-a-later-run":
-            self._run(store, reg, plex, clients)
+            self._run_with_skipdb(store, reg, plex, clients)
             assert store.get_markers(rec.id) == {T.INTRO: (self.SKIPDB_MARKER,)}
 
-        out = self._run(store, reg, plex, clients, settings_raw=self.SKIPDB_AND_THEINTRODB)
+        out = self._run_with_skipdb(store, reg, plex, clients, settings_raw=self.SKIPDB_AND_THEINTRODB)
 
         assert len(clients["theintrodb"].calls) == 1
         decision = store.get_decisions(rec.id)[T.INTRO]
@@ -4833,7 +4834,7 @@ class TestDecideRulesVersion:
             version=pipeline.PARSER_VERSIONS[Source.SKIPDB],
         )
 
-        self._run(store, reg, plex, clients)
+        self._run_with_skipdb(store, reg, plex, clients)
 
         decision = store.get_decisions(rec.id)[T.INTRO]
         assert decision.status is DecisionStatus.NO_EVIDENCE
@@ -4846,7 +4847,7 @@ class TestDecideRulesVersion:
         clients = _clients(skipdb=LookupResult("ok", (self.SKIPDB_INTRO,)))
         reg, rec = self._publish_under_older_rules(store, media, monkeypatch, plex, clients, published=False)
 
-        self._run(store, reg, plex, clients)
+        self._run_with_skipdb(store, reg, plex, clients)
 
         decision = store.get_decisions(rec.id)[T.INTRO]
         assert decision.status is DecisionStatus.NO_EVIDENCE
@@ -4857,10 +4858,10 @@ class TestDecideRulesVersion:
         plex = ready_publisher()
         clients = _clients(skipdb=LookupResult("ok", (self.SKIPDB_INTRO,)))
         reg, rec = self._publish_under_older_rules(store, media, monkeypatch, plex, clients)
-        self._run(store, reg, plex, clients)
+        self._run_with_skipdb(store, reg, plex, clients)
 
         skipdb_off = {**self.SKIPDB_ONLY, "sources": [{"id": "skipdb", "enabled": False}]}
-        self._run(store, reg, plex, clients, settings_raw=skipdb_off)
+        self._run_with_skipdb(store, reg, plex, clients, settings_raw=skipdb_off)
 
         assert store.get_markers(rec.id) == {}
         assert plex.write.call_args.args == ("item-plex-1", [])
@@ -4922,7 +4923,7 @@ class TestDecideRulesVersion:
         )
         assert _state(store, media, "plex-1").markers == (self.SKIPDB_MARKER,)
 
-        self._run(store, reg, plex, clients)
+        self._run_with_skipdb(store, reg, plex, clients)
 
         decision = store.get_decisions(rec.id)[T.INTRO]
         assert decision.status is DecisionStatus.NO_EVIDENCE
@@ -4934,7 +4935,7 @@ class TestDecideRulesVersion:
         clients = _clients(skipdb=LookupResult("ok", (self.SKIPDB_INTRO,)))
         reg = _registry(media, ServerType.PLEX)
 
-        out = self._run(store, reg, plex, clients)
+        out = self._run_with_skipdb(store, reg, plex, clients)
 
         rec = store.get_file(media)
         decision = store.get_decisions(rec.id)[T.INTRO]
@@ -5956,8 +5957,10 @@ class TestRealPlexPublisher:
         assert run()["status"] == ServerStatus.UP_TO_DATE.value
 
         if release == "locked":
-            store.lock_marker(
-                store.get_file(media).id, (Marker(T.INTRO, INTRO_CH.start_ms, INTRO_CH.end_ms, ("user",), locked=True),)
+            lock_marker(
+                store,
+                store.get_file(media).id,
+                (Marker(T.INTRO, INTRO_CH.start_ms, INTRO_CH.end_ms, ("user",), locked=True),),
             )
         else:
             cfg.markers["plex"]["on_plex_redetect"] = "restore"
@@ -5974,7 +5977,7 @@ def test_markers_for_path(store, media):
     reg = _registry(media, ServerType.PLEX)
     _run(_ctx(store, reg), media, {"plex-1": ready_publisher()})
     assert pipeline.markers_for_path(store, media) == {}  # decided: nothing to show
-    store.lock_marker(rec.id, (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),))
+    lock_marker(store, rec.id, (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),))
     assert pipeline.markers_for_path(store, media) == {
         T.INTRO: (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),)
     }
@@ -6535,7 +6538,7 @@ class TestLongStoredDuration:
 
         out, _ = run(probe_effect=probe_then_stop, cancel_check=stop.is_set)
         assert out.outcome_key == FileOutcome.FAILED.value
-        assert not store.duration_remeasured(store.get_file(media).id)
+        assert not duration_remeasured(store, store.get_file(media).id)
         assert store.get_file(media).duration_ms == 4_297_767_936
 
         _, again = run(probe=_probe(duration=DUR))
@@ -6554,6 +6557,30 @@ class TestLongStoredDuration:
 
         _, probe_mock = run(probe_effect=ProbeError("ffprobe timed out"))
         assert probe_mock.call_count == 0
+
+    def test_a_length_whose_end_read_never_answered_is_measured_again(self, store, media):
+        run = self._runs(store, media)
+        unchecked = dataclasses.replace(_probe(duration=4_297_767_936), end_read_unanswered=True)
+
+        run(probe=unchecked)
+        assert not duration_remeasured(store, store.get_file(media).id)
+        _, again = run(probe=_probe(duration=DUR))
+
+        assert again.call_count == 1
+        assert store.get_file(media).duration_ms == DUR
+
+    def test_an_unchecked_length_does_not_replace_the_stored_one(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=3_070_859))
+        rec = store.get_file(media)
+        credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        stamp_v1(store, rec.id)
+
+        run(probe=dataclasses.replace(_probe(duration=4_297_767_936), end_read_unanswered=True))
+
+        assert store.get_file(media).duration_ms == 3_070_859
+        assert [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
 
     def test_a_new_file_that_cannot_be_probed_still_fails(self, store, media):
         run = self._runs(store, media)
@@ -6600,9 +6627,9 @@ class TestLongStoredDuration:
         rec = store.get_file(media)
         credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
         store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
-        store.set_detector_run(rec.id, Source.CREDITS_TEXT, "look-back")
+        set_detector_run(store, rec.id, Source.CREDITS_TEXT, "look-back")
         stamp_v1(store, rec.id)
-        assert not store.duration_remeasured(rec.id)
+        assert not duration_remeasured(store, rec.id)
 
         _, again = run(probe=_probe(duration=7_497_792))
         _, third = run(probe=_probe(duration=7_497_792))
@@ -6610,7 +6637,7 @@ class TestLongStoredDuration:
         assert (again.call_count, third.call_count) == (1, 0)
         fixed = store.get_file(media)
         assert fixed.duration_ms == 7_497_792
-        assert store.duration_remeasured(fixed.id)
+        assert duration_remeasured(store, fixed.id)
         assert not [r for r in store.evidence_rows(fixed.id) if r.source is Source.CREDITS_TEXT]
         assert store.evidence_version(fixed.id, Source.CREDITS_TEXT) is None
         assert store.get_detector_run(fixed.id, Source.CREDITS_TEXT) is None
@@ -6653,7 +6680,7 @@ class TestLongStoredDuration:
         run(probe=_probe(duration=DUR))
 
         assert [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
-        assert store.duration_remeasured(rec.id)
+        assert duration_remeasured(store, rec.id)
 
     def test_a_stop_after_the_answer_is_forgotten_and_before_the_length_is_stored_still_repairs(self, store, media):
         run = self._runs(store, media)
@@ -6669,13 +6696,13 @@ class TestLongStoredDuration:
             run(probe=_probe(duration=7_497_792))
         assert not [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
         assert store.get_file(media).duration_ms == 3_070_859
-        assert not store.duration_remeasured(rec.id)
+        assert not duration_remeasured(store, rec.id)
 
         _, again = run(probe=_probe(duration=7_497_792))
 
         assert again.call_count == 1
         assert store.get_file(media).duration_ms == 7_497_792
-        assert store.duration_remeasured(rec.id)
+        assert duration_remeasured(store, rec.id)
 
     def test_a_file_probed_while_the_old_rule_ran_is_repaired_once(self, store, media):
         run = self._runs(store, media)
@@ -6708,7 +6735,7 @@ class TestLongStoredDuration:
     def test_a_file_probed_by_the_current_rule_is_not_probed_again(self, store, media):
         run = self._runs(store, media)
         run(probe=_probe(duration=DUR))
-        assert store.duration_remeasured(store.get_file(media).id)
+        assert duration_remeasured(store, store.get_file(media).id)
 
         _, again = run(probe=_probe(duration=1))
 

@@ -16,6 +16,7 @@ from media_preview_generator.servers.base import ServerType
 from tests.markers import test_pipeline_credits_text
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _registry, _run
+from tests.markers.store_seeds import lock_marker
 from tests.markers.test_pipeline_credits_text import settings
 
 find = test_pipeline_credits_text.find
@@ -141,7 +142,7 @@ def test_locked_credits_are_published_and_never_read(store, media, find, force):
     publisher = ready_publisher()
     _run(ctx_for(store, media), media, {"plex-1": publisher}, stage="check")
     locked = (Marker(T.CREDITS, 1_300_000, DUR, ("user",), locked=True),)
-    store.lock_marker(store.get_file(media).id, locked)
+    lock_marker(store, store.get_file(media).id, locked)
     ctx = ctx_for(store, media)
     ctx.force = force
 
@@ -240,7 +241,7 @@ def test_a_lock_made_between_the_stages_logs_no_read_result(store, media, find, 
     publisher = {"plex-1": ready_publisher()}
     _run(ctx, media, publisher, stage="check")
     locked = (Marker(T.CREDITS, 1_300_000, DUR, ("user",), locked=True),)
-    store.lock_marker(store.get_file(media).id, locked)
+    lock_marker(store, store.get_file(media).id, locked)
 
     out, _ = _run(ctx, media, publisher, stage="process")
 

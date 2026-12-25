@@ -77,12 +77,15 @@ class MediaProbe:
             and frame timestamps read with ``-copyts`` are that much later than the file's own seconds.
         frame_rate: The first video stream's frame rate (cover art left out), None when there is none or ffprobe
             reports none (``markers.speed``: a 25 fps release of a film-rate show plays 4.3 % fast).
+        end_read_unanswered: The read of where the video ends stalled or timed out, so ``duration_ms`` is the
+            container's length, not yet checked.
     """
 
     duration_ms: int | None
     chapters: tuple[Chapter, ...]
     start_time_ms: int | None = None
     frame_rate: float | None = None
+    end_read_unanswered: bool = False
 
 
 def refuse_if_stalled(stuck: int, refusal: str, processes: str, error: type[Exception]) -> None:
@@ -177,16 +180,21 @@ def probe_media(path: str, *, ffprobe: str, timeout_s: float = 60.0) -> MediaPro
     container_ms = _ms(fmt.get("duration"))
     picture_and_sound_ms = _picture_and_sound_ms(streams)
     duration_ms = _file_ms(picture_and_sound_ms, container_ms)
+    end_read_unanswered = False
     if picture_and_sound_ms is None and container_ms is not None:
         start_s = _seconds(fmt.get("start_time")) or 0.0
-        duration_ms = (
-            _video_end_under_a_stream_length(path, ffprobe, timeout_s, streams, container_ms, start_s) or duration_ms
-        )
+        try:
+            end_ms = _video_end_under_a_stream_length(path, ffprobe, timeout_s, streams, container_ms, start_s)
+            duration_ms = end_ms or duration_ms
+        except (ProbeStalledError, ProbeTimeoutError) as exc:
+            logger.debug("Couldn't read where the video of {} ends: {}", os.path.basename(path), exc)
+            end_read_unanswered = True
     return MediaProbe(
         duration_ms=duration_ms,
         chapters=tuple(chapters),
         start_time_ms=_ms(fmt.get("start_time")),
         frame_rate=_video_frame_rate(data.get("streams")),
+        end_read_unanswered=end_read_unanswered,
     )
 
 
@@ -201,6 +209,10 @@ def _video_end_under_a_stream_length(
         The picture's end in ms when the container's length is over ``IMPLAUSIBLE_LENGTH_S`` and the picture ends
         before half of it; None when not, no stream shares the container's length, or ffprobe has no answer (the
         container's length stands, so a truncated file is still found cut short).
+
+    Raises:
+        ProbeStalledError: ``MAX_STUCK_FFPROBES`` earlier ffprobes are still stuck; none is started.
+        ProbeTimeoutError: The read ran past ``timeout_s``.
     """
     if container_ms <= IMPLAUSIBLE_LENGTH_MS:
         return None
@@ -215,6 +227,8 @@ def _video_end_under_a_stream_length(
             timeout_s=timeout_s,
             max_span_s=_END_READ_SPAN_S,
         )
+    except (ProbeStalledError, ProbeTimeoutError):
+        raise  # the disk never answered: the caller must not take the container's length as looked at
     except ProbeError as exc:
         logger.debug("Couldn't read where the video of {} ends: {}", os.path.basename(path), exc)
         return None

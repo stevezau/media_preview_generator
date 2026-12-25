@@ -206,6 +206,30 @@ class TestHowAChainEnds:
         assert (head.status, head.error) == (JobStatus.COMPLETED, None)
         assert world.outcome(head) == {PUBLISHED: 2}
 
+    def test_a_retry_result_is_listed_although_its_outcome_reached_the_row_limit(self, world, monkeypatch):
+        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 1)
+        world.files = {"/m/a.mkv": WRITTEN, "/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        world.files["/m/b.mkv"] = WRITTEN
+        head = world.run_retries(head)
+        rows = {row["file"]: row["outcome"] for row in world.jm.get_file_results(head.id)}
+        assert rows == {"/m/a.mkv": PUBLISHED, "/m/b.mkv": PUBLISHED}
+        assert world.outcome(head) == {PUBLISHED: 2}
+
+    @pytest.mark.parametrize("first_disk", ["/disk1/a.mkv", "/data/a.mkv"], ids=["mapped", "sent-as-local"])
+    def test_a_file_its_retry_finds_on_another_disk_is_listed_once(self, world, first_disk):
+        sent = "/data/a.mkv"
+        world.local = {sent: first_disk}
+        world.files = {first_disk: NOT_FOUND}
+        head = world.run(world.job([sent]))
+        world.local = {sent: "/disk2/a.mkv"}
+        world.files = {"/disk2/a.mkv": WRITTEN}
+        head = world.run_retries(head)
+        assert [(row["file"], row["outcome"]) for row in world.jm.get_file_results(head.id)] == [
+            ("/disk2/a.mkv", PUBLISHED)
+        ]
+        assert world.outcome(head) == {PUBLISHED: 1}
+
     def test_failures_of_the_first_run_stay_on_the_job_when_its_retry_works(self, world):
         world.files = {"/m/1.mkv": BROKEN, "/m/2.mkv": BROKEN, "/m/3.mkv": BROKEN, "/m/b.mkv": NOT_INDEXED}
         head = world.run(world.job(world.files))

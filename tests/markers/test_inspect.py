@@ -21,6 +21,7 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.versions import answer_versions
 from media_preview_generator.servers.base import Library, ServerType
 from tests.markers.fakes import FakeRegistry, server_config
+from tests.markers.store_seeds import lock_marker
 
 T = MarkerType
 CONFIRMED = "2026-09-13T00:00:00+00:00"
@@ -2262,7 +2263,7 @@ def test_a_marker_that_doesnt_rest_on_the_older_answer_stays_decided(store, fact
 
 def test_a_marker_the_user_locked_stays_theirs(store, factory):
     rec = _file_decided_by_a_file_detector(store)
-    store.lock_marker(rec.id, (Marker(T.CREDITS, 1_290_000, DURATION, ("credits_text",), locked=True),))
+    lock_marker(store, rec.id, (Marker(T.CREDITS, 1_290_000, DURATION, ("credits_text",), locked=True),))
     payload = inspect.item_payload(PATH, registry=_keeping_plex(), store=store)
     assert payload["decisions"]["credits"]["markers"][0]["locked"] is True
 

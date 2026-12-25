@@ -30,11 +30,11 @@ from media_preview_generator.markers.decide import (
     TypeDecision,
     kept_before_rule_change,
 )
+from media_preview_generator.markers.importers import imported_detail
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION
 from media_preview_generator.markers.sources.online import LookupResult
-from media_preview_generator.markers.sources.server_markers import imported_detail
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
 from tests.markers.audio.helpers import DUR, N_POINTS, Audio, Plant, noise, pts, season_spec
 from tests.markers.audio.season_helpers import (
@@ -53,6 +53,7 @@ from tests.markers.audio.season_helpers import (
 )
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _clients, _run, detector_answer
+from tests.markers.store_seeds import set_detector_run
 
 
 @pytest.fixture
@@ -1481,7 +1482,7 @@ class TestListeningWhereListed:
         season_.detect()
         rec = season_.store.get_file(season_.paths[0])
         stored = season_.store.get_detector_run(rec.id, Source.SEASON_AUDIO)
-        season_.store.set_detector_run(rec.id, Source.SEASON_AUDIO, stored.replace("~", ""))
+        set_detector_run(season_.store, rec.id, Source.SEASON_AUDIO, stored.replace("~", ""))
         season_.lists(1, at_s=(603.0, 690.0))
         assert season_.due(**context) is due
 
@@ -1490,7 +1491,7 @@ class TestListeningWhereListed:
         season_.detect()
         rec = season_.store.get_file(season_.paths[0])
         stored = season_.store.get_detector_run(rec.id, Source.SEASON_AUDIO)
-        season_.store.set_detector_run(rec.id, Source.SEASON_AUDIO, stored.replace("~", ""))
+        set_detector_run(season_.store, rec.id, Source.SEASON_AUDIO, stored.replace("~", ""))
         season_.lists(1, at_s=(603.0, 690.0))
         assert season_.due() is True
 

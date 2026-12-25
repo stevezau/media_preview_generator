@@ -34,6 +34,7 @@ from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.plex import PlexServer
 from tests.markers.fakes import FakeRegistry, server_config
 from tests.markers.pipeline_helpers import CHAPTERS_BOTH, DUR, _ctx, detector_answer, store_file
+from tests.markers.store_seeds import lock_marker
 from tests.markers.test_plex_db_publisher import PLEX_VERSION, _make_db, _rows, _writes
 from tests.markers.test_plex_db_publisher import _served as _plex_served
 
@@ -2226,7 +2227,7 @@ class TestSeasonAudioAnswerLost:
         path, name = item.paths["1080p"], os.path.basename(item.paths["1080p"])
         item.run("1080p", detectors=(_season_audio(4, LOGO_INTRO),))
         rec = item.store.get_file(path)
-        item.store.lock_marker(rec.id, (Marker(T.INTRO, 2_500, 11_900, (Source.USER.value,), locked=True),))
+        lock_marker(item.store, rec.id, (Marker(T.INTRO, 2_500, 11_900, (Source.USER.value,), locked=True),))
 
         item.run("1080p", detectors=(_season_audio(5),))
 

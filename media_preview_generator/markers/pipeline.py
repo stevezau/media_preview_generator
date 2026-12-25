@@ -103,6 +103,8 @@ from .decide import (
     without_audio_openings,
 )
 from .external_ids import ServerIdentity, ids_from_path, is_extra, merge_ids, server_identity, show_folder
+from .fs import disk_identity
+from .importers import imported_detail, importer_plugin
 from .job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
@@ -222,8 +224,6 @@ from .sources.ratelimit import Acquire, after_reset, capped_waits, get_limiter
 from .sources.server_markers import (
     PLEX_CHECKED_SINCE,
     READER_VERSION,
-    imported_detail,
-    importer_plugin,
     read_server_markers,
 )
 from .sources.skipdb import SkipDbClient
@@ -260,7 +260,7 @@ RECHECK_AFTER = tuple(timedelta(days=days) for days in (1, 2, 4, 8, 16))
 # A file replaced while it is analysed is detected again from scratch; one that keeps changing is being written.
 MAX_ATTEMPTS = 3
 # When the first re-measure rule (which took a video's end for a truncated film's length on every probe) reached users
-# (dev merge e25c742d). A file probed from then on and never stamped may hold such a length (``duration_remeasured``).
+# (dev merge e25c742d). A file probed from then on and never stamped may hold such a length (``duration_remeasure_stamp``).
 OLD_RULE_SHIPPED_AT = datetime(2026, 12, 12, 23, 24, 38, tzinfo=UTC)
 # How long a job reuses what it read of a season (its folders' listing, its files' stored facts) for the season's next
 # episodes: a file added or replaced on disk meanwhile is seen at most this late.
@@ -3068,11 +3068,7 @@ def identity_changed(rec: FileRecord) -> bool:
     Returns:
         True when the file was replaced or is gone, so nothing stored about it can be trusted.
     """
-    try:
-        st = os.stat(rec.canonical_path)
-    except OSError:
-        return True
-    return (st.st_size, st.st_mtime_ns) != (rec.size, rec.mtime_ns)
+    return disk_identity(rec.canonical_path) != (rec.size, rec.mtime_ns)
 
 
 def _one_version_shows_other_times(cfg: ServerConfig, item_row: ItemPublishStateRow, wanted: list[Marker]) -> bool:
@@ -4156,6 +4152,8 @@ class _FileRun:
             notes.start_logged = True
             _log_live(lambda: file_start_line(title, types, is_episode=ids.is_episode), notes=notes)
         new_length = probe.duration_ms if probe is not None else None
+        if probe is not None and probe.end_read_unanswered and unchanged and unchanged_rec.duration_ms:
+            new_length = None  # a length nothing checked doesn't replace the stored one
         if needs_remeasure and new_length and new_length != unchanged_rec.duration_ms:
             # Before the new length is stored: a stop between the two leaves the stamp, so the next run forgets again.
             ctx.store.forget_length_answers(unchanged_rec.id)  # read against the old length: asked again
@@ -4166,7 +4164,7 @@ class _FileRun:
             is_movie=ids.kind == "movie",
             original_title=self.item.original_title or servers.answered_original_title(),
         )
-        if probe is not None:
+        if probe is not None and not probe.end_read_unanswered:
             ctx.store.mark_duration_remeasured(rec.id)  # last: once the length and its answers are settled
         if confirmed_kind is not None:
             ctx.store.set_server_kind(rec.id, confirmed_kind)

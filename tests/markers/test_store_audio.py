@@ -8,8 +8,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from media_preview_generator.markers.audio import fingerprint
+from media_preview_generator.markers.importers import imported_detail
 from media_preview_generator.markers.models import Candidate, FileIdentity, MarkerType, Source
-from media_preview_generator.markers.sources.server_markers import imported_detail
 from media_preview_generator.markers.store import (
     SEASON_PAIR_WINDOW,
     CachedShare,
@@ -17,6 +17,7 @@ from media_preview_generator.markers.store import (
     MarkerStore,
     StoredFingerprint,
 )
+from tests.markers.store_seeds import count_rows, set_detector_run
 
 
 def _file(store, name="/m/S01E01.mkv", size=100, mtime=1):
@@ -75,7 +76,7 @@ class TestFingerprints:
         a, b = _file(store, "/m/S01E01.mkv"), _file(store, "/m/S01E02.mkv")
         _fp(store, a), _fp(store, b)
         assert _pair(store, a, b, [(1.0, 2.0, 3.0, 4.0)]) is True
-        store.set_detector_run(b.id, Source.SEASON_AUDIO, "sig")
+        set_detector_run(store, b.id, Source.SEASON_AUDIO, "sig")
         _file(store, "/m/S01E01.mkv", size=999, mtime=9)
         assert store.get_fingerprint(a.id, "intro") is None
         assert store.get_season_pair(a.id, b.id, 3) is None
@@ -386,7 +387,7 @@ def test_recording_a_failure_forgets_entries_that_stopped_counting_for_any_path(
 
     assert getattr(store, read)(gone) is None
     assert getattr(store, read)(recent) == FAILED_AT + timedelta(hours=12)
-    assert store._count(table) == 2
+    assert count_rows(store, table) == 2
 
 
 class TestFingerprintChecks:
@@ -542,8 +543,8 @@ class TestDetectorRuns:
     def test_round_trip_and_replace(self, store):
         rec = _file(store)
         assert store.get_detector_run(rec.id, Source.SEASON_AUDIO) is None
-        store.set_detector_run(rec.id, Source.SEASON_AUDIO, "one")
-        store.set_detector_run(rec.id, Source.SEASON_AUDIO, "two")
+        set_detector_run(store, rec.id, Source.SEASON_AUDIO, "one")
+        set_detector_run(store, rec.id, Source.SEASON_AUDIO, "two")
         assert store.get_detector_run(rec.id, Source.SEASON_AUDIO) == "two"
         assert store.get_detector_run(rec.id, Source.CREDITS_TEXT) is None
 
@@ -558,7 +559,7 @@ def test_a_newer_timeout_replaces_the_paths_entry(store):
     )
     assert store.credits_text_timed_out_at(FileIdentity("/m/Movie.mkv", 100, 1)) is None
     assert store.credits_text_timed_out_at(FileIdentity("/m/Movie.mkv", 300, 3)) == later
-    assert store._count("credits_text_timeouts") == 1
+    assert count_rows(store, "credits_text_timeouts") == 1
 
 
 @pytest.mark.parametrize(

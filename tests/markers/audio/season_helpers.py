@@ -19,6 +19,7 @@ from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, Audio, Plant, noise, season_spec
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _ctx, _registry, _run
+from tests.markers.store_seeds import lock_marker
 
 TITLES = 21
 ONLINE = ("introdb", "theintrodb", "skipdb")
@@ -107,7 +108,7 @@ def _know(store, path: str, span: tuple[float, float], *, by=BY_TWO, locked=Fals
     start_ms, end_ms = (round(s * 1000) for s in span)
     marker = Marker(MarkerType.INTRO, start_ms, end_ms, by, locked)
     if locked:
-        store.lock_marker(rec.id, (marker,))
+        lock_marker(store, rec.id, (marker,))
         return
     decision = TypeDecision(MarkerType.INTRO, DecisionStatus.DECIDED, (marker,), None, "sources agree", told_by_others)
     store.save_decisions(rec.id, {MarkerType.INTRO: decision}, settings_fingerprint="f")

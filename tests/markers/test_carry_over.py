@@ -26,6 +26,7 @@ from media_preview_generator.markers.store import PreviousDecision
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import SettableClock, ready_publisher
 from tests.markers.pipeline_helpers import _clients, _ctx, _registry, _run, detector_answer, store_file
+from tests.markers.store_seeds import lock_marker
 
 T = MarkerType
 DUR = 1_417_088  # S01E12: the replaced file and the new one are the same length
@@ -263,7 +264,7 @@ class TestReplacedInPlace:
 
     def test_a_lock_survives_as_before_and_is_kept_aside_too(self, store):
         rec = _stored(store, "/tv/S01E12.mkv")
-        store.lock_marker(rec.id, (Marker(T.INTRO, *INTRO, ("user",), True),))
+        lock_marker(store, rec.id, (Marker(T.INTRO, *INTRO, ("user",), True),))
         store.save_decisions(rec.id, _decisions(intro=_decided(T.INTRO, *INTRO, ("user",), locked=True,
                                                                reason="locked by user")), settings_fingerprint="f")  # fmt: skip
         new = _stored(store, "/tv/S01E12.mkv", size=200, mtime=2)

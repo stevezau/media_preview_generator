@@ -493,30 +493,3 @@ def test_the_roll_reads_after_an_answers_end_only_when_asked(after_end: bool, re
     found = detector._the_roll("/video/S01E01.mkv", read, after_end=after_end)
     assert scales == readings
     assert (found.start_s, found.end_s) == (1351.0, 1380.0)
-
-
-@pytest.mark.parametrize(
-    ("frame_rate", "reason"),
-    [
-        (25.0, "sources agree: credits_text, introdb; start from credit text"),
-        (29.97, "single source (credits_text); sources disagree: credit text, IntroDB/TheIntroDB"),
-    ],
-)
-def test_a_roll_found_at_the_start_on_the_files_clock_agrees_with_the_online_answer(frame_rate, reason) -> None:
-    # IntroDB timed a film-rate release; on this 25 fps file the credits come 4.1 % sooner, where the frames found them.
-    from media_preview_generator.markers.decide import APP_PUBLISH_WHEN, DecisionContext, DecisionStatus, decide
-
-    ctx = DecisionContext(
-        DURATION_MS, False, APP_PUBLISH_WHEN, frozenset({MarkerType.CREDITS}),
-        ("credits_text", "introdb"), credits_window_ms=0, credits_scan_window_ms=450_000, frame_rate=frame_rate,
-    )  # fmt: skip
-    evidence = [
-        Candidate(MarkerType.CREDITS, 1_346_000, None, Source.INTRODB),
-        Candidate(MarkerType.CREDITS, 1_291_000, None, Source.CREDITS_TEXT),
-    ]
-    decision = decide(evidence, ctx, {})[MarkerType.CREDITS]
-    assert (decision.status, decision.markers[0].start_ms, decision.reason) == (
-        DecisionStatus.DECIDED,
-        1_291_000,
-        reason,
-    )

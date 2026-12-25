@@ -29,6 +29,7 @@ from tests.markers.fakes import (
     publish_row,
     save_markers,
 )
+from tests.markers.store_seeds import lock_marker
 
 T = MarkerType
 DUR = EDITOR_DURATION_MS
@@ -641,7 +642,7 @@ class TestResetRoutesRefuse:
         self, client, servers, known, redetects, busy, url, episode
     ):
         store = get_marker_store()
-        store.lock_marker(known.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
+        lock_marker(store, known.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
 
         resp = _post(client, url, {"path": episode, "on": True})
 
@@ -707,7 +708,7 @@ class TestForgetRoute:
 
     def test_it_clears_the_answer_and_queues_a_re_detect(self, client, servers, known, redetects, episode):
         store = get_marker_store()
-        store.lock_marker(known.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
+        lock_marker(store, known.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
         store.set_use_ours(known.id, True)
 
         resp = _post(client, self.URL, {"path": episode})

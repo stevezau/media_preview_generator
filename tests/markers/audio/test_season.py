@@ -57,6 +57,7 @@ from tests.markers.audio.season_helpers import season_context
 from tests.markers.audio.store_helpers import on_disk_identity, record, set_fingerprint, store_fingerprint
 from tests.markers.fakes import FakeRegistry, ready_publisher
 from tests.markers.pipeline_helpers import _clients, _ctx, _item, _registry, _run
+from tests.markers.store_seeds import count_rows, lock_marker, set_detector_run
 from tests.nodes.executor_fakes import NODE_ID, NODE_NAME, identity_registry
 
 
@@ -315,7 +316,7 @@ def _store_as_run_by(store, ctx, path, version):
     current = view.signature(path)
     assert current in stored
     older = stored.replace(current, view.signature(path, version=version), 1)
-    store.set_detector_run(rec.id, Source.SEASON_AUDIO, older)
+    set_detector_run(store, rec.id, Source.SEASON_AUDIO, older)
 
 
 class TestEndPictureCheck:
@@ -2554,7 +2555,7 @@ class TestConcurrentChanges:
             return MediaProbe(DUR, chapters)
 
         a_read, a_go, b_stored, b_go = (threading.Event() for _ in range(4))
-        real_identity = season._disk_identity
+        real_identity = season.disk_identity
         calls = {"A": 0, "B": 0}
 
         def identity(path):
@@ -2577,7 +2578,7 @@ class TestConcurrentChanges:
             patch.object(pipeline, "probe_media", side_effect=probe),
             patch.object(season, "probe_media", side_effect=probe),
             patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: pubs.get(cfg.id)),
-            patch.object(season, "_disk_identity", side_effect=identity),
+            patch.object(season, "disk_identity", side_effect=identity),
         ):
             a = threading.Thread(name="A", target=lambda: results.update(a=pipeline.check_item(_item(e1), ctx=ctx)))
             a.start()
@@ -2786,14 +2787,14 @@ class TestUnreadableMembers:
 
         with patch.object(season, "probe_media", side_effect=probe):
             season.season_intro_chapter_limit(ctx, e1)
-            assert store._count("member_probe_failures") == 1
+            assert count_rows(store, "member_probe_failures") == 1
             os.remove(e2)  # never probed, or recorded, again
             e3 = e2.replace("E02", "E03")
             _write(e3, 103)  # a new episode the season step can't read either
             clock[0] += timedelta(days=1, minutes=1)
             season.season_intro_chapter_limit(ctx, e1)
         assert store.member_probe_failed_at(FileIdentity(e3, *on_disk_identity(e3))) == clock[0]
-        assert store._count("member_probe_failures") == 1  # E2's entry went with E3's write
+        assert count_rows(store, "member_probe_failures") == 1  # E2's entry went with E3's write
 
     def test_a_forced_re_detect_probes_it_again_within_the_day(self, store, show):
         e1, e2, _ = show(1, 3)
@@ -2932,7 +2933,7 @@ class TestAnswersThatBarelyMove:
         e1, first = self._published(store, show)
         rec = store.get_file(e1)
         mine = Marker(MarkerType.INTRO, first.start_ms + 1_000, first.end_ms + 1_000, ("user",), locked=True)
-        store.lock_marker(rec.id, (mine,))
+        lock_marker(store, rec.id, (mine,))
 
         _, pub = self._season_grows(store, show, e1, start_ms=start_ms, end_ms=start_ms)
 

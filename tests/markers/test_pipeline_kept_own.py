@@ -39,6 +39,7 @@ from tests.markers.pipeline_helpers import (
     detector_answer,
     store_file,
 )
+from tests.markers.store_seeds import lock_marker
 
 T = MarkerType
 PLEX_CREDITS = {"type": "credits", "start_ms": 1_290_000, "end_ms": DUR, "final": True}
@@ -1056,7 +1057,7 @@ class TestReadAsBefore:
         reg = _plex(movie, setting)
         rec = _known_file(store, movie)
         locked = Marker(T.CREDITS, 1_250_000, DUR, ("user",), locked=True)
-        store.lock_marker(rec.id, (locked,))
+        lock_marker(store, rec.id, (locked,))
         detectors = _Detectors()
         plex = ready_publisher()
 

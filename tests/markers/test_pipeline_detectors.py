@@ -39,6 +39,7 @@ from tests.markers.pipeline_helpers import (
     detector_answer,
     intro_sources,
 )
+from tests.markers.store_seeds import lock_marker
 
 T = MarkerType
 AUDIO_INTRO = Candidate(T.INTRO, 126_000, 158_000, Source.SEASON_AUDIO, 1.0, "2/2")
@@ -296,7 +297,7 @@ class TestStoredAnswers:
         detector = MagicMock(return_value=detector_answer(AUDIO_INTRO))
         ctx = _ctx(store, reg, detectors=(_spec(detector, due=lambda _r, _c: True),), settings_raw=INTRO_ONLY)
         _run(ctx, media, _pubs(), stage="process")
-        store.lock_marker(store.get_file(media).id, (Marker(T.INTRO, 126_000, 158_000, ("season_audio",)),))
+        lock_marker(store, store.get_file(media).id, (Marker(T.INTRO, 126_000, 158_000, ("season_audio",)),))
         out, _ = _run(ctx, media, _pubs())
         assert out is not None and detector.call_count == 1
 
@@ -767,7 +768,7 @@ class TestSeasonAudioChecksAnIntroChapter:
     INTRODB = Candidate(T.INTRO, 126_500, 145_000, Source.INTRODB)
     SETTINGS = intro_sources("chapters", "introdb", "skipdb", "season_audio")
 
-    def _run(self, store, media, detect, introdb=INTRODB, skipdb=None):
+    def _run_with_season_audio(self, store, media, detect, introdb=INTRODB, skipdb=None):
         spec = _spec(detect, needs_worker=lambda file, ctx: False, failed_here=season.season_audio_failed_here)
         reg = _registry(media, ServerType.PLEX)
         ctx = _ctx(
@@ -787,7 +788,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         detect = MagicMock(
             return_value=detector_answer(Candidate(T.INTRO, 126_900, 145_600, Source.SEASON_AUDIO, 1.0, "5/6"))
         )
-        out, decision, marker = self._run(store, media, detect)
+        out, decision, marker = self._run_with_season_audio(store, media, detect)
         assert out.outcome_key == FileOutcome.PUBLISHED.value
         assert decision.status is DecisionStatus.DECIDED
         assert decision.reason.startswith(AUDIO_OVER_CHAPTER_REASON)
@@ -810,7 +811,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         # run and settles it; without its answer only the part the chapter and they share is published.
         found = [Candidate(T.INTRO, *audio, Source.SEASON_AUDIO, 1.0, "7/9")] if audio else []
         detect = MagicMock(return_value=detector_answer(*found))
-        out, decision, marker = self._run(
+        out, decision, marker = self._run_with_season_audio(
             store,
             media,
             detect,
@@ -874,11 +875,11 @@ class TestSeasonAudioChecksAnIntroChapter:
                 raise DetectorUnavailableError("fingerprint failed")
             return detector_answer()
 
-        out, decision, marker = self._run(store, media, detect)
+        out, decision, marker = self._run_with_season_audio(store, media, detect)
         assert decision.status is DecisionStatus.DECIDED
         assert marker == Marker(T.INTRO, 126_771, 157_068, ("chapters",))
         assert out.outcome_key == FileOutcome.PUBLISHED.value
-        _again, _decision, marker = self._run(store, media, detect)
+        _again, _decision, marker = self._run_with_season_audio(store, media, detect)
         assert marker == Marker(T.INTRO, 126_771, 157_068, ("chapters",))
         assert calls == [media]  # not asked again for the chapter
 

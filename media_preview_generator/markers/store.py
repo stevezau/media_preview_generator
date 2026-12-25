@@ -33,6 +33,7 @@ from .decide import (
     story_chapter_ms,
 )
 from .fs import disk_identity
+from .importers import importer_database
 from .models import (
     CREDITS_ROLL_DETAIL,
     NAME_SHOWN_DETAILS,
@@ -48,7 +49,6 @@ from .models import (
     spans_problem,
 )
 from .outcomes import is_kept_own
-from .sources.server_markers import importer_database
 
 SCHEMA_VERSION = 4
 # The lookup key of the version row that marks a file whose stored length was measured again.
@@ -57,7 +57,8 @@ DURATION_REMEASURED = "duration-remeasured"
 # length (Iron Man 2 stored 51:10 of 2:05), so a v1-stamped file is measured once more under the current rule.
 DURATION_REMEASURE_VERSION = 2
 _SERVER_SOURCE_VALUES = (Source.SERVER_MARKERS.value, Source.SERVER_MARKERS_IMPORTED.value)
-# A file Check servers took for a server isn't taken for it again sooner (it may not have run: gone from disk, cancelled).
+# A file Check servers took for a server isn't taken for it again sooner (it may not have run: gone from disk,
+# cancelled).
 _RECHECK_TAKEN_AGAIN = timedelta(days=1)
 # ``meta`` key: the last file id whose fingerprint the cache sweep checked (``fingerprint_checks``).
 _FINGERPRINT_CHECKED_UP_TO = "fingerprint_checked_up_to"
@@ -203,17 +204,14 @@ _SCHEMA = (
         decided_by TEXT NOT NULL DEFAULT '[]',
         told_by_others INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (file_id, type))""",
-    # markers_hash and verified_at are no longer written (always NULL); the columns stay until a schema bump.
     """CREATE TABLE IF NOT EXISTS publish_state (
         file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
         server_id TEXT NOT NULL,
         item_id TEXT,
-        markers_hash TEXT,
         markers_json TEXT NOT NULL DEFAULT '[]',
         status TEXT NOT NULL,
         message TEXT NOT NULL DEFAULT '',
         updated_at TEXT NOT NULL,
-        verified_at TEXT,
         PRIMARY KEY (file_id, server_id))""",
     "CREATE INDEX IF NOT EXISTS idx_publish_state_item ON publish_state(server_id, item_id)",
     # What this app last left on a server item, whichever file published it: Plex serves one marker set per item
@@ -311,8 +309,9 @@ _SCHEMA = (
         frame_rate REAL)""",
     # What a file's decisions were before a new file replaced it at its path (a transcode, a same-named upgrade), per
     # type we had decided, needed review for or found nothing for: its spans (JSON ``[[start_ms, end_ms], ...]``,
-    # ``[]``: none decided) and the sources that decided them, the replaced file's length and when it was last stored. A new identity clears the file's decisions; the carry-over
-    # (``carry_over``) reads this instead. Migration 3 creates it for a markers.db from before it.
+    # ``[]``: none decided) and the sources that decided them, the replaced file's length and when it was last stored.
+    # A new identity clears the file's decisions; the carry-over (``carry_over``) reads this instead. Migration 3
+    # creates it for a markers.db from before it.
     """CREATE TABLE IF NOT EXISTS replaced_decisions (
         file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
         type TEXT NOT NULL,
@@ -814,7 +813,8 @@ class StoredFingerprint:
 
 
 # Tables a check's cached reads come from (a file's row, its evidence, frame rate, fingerprints, decided and locked
-# markers, detector runs and failures, the use-ours choice): a write to any of them moves ``MarkerStore.data_generation``.
+# markers, detector runs and failures, the use-ours choice): a write to any of them moves
+# ``MarkerStore.data_generation``.
 _READ_TABLES = frozenset(
     {
         "files",
@@ -1212,16 +1212,15 @@ class MarkerStore:
     ) -> FileRecord:
         """Insert or refresh a file; a size/mtime change invalidates derived data (locked markers survive).
 
-        A changed identity clears evidence (and its versions), fingerprints, decisions, the server kind, season pairs
-        and end-picture checks, detector runs and failures, the season intro-chapter limit, the frame rate, Check
-        servers' re-read counts and every server's ``publish_basis``, so the next run offers the markers to every server
-        again even when an in-place replacement (e.g. a Tdarr transcode) lands on identical times: the Jellyfin plugin
-        serves nothing for a file whose size changed until it is sent again, and its publisher sends it when the
-        stored size differs. ``publish_state`` keeps ``markers_json``/``status`` so that publish still knows what to
-        replace. ``duration_ms=None`` on a changed identity stores NULL, since the old duration can no longer be
-        trusted; on an unchanged identity it keeps the previous value. Either way the file is on disk again, so a
-        ``missing_since`` mark is cleared. ``original_title`` is stored when given and never erased by None (a source
-        that doesn't know it). What the replaced identity's decisions were is kept aside first
+        A changed identity clears the file's rows in ``_PER_FILE_ANSWER_TABLES`` and ``_PAIR_TABLES``, its unlocked
+        markers and its unsent TheIntroDB shares, and every server's ``publish_basis``, so the next run offers the
+        markers to every server again even when an in-place replacement (e.g. a Tdarr transcode) lands on identical
+        times: the Jellyfin plugin serves nothing for a file whose size changed until it is sent again, and its
+        publisher sends it when the stored size differs. ``publish_state`` keeps ``markers_json``/``status`` so that
+        publish still knows what to replace. ``duration_ms=None`` on a changed identity stores NULL, since the old
+        duration can no longer be trusted; on an unchanged identity it keeps the previous value. Either way the file is
+        on disk again, so a ``missing_since`` mark is cleared. ``original_title`` is stored when given and never erased
+        by None (a source that doesn't know it). What the replaced identity's decisions were is kept aside first
         (``replaced_decisions``, :meth:`replaced_in_place`), for the carry-over.
 
         A file already stored exactly like this is returned as it is, with only its ``updated_at`` (when it was last
@@ -1529,15 +1528,6 @@ class MarkerStore:
             for mtype, spans, decided_by in sorted(judged, key=lambda j: j[0])
         ]
 
-    def files_in_season(self, season_key: str) -> list[FileRecord]:
-        """All known files of a season folder that aren't missing from disk, sorted by path."""
-        with self._reading() as conn:
-            rows = conn.execute(
-                "SELECT * FROM files WHERE season_key=? AND missing_since IS NULL ORDER BY canonical_path",
-                (season_key,),
-            ).fetchall()
-        return [self._file(r) for r in rows]
-
     @read_memoised
     def season_intro_answers(self, season_key: str) -> list[tuple[str, int, list[Candidate]]]:
         """The intro answers of a season's files, read at once.
@@ -1650,7 +1640,8 @@ class MarkerStore:
                 file_id = cast(
                     int,
                     conn.execute(
-                        "INSERT INTO files (canonical_path, size, mtime_ns, duration_ms, season_key, is_movie, updated_at) "
+                        "INSERT INTO files (canonical_path, size, mtime_ns, duration_ms, season_key, is_movie, "
+                        "updated_at) "
                         "VALUES (?,?,?,?,?,0,?)",
                         (identity.canonical_path, identity.size, identity.mtime_ns, duration_ms, season_key, now),
                     ).lastrowid,
@@ -1824,11 +1815,6 @@ class MarkerStore:
         it never was (a changed file starts unmarked)."""
         return self.evidence_version(file_id, Source.CHAPTERS, DURATION_REMEASURED)
 
-    def duration_remeasured(self, file_id: int) -> bool:
-        """Whether a stored length was measured again, under the current rule, for the file as it is."""
-        stamp = self.duration_remeasure_stamp(file_id)
-        return stamp is not None and stamp >= DURATION_REMEASURE_VERSION
-
     def forget_length_answers(self, file_id: int) -> None:
         """Drop the credit text answer and what it was based on, for a file whose stored length just changed: it was
         read against the old length (a cut-short file's end, a credits start), so it is read again, and the next
@@ -1933,8 +1919,9 @@ class MarkerStore:
                 ).fetchone()
                 proposed = d.proposed
                 conn.execute(
-                    "INSERT OR REPLACE INTO decisions (file_id, type, status, reason, proposed_start_ms, proposed_end_ms, "
-                    "settings_fingerprint, decided_at, decided_by, told_by_others) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT OR REPLACE INTO decisions (file_id, type, status, reason, proposed_start_ms, "
+                    "proposed_end_ms, settings_fingerprint, decided_at, decided_by, told_by_others) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (
                         file_id,
                         mtype.value,
@@ -1980,24 +1967,6 @@ class MarkerStore:
     def get_locked(self, file_id: int) -> dict[MarkerType, tuple[Marker, ...]]:
         """User-locked markers for a file, each type's spans in start order."""
         return self._markers(file_id, locked_only=True)
-
-    def lock_marker(self, file_id: int, markers: tuple[Marker, ...]) -> None:
-        """Lock a type's whole answer; detection never replaces it.
-
-        The low-level primitive: it writes the ``markers`` rows only (every span must be of one type). The Inspector editor calls
-        :meth:`save_user_markers`, which also records the decision so the file doesn't keep its old answer
-        until the next run.
-
-        Raises:
-            ValueError: ``markers`` is empty or fails :func:`spans_problem`.
-        """
-        if not markers:
-            raise ValueError("Couldn't lock the markers: no spans given")
-        if problem := spans_problem(markers[0].type, markers):
-            raise ValueError(f"Couldn't lock the markers: {problem}")
-        now = self._now()
-        with self._tx() as conn:
-            self._write_lock(conn, file_id, markers, now)
 
     @staticmethod
     def _write_lock(conn: sqlite3.Connection, file_id: int, markers: Sequence[Marker], now: str) -> None:
@@ -2047,7 +2016,8 @@ class MarkerStore:
                 self._write_lock(conn, file_id, spans, now)
                 conn.execute(
                     "INSERT OR REPLACE INTO decisions (file_id, type, status, reason, proposed_start_ms, "
-                    "proposed_end_ms, settings_fingerprint, decided_at, decided_by) VALUES (?,?,?,?,NULL,NULL,?,?,'[]')",
+                    "proposed_end_ms, settings_fingerprint, decided_at, decided_by) "
+                    "VALUES (?,?,?,?,NULL,NULL,?,?,'[]')",
                     (file_id, mtype.value, DecisionStatus.DECIDED.value, LOCKED_BY_USER, settings_fingerprint, now),
                 )
         return saved
@@ -2079,7 +2049,8 @@ class MarkerStore:
                 # An empty fingerprint never equals a real one, so `_decisions_changed` always re-saves this type.
                 conn.execute(
                     "INSERT OR REPLACE INTO decisions (file_id, type, status, reason, proposed_start_ms, "
-                    "proposed_end_ms, settings_fingerprint, decided_at, decided_by) VALUES (?,?,?,?,NULL,NULL,'',?,'[]')",
+                    "proposed_end_ms, settings_fingerprint, decided_at, decided_by) "
+                    "VALUES (?,?,?,?,NULL,NULL,'',?,'[]')",
                     (file_id, mtype.value, DecisionStatus.NO_EVIDENCE.value, UNLOCKED_PENDING, now),
                 )
         return frozenset(unlocked)
@@ -2205,8 +2176,8 @@ class MarkerStore:
     ) -> bool:
         """Store a fingerprint computed from the file with identity ``(size, mtime_ns)``.
 
-        One that replaces a stored fingerprint (made another way: ``get_fingerprint`` refused it) of a window the matcher
-        runs are matched from (the opening, its own or retimed) also drops the runs cached with the old one.
+        One that replaces a stored fingerprint (made another way: ``get_fingerprint`` refused it) of a window the
+        matcher runs are matched from (the opening, its own or retimed) also drops the runs cached with the old one.
 
         Returns:
             False (nothing stored) when the file's row has another identity now: the file was replaced while ffmpeg
@@ -2352,13 +2323,14 @@ class MarkerStore:
         """Record a sweep's checks in one transaction: drop the cache of the files found gone, and move the cursor.
 
         A gone file's fingerprints, the matcher runs cached with them, its end-picture shares and failures, and its
-        unreadable-member entries go. Its ``files`` row stays, with the decisions, locked markers and publish records tied to it. A file
-        whose row has another identity or path than when it was listed is left alone: a new file came to that path, and its
-        own run may already have fingerprinted it, or the file was moved and its row went with it
-        (``missing.adopt_moved``).
+        unreadable-member entries go. Its ``files`` row stays, with the decisions, locked markers and publish records
+        tied to it. A file whose row has another identity or path than when it was listed is left alone: a new file
+        came to that path, and its own run may already have fingerprinted it, or the file was moved and its row went
+        with it (``missing.adopt_moved``).
 
         Args:
-            checked_up_to: The id of the last file checked (``fingerprint_checks`` order); the next sweep starts after it.
+            checked_up_to: The id of the last file checked (``fingerprint_checks`` order); the next sweep starts after
+                it.
             gone: Each file found gone, as ``fingerprint_checks`` listed it.
 
         Returns:
@@ -2468,7 +2440,8 @@ class MarkerStore:
     def get_season_pair(
         self, file_a: int, file_b: int, matcher_version: int
     ) -> list[tuple[float, float, float, float]] | None:
-        """Cached matcher runs between two files (``file_a`` was the matcher's first argument); None when not computed."""
+        """Cached matcher runs between two files (``file_a`` was the matcher's first argument); None when not
+        computed."""
         with self._reading() as conn:
             r = conn.execute(
                 "SELECT runs_json FROM season_pair_runs WHERE file_a=? AND file_b=? AND matcher_version=?",
@@ -2523,8 +2496,8 @@ class MarkerStore:
         """A cached end-picture share between two files (season audio's check); None when not checked yet."""
         with self._reading() as conn:
             r = conn.execute(
-                "SELECT share, card_ends FROM season_end_pictures WHERE file_a=? AND file_b=? AND start_ms=? AND end_ms=? "
-                "AND offset_ms=? AND check_version=?",
+                "SELECT share, card_ends FROM season_end_pictures WHERE file_a=? AND file_b=? AND start_ms=? "
+                "AND end_ms=? AND offset_ms=? AND check_version=?",
                 (*key, check_version),
             ).fetchone()
         if r is None:
@@ -2577,14 +2550,6 @@ class MarkerStore:
                 "SELECT signature FROM detector_runs WHERE file_id=? AND source=?", (file_id, source.value)
             ).fetchone()
         return r["signature"] if r else None
-
-    def set_detector_run(self, file_id: int, source: Source, signature: str) -> None:
-        """Record what a local detector's answer for a file was based on."""
-        with self._tx() as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO detector_runs (file_id, source, signature, run_at) VALUES (?,?,?,?)",
-                (file_id, source.value, signature, self._now()),
-            )
 
     @read_memoised
     def get_detector_failure(self, file_id: int, source: Source) -> str | None:
@@ -2906,7 +2871,8 @@ class MarkerStore:
         """
         sql = (
             "SELECT s.*, f.canonical_path FROM theintrodb_shares s JOIN files f ON f.id=s.file_id "
-            "WHERE f.missing_since IS NULL AND ((s.status=? AND s.ready_at<=?) OR (s.status IN (?,?) AND s.checked_at<=? AND s.ready_at<=?))"
+            "WHERE f.missing_since IS NULL AND ((s.status=? AND s.ready_at<=?) "
+            "OR (s.status IN (?,?) AND s.checked_at<=? AND s.ready_at<=?))"
         )
         args: list[object] = [
             SHARE_WAITING,
@@ -3573,7 +3539,8 @@ class MarkerStore:
         with self._tx() as conn:
             conn.execute(
                 "INSERT INTO server_marker_rereads (file_id, server_id, rereads, failed_reread_at) VALUES (?,?,1,?) "
-                "ON CONFLICT(file_id, server_id) DO UPDATE SET rereads = rereads + 1, failed_reread_at = excluded.failed_reread_at",
+                "ON CONFLICT(file_id, server_id) DO UPDATE SET rereads = rereads + 1, "
+                "failed_reread_at = excluded.failed_reread_at",
                 (file_id, server_id, now),
             )
 
@@ -3599,7 +3566,8 @@ class MarkerStore:
         """Remember what a file's publish to a server was based on (cleared when the file changes)."""
         with self._tx() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO publish_basis (file_id, server_id, decided_hash, item_version) VALUES (?,?,?,?)",
+                "INSERT OR REPLACE INTO publish_basis (file_id, server_id, decided_hash, item_version) "
+                "VALUES (?,?,?,?)",
                 (file_id, server_id, decided_hash, item_version),
             )
 
@@ -3623,7 +3591,8 @@ class MarkerStore:
         """Persist today's usage for a rate-limited source (shown in Settings)."""
         with self._tx() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO source_usage (source, day, used, limit_, remaining, updated_at) VALUES (?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO source_usage (source, day, used, limit_, remaining, updated_at) "
+                "VALUES (?,?,?,?,?,?)",
                 (source_id, day, used, limit, remaining, self._now()),
             )
 
@@ -3740,10 +3709,6 @@ class MarkerStore:
                 return None
         return until
 
-    def _count(self, table: str) -> int:
-        with self._reading() as conn:
-            return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
-
     @staticmethod
     def markers_hash(markers: Iterable[Marker]) -> str:
         """Stable hash of what a server should show (type + times only)."""
@@ -3830,7 +3795,7 @@ _store: MarkerStore | None = None
 _store_lock = threading.Lock()
 
 
-def get_marker_store(config_dir: str | None = None) -> MarkerStore:
+def get_marker_store() -> MarkerStore:
     """Process-wide store at ``<CONFIG_DIR>/markers.db``.
 
     Raises:
@@ -3839,7 +3804,7 @@ def get_marker_store(config_dir: str | None = None) -> MarkerStore:
     global _store
     with _store_lock:
         if _store is None:
-            base = config_dir or os.environ.get("CONFIG_DIR", "/config")
+            base = os.environ.get("CONFIG_DIR", "/config")
             db_path = os.path.join(base, "markers.db")
             apply_pending_restore(db_path)
             try:

@@ -1433,6 +1433,13 @@ class TestSendSoon:
         assert thread.call_args.kwargs["args"][:3] == (EP_PATH, 1, "registry")
         thread.return_value.start.assert_called_once()
 
+    def test_no_thread_to_be_had_leaves_the_save_to_go_on(self):
+        with (
+            patch.object(share.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")),
+            patch("media_preview_generator.markers.settings.get_global_settings", return_value=_settings()),
+        ):
+            share.send_soon(EP_PATH, 1, "registry")
+
     def _locked(self, store):
         rec = _file(store)
         marker = _marker(by=("user",), locked=True)

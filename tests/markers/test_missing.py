@@ -23,6 +23,7 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from tests.markers.fakes import FakeRegistry
+from tests.markers.store_seeds import lock_marker
 
 INTRO = Marker(MarkerType.INTRO, 10_000, 40_000, ("chapters",))
 LOCK = Marker(MarkerType.CREDITS, 1_400_000, 1_500_000, ("user",), locked=True)
@@ -84,7 +85,7 @@ def library(tmp_path, store):
     ]
     for path in [kept, *deleted]:
         _known(store, path)
-    store.lock_marker(store.get_file(deleted[0]).id, (LOCK,))
+    lock_marker(store, store.get_file(deleted[0]).id, (LOCK,))
     configs = [_config("/data/tv", mapping=("/data", str(mount)))]
     return SimpleNamespace(mount=mount, tv=tv, kept=kept, deleted=deleted, configs=configs)
 
@@ -219,7 +220,7 @@ class TestSweep:
             os.symlink(remote / "Show", lib / "Show")
             link = lib / "Show" / "Season 01" / "Show - S01E01.mkv"
         rec = _known(store, str(link))
-        store.lock_marker(rec.id, (LOCK,))
+        lock_marker(store, rec.id, (LOCK,))
         configs = [_config("/data/tv", mapping=("/data", str(tmp_path / "mnt")))]
         os.rename(remote, tmp_path / "rclone" / "gone")  # every symlink into it dangles
         assert not os.path.exists(link)
@@ -335,6 +336,17 @@ class TestAJobFindsTheFileMissing:
         finally:
             release.set()
         assert _marked(store, [library.deleted[0]]) == [False]
+
+    def test_no_thread_to_be_had_marks_nothing_and_does_not_raise(self, store, library, monkeypatch, loguru_caplog):
+        _delete_series(library)
+        rec = store.get_file(library.deleted[0])
+        no_thread = MagicMock(side_effect=RuntimeError("can't start new thread"))
+        monkeypatch.setattr(missing.threading.Thread, "start", no_thread)
+
+        assert missing.mark_if_missing(store, rec, library.configs) is False
+
+        assert _marked(store, [library.deleted[0]]) == [False]
+        assert "can't start new thread" in loguru_caplog.text
 
     def test_an_in_place_upgrade_gap_is_marked_then_cleared_when_the_file_lands_with_its_locks(
         self, store, library, monkeypatch

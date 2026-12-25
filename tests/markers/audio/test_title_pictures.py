@@ -32,6 +32,7 @@ from tests.markers.audio.season_helpers import (
 )
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _ctx, _registry, _run
+from tests.markers.store_seeds import set_detector_run
 
 FPS = title_pictures.FPS
 TITLES_S = 12.0
@@ -457,7 +458,7 @@ class TestATitleCardAListingGives:
         store.replace_evidence(
             rec.id, Source.SEASON_AUDIO, answer.candidates, version=season.SEASON_AUDIO_ANSWER_VERSION
         )
-        store.set_detector_run(rec.id, Source.SEASON_AUDIO, answer.signature)
+        set_detector_run(store, rec.id, Source.SEASON_AUDIO, answer.signature)
         assert _intro(store, paths[0]) == [intro]
         assert not _needs_worker(store, paths[0])
 

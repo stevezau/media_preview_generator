@@ -341,7 +341,10 @@ def test_probe_error_keeps_container_length(failure):
     payload = {"format": {"duration": "4297767.936"}, "chapters": [], "streams": streams}
     read = {"side_effect": failure} if failure else {"return_value": None}
     with patch(RUN, return_value=_ok(payload)), patch.object(probe, "last_video_time_s", **read):
-        assert probe_media("/m/a.mkv", ffprobe="ffprobe").duration_ms == 4_297_767_936
+        found = probe_media("/m/a.mkv", ffprobe="ffprobe")
+    assert found.duration_ms == 4_297_767_936
+    # Only a disk that never answered leaves the length unchecked, for the pipeline to ask again.
+    assert found.end_read_unanswered is isinstance(failure, ProbeStalledError | ProbeTimeoutError)
 
 
 def test_the_end_read_starts_after_the_containers_start_time():
@@ -411,6 +414,11 @@ def test_a_stalled_ffprobe_never_holds_its_caller(tmp_path, monkeypatch, holds_o
 
     def popen(*args, **kwargs):
         started.append(real_popen(*args, **kwargs))
+        # On a loaded runner the shell may not have written the pid yet: the timeout must start after it has.
+        deadline = time.monotonic() + 30
+        while holds_output and not (pid_file.exists() and pid_file.read_text().strip()):
+            assert time.monotonic() < deadline, "the fake ffprobe never wrote its pid file"
+            time.sleep(0.01)
         return started[-1]
 
     monkeypatch.setattr("media_preview_generator.markers.probe.subprocess.Popen", popen)
@@ -423,10 +431,6 @@ def test_a_stalled_ffprobe_never_holds_its_caller(tmp_path, monkeypatch, holds_o
         assert (proc.returncode is None) is holds_output  # handed to the reaper, or collected here
     finally:
         if holds_output:
-            for _ in range(50):
-                if pid_file.exists() and pid_file.read_text().strip():
-                    break
-                time.sleep(0.1)
             os.kill(int(pid_file.read_text()), signal.SIGKILL)
     assert elapsed < 0.5 + 0.5 + 3.0  # bounded, not the 60 s the pipe is held
     for reaper in [t for t in threading.enumerate() if t.name == "ffprobe-reaper"]:

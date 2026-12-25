@@ -24,6 +24,7 @@ from tests.markers import pipeline_helpers
 from tests.markers.fakes import ready_publisher, server_config
 from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _probe, _registry, _run, store_file
 from tests.markers.pipeline_helpers import _rows as _rows_by_server
+from tests.markers.store_seeds import lock_marker
 
 T = MarkerType
 START_S = 1_290.25
@@ -232,7 +233,7 @@ class TestWorkerHandOff:
         assert handed_on is None
         rec = store.get_file(media)
         locked = (Marker(T.CREDITS, 1_300_000, DUR, ("user",), locked=True),)
-        store.lock_marker(rec.id, locked)
+        lock_marker(store, rec.id, locked)
         for force in (False, True):
             ctx = ctx_for(store, media, clients=clients, force=force, skipdb=True, introdb=True)
             out, _ = _run(ctx, media, pubs(), stage="check")
@@ -253,7 +254,7 @@ class TestWorkerHandOff:
             return _run(ctx, media, pubs(), stage="check")[0]
 
         assert redo() is None  # unlocked, the update's redo wants the file read again
-        store.lock_marker(rec.id, (Marker(T.CREDITS, 1_300_000, DUR, ("user",), locked=True),))
+        lock_marker(store, rec.id, (Marker(T.CREDITS, 1_300_000, DUR, ("user",), locked=True),))
         assert redo() is not None
         assert find.calls == []
 
@@ -389,7 +390,7 @@ class TestWorkerHandOff:
         handed_on, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="check")
         assert handed_on is None
         rec = store.get_file(media)
-        store.lock_marker(rec.id, (Marker(T.CREDITS, 1_290_000, DUR, ("chapters",), locked=True),))
+        lock_marker(store, rec.id, (Marker(T.CREDITS, 1_290_000, DUR, ("chapters",), locked=True),))
         out, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="check")
         assert out is not None and find.calls == []
 

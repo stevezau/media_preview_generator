@@ -92,6 +92,7 @@ RETRY_STATE_CONFIG_KEYS: tuple[str, ...] = (
     "retry_baseline",
     "retry_baseline_in_input",
     "retry_sender_paths",
+    "retry_head_paths",
     "retry_max_attempts",
     "retry_reason",
     "last_outcome",
@@ -2911,6 +2912,7 @@ class JobManager:
         servers: list[dict] | None = None,
         server_messages: bool = False,
         uncapped: bool = False,
+        replaces: str = "",
     ) -> None:
         """Append a per-file processing result to the job's JSONL file.
 
@@ -2933,6 +2935,8 @@ class JobManager:
             uncapped: Write the row even when its outcome's bucket is full. For a retry's rows on its chain head:
                 they replace a file's earlier row, and a dropped one leaves the stale row as the file's latest
                 result, which the retry scan then retries until the chain runs out.
+            replaces: The path an earlier row of this same file was recorded under (a retry that found it on another
+                disk): ``get_file_results`` drops that row.
         """
         path = self._file_results_path(job_id)
         bucket = self._file_result_bucket(outcome, servers)
@@ -3027,6 +3031,8 @@ class JobManager:
             "worker": worker,
             "ts": log_clock(),
         }
+        if replaces:
+            record["replaces"] = replaces
         # Slim per-server attribution — keep the JSONL compact (no
         # canonical_path duplication, no frame_source unless it differs
         # from the boring "extracted" default). One entry per
@@ -3113,7 +3119,8 @@ class JobManager:
         Args:
             job_id: Job identifier.
             dedup_by_path: When True (default), the JSONL is collapsed to one
-                record per file path — the LAST row written wins. Retry
+                record per file path — the LAST row written wins, and a row also
+                retires the earlier row of the path it ``replaces``. Retry
                 attempts append a new row per re-attempted path, so without
                 dedup the Files panel would show duplicate entries for the
                 same file. Existing callers that need the raw append-only
@@ -3153,6 +3160,7 @@ class JobManager:
             file_path = record.get("file") or ""
             if not file_path:
                 continue
+            seen_by_path.pop(record.get("replaces", ""), None)
             seen_by_path[file_path] = idx
         keep_indices = set(seen_by_path.values())
         deduped: list[dict] = []

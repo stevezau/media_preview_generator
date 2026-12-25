@@ -75,6 +75,7 @@ from ..decide import (
 )
 from ..external_ids import FolderNames, ids_from_path, is_extra, same_show_names, season_folder_number
 from ..freeze import Freeze
+from ..fs import disk_identity
 from ..missing import adopt_moved, library_folders
 from ..models import (
     ONLINE_SOURCES,
@@ -1586,17 +1587,9 @@ def in_own_times(candidate: IntroCandidate, target: str, factors: Mapping[str, f
     return IntroCandidate(in_own_time(candidate.segment, own), tuple(hits))
 
 
-def _disk_identity(path: str) -> tuple[int, int] | None:
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    return st.st_size, st.st_mtime_ns
-
-
 def _current_record(ctx: PipelineContext, path: str) -> FileRecord | None:
     rec = ctx.store.get_file(path)
-    return rec if rec is not None and _disk_identity(path) == (rec.size, rec.mtime_ns) else None
+    return rec if rec is not None and disk_identity(path) == (rec.size, rec.mtime_ns) else None
 
 
 def _cached_points(ctx: PipelineContext, rec: FileRecord | None) -> np.ndarray | None:
@@ -1650,7 +1643,7 @@ def _member_record(ctx: PipelineContext, path: str, *, with_frame_rate: bool = T
         ProbeStalledError: Earlier ffprobes are still stuck on their files, so this one wasn't read (and nothing is
             recorded against it).
     """
-    identity = _disk_identity(path)
+    identity = disk_identity(path)
     rec = ctx.store.get_file(path)
     if rec is None and identity is not None:
         rec = adopt_moved(ctx.store, path, *identity)
@@ -1675,7 +1668,7 @@ def _member_record(ctx: PipelineContext, path: str, *, with_frame_rate: bool = T
     except ProbeError as exc:
         logger.debug("The season step skips {}: {}", os.path.basename(path), exc)
         probe = None
-    if _disk_identity(path) != identity:
+    if disk_identity(path) != identity:
         return None
     if probe is None or not probe.duration_ms:
         now = ctx.now()
@@ -2747,7 +2740,7 @@ def _signature_paths(
 
 
 def _signature_item(ctx: PipelineContext, path: str) -> list:
-    identity = _disk_identity(path)
+    identity = disk_identity(path)
     rec = ctx.store.get_file(path) if identity is not None else None
     current = rec is not None and (rec.size, rec.mtime_ns) == identity
     size, mtime_ns = identity or (None, None)
@@ -3115,7 +3108,7 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
         stored = ctx.store.get_file(path)
         if stored is None:
             return True
-        if _disk_identity(path) != (stored.size, stored.mtime_ns):
+        if disk_identity(path) != (stored.size, stored.mtime_ns):
             continue
         cached = _cached_points(ctx, stored)
         if cached is None:

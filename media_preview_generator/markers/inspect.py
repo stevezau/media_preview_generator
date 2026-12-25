@@ -787,10 +787,9 @@ def _plan(
 
 def _older_answer(store: MarkerStore, rec: FileRecord, marker: Marker, answer: AnswerVersion) -> bool:
     """Whether a marker rests on an answer this detector stored at an older version than its version now."""
-    step = answer.version_step
     for source in answer.sources:
         stored = store.evidence_version(rec.id, source) if source.value in marker.decided_by else None
-        if stored is not None and (stored % step if step else stored) < answer.version:
+        if stored is not None and answer.is_older(stored):
             return True
     return False
 
@@ -831,7 +830,6 @@ def _left_to_servers(
     left = {
         mtype
         for answer in answer_versions()
-        if answer.reads_file
         for mtype, spans in markers.items()
         if mtype in answer.types and any(not m.locked and _older_answer(store, rec, m, answer) for m in spans)
     }
