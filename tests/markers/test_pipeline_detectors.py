@@ -1,4 +1,5 @@
-"""Local detectors in the pipeline: versioned answers, due checks, inline runs, per-source forced refresh, follow-ups."""
+"""Local detectors in the pipeline: versioned answers, due checks, inline runs, per-source forced refresh,
+follow-ups."""
 
 from __future__ import annotations
 
@@ -982,7 +983,8 @@ class TestContradictionsAreSettledLast:
     def test_titles_the_season_and_a_server_have_come_before_a_listed_prologue(
         self, store, media, monkeypatch, told_by, server, span
     ):
-        """Battlestar Galactica S03E11: SkipDB lists the prologue every episode opens on; the titles come after a scene."""
+        """Battlestar Galactica S03E11: SkipDB lists the prologue every episode opens on; the titles come after a
+        scene."""
         prologue = Candidate(T.INTRO, 0, 18_600, Source.SEASON_AUDIO, 1.0, "2/2", shows_name=True)
         for tell in ("listed_titles", "known_titles"):
             monkeypatch.setattr(pipeline, tell, lambda *_args, _found=prologue if tell == told_by else None: _found)

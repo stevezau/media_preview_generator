@@ -58,7 +58,6 @@ def gpu_three_server_registry(emby_credentials, plex_credentials, jellyfin_crede
 @pytest.mark.gpu
 @pytest.mark.real_plex_server
 @pytest.mark.real_gpu_detection
-@pytest.mark.slow
 class TestGpuMultiPublisher:
     """Real GPU FFmpeg + 3-server fan-out."""
 

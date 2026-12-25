@@ -290,7 +290,8 @@ EXTRA_SHAPES = [
 
 
 class TestExtras:
-    """Trailers and other extras are never checked: no server has them as items, so they would wait and retry forever."""
+    """Trailers and other extras are never checked: no server has them as items, so they would wait and retry
+    forever."""
 
     def _extra(self, tmp_path, shape):
         path = tmp_path / "media" / "movies" / shape
@@ -3918,8 +3919,9 @@ class TestConsentBeforeEachWrite:
 class TestPlexPassUnknown:
     """A READY Plex whose Plex Pass couldn't be read isn't written: Plex serves nothing without a Pass.
 
-    The file waits with a retry code, and the answer is reused only for a few seconds: a Plex restart during a webhook follow-up must not leave the file for the next scheduled run, and
-    a backfill while Plex's HTTP is down must not run the whole capability check for every file.
+    The file waits with a retry code, and the answer is reused only for a few seconds: a Plex restart during a webhook
+    follow-up must not leave the file for the next scheduled run, and a backfill while Plex's HTTP is down must not run
+    the whole capability check for every file.
     """
 
     @pytest.mark.parametrize(
@@ -4162,8 +4164,8 @@ class TestReadBackVerify:
 
     @pytest.mark.parametrize("publisher", ["plex_db", "emby_bridge"])
     def test_nothing_decided_on_an_item_of_kept_types_only_goes_through_the_write(self, store, media, publisher):
-        # Emby's plugin still stores ours for a kept type; a Plex record left holding one is drift on every Check servers
-        # run. The real Plex publisher sends nothing to Plex's DB then (test_publisher_contract).
+        # Emby's plugin still stores ours for a kept type; a Plex record left holding one is drift on every Check
+        # servers run. The real Plex publisher sends nothing to Plex's DB then (test_publisher_contract).
         stype = ServerType.PLEX if publisher == "plex_db" else ServerType.EMBY
         sid = f"{stype.value}-1"
         reg = _registry(media, stype)
@@ -4595,7 +4597,8 @@ class TestShortOpeningPublishedBeforeTheyNeededConfirming:
         return store.get_markers(store.get_file(media).id).get(T.INTRO, ())
 
     def test_a_short_opening_found_again_takes_no_other_marker_off(self, store, media):
-        """An intro a lone chapter decided under older rules, which today's leave out: season audio reading a logo at the
+        """An intro a lone chapter decided under older rules, which today's leave out: season audio reading a logo at
+        the
         start for the first time is no news against it."""
         chapter = Marker(T.INTRO, 60_000, 90_000, ("chapters",))
         kept = decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (chapter,), None, "chapters")
@@ -4767,9 +4770,9 @@ class TestDecideRulesVersion:
             assert plex.write.call_args.args == ("item-plex-1", [])
 
     def test_a_nothing_due_again_whose_read_fails_checks_nothing(self, store, media, monkeypatch):
-        # Season audio stored "nothing" with no other episode to compare (kept). A sibling fingerprinted later makes that
-        # answer due and "compared" say yes; the read again fails. The old "nothing" is no verdict on the file, so the
-        # intro stays (2026-09-28 review of the carry-over's read_by, which shares ``pipeline._read_now``).
+        # Season audio stored "nothing" with no other episode to compare (kept). A sibling fingerprinted later makes
+        # that answer due and "compared" say yes; the read again fails. The old "nothing" is no verdict on the file, so
+        # the intro stays (2026-09-28 review of the carry-over's read_by, which shares ``pipeline._read_now``).
         plex = ready_publisher()
         clients = _clients(skipdb=LookupResult("ok", (self.SKIPDB_INTRO,)))
         reg, rec = self._publish_under_older_rules(store, media, monkeypatch, plex, clients)
@@ -4877,7 +4880,8 @@ class TestDecideRulesVersion:
         self, store, media, monkeypatch
     ):
         # The older rules decided SkipDB's intro beside TheIntroDB's other one. The rule change leaves the type in
-        # review, and the intro stays; a forced run then stores both answers again, unchanged: nothing new contradicts it.
+        # review, and the intro stays; a forced run then stores both answers again, unchanged: nothing new contradicts
+        # it.
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
         clients = _clients(
@@ -5882,7 +5886,7 @@ class TestRealPlexPublisher:
     @pytest.fixture
     def real_plex(self, media, tmp_path, monkeypatch, plex_holds_the_database):
         """A ready Plex over a 1.43 database file holding ``media`` as item 7."""
-        from tests.markers.test_plex_db_publisher import PLEX_VERSION, _make_db
+        from tests.markers.plex_db_fixture import PLEX_VERSION, _make_db
 
         folder = tmp_path / "Plex Media Server"
         db = str(_make_db(folder, parts=((media, None),)))
@@ -5898,7 +5902,7 @@ class TestRealPlexPublisher:
     def test_a_job_writes_without_asking_plex_for_its_own_detection_settings(self, store, media, real_plex):
         # The real factory and PlexMarkerPublisher against a Plex 1.43 database file: Plex's detection settings are
         # for the Edit dialog, and each job's capability check would otherwise ask Plex for them too.
-        from tests.markers.test_plex_db_publisher import _served
+        from tests.markers.plex_db_fixture import _served
 
         reg, server, db = real_plex.registry, real_plex.server, real_plex.db
         with patch.object(pipeline, "probe_media", return_value=_probe(CHAPTERS_BOTH)):
@@ -5913,7 +5917,7 @@ class TestRealPlexPublisher:
         self, store, media, real_plex, left_by
     ):
         # One file, two episode items (each with its own copy of the part); the item id the job carries is the first.
-        from tests.markers.test_plex_db_publisher import _add_item, _exec, _served
+        from tests.markers.plex_db_fixture import _add_item, _exec, _served
 
         reg, db = real_plex.registry, real_plex.db
         _exec(db, "UPDATE metadata_items SET library_section_id=1 WHERE id=7")
@@ -5943,7 +5947,7 @@ class TestRealPlexPublisher:
         self, store, media, real_plex, release
     ):
         from media_preview_generator.markers.publishers.plex_db import encode_extra_data
-        from tests.markers.test_plex_db_publisher import (
+        from tests.markers.plex_db_fixture import (
             INTRO_ROW_EXTRA,
             NATIVE_INTROS,
             _add_item,

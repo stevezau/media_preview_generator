@@ -862,7 +862,8 @@ class Worker:
     def _hand_off_to_another_gpu(self, exc: CodecNotSupportedError, reason: str, display_name: str) -> bool:
         """Give the file back for a worker on another GPU, when this GPU couldn't run it and another runs its kind.
 
-        After a disk fallback (``_DISK_FALLBACKS``) another GPU wouldn't help: the CPU rerun takes it. Once every GPU that runs the kind has failed the file, the last one reruns it on its CPU.
+        After a disk fallback (``_DISK_FALLBACKS``) another GPU wouldn't help: the CPU rerun takes it. Once every GPU
+        that runs the kind has failed the file, the last one reruns it on its CPU.
 
         Args:
             exc: Why the GPU run stopped.
@@ -1922,9 +1923,9 @@ class WorkerPool:
                         self.workers.append(self._create_worker("GPU"))
                         added += 1
 
-                # A saved thread change reaches the workers already on the GPU from their next file (previews and markers
-                # alike), as a count change does; new workers got it from selected_gpus above. An entry without the key
-                # (the settings always give one) leaves their value as it was.
+                # A saved thread change reaches the workers already on the GPU from their next file (previews and
+                # markers alike), as a count change does; new workers got it from selected_gpus above. An entry without
+                # the key (the settings always give one) leaves their value as it was.
                 if "ffmpeg_threads" in info:
                     for w in self.workers:
                         if w.worker_type == "GPU" and w.gpu_device == device:

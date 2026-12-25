@@ -420,7 +420,8 @@ class TestPublication:
 
 
 class TestRefusedByTheFileSystem:
-    """What the packer itself says about a refusal: an unreadable thumbnail, once. A refused output folder is left to the
+    """What the packer itself says about a refusal: an unreadable thumbnail, once. A refused output folder is left to
+    the
     publisher, which knows the mount to name (``tests/test_output_plex_bundle.py``, ``test_output_emby_sidecar.py``)."""
 
     @pytest.mark.parametrize("call", ["listdir", "stat", "open"])

@@ -1663,7 +1663,7 @@ class LocalPlexDb(PlexDatabase):
     @staticmethod
     def _check_schema(conn: sqlite3.Connection) -> None:
         for table, required in _REQUIRED_COLUMNS.items():
-            cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}  # noqa: S608 - fixed table names
+            cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}  # fixed table names
             missing = required - cols
             if missing:
                 raise PublishError(
@@ -1739,7 +1739,7 @@ class LocalPlexDb(PlexDatabase):
                 "JOIN metadata_items md ON md.id = mi.metadata_item_id "
                 "JOIN metadata_items own ON own.id = ? AND own.library_section_id IS md.library_section_id "
                 "AND own.metadata_type IS md.metadata_type "
-                f"WHERE mp.file IN ({marks}) AND mp.deleted_at IS NULL AND mi.deleted_at IS NULL "  # noqa: S608
+                f"WHERE mp.file IN ({marks}) AND mp.deleted_at IS NULL AND mi.deleted_at IS NULL "
                 "AND md.deleted_at IS NULL AND md.id != own.id ORDER BY 1",
                 (rating_key, *files),
             )
@@ -2388,7 +2388,7 @@ class LocalPlexDb(PlexDatabase):
         if plan.replaced_texts:
             placeholders = ",".join("?" * len(plan.replaced_texts))
             conn.execute(
-                f"DELETE FROM taggings WHERE metadata_item_id=? AND +tag_id=? AND text IN ({placeholders})",  # noqa: S608
+                f"DELETE FROM taggings WHERE metadata_item_id=? AND +tag_id=? AND text IN ({placeholders})",
                 (rating_key, tag_id, *plan.replaced_texts),
             )
         conn.executemany(
@@ -2727,8 +2727,8 @@ class PlexMarkerPublisher(MarkerPublisher):
         own rows of those types stay. A desired type replaces whatever rows the item has of that type, except a type
         kept as Plex's own while the server is set to "Keep Plex's" (see ``_kept_types``; never one whose every row of
         Plex's can't be right for the file's ``limits``) — a type the user locked is written even then, and reported in
-        ``PublishResult.replaced_own``. Rows and keys that already serve the desired times stay, unless only their credits
-        ``final`` flag is stale (see ``_refresh_final_types``).
+        ``PublishResult.replaced_own``. Rows and keys that already serve the desired times stay, unless only their
+        credits ``final`` flag is stale (see ``_refresh_final_types``).
 
         Returns:
             What the write did; ours are the desired set now on the item, kept types left out.
@@ -2953,7 +2953,8 @@ class PlexMarkerPublisher(MarkerPublisher):
             item_id: Plex rating key.
             ours: What this app last left on the item.
             kept_types: Types kept as Plex's own; one without any rows left is MISSING (ours may go back).
-            item_files: The item's version files at the last write (``PublishResult.item_files``); a different set now is
+            item_files: The item's version files at the last write (``PublishResult.item_files``); a different set now
+            is
                 VERSIONS_CHANGED, whatever the rows show. None: not compared.
 
         Returns:

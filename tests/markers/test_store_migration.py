@@ -376,8 +376,8 @@ def test_open_upgrades_an_older_schema_version(tmp_path):
 
 
 def test_a_schema_1_database_gains_the_lock_and_proposal_columns_and_keeps_its_rows(tmp_path):
-    """The columns added after schema 1 must reach an existing install: `_SCHEMA` is CREATE TABLE IF NOT EXISTS, so without
-    `_MIGRATIONS[1]` this database keeps the schema-1 tables and every read of the new columns raises."""
+    """The columns added after schema 1 must reach an existing install: `_SCHEMA` is CREATE TABLE IF NOT EXISTS, so
+    without `_MIGRATIONS[1]` this database keeps the schema-1 tables and every read of the new columns raises."""
     path = str(tmp_path / "markers.db")
     _schema_1_database(path)
     raw = sqlite3.connect(path)

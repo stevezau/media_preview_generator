@@ -333,7 +333,8 @@ def test_sampled_probe_window_length_scales_with_gap_limit():
     assert length >= 10.64 * 2, "window must fit at least two gap_limit-spaced keyframes"
 
 
-# The window length is linear in the interval; these include the edges either side of 29 and 57 where an old clamp broke.
+# The window length is linear in the interval; these include the edges either side of 29 and 57 where an old clamp
+# broke.
 @pytest.mark.parametrize("interval", [1, 2, 10, 28, 29, 30, 56, 57, 58, 60])
 def test_window_length_keeps_its_guarantees_at_every_allowed_interval(interval):
     """The two properties the sparse rule rests on, across the whole range

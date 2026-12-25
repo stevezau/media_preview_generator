@@ -25,7 +25,7 @@ import yaml
 from scripts.generate_llms_full import published_sources
 from tests.docs_toolchain import DOCS_DIR, run_bundle
 
-pytestmark = [pytest.mark.tooling, pytest.mark.timeout(900)]
+pytestmark = [pytest.mark.tooling, pytest.mark.docs, pytest.mark.timeout(900)]
 
 CONFIG: dict = yaml.safe_load((DOCS_DIR / "_config.yml").read_text(encoding="utf-8"))
 SITE_ROOT = f"{CONFIG['url']}{CONFIG.get('baseurl') or ''}/"

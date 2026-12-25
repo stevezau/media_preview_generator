@@ -131,7 +131,8 @@ class TestAnchorSpacing:
 
     @staticmethod
     def _tail(body_step: int, body_end: int) -> list[tuple[float, int, float]]:
-        """A lit body at ``body_step`` keyframes, a lone scene-text frame 6 s after it, then a 2 s GOP roll 6 s later."""
+        """A lit body at ``body_step`` keyframes, a lone scene-text frame 6 s after it, then a 2 s GOP roll 6 s
+        later."""
         body = [bright(t) for t in range(0, body_end, body_step)]
         roll = [dark(t, 2) for t in range(body_end + 12, body_end + 92, 2)]
         return [*body, dark(body_end + 6, 1), *roll]
@@ -346,9 +347,9 @@ class TestRefine:
         assert rule_j.refine_start(self.ROWS, coarse, fine) == expected
 
     def test_the_walk_jumps_to_the_first_listed_credit_frame_within_reach_as_the_prototype(self):
-        # 1 fps rows come out in order, where jumping to the first or the last listed frame within 2.5 s ends in the same
-        # place. Out of order they don't: the prototype's walk (``prev[0]``) goes from 100 s to 98 s, the first listed
-        # of the two in reach; jumping to the last listed (101 s) would stop there, 3 s from 98 s.
+        # 1 fps rows come out in order, where jumping to the first or the last listed frame within 2.5 s ends in the
+        # same place. Out of order they don't: the prototype's walk (``prev[0]``) goes from 100 s to 98 s, the first
+        # listed of the two in reach; jumping to the last listed (101 s) would stop there, 3 s from 98 s.
         coarse = rule_j.coarse_start(self.ROWS)
         fine = [dark(98, 1, 20.0), dark(101, 1, 20.0), dark(100, 1, 20.0)]
         assert rule_j.refine_start(self.ROWS, coarse, fine) == 98.0
@@ -645,7 +646,8 @@ class TestEnd:
         assert rule_j.credits_end(self.ROWS, self._coarse(), _UnreadRows(), 150.0) is None
 
     def test_the_last_credit_keyframe_decides_even_when_the_refined_end_is_earlier(self):
-        # 154.5 − 125 = 29.5 s: open-ended, although the fine rows would refine the end to 124 s (30.5 s before the end).
+        # 154.5 − 125 = 29.5 s: open-ended, although the fine rows would refine the end to 124 s (30.5 s before the
+        # end).
         fine = [dark(124, 1), bright(125)]
         assert rule_j.credits_end(self.ROWS, self._coarse(), fine, 154.5) is None
 
@@ -798,8 +800,8 @@ class TestSceneTextGluedOntoTheEnd:
     def test_whether_there_is_an_end_is_decided_from_the_latest_credit_keyframe(self):
         # The final review's repro: after the roll (cards to 460 s), a lit empty keyframe, then a lit logo with text
         # at 476 s that stays on screen to 485 s, in a 511 s file. Walked from 476 s the end reaches 485 s, 26 s before
-        # the end of the file, so judged there the file would have no end. Deciding it from the stepped-back keyframe instead would stop
-        # the skip at 461 s, on the logo, 50 s before the end of the file.
+        # the end of the file, so judged there the file would have no end. Deciding it from the stepped-back keyframe
+        # instead would stop the skip at 461 s, on the logo, 50 s before the end of the file.
         rows = [*self.ROLL, bright(466), bright(470), bright(476, 3)]
         coarse = rule_j.coarse_start(rows)
         assert rule_j.end_keyframe_s(rows, coarse) == 460.0
@@ -822,8 +824,9 @@ class TestSceneTextGluedOntoTheEnd:
 
     def test_it_moves_an_end_and_never_makes_one(self):
         # Under Siege's shape: the roll's last card 30.5 s before the end of the file, then a lit logo with a line of
-        # text 7 s before it. Stepping back would leave more than 30 s and stop the skip on the logos; the 30 s rule is judged on
-        # the latest credit keyframe, so the skip still runs to the end of the file and nothing is decoded for an end.
+        # text 7 s before it. Stepping back would leave more than 30 s and stop the skip on the logos; the 30 s rule is
+        # judged on the latest credit keyframe, so the skip still runs to the end of the file and nothing is decoded for
+        # an end.
         rows = [*self.ROLL, bright(470), dark(478), bright(482), bright(483, 4)]
         coarse = rule_j.coarse_start(rows)
         assert rule_j.end_keyframe_s(rows, coarse) == 460.0
@@ -849,8 +852,9 @@ class TestTextAllThrough:
          ("Synth Audio (2022) - S02E01", 260.007)],
     )  # fmt: skip
     def test_a_test_pattern_with_a_running_timecode_gets_no_answer(self, name, version_1_start_s):
-        # The app's own GPU decode of a test-pattern file, one keyframe per 2 s: every keyframe carries the timecode, and the
-        # few that read 3+ boxes make a run on these three episodes. Rule J has a start on each; only the guard stops it.
+        # The app's own GPU decode of a test-pattern file, one keyframe per 2 s: every keyframe carries the timecode,
+        # and the few that read 3+ boxes make a run on these three episodes. Rule J has a start on each; only the guard
+        # stops it.
         item = _synth()[name]
         key, fine = _rows(item["key"]), _rows(item["fine"])
         coarse = rule_j.coarse_start(key)
@@ -1752,12 +1756,13 @@ class TestOverlayBoxes:
         assert credits_start(rows, []) == 1400.0
 
     def test_thinning_a_run_can_stop_the_anchor_stepping(self, monkeypatch):
-        # The overlay step is not monotone in either direction: dropping boxes thins the chosen run's credit frames, which grows the spacing the
-        # anchor measures, which can stop the anchor stepping over a frame the 24 s join glued on. The start then
-        # lands **earlier** than with the bug's boxes in, bounded by that join, on an ordinary single run with no split roll.
-        # A channel logo over story, a lit shop front 20 s before the roll, and a roll whose cards alternate with
-        # frames the logo is the only text on: the run's raw cadence is 8 s so the anchor steps over the shop front,
-        # and its cadence without the logo is 16 s so 1.5 x 16 covers the 20 s gap and it doesn't. Both publish.
+        # The overlay step is not monotone in either direction: dropping boxes thins the chosen run's credit frames,
+        # which grows the spacing the anchor measures, which can stop the anchor stepping over a frame the 24 s join
+        # glued on. The start then lands **earlier** than with the bug's boxes in, bounded by that join, on an ordinary
+        # single run with no split roll. A channel logo over story, a lit shop front 20 s before the roll, and a roll
+        # whose cards alternate with frames the logo is the only text on: the run's raw cadence is 8 s so the anchor
+        # steps over the shop front, and its cadence without the logo is 16 s so 1.5 x 16 covers the 20 s gap and it
+        # doesn't. Both publish.
         signs = ((150, 30, 250, 50), (150, 60, 250, 80), (150, 90, 250, 110))
         card = (60, 40, 260, 58)
         rows = [
@@ -1788,12 +1793,13 @@ class TestOverlayBoxes:
         assert credits_start(rows, []) == 480.0
 
     def test_a_split_roll_can_be_gathered_as_its_own_overlay(self):
-        # The one place the overlay step and the band steps work against each other, pinned so it can't be lost. The roll fills most of its tail: opening cards, then names over bright footage,
-        # then the closing crawl, all in one band. The join splits it, so the opening block and the names are "story"
-        # to the overlay step, their text is held at one place across all of it, and it is gathered exactly as a
-        # channel bug would be. `same_roll` then reads the keyframes between the blocks as blank and refuses the
-        # merge the band step exists for, leaving the answer on the last run (not *earlier* --
-        # see `test_thinning_a_run_can_stop_the_anchor_stepping` for the way this step can do that).
+        # The one place the overlay step and the band steps work against each other, pinned so it can't be lost. The
+        # roll fills most of its tail: opening cards, then names over bright footage, then the closing crawl, all in one
+        # band. The join splits it, so the opening block and the names are "story" to the overlay step, their text is
+        # held at one place across all of it, and it is gathered exactly as a channel bug would be. `same_roll` then
+        # reads the keyframes between the blocks as blank and refuses the merge the band step exists for, leaving the
+        # answer on the last run (not *earlier* -- see `test_thinning_a_run_can_stop_the_anchor_stepping` for the way
+        # this step can do that).
         rows = [band(t, 0, 160) for t in range(0, 40, 2)]
         rows += [band(t, 3, 160, 10.0, i) for i, t in enumerate(range(40, 80, 2))]
         rows += [band(t, 2, 160, 120.0, i) for i, t in enumerate(range(80, 500, 2))]
@@ -1808,11 +1814,11 @@ class TestOverlayBoxes:
         assert rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, overlays)).pts_s == 500.0
 
     def test_the_band_steps_never_walk_the_start_back_over_the_bug(self):
-        # The overlay step first, then the band steps. The roll's cards and the bug are both text, so read as decoded the bug is
-        # in the roll's band on every keyframe of the story and ``reach_back`` walks the start the whole way back to
-        # the first one. The overlays are dropped first, so the walk has nothing to step onto and the start stays on
-        # the roll's first card. Measured: read raw, this shape cost two right answers on the CPU decode of the 51
-        # broadcast recordings.
+        # The overlay step first, then the band steps. The roll's cards and the bug are both text, so read as decoded
+        # the bug is in the roll's band on every keyframe of the story and ``reach_back`` walks the start the whole way
+        # back to the first one. The overlays are dropped first, so the walk has nothing to step onto and the start
+        # stays on the roll's first card. Measured: read raw, this shape cost two right answers on the CPU decode of the
+        # 51 broadcast recordings.
         rows = [(t, 1, 120.0, (self._bug(i),)) for i, t in enumerate(range(1000, 1400, 2))]  # the bug over story
         rows += [
             (t, 3, 8.0, (self._bug(i), (2, 60, 44, 78), (6, 90, 48, 108)))  # cards in the bug's own band
@@ -1827,9 +1833,9 @@ class TestOverlayBoxes:
         assert coarse.run_index is None  # nothing reached back at all
 
     def test_the_run_is_still_the_one_the_rows_as_decoded_give(self):
-        # The bug's night scene comes after the roll. Read with its boxes in, it is the answer; dropping the bug's boxes before
-        # finding the runs would hand the answer to the roll instead. The run stays the last raw one, and it holds no
-        # credit frame of its own, so there is no answer -- the story the bug sat on is never published.
+        # The bug's night scene comes after the roll. Read with its boxes in, it is the answer; dropping the bug's boxes
+        # before finding the runs would hand the answer to the roll instead. The run stays the last raw one, and it
+        # holds no credit frame of its own, so there is no answer -- the story the bug sat on is never published.
         roll = [
             (t, 4, 8.0, (self._bug(i), *((60, 30 + 12 * n, 260, 48 + 12 * n) for n in range(3))))
             for i, t in enumerate(range(940, 1000, 2))
@@ -1902,11 +1908,11 @@ class TestOverlayBoxes:
         assert credits_start(rows, fine) == 1400.0
 
     def test_a_start_the_bug_pushed_later_can_carry_a_run_past_the_30_s_floor(self):
-        # One of the two ways dropping the overlays can *gain* an answer (the other is the share, below). The guard counts each
-        # row's own text as it was decoded, but both its tests are measured from the start, and dropping the bug's
-        # boxes moves that start later. This row is the 30 s floor: with the bug's boxes in the file is refused because the
-        # run opens 28 s into the tail; without them it starts on the cards 60 s in. No file of the sets or the 51
-        # broadcast recordings has it.
+        # One of the two ways dropping the overlays can *gain* an answer (the other is the share, below). The guard
+        # counts each row's own text as it was decoded, but both its tests are measured from the start, and dropping the
+        # bug's boxes moves that start later. This row is the 30 s floor: with the bug's boxes in the file is refused
+        # because the run opens 28 s into the tail; without them it starts on the cards 60 s in. No file of the sets or
+        # the 51 broadcast recordings has it.
         rows = [
             (1000.0 + 2 * i, 1, 120.0, (self._bug(i),)) if i % 4 == 0 else (1000.0 + 2 * i, 0, 120.0, ())
             for i in range(14)
@@ -1923,10 +1929,10 @@ class TestOverlayBoxes:
     def test_a_start_the_bug_pushed_later_can_drop_the_guards_share(self):
         # The guard's other test, the same way: its window is everything before the start, so moving the start moves
         # the window's edge and the share with it. Here the 30 s floor is clear for both versions and the *share*
-        # alone decides. With the bug's boxes in, the run opens on the bug's night scene, so the 20 keyframes before it all carry the
-        # bug and the share is 1.00 -- refused. Without the bug those frames aren't credit frames, the run opens on
-        # the real cards 122 s in, and the 30 dark keyframes the dark bridge had swept into the run are now before
-        # the start and blank: 0.51, under the 0.80, so the file gains an answer.
+        # alone decides. With the bug's boxes in, the run opens on the bug's night scene, so the 20 keyframes before it
+        # all carry the bug and the share is 1.00 -- refused. Without the bug those frames aren't credit frames, the run
+        # opens on the real cards 122 s in, and the 30 dark keyframes the dark bridge had swept into the run are now
+        # before the start and blank: 0.51, under the 0.80, so the file gains an answer.
         card = (60, 40, 260, 58)
         rows = [(1000.0 + 2 * i, 1, 120.0, (self._bug(i),)) for i in range(20)]  # lit story under the bug
         rows += [(1040.0 + 2 * i, 1, 12.0, (self._bug(i),)) for i in range(11)]  # the bug over a night scene

@@ -8,9 +8,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.loudness import analyze, job, plex_db, silent, undecodable
+from tests.loudness.plex_fixture import FIELDS, FILE, SILENT
 
 from .test_job import _streams, ctx, media  # noqa: F401 - fixtures
-from .test_plex_db import FIELDS, FILE, SILENT, db  # noqa: F401 - the fixture
 from .test_undecodable import FF, _fixed_identity, _part_hash, _run_with  # noqa: F401 - fixtures
 
 MEASURED = {**FIELDS, "ln:loudness": "-21.75"}
@@ -38,7 +38,7 @@ def test_an_unwritable_or_unreadable_store_neither_raises_nor_counts(tmp_path):
     assert silent.read_keys(str(garbage)) is None
 
 
-def _stored(db, stream_11, stream_12=MEASURED):  # noqa: F811
+def _stored(db, stream_11, stream_12=MEASURED):
     plex_db.write_stream(db, 11, stream_11, deadline=1e12)
     plex_db.write_stream(db, 12, stream_12, deadline=1e12)
 
@@ -68,7 +68,7 @@ def test_only_a_local_plex_database_measures_a_silent_stream_again(ctx, db, medi
 @pytest.mark.parametrize("measured, recorded", [(MEASURED, False), (SILENT, True)])
 def test_a_silent_stream_measured_again_is_replaced_and_remembered_only_when_still_silent(
     ctx,  # noqa: F811
-    db,  # noqa: F811
+    db,
     media,  # noqa: F811
     measured,
     recorded,

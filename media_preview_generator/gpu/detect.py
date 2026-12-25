@@ -597,7 +597,8 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
     physical_gpus = _get_gpu_devices()
     if not physical_gpus:
         logger.debug("No physical GPUs found in /sys/class/drm")
-        # Only when no NVIDIA card works: beside one, a render node is most likely that card's own, which VAAPI can't use.
+        # Only when no NVIDIA card works: beside one, a render node is most likely that card's own, which VAAPI can't
+        # use.
         if not any(info["status"] == "ok" for _, _, info in detected_gpus):
             detected_gpus += _render_node_gpus()
         return detected_gpus

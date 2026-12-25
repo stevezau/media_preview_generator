@@ -152,8 +152,8 @@ def probe_media(path: str, *, ffprobe: str, timeout_s: float = 60.0) -> MediaPro
         path: Media file.
         ffprobe: ffprobe binary.
         timeout_s: Hard timeout (hung mounts must not hold a check thread forever): the call returns within it plus
-            the bounded wait for the killed ffprobe (``bounded_process.KILL_WAIT_S``). ``subprocess.run`` would wait for it
-            without a limit, and an ffprobe stuck in a read on a stalled mount can't exit until the read returns.
+            the bounded wait for the killed ffprobe (``bounded_process.KILL_WAIT_S``). ``subprocess.run`` would wait for
+            it without a limit, and an ffprobe stuck in a read on a stalled mount can't exit until the read returns.
 
     Returns:
         Duration (None if unknown), chapters in container order, and the container's first timestamp (None if the file

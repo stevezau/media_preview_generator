@@ -34,9 +34,9 @@ from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.plex import PlexServer
 from tests.markers.fakes import FakeRegistry, server_config
 from tests.markers.pipeline_helpers import CHAPTERS_BOTH, DUR, _ctx, detector_answer, store_file
+from tests.markers.plex_db_fixture import PLEX_VERSION, _make_db, _rows, _writes
+from tests.markers.plex_db_fixture import _served as _plex_served
 from tests.markers.store_seeds import lock_marker
-from tests.markers.test_plex_db_publisher import PLEX_VERSION, _make_db, _rows, _writes
-from tests.markers.test_plex_db_publisher import _served as _plex_served
 from tests.nodes.recording import recording
 
 T = MarkerType
@@ -146,7 +146,7 @@ def jellyfin(tmp_path):
 
 @pytest.fixture
 def emby(tmp_path):
-    from tests.markers.test_emby_publisher import FakeEmby
+    from tests.markers.emby_fake import FakeEmby
 
     path = _media(tmp_path)
     fake = FakeEmby(path, item_id="4242")
@@ -2013,7 +2013,7 @@ class TestEmbyThroughThePipeline:
         emby_run()
         assert emby_run.kept() == {"intro"}
         # "Replace all metadata" deletes every marker row; the plugin's healer writes back what it stores.
-        from tests.markers.test_emby_publisher import _rows_for
+        from tests.markers.emby_fake import _rows_for
 
         emby.fake.rows = [("Chapter", 0, "Chapter 1"), *_rows_for(emby.fake.stored)]
         emby.server.put_emby_markers.reset_mock()
@@ -2070,7 +2070,7 @@ class EmbyVersions:
 
     def __init__(self, tmp_path, monkeypatch):
         from media_preview_generator.markers.publishers.emby import EmbyMarkerPublisher
-        from tests.markers.test_emby_publisher import FakeEmbyItems
+        from tests.markers.emby_fake import FakeEmbyItems
 
         folder = tmp_path / "media" / "Show (2020) {tvdb-1}" / "Season 01"
         folder.mkdir(parents=True)

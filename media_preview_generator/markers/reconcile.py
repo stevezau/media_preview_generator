@@ -48,9 +48,9 @@ RECONCILE_JOB_NAME = "Intro & Credits · Check servers"
 LISTING_CONFIG_KEY = "check_servers_listing"
 # Items per read-back call, so the job's progress moves and a cancel stops between calls.
 READ_BACK_BATCH = 500
-# Places of a run kept for each list beside the drifted files, so that no long list leaves another without a turn: decided
-# files to ask servers again about, files of a user's locked edit, files of failed items. Places a list doesn't need go to
-# the others (``_share_out``).
+# Places of a run kept for each list beside the drifted files, so that no long list leaves another without a turn:
+# decided files to ask servers again about, files of a user's locked edit, files of failed items. Places a list doesn't
+# need go to the others (``_share_out``).
 RECHECK_SHARE = 100
 UNDELIVERED_LOCKS_SHARE = 100
 FAILED_ITEMS_SHARE = 100
@@ -541,10 +541,10 @@ def check_servers_listing(
     """Check servers' files: those of drifted published items, of locked edits a server never received, of items whose
     last publish failed (on their backoff), then decided files to ask servers again about.
 
-    At most ``max_files``. Each list but the drifted one has places kept for it, and the places left are handed on in the
-    order above (``_share_out``). Every list takes turns across runs: drifted items never listed first, then the least
-    recently listed; locked edits the longest untried first; the others on their backoff. A recheck or a failed item's
-    retry is used once a file listed for it ran (``CheckServersListing.count_checked``), not here.
+    At most ``max_files``. Each list but the drifted one has places kept for it, and the places left are handed on in
+    the order above (``_share_out``). Every list takes turns across runs: drifted items never listed first, then the
+    least recently listed; locked edits the longest untried first; the others on their backoff. A recheck or a failed
+    item's retry is used once a file listed for it ran (``CheckServersListing.count_checked``), not here.
 
     Args:
         registry: The job's ``ServerRegistry``.

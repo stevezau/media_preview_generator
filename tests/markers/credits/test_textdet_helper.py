@@ -1496,7 +1496,7 @@ class StubTextDet:
             raise self.webgpu_error
         return "gpu-session"
 
-    def TextDetector(self, session, *, backend):  # noqa: N802 - the name textdet exports
+    def TextDetector(self, session, *, backend):  # the name textdet exports
         if backend == "cpu":
             return StubDetector(self.cpu_counts, self.cpu_ms, self.clock, backend="cpu")
         return StubDetector(self.gpu_counts, self.gpu_ms, self.clock, backend="webgpu",
@@ -1558,7 +1558,7 @@ class StubTextRec:
             if fh.read() == b"wrong":
                 raise StubTextDet.ModelError(f"The text recognition model at {path} isn't the expected file")
 
-    def TextReader(self, detector, session, scripts=()):  # noqa: N802 - the name textrec exports
+    def TextReader(self, detector, session, scripts=()):  # the name textrec exports
         self.readers.append(list(scripts))
         return StubReader(detector, differs=self.gpu_reads_differ)
 

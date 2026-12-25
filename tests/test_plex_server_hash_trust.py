@@ -125,8 +125,8 @@ def _plex_with_database(
     tmp_path: Path, monkeypatch, rows, *, folder: bool = True, fs: str = "ext4", plex_holds_it: bool = True
 ):
     """A real PlexServer whose Plex config folder holds a WAL database (as Plex's is) with these
-    ``(item, hash, file, size[, part deleted, item deleted, extra_data])`` parts on a disk of type ``fs``, and whose /tree answers
-    every item with TREE_HASH (counting the requests)."""
+    ``(item, hash, file, size[, part deleted, item deleted, extra_data])`` parts on a disk of type ``fs``, and whose
+    /tree answers every item with TREE_HASH (counting the requests)."""
     import sqlite3
     from xml.etree import ElementTree as ET
 

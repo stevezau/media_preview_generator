@@ -1128,19 +1128,20 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
         decided; ``marker.locked_at`` when the user locked it, ``proposed.decided_by`` = the sources behind a proposal
         the editor would override, and ``shortened_by``: ``{"servers": [names]}`` when the servers' own markers
         shortened a decided credits/preview start, else None), ``evidence`` rows (empty lookups have ``type`` None;
-        ``stale``: a server's own marker made for an earlier file; ``verdict``: :func:`_verdict`) and one row per owning server with what it shows now (``current``, read live; None when that failed; each marker
-        with ``ours``: this app sent it there, and ``stale``: a Plex marker made for an earlier file at this path, which
-        only a ready Plex's database can tell; the page waits at most ``UI_STALE_WAIT_S`` for it), the item's length as
-        that server has it (``duration_ms``: read only for a file with no stored length whose server shows markers, else
-        None), whether it keeps its own markers (``keeps_server_markers``: "Keep Plex's" / "Keep Emby's"), what is ours
-        there, this file's last publish (``publish_status``, ``publish_message``), the server item's last publish
-        (``item_status``; another version of a shared Plex item may have written or failed since), and the ``plan``:
-        ``will_add``, ``will_replace``, ``will_remove``, ``up_to_date``, ``waiting`` (Plex versions disagree),
-        ``keeps_plex`` / ``keeps_emby`` (the server shows its own markers of a decided type and is set to keep them;
-        ``plan_reason`` names the kept types, also on other plans, and on Emby says when decided credits end before the
-        file does), ``not_enabled``, ``nothing_to_publish``, or ``unknown`` (the server's markers couldn't be read, or
-        its row failed: then ``error`` says why), with ``plan_reason``, and ``version_count`` (a Plex item's versions,
-        which share one marker set; None for other servers or when it couldn't be read).
+        ``stale``: a server's own marker made for an earlier file; ``verdict``: :func:`_verdict`) and one row per owning
+        server with what it shows now (``current``, read live; None when that failed; each marker with ``ours``: this
+        app sent it there, and ``stale``: a Plex marker made for an earlier file at this path, which only a ready Plex's
+        database can tell; the page waits at most ``UI_STALE_WAIT_S`` for it), the item's length as that server has it
+        (``duration_ms``: read only for a file with no stored length whose server shows markers, else None), whether it
+        keeps its own markers (``keeps_server_markers``: "Keep Plex's" / "Keep Emby's"), what is ours there, this file's
+        last publish (``publish_status``, ``publish_message``), the server item's last publish (``item_status``; another
+        version of a shared Plex item may have written or failed since), and the ``plan``: ``will_add``,
+        ``will_replace``, ``will_remove``, ``up_to_date``, ``waiting`` (Plex versions disagree), ``keeps_plex`` /
+        ``keeps_emby`` (the server shows its own markers of a decided type and is set to keep them; ``plan_reason``
+        names the kept types, also on other plans, and on Emby says when decided credits end before the file does),
+        ``not_enabled``, ``nothing_to_publish``, or ``unknown`` (the server's markers couldn't be read, or its row
+        failed: then ``error`` says why), with ``plan_reason``, and ``version_count`` (a Plex item's versions, which
+        share one marker set; None for other servers or when it couldn't be read).
     """
     rec = store.get_file(canonical_path)
     decisions = store.get_decisions(rec.id) if rec else {}
@@ -1269,7 +1270,8 @@ def _chips(rows: list[Any]) -> list[dict]:
 def _season_header(episode: str) -> tuple[str, str]:
     """The show and season the Season view names, as the Publish job names them (``triggers._season_job_name``).
 
-    The show is named as the job log names it (``job_log.show_name``); the season comes from the episode's name ("Season 2" / "Specials"), so two seasons of one flat folder read apart.
+    The show is named as the job log names it (``job_log.show_name``); the season comes from the episode's name ("Season
+    2" / "Specials"), so two seasons of one flat folder read apart.
     """
     season = ids_from_path(episode).season
     label = os.path.basename(os.path.dirname(episode)) if season is None else season_label(season)
@@ -1299,10 +1301,10 @@ def season_payload(canonical_path: str, *, registry: Any, store: MarkerStore) ->
         store: The markers store.
 
     Returns:
-        ``folder``; ``show`` and ``season`` as the Publish job names them (the show folder's name without its ids and tags; "Season N" or
-        "Specials"); ``servers`` (the enabled servers owning the asked file, in registry order, with
-        ``markers_enabled``: Intro & Credits on there and its library selected); ``episodes`` (the season group's
-        files from every disk of the library, sorted; each with ``path``, ``name``, ``episode`` "E01", ``known``,
+        ``folder``; ``show`` and ``season`` as the Publish job names them (the show folder's name without its ids and
+        tags; "Season N" or "Specials"); ``servers`` (the enabled servers owning the asked file, in registry order, with
+        ``markers_enabled``: Intro & Credits on there and its library selected); ``episodes`` (the season group's files
+        from every disk of the library, sorted; each with ``path``, ``name``, ``episode`` "E01", ``known``,
         ``duration_ms``, ``intro`` and ``credits`` in ``item_payload``'s decision shape without ``shortened_by`` (read
         the same way: a type of ``_left_to_servers`` has the kept status and doesn't count as ready), ``evidence`` chips
         ``{source, label}``, and ``servers`` dots ``{server_id: {state, message}}``: ``off`` (Intro & Credits off there,

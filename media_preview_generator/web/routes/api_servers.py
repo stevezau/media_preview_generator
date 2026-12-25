@@ -1724,7 +1724,8 @@ def _set_plex_native_job_library_off(route: _PlexNativeJobRoute, server_id: str)
 def set_plex_loudness_analysis_never(server_id: str):
     """Set Plex's server-wide loudness analysis to Never (Setup Health's "Set to Never" on the Plex loudness row).
 
-    Only for an enabled Plex server with selected loudness libraries and a currently ready local writer. Returns ``{"ok": bool, "error": str}`` like the other readiness actions.
+    Only for an enabled Plex server with selected loudness libraries and a currently ready local writer. Returns
+    ``{"ok": bool, "error": str}`` like the other readiness actions.
     """
     return _set_plex_native_job_never(_loudness_route(), server_id)
 

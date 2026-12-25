@@ -116,8 +116,8 @@ def _picked_libraries(raw: object) -> dict[str, dict]:
 
     Args:
         raw: The ``selected_libraries`` of a settings save. Each is an id, or an object with the ``id``, ``name`` and
-            ``type`` that ``GET /api/plex/libraries`` gives. An id alone is saved without a kind, which a Photo library needs
-            to be on (``Library.enabled_as``).
+            ``type`` that ``GET /api/plex/libraries`` gives. An id alone is saved without a kind, which a Photo library
+            needs to be on (``Library.enabled_as``).
     """
     picked: dict[str, dict] = {}
     for pick in raw if isinstance(raw, list) else []:
@@ -1745,8 +1745,8 @@ def _settings_replaced(settings: Any) -> str | None:
 
 
 def _restored_pause_applied(settings: Any, paused_before: bool) -> None:
-    """Apply the restored settings.json's quiet hours and built-in jobs as a start-up does, then do what Pause or Resume does when the
-    restore pauses processing, or stops pausing it.
+    """Apply the restored settings.json's quiet hours and built-in jobs as a start-up does, then do what Pause or Resume
+    does when the restore pauses processing, or stops pausing it.
 
     Quiet hours pause and resume processing from a once-a-minute recheck that only a start-up or a quiet-hours save
     registers: without one, restored quiet hours wouldn't pause processing, and a restored quiet-hours pause wouldn't

@@ -88,7 +88,8 @@ class _Part:
 
 @dataclass
 class _Chapters:
-    """One item's chapters: how many, (index, start ms) of each one Plex has no thumbnail for, and the version rule's input."""
+    """One item's chapters: how many, (index, start ms) of each one Plex has no thumbnail for, and the version rule's
+    input."""
 
     count: int
     missing: list[tuple[int, int]]
@@ -315,7 +316,8 @@ def _read_rows(
 
 
 def _loudness_done(part_id: int, part_hash: str, rows: _PlexRows) -> bool:
-    """Every audio stream of the part carries a complete result of this app's analysis or is known to be one it can't measure."""
+    """Every audio stream of the part carries a complete result of this app's analysis or is known to be one it can't
+    measure."""
     passing = 0
     for extra in rows.loudness_streams.get(part_id, ()):
         try:

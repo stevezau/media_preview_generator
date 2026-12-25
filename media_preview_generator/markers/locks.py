@@ -31,7 +31,8 @@ class KeyedLocks:
 
     @contextmanager
     def _counted_lock(self, key: Hashable) -> Iterator[Any]:
-        """``key``'s lock, with the caller counted for the block (it holds or waits for it); the last one out drops it."""
+        """``key``'s lock, with the caller counted for the block (it holds or waits for it); the last one out drops
+        it."""
         with self._guard:
             entry = self._locks.get(key)
             if entry is None:

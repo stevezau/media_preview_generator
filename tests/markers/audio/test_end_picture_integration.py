@@ -4,8 +4,8 @@ decode gives the CPU's frames byte for byte.
 
 Each synthetic episode shows a different picture every second over random-note audio; the partners carry the same
 content 5 s later, some with the audio shifted late in the container. The check must find every picture alike at the
-aligned offset and none two seconds either way, so a change to the fingerprint command (``-copyts``, ``apad``, a seek) or
-to how the audio start is read can't silently move the offsets.
+aligned offset and none two seconds either way, so a change to the fingerprint command (``-copyts``, ``apad``, a seek)
+or to how the audio start is read can't silently move the offsets.
 """
 
 from __future__ import annotations

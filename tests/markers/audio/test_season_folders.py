@@ -1,7 +1,7 @@
 """A season kept on several disks of one library: the season group is the same show's season folders under
 every folder of each enabled server's library that holds the file. The same show is told by the ids its folder name
-carries ({tvdb-…}), or, with none in common, by its name. A TV library spanning several disks splits many seasons across them: an episode
-alone on one disk needs the other disks' episodes to match against."""
+carries ({tvdb-…}), or, with none in common, by its name. A TV library spanning several disks splits many seasons across
+them: an episode alone on one disk needs the other disks' episodes to match against."""
 
 from __future__ import annotations
 

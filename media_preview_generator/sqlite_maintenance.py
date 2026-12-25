@@ -42,7 +42,7 @@ def add_missing_columns(conn: sqlite3.Connection, table: str, columns: Mapping[s
     Returns:
         The names of the columns added.
     """
-    present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}  # noqa: S608
+    present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
     missing = {name: declaration for name, declaration in columns.items() if name not in present}
     for name, declaration in missing.items():
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")

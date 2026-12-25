@@ -89,6 +89,20 @@ def test_python_lone_dash_string_is_allowed(tmp_path: Path) -> None:
     assert _check(tmp_path, "m.py", 'EMPTY = "—"\n') == []
 
 
+@pytest.mark.parametrize("escape", [r"\u2013", r"\u2014"])
+@pytest.mark.parametrize("name", ["m.js", "m.py"])
+def test_a_dash_written_as_an_escape_is_punctuation_too(tmp_path: Path, name: str, escape: str) -> None:
+    assert _check(tmp_path, name, f'label = "Showing 1{escape}50";\n') == ["1: dash used as punctuation"]
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [("m.js", r"""cell = value ?? "\u2014";"""), ("m.py", r'''EMPTY = "\u2014"''')],
+)
+def test_an_escaped_lone_em_dash_is_the_empty_value_placeholder(tmp_path: Path, name: str, text: str) -> None:
+    assert _check(tmp_path, name, text + "\n") == []
+
+
 def test_prose_ok_marker_skips_the_line(tmp_path: Path) -> None:
     text = 'OLD_REASON = "kept — old wording"  # prose-ok: stored by older versions\n'
     assert _check(tmp_path, "m.py", text) == []
@@ -99,13 +113,14 @@ def test_jinja_html_comments_and_style_are_ignored(tmp_path: Path) -> None:
     assert _check(tmp_path, "page.html", text) == ["6: dash used as punctuation"]
 
 
-def test_default_set_covers_user_text_and_skips_the_docs_readme() -> None:
+@pytest.mark.docs
+def test_default_set_covers_user_text() -> None:
     found = {p.relative_to(check_prose.ROOT).as_posix() for p in check_prose.files([])}
     assert {"README.md", "docs/guides.md", "media_preview_generator/web/static/js/app.js"} <= found
     assert {"AI_POLICY.md", "docker-compose.example.yml", "nodes/worker/docker-compose.yml"} <= found
     assert "nodes/plex-db/docker-compose.yml" in found
     assert "media_preview_generator/web/templates/setup.html" in found
-    assert "docs/README.md" not in found
+    assert "docs/README.md" in found
 
 
 def test_main_exits_nonzero_on_problems(tmp_path: Path) -> None:

@@ -46,7 +46,7 @@ from . import (  # noqa: E402
 )
 
 if reset_routes_enabled():
-    from . import api_test  # noqa: E402, F401
+    from . import api_test  # noqa: F401
 
 # Re-export names used by other modules (app.py, webhooks.py, tests)
 from ._helpers import (  # noqa: E402, F401

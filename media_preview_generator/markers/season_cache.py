@@ -83,7 +83,8 @@ class SeasonEntry:
         self._watched = {folder: _folder_stamp(folder) for folder in folders}
 
     def folders_changed(self) -> bool:
-        """Whether a watched folder's device, inode or mtime differs from the recorded one, or it can't be stat'd now."""
+        """Whether a watched folder's device, inode or mtime differs from the recorded one, or it can't be stat'd
+        now."""
         for folder, recorded in self._watched.items():
             current = _folder_stamp(folder)
             if current is None or current != recorded:
@@ -165,8 +166,8 @@ class SeasonCache:
                 del self._entries[folder]
 
     def listing(self, folder: str, read: Callable[[], Any]) -> Any:
-        """What ``read`` makes of a folder's listing, reused for ``ttl_s`` while the folder's device, inode and mtime stay
-        the ones stat'd before it was read. Nothing is kept when the folder can't be stat'd or changed less than
+        """What ``read`` makes of a folder's listing, reused for ``ttl_s`` while the folder's device, inode and mtime
+        stay the ones stat'd before it was read. Nothing is kept when the folder can't be stat'd or changed less than
         ``_SETTLED_NS`` ago, and an error ``read`` raises is passed on (nothing kept either).
 
         Args:

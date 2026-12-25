@@ -126,9 +126,9 @@ class TestCommand:
     @pytest.mark.parametrize("download_format", ["nv12", "p010le"], ids=["8-bit", "10-bit"])
     @pytest.mark.parametrize(("gpu", "device"), [("INTEL", RENDER), ("AMD", "/dev/dri/renderD129")])
     def test_a_vaapi_download_never_takes_a_decoder_surface(self, gpu, device, download_format, fps):
-        # Seen in production on an Intel iGPU: 54 credit reads fell back to the CPU on ffmpeg's exit 251 (46 H.264, 7 of 7 AV1).
-        # hwdownload's sync of a decoder surface failed there ("Failed to sync surface: 1 (operation failed)" or "34
-        # (HW busy now)"): 15 of 16 runs of an AV1 keyframe pass, 16 of 30 of an H.264 1 fps window. Behind a VAAPI
+        # Seen in production on an Intel iGPU: 54 credit reads fell back to the CPU on ffmpeg's exit 251 (46 H.264, 7 of
+        # 7 AV1). hwdownload's sync of a decoder surface failed there ("Failed to sync surface: 1 (operation failed)" or
+        # "34 (HW busy now)"): 15 of 16 runs of an AV1 keyframe pass, 16 of 30 of an H.264 1 fps window. Behind a VAAPI
         # filter, as in previews, 0 of 40 each, and the frames are the same bytes (H.264 8-bit, HEVC and AV1 10-bit).
         cmd, hw = frames.decode_command(FF, MOVIE, start_s=5680.5, length_s=21.0, keyframes_only=fps is None, fps=fps,
                                         gpu=gpu, gpu_device_path=device, download_format=download_format)  # fmt: skip
@@ -392,7 +392,8 @@ class _ExpiredOnce(Freeze):
 
 
 def _gone(pid: int) -> bool:
-    """The process is dead: no ``/proc`` entry, or a zombie nobody has reaped yet (a pid can be reused, a state can't)."""
+    """The process is dead: no ``/proc`` entry, or a zombie nobody has reaped yet (a pid can be reused, a state
+    can't)."""
     try:
         return _state(pid) == "Z"
     except (FileNotFoundError, ProcessLookupError, IndexError):
@@ -614,7 +615,8 @@ class TestRunDecode:
             )
         assert type(excinfo.value) is error
 
-    # What jellyfin-ffmpeg 8.1.2 says for a 10-bit AV1 file on an NVIDIA GPU without AV1 decode (Pascal), the input and the lines before its end kept.
+    # What jellyfin-ffmpeg 8.1.2 says for a 10-bit AV1 file on an NVIDIA GPU without AV1 decode (Pascal), the input and
+    # the lines before its end kept.
     AV1_ON_A_GPU_WITHOUT_AV1 = (
         "Input #0, matroska,webm, from '/media/21 Bridges (2019).mkv':\n"
         "  Stream #0:0(eng): Video: av1 (libdav1d) (Main), yuv420p10le(tv, bt2020nc/bt2020/smpte2084), 3840x1600\n"
@@ -1036,8 +1038,9 @@ class TestRunDecode:
         self, tmp_path, monkeypatch, loguru_caplog
     ):
         monkeypatch.setattr(frames, "_READER_JOIN_S", 0.3)
-        # A grandchild in its own session keeps stdout open after ffmpeg's group is killed (like a read stuck on a stalled
-        # mount): the decode still returns within its limit plus the bounded waits, and the pipe is left to a reaper.
+        # A grandchild in its own session keeps stdout open after ffmpeg's group is killed (like a read stuck on a
+        # stalled mount): the decode still returns within its limit plus the bounded waits, and the pipe is left to a
+        # reaper.
         pid_file = tmp_path / "holder.pid"
         script = textwrap.dedent(f"""
             import subprocess, sys, time
@@ -1141,9 +1144,10 @@ class TestRunDecode:
     @pytest.mark.parametrize("wrapped", [False, True], ids=["started-directly", "behind-setpriv"])
     @pytest.mark.parametrize("hw", [True, False], ids=["gpu", "cpu"])
     def test_an_ffmpeg_that_cannot_be_started_is_a_decode_error(self, hw, wrapped, executable, tmp_path, monkeypatch):
-        # The caller only catches FrameDecodeError; a bare OSError would fail the whole item. A GPU worker must not rerun
-        # on the CPU either, since it would run the same missing binary. In Docker and on a node FFmpeg starts behind
-        # setpriv, which starts fine and reports the failure itself, so both ways are pinned here whatever the host is.
+        # The caller only catches FrameDecodeError; a bare OSError would fail the whole item. A GPU worker must not
+        # rerun on the CPU either, since it would run the same missing binary. In Docker and on a node FFmpeg starts
+        # behind setpriv, which starts fine and reports the failure itself, so both ways are pinned here whatever the
+        # host is.
         if wrapped and utils.dies_with_parent(["true"]) == ["true"]:
             pytest.skip("no setpriv with --pdeathsig on this host")
         behind = utils.dies_with_parent if wrapped else list
@@ -1284,8 +1288,8 @@ class TestAGpuThatCantDecodeTheFile:
     file, before any frame; never a CPU run, never on the generic hwaccel line, never once a frame has arrived."""
 
     def test_a_gpu_run_is_stopped_at_the_verdict_and_is_a_gpu_failure(self, tmp_path):
-        # Seen in production: the end-picture check's GPU decode of an AV1 episode failed on every packet to its 120 s timeout
-        # on an NVIDIA GPU; the frames after the wait stand for a file walked on.
+        # Seen in production: the end-picture check's GPU decode of an AV1 episode failed on every packet to its 120 s
+        # timeout on an NVIDIA GPU; the frames after the wait stand for a file walked on.
         pid_file = tmp_path / "ffmpeg.pid"
         started = time.monotonic()
         with pytest.raises(GpuDecodeError) as excinfo:
@@ -1570,8 +1574,8 @@ def _mediainfo(monkeypatch, answer: tuple[str, str] | Exception) -> MagicMock:
 class TestAFirstFrameTheGpuDecodedWrong:
     """Frames a GPU decoded wrong although ffmpeg reports success are the GPU's codec failure, so the worker reruns the
     file on the CPU: NVDEC on a Pascal card (a Quadro P5000) returns VP9 Profile 2 at a quarter of its values (12-bit:
-    a sixteenth), chroma 32 where it is 128, and decodes greyscale H.264 into coloured stripes. Previews hand both to the
-    CPU too (``processing.generator``)."""
+    a sixteenth), chroma 32 where it is 128, and decodes greyscale H.264 into coloured stripes. Previews hand both to
+    the CPU too (``processing.generator``)."""
 
     @pytest.mark.parametrize("chroma", [64, 32, 8], ids=["most-a-quarter-leaves", "10-bit", "12-bit"])
     def test_frames_without_their_colors_stop_the_gpu_decode_at_the_first(self, chroma, tmp_path):

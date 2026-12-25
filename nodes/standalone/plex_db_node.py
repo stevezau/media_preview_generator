@@ -3,9 +3,9 @@ the user Plex runs as.
 
 Plex installed on Windows or macOS keeps its database on the machine's own disk, and SQLite's locks only work between
 processes on that machine (a Docker Desktop share crosses into a Linux VM), so an app elsewhere can only write markers
-through a node running here. This is that node, built into a self-contained folder by ``nodes/windows/plex-db-node.spec``
-(started at logon by ``install.ps1``, ``HKCU\\...\\Run``, no admin) or ``nodes/macos/plex-db-node.spec`` (started at
-login by ``install.sh``, a launchd agent in ``~/Library/LaunchAgents``).
+through a node running here. This is that node, built into a self-contained folder by
+``nodes/windows/plex-db-node.spec`` (started at logon by ``install.ps1``, ``HKCU\\...\\Run``, no admin) or
+``nodes/macos/plex-db-node.spec`` (started at login by ``install.sh``, a launchd agent in ``~/Library/LaunchAgents``).
 
 Its own files (``node.json`` with the node's id and key, ``logs/node.log``, ``loudness-writes.jsonl``: the undo record
 of each loudness write) live in :func:`node_config_dir`, which it makes its ``CONFIG_DIR``. Plex's folder is
@@ -189,9 +189,9 @@ def _recorded_databases(log: str) -> set[str]:
 def undo_loudness(args: argparse.Namespace) -> int:
     """Run the loudness undo (``loudness.undo``) on this node's undo record and the Plex database it wrote.
 
-    The Windows and macOS counterpart of running ``python3 -m media_preview_generator.loudness.undo`` in a node's container.
-    Without ``--plex-config-dir`` it undoes the database the record names, so a node installed with ``-PlexConfigDir``
-    needs nothing more: the undo itself still refuses any file that isn't that exact database.
+    The Windows and macOS counterpart of running ``python3 -m media_preview_generator.loudness.undo`` in a node's
+    container. Without ``--plex-config-dir`` it undoes the database the record names, so a node installed with
+    ``-PlexConfigDir`` needs nothing more: the undo itself still refuses any file that isn't that exact database.
 
     Returns:
         The undo's exit code.

@@ -112,7 +112,7 @@ def node_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     monkeypatch.setenv("NODE_NAME", NODE_NAME)
     monkeypatch.setenv("NODE_TEMP_DIR", str(tmp_path / "node-temp"))
 
-    def never_called(ctx, node_path, params):  # noqa: ANN001, ANN202 - the op table must not be empty
+    def never_called(ctx, node_path, params):  # the op table must not be empty
         raise AssertionError("no task is started in these tests")
 
     app = create_node_app(
@@ -151,7 +151,7 @@ def helper_url() -> Iterator[str]:
     app = Flask("e2e-plex-helper")
 
     @app.get("/v1/ping")
-    def ping():  # noqa: ANN202
+    def ping():
         agent = {"version": "1.2.0", "protocols": [1], "capabilities": []}
         if request.headers.get("Authorization") != f"Bearer {HELPER_KEY}":
             return jsonify({"ok": False, "agent": agent}), 401

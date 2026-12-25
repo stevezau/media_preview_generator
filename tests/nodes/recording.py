@@ -5,7 +5,8 @@ from __future__ import annotations
 
 
 def recording(publisher):
-    """``publisher`` whose ``write`` returns the markers it left and keeps the whole ``PublishResult`` on ``.result``."""
+    """``publisher`` whose ``write`` returns the markers it left and keeps the whole ``PublishResult`` on
+    ``.result``."""
     write = publisher.write
 
     def record(*args, **kwargs):

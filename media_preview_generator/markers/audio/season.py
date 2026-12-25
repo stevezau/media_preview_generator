@@ -133,10 +133,10 @@ if TYPE_CHECKING:
     from ..pipeline import DetectorAnswer, LocalDetectorSpec, PipelineContext
     from ..store import FileRecord, StoredFingerprint
 
-# The season step's own version, stored with its answers: raise it with any change that can alter an answer (the matcher,
-# the guards, how a group is picked or retimed, what is read for the show's name), so older answers can be told apart.
-# A raise alone reads no file again: older answers are kept until the user redoes older results (``markers.versions``) or
-# forces a run, or the season's files change.
+# The season step's own version, stored with its answers: raise it with any change that can alter an answer (the
+# matcher, the guards, how a group is picked or retimed, what is read for the show's name), so older answers can be told
+# apart. A raise alone reads no file again: older answers are kept until the user redoes older results
+# (``markers.versions``) or forces a run, or the season's files change.
 SEASON_AUDIO_VERSION = 22
 # What a pair's cached runs are versioned by (with the speeds, below). Apart from the season step's own version, so a
 # change to how runs are picked keeps the cached pairs: raise it only with a change to what a pair's runs are
@@ -162,13 +162,13 @@ _RETIMED_TO = {FILM_FPS: 1, PAL_FPS: 2}
 # Guards on the repeated stretches season audio takes for the intro: a network ident at the
 # very start of the file, or a music bed under the cold open, repeats in every episode as well as the theme does
 # ("Accused: Guilty or Innocent": 13 of 15 intros were the A&E logo, the logo plus the cold-open music, or the music).
-# A stretch starting in the first 2 s must be at least 20 s long to be taken first: studio and network idents, rating cards and content
-# warnings open every episode, most under 20 s even back to back (Toei, FX's rating card and logo, A&E's warnings, BBC
-# Earth), and 11 of the 12 shorter ones season audio took on the labelled sets were one. One starting in the first 30 s
-# must end on the same picture in the episodes it repeats in (end_picture); and every one needs a dense core: in the
-# median partner, 8 s where the two recordings match with gaps of at most 4 points (an ident followed by a music bed,
-# merged by the matcher's 3.5 s gap bridge, has none). The decision rules take an online listing for a logo by the same
-# limits (``decide.is_short_opening``).
+# A stretch starting in the first 2 s must be at least 20 s long to be taken first: studio and network idents, rating
+# cards and content warnings open every episode, most under 20 s even back to back (Toei, FX's rating card and logo,
+# A&E's warnings, BBC Earth), and 11 of the 12 shorter ones season audio took on the labelled sets were one. One
+# starting in the first 30 s must end on the same picture in the episodes it repeats in (end_picture); and every one
+# needs a dense core: in the median partner, 8 s where the two recordings match with gaps of at most 4 points (an ident
+# followed by a music bed, merged by the matcher's 3.5 s gap bridge, has none). The decision rules take an online
+# listing for a logo by the same limits (``decide.is_short_opening``).
 FILE_START_S = ONLINE_LOGO_BEFORE_MS / 1000
 MIN_FILE_START_LENGTH_S = MIN_ONLINE_INTRO_AT_START_MS / 1000
 # Some shows do open the file on a title sequence that short (Futurama 16 s, Bob's Burgers 19 s, Peppa Pig 14 s), and
@@ -199,9 +199,9 @@ MIN_OTHER_SEASONS = 2
 # Gear S09E03).
 MAX_OTHER_SEASONS = 8
 OPENING_HEAD_S = 75.0
-# Where all that finds no intro, the show's name on screen tells titles that sound alike only in part (:func:`opening_pieces`):
-# how long such a part must be, how far its place may move against the first one's, how near two episodes' ends must
-# be, and how late the first may start. These four have no measured range.
+# Where all that finds no intro, the show's name on screen tells titles that sound alike only in part
+# (:func:`opening_pieces`): how long such a part must be, how far its place may move against the first one's, how near
+# two episodes' ends must be, and how late the first may start. These four have no measured range.
 PIECE_MIN_RUN_S = 2.0
 PIECE_MAX_SHIFT_CHANGE_S = 0.3
 PIECE_END_TOLERANCE_S = 1.0
@@ -215,12 +215,13 @@ PIECE_NAME_BEFORE_S = 1.0
 # apart. Then some episodes tell the start, by a stretch this long, and others the end, this near the same time.
 PIECE_START_MIN_RUN_S = 1.25
 PIECE_MAX_END_SHIFT_S = 3.0
-# A presenter can talk over all but the first moments of them, card included. Then the card must be up this near where the
-# season's other episodes end theirs (:func:`titles_ending_as_the_seasons`). Moments so short are played by chance too, so
-# more episodes must open on them where a scene comes first.
+# A presenter can talk over all but the first moments of them, card included. Then the card must be up this near where
+# the season's other episodes end theirs (:func:`titles_ending_as_the_seasons`). Moments so short are played by chance
+# too, so more episodes must open on them where a scene comes first.
 SEASON_END_TOLERANCE_S = 3.0
 MIN_OPENINGS_AFTER_A_SCENE = 3
-# How much of the other episodes' openings is compared to find those moments, past the ``FILE_START_S`` they start within.
+# How much of the other episodes' openings is compared to find those moments, past the ``FILE_START_S`` they start
+# within.
 FIRST_MOMENTS_S = 10.0
 # How far past an opening's end its frames are read: far enough for every rule, so that most openings are read once.
 NAME_READ_FURTHER_S = SEASON_END_TOLERANCE_S - title_text.PAST_END_S
@@ -268,9 +269,9 @@ UNREADABLE_MEMBER_RETRY = timedelta(days=1)
 # before an anime's title card.
 MIN_KNOWN_TITLES_S = 6.0
 KNOWN_TITLES_SHARE = 0.5
-# How far the stretches two files share may move against each other and still be one title sequence talked over in between
-# (:func:`_longest_in_step`). Looser than ``PIECE_MAX_SHIFT_CHANGE_S``: that finds titles nothing else tells, while here
-# the other file's part is an intro already, or people listed this file's.
+# How far the stretches two files share may move against each other and still be one title sequence talked over in
+# between (:func:`_longest_in_step`). Looser than ``PIECE_MAX_SHIFT_CHANGE_S``: that finds titles nothing else tells,
+# while here the other file's part is an intro already, or people listed this file's.
 IN_STEP_MAX_SHIFT_CHANGE_S = 1.0
 THEIR_END_TOLERANCE_S = 2.0
 OPENS_INSIDE_SHARE = 0.25
@@ -297,9 +298,9 @@ _PICTURES_AT_ONCE_S = 60.0
 # How far the sound around titles listed online is compared (:func:`listed_titles`): people time them by hand, and
 # IntroDB's and TheIntroDB's times can come from another release.
 LISTED_TITLES_SLACK_MS = 5000
-# Titles listed past what the opening's fingerprint covers are fingerprinted where they are listed (:func:`listed_spots`):
-# this far either side, so their real edges are heard (Silo S03E10 plays 14 s past the listed end, Dr. STONE S01E06
-# starts 23 s before the listed start), and no more stretches than this of one file.
+# Titles listed past what the opening's fingerprint covers are fingerprinted where they are listed
+# (:func:`listed_spots`): this far either side, so their real edges are heard (Silo S03E10 plays 14 s past the listed
+# end, Dr. STONE S01E06 starts 23 s before the listed start), and no more stretches than this of one file.
 LISTED_SPOT_SLACK_S = 30
 MAX_LISTED_SPOTS = 3
 # What is read around listed titles or the season's other intros starts and ends on whole multiples of this
@@ -313,8 +314,8 @@ AT_THE_EDGE_MS = 2_000
 # A listing that shares no more than this with the titles season audio heard is of another part of the file
 # (:func:`_contradicted`): listed times are some seconds off at either end.
 ELSEWHERE_MAX_OVERLAP_MS = 5_000
-# How many other episodes must play titles that start there when they aren't known as those episodes' own intro (:func:`listed_titles`):
-# a scene's music comes back in one or two (Tell Me Lies S01E04).
+# How many other episodes must play titles that start there when they aren't known as those episodes' own intro
+# (:func:`listed_titles`): a scene's music comes back in one or two (Tell Me Lies S01E04).
 MIN_HEARD_PAST_OPENING = 3
 # How much around a title card listed online is skipped with it (:func:`titles_listed`): it fades in and out, and a
 # credit can follow the name.
@@ -322,9 +323,9 @@ CARD_FADES_IN_S = 2.0
 CARD_FADES_OUT_S = 3.0
 # An intro only these decided rests on its sound alone.
 _HEARD_ONLY = frozenset(s.value for s in AUDIO_OR_SERVER)
-# How much of an opening's sound another episode must share for it to be heard there, and in how many episodes it must be
-# missing to count as unheard (:func:`_opening_heard`). Of 147 short openings only the online databases gave,
-# 145 shared 5 s or more with another episode.
+# How much of an opening's sound another episode must share for it to be heard there, and in how many episodes it must
+# be missing to count as unheard (:func:`_opening_heard`). Of 147 short openings only the online databases gave, 145
+# shared 5 s or more with another episode.
 MIN_HEARD_RUN_S = 3.0
 MIN_UNHEARD_IN = 3
 # How close two episodes' online times are off by the same: people time them to the second, by eye.
@@ -370,8 +371,9 @@ MAX_INLINE_PAIR_MATCHES = 2_000_000
 MAX_INLINE_NEW_PAIRS = MAX_GROUP_EPISODES
 # The matcher indexes values within ±2 of each other (matcher.VALUE_SHIFTS).
 _VALUE_SPREAD = max(VALUE_SHIFTS)
-# holds_no_intro's bounds: a run of 969 points lasts more than 120 s, and a run that starts and ends within a gap's reach
-# of an overlap's edges is at least the overlap minus 55 points long, so an overlap of 1024 points only holds longer ones.
+# holds_no_intro's bounds: a run of 969 points lasts more than 120 s, and a run that starts and ends within a gap's
+# reach of an overlap's edges is at least the overlap minus 55 points long, so an overlap of 1024 points only holds
+# longer ones.
 _TOO_LONG_RUN_PTS = math.floor(MAX_INTRO_S / POINT_S) + 1
 _TOO_LONG_OVERLAP_PTS = _TOO_LONG_RUN_PTS + 2 * (GAP_PTS - 1) + 1
 # An episode's new season audio answer that moved less than this at both ends keeps the times stored with its last
@@ -605,8 +607,8 @@ def other_season_files(
         listings: As for :func:`season_folders`.
 
     Returns:
-        One tuple of paths per season, in episode order; empty for specials, a file whose name carries no season number, or a path not in
-        normal form. Specials are no season of their own here.
+        One tuple of paths per season, in episode order; empty for specials, a file whose name carries no season number,
+        or a path not in normal form. Specials are no season of their own here.
     """
     folder, own = os.path.dirname(canonical_path), _folder_video(canonical_path).season
     if not own or not os.path.isabs(folder) or os.path.normpath(folder) != folder:
@@ -969,8 +971,8 @@ def _passes_stretch_guards(
     end_s: float | None = None,
 ) -> bool:
     """Whether a block of pieces passes the guards that don't decode: not shorter than ``min_file_start_s`` at the
-    file's start (``FILE_START_S`` above), not cut by the fingerprint window (:func:`cut_by_window`) and with a dense core where one
-    is needed, judged over every piece's partners. ``end_s`` judges the block as if it ended there."""
+    file's start (``FILE_START_S`` above), not cut by the fingerprint window (:func:`cut_by_window`) and with a dense
+    core where one is needed, judged over every piece's partners. ``end_s`` judges the block as if it ended there."""
     segment = _block_segment(pieces)
     if end_s is not None:
         segment = segment._replace(end_s=end_s)
@@ -1245,7 +1247,8 @@ def opening_pieces(own: np.ndarray, others: Iterable[np.ndarray]) -> list[Openin
 
 
 def _ending_alike(own: np.ndarray, shared: Sequence[Sequence[OpeningPiece]]) -> list[OpeningPiece]:
-    """The pieces that ``MIN_SEASON_OPENINGS`` episodes end alike, of those each other episode shares; the last first."""
+    """The pieces that ``MIN_SEASON_OPENINGS`` episodes end alike, of those each other episode shares; the last
+    first."""
 
     def support(end_s: float) -> int:
         return sum(any(abs(end_s - p.end_s) <= PIECE_END_TOLERANCE_S for p in pieces) for pieces in shared)
@@ -1301,8 +1304,8 @@ def _pieces_shared(own: np.ndarray, other: np.ndarray) -> list[OpeningPiece]:
 
 
 class SeasonTitles(NamedTuple):
-    """Where an episode plays the first moments of its season's titles, and where the others that open on them end theirs,
-    on this episode's clock."""
+    """Where an episode plays the first moments of its season's titles, and where the others that open on them end
+    theirs, on this episode's clock."""
 
     start_s: float
     ends_s: list[list[float]]
@@ -1316,8 +1319,8 @@ def season_titles(
     Args:
         own: The episode's fingerprint, as it plays.
         siblings: Those of the season's other episodes.
-        others: Those of other seasons' episodes, the nearest first. They can end theirs as the siblings do too, but each
-            sibling is compared with ``MAX_GROUP_EPISODES`` at most.
+        others: Those of other seasons' episodes, the nearest first. They can end theirs as the siblings do too, but
+            each sibling is compared with ``MAX_GROUP_EPISODES`` at most.
 
     Returns:
         The place most of them agree on, with the ends of each that has some (:func:`opening_pieces`); None when fewer
@@ -2253,9 +2256,9 @@ def known_titles(ctx: PipelineContext, rec: FileRecord) -> Candidate | None:
     theirs: this one plays the same sound in its first 10 minutes. Where only those episodes have their titles listed,
     in chapters, or at a place their season shares, nothing in this file tells them.
 
-    An intro told this way before stays when too few of the others are left to compare, or one of them still has it: they
-    can be deleted since, or be on a disk that can't be read now. It goes when theirs were corrected. A forced run only
-    counts what they tell now.
+    An intro told this way before stays when too few of the others are left to compare, or one of them still has it:
+    they can be deleted since, or be on a disk that can't be read now. It goes when theirs were corrected. A forced run
+    only counts what they tell now.
 
     Args:
         ctx: The job's context.
@@ -2500,7 +2503,8 @@ def _where_most_agree(
 ) -> tuple[int, int] | None:
     """A short title sound in a listing (in ms), as most of the season's other episodes play it, at least
     ``MIN_HEARD_PAST_OPENING`` of them: a title card of 5 s (The League S06E12), or one in a listing that holds the
-    scene before it too (Scorpion S04E09). None when they don't, or for a listing at the file's start, where logos play."""
+    scene before it too (Scorpion S04E09). None when they don't, or for a listing at the file's start, where logos
+    play."""
     if span[0] < MIN_OPENING_SCENE_S * 1000:
         return None
     of_the_season = [(episode, runs) for episode, runs in shared if episode[0] == season]
@@ -2517,14 +2521,15 @@ def listed_titles(
 
     Season audio names one stretch that half of a season shares, and that can be a logo at the start, with the titles
     after the first scene (The Last Dance). With people listing the titles, two episodes that share half of them are
-    enough. At the start of the file they must be ``MIN_FILE_START_LENGTH_S`` long: people list logos and warnings there.
+    enough. At the start of the file they must be ``MIN_FILE_START_LENGTH_S`` long: people list logos and warnings
+    there.
 
     Titles confirmed so before stay when too few other episodes are left to compare.
 
     Titles listed past what the opening's fingerprint covers are compared where they are listed (:func:`listed_spots`),
-    wider around the listing. Half of what is listed must still be shared; where it starts past the opening's fingerprint,
-    by ``MIN_HEARD_PAST_OPENING`` other episodes or by two that play it as their own intro (:func:`_is_their_intro`).
-    Less of it is enough where most of the season plays the same (:func:`_where_most_agree`).
+    wider around the listing. Half of what is listed must still be shared; where it starts past the opening's
+    fingerprint, by ``MIN_HEARD_PAST_OPENING`` other episodes or by two that play it as their own intro
+    (:func:`_is_their_intro`). Less of it is enough where most of the season plays the same (:func:`_where_most_agree`).
 
     Args:
         ctx: The job's context.
@@ -2717,8 +2722,8 @@ def _longest_in_step(runs: Sequence[Run]) -> list[Run]:
 
 
 def _intro_decided_for(ctx: PipelineContext, rec: FileRecord, *reasons: str) -> Marker | None:
-    """The file's stored intro (these rules decide one) when its decision's reason starts with one of these. A forced run
-    checks the other episodes again instead."""
+    """The file's stored intro (these rules decide one) when its decision's reason starts with one of these. A forced
+    run checks the other episodes again instead."""
     if ctx.force:
         return None
     before = ctx.store.get_decisions(rec.id).get(MarkerType.INTRO)
@@ -2777,8 +2782,9 @@ def _signature(
     rates: Mapping[str, float | None] | None = None,
     version: int = SEASON_AUDIO_VERSION,
 ) -> str:
-    """What an answer is based on (``version``: the detector's, the current one unless a held answer's is asked): each file's identity, whether it has its fingerprint, its frame rate (a rate read
-    later can make the file one to retime) and whether it has its retimed fingerprint (:func:`_fingerprints_item`).
+    """What an answer is based on (``version``: the detector's, the current one unless a held answer's is asked): each
+    file's identity, whether it has its fingerprint, its frame rate (a rate read later can make the file one to retime)
+    and whether it has its retimed fingerprint (:func:`_fingerprints_item`).
 
     ``matched`` files (a detector run's) enter with the identity they were matched with, and with the frame rate they
     were matched at (``rates``, :class:`_Matching`), so a sibling replaced, or whose rate was read, while the season was
@@ -2923,8 +2929,9 @@ def _season_view(ctx: PipelineContext, canonical_path: str) -> _SeasonView:
 # How many seasons ahead of the checks a job lists their folders (``SeasonReadAhead``), on how many threads: the checks
 # (32 threads by default) have several seasons in hand at once and get through ~15 a second, while a season folder can
 # take half a second to list on a network disk, so 4 ahead on 4 threads kept them waiting a fifth of the time; listings
-# on a network disk ran ~2x faster 16 at a time than 4 (a production server, 2026-10-15). Few enough that a slow stretch (seasons a
-# detector runs for) wastes little when a listing made ahead is older than the cache keeps it by the time it's reached.
+# on a network disk ran ~2x faster 16 at a time than 4 (a production server, 2026-10-15). Few enough that a slow stretch
+# (seasons a detector runs for) wastes little when a listing made ahead is older than the cache keeps it by the time
+# it's reached.
 READ_AHEAD_SEASONS = 32
 READ_AHEAD_THREADS = 16
 
@@ -3086,11 +3093,12 @@ def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:
 
     It does while a stretch where an intro is listed isn't fingerprinted (:func:`listed_spots`).
 
-    It does while the season step would meet a cluster starting in the first 30 s whose end picture isn't checked yet, or
-    answer with a short opening whose frames weren't read for the show's name (decoding is a worker's job). That last
-    question is the season step itself, run here with the end-picture check reading only markers.db: the pairs it matches
-    are cached for the detector, whichever thread it then runs on. Otherwise matching is cheap enough to run inline. A
-    sibling ffmpeg or ffprobe failed on lately doesn't count: the step leaves it out, or keeps it at an unknown speed.
+    It does while the season step would meet a cluster starting in the first 30 s whose end picture isn't checked yet,
+    or answer with a short opening whose frames weren't read for the show's name (decoding is a worker's job). That last
+    question is the season step itself, run here with the end-picture check reading only markers.db: the pairs it
+    matches are cached for the detector, whichever thread it then runs on. Otherwise matching is cheap enough to run
+    inline. A sibling ffmpeg or ffprobe failed on lately doesn't count: the step leaves it out, or keeps it at an
+    unknown speed.
 
     Args:
         rec: The episode.
@@ -3477,8 +3485,9 @@ class _EndPictures:
         return end_picture.passes([share for _key, share in self._shares_of(candidate)])
 
     def card_end_s(self, candidate: IntroCandidate) -> float | None:
-        """Where the last card the partners share before the candidate's end ends (:func:`end_picture.last_shared_card`),
-        in the episode's own seconds; None when they share none. Looked for once per file pair, like the shares."""
+        """Where the last card the partners share before the candidate's end ends
+        (:func:`end_picture.last_shared_card`), in the episode's own seconds; None when they share none. Looked for once
+        per file pair, like the shares."""
         ends = [self._cards[key] for key, share in self._shares_of(candidate, cards=True) if share is not None]
         end_ms = end_picture.last_shared_card(ends)
         return None if end_ms is None else end_ms / 1000
@@ -3700,7 +3709,8 @@ def _whole_opening(
         turned_down: Whether it is a :func:`turned_down_opening`, no answer by itself.
 
     Returns:
-        The segment to answer with, if any, and what its signature says of the other seasons (:func:`_with_other_seasons`).
+        The segment to answer with, if any, and what its signature says of the other seasons
+        (:func:`_with_other_seasons`).
     """
     # Before the files are read: one fingerprinted since makes this due.
     signature = _looked_for_with(ctx, rec, view)
@@ -3835,9 +3845,9 @@ def _pictured_openings(ctx: PipelineContext, rec: FileRecord) -> list[str]:
 def titles_listed(
     listed: IntroSegment, shown: title_text.NameShown, *, recaps: bool = True, alone: bool = False
 ) -> IntroSegment | None:
-    """The title card in the titles an online source lists: the show's name over a scene, or with music of its own in each
-    episode, which no other episode can tell. Listed times can be some seconds off, and hold the scene before the card
-    or after it (Love Story, The King of Queens), so the card tells its own.
+    """The title card in the titles an online source lists: the show's name over a scene, or with music of its own in
+    each episode, which no other episode can tell. Listed times can be some seconds off, and hold the scene before the
+    card or after it (Love Story, The King of Queens), so the card tells its own.
 
     Args:
         listed: The titles as listed.
@@ -3926,8 +3936,8 @@ def _showing_the_name(heard: IntroSegment, shown: title_text.NameShown) -> Intro
 
 
 def _contradicted_since(ctx: PipelineContext, rec: FileRecord) -> bool:
-    """Whether the intro was listed elsewhere online only after this version of season audio answered, so that the frames
-    of the titles it heard are still to be read (:func:`_contradicted`)."""
+    """Whether the intro was listed elsewhere online only after this version of season audio answered, so that the
+    frames of the titles it heard are still to be read (:func:`_contradicted`)."""
     if ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) != SEASON_AUDIO_ANSWER_VERSION:
         return False
     return any(
@@ -3955,9 +3965,9 @@ def _frames_to_read(
 ) -> tuple[Iterator[_ToRead], str]:
     """Where the show's name can tell an episode's titles, in the order to look: :func:`opening_pieces`,
     :func:`season_titles`, each of :func:`titles_after_a_scene`, and the ones online sources list that no other
-    episode tells (:func:`listed_titles`, :func:`known_titles`: those need no frames). The episode is compared with those of its show,
-    one file for each: its season's and every fingerprinted one of the other seasons. Few may share them: a presenter
-    talks over each episode's titles anew.
+    episode tells (:func:`listed_titles`, :func:`known_titles`: those need no frames). The episode is compared with
+    those of its show, one file for each: its season's and every fingerprinted one of the other seasons. Few may share
+    them: a presenter talks over each episode's titles anew.
 
     Args:
         ctx: The job's context.

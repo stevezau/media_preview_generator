@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import issue_bot  # noqa: E402
+import issue_bot
 
 CODE_ROOT = issue_bot.CODE_ROOT
 # Application source only: no binaries, no fixtures, and never anything that could hold a secret. `git ls-files`

@@ -104,7 +104,6 @@ def plex_without_copied_previews():
 
 @pytest.mark.integration
 @pytest.mark.real_plex_server
-@pytest.mark.slow
 class TestPlexServesPublishedBif:
     """Real proof: Plex returns valid JPEG bytes when its API serves our BIF."""
 

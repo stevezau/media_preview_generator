@@ -167,7 +167,8 @@ class MultiServerResult:
     # The thumbnail interval (seconds) when this file's snapshot frames were too far apart for the fast path and it was
     # fully decoded (slower); None when it took the fast path or no frames were extracted.
     slow_path_interval: int | None = None
-    # Seconds into the file where its video really ends, when it stops well before the runtime it states; None otherwise.
+    # Seconds into the file where its video really ends, when it stops well before the runtime it states; None
+    # otherwise.
     cut_short_s: float | None = None
 
 
@@ -990,7 +991,8 @@ def _show_title_key(file_name: str) -> str:
 
 
 def _scan_videos(folder: str, missing_key: str) -> list[os.DirEntry] | None:
-    """The video files of a folder, or ``None`` when one is the missing file under another spelling or it can't be read."""
+    """The video files of a folder, or ``None`` when one is the missing file under another spelling or it can't be
+    read."""
     videos: list[os.DirEntry] = []
     try:
         with os.scandir(folder) as entries:
@@ -2136,8 +2138,8 @@ def _process_canonical_path_previews(
                 if (gone := _result_if_source_gone()) is not None:
                     logger.debug("GPU run stopped for {}: the file is no longer on disk ({})", canonical_path, exc)
                     return gone
-                # Re-raised so the worker sends the file to another GPU or the CPU; not a publisher failure. Worded by the
-                # real cause: a stall or an I/O error is the disk's, not a codec the GPU doesn't support.
+                # Re-raised so the worker sends the file to another GPU or the CPU; not a publisher failure. Worded by
+                # the real cause: a stall or an I/O error is the disk's, not a codec the GPU doesn't support.
                 logger.info("{}", gpu_fallback_announcement(getattr(exc, "kind", FALLBACK_CODEC), canonical_path))
                 raise
             except CancellationError:

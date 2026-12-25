@@ -18,7 +18,7 @@ import pytest
 
 from scripts.generate_llms_full import published_sources
 
-pytestmark = pytest.mark.tooling
+pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 
 REPO = Path(__file__).resolve().parent.parent
 DOCS = REPO / "docs"

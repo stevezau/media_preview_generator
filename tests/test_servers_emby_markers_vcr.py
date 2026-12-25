@@ -1,8 +1,10 @@
-"""Cassette-backed contract tests for the Emby Bridge markers routes and Emby's chapter read (see tests/cassettes/README.md).
+"""Cassette-backed contract tests for the Emby Bridge markers routes and Emby's chapter read (see
+tests/cassettes/README.md).
 
 Re-record against an Emby 4.10 with the Media Preview Bridge for Emby plugin installed (see
-tests/cassettes/README.md, "Cassettes recorded on servers of your own"). The plugin catalog read (``bridge_catalog_listed``) isn't recorded: Emby's
-``/Packages`` answer is the whole public catalog (1.4 MB); tests/test_servers_emby_bridge.py covers its shape.
+tests/cassettes/README.md, "Cassettes recorded on servers of your own"). The plugin catalog read
+(``bridge_catalog_listed``) isn't recorded: Emby's ``/Packages`` answer is the whole public catalog (1.4 MB);
+tests/test_servers_emby_bridge.py covers its shape.
 """
 
 from __future__ import annotations

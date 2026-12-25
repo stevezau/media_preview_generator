@@ -56,8 +56,9 @@ that break them.
    - Superseded Emby sidecars (an earlier width or interval) are removed only when this app's `.meta` journal sits
      beside them. A `.bif` without one is Emby's own or older and stays.
    - Orphan sweeps list `<name>.trickplay` folders and `.bif` sidecars whose video is gone. Hidden staging and
-     temp names (`.<name>.trickplay.staging`, `.<name>.trickplay.old`, `*.bif-tmp`) belong to a write in flight;
-     only temp files untouched for an hour are swept.
+     temp names (`.<name>.trickplay.staging`, `.<name>.trickplay.old`, `*.bif-tmp`, `<output>.meta.tmp`) belong to a
+     write in flight. The media folder clean-up removes them by their exact names, and only once untouched for an
+     hour. An off-media publish does the same to the `.<id>.staging` and `.<id>.old` folders beside the one it writes.
    - Never delete anything under `/data*` that isn't one of the outputs above.
 
 5. **Write atomically and re-check the source.** A BIF is packed to a temp file beside the target and renamed over

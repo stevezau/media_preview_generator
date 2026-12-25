@@ -215,7 +215,8 @@ def _restore_config_dir(config_dir, files_baseline: set[str], auth_baseline: byt
 
 
 def _reset_webhook_and_notification_state() -> None:
-    """Drop webhook debounce timers, dedup history and session-dismissed notifications, as ``/api/__test/reset`` does."""
+    """Drop webhook debounce timers, dedup history and session-dismissed notifications, as ``/api/__test/reset``
+    does."""
     from media_preview_generator.web.notifications import reset_session
     from media_preview_generator.web.webhooks import _history_lock, _webhook_history, reset_webhook_debounce
 

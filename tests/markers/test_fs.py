@@ -286,8 +286,8 @@ class TestGoneFromDisk:
     @pytest.mark.parametrize(("trust", "gone"), [(False, True), (True, False)], ids=["folder-rule", "trusted-roots"])
     def test_a_dangling_symlink_is_gone_only_to_the_folder_rule(self, disks, tmp_path, trust, gone):
         # A library of symlinks into a remote mount (rclone, zurg) that dropped: the links stay, dangling. Marking a
-        # file missing (``missing.py``: trusted roots, ``follow_links`` left out) takes the link for the file; a Plex version or a cached fingerprint behind it
-        # can't be read, so the folder rule counts it gone.
+        # file missing (``missing.py``: trusted roots, ``follow_links`` left out) takes the link for the file; a Plex
+        # version or a cached fingerprint behind it can't be read, so the folder rule counts it gone.
         os.symlink(tmp_path / "rclone" / "ep.mkv", disks[0])
         roots = {disks[0]: (self._root(disks[0]),)}
         assert gone_from_disk([disks[0]], roots=roots, trust_roots=trust) is gone

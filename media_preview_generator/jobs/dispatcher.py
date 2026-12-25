@@ -810,7 +810,8 @@ def _queue_head(queue: deque, extra: int = 0) -> list:
 
 
 def _take_queued(tracker: JobTracker, index: int | None, item: Any = None) -> Any:
-    """Take a file off ``tracker.item_queue``: the first one (``index`` None), or ``item`` when it is still at ``index``.
+    """Take a file off ``tracker.item_queue``: the first one (``index`` None), or ``item`` when it is still at
+    ``index``.
 
     Under the tracker's ``_counts_lock``, which ``JobTracker.cancel`` clears the queue under: a cancel landing after
     the caller looked at the queue leaves nothing to take, and appends never move a file's index.
@@ -1131,8 +1132,9 @@ class JobDispatcher:
     def _dispatch_loop(self) -> None:
         """Persistent loop: check completions, assign tasks, wait for the next event.
 
-        It waits up to ``BUSY_WAIT_S`` between passes. ``_worker_done`` wakes it at once when a worker or check finishes, a job is submitted, cancelled or parked, the pool or groups change, or
-        the dispatcher shuts down, so files that finish quickly never wait out the sleep.
+        It waits up to ``BUSY_WAIT_S`` between passes. ``_worker_done`` wakes it at once when a worker or check
+        finishes, a job is submitted, cancelled or parked, the pool or groups change, or the dispatcher shuts down, so
+        files that finish quickly never wait out the sleep.
         """
         logger.info("Dispatcher: dispatch loop started")
         last_progress_log = time.monotonic()
@@ -1280,8 +1282,8 @@ class JobDispatcher:
         """Put a file a GPU couldn't run at the front of its job's queue, for a worker on another GPU.
 
         The worker gave it back only because a worker on a GPU that hasn't failed the file runs its kind; the file waits
-        for one of those (``_claim_worker``), and the GPU that last failed it reruns it on its CPU. The file goes back on
-        the queue and ``active_processing`` drops together under ``_trackers_lock``, as ``_requeue_or_fail``'s do.
+        for one of those (``_claim_worker``), and the GPU that last failed it reruns it on its CPU. The file goes back
+        on the queue and ``active_processing`` drops together under ``_trackers_lock``, as ``_requeue_or_fail``'s do.
 
         Args:
             worker: The worker whose GPU couldn't run it.
@@ -1498,12 +1500,13 @@ class JobDispatcher:
         elsewhere is free. A file goes to no node that failed its start until that node's wait (``start_waits``) has
         run out. One that no configured worker can run any more is taken off the queue into ``stranded``
         (counted in ``active_processing`` until it is failed). A worker claimed for a file a cancel has since cleared
-        off the queue is given back. A file a GPU couldn't run goes only to a worker on a GPU that hasn't failed it while
-        one runs its kind (free, or busy on a job that isn't frozen), so it waits for that GPU and a later file takes the
-        free worker; once none does, any worker takes it. A file a routing rule sends to a GPU (``requirements``)
-        waits the same way for any GPU worker. A free CPU worker takes a later file meanwhile. Once no GPU worker the
-        file can go to runs its kind, any worker takes it. With ``idle``, only the files a ``NEEDS`` rule matched
-        (``needed``) wait: the free worker has nothing else to do, so it takes a file a rule only prefers on a GPU.
+        off the queue is given back. A file a GPU couldn't run goes only to a worker on a GPU that hasn't failed it
+        while one runs its kind (free, or busy on a job that isn't frozen), so it waits for that GPU and a later file
+        takes the free worker; once none does, any worker takes it. A file a routing rule sends to a GPU
+        (``requirements``) waits the same way for any GPU worker. A free CPU worker takes a later file meanwhile. Once
+        no GPU worker the file can go to runs its kind, any worker takes it. With ``idle``, only the files a ``NEEDS``
+        rule matched (``needed``) wait: the free worker has nothing else to do, so it takes a file a rule only prefers
+        on a GPU.
 
         Args:
             tracker: The job.
@@ -1582,8 +1585,8 @@ class JobDispatcher:
                     node_limits = bool(off)
                     if not off and key[0] in no_free_gpu:
                         continue
-            # While files a routing rule sends to a GPU are queued, a file no rule matched takes a free CPU worker first,
-            # leaving the GPU to them.
+            # While files a routing rule sends to a GPU are queued, a file no rule matched takes a free CPU worker
+            # first, leaving the GPU to them.
             find = partial(self._find_worker, pool, tracker.kind, cpu_first=requirement is None and bool(requirements))
             worker = None
             if dropped_on is not None:
@@ -1630,9 +1633,9 @@ class JobDispatcher:
         """Where ``head``'s first file that doesn't wait for a busy GPU is, or None when every file does.
 
         Whether a waiting file can go anywhere then turns on its refused GPUs alone (none for a file that requires a GPU
-        no GPU has refused, which waits for any GPU), so each distinct set is asked about once and the files are swept in
-        one go rather than one by one. A file with node limits of its own may wait for a GPU on a node it can't go to,
-        or for none, so it counts as free here, as does a refused file missing from ``refused_keys``:
+        no GPU has refused, which waits for any GPU), so each distinct set is asked about once and the files are swept
+        in one go rather than one by one. A file with node limits of its own may wait for a GPU on a node it can't go
+        to, or for none, so it counts as free here, as does a refused file missing from ``refused_keys``:
         :meth:`_claim_worker`'s per-file pass decides those. Caller holds both locks.
 
         Args:
@@ -2225,8 +2228,8 @@ class JobDispatcher:
             active = [t for t in self._trackers.values() if not t.done_event.is_set()]
         now = time.monotonic()
         for tracker in active:
-            # Only nodes fill excluded_nodes and dropped_on, only GPUs that failed a file fill gpus_refused, and only the
-            # routing rules a job's settings switch on fill requirements.
+            # Only nodes fill excluded_nodes and dropped_on, only GPUs that failed a file fill gpus_refused, and only
+            # the routing rules a job's settings switch on fill requirements.
             if not (tracker.excluded_nodes or tracker.dropped_on or tracker.gpus_refused or tracker.requirements):
                 tracker.node_wait = ""
                 tracker.gpu_waiting = 0

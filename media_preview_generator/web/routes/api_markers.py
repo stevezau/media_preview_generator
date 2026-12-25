@@ -372,8 +372,8 @@ def _resolve_item_path(get: Callable[[str], Any], registry: Any) -> tuple[str | 
 @api.route("/markers/item", methods=["GET"])
 @api_token_required
 def marker_item():
-    """Inspector data for one file, by ``path`` or by ``server_id`` + ``item_id`` (+ ``version_file``, the version's file
-    as the search row gave it: ``markers.inspect.resolve_local_path`` never opens another version in its place).
+    """Inspector data for one file, by ``path`` or by ``server_id`` + ``item_id`` (+ ``version_file``, the version's
+    file as the search row gave it: ``markers.inspect.resolve_local_path`` never opens another version in its place).
 
     Returns:
         200 with ``markers.inspect.item_payload`` (a server whose state can't be read gets a degraded row); 400 when the
@@ -467,9 +467,9 @@ def marker_item_use_ours():
 
     Returns:
         202 with ``{"use_ours": true, "job_id"}`` when turned on; 200 with ``{"use_ours": false}`` when turned off
-        (no job: markers already sent stay until the server detects its own again); 400 for a body it can't read, a path outside every
-        library or an ``on`` that isn't a boolean; 409 when the file was never checked or (turning on) a job is
-        working on it; 503 when the config directory isn't writable.
+        (no job: markers already sent stay until the server detects its own again); 400 for a body it can't read, a path
+        outside every library or an ``on`` that isn't a boolean; 409 when the file was never checked or (turning on) a
+        job is working on it; 503 when the config directory isn't writable.
     """
     from ...markers.store import get_marker_store
     from ...markers.triggers import submit_redetect
@@ -732,8 +732,8 @@ def _editor_server_row(
     )
     if server_type is ServerType.EMBY and took_credits:
         native = registry is not None and native_credits_supported(registry.get(row["server_id"]))
-        # On legacy Emby an edited credits END is accepted but published start-only, and any Emby shows one credits span,
-        # so the editor says what Emby will do with it. `can_show` is type-level and can't carry this.
+        # On legacy Emby an edited credits END is accepted but published start-only, and any Emby shows one credits
+        # span, so the editor says what Emby will do with it. `can_show` is type-level and can't carry this.
         note = credits_note(saved, duration_ms, native=native)
         if note:
             notes.append({"type": MarkerType.CREDITS.value, "field": "end", "note": note})
@@ -759,9 +759,9 @@ def marker_item_save():
     """Save the user's own markers for one file, lock them, and publish to every owner inside this request.
 
     Body: ``path`` (or ``server_id`` + ``item_id``, and optionally ``version_file``), plus ``markers``: a list of
-    ``{"type", "start_ms", "end_ms"}``, several entries of one type where the type allows (credits), ``end_ms`` null or missing meaning "runs to the end of the
-    file". Saving is locking — there is no adjusted-but-unlocked state — and the save lands before any
-    server is contacted, so a server that fails can't lose the edit.
+    ``{"type", "start_ms", "end_ms"}``, several entries of one type where the type allows (credits), ``end_ms`` null or
+    missing meaning "runs to the end of the file". Saving is locking — there is no adjusted-but-unlocked state — and the
+    save lands before any server is contacted, so a server that fails can't lose the edit.
 
     Returns:
         200 with ``markers`` (every stored marker for the file, the saved ones locked) and ``servers``: one row per
@@ -842,7 +842,8 @@ def marker_item_save():
 
 
 def _queue_delivery(path: str, rows: list[dict]) -> str | None:
-    """Queue the job that delivers the save to every server the editor shows waiting or failed (``submit_publish_retry``).
+    """Queue the job that delivers the save to every server the editor shows waiting or failed
+    (``submit_publish_retry``).
 
     Decided from the editor's words, so every row the user sees as not delivered gets the job: a server with Intro &
     Credits on that couldn't take the markers (down, plugin missing) reads "failed" too. Off and nothing to publish

@@ -2132,7 +2132,8 @@ class TestShortOpeningAtTheFileStart:
         }
 
     def test_an_opening_left_unconfirmed_leaves_season_audio_its_place_in_the_order(self):
-        # Season audio has read the file, so no rule waits for it, but its other answer still ranks where the user put it.
+        # Season audio has read the file, so no rule waits for it, but its other answer still ranks where the user put
+        # it.
         order = ("season_audio", *(s for s in ORDER if s != "season_audio"))
         x = ctx(publish_when="medium", order=order)
         cands = [intro(S.SEASON_AUDIO, 300_000, 340_000), intro(S.SKIPDB, 296_000, 336_000)]
@@ -2292,7 +2293,8 @@ class TestAgreementSearch:
             intro(S.SKIPDB, 60_000, 117_000),
             intro(S.THEINTRODB, 60_000, 119_000),
         ]
-        # The conflict is settled by what the agreeing answers have in common (IntroDB's 111 agrees with no other source).
+        # The conflict is settled by what the agreeing answers have in common (IntroDB's 111 agrees with no other
+        # source).
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.markers == (Marker(T.INTRO, 60_000, 113_000, ("theintrodb", "introdb", "skipdb")),)
         assert d.reason == f"{SHARED_PART_REASON}: TheIntroDB and IntroDB and SkipDB"
@@ -2549,8 +2551,8 @@ def _ref_compose(members, mtype, x, text_start=False):
     suppliers = [c for c in confirmed if c.source not in _REF_SERVER]
     # Checked edge: the best-ranked agreeing non-server candidate (source order first); other edge: the safer value of
     # every confirmed candidate, server markers included (they may shorten the skip). An intro's or recap's end comes
-    # from a source that reads this file when one agrees: IntroDB's and TheIntroDB's times are another release's. Weighed
-    # against a credits chapter (text_start), a set's start is credit text's when it holds one.
+    # from a source that reads this file when one agrees: IntroDB's and TheIntroDB's times are another release's.
+    # Weighed against a credits chapter (text_start), a set's start is credit text's when it holds one.
     reads_file = (S.CHAPTERS, S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS, S.CREDITS_TEXT)
     file_edge = mtype in _REF_START_TYPES and any(c.source in reads_file for c in suppliers)
     text_first = text_start and any(c.source is S.CREDITS_TEXT for c in suppliers)
@@ -2635,11 +2637,11 @@ def _ref_rests_on_a_file_read(marker, sane, x):
 
 
 def _ref_confirmed_short_openings(of_type, x):
-    """The intros of 10 s or more from the file's first 2 s that confirm the opening: IntroDB's and TheIntroDB's with the
-    season audio and SkipDB ones ending within 5 s of them, else season audio's own that end within 1 s of two of the
-    season's, else season audio's own of under 20 s that end up to 10 s before one of IntroDB's or TheIntroDB's, else
-    season audio's own that two other episodes play later in the file, else season audio's own with the show's name on
-    screen."""
+    """The intros of 10 s or more from the file's first 2 s that confirm the opening: IntroDB's and TheIntroDB's with
+    the season audio and SkipDB ones ending within 5 s of them, else season audio's own that end within 1 s of two of
+    the season's, else season audio's own of under 20 s that end up to 10 s before one of IntroDB's or TheIntroDB's,
+    else season audio's own that two other episodes play later in the file, else season audio's own with the show's name
+    on screen."""
     d = x.duration_ms
     short = [
         c
@@ -4354,7 +4356,8 @@ class TestImportedCopiesJoinTheDatabaseTheyImport:
 
 
 # Every source alone and in every pair (an importer plugin's copy once per database it can name), for every marker type
-# at both levels: the cells rules 3, 4, 6, 7 and 8 and the season-audio and server-marker rules give, written out plainly rather than through decide.py.
+# at both levels: the cells rules 3, 4, 6, 7 and 8 and the season-audio and server-marker rules give, written out
+# plainly rather than through decide.py.
 _MATRIX_KINDS = (
     (S.CHAPTERS, ""),
     (S.THEINTRODB, ""),
@@ -5319,8 +5322,8 @@ class TestSkipDbAgainstACreditsChapter:
     """Somebody Somewhere S03E02-E07's HMAX "Credits" chapters start
     40-70 s after the credits do; SkipDB (and Plex's marker, made for an earlier file) say so within 2 s. One source
     never overrides a chapter, but SkipDB's times are this file's (its duration matches), so its disagreement has credit
-    text read the file's frames: until it answers nothing is decided for the credits; credit text agreeing with SkipDB (or
-    another source, Plex's own marker included) outvotes the chapter, with credit text's start; agreeing with the
+    text read the file's frames: until it answers nothing is decided for the credits; credit text agreeing with SkipDB
+    (or another source, Plex's own marker included) outvotes the chapter, with credit text's start; agreeing with the
     chapter, the chapter stands."""
 
     DUR = 1_638_304  # Somebody Somewhere S03E05
@@ -5423,9 +5426,9 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
     length (within 5 s) but sit 50-80 s earlier: a release without the episode's recap. An IntroDB or TheIntroDB intro
     (or an importer plugin's copy of one) agreeing with no other source, with season audio's length and a start more
     than 15 s from it, both at least 30 s long or the show's name on screen in season audio's, is that intro on another
-    release's clock and is left out, so season audio decides as it would alone. A few seconds' shift is two answers disagreeing about one segment's edges
-    (Daredevil S03, Invasion S03: season audio wrong), and a short one matches by chance (The Big Door Prize's 16 s
-    card)."""
+    release's clock and is left out, so season audio decides as it would alone. A few seconds' shift is two answers
+    disagreeing about one segment's edges (Daredevil S03, Invasion S03: season audio wrong), and a short one matches by
+    chance (The Big Door Prize's 16 s card)."""
 
     WW_S03E03 = 3_573_574
     DISAGREE = "sources disagree: IntroDB/TheIntroDB, season audio"
@@ -6049,8 +6052,8 @@ class TestAgreeingSourcesContradictAChapter:
         )
 
     def test_a_chapter_season_audio_agrees_with_keeps_its_end_against_a_shorter_agreeing_answer(self):
-        # Season audio and SkipDB end 4 s before each other and the chapter; IntroDB and the server end 60 s before them.
-        # The chapter was kept before: nothing here may shorten it.
+        # Season audio and SkipDB end 4 s before each other and the chapter; IntroDB and the server end 60 s before
+        # them. The chapter was kept before: nothing here may shorten it.
         cands = [
             intro(S.CHAPTERS, 30_000, 130_000),
             intro(S.SEASON_AUDIO, 30_000, 126_000),

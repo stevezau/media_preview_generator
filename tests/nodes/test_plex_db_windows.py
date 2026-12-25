@@ -2,8 +2,8 @@
 
 Plex on Windows keeps its preferences -- its machine identifier among them -- in the registry
 (``HKCU\\Software\\Plex, Inc.\\Plex Media Server``), never in a Preferences.xml, and names its files ``D:\\Media\\...``.
-The Windows entry point (``nodes/standalone/plex_db_node.py``) has no container ``/config``. ``windows-node.yml`` runs this
-file on a real Windows machine too.
+The Windows entry point (``nodes/standalone/plex_db_node.py``) has no container ``/config``. ``windows-node.yml`` runs
+this file on a real Windows machine too.
 """
 
 from __future__ import annotations
@@ -27,11 +27,9 @@ from media_preview_generator.markers.publishers.plex_chapters import ChapterErro
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.nodes.server import winplatform
 from media_preview_generator.servers.ownership import apply_inverse_path_mappings
-from tests.loudness.test_plex_db import BEFORE, FIELDS, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
-from tests.markers.test_plex_db_publisher import _mountinfo
-from tests.nodes.plex_db_harness import AUTH, FlaskSession, entry_point, node_app
-from tests.nodes.test_plex_db_loudness import _extra, _remote
-from tests.nodes.test_plex_db_role import _publisher_through
+from tests.loudness.plex_fixture import BEFORE, FIELDS, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
+from tests.markers.plex_db_fixture import _mountinfo
+from tests.nodes.plex_db_harness import AUTH, FlaskSession, _extra, _publisher_through, _remote, entry_point, node_app
 
 pytestmark = pytest.mark.usefixtures("plex_holds_the_database")
 
@@ -148,6 +146,32 @@ class TestEveryWriteRouteChecksThePlex:
         assert chapters.capability(MACHINE, VERSION, deadline=time.monotonic() + 10).state is Capability.READY
         with pytest.raises(ChapterError, match="Cannot prove"):
             chapters._identity("plex-b", VERSION)
+
+    def test_a_chapter_registration_for_another_plex_is_refused(self, node):
+        chapter = {"index": 1, "start_ms": 0, "end_ms": 1000, "thumb_url": "", "row_id": 1, "tag_id": 1}
+        target = {
+            "rating_key": 1,
+            "media_id": 1,
+            "part_id": 1,
+            "bundle_hash": "a" * 40,
+            "source_path": WINDOWS_FILE,
+            "source_size": 70_000,
+            "source_updated_at": None,
+            "chapters": [chapter],
+            "machine_identifier": "plex-b",
+        }
+        body = {
+            "machine_identifier": "plex-b",
+            "pms_version": VERSION,
+            "deadline_s": 5,
+            "target": target,
+            "revisions": [{"index": 1, "sha256": "b" * 64}],
+        }
+
+        refused = node.post("/v1/chapters/register", json=body, headers=AUTH)
+
+        assert refused.status_code == 409
+        assert "Cannot prove" in refused.get_json()["error"]["message"]
 
     def test_markers_for_another_plex_are_refused_by_the_app(self, node):
         publisher = _publisher_through(FlaskSession(node), identity="plex-b")

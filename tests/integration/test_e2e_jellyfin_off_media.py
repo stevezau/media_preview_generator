@@ -112,7 +112,6 @@ def _dispatch(registry: ServerRegistry, canonical: Path, config) -> tuple[str, l
 
 
 @pytest.mark.integration
-@pytest.mark.slow
 class TestJellyfinOffMediaEndToEnd:
     def test_off_media_publish_register_and_serve(
         self, jellyfin_credentials, jellyfin_config_dir, media_root, live_config

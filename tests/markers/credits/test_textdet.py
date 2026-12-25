@@ -214,7 +214,8 @@ class TestTextDetector:
         ],
     )
     def test_a_frame_with_no_one_or_several_boxes_gives_each_box_its_place(self, bands, expected):
-        # Rule J's count of a frame's text is the number of boxes, and each box is its quadrilateral's bounds in the frame's own 320x180 pixels.
+        # Rule J's count of a frame's text is the number of boxes, and each box is its quadrilateral's bounds in the
+        # frame's own 320x180 pixels.
         pred = np.zeros((1, 1, 192, 320), np.float32)
         for top, bottom in bands:
             pred[0, 0, top:bottom, 30:200] = 0.9

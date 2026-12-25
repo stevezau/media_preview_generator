@@ -196,7 +196,8 @@ class TestEmbyishSearchPreviewInspectorBugFix:
         }
 
     def test_episode_query_returns_only_the_requested_episode(self, server_factory):
-        """An S01E08 query lists only S01E08, though the searchTerm pass also returns the other episodes and the show."""
+        """An S01E08 query lists only S01E08, though the searchTerm pass also returns the other episodes and the
+        show."""
         server = server_factory()
 
         # Pass 2's noise — a Series row WITH a Path (the show folder)

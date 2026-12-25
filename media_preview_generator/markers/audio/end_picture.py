@@ -6,17 +6,19 @@ open, repeats in the audio too, but it ends over whatever each episode shows at 
 candidate are decoded as 64×36 grey in this episode and in its three partners with the longest matching runs, and
 compared every half second at their aligned times. The sound lines two files up to within a few frames only, so the
 partner's pictures are also tried up to 0.375 s earlier and later, all moved alike, and the best counts: a title that
-moves fast looks like another picture 0.2 s on (Mayday S03E01). Two frames match when their correlation is above 0.6 (two flat frames: when their mean
-brightness is within 12); the candidate passes when, in the median partner, at least 75% of the frame pairs match, or
-the last 1.5 s all match on pictures whose inside isn't flat (the same end card after shots that differ: an opening
-re-cut in later episodes). A partner with certainly no frames to compare (no video, or none at the instants) doesn't count, and a candidate with
-none passes; a file ffprobe or ffmpeg couldn't read is never a pass (``ReadFailedError``).
+moves fast looks like another picture 0.2 s on (Mayday S03E01). Two frames match when their correlation is above 0.6
+(two flat frames: when their mean brightness is within 12); the candidate passes when, in the median partner, at least
+75% of the frame pairs match, or the last 1.5 s all match on pictures whose inside isn't flat (the same end card after
+shots that differ: an opening re-cut in later episodes). A partner with certainly no frames to compare (no video, or
+none at the instants) doesn't count, and a candidate with none passes; a file ffprobe or ffmpeg couldn't read is never a
+pass (``ReadFailedError``).
 
 Decoded with the worker's GPU through the credit text decode (``credits.frames``: its hwaccel arguments, its one
 nearest-pixel software scaler, time limit, cancel, pause and stall handling, and the worker's ``ffmpeg_threads``),
 320×180 luma averaged down 5×5. That scaler gives the same frames on every vendor (measured byte for byte on NVIDIA
-and the CPU for this check, on Intel for credit text; AMD untested), so partners decoded by different workers' GPUs can't change the answer. A stretch the
-GPU can't decode is decoded again on the CPU on the spot, shown on the worker's row as previews' CPU fallback is.
+and the CPU for this check, on Intel for credit text; AMD untested), so partners decoded by different workers' GPUs
+can't change the answer. A stretch the GPU can't decode is decoded again on the CPU on the spot, shown on the worker's
+row as previews' CPU fallback is.
 """
 
 from __future__ import annotations

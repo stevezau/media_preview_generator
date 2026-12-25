@@ -29,11 +29,11 @@ from media_preview_generator.markers.settings import load_global, validate_globa
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
+from tests.markers.emby_fake import EMBY_INTRO, FakeEmby
+from tests.markers.emby_fake import _publisher as _emby_publisher
 from tests.markers.fakes import FakeRegistry, ready_publisher, server_config
 from tests.markers.pipeline_helpers import _ctx
-from tests.markers.test_emby_publisher import EMBY_INTRO, FakeEmby
-from tests.markers.test_emby_publisher import _publisher as _emby_publisher
-from tests.markers.test_plex_db_publisher import (
+from tests.markers.plex_db_fixture import (
     CREDITS_FINAL_ROW_EXTRA,
     CREDITS_ROW_EXTRA,
     INTRO_ROW_EXTRA,
@@ -45,7 +45,7 @@ from tests.markers.test_plex_db_publisher import (
     _write_one,
     _writes,
 )
-from tests.markers.test_plex_db_publisher import _publisher as _plex_publisher
+from tests.markers.plex_db_fixture import _publisher as _plex_publisher
 
 T = MarkerType
 PLEX_PATH = "/data/tv/S01E01.mkv"

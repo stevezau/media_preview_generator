@@ -32,7 +32,6 @@ def registry(plex_credentials, jellyfin_credentials, plex_legacy_config, media_r
 
 @pytest.mark.integration
 @pytest.mark.real_plex_server
-@pytest.mark.slow
 class TestServerIdFilterPinsDispatch:
     """B2: ``server_id_filter`` scopes a dispatch to one server."""
 

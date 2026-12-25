@@ -1,8 +1,8 @@
 """The voice activity job kind: which files need it (check stage), analysing their audio (workers), and the job runner.
 
-It runs on the shared audio job runner of ``audio_jobs.runner`` (``AudioJobKind``), so it has the same dispatcher, worker
-pool, priorities, job gate, pause, cancel, resume ledger and retry chain as loudness. A file is checked against each
-Plex server with voice activity on for its library: a part Plex (or an earlier job) finished, with its mark and its
+It runs on the shared audio job runner of ``audio_jobs.runner`` (``AudioJobKind``), so it has the same dispatcher,
+worker pool, priorities, job gate, pause, cancel, resume ledger and retry chain as loudness. A file is checked against
+each Plex server with voice activity on for its library: a part Plex (or an earlier job) finished, with its mark and its
 blob, is skipped and never reaches a worker.
 """
 

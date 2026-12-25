@@ -321,7 +321,8 @@ class TestReplacedSource:
 
 
 class TestFolderRenameRefused:
-    """Some filesystems (pooled disks, network shares) refuse to rename a folder. The finished sheets are then copied in.
+    """Some filesystems (pooled disks, network shares) refuse to rename a folder. The finished sheets are then copied
+    in.
 
     Whatever goes wrong on that path, the previous set stays complete or reads as missing, and nothing hidden is left
     beside the video.

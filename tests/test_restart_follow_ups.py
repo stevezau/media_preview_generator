@@ -1,9 +1,9 @@
 """A restart keeps a file's Intro & Credits follow-up wherever it keeps the file's preview job.
 
 Three changes meet at the restart: leftover PENDING preview jobs are failed at boot unless Pause all holds them
-(``_fail_unrevived_preview_jobs``); a webhook queues its follow-ups itself at intake; a scheduled Recently Added scan is a preview job the
-restart revives over the window it was created for. Together they must never keep a file's previews and drop its
-markers, queue a follow-up twice, or turn a revived Recently Added scan into a scan of everything.
+(``_fail_unrevived_preview_jobs``); a webhook queues its follow-ups itself at intake; a scheduled Recently Added scan is
+a preview job the restart revives over the window it was created for. Together they must never keep a file's previews
+and drop its markers, queue a follow-up twice, or turn a revived Recently Added scan into a scan of everything.
 """
 
 from __future__ import annotations

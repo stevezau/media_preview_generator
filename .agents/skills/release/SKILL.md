@@ -19,8 +19,8 @@ or "do it all" does NOT authorize a release on its own.
 - Never force-push. Never delete tags or releases.
 - Never touch `/data` (read-only Plex media).
 - The `plugin-v*`, `emby-plugin-v*` and `marker-agent-v*` tags belong to separate components — ignore them entirely
-  when finding the last release or computing the next version. The Plex database node (`marker-agent-v*`) is the
-  exception to "separate": step 2b checks it on every release, because an app release never rebuilds it.
+  when finding the last release or computing the next version. Step 2b still checks all three on every release,
+  because an app release rebuilds none of them.
 - Stop and report if any preflight check fails. Do not "fix" a dirty tree or
   divergence automatically.
 
@@ -68,7 +68,7 @@ Write release notes for **end users**, not commit-speak:
   upgrade** section when the reader must act, no internal names, `@` mentions, measurements or dashes. The body is
   shown in the app's "What's new" popup, so run `python scripts/check_prose.py` on a draft file before publishing.
 
-### 2b. Does the Plex database node need a release too?
+### 2b. Do the Plex database node or the plugins need a release too?
 
 The node (Docker image, Windows zip, macOS tar.gz) is built only from a `marker-agent-vX.Y.Z` tag. Node fixes on dev
 reach nobody until that tag is pushed, so check on every release:
@@ -84,6 +84,18 @@ python scripts/node_release_check.py --ref dev
   the last node tag changed what a node user sees, add a line to the notes telling them to update the node (link the
   node release).
 - Exit 1, "AGENT_VERSION is X but the last node release is Y": dev was bumped and never tagged. Release X with it.
+- Exit 2: stop and report.
+
+The Emby and Jellyfin plugins are also built only from their own tags (`emby-plugin-vX.Y.Z.W`,
+`plugin-v10.11.X.Y`):
+
+```bash
+python scripts/node_release_check.py --plugins --ref dev
+```
+
+- Exit 0: neither changed. Say so in the confirmation block.
+- Exit 1: each plugin it names goes out with this release. Propose its next version (the newest of its tags, plus
+  one) for the confirmation block, and add a line to the notes when its users will notice the change.
 - Exit 2: stop and report.
 
 ### 2c. Refresh the image's system packages
@@ -113,9 +125,9 @@ tag**. Always wait for their answer — the tag is theirs to decide.
 
 ### 4. Confirmation gate
 
-Show the user one block: final **tag**, **title**, **description**, and the **Plex database node** line from step 2b
-(unchanged, or `marker-agent-v<NEW>`). State plainly that approving runs **open the release PR → owner merges it →
-publish release** (and the node tag when there is one), and that publishing is the point of no return (it triggers any
+Show the user one block: final **tag**, **title**, **description**, and from step 2b the **Plex database node** line
+(unchanged, or `marker-agent-v<NEW>`) and the **plugins** line (unchanged, or each new plugin tag). State plainly that approving runs **open the release PR → owner merges it →
+publish release** (and the node and plugin tags when there are any), and that publishing is the point of no return (it triggers any
 CI/release pipeline). Wait for an explicit OK. Do not proceed on silence or ambiguity.
 
 ### 5. Publish (only after OK)
@@ -154,6 +166,16 @@ git push --no-verify origin "marker-agent-v<NEW>"
 `marker-agent.yml` then builds the Docker image, the Windows zip and the macOS tar.gz, and publishes the node release
 (not marked latest, so the app's update check still sees the app release). Wait for it and report its URL. A job that
 fails on a registry rate limit (HTTP 429) is not the code: rerun the failed jobs once the run finishes.
+
+When step 2b named a plugin, tag the same commit with its new version and push it:
+
+```bash
+git tag -a "emby-plugin-v<NEW>" "$COMMIT" -m "Emby plugin <NEW>"     # or "plugin-v<NEW>" for Jellyfin
+git push --no-verify origin "emby-plugin-v<NEW>"
+```
+
+`emby-plugin.yml` or `jellyfin-plugin.yml` then builds and publishes that plugin's release. Wait for it and report its
+URL.
 
 ## Failure handling
 

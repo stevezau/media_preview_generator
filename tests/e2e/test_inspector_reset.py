@@ -1,4 +1,5 @@
-"""E2E: the Inspector's Reset menu (use this app's markers, remove a server's markers, clear the answer, delete preview).
+"""E2E: the Inspector's Reset menu (use this app's markers, remove a server's markers, clear the answer, delete
+preview).
 
 Each entry asks first (``appConfirm``), then sends one request whose body is asserted, and the page reads the file
 again. Which entries show depends on the file: checked or not, which Plex servers show markers of their own, and

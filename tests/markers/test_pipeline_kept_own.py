@@ -370,7 +370,8 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         )
 
     def test_nothing_found_beside_a_stale_marker_still_keeps_plexs(self, store, movie):
-        # Close is better than nothing: detection ran and found nothing, so Plex's marker stays, kept rather than undecided.
+        # Close is better than nothing: detection ran and found nothing, so Plex's marker stays, kept rather than
+        # undecided.
         reg = _plex(movie)
         detectors = _Detectors()
         detectors.credits.return_value = detector_answer()
@@ -880,8 +881,8 @@ class TestADetectorSkippedForEvidenceALaterStepDrops:
         assert _decision(store, media, T.CREDITS).reason == "sources agree: introdb, credits_text"
 
     def test_a_check_stage_whose_decided_credits_a_later_source_drops_writes_nothing(self, store, media):
-        # Credits were decided with Plex's older answer when credit text's turn came; the server-markers step, which runs
-        # last, drops that answer and leaves them undecided. Publishing then would delete the credits sent before.
+        # Credits were decided with Plex's older answer when credit text's turn came; the server-markers step, which
+        # runs last, drops that answer and leaves them undecided. Publishing then would delete the credits sent before.
         reg, detectors, plex, clients, rec = self._decided_with_an_older_readers_answer(store, media)
         sent = store.get_publish_state(rec.id, "plex-1").markers
         plex.write.reset_mock()
@@ -1262,7 +1263,7 @@ class TestRealPlexDatabase:
         from media_preview_generator.markers.probe import Chapter
         from media_preview_generator.markers.publishers import plex_db
         from media_preview_generator.markers.store import MarkerStore
-        from tests.markers.test_plex_db_publisher import (
+        from tests.markers.plex_db_fixture import (
             CREDITS_ROW_EXTRA,
             NATIVE_CREDITS,
             _insert_taggings,

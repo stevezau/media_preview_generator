@@ -12,10 +12,10 @@ from media_preview_generator.loudness import job, measured, plex_db
 from media_preview_generator.loudness.plex_db import PublishError, decode_extra_data
 from media_preview_generator.results_versions import registry
 from tests.loudness.conftest import record_at
+from tests.loudness.plex_fixture import FIELDS
 from tests.retry_slot_fakes import NoLiveRetryJobManager
 
 from .test_job import _streams, ctx, media  # noqa: F401 - fixtures
-from .test_plex_db import FIELDS, db  # noqa: F401 - the fixture
 from .test_silent import MEASURED, _needed
 from .test_undecodable import _fixed_identity, _part_hash, _run_with  # noqa: F401 - fixtures
 from .test_undo import BEFORE, _extra, undo
@@ -29,12 +29,12 @@ def read_versions(path=None):
     return None if records is None else {key: version for key, (version, _) in records.items()}
 
 
-def _plex_analysed_item(db):  # noqa: F811
+def _plex_analysed_item(db):
     plex_db.write_stream(db, 11, FIELDS, deadline=1e12)
     plex_db.write_stream(db, 12, FIELDS, deadline=1e12)
 
 
-def _fingerprint_of_row(db, stream_id):  # noqa: F811
+def _fingerprint_of_row(db, stream_id):
     return measured.fingerprint(decode_extra_data(_streams(db)[stream_id])[0])
 
 
@@ -138,7 +138,7 @@ def test_replace_own_refused_on_remote_database():
     node.write_stream.assert_not_called()
 
 
-def test_write_stream_replace_own_keeps_other_fields_and_undo_log(db, tmp_path):  # noqa: F811
+def test_write_stream_replace_own_keeps_other_fields_and_undo_log(db, tmp_path):
     plex_db.write_stream(db, 11, FIELDS, deadline=1e12)
     measured_again = {**FIELDS, "ln:loudness": "-21.75"}
     assert plex_db.write_stream(db, 11, measured_again, deadline=1e12) is False
@@ -154,7 +154,7 @@ def test_write_stream_replace_own_keeps_other_fields_and_undo_log(db, tmp_path):
     assert _extra(db._path(), 11) == BEFORE
 
 
-def test_item_stays_marked_after_redo(db):  # noqa: F811
+def test_item_stays_marked_after_redo(db):
     _plex_analysed_item(db)
     assert plex_db.mark_item(db, 1, deadline=1e12) is True
     plex_db.write_stream(
@@ -164,7 +164,7 @@ def test_item_stays_marked_after_redo(db):  # noqa: F811
     assert decode_extra_data(_item_extra(db))[0]["ln:loudnessAnalysisVersion"] == "0.02"
 
 
-def _item_extra(db):  # noqa: F811
+def _item_extra(db):
     import sqlite3
 
     with sqlite3.connect(db._path()) as conn:

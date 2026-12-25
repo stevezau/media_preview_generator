@@ -371,7 +371,7 @@ class LocalChapters:
             "media_parts": {"id", "media_item_id", "file", "hash", "size", "updated_at", "deleted_at", "extra_data"},
         }
         for table, columns in required.items():
-            present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}  # noqa: S608 -- fixed names
+            present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}  # fixed names
             if columns - present:
                 raise ChapterError(
                     "Plex chapter database schema differs from the tested schema. " + NEWER_PLEX_HINT,

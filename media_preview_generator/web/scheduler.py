@@ -369,8 +369,9 @@ def _scan_scope(job: Any) -> tuple[str | None, frozenset[str] | None] | None:
     """The libraries a whole-library scan job covers, or None when the job is not one.
 
     Filtered scans (added-in-last-N-days and the like), webhook, retry, Recently Added and Check servers jobs, jobs
-    for explicit files and jobs that only redo older results cover only part of a library and so return None. A job spanning several
-    servers' libraries also returns None: a schedule tick scans one server's libraries, or the same picks as one unpinned job.
+    for explicit files and jobs that only redo older results cover only part of a library and so return None. A job
+    spanning several servers' libraries also returns None: a schedule tick scans one server's libraries, or the same
+    picks as one unpinned job.
 
     Args:
         job: A job from the job manager.

@@ -46,7 +46,8 @@ def is_dolby_vision(hdr_format: str | None) -> bool:
     Used to identify DV content so the caller can choose the correct
     tone-mapping strategy:
 
-    * DV Profile 5 (no backward-compat HDR10 layer) — needs a tone mapper that reads the RPU (libplacebo, or\n      the OpenCL, CUDA or VideoToolbox filter).
+    * DV Profile 5 (no backward-compat HDR10 layer) — needs a tone mapper that reads the RPU (libplacebo, or
+      the OpenCL, CUDA or VideoToolbox filter).
     * DV Profile 7/8 (with HDR10 fallback) — the standard zscale/tonemap
       chain reads the HDR10 base layer and works correctly.
 

@@ -13,6 +13,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+pytestmark = pytest.mark.docs
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SITE_IMG = REPO_ROOT / "docs" / "assets" / "img"
 APP_IMG = REPO_ROOT / "media_preview_generator" / "web" / "static" / "images"

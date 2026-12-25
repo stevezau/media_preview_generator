@@ -40,7 +40,6 @@ from tests.journeys.webhook_client import (
 
 
 @pytest.mark.integration
-@pytest.mark.slow
 @pytest.mark.real_plex_server
 class TestLivePlexBundleBif:
     """Real FFmpeg → real Plex bundle BIF at the hash-keyed bundle path."""

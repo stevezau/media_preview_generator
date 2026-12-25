@@ -118,9 +118,9 @@ def unready_publisher():
 def ready_publisher(name="plex_db", types=("intro", "credits"), *, atomic_writes=None):
     """A ready publisher whose ``write`` answers with what it was asked to show (the per-version contract).
 
-    ``atomic_writes`` defaults to False for the Jellyfin and Emby bridges (the plugin may store before an error) and True
-    for everything else. Tests that make ``write`` fail restore it with ``pub.write.side_effect = pub.succeed``. A write
-    changes the server unless ``previous`` already was that set; ``shows`` answers "still ours" unless a test says
+    ``atomic_writes`` defaults to False for the Jellyfin and Emby bridges (the plugin may store before an error) and
+    True for everything else. Tests that make ``write`` fail restore it with ``pub.write.side_effect = pub.succeed``. A
+    write changes the server unless ``previous`` already was that set; ``shows`` answers "still ours" unless a test says
     otherwise. ``answer(ours)`` is the ``PublishResult`` of a write that left ``ours``, for a test's own ``write``;
     ``write_fields`` overrides fields of every one.
     """

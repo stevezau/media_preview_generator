@@ -251,7 +251,8 @@ def make_ffmpeg_run(mock_config, tmp_path):
 
 
 def _job_logged(outcome: Outcome, *fragments: str) -> bool:
-    """Whether the job's own log got a line with all the fragments (the runner's per-run lines go there, not to app.log)."""
+    """Whether the job's own log got a line with all the fragments (the runner's per-run lines go there, not to
+    app.log)."""
     return any(line.startswith("INFO|") and all(f in line for f in fragments) for line in outcome.job_log)
 
 

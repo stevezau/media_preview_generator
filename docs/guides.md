@@ -367,7 +367,7 @@ separately:
 | Result | Meaning |
 |---|---|
 | **Ready** | Chapter images are complete and registered with Plex. |
-| **Waiting for Plex** | Plex has not indexed the file or analyzed its chapters yet. The detail names what is missing. |
+| **Waiting for Plex** | Plex has not indexed the file or analysed its chapters yet. The detail names what is missing. |
 | **Failed** | Chapter extraction or registration failed. The detail gives the error, even when a retry is allowed. |
 | **No chapters** | There are no chapter images to generate. |
 
@@ -1430,7 +1430,7 @@ Requirements:
 - The app is tested against Plex 1.43. If a Plex update changes the database's shape, the app stops writing and shows a
   message.
 
-If Plex's own detection re-analyzes an item, it can replace this app's markers. The next Intro & Credits job that checks the
+If Plex's own detection re-analyses an item, it can replace this app's markers. The next Intro & Credits job that checks the
 file notices (see [Checking the servers still show them](#checking-the-servers-still-show-them)). Then the server's
 **When Plex has its own markers** setting decides:
 

@@ -134,7 +134,8 @@ class _VirtualFoldersShapeError(ValueError):
 
 
 def _chapter_rows(item: dict[str, Any]) -> list[dict[str, Any]]:
-    """An item's ``Chapters`` as ``{"marker_type", "start_ms", "name"}`` rows (rows without an integer start skipped)."""
+    """An item's ``Chapters`` as ``{"marker_type", "start_ms", "name"}`` rows (rows without an integer start
+    skipped)."""
     out: list[dict[str, Any]] = []
     for chapter in item.get("Chapters") or []:
         if not isinstance(chapter, dict):
@@ -625,7 +626,7 @@ class EmbyApiClient(MediaServer):
             params["UserId"] = user_id
         try:
             data = self._get_json_object("/Items", params)
-        except Exception as exc:  # noqa: BLE001 — degrade to primary-only on any error
+        except Exception as exc:
             logger.warning(
                 "Could not read the versions of {} item {} on server {!r} ({}: {}). "
                 "Only its main version is used this time.",

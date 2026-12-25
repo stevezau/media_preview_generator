@@ -159,8 +159,9 @@ class Config:
     # A Regenerate job's retry: the files its chain already regenerated, which only wait on a server indexing them or
     # on Plex chapters. They aren't regenerated again (see ``jobs.worker.resolve_per_item_regenerate``).
     regenerated_paths: frozenset[str] | None = None
-    # The features (results_versions.registry.REDO_SCOPE_KEYS) whose results an earlier version made that this job redoes,
-    # and when previews' version was last bumped (epoch seconds; a Plex bundle older than it, bar clock skew, is older).
+    # The features (results_versions.registry.REDO_SCOPE_KEYS) whose results an earlier version made that this job
+    # redoes, and when previews' version was last bumped (epoch seconds; a Plex bundle older than it, bar clock skew, is
+    # older).
     redo_older: frozenset[str] = frozenset()
     redo_previews_since: float | None = None
     # Trigger-source pill (``"sonarr"``, ``"radarr"``, ``"sportarr"``,

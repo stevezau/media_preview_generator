@@ -15,7 +15,8 @@ class AudioTrack(NamedTuple):
     language: str | None
 
 
-# ISO 639-2 codes (bibliographic, then terminologic where they differ) to ISO 639-1, the form Plex's account default uses.
+# ISO 639-2 codes (bibliographic, then terminologic where they differ) to ISO 639-1, the form Plex's account default
+# uses.
 _THREE_TO_TWO = {
     "aar": "aa", "abk": "ab", "afr": "af", "aka": "ak", "alb": "sq", "sqi": "sq", "amh": "am", "ara": "ar",
     "arg": "an", "arm": "hy", "hye": "hy", "asm": "as", "ava": "av", "ave": "ae", "aym": "ay", "aze": "az",

@@ -42,7 +42,7 @@ def download(url: str) -> bytes:
         try:
             # The only callers pass URLs built from their pinned https constants, never user input, and each response
             # is sha256-checked before anything is written to disk.
-            with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310  # nosec B310
+            with urllib.request.urlopen(url, timeout=60) as response:  # nosec B310
                 return response.read()
         # urllib wraps only the errors of sending the request in URLError (an OSError). A connection closed before the
         # answer or a body cut short comes out as it is, and IncompleteRead is no OSError.

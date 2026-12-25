@@ -38,7 +38,6 @@ def registries(plex_credentials, jellyfin_credentials, plex_legacy_config, media
 
 @pytest.mark.integration
 @pytest.mark.real_plex_server
-@pytest.mark.slow
 class TestCrossServerFrameReuse:
     """The user's headline scenario: 'fire Plex webhook, then Jellyfin webhook later → reuse'."""
 

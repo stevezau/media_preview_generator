@@ -25,7 +25,7 @@ from media_preview_generator.nodes.server.app import MAX_REQUEST_BODY_BYTES
 from media_preview_generator.voice import blob as voice_blob
 from media_preview_generator.voice import plex_db as voice_db
 from media_preview_generator.voice.guard import RemoteVoiceDb, VoicePlexDb
-from tests.markers.test_plex_db_publisher import _mountinfo
+from tests.markers.plex_db_fixture import _mountinfo
 from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app, plex_server
 from tests.voice.conftest import FILE, build_plex_folder, make_blob, query
 

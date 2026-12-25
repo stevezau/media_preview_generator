@@ -381,10 +381,11 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
         POST carries this file's size, which the plugin compares with the item's file. "Use ours" sends ``ReplaceOwn``,
         so ours replace Emby's own rows of a type. "Keep Emby's" doesn't: the plugin leaves a type that has Emby's rows
         alone (it still stores ours and shows them once Emby's rows are gone), and that type is reported in
-        ``PublishResult.kept_types``. A type the user **locked** is sent with ``ReplaceOwn`` even under "Keep Emby's" and
-        reported in ``PublishResult.replaced_own``. An empty set deletes the plugin's markers when something of ours may be
-        there (``previous`` None or not empty, or a kept type). Nothing is sent when ``previous`` already is this set,
-        the plugin holds exactly it for this very file, and Emby's chapters already show what a POST would leave there.
+        ``PublishResult.kept_types``. A type the user **locked** is sent with ``ReplaceOwn`` even under "Keep Emby's"
+        and reported in ``PublishResult.replaced_own``. An empty set deletes the plugin's markers when something of ours
+        may be there (``previous`` None or not empty, or a kept type). Nothing is sent when ``previous`` already is this
+        set, the plugin holds exactly it for this very file, and Emby's chapters already show what a POST would leave
+        there.
 
         ``own_previous`` is ignored: every Emby version is an item with its own chapters.
         ``limits`` is ignored: the plugin decides which of Emby's own rows stay ("Keep Emby's").

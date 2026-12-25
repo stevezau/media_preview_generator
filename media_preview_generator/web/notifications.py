@@ -29,7 +29,6 @@ VULKAN_SOFTWARE_FALLBACK_ID = "vulkan_software_fallback"
 TIMEZONE_MISCONFIGURED_ID = "timezone_misconfigured"
 NVIDIA_DRIVER_MISSING_ID = "nvidia_driver_missing"
 SCHEMA_MIGRATION_ID = "schema_migration_completed"
-DEPRECATED_IMAGE_ID = "deprecated_docker_image_name"
 MEDIA_MOUNT_UNHEALTHY_ID = "media_mount_unhealthy"
 LIBRARY_HEALTH_NOT_SHOWING_ID = "library_health_not_showing"
 LIBRARY_HEALTH_CHECK_FAILED_ID = "library_health_check_failed"
@@ -48,7 +47,6 @@ _FIXED_CARD_IDS: dict[str, bool] = {
     VULKAN_SOFTWARE_FALLBACK_ID: False,
     TIMEZONE_MISCONFIGURED_ID: False,
     SCHEMA_MIGRATION_ID: False,
-    DEPRECATED_IMAGE_ID: False,
     LIBRARY_HEALTH_NOT_SHOWING_ID: False,
     MEDIA_MOUNT_UNHEALTHY_ID: True,
     LIBRARY_HEALTH_CHECK_FAILED_ID: True,
@@ -77,14 +75,6 @@ def is_session_only_dismissal(notification_id_value: str) -> bool:
     """Whether a card can only be hidden until the next restart, as every card made per GPU or per node is."""
     per_device = _is_gpu_card(notification_id_value) or notification_id_value.startswith(NODE_ID_PREFIX)
     return _FIXED_CARD_IDS.get(notification_id_value, per_device)
-
-
-# Image names recognised by the deprecation banner. The deprecated image was
-# retired — a one-shot tombstone image now sits on its tags. This banner still
-# fires for anyone running the last real build of the old image (no auto-update
-# yet) to push them to switch to the canonical name.
-DEPRECATED_IMAGE_NAME = "stevezzau/plex_generate_vid_previews"
-CANONICAL_IMAGE_NAME = "stevezzau/media_preview_generator"
 
 
 _SESSION_DISMISSED: set[str] = set()
@@ -342,39 +332,6 @@ def dismiss_schema_migration_notice() -> None:
     sm = get_settings_manager()
     if sm.get("_pending_migration_notice") is not None:
         sm.set("_pending_migration_notice", None)
-
-
-def _build_deprecated_image_notification() -> dict[str, Any] | None:
-    """Banner shown when the running image is the deprecated Docker name.
-
-    The Dockerfile bakes ``DOCKER_IMAGE_NAME`` at build time via a build
-    arg; CI sets it to ``stevezzau/plex_generate_vid_previews`` for the
-    deprecated mirror image and to ``stevezzau/media_preview_generator``
-    for the canonical image. Local dev builds default to ``"local"``.
-    Only fires for the deprecated value so users on the canonical name
-    (and dev builds) never see it.
-    """
-    image_name = (os.environ.get("DOCKER_IMAGE_NAME") or "").strip()
-    if image_name != DEPRECATED_IMAGE_NAME:
-        return None
-
-    body = (
-        f"<p class='mb-1'>You're running the Docker image "
-        f"<code>{DEPRECATED_IMAGE_NAME}</code>. It gets no updates. Use "
-        f"<code>{CANONICAL_IMAGE_NAME}</code> instead.</p>"
-        f"<p class='mb-0'>Change the <code>image:</code> line in your compose file to "
-        f"<code>{CANONICAL_IMAGE_NAME}</code>, then run "
-        f"<code>docker compose pull &amp;&amp; docker compose up -d</code>. Your volumes and settings stay "
-        f"as they are.</p>"
-    )
-    return {
-        "id": DEPRECATED_IMAGE_ID,
-        "severity": "warning",
-        "title": "Your Docker image gets no updates",
-        "body_html": body,
-        "dismissable": True,
-        "source": "image_deprecation",
-    }
 
 
 def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
@@ -823,7 +780,6 @@ _SOURCES: tuple[tuple[str, Callable[[], list[Any]]], ...] = (
     ("Vulkan", lambda: [_build_vulkan_software_fallback_notification()]),
     ("the timezone", lambda: [_build_timezone_misconfigured_notification()]),
     ("the settings upgrade", lambda: [_build_schema_migration_notification()]),
-    ("the Docker image", lambda: [_build_deprecated_image_notification()]),
     ("the media folders", lambda: [_build_unhealthy_media_mounts_notification()]),
     ("previews that Plex isn't showing", lambda: [_build_library_health_not_showing_notification()]),
     ("the last Library Health check", lambda: [_build_library_health_check_failed_notification()]),

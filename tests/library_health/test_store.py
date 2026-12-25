@@ -62,7 +62,7 @@ def test_replace_is_atomic_on_error(store, monkeypatch):
     # an unencodable path makes the insert fail after the deletes ran
     object.__setattr__(bad.todo[0], "path", object())
 
-    with pytest.raises(Exception):  # noqa: B017, PT011
+    with pytest.raises(Exception):  # noqa: B017
         store.replace_server(bad)
 
     assert len(store.load()) == 1
@@ -175,7 +175,8 @@ def test_remove_not_showing_lowers_the_stored_count(store):
 
 
 def test_not_showing_lookups_use_an_index(store):
-    """Review & fix clears and lists rows by item; a full scan per item froze a production server's store for minutes."""
+    """Review & fix clears and lists rows by item; a full scan per item froze a production server's store for
+    minutes."""
     statements: list[str] = []
     store._conn.set_trace_callback(statements.append)
     store.remove_not_showing("s1", ["1"])

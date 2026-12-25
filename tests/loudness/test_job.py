@@ -21,9 +21,9 @@ from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.results_versions import registry
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from tests.loudness.plex_fixture import FIELDS
 
 from .fake_ffmpeg import fake_ffmpeg
-from .test_plex_db import FIELDS, db  # noqa: F401 - the fixture
 
 FILE = "/data/kids/Puffin Rock S01E34.mp4"
 # The fixture file's two audio streams, by absolute index, as one batch measures them and as it is asked for them.
@@ -57,7 +57,7 @@ def _cfg(local_path: str) -> ServerConfig:
 
 
 @pytest.fixture
-def ctx(db, media):  # noqa: F811 - the fixture
+def ctx(db, media):
     conn = sqlite3.connect(db._path())
     conn.execute(
         "UPDATE media_parts SET hash = ?, size = ? WHERE id = 1",
@@ -90,7 +90,7 @@ def _item(path):
     return ProcessableItem(canonical_path=path, server_id="", title="ep")
 
 
-def _streams(db):  # noqa: F811 - the fixture
+def _streams(db):
     conn = sqlite3.connect(db._path())
     try:
         return dict(conn.execute("SELECT id, extra_data FROM media_streams WHERE stream_type_id = 2").fetchall())
@@ -105,7 +105,7 @@ def test_check_sends_a_file_with_unanalysed_streams_to_a_worker(ctx, media):
 @pytest.mark.parametrize(
     "extra", ["Puffin Rock S01E34-trailer.mp4", "Trailers/Puffin Rock S01E34.mp4"], ids=["suffix", "folder"]
 )
-def test_a_trailer_or_other_extra_is_skipped_not_a_failed_music_file(ctx, db, media, extra):  # noqa: F811
+def test_a_trailer_or_other_extra_is_skipped_not_a_failed_music_file(ctx, db, media, extra):
     # Lab: a movie's trailer, which Plex lists as an extra (metadata_type 12), failed the job as "music analysis is
     # not supported"; markers skip the same files.
     local = Path(media).parent / extra
@@ -132,7 +132,7 @@ def test_a_trailer_or_other_extra_is_skipped_not_a_failed_music_file(ctx, db, me
     assert audio_runner._completion({job.SKIPPED: 2}, [], job.LOUDNESS_KIND) == (0, None)
 
 
-def _plex_lists(db, local: Path, plex_path: str, metadata_type: int) -> None:  # noqa: F811
+def _plex_lists(db, local: Path, plex_path: str, metadata_type: int) -> None:
     conn = sqlite3.connect(db._path())
     conn.execute("UPDATE metadata_items SET metadata_type = ? WHERE id = 1", (metadata_type,))
     conn.execute(
@@ -143,7 +143,7 @@ def _plex_lists(db, local: Path, plex_path: str, metadata_type: int) -> None:  #
     conn.close()
 
 
-def _flat_library(db, folder: str, local: Path) -> tuple[job.LoudnessContext, ServerConfig]:  # noqa: F811
+def _flat_library(db, folder: str, local: Path) -> tuple[job.LoudnessContext, ServerConfig]:
     cfg = ServerConfig(
         id="plex1",
         type=ServerType.PLEX,
@@ -162,7 +162,7 @@ def _flat_library(db, folder: str, local: Path) -> tuple[job.LoudnessContext, Se
 
 
 @pytest.mark.parametrize("folder", ["Other", "Shorts", "Trailers"])
-def test_a_movie_in_a_library_folder_named_like_an_extras_folder_is_analysed(db, tmp_path, folder):  # noqa: F811
+def test_a_movie_in_a_library_folder_named_like_an_extras_folder_is_analysed(db, tmp_path, folder):
     """Lab (5.1.0 analysed these): a flat "Home Videos" library at /data/Other had every movie skipped as an extra,
     from its folder's name alone, though Plex lists each as a movie."""
     local = tmp_path / folder / "Birthday Party 2019.mp4"
@@ -176,7 +176,7 @@ def test_a_movie_in_a_library_folder_named_like_an_extras_folder_is_analysed(db,
     write_line.assert_not_called()
 
 
-def test_a_file_plex_lists_as_an_extra_is_skipped_whatever_its_path(db, tmp_path):  # noqa: F811
+def test_a_file_plex_lists_as_an_extra_is_skipped_whatever_its_path(db, tmp_path):
     local = tmp_path / "Movies" / "Heat (1995) behind the camera.mp4"
     local.parent.mkdir()
     local.write_bytes(b"featurette")
@@ -193,7 +193,7 @@ def test_a_file_plex_lists_as_an_extra_is_skipped_whatever_its_path(db, tmp_path
     [("Heat (1995)-sample.mkv", job.SKIPPED), ("Heat (1995).mkv", job.NOT_IN_LIBRARY)],
     ids=["extra-by-its-name", "feature"],
 )
-def test_a_file_plex_doesnt_list_is_judged_an_extra_by_its_path(db, tmp_path, name, key):  # noqa: F811
+def test_a_file_plex_doesnt_list_is_judged_an_extra_by_its_path(db, tmp_path, name, key):
     """Plex ignores samples and adds the rest later: only a file that looks like an extra isn't waited for."""
     local = tmp_path / "Movies" / name
     local.parent.mkdir()
@@ -218,6 +218,7 @@ def test_an_extras_refusal_from_a_plex_database_node_keeps_its_type():
     assert type(error) is NotAnalysedError and (error.plex_type, str(error)) == (PLEX_TYPE_EXTRA, str(sent))
 
 
+@pytest.mark.docs
 def test_every_outcome_a_job_records_is_in_the_references_table():
     # A script keyed on docs/reference.md's "File outcomes" table needs a meaning for every value a job can record.
     reference = Path(job.__file__).resolve().parents[2] / "docs" / "reference.md"
@@ -300,14 +301,14 @@ def test_the_nice_level_is_the_saved_one_clamped_to_0_19(monkeypatch, saved, exp
     assert job.loudness_nice_level() == expected
 
 
-def test_the_saved_nice_level_reaches_each_stream_run(ctx, db, media, monkeypatch):  # noqa: F811
+def test_the_saved_nice_level_reaches_each_stream_run(ctx, db, media, monkeypatch):
     _saved_nice_level(monkeypatch, 19)
     with _batch_fails(), patch.object(job.analyze, "run", return_value=FIELDS) as run:
         job.process_item(_item(media), ctx=ctx, gpu="intel")
     assert [c.kwargs["nice_level"] for c in run.call_args_list] == [19, 19]
 
 
-def test_worker_analyses_each_stream_once_and_writes_it(ctx, db, media):  # noqa: F811
+def test_worker_analyses_each_stream_once_and_writes_it(ctx, db, media):
     with _batch_gives() as run_many:
         outcome = job.process_item(_item(media), ctx=ctx, gpu="intel")
     # One pass over the file, by absolute index; the codec picks the decoder settings.
@@ -321,7 +322,7 @@ def test_worker_analyses_each_stream_once_and_writes_it(ctx, db, media):  # noqa
     assert job.check_item(_item(media), ctx=ctx).outcome_key == job.UP_TO_DATE
 
 
-def test_short_file_still_gets_loudness(ctx, db, media):  # noqa: F811
+def test_short_file_still_gets_loudness(ctx, db, media):
     # A file cut short (an interrupted copy) states a length its picture doesn't reach, and a short one is no reason
     # to skip: loudness reads whatever audio the file has, so neither is refused on length.
     conn = sqlite3.connect(db._path())
@@ -383,7 +384,7 @@ def test_progress_with_unknown_duration_reports_speed_only():
     assert calls == [(0.0, 7.0, 0.0, "1.5x", None)]
 
 
-def test_a_failed_stream_fails_the_file_but_keeps_the_others(ctx, db, media):  # noqa: F811
+def test_a_failed_stream_fails_the_file_but_keeps_the_others(ctx, db, media):
     def run(ffmpeg, path, index, **kwargs):
         if index == 2:
             raise job.analyze.LoudnessError("ffmpeg exited 1")
@@ -427,7 +428,7 @@ def test_a_busy_database_read_keeps_the_file_for_the_retry(ctx, media):
         assert job.check_item(_item(media), ctx=ctx).outcome_key == job.WAITING
 
 
-def test_a_file_without_audio_is_up_to_date(ctx, db, media):  # noqa: F811
+def test_a_file_without_audio_is_up_to_date(ctx, db, media):
     conn = sqlite3.connect(db._path())
     conn.execute("DELETE FROM media_streams WHERE stream_type_id = 2")
     conn.commit()
@@ -449,7 +450,7 @@ def test_a_pinned_job_leaves_other_servers_alone():
         assert [c.id for c in job.owners("/m/a.mkv", None, "plex2")] == ["plex2"]
 
 
-def test_runs_through_the_shared_dispatcher(ctx, db, media):  # noqa: F811
+def test_runs_through_the_shared_dispatcher(ctx, db, media):
     config = MagicMock(cpu_threads=1, gpu_threads=0, scan_workers=1, regenerate_thumbnails=False, server_id_filter=None)
     dispatcher = JobDispatcher(WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
     try:
@@ -500,7 +501,7 @@ def test_an_unwritable_database_is_asked_again_later_a_writable_one_is_kept(medi
         assert c.db(cfg)[1] == ""  # writable: kept (the iterator would raise if asked again)
 
 
-def test_a_stream_whose_extra_data_doesnt_decode_fails_that_server_not_the_job(ctx, media, db):  # noqa: F811
+def test_a_stream_whose_extra_data_doesnt_decode_fails_that_server_not_the_job(ctx, media, db):
     conn = sqlite3.connect(db._path())
     conn.execute("UPDATE media_streams SET extra_data = '{not json' WHERE stream_type_id = 2")
     conn.commit()
@@ -510,7 +511,7 @@ def test_a_stream_whose_extra_data_doesnt_decode_fails_that_server_not_the_job(c
     assert outcome.publisher_rows[0]["message"].startswith("Couldn't read the file's audio streams in Plex")
 
 
-def test_a_file_analysed_but_its_item_unmarked_is_marked_without_analysing_again(ctx, db, media):  # noqa: F811
+def test_a_file_analysed_but_its_item_unmarked_is_marked_without_analysing_again(ctx, db, media):
     for stream_id in (11, 12):
         job.write_stream(db, stream_id, FIELDS, deadline=1e12)
     assert job.check_item(_item(media), ctx=ctx) is None  # Plex would analyse it again: to a worker
@@ -571,7 +572,7 @@ def test_no_scan_request_is_logged_when_plex_could_not_be_asked(ctx, tmp_path):
     assert "requested a scan" not in str(write_line.call_args_list)
 
 
-def test_an_item_that_cant_be_marked_fails_the_file(ctx, db, media):  # noqa: F811
+def test_an_item_that_cant_be_marked_fails_the_file(ctx, db, media):
     with (
         _batch_gives(),
         patch.object(job, "mark_item", side_effect=job.PublishError("Plex's item 1 is gone")),
@@ -605,7 +606,7 @@ def test_temporarily_unavailable_publication_remains_retryable(ctx, media, monke
     assert str(error) in result.message
 
 
-def test_same_size_source_replacement_waits_instead_of_accepting_native_analysis(ctx, db, media):  # noqa: F811
+def test_same_size_source_replacement_waits_instead_of_accepting_native_analysis(ctx, db, media):
     for stream_id in (11, 12):
         job.write_stream(db, stream_id, FIELDS, deadline=1e12)
     job.mark_item(db, 1, deadline=1e12)
@@ -618,14 +619,14 @@ def test_same_size_source_replacement_waits_instead_of_accepting_native_analysis
     run.assert_not_called()
 
 
-def test_plex_without_complete_source_fingerprint_waits(ctx, db, media):  # noqa: F811
+def test_plex_without_complete_source_fingerprint_waits(ctx, db, media):
     with sqlite3.connect(db._path()) as conn:
         conn.execute("UPDATE media_parts SET hash = NULL WHERE id = 1")
     conn.close()
     assert job.check_item(_item(media), ctx=ctx).outcome_key == job.WAITING
 
 
-def test_source_changed_by_analysis_is_never_published(ctx, db, media):  # noqa: F811
+def test_source_changed_by_analysis_is_never_published(ctx, db, media):
     def run(*args, **kwargs):
         Path(media).write_bytes(b"changed while decoding")
         return BATCH_FIELDS
@@ -635,7 +636,7 @@ def test_source_changed_by_analysis_is_never_published(ctx, db, media):  # noqa:
     assert all("ln:loudness" not in (extra or "") for extra in _streams(db).values())
 
 
-def test_mixed_corrupt_track_and_busy_write_preserves_both_failure_and_retry(ctx, db, media, monkeypatch):  # noqa: F811
+def test_mixed_corrupt_track_and_busy_write_preserves_both_failure_and_retry(ctx, db, media, monkeypatch):
     holder = sqlite3.connect(db._path(), isolation_level=None)
     monkeypatch.setattr(job, "BUSY_TIMEOUT_S", 0.02)
     monkeypatch.setattr(audio_kind, "BUSY_TIMEOUT_S", 0.02)
@@ -657,7 +658,7 @@ def test_mixed_corrupt_track_and_busy_write_preserves_both_failure_and_retry(ctx
     assert outcome.publisher_rows[0]["retryable"] is True
 
 
-def test_already_cancelled_marking_only_file_does_not_write(ctx, db, media):  # noqa: F811
+def test_already_cancelled_marking_only_file_does_not_write(ctx, db, media):
     for stream_id in (11, 12):
         job.write_stream(db, stream_id, FIELDS, deadline=1e12)
     with _batch_gives() as run_many, patch.object(job.analyze, "run") as analyse:
@@ -747,7 +748,7 @@ def test_batch_progress_spans_the_batch_once_and_estimates_later_streams():
 
 
 @pytest.mark.parametrize("extra_tracks", [0, 1])
-def test_worker_batches_two_or_three_missing_streams_by_absolute_index(ctx, db, media, extra_tracks, monkeypatch):  # noqa: F811
+def test_worker_batches_two_or_three_missing_streams_by_absolute_index(ctx, db, media, extra_tracks, monkeypatch):
     _saved_nice_level(monkeypatch, 19)
     tracks = [(1, "aac", 424000), (2, "aac", 424000)]
     expected_ids = [(11, 1), (12, 2)]
@@ -777,7 +778,7 @@ def test_worker_batches_two_or_three_missing_streams_by_absolute_index(ctx, db, 
         assert json.loads(stored[stream_id])["ln:loudness"] == fields_by_index[index]["ln:loudness"]
 
 
-def test_worker_limits_batches_to_three_then_uses_the_single_stream_path(ctx, db, media):  # noqa: F811
+def test_worker_limits_batches_to_three_then_uses_the_single_stream_path(ctx, db, media):
     for stream_id, index in ((13, 3), (14, 5)):
         _add_audio_stream(db, stream_id, index)
 
@@ -792,7 +793,7 @@ def test_worker_limits_batches_to_three_then_uses_the_single_stream_path(ctx, db
     assert outcome.outcome_key == job.WRITTEN
 
 
-def test_worker_batches_only_uncached_streams_then_keeps_single_stream_path(ctx, db, media):  # noqa: F811
+def test_worker_batches_only_uncached_streams_then_keeps_single_stream_path(ctx, db, media):
     job.write_stream(db, 11, FIELDS, deadline=1e12)
     _add_audio_stream(db, 13, 7, "eac3")
     expected = {2: FIELDS, 7: FIELDS}
@@ -818,7 +819,7 @@ def test_worker_batches_only_uncached_streams_then_keeps_single_stream_path(ctx,
     assert run.call_args.args[2] == 9
 
 
-def test_worker_analyses_a_repeated_absolute_index_once_and_writes_each_plex_row(ctx, db, media):  # noqa: F811
+def test_worker_analyses_a_repeated_absolute_index_once_and_writes_each_plex_row(ctx, db, media):
     _add_audio_stream(db, 13, 2)
     with (
         patch.object(job.analyze, "run_many", return_value={1: FIELDS, 2: FIELDS}) as run_many,
@@ -833,7 +834,7 @@ def test_worker_analyses_a_repeated_absolute_index_once_and_writes_each_plex_row
     assert all("ln:loudness" in stored[stream_id] for stream_id in (11, 12, 13))
 
 
-def test_worker_falls_back_once_per_stream_after_an_ordinary_batch_failure(ctx, db, media):  # noqa: F811
+def test_worker_falls_back_once_per_stream_after_an_ordinary_batch_failure(ctx, db, media):
     _add_audio_stream(db, 13, 7)
 
     def analyse(_ffmpeg, _path, index, **_kwargs):
@@ -861,7 +862,7 @@ def test_worker_falls_back_once_per_stream_after_an_ordinary_batch_failure(ctx, 
 
 
 @pytest.mark.parametrize("error", [job.analyze.LoudnessCancelled, job.analyze.LoudnessTimeout])
-def test_worker_does_not_retry_cancelled_or_timed_out_batches(ctx, db, media, error):  # noqa: F811
+def test_worker_does_not_retry_cancelled_or_timed_out_batches(ctx, db, media, error):
     _add_audio_stream(db, 13, 7)
     with (
         patch.object(job.analyze, "run_many", side_effect=error("batch stopped")) as run_many,
@@ -879,7 +880,7 @@ def test_worker_does_not_retry_cancelled_or_timed_out_batches(ctx, db, media, er
     assert not any(json.loads(value or "{}").get("ln:loudness") for value in _streams(db).values())
 
 
-def test_a_committed_write_that_cant_be_confirmed_is_still_recorded(ctx, db, media):  # noqa: F811
+def test_a_committed_write_that_cant_be_confirmed_is_still_recorded(ctx, db, media):
     real_write = job.write_stream
 
     def write_then_fail_to_confirm(*args, **kwargs):
@@ -897,7 +898,7 @@ def test_a_committed_write_that_cant_be_confirmed_is_still_recorded(ctx, db, med
 
 
 @pytest.mark.parametrize("stalled_at", ["batch", "single track"])
-def test_a_stalled_mount_leaves_the_file_waiting(ctx, db, media, stalled_at):  # noqa: F811
+def test_a_stalled_mount_leaves_the_file_waiting(ctx, db, media, stalled_at):
     stalled = job.analyze.LoudnessStalled("Not analyzing it: 2 earlier ffmpegs are still stuck reading their files")
     batch = stalled if stalled_at == "batch" else job.analyze.LoudnessError("batch failed")
     with (
@@ -913,7 +914,7 @@ def test_a_stalled_mount_leaves_the_file_waiting(ctx, db, media, stalled_at):  #
     record_failure.assert_not_called()
 
 
-def test_worker_does_not_retry_an_ordinary_batch_error_if_cancelled_during_failure(ctx, db, media):  # noqa: F811
+def test_worker_does_not_retry_an_ordinary_batch_error_if_cancelled_during_failure(ctx, db, media):
     cancelled = False
 
     def fail_batch(*_args, **_kwargs):
@@ -940,7 +941,7 @@ def test_worker_does_not_retry_an_ordinary_batch_error_if_cancelled_during_failu
 
 def test_worker_uses_the_real_batch_parser_and_writes_each_named_report_to_its_stream(
     ctx,
-    db,  # noqa: F811
+    db,
     media,
     tmp_path,
 ):
@@ -981,7 +982,7 @@ def test_worker_uses_the_real_batch_parser_and_writes_each_named_report_to_its_s
     assert [command[i + 1] for i, arg in enumerate(command) if arg == "-map"] == ["0:1", "0:2"]
 
 
-def test_worker_does_not_fallback_after_batch_failure_changes_the_source(ctx, db, media):  # noqa: F811
+def test_worker_does_not_fallback_after_batch_failure_changes_the_source(ctx, db, media):
     _add_audio_stream(db, 13, 7)
 
     def fail_after_change(*_args, **_kwargs):
@@ -1004,7 +1005,7 @@ def test_worker_does_not_fallback_after_batch_failure_changes_the_source(ctx, db
     assert not any(json.loads(value or "{}").get("ln:loudness") for value in _streams(db).values())
 
 
-def test_worker_checks_source_fingerprint_before_publishing_a_complete_batch(ctx, db, media):  # noqa: F811
+def test_worker_checks_source_fingerprint_before_publishing_a_complete_batch(ctx, db, media):
     def replace_source(*_args, **_kwargs):
         Path(media).write_bytes(b"changed while batch ran")
         return {1: FIELDS, 2: FIELDS}
@@ -1021,7 +1022,7 @@ def test_worker_checks_source_fingerprint_before_publishing_a_complete_batch(ctx
     assert not any(json.loads(value or "{}").get("ln:loudness") for value in _streams(db).values())
 
 
-def test_worker_stops_publishing_a_batch_when_cancelled_between_stream_writes(ctx, db, media):  # noqa: F811
+def test_worker_stops_publishing_a_batch_when_cancelled_between_stream_writes(ctx, db, media):
     cancelled = False
     write = job.write_stream
 
@@ -1044,7 +1045,7 @@ def test_worker_stops_publishing_a_batch_when_cancelled_between_stream_writes(ct
     assert outcome.outcome_key == job.FAILED and "cancelled" in outcome.message
 
 
-def test_worker_reports_a_bad_batch_stream_without_rereading_the_file_for_it(ctx, db, media):  # noqa: F811
+def test_worker_reports_a_bad_batch_stream_without_rereading_the_file_for_it(ctx, db, media):
     results = {1: FIELDS, 2: job.analyze.LoudnessError("ffmpeg omitted the loudnorm report for stream 2")}
 
     with (
@@ -1069,7 +1070,7 @@ def test_worker_reports_a_bad_batch_stream_without_rereading_the_file_for_it(ctx
         job.PublishError("Plex database is no longer open", state=job.Capability.UNREACHABLE),
     ],
 )
-def test_worker_stops_after_a_retryable_write_error_without_analysing_the_next_group(ctx, db, media, error):  # noqa: F811
+def test_worker_stops_after_a_retryable_write_error_without_analysing_the_next_group(ctx, db, media, error):
     for stream_id, index in ((13, 3), (14, 5)):
         _add_audio_stream(db, stream_id, index)
 
@@ -1087,7 +1088,7 @@ def test_worker_stops_after_a_retryable_write_error_without_analysing_the_next_g
     assert not job.read_streams(db, [FILE], deadline=1e12)[0][0].item_marked
 
 
-def test_a_remote_worker_measures_on_its_node_and_writes_here(ctx, db, media, monkeypatch):  # noqa: F811
+def test_a_remote_worker_measures_on_its_node_and_writes_here(ctx, db, media, monkeypatch):
     from media_preview_generator.nodes import protocol, remote_ops
     from media_preview_generator.nodes.executor import Placement, placed_on
 
@@ -1119,7 +1120,7 @@ def test_a_remote_worker_measures_on_its_node_and_writes_here(ctx, db, media, mo
     assert all(json.loads(v)["ln:loudness"] == FIELDS["ln:loudness"] for v in _streams(db).values())
 
 
-def test_a_streams_own_error_in_a_node_batch_is_kept_as_locally(ctx, db, media, monkeypatch):  # noqa: F811
+def test_a_streams_own_error_in_a_node_batch_is_kept_as_locally(ctx, db, media, monkeypatch):
     from media_preview_generator.nodes import remote_ops
     from media_preview_generator.nodes.executor import Placement, placed_on
 
@@ -1139,7 +1140,7 @@ def test_a_streams_own_error_in_a_node_batch_is_kept_as_locally(ctx, db, media, 
     assert outcome.outcome_key == job.FAILED and "stream 2 (aac): x" in outcome.message
 
 
-def test_a_failed_node_batch_is_retried_one_track_at_a_time_on_the_node(ctx, db, media, monkeypatch):  # noqa: F811
+def test_a_failed_node_batch_is_retried_one_track_at_a_time_on_the_node(ctx, db, media, monkeypatch):
     from media_preview_generator.nodes import remote_ops
     from media_preview_generator.nodes.executor import NodeTaskError, Placement, placed_on
 
@@ -1162,7 +1163,7 @@ def test_a_failed_node_batch_is_retried_one_track_at_a_time_on_the_node(ctx, db,
     assert outcome.outcome_key == job.WRITTEN
 
 
-def test_a_node_drop_leaves_the_file_unwritten_for_the_worker_to_give_back(ctx, db, media, monkeypatch):  # noqa: F811
+def test_a_node_drop_leaves_the_file_unwritten_for_the_worker_to_give_back(ctx, db, media, monkeypatch):
     from media_preview_generator.nodes import remote_ops
     from media_preview_generator.nodes.executor import NodeUnavailableError, Placement, placed_on
 
@@ -1192,7 +1193,7 @@ def _loudness_failures(store):
     return {path for feature, path in store.failures() if feature == Feature.LOUDNESS}
 
 
-def test_a_track_ffmpeg_cant_read_records_the_file_for_library_health(ctx, db, media, health_store):  # noqa: F811
+def test_a_track_ffmpeg_cant_read_records_the_file_for_library_health(ctx, db, media, health_store):
     failure = job.analyze.LoudnessUnmeasurable("Conversion failed!")
     with _batch_fails(), patch.object(job.analyze, "run", side_effect=failure):
         outcome = job.process_item(_item(media), ctx=ctx)
@@ -1213,7 +1214,7 @@ def test_a_streams_own_error_in_a_batch_records_the_file_for_library_health(ctx,
 @pytest.mark.parametrize(
     "error", [job.analyze.LoudnessCancelled, job.analyze.LoudnessTimeout, job.analyze.LoudnessError]
 )
-def test_a_failure_that_isnt_the_files_is_not_recorded(ctx, db, media, health_store, error):  # noqa: F811
+def test_a_failure_that_isnt_the_files_is_not_recorded(ctx, db, media, health_store, error):
     with _batch_fails(), patch.object(job.analyze, "run", side_effect=error("stopped")):
         outcome = job.process_item(_item(media), ctx=ctx)
 
@@ -1221,7 +1222,7 @@ def test_a_failure_that_isnt_the_files_is_not_recorded(ctx, db, media, health_st
     assert _loudness_failures(health_store) == set()
 
 
-def test_a_track_failure_with_a_busy_write_is_not_recorded(ctx, db, media, monkeypatch, health_store):  # noqa: F811
+def test_a_track_failure_with_a_busy_write_is_not_recorded(ctx, db, media, monkeypatch, health_store):
     def run(ffmpeg, path, index, **kwargs):
         if index == 1:
             raise job.analyze.LoudnessUnmeasurable("corrupt first track")
@@ -1235,7 +1236,7 @@ def test_a_track_failure_with_a_busy_write_is_not_recorded(ctx, db, media, monke
     assert _loudness_failures(health_store) == set()
 
 
-def test_a_file_measured_later_clears_its_record(ctx, db, media, health_store):  # noqa: F811
+def test_a_file_measured_later_clears_its_record(ctx, db, media, health_store):
     with _batch_gives(return_value={1: job.analyze.LoudnessUnmeasurable("Conversion failed!"), 2: FIELDS}):
         job.process_item(_item(media), ctx=ctx)
     assert _loudness_failures(health_store) == {media}

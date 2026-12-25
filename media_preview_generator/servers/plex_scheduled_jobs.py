@@ -213,8 +213,8 @@ def held_jobs(settings: PlexJobSettings, library_id: str | None) -> list[PlexJob
 def window_open(settings: PlexJobSettings, now: datetime) -> bool:
     """Whether Plex's maintenance window is open at ``now``.
 
-    Plex's hours are compared with this app's clock (``now``); Docker installs share TZ with the Plex host in practice. Equal or unknown
-    hours count as open so a request is never stranded.
+    Plex's hours are compared with this app's clock (``now``); Docker installs share TZ with the Plex host in practice.
+    Equal or unknown hours count as open so a request is never stranded.
     """
     start, end = settings.window_start, settings.window_end
     if start is None or end is None or start == end:

@@ -40,7 +40,7 @@ from tests.dispatcher_helpers import (
     run_dispatch,
 )
 from tests.helpers import worker_groups as shapes
-from tests.nodes.test_registry import Harness
+from tests.nodes.registry_harness import Harness
 
 
 def _outcome(row) -> str:

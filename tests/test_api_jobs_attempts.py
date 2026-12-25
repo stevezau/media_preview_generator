@@ -449,7 +449,8 @@ class TestRetryNowEndpoint:
         )
 
     def test_stops_the_head_countdown_at_once(self, client):
-        """The queue shows the chain head, so its countdown must clear on the click, not when the child's wait loop next polls."""
+        """The queue shows the chain head, so its countdown must clear on the click, not when the child's wait loop next
+        polls."""
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()

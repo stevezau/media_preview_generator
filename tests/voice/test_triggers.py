@@ -16,7 +16,7 @@ from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.voice import job as voice_job
 from media_preview_generator.web import jobs
-from tests.test_scheduler import scheduler_manager, start_scheduler_manager  # noqa: F401, F811 - fixtures
+from tests.test_scheduler import scheduler_manager, start_scheduler_manager  # noqa: F401 - fixtures
 
 A = "/media/movies/a.mkv"
 B = "/media/movies/b.mkv"

@@ -26,7 +26,7 @@ from scripts.generate_llms_full import (
     site_root,
 )
 
-pytestmark = [pytest.mark.tooling, pytest.mark.timeout(900)]
+pytestmark = [pytest.mark.tooling, pytest.mark.docs, pytest.mark.timeout(900)]
 
 COMMITTED = DOCS_DIR / OUTPUT_NAME
 ROOT = site_root(load_config(DOCS_DIR))

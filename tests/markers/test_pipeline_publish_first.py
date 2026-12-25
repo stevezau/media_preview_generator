@@ -14,9 +14,8 @@ from media_preview_generator.markers.publishers.base import Capability, Capabili
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import ready_publisher, ready_publisher_for
-from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _registry, _run
+from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _registry, _run, settings
 from tests.markers.store_seeds import lock_marker
-from tests.markers.test_pipeline_credits_text import settings
 
 T = MarkerType
 DECIDED_START_MS = 1_289_000

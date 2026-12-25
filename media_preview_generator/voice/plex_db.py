@@ -259,7 +259,7 @@ def _refusal(what: str) -> PublishError:
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}  # noqa: S608 - fixed table names
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}  # fixed table names
 
 
 def check_schema(conn: sqlite3.Connection) -> None:
@@ -315,7 +315,7 @@ def mark_of(extra_data: str | None) -> str | None:
 
 
 def _parts(conn: sqlite3.Connection, where: str, params: Sequence[object]) -> list[VoicePart]:
-    rows = conn.execute(f"{_PART_SELECT}WHERE {where} AND {_LIVE} ORDER BY mp.id", params).fetchall()  # noqa: S608
+    rows = conn.execute(f"{_PART_SELECT}WHERE {where} AND {_LIVE} ORDER BY mp.id", params).fetchall()
     if not rows:
         return []
     language = conn.execute("SELECT default_audio_language FROM accounts WHERE id = ?", (OWNER_ACCOUNT,)).fetchone()
@@ -461,7 +461,7 @@ def _check_blob(blob: bytes, expected: VoicePart) -> None:
 
 def _blob_row(conn: sqlite3.Connection, part_id: int) -> tuple | None:
     return conn.execute(
-        f"SELECT {_BLOB_COLUMNS} FROM blobs WHERE linked_type = ? AND linked_id = ? AND blob_type = ?",  # noqa: S608
+        f"SELECT {_BLOB_COLUMNS} FROM blobs WHERE linked_type = ? AND linked_id = ? AND blob_type = ?",
         (voice_blob.LINKED_TYPE, part_id, voice_blob.BLOB_TYPE),
     ).fetchone()
 
@@ -508,7 +508,7 @@ def _restore_blob(
             if now is not None and now[1] == ours:
                 blobs.execute("DELETE FROM blobs WHERE id = ?", (now[0],))
                 if previous is not None:
-                    blobs.execute(f"INSERT INTO blobs ({_BLOB_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)", previous)  # noqa: S608
+                    blobs.execute(f"INSERT INTO blobs ({_BLOB_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)", previous)
             blobs.execute("COMMIT")
         except BaseException:
             if blobs.in_transaction:

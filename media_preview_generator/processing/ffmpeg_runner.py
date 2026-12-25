@@ -299,7 +299,8 @@ class _ManagedFfmpeg:
                 raise CancellationError(f"Processing cancelled for {self._video_file}")
 
             # Hard-pause via SIGSTOP/SIGCONT: freezes the FFmpeg process in place without losing work, so Pause all
-            # halts in-flight FFmpeg at once. No stall is looked for while paused, and the stall clock restarts on resume.
+            # halts in-flight FFmpeg at once. No stall is looked for while paused, and the stall clock restarts on
+            # resume.
             if self._pause_check and self._pause_check():
                 if not self._paused:
                     try:

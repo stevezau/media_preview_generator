@@ -26,8 +26,8 @@ or an error is logged live too, with the reason.
 Lines the checking thread finds are held until the file is read, picked up by a worker, fails or has something to
 report, and are written then, in order; a file that ends with nothing new to send drops them and logs only its "done"
 line, at DEBUG, like an unchanged preview. In a file that logs, a stored answer this job didn't ask for again shows
-"saved <date>" (``_saved_note``), and a source not read or not asked says why. Every job starts with ``start_line`` and ends with a totals line
-(``totals_line``), after every file's lines and summary line.
+"saved <date>" (``_saved_note``), and a source not read or not asked says why. Every job starts with ``start_line`` and
+ends with a totals line (``totals_line``), after every file's lines and summary line.
 """
 
 from __future__ import annotations
@@ -510,7 +510,8 @@ def done_line(seconds: float | None, *, failed: bool = False, nothing_sent: bool
 
 
 def source_names(sources: Iterable[str], chapter: str = "") -> list[str]:
-    """What a decision's sources are called (``Marker.decided_by``), each once; ``chapter`` names the one that decided."""
+    """What a decision's sources are called (``Marker.decided_by``), each once; ``chapter`` names the one that
+    decided."""
     names = []
     for source in sources:
         if source == CARRIED_OVER:

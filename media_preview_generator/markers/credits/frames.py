@@ -824,7 +824,8 @@ def run_decode(
     try:
         stderr_file = tempfile.TemporaryFile(dir=scratch_dir())
     except OSError as exc:
-        # The scratch folder, or too many open files: this machine's trouble, so it isn't recorded as the file's failure.
+        # The scratch folder, or too many open files: this machine's trouble, so it isn't recorded as the file's
+        # failure.
         raise ReadStalledError(f"couldn't make a temporary file to decode {name}: {exc}") from exc
     with stderr_file:
         try:

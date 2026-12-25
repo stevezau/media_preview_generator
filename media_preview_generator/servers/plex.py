@@ -1784,7 +1784,8 @@ class PlexServer(MediaServer):
         found_exactly = False
         same_tail: list[tuple[str, str]] = []
         unread: ItemLookupError | None = None
-        # Photo libraries last, as in ``ownership._library_matches``: a file also in a movie library is that movie first.
+        # Photo libraries last, as in ``ownership._library_matches``: a file also in a movie library is that movie
+        # first.
         for section in sorted(sections, key=lambda s: getattr(s, "METADATA_TYPE", "") == PHOTO_LIBRARY_KIND):
             if not _is_selected(section):
                 continue
@@ -2448,7 +2449,8 @@ class PlexServer(MediaServer):
         return self._set_pref_never(PLEX_LOUDNESS_PREF, "loudness analysis")
 
     def set_voice_activity_never(self) -> str | None:
-        """Set Plex's server-wide voice activity detection to Never (``PUT /:/prefs``); None on success, else why not."""
+        """Set Plex's server-wide voice activity detection to Never (``PUT /:/prefs``); None on success, else why
+        not."""
         from .voice_readiness import PLEX_VOICE_PREF
 
         return self._set_pref_never(PLEX_VOICE_PREF, "voice activity detection")

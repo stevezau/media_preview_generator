@@ -84,7 +84,8 @@ def hold(server_id: str, canonical_path: str, *, item_id: str | None, library_id
 
 
 def release(server_id: str, canonical_path: str) -> bool:
-    """Forget a held request, if there is one. False when the list can't be written, so the request may still be in it."""
+    """Forget a held request, if there is one. False when the list can't be written, so the request may still be in
+    it."""
     try:
         with _lock, _connect() as conn:
             conn.execute("DELETE FROM held WHERE server_id = ? AND canonical_path = ?", (server_id, canonical_path))

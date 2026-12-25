@@ -481,7 +481,8 @@ def _forget_dispatch(source: str, server_id: str | None, canonical_path: str, fi
 
 
 def _was_recently_dispatched(source: str, server_id: str | None, canonical_path: str, file_id: str = "") -> bool:
-    """Whether ``_check_and_record_dedup`` saw this ``(source, server_id, path, file_id)`` within the TTL, without recording it.
+    """Whether ``_check_and_record_dedup`` saw this ``(source, server_id, path, file_id)`` within the TTL, without
+    recording it.
 
     Caller must hold ``_pending_lock``.
     """

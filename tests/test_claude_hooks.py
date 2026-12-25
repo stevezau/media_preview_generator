@@ -814,6 +814,7 @@ def test_settings_has_no_edit_guard_or_implementer_switch():
     assert not (HOOKS / "main_edit_guard.py").exists()
 
 
+@pytest.mark.docs
 def test_no_file_still_mentions_the_removed_guard():
     names = (
         "main_edit_guard",

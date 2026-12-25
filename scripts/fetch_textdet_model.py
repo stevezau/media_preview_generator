@@ -20,7 +20,7 @@ from pathlib import Path
 
 # The macOS installer runs this with `python -I`, which leaves the script's own folder off sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from model_fetch import download, kept, write_atomic  # noqa: E402
+from model_fetch import download, kept, write_atomic
 
 WHEEL_URL = (
     "https://files.pythonhosted.org/packages/ba/12/1e5497183bdbe782dbb91bad1d0d2297dba4d2831b2652657f7517bfc6df/"

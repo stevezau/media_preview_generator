@@ -19,7 +19,8 @@ SYNTH_E01_EXTENDED = (
 
 
 class TestUserIdScrub:
-    """The recording user's id is recorded as FAKE_USER_ID; any other id is left as sent, so it can't match on replay."""
+    """The recording user's id is recorded as FAKE_USER_ID; any other id is left as sent, so it can't match on
+    replay."""
 
     USER_ID = "0123456789abcdef0123456789abcdef"
 
@@ -180,7 +181,8 @@ class TestItemsWithoutPathScrub:
 
 
 class TestIdLookupScrub:
-    """The recording scrub keeps an ``/Items?Ids=`` answer's items as ``Id`` and ``Type`` only (no path to vouch for)."""
+    """The recording scrub keeps an ``/Items?Ids=`` answer's items as ``Id`` and ``Type`` only (no path to vouch
+    for)."""
 
     ITEM = {"Id": "3d92", "Type": "Episode", "Name": "Real Show", "SeriesName": "Real Show", "ImageTags": {"P": "1"}}
 

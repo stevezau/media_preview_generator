@@ -567,7 +567,8 @@ class TestDetectHwaccelRuntimeError:
         ids=["enqueue-kernel", "cl-image", "opencl-error", "upper-case"],
     )
     def test_detect_opencl_filter_errors(self, line):
-        """Intel and AMD tone-map Dolby Vision in OpenCL: its kernel and image errors are GPU errors (often exit 251)."""
+        """Intel and AMD tone-map Dolby Vision in OpenCL: its kernel and image errors are GPU errors (often exit
+        251)."""
         assert _detect_hwaccel_runtime_error([line]) is True
 
     def test_no_match_on_opencl_debug_chatter(self):
@@ -1327,7 +1328,8 @@ class TestProactiveDVSkip:
         says,
         doesnt_say,
     ):
-        """On a node the file's own line is the only place the fix is said; it mustn't ask for a setting already made."""
+        """On a node the file's own line is the only place the fix is said; it mustn't ask for a setting already
+        made."""
         from loguru import logger
 
         if caps is None:

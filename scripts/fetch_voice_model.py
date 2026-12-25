@@ -17,7 +17,7 @@ from pathlib import Path
 
 # The macOS installer runs this with `python -I`, which leaves the script's own folder off sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from model_fetch import download, kept, write_atomic  # noqa: E402
+from model_fetch import download, kept, write_atomic
 
 MODEL_URL = "https://github.com/snakers4/silero-vad/raw/v4.0/files/silero_vad.onnx"
 # Upstream calls it silero_vad.onnx; the app's default path names the version.

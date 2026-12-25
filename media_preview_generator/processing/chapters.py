@@ -322,7 +322,8 @@ def prepare_chapters(
         trust_server_hash: Bulk scans only. Use Plex's hash for the part at this exact path
             when its byte size matches, instead of reading the file (the same rule as BIF paths), and take Plex's
             empty chapter list as "no chapters" without probing the file.
-        regenerate: Ignore a stored "unsupported source" or "failed before" stamp so an explicit regeneration retries the file.
+        regenerate: Ignore a stored "unsupported source" or "failed before" stamp so an explicit regeneration retries
+            the file.
         source_fingerprint: The caller's own stat of this file, when it just took one; saves a second stat.
         reuse_recent_checks: Covers only the read-side checks (a recent Plex identity and database check are reused);
             writes (``register_chapters`` / ``LocalChapters.register``) always prove identity again.

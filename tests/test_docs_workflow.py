@@ -11,36 +11,18 @@ losing a version.
 from __future__ import annotations
 
 import re
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
-pytestmark = pytest.mark.tooling
+pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
-# The docs tests docs-check.yml exists to run.
-DOCS_TEST_FILES = [
-    "tests/test_brand_assets.py",
-    "tests/test_docs_images.py",
-    "tests/test_docs_links.py",
-    "tests/test_docs_site.py",
-    "tests/test_docs_workflow.py",
-    "tests/test_llms_full.py",
-    "tests/test_readmes.py",
-    "tests/test_site_claims.py",
-    "tests/test_site_urls.py",
-    "tests/test_thumbnail_quality_copy.py",
-]
-# The -m of docs-check.yml: the default selection plus the tooling tests.
-DOCS_SELECTION = "not gpu and not e2e and not integration"
-COLLECT_ONLY = [
-    sys.executable, "-m", "pytest", "--collect-only", "-q", "--no-cov", "-n", "0", "-p", "no:cacheprovider",
-    "-m", DOCS_SELECTION,
-]  # fmt: skip
+# A test file that opens a path under this repo's docs/ or builds the site. A `docs` folder a test makes in a
+# temporary repo is neither.
+READS_DOCS = re.compile(r'(\b(REPO|REPO_ROOT|ROOT)|parents\[\d\]) */ *"docs["/]|\b(DOCS_DIR|build_site|run_bundle)\b')
 MANIFEST_STEP = "Build Jellyfin plugin manifest from releases"
 
 
@@ -181,8 +163,7 @@ class TestDocsOnlyChangesAreTested:
         workflow = _load("docs-check.yml")
         step = workflow["jobs"]["docs-tests"]["steps"][-1]
         assert step["env"]["MPG_REQUIRE_DOCS_BUILD"] == "1"
-        assert "docs or llms" in step["run"]
-        assert f'-m "{DOCS_SELECTION}"' in step["run"]
+        assert step["run"] == "pytest --no-cov -n 0 -m docs"
 
     def test_ci_runs_every_tooling_test_on_every_pull_request(self) -> None:
         # The unit shards skip tooling tests (pyproject's -m), and docs-check.yml only watches docs paths, so the
@@ -213,24 +194,13 @@ class TestDocsOnlyChangesAreTested:
             if durations:
                 assert f"--durations-path={durations}" in run
 
-    @pytest.mark.timeout(180)
-    def test_docs_check_selects_every_docs_test(self) -> None:
-        # The step picks tests with -k; a name the expression misses is silently never run on a
-        # docs-only change, because ci.yml skips those.
-        run = _load("docs-check.yml")["jobs"]["docs-tests"]["steps"][-1]["run"]
-        expression = re.search(r'-k "([^"]+)"', run).group(1)
-
-        def collected(*extra: str) -> set[str]:
-            result = subprocess.run(
-                [*COLLECT_ONLY, *extra, *DOCS_TEST_FILES],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                timeout=170,
-            )
-            assert result.returncode == 0, result.stdout + result.stderr
-            return {line for line in result.stdout.splitlines() if "::" in line}
-
-        everything = collected()
-        assert len(everything) > 100
-        assert sorted(everything - collected("-k", expression)) == []
+    def test_every_test_file_that_reads_the_docs_is_marked_docs(self) -> None:
+        # docs-check.yml runs only `-m docs`; an unmarked docs test is silently never run on a docs-only change.
+        readers = [
+            path
+            for path in sorted((REPO_ROOT / "tests").rglob("test_*.py"))
+            if not {"e2e", "integration"} & set(path.relative_to(REPO_ROOT / "tests").parts)
+            and READS_DOCS.search(path.read_text(encoding="utf-8"))
+        ]
+        assert REPO_ROOT / "tests" / "test_docs_site.py" in readers
+        assert [str(p.relative_to(REPO_ROOT)) for p in readers if "pytest.mark.docs" not in p.read_text("utf-8")] == []

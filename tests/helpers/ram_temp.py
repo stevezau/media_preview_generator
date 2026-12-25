@@ -35,7 +35,8 @@ def ram_temp_root(
 
 
 def _logind_empties_it_at_logout(linger: Path) -> bool:
-    """Whether logind deletes this user's ``/dev/shm`` files when their last login ends (``RemoveIPC=yes``, its default).
+    """Whether logind deletes this user's ``/dev/shm`` files when their last login ends (``RemoveIPC=yes``, its
+    default).
 
     A run started by an agent, tmux or a service outlives that login and loses its temp folders while it uses them. On
     a machine with ``RemoveIPC=no``, set ``PYTEST_DEBUG_TEMPROOT=/dev/shm``: logind.conf isn't read here.

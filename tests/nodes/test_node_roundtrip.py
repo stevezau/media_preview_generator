@@ -495,7 +495,7 @@ class TestAPlexDatabaseNodeSwappedAtItsAddress:
     def swapped(self, tmp_path, monkeypatch, clean_node_env):
         from media_preview_generator.markers.publishers import plex_db
         from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
-        from tests.markers.test_plex_db_publisher import _make_db
+        from tests.markers.plex_db_fixture import _make_db
 
         # Stands in for Plex holding each database open (the role's lock proof).
         monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
@@ -535,8 +535,7 @@ class TestAPlexDatabaseNodeSwappedAtItsAddress:
         )
         from media_preview_generator.markers.settings import load_server
         from media_preview_generator.nodes.registry import get_registry
-
-        from .test_plex_db_role import INTRO, _served, _write_body
+        from tests.nodes.plex_db_harness import INTRO, _served, _write_body
 
         answering, machines = swapped
         settings = load_server(

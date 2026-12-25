@@ -1,5 +1,5 @@
-"""The shared audio job runner: runs one job of an audio kind (``kind.AudioJobKind``) through the dispatcher, worker pool,
-job gate, pause and cancel, and keeps its retry chain."""
+"""The shared audio job runner: runs one job of an audio kind (``kind.AudioJobKind``) through the dispatcher, worker
+pool, job gate, pause and cancel, and keeps its retry chain."""
 
 from __future__ import annotations
 
@@ -874,7 +874,8 @@ def _finish_chain(
 
 
 def _servers_waited_on(rows: list[dict] | None, spec: AudioJobKind) -> list[str]:
-    """The names of the servers that still need another try at a file, from its per-server rows (``kind.server_row``)."""
+    """The names of the servers that still need another try at a file, from its per-server rows
+    (``kind.server_row``)."""
     return [
         str(row.get("server_name") or "Plex")
         for row in rows or []

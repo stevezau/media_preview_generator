@@ -41,24 +41,36 @@ from media_preview_generator.markers.publishers.plex_db import (
 )
 from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.nodes.server import winplatform
-from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.helpers.skips import not_root
-from tests.nodes.recording import recording
+from tests.markers.plex_db_fixture import (
+    CREDITS_FINAL_ROW_EXTRA,
+    CREDITS_ROW_EXTRA,
+    DUR,
+    FIX,
+    INTRO_ROW_EXTRA,
+    NATIVE_CREDITS,
+    NATIVE_INTROS,
+    ON_WINDOWS,
+    PLEX_VERSION,
+    _add_item,
+    _exec,
+    _insert_taggings,
+    _make_db,
+    _part_markers,
+    _publisher,
+    _rows,
+    _served,
+    _set_part_extra,
+    _write_one,
+    _writes,
+    linux_mount_table,
+    windows_only,
+)
 
 T = MarkerType
-FIX = Path(__file__).resolve().parents[1] / "fixtures" / "markers"
-DUR = 1_320_000
 INTRO = Marker(T.INTRO, 11_000, 37_000, ("chapters",))
 CREDITS_FINAL = Marker(T.CREDITS, 1_299_000, DUR, ("chapters",))
 CREDITS_NONFINAL = Marker(T.CREDITS, 1_200_000, 1_250_000, ("theintrodb", "skipdb"))
-NATIVE_INTROS = (
-    '{"MediaPartMarkersArray":{"attributeName":"intros","version":5,'
-    '"MediaPartMarker":[{"startTimeOffset":990,"endTimeOffset":29306}]}}'
-)
-NATIVE_CREDITS = (
-    '{"MediaPartMarkersArray":{"attributeName":"credits","version":4,'
-    '"MediaPartMarker":[{"startTimeOffset":1154521,"endTimeOffset":1188521}]}}'
-)
 
 
 def _plex_json(d: dict) -> str:
@@ -78,19 +90,8 @@ CREDITS_FINAL_PAYLOAD = (
     '{"MediaPartMarkersArray":{"attributeName":"credits","version":4,'
     '"MediaPartMarker":[{"startTimeOffset":1297000,"endTimeOffset":1320000,"final":true}]}}'
 )
-INTRO_ROW_EXTRA = '{"pv:version":"5","url":"pv%3Aversion=5"}'
-CREDITS_ROW_EXTRA = '{"pv:version":"4","url":"pv%3Aversion=4"}'
-CREDITS_FINAL_ROW_EXTRA = '{"pv:final":"1","pv:version":"4","url":"pv%3Afinal=1&pv%3Aversion=4"}'
-PLEX_VERSION = "1.43.4.10903-e5521bd8c"
-ON_WINDOWS = sys.platform == "win32"
 # What a test's database folder reports as its filesystem: the fake mount table's root, or the Windows volume's own.
 LOCAL_FS = "ntfs" if ON_WINDOWS else "ext4"
-# These tests write a Linux mount table (/proc/self/mountinfo) to stand for the disk the database is on. Windows has
-# none: there the drive type decides, and TestWindowsDrives refuses the same setups through it.
-linux_mount_table = pytest.mark.skipif(
-    ON_WINDOWS, reason="simulates a Linux mount table; Windows decides by drive type (TestWindowsDrives)"
-)
-windows_only = pytest.mark.skipif(not ON_WINDOWS, reason="Windows drive types and locks")
 
 
 @pytest.fixture(autouse=True)
@@ -101,10 +102,6 @@ def short_wait_slice(monkeypatch):
 
 # TestLockDomain overrides plex_holds_the_database and uses the real probe.
 pytestmark = pytest.mark.usefixtures("plex_holds_the_database")
-
-
-def _writes(log: list[str]) -> list[str]:
-    return [sql for sql in log if sql.split(None, 1)[0].upper() in {"INSERT", "UPDATE", "DELETE", "REPLACE"}]
 
 
 @contextlib.contextmanager
@@ -132,119 +129,6 @@ def _committed_once_the_publisher_asks_for_the_lock(locker: sqlite3.Connection):
         finally:
             asked.set()  # a publisher that never asked: the other program's write still lands
             committer.join(timeout=30)
-
-
-def _make_db(
-    folder: Path,
-    *,
-    tag_row: str | None = "''",
-    parts=(("/data/tv/S01E01.mkv", None),),
-    metadata_item_id=7,
-    journal_mode: str = "wal",
-):
-    db = Path(plex_db_path(str(folder)))
-    db.parent.mkdir(parents=True)
-    conn = sqlite3.connect(db)
-    conn.execute(f"PRAGMA journal_mode={journal_mode}")
-    # The schema is 48 CREATE TABLE/INDEX statements; each fsyncs its own autocommit
-    # transaction by default. synchronous=OFF plus one BEGIN...COMMIT around the load
-    # collapses that to a single fsync. Test DBs are throwaway, so durability doesn't
-    # matter here -- this only touches how the fixture loads the schema, not the
-    # journal mode or sync setting the publisher tests under it are exercising.
-    conn.execute("PRAGMA synchronous=OFF")
-    conn.executescript("BEGIN;\n" + (FIX / "plex_schema_1_43.sql").read_text() + "\nCOMMIT;")
-    conn.execute("INSERT INTO metadata_items (id, metadata_type, title) VALUES (?, 4, 'Ep')", (metadata_item_id,))
-    if tag_row is not None:
-        conn.execute("INSERT INTO tags (id, tag, tag_type) VALUES (562, NULL, 12)")
-        if tag_row == "''":
-            conn.execute("INSERT INTO tags (id, tag, tag_type) VALUES (563, '', 12)")
-    for n, (file, extra) in enumerate(parts, start=1):
-        conn.execute("INSERT INTO media_items (id, metadata_item_id) VALUES (?, ?)", (n, metadata_item_id))
-        conn.execute(
-            "INSERT INTO media_parts (id, media_item_id, file, extra_data) VALUES (?, ?, ?, ?)", (n, n, file, extra)
-        )
-    conn.commit()
-    conn.close()
-    return db
-
-
-def _mountinfo(tmp_path, fs="ext4", extra_lines=""):
-    p = tmp_path / "mountinfo"
-    p.write_text(f"22 1 259:2 / / rw - {fs} /dev/root rw\n{extra_lines}")
-    return str(p)
-
-
-def _as_spans(decided):
-    """A sibling's decided markers as the store holds them: a tuple of spans per type (a lone marker is one span)."""
-    if decided is None:
-        return None
-    return {mtype: m if isinstance(m, tuple) else (m,) for mtype, m in decided.items()}
-
-
-def _publisher(
-    tmp_path,
-    folder,
-    *,
-    enabled=True,
-    confirmed="2026-09-13T00:00:00+00:00",
-    fs="ext4",
-    plex_pass=True,
-    sibling_markers=None,
-    mappings=None,
-    mountinfo_lines="",
-    mountinfo_path=None,
-    settings_provider=None,
-    redetect="restore",
-):
-    server = MagicMock()
-    server.get_server_status.return_value = (
-        None if plex_pass is None else {"plex_pass": plex_pass, "version": PLEX_VERSION}
-    )
-    server.get_marker_detection_prefs.return_value = {"intro": "never", "credits": "never"}
-    cfg = ServerConfig(
-        id="plex-1",
-        type=ServerType.PLEX,
-        name="Plex",
-        enabled=True,
-        url="http://p",
-        auth={},
-        output={"plex_config_folder": str(folder)},
-        path_mappings=mappings or [],
-    )
-    settings = ServerMarkersSettings(enabled, None, confirmed, redetect)
-    publisher = PlexMarkerPublisher(
-        server,
-        cfg,
-        settings,
-        sibling_markers=None if sibling_markers is None else (lambda path: _as_spans(sibling_markers(path))),
-        settings_provider=settings_provider,
-        mountinfo_path=mountinfo_path or _mountinfo(tmp_path, fs, mountinfo_lines),
-    )
-    return recording(publisher)
-
-
-def _rows(db, sql, *params):
-    conn = sqlite3.connect(db)
-    try:
-        return conn.execute(sql, params).fetchall()
-    finally:
-        conn.close()
-
-
-def _served(db, item=7):
-    """What Plex serves for the item: its intro/credits rows on the marker tag, in served times (start order)."""
-    rows = _rows(
-        db,
-        "SELECT text, time_offset, end_time_offset, t.extra_data FROM taggings t JOIN tags g ON g.id = t.tag_id "
-        "WHERE t.metadata_item_id=? AND g.tag_type=12 AND g.tag='' AND t.text IN ('intro','credits') "
-        "ORDER BY t.time_offset",
-        item,
-    )
-    out = []
-    for text, start, end, extra in rows:
-        mtype = MarkerType.INTRO if text == "intro" else MarkerType.CREDITS
-        out.append((mtype, *plex_db._served_times(mtype, int(start), int(end), plex_db._row_is_final(extra))))
-    return out
 
 
 class TestExtraDataEncoding:
@@ -341,7 +225,8 @@ CREDITS_NONFINAL_PAYLOAD = (
 
 
 class TestUrlFormExtraData:
-    """Plex's older URL-encoded extra_data (``k=v&...``, sorted keys, no ``url`` field) is read and written back as is."""
+    """Plex's older URL-encoded extra_data (``k=v&...``, sorted keys, no ``url`` field) is read and written back as
+    is."""
 
     def test_rebuilding_plex_s_url_form_is_byte_identical(self):
         fields, url_form = plex_db.decode_extra_data(URL_FORM_PART)
@@ -789,48 +674,8 @@ class TestCapability:
         assert report.state is Capability.UNSUPPORTED_SCHEMA and "version 6" in report.message
 
 
-def _insert_taggings(db, *rows):
-    """Insert (metadata_item_id, tag_id, index, text, start, end, extra_data) rows; returns their ids."""
-    return [
-        _exec(
-            db,
-            "INSERT INTO taggings (metadata_item_id, tag_id, [index], text, time_offset, end_time_offset, thumb_url, "
-            "created_at, extra_data) VALUES (?, ?, ?, ?, ?, ?, '', 1, ?)",
-            *row,
-        )
-        for row in rows
-    ]
-
-
-def _part_markers(db, part_id, key):
-    value = json.loads(_rows(db, "SELECT extra_data FROM media_parts WHERE id=?", part_id)[0][0]).get(key)
-    return value if not value else json.loads(value)["MediaPartMarkersArray"]["MediaPartMarker"]
-
-
 def _part_payload_for(marker):
     return json.loads(merge_part_extra_data(None, [marker], {marker.type}, DUR))[plex_db._PART_KEY[marker.type]]
-
-
-def _set_part_extra(db, part_id, extra):
-    _exec(db, "UPDATE media_parts SET extra_data=? WHERE id=?", extra, part_id)
-
-
-def _exec(db, sql, *params):
-    conn = sqlite3.connect(db)
-    try:
-        cur = conn.execute(sql, params)
-        conn.commit()
-        return cur.lastrowid
-    finally:
-        conn.close()
-
-
-def _write_one(
-    pub, markers, *, previous=(), duration_ms=DUR, path="/data/tv/S01E01.mkv", item_id="7", own_previous=None
-):
-    prior = None if previous is None else list(previous)
-    kwargs = {} if own_previous is None else {"own_previous": list(own_previous)}
-    return pub.write(item_id, list(markers), previous=prior, duration_ms=duration_ms, canonical_path=path, **kwargs)
 
 
 class TestCreditsTimes:
@@ -1616,7 +1461,8 @@ class TestKeepPlexs:
     @pytest.mark.parametrize(
         ("redetect", "native", "own_previous", "ours", "kept", "served_intro"),
         [
-            # Nothing of ours recorded: Plex's intro is kept (it may be Plex's own, or ours before markers.db was reset).
+            # Nothing of ours recorded: Plex's intro is kept (it may be Plex's own, or ours before markers.db was
+            # reset).
             ("keep_plex", (990, 29_306), None, [], {T.INTRO}, (990, 29_306)),
             ("restore", (990, 29_306), None, [INTRO], frozenset(), (11_000, 37_000)),
             # Rows that already show the decision are ours.
@@ -1829,9 +1675,10 @@ class TestKeepPlexs:
 
 
 class TestNotMadeForThisFile:
-    """Plex's markers belong to the metadata item, so they outlive a file replacement (markers detected against the old Blu-ray files stay after Sonarr replaces them). A type's
-    rows are stale when BOTH hold: no live part carries Plex's own detection record of them (``pv:intros`` /
-    ``pv:credits`` holding those times), and every row was created before every live part was last updated (the
+    """Plex's markers belong to the metadata item, so they outlive a file replacement (markers detected against the old
+    Blu-ray files stay after Sonarr replaces them). A type's rows are stale when BOTH hold: no live part carries Plex's
+    own detection record of them (``pv:intros`` / ``pv:credits`` holding those times), and every row was created before
+    every live part was last updated (the
     file's mtime)."""
 
     BONES_DUR = 2_498_304
@@ -2113,7 +1960,8 @@ class TestOptimizedVersions:
 
 
 class TestVersionFiles:
-    """The item's versions a write records (``PublishResult.item_files``) and the read-back compares with Plex's parts now."""
+    """The item's versions a write records (``PublishResult.item_files``) and the read-back compares with Plex's parts
+    now."""
 
     A = "/data/tv/S01E01 - 1080p.mkv"
     B = "/data/tv/S01E01 - 2160p.mkv"
@@ -3728,22 +3576,6 @@ OTHER_INTRO = Marker(T.INTRO, 50_000, 80_000, ("chapters",))
 NATIVE_INTRO_ROW = (T.INTRO, 990, 29_306)
 
 
-def _add_item(db, key, files, *, section=1, metadata_type=4):
-    """Another item of the library: one media item and part per file (Plex's own copy of each part)."""
-    _exec(
-        db,
-        "INSERT INTO metadata_items (id, metadata_type, title, library_section_id) VALUES (?, ?, 'Ep', ?)",
-        key,
-        metadata_type,
-        section,
-    )
-    part_ids = []
-    for file in files:
-        media = _exec(db, "INSERT INTO media_items (metadata_item_id) VALUES (?)", key)
-        part_ids.append(_exec(db, "INSERT INTO media_parts (media_item_id, file) VALUES (?, ?)", media, file))
-    return part_ids
-
-
 def _multi_episode_db(folder, episodes=(8,)):
     """Item 7 (part 1) and one item per further episode, each with its own copy of the one shared file's part."""
     db = _make_db(folder, parts=((SHARED_FILE, None),))
@@ -3755,7 +3587,8 @@ def _multi_episode_db(folder, episodes=(8,)):
 
 
 class _Records:
-    """markers.db's item records as a job keeps them: the written item's, and each sibling's from ``PublishResult.siblings``."""
+    """markers.db's item records as a job keeps them: the written item's, and each sibling's from
+    ``PublishResult.siblings``."""
 
     def __init__(self) -> None:
         self.rows: dict[str, plex_db.ItemRecord] = {}
@@ -4541,7 +4374,8 @@ class TestCutShortServerLength:
 
     @pytest.mark.parametrize("plex_size", [FILE_SIZE - 1, None, 0], ids=["differs", "unknown", "zero"])
     def test_a_length_measured_for_another_file_clamps_nothing(self, tmp_path, plex_size):
-        # The cut-short file was replaced by the full copy and Plex hasn't looked at it again: its length is the old one.
+        # The cut-short file was replaced by the full copy and Plex hasn't looked at it again: its length is the old
+        # one.
         late = Marker(T.CREDITS, 3_000_000, self.FILE_MS, ("credits_text",))
 
         _db, ours = self._write(tmp_path, [late], plex_size=plex_size)

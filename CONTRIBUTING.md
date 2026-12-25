@@ -281,6 +281,13 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src mcr.m
     dotnet build -c Release -p:JellyfinAbi=12.0 -o out/12.0
 ```
 
+Run its tests the same way, one Jellyfin family at a time:
+
+```bash
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src mcr.microsoft.com/dotnet/sdk:9.0 \
+    dotnet test tests -c Release -p:JellyfinAbi=10.11
+```
+
 Copy `out/<abi>/Jellyfin.Plugin.MediaPreviewBridge.dll` into `<jellyfin-config>/plugins/MediaPreviewBridge_<version>/` and restart Jellyfin.
 
 ### Building the Windows node

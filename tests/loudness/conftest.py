@@ -25,9 +25,8 @@ from media_preview_generator.servers.registry import ServerRegistry
 from media_preview_generator.web import jobs
 from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.jobs import Job, JobManager
+from tests.loudness.plex_fixture import FIELDS, FIX, PLEX_ITEM_TRIGGERS
 from tests.markers.conftest import app, client  # noqa: F401 - fixtures
-
-from .test_plex_db import FIELDS, FIX, PLEX_ITEM_TRIGGERS
 
 
 @pytest.fixture(autouse=True)

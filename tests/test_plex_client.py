@@ -690,7 +690,8 @@ class TestPartialScanThrottle:
 
 
 class TestPathMappingProduction:
-    """The path-mapping helpers in ``config.paths`` (``path_to_canonical_local``, ``expand_path_mapping_candidates``)."""
+    """The path-mapping helpers in ``config.paths`` (``path_to_canonical_local``,
+    ``expand_path_mapping_candidates``)."""
 
     def _row(self, plex_prefix: str, local_prefix: str, webhook_prefixes=None) -> dict:
         """Build a single normalised path-mapping row."""

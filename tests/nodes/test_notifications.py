@@ -17,7 +17,7 @@ from media_preview_generator.nodes.client import (
 from media_preview_generator.web import notifications as notif
 from tests.bell import silence_bell_sources
 from tests.helpers.waiting import wait_for
-from tests.nodes.test_registry import GPU_BAD, GPU_OK, Harness, _info, _record
+from tests.nodes.registry_harness import GPU_BAD, GPU_OK, Harness, _info, _record
 
 
 def _view(state, *, node_id="abc123", name="old-laptop", reason="It went quiet."):
@@ -418,7 +418,8 @@ def test_a_plex_database_node_with_a_new_id_gets_a_card_that_opens_its_key():
 @pytest.mark.parametrize("saved_uid", ["uid-1", None], ids=["rolled-back", "never-gave-an-id"])
 def test_a_plex_database_node_rolled_back_to_an_older_release_gets_a_card(saved_uid):
     """Lab: a node rolled back to the released helper had every Plex database request refused and markers jobs
-    skipping every file, while its card read Ready and the bell stayed quiet. One that never gave an id keeps working."""
+    skipping every file, while its card read Ready and the bell stayed quiet. One that never gave an id keeps
+    working."""
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     get_settings_manager().apply_changes(updates={"worker_groups": [], "media_servers": _plex_on("n1", enabled=True)})

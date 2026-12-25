@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.dockerfile_stages import stages
+
 pytestmark = pytest.mark.tooling
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,25 +54,15 @@ def test_script_model_pins_match_the_reader():
     assert textdet_helper.DEFAULT_SCRIPT_DIR == "/app/models"
 
 
-def _stages() -> dict[str, str]:
-    """Each build stage's instructions (comments left out) by stage name (``""`` for the unnamed final stage)."""
-    stages = {}
-    for block in re.split(r"(?m)^FROM ", (ROOT / "Dockerfile").read_text())[1:]:
-        header, _, body = block.partition("\n")
-        instructions = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
-        stages[header.split(" AS ", 1)[1].strip() if " AS " in header else ""] = instructions
-    return stages
-
-
 def test_the_model_is_fetched_in_its_own_stage_and_copied_to_app_models():
-    stages = _stages()
-    assert "COPY scripts/model_fetch.py /tmp/model_fetch.py" in stages["model"]
-    assert "COPY scripts/fetch_textdet_model.py /tmp/fetch_textdet_model.py" in stages["model"]
-    assert "RUN python3 /tmp/fetch_textdet_model.py --out /models" in stages["model"]
+    by_name = stages()
+    assert "COPY scripts/model_fetch.py /tmp/model_fetch.py" in by_name["model"]
+    assert "COPY scripts/fetch_textdet_model.py /tmp/fetch_textdet_model.py" in by_name["model"]
+    assert "RUN python3 /tmp/fetch_textdet_model.py --out /models" in by_name["model"]
     # An edit to the fetch script must not invalidate the dependency wheel cache the builder's Layer A keeps.
-    assert "fetch_textdet_model" not in stages["toolchain"] + stages["builder"]
+    assert "fetch_textdet_model" not in by_name["toolchain"] + by_name["builder"]
     # The script writes the names the app looks for, so the image copies its folder unchanged.
-    assert "COPY --from=model /models/ /app/models/" in stages[""]
+    assert "COPY --from=model /models/ /app/models/" in by_name[""]
 
 
 def test_both_models_licences_ship_with_the_code():
@@ -94,12 +86,12 @@ def test_both_models_licences_ship_with_the_code():
 def test_the_version_arg_comes_after_the_dependency_wheels():
     # Every RUN after an ARG sees it as an environment variable, and CI passes a new version on every build, so
     # declared any earlier it would miss the dependency wheel cache (Layer A) every time.
-    stages = _stages()
-    builder = stages["builder"]
+    by_name = stages()
+    builder = by_name["builder"]
     assert builder.index("pip3 wheel --wheel-dir=/wheels --no-cache-dir . &&") < builder.index(
         "ARG SETUPTOOLS_SCM_PRETEND_VERSION"
     )
-    assert "SETUPTOOLS_SCM_PRETEND_VERSION" not in stages["toolchain"] + stages["model"]
+    assert "SETUPTOOLS_SCM_PRETEND_VERSION" not in by_name["toolchain"] + by_name["model"]
 
 
 def _wheel(model: bytes) -> bytes:
@@ -146,13 +138,11 @@ def test_verified_wheel_and_models_are_written(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("broken", ["wheel", "model", "rec", "script"])
-def test_a_hash_mismatch_fails_the_build_and_writes_neither_model(tmp_path, monkeypatch, broken):
+def test_a_hash_mismatch_fails_the_build_and_writes_nothing(tmp_path, monkeypatch, broken):
     _serve(monkeypatch, broken=broken)
     with pytest.raises(SystemExit, match="sha256"):
         fetch.main(["--out", str(tmp_path)])
-    assert not (tmp_path / "ch_PP-OCRv4_det_infer.onnx").exists()
-    assert not (tmp_path / "latin_PP-OCRv5_rec_mobile.onnx").exists()
-    assert not (tmp_path / "ch_PP-OCRv5_rec_mobile.onnx").exists()
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_print_env_names_the_variables_the_helper_reads_and_downloads_nothing(tmp_path, monkeypatch, capsys):

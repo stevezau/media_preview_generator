@@ -354,7 +354,8 @@ class MarkerPublisher(ABC):
             ours: What this app last left on the item.
             kept_types: Types whose server markers were kept last time (``PublishResult.kept_types``); one the server no
                 longer shows at all is reported MISSING, so ours can go back.
-            item_files: The item's version files recorded at the last write (``PublishResult.item_files``); a server with one
+            item_files: The item's version files recorded at the last write (``PublishResult.item_files``); a server
+            with one
                 marker set per item reports ``VERSIONS_CHANGED`` when its versions differ now. None: not recorded, not
                 compared.
 
@@ -489,7 +490,8 @@ class MarkerPublisher(ABC):
             own_previous: What the calling file last published when that was to a different item (the server merged
                 or split items since). Publishers whose files carry their own copy of the markers (Plex's part
                 ``extra_data``) remove that copy where it still serves exactly these; others ignore it.
-            kept_types: The types the last write kept as the server's own (recorded ``PublishResult.kept_types``). Servers that
+            kept_types: The types the last write kept as the server's own (recorded ``PublishResult.kept_types``).
+            Servers that
                 can't tell our markers from their own (Plex) never touch those while the server is set to keep them;
                 others ignore it.
             limits: The calling file's limits (``decide.FileLimits``). Plex never keeps its own markers of a type when

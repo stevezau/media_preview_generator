@@ -2047,7 +2047,8 @@ class TestDailyCheckServers:
 
 
 class TestExecuteScheduledMultiKind:
-    """A whole-library tick queues one job per ticked kind; a Recently Added tick queues one scan with its follow-ups."""
+    """A whole-library tick queues one job per ticked kind; a Recently Added tick queues one scan with its
+    follow-ups."""
 
     @pytest.fixture
     def env(self, scheduler_manager, monkeypatch):
@@ -2238,7 +2239,8 @@ class TestExecuteScheduledMultiKind:
 
 
 class TestScheduleExactLibraryPicks:
-    """``config.libraries`` ({server_id, library_id} pairs, as Start new job sends them) reach the job creators as picked."""
+    """``config.libraries`` ({server_id, library_id} pairs, as Start new job sends them) reach the job creators as
+    picked."""
 
     PLEX_1 = TestExecuteScheduledIntroCreditsJob.PLEX_1
     JF_1 = {

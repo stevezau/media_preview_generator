@@ -697,7 +697,8 @@ def _config_form(files: str, kinds: list[str], **extra) -> dict:
 
 
 class TestSaveScheduleConfigContract:
-    """The config carries the ticked job types and which files they run on; Recently added drops the whole-library keys."""
+    """The config carries the ticked job types and which files they run on; Recently added drops the whole-library
+    keys."""
 
     def _saved(self, form: dict) -> dict:
         return _eval_js("saveSchedule()", form_values=form)["captured"]["posts"][0]["body"]

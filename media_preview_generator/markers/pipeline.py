@@ -269,7 +269,8 @@ RECHECK_AFTER = tuple(timedelta(days=days) for days in (1, 2, 4, 8, 16))
 # A file replaced while it is analysed is detected again from scratch; one that keeps changing is being written.
 MAX_ATTEMPTS = 3
 # When the first re-measure rule (which took a video's end for a truncated film's length on every probe) reached users
-# (dev merge e25c742d). A file probed from then on and never stamped may hold such a length (``duration_remeasure_stamp``).
+# (dev merge e25c742d). A file probed from then on and never stamped may hold such a length
+# (``duration_remeasure_stamp``).
 OLD_RULE_SHIPPED_AT = datetime(2026, 12, 12, 23, 24, 38, tzinfo=UTC)
 # How long a job reuses what it read of a season (its folders' listing, its files' stored facts) for the season's next
 # episodes: a file added or replaced on disk meanwhile is seen at most this late.

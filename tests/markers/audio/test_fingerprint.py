@@ -906,7 +906,8 @@ class TestAFileAnotherRunHolds:
 
 class TestStalledFfmpegs:
     """A killed ffmpeg that still holds its output gives back the file's lock, but counts as stalled until it is
-    collected: at ``MAX_STUCK_PROCESSES`` stalled, no new ffmpeg starts on what is most likely the same stalled mount."""
+    collected: at ``MAX_STUCK_PROCESSES`` stalled, no new ffmpeg starts on what is most likely the same stalled
+    mount."""
 
     @pytest.fixture
     def stuck(self, monkeypatch):

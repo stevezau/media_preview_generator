@@ -65,8 +65,8 @@ class FakeDecode:
         return [(c["clip"], c["scale"]) for c in self.calls if c["gpu"] is None]
 
 
-MISMATCH = "Credits decoding on {device} doesn't match the reference decode: {where}: {reason}. Credits detection keeps decoding on this GPU."  # noqa: E501
-NOT_COMPARED = "Couldn't compare credits decoding on {device} with the CPU: {where}: {reason}. Credits detection keeps decoding on this GPU."  # noqa: E501
+MISMATCH = "Credits decoding on {device} doesn't match the reference decode: {where}: {reason}. Credits detection keeps decoding on this GPU."
+NOT_COMPARED = "Couldn't compare credits decoding on {device} with the CPU: {where}: {reason}. Credits detection keeps decoding on this GPU."
 
 
 class TestVerdict:

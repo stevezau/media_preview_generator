@@ -44,7 +44,6 @@ from tests.journeys.webhook_client import (
 
 
 @pytest.mark.integration
-@pytest.mark.slow
 class TestRealFFmpegPipeline:
     """No mocks at the FFmpeg boundary."""
 
@@ -114,7 +113,6 @@ def run_webhook_job(make_webhook_app):
 
 
 @pytest.mark.integration
-@pytest.mark.slow
 class TestWebhookToPublishedFile:
     """The whole chain, one live server type at a time."""
 

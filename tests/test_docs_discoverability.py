@@ -9,7 +9,7 @@ import pytest
 
 from tests.docs_toolchain import DOCS_DIR, run_bundle
 
-pytestmark = pytest.mark.tooling
+pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 
 
 def _analytics_state(root: Path) -> dict[str, bool]:

@@ -100,3 +100,66 @@ class TestTheDecision:
         check.main(["--ref", "dev"])
 
         assert calls["git"] == [("diff", "--name-only", f"{self.TAG}..dev", "--", self.CHANGED, *check.NODE_FOLDERS)]
+
+
+class TestThePlugins:
+    """``--plugins``: the two server plugins, against a real git repository."""
+
+    @pytest.fixture
+    def repo(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(check, "ROOT", str(tmp_path))
+        for name in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
+            monkeypatch.setenv(name, "t@example.com")
+        check._git("init", "--quiet")
+
+        def commit(*paths: str) -> None:
+            for rel in paths:
+                path = tmp_path / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(path.read_text() + "x" if path.exists() else "x")
+            check._git("add", "-A")
+            check._git("commit", "--quiet", "-m", "c")
+
+        commit("emby-plugin/Plugin.cs", "jellyfin-plugin/Plugin.cs")
+        check._git("tag", "emby-plugin-v1.0.0.9")
+        check._git("tag", "plugin-v10.11.0.9")
+        return commit
+
+    def test_nothing_changed_needs_no_release(self, repo):
+        repo("docs/index.md")
+
+        assert check.main(["--plugins"]) == 0
+
+    @pytest.mark.parametrize(
+        ("changed", "needed", "unchanged"),
+        [("emby-plugin/Api/A.cs", "Emby", "Jellyfin"), ("jellyfin-plugin/Api/A.cs", "Jellyfin", "Emby")],
+    )
+    def test_a_change_in_a_plugins_folder_needs_that_plugins_release(self, repo, capsys, changed, needed, unchanged):
+        repo(changed)
+
+        assert check.main(["--plugins"]) == 1
+        out = capsys.readouterr().out
+        assert f"{needed} plugin changed since" in out and changed in out
+        assert f"{unchanged} plugin unchanged since" in out
+
+    def test_tests_and_readmes_are_not_in_the_dll(self, repo):
+        repo("jellyfin-plugin/tests/T.cs", "jellyfin-plugin/README.md", "emby-plugin/README.md")
+
+        assert check.main(["--plugins"]) == 0
+
+    def test_the_newest_version_tag_counts_not_the_newest_by_text(self, repo):
+        repo("emby-plugin/Api/A.cs")
+        check._git("tag", "emby-plugin-v1.0.0.10")
+
+        assert check.main(["--plugins"]) == 0
+
+    def test_a_plugin_never_tagged_cannot_be_checked(self, repo):
+        check._git("tag", "-d", "plugin-v10.11.0.9")
+
+        assert check.main(["--plugins"]) == 2
+
+    def test_bump_is_for_the_node_only(self, repo):
+        with pytest.raises(SystemExit) as refused:
+            check.main(["--plugins", "--bump"])
+
+        assert refused.value.code == 2

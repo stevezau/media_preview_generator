@@ -14,8 +14,7 @@ from media_preview_generator.loudness.undo import main as undo
 from media_preview_generator.loudness.undo import restored
 from media_preview_generator.markers.publishers.base import PublishError
 from media_preview_generator.markers.publishers.plex_db import decode_extra_data, encode_extra_data
-
-from .test_plex_db import BEFORE, FIELDS, PLEX_ANALYSED, db  # noqa: F401 - the fixture
+from tests.loudness.plex_fixture import BEFORE, FIELDS, PLEX_ANALYSED
 
 
 def _extra(path, stream_id):
@@ -26,7 +25,7 @@ def _extra(path, stream_id):
         conn.close()
 
 
-def test_restores_what_it_wrote_and_leaves_what_changed_since(db, tmp_path):  # noqa: F811
+def test_restores_what_it_wrote_and_leaves_what_changed_since(db, tmp_path):
     plex_db.write_stream(db, 11, FIELDS, deadline=1e12)
     plex_db.write_stream(db, 12, FIELDS, deadline=1e12)
     conn = sqlite3.connect(db._path())
@@ -42,7 +41,7 @@ def test_restores_what_it_wrote_and_leaves_what_changed_since(db, tmp_path):  # 
     assert _extra(db._path(), 12) == "changed by Plex"
 
 
-def test_the_items_mark_is_restored_with_its_tracks(db, tmp_path):  # noqa: F811
+def test_the_items_mark_is_restored_with_its_tracks(db, tmp_path):
     for stream_id in (11, 12):
         plex_db.write_stream(db, stream_id, FIELDS, deadline=1e12)
     assert plex_db.mark_item(db, 1, deadline=1e12) is True
@@ -55,7 +54,7 @@ def test_the_items_mark_is_restored_with_its_tracks(db, tmp_path):  # noqa: F811
     assert _extra(db._path(), 11) == BEFORE
 
 
-def test_a_torn_last_line_is_skipped_and_the_rest_restored(db, tmp_path):  # noqa: F811
+def test_a_torn_last_line_is_skipped_and_the_rest_restored(db, tmp_path):
     plex_db.write_stream(db, 11, FIELDS, deadline=1e12)
     log = tmp_path / "loudness-writes.jsonl"
     with open(log, "a", encoding="utf-8") as fh:
@@ -104,7 +103,7 @@ def test_a_database_plex_has_changed_the_schema_of_is_one_plain_line(tmp_path, c
     assert len(said) == 1 and said[0].startswith("Plex database looks different from the tested version")
 
 
-def test_a_missing_undo_record_is_one_plain_line_and_changes_nothing(db, tmp_path, capsys):  # noqa: F811
+def test_a_missing_undo_record_is_one_plain_line_and_changes_nothing(db, tmp_path, capsys):
     # It was a FileNotFoundError traceback.
     plex_db.write_stream(db, 11, FIELDS, deadline=1e12)
     missing = tmp_path / "no-such.jsonl"
@@ -115,7 +114,7 @@ def test_a_missing_undo_record_is_one_plain_line_and_changes_nothing(db, tmp_pat
     assert _extra(db._path(), 11) == PLEX_ANALYSED
 
 
-def test_a_row_plex_changed_since_loses_only_the_fields_the_job_added(db, tmp_path):  # noqa: F811
+def test_a_row_plex_changed_since_loses_only_the_fields_the_job_added(db, tmp_path):
     for stream_id in (11, 12):
         plex_db.write_stream(db, stream_id, FIELDS, deadline=1e12)
     assert plex_db.mark_item(db, 1, deadline=1e12) is True
@@ -157,7 +156,7 @@ def test_legacy_unscoped_records_are_refused(tmp_path):
     assert undo(["--db", str(empty), "--log", str(log)]) == 2
 
 
-def test_undo_refuses_while_plex_has_the_database_open(db, tmp_path, monkeypatch, capsys):  # noqa: F811
+def test_undo_refuses_while_plex_has_the_database_open(db, tmp_path, monkeypatch, capsys):
     from media_preview_generator.loudness import undo as undo_module
 
     plex_db.write_stream(db, 11, FIELDS, deadline=1e12)  # something to undo
@@ -168,7 +167,7 @@ def test_undo_refuses_while_plex_has_the_database_open(db, tmp_path, monkeypatch
     assert _extra(db._path(), 11) == PLEX_ANALYSED
 
 
-def test_record_for_another_database_cannot_remove_native_analysis(db, tmp_path):  # noqa: F811
+def test_record_for_another_database_cannot_remove_native_analysis(db, tmp_path):
     plex_db.write_stream(db, 11, FIELDS, deadline=1e12)
     another = tmp_path / "another-plex.db"
     shutil.copyfile(db._path(), another)
@@ -177,7 +176,7 @@ def test_record_for_another_database_cannot_remove_native_analysis(db, tmp_path)
     assert _extra(db._path(), 11) == PLEX_ANALYSED
 
 
-def test_shared_log_restores_only_requested_database(db, tmp_path):  # noqa: F811
+def test_shared_log_restores_only_requested_database(db, tmp_path):
     from media_preview_generator.markers.publishers.plex_db import LocalPlexDb
 
     another = tmp_path / "another-plex.db"
@@ -201,7 +200,7 @@ def test_shared_log_restores_only_requested_database(db, tmp_path):  # noqa: F81
         "UPDATE media_parts SET file = '/reused/row.mkv' WHERE id = 1",
     ],
 )
-def test_undo_preserves_reused_stream_target(db, tmp_path, mutation):  # noqa: F811
+def test_undo_preserves_reused_stream_target(db, tmp_path, mutation):
     plex_db.write_stream(db, 11, FIELDS, deadline=1e12)
     with sqlite3.connect(db._path()) as conn:
         conn.execute(mutation)
@@ -210,7 +209,7 @@ def test_undo_preserves_reused_stream_target(db, tmp_path, mutation):  # noqa: F
     assert _extra(db._path(), 11) == PLEX_ANALYSED
 
 
-def test_undo_preserves_a_reused_item_id(db, tmp_path):  # noqa: F811
+def test_undo_preserves_a_reused_item_id(db, tmp_path):
     for stream_id in (11, 12):
         plex_db.write_stream(db, stream_id, FIELDS, deadline=1e12)
     plex_db.mark_item(db, 1, deadline=1e12)
@@ -231,7 +230,7 @@ def test_restoring_changed_fields_puts_previous_values_back():
     assert restored(before, after, now) == encode_extra_data({"ln:gainOffset": "old", "unrelated": "changed-by-plex"})
 
 
-def test_failed_commit_intent_cannot_undo_later_native_identical_measurements(db, tmp_path, monkeypatch):  # noqa: F811
+def test_failed_commit_intent_cannot_undo_later_native_identical_measurements(db, tmp_path, monkeypatch):
     original_connect = db._connect
 
     class FailingCommit:
@@ -261,7 +260,7 @@ def test_failed_commit_intent_cannot_undo_later_native_identical_measurements(db
     assert _extra(db._path(), 11) == PLEX_ANALYSED
 
 
-def test_missing_commit_receipt_reports_committed_write_and_does_not_guess_on_undo(db, tmp_path, monkeypatch):  # noqa: F811
+def test_missing_commit_receipt_reports_committed_write_and_does_not_guess_on_undo(db, tmp_path, monkeypatch):
     real_open = builtins.open
     log = tmp_path / "loudness-writes.jsonl"
     appends = 0
@@ -285,7 +284,7 @@ def test_missing_commit_receipt_reports_committed_write_and_does_not_guess_on_un
     assert _extra(db._path(), 11) == PLEX_ANALYSED
 
 
-def test_replaced_source_keeps_its_native_item_mark_and_streams(db, tmp_path):  # noqa: F811
+def test_replaced_source_keeps_its_native_item_mark_and_streams(db, tmp_path):
     for stream_id in (11, 12):
         plex_db.write_stream(db, stream_id, FIELDS, deadline=1e12)
     plex_db.mark_item(db, 1, deadline=1e12)
@@ -300,6 +299,7 @@ def test_replaced_source_keeps_its_native_item_mark_and_streams(db, tmp_path):  
     conn.close()
 
 
+@pytest.mark.docs
 def test_the_documented_command_uses_the_interpreter_the_images_ship():
     """The app image (Alpine, linuxserver/ffmpeg) has ``python3`` and no ``python``: ``docker exec ... python`` fails
     with "executable file not found" exactly when someone needs to undo."""
@@ -313,7 +313,7 @@ def test_the_documented_command_uses_the_interpreter_the_images_ship():
     assert "python3 -m media_preview_generator.loudness.undo" in (undo_module.__doc__ or "")
 
 
-def test_a_silent_stream_measured_again_is_undone_back_to_before_the_first_write(db, tmp_path):  # noqa: F811
+def test_a_silent_stream_measured_again_is_undone_back_to_before_the_first_write(db, tmp_path):
     plex_db.write_stream(db, 11, {**FIELDS, "ln:loudness": "-inf", "ln:gainOffset": "inf"}, deadline=1e12)
     plex_db.write_stream(db, 11, FIELDS, deadline=1e12, replace_silent=True)
     assert _extra(db._path(), 11) == PLEX_ANALYSED
@@ -331,7 +331,7 @@ def test_a_silent_stream_measured_again_is_undone_back_to_before_the_first_write
     ],
     ids=["newer mark", "unreadable mark", "retyped"],
 )
-def test_one_item_plex_changed_leaves_the_rest_of_the_undo_to_run(db, tmp_path, changed_by_plex):  # noqa: F811
+def test_one_item_plex_changed_leaves_the_rest_of_the_undo_to_run(db, tmp_path, changed_by_plex):
     with sqlite3.connect(db._path()) as conn:
         conn.execute("INSERT INTO metadata_items (id, metadata_type, title) VALUES (2, 4, 'Other')")
         conn.execute("INSERT INTO media_items (id, metadata_item_id, duration) VALUES (2, 2, 1000)")
@@ -358,7 +358,7 @@ def test_one_item_plex_changed_leaves_the_rest_of_the_undo_to_run(db, tmp_path, 
     conn.close()
 
 
-def test_the_summary_counts_changed_other_database_and_unconfirmed_writes_apart(db, tmp_path, capsys):  # noqa: F811
+def test_the_summary_counts_changed_other_database_and_unconfirmed_writes_apart(db, tmp_path, capsys):
     from media_preview_generator.markers.publishers.plex_db import LocalPlexDb
 
     another = tmp_path / "another-plex.db"
@@ -383,7 +383,7 @@ def test_the_summary_counts_changed_other_database_and_unconfirmed_writes_apart(
     assert said.err.strip() == "Left 1 unconfirmed write intent(s) unchanged; preserve the journal for recovery."
 
 
-def test_a_row_written_twice_is_undone_newest_first_and_a_clean_run_reports_only_the_count(db, tmp_path, capsys):  # noqa: F811
+def test_a_row_written_twice_is_undone_newest_first_and_a_clean_run_reports_only_the_count(db, tmp_path, capsys):
     plex_db.write_stream(db, 11, {**FIELDS, "ln:loudness": "-inf", "ln:gainOffset": "inf"}, deadline=1e12)
     plex_db.write_stream(db, 11, FIELDS, deadline=1e12, replace_silent=True)
 

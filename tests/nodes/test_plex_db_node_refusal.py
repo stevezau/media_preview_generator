@@ -21,9 +21,8 @@ from media_preview_generator.loudness.guard import RemoteLoudnessDb, create_loud
 from media_preview_generator.loudness.job import LoudnessContext
 from media_preview_generator.loudness.plex_db import LOUDNESS_CAPABILITY
 from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.publishers import plex_chapters, plex_db
+from media_preview_generator.markers.publishers import plex_chapters
 from media_preview_generator.markers.publishers.base import Capability, PublishError
-from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
 from media_preview_generator.markers.publishers.plex_remote import (
     AGENT_DISABLED,
     AGENT_NO_NODE,
@@ -39,79 +38,17 @@ from media_preview_generator.markers.settings import load_server
 from media_preview_generator.nodes import registry as reg
 from media_preview_generator.nodes.client import NodeProtocolError, NodeUnreachableError
 from media_preview_generator.nodes.protocol import KIND_WRONG_NODE, NODE_UID_HEADER, ROLE_PLEX_DB
-from media_preview_generator.nodes.registry import PlexDbHold, get_registry, set_registry
-from media_preview_generator.servers.base import ServerConfig, ServerType
-from tests.loudness.test_plex_db import FIELDS
+from media_preview_generator.nodes.registry import get_registry
+from tests.loudness.plex_fixture import FIELDS
 from tests.markers.pipeline_helpers import _ctx
-from tests.markers.test_plex_db_publisher import _make_db, _mountinfo
+from tests.nodes import plex_db_refusal_harness
 from tests.nodes.fake_answers import fake_answer
-from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app, plex_server
-from tests.nodes.test_registry import Harness, _info, _record
+from tests.nodes.plex_db_harness import plex_server
+from tests.nodes.plex_db_refusal_harness import CELLS, MARKERS, MESSAGES, NODE, OTHER_NODE, REPOINTED, _cfg
+from tests.nodes.registry_harness import Harness, _info
 
-NODE = {
-    "id": "n1",
-    "node_uid": "uid-1",
-    "name": "Plex box",
-    "url": "http://plex-host.lan:9494",
-    "key": "node-key",
-    "enabled": True,
-    "path_mappings": [],
-    "added_at": "2026-10-15T00:00:00+00:00",
-}
-MARKERS = {
-    "enabled": True,
-    "library_ids": None,
-    "plex": {
-        "db_write_confirmed_at": "2026-01-01",
-        "on_plex_redetect": "restore",
-        "agent": {"enabled": True, "node_id": "n1"},
-    },
-}
-
-
-@pytest.fixture
-def node(tmp_path):
-    """Store the node record; ``node(enabled=...)`` sets the one cell under test."""
-    from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
-
-    reset_settings_manager()
-    sm = get_settings_manager(str(tmp_path))
-
-    def configure(*, enabled: bool, held: str | None = None) -> None:
-        sm.set("nodes", [{**NODE, "enabled": enabled}])
-        # The registry's word: a new id it couldn't tie to the server's Plex, or an id no check has heard yet.
-        hold = PlexDbHold(MESSAGES[held], waits=held == AGENT_UNREACHABLE) if held else None
-        registry.plex_db_hold = lambda node_id: hold
-
-    registry = MagicMock()
-    set_registry(registry)
-    yield configure
-    reset_settings_manager()
-
-
-# (enabled, the registry's hold) -> the refusal's badge state, or None when the node is used.
-CELLS = [
-    pytest.param((True, None), None, id="enabled"),
-    pytest.param((False, None), AGENT_DISABLED, id="disabled"),
-    pytest.param((True, AGENT_UNCONFIRMED_NODE), AGENT_UNCONFIRMED_NODE, id="new-id-unconfirmed"),
-    pytest.param((True, AGENT_UNREACHABLE), AGENT_UNREACHABLE, id="id-not-checked-yet"),
-]
-MESSAGES = {
-    AGENT_DISABLED: "Plex box is turned off on the Nodes page",
-    AGENT_UNCONFIRMED_NODE: "Plex box reports a new id and this app can't confirm it is the same Plex.",
-    AGENT_UNREACHABLE: "Checking Plex box before sending it Plex database work.",
-}
-
-
-def _cfg(tmp_path) -> SimpleNamespace:
-    return SimpleNamespace(
-        id="p1",
-        type=ServerType.PLEX,
-        name="Home",
-        markers=MARKERS,
-        output={"plex_config_folder": str(tmp_path / "plex")},
-        server_identity="plex-a",
-    )
+held = plex_db_refusal_harness.held
+node = plex_db_refusal_harness.node
 
 
 @pytest.mark.parametrize(("enabled", "refused"), CELLS)
@@ -322,17 +259,6 @@ class TestNodeEditedAfterTheDatabaseWasOpened:
         self._assert_sent_to_the_edited_node(session)
 
 
-OTHER_NODE = {
-    **NODE,
-    "id": "n2",
-    "node_uid": "uid-2",
-    "name": "Other box",
-    "url": "http://other-host.lan:9494",
-    "key": "other-key",
-}
-REPOINTED = "This server's Plex database node was changed in Edit → Connection after this job started"
-
-
 class TestServerRepointedAfterTheDatabaseWasOpened:
     """A job opens a server's database through the node the server named when the job started. Choosing another node
     (or none) in Edit → Connection while it runs sends nothing more through the old one: its work waits for a run that
@@ -483,42 +409,6 @@ def test_chapters_name_the_saved_id_and_another_machine_there_has_the_node_check
 
     assert session.post.call_args.kwargs["headers"][NODE_UID_HEADER] == NODE["node_uid"]
     get_registry().report_unavailable.assert_called_once_with(NODE["id"])
-
-
-@pytest.fixture
-def held(tmp_path, monkeypatch):
-    from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
-
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
-    folder = tmp_path / "Plex Media Server"
-    _make_db(folder, journal_mode="wal")
-    node_client = node_app(str(folder), node_uid="uid-1", mountinfo_path=_mountinfo(tmp_path)).test_client()
-    record = _record(node_uid="uid-1", url=NODE_URL, key=TOKEN, name="Plex box", path_mappings=[])
-    reset_settings_manager()
-    sm = get_settings_manager(str(tmp_path / "app"))
-    sm.set("nodes", [record])
-    sm.set("media_servers", [{"id": "plex-1", "type": "plex", "server_identity": "plex-a", "markers": MARKERS}])
-    harness = Harness(nodes=[record])
-    reg.set_registry(harness.registry)
-    config = ServerConfig(
-        id="plex-1",
-        type=ServerType.PLEX,
-        name="Plex",
-        enabled=True,
-        url="http://plex:32400",
-        auth={},
-        output={"plex_config_folder": "/nowhere/plex"},
-        path_mappings=[],
-    )
-    settings = load_server(MARKERS, "plex")
-    server = MagicMock()
-    server.get_server_status.return_value = {"plex_pass": True, "version": "1.43.4"}
-    session = FlaskSession(node_client)
-    db = plex_database(settings, path_provider=lambda: None, label="Plex", session=session)
-    publisher = PlexMarkerPublisher(server, config, settings, db=db, ui_details=False)
-    yield harness, config, publisher, session
-    harness.registry.stop()
-    reset_settings_manager()
 
 
 class TestAHeldNodeIsUsedOnceACheckConfirmsIt:

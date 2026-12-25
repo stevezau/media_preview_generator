@@ -19,7 +19,13 @@ from media_preview_generator.markers.settings import load_global, validate_globa
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.store import FileRecord, MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
-from tests.markers.fakes import FakeClient, FakeRegistry, server_config, unready_publisher
+from tests.markers.fakes import (
+    CREDIT_TEXT_START_S,
+    FakeClient,
+    FakeRegistry,
+    server_config,
+    unready_publisher,
+)
 
 T = MarkerType
 DUR = 1_321_472
@@ -207,3 +213,16 @@ def _rows(out):
 EPISODE_IDS = {"kind": "episode", "tmdb": None, "imdb": "tt7654321", "tvdb": "999", "season": 1, "episode": 3}
 MOVIE_IDS = {"kind": "movie", "tmdb": "9999", "imdb": "tt0114709", "tvdb": None, "season": None, "episode": None}
 UNKNOWN_IDS = {"kind": "unknown", "tmdb": None, "imdb": None, "tvdb": None, "season": None, "episode": None}
+
+
+START_S = CREDIT_TEXT_START_S
+
+
+def settings(credits_window=None, **sources):
+    enabled = {"chapters": True, "theintrodb": False, "introdb": False, "skipdb": False, "season_audio": False,
+               "credits_text": True, "server_markers": False, **sources}  # fmt: skip
+    block = {"detect": {"intro": False, "credits": True},
+             "sources": [{"id": k, "enabled": v} for k, v in enabled.items()]}  # fmt: skip
+    if credits_window is not None:
+        block["credits_window"] = credits_window
+    return block

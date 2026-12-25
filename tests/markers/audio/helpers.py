@@ -80,8 +80,8 @@ def early_points(path: str) -> np.ndarray:
 
 class Audio:
     """Patches ffmpeg (fingerprints), ffprobe of other episodes, the chromaprint check and the end-picture decode (every
-    pair of pictures alike unless ``share`` says otherwise, and sharing no card before the end unless ``cards`` does), and the reading of a short opening's frames (no
-    words on them unless ``words(path)`` gives some).
+    pair of pictures alike unless ``share`` says otherwise, and sharing no card before the end unless ``cards`` does),
+    and the reading of a short opening's frames (no words on them unless ``words(path)`` gives some).
 
     ``rates`` gives files a video frame rate (the rest have none); ``retimed(path, retime)`` is a file's fingerprint
     with its audio retimed to another speed, and ``fail_retimed`` the files whose retimed fingerprint ffmpeg fails on.

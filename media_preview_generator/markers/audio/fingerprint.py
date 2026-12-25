@@ -131,7 +131,8 @@ class FingerprintStartError(FingerprintError):
 
 
 class FingerprintStalledError(FingerprintStartError, StalledMountError):
-    """``MAX_STUCK_PROCESSES`` earlier fingerprint ffmpegs are still stuck reading their files (a stalled mount), so no new
+    """``MAX_STUCK_PROCESSES`` earlier fingerprint ffmpegs are still stuck reading their files (a stalled mount), so no
+    new
     one is started."""
 
 
@@ -333,7 +334,8 @@ def compute_fingerprint(
     Raises:
         FingerprintError: ffmpeg failed, timed out or the job was cancelled.
         FingerprintStartError: This machine couldn't start ffmpeg.
-        FingerprintStalledError: A pause before the start outlasted a mount stall (``MAX_STUCK_PROCESSES`` ffmpegs stuck), or
+        FingerprintStalledError: A pause before the start outlasted a mount stall (``MAX_STUCK_PROCESSES`` ffmpegs
+        stuck), or
             a retry on another audio stream found the mount stalled (ffmpegs or ffprobes stuck).
     """
     name = os.path.basename(path)
@@ -631,10 +633,10 @@ def ensure_fingerprint(
 
     Raises:
         FingerprintStartError: This machine couldn't start ffmpeg.
-        FingerprintStalledError: ``MAX_STUCK_PROCESSES`` earlier ffmpegs are still stuck reading their files; none is started.
-        FingerprintBusyError: Another job's run of the file held it past ``LOCK_WAIT_S``.
-        FingerprintError: The file has no known duration, ffmpeg failed, or the job was cancelled.
-        FingerprintSkippedError: ``skip`` said not to run ffmpeg.
+        FingerprintStalledError: ``MAX_STUCK_PROCESSES`` earlier ffmpegs are still stuck reading their files; none is
+        started. FingerprintBusyError: Another job's run of the file held it past ``LOCK_WAIT_S``. FingerprintError: The
+        file has no known duration, ffmpeg failed, or the job was cancelled. FingerprintSkippedError: ``skip`` said not
+        to run ffmpeg.
     """
     name = os.path.basename(rec.canonical_path)
     freeze = Freeze.of(pause_check)
@@ -715,11 +717,11 @@ def sweep_fingerprint_cache(
 ) -> int:
     """Drop cached fingerprints of files gone from disk (a quality upgrade renames a file; a show is deleted).
 
-    Checks the next ``limit`` fingerprinted files, those checked longest ago first, until ``budget_s`` has passed (a slow
-    network mount); the next sweep goes on from the first file left unchecked. A file whose folder is missing is kept,
-    until it has been marked missing for ``MISSING_KEEP`` and nothing is at its path.
-    Its ``files`` row stays either way: the missing-file sweep that runs before this one on the same thread
-    (``missing.sweep_missing_files``) marks it missing once the file's disk roots show it gone.
+    Checks the next ``limit`` fingerprinted files, those checked longest ago first, until ``budget_s`` has passed (a
+    slow network mount); the next sweep goes on from the first file left unchecked. A file whose folder is missing is
+    kept, until it has been marked missing for ``MISSING_KEEP`` and nothing is at its path. Its ``files`` row stays
+    either way: the missing-file sweep that runs before this one on the same thread (``missing.sweep_missing_files``)
+    marks it missing once the file's disk roots show it gone.
 
     Args:
         store: The markers store.

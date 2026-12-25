@@ -1,5 +1,6 @@
-"""Season audio's guards against a network ident or a cold-open music bed before the title card, on synthetic seasons shaped like "Accused: Guilty or Innocent" (A&E), where the v3 matcher took the A&E
-logo, the logo plus the cold-open music merged across its 3.5 s gap bridge, or the music for 13 of 15 intros.
+"""Season audio's guards against a network ident or a cold-open music bed before the title card, on synthetic seasons
+shaped like "Accused: Guilty or Innocent" (A&E), where the v3 matcher took the A&E logo, the logo plus the cold-open
+music merged across its 3.5 s gap bridge, or the music for 13 of 15 intros.
 
 Each case runs the real matcher over planted fingerprints and pins both what the matcher alone answers (so the case
 really is the failure it models) and what the guarded season step answers.

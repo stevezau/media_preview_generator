@@ -21,16 +21,7 @@ from media_preview_generator.voice import guard as voice_guard
 from media_preview_generator.voice.guard import RemoteVoiceDb, create_voice_db, voice_capability
 from media_preview_generator.voice.plex_db import VoicePart
 from tests.nodes.fake_answers import fake_answer
-from tests.nodes.test_plex_db_node_refusal import (
-    CELLS,
-    MARKERS,
-    MESSAGES,
-    NODE,
-    OTHER_NODE,
-    REPOINTED,
-    _cfg,
-    node,  # noqa: F401 - fixture
-)
+from tests.nodes.plex_db_refusal_harness import CELLS, MARKERS, MESSAGES, NODE, OTHER_NODE, REPOINTED, _cfg
 from tests.voice.conftest import FILE, make_blob
 
 
@@ -63,7 +54,7 @@ def nothing_sent(monkeypatch):
 
 
 @pytest.mark.parametrize(("enabled", "refused"), CELLS)
-def test_voice(node, nothing_sent, tmp_path, enabled, refused):  # noqa: F811
+def test_voice(node, nothing_sent, tmp_path, enabled, refused):
     node(enabled=enabled[0], held=enabled[1])
     cfg, server = _cfg(tmp_path), _server()
     db = create_voice_db(cfg, server)
@@ -78,7 +69,7 @@ def test_voice(node, nothing_sent, tmp_path, enabled, refused):  # noqa: F811
 
 
 @pytest.mark.parametrize("why", ["no-node-chosen", "node-removed"])
-def test_voice_without_a_node(node, nothing_sent, tmp_path, why):  # noqa: F811
+def test_voice_without_a_node(node, nothing_sent, tmp_path, why):
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     node(enabled=True)
@@ -93,7 +84,7 @@ def test_voice_without_a_node(node, nothing_sent, tmp_path, why):  # noqa: F811
     nothing_sent.assert_not_called()
 
 
-def test_voice_node_turned_off_after_the_database_was_opened(node, nothing_sent, tmp_path):  # noqa: F811
+def test_voice_node_turned_off_after_the_database_was_opened(node, nothing_sent, tmp_path):
     node(enabled=True)
     db = create_voice_db(_cfg(tmp_path), _server())
     node(enabled=False)
@@ -109,7 +100,7 @@ def test_voice_node_turned_off_after_the_database_was_opened(node, nothing_sent,
     [{"enabled": True, "node_id": "n2"}, {"enabled": False, "node_id": "n1"}],
     ids=["another-node", "no-node"],
 )
-def test_voice_server_repointed_after_the_database_was_opened(node, monkeypatch, tmp_path, agent):  # noqa: F811
+def test_voice_server_repointed_after_the_database_was_opened(node, monkeypatch, tmp_path, agent):
     from media_preview_generator.markers.settings import load_server
     from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -154,7 +145,7 @@ def test_voice_server_repointed_after_the_database_was_opened(node, monkeypatch,
     ],
 )
 def test_settings_that_dont_load_keep_their_node_and_never_open_the_local_folder(
-    node,  # noqa: F811
+    node,
     monkeypatch,
     tmp_path,
     create,

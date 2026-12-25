@@ -604,7 +604,7 @@ class TaskTable:
                 quiet.info("Task {} ({}) ended: {}: {}", task.id[:8], task.op, exc.kind, exc.message)
                 task.finish(STATUS_FAILED, error=exc.to_json())
             return
-        except Exception as exc:  # noqa: BLE001 - every failure must end as a task status the app can read
+        except Exception as exc:
             if task.cancel_check():
                 task.finish(STATUS_CANCELLED, error={"kind": KIND_CANCELLED, "message": "Cancelled"})
                 return

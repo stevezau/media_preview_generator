@@ -25,62 +25,27 @@ from media_preview_generator.markers.publishers.plex_db import LocalPlexDb, enco
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.servers import plex as plex_server_module
-from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.voice.guard import RemoteVoiceDb
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only, change_source
 from tests.helpers.plex_rows import read_rows
+from tests.library_health.plex_fixture import (
+    _FULL_LOUDNESS,
+    _MARKERS_ON,
+    _REPORT,
+    _THUMB,
+    _cell,
+    _cfg,
+    _episode,
+    _lib,
+    _movie,
+    _photo_item,
+    _with_chapters,
+)
 
 from .plex_fixture import SD_FLAG, FakeLocalDb, build_plex_db, write_bif
 
-_REPORT = {
-    "input_i": "-23.00",
-    "input_tp": "-5.00",
-    "input_lra": "7.00",
-    "input_thresh": "-33.00",
-    "target_offset": "0.00",
-}
-_FULL_LOUDNESS = encode_extra_data({**ln_fields(_REPORT), VERSION_FIELD: ANALYSIS_VERSION})
 _NATIVE_PARTIAL = encode_extra_data({"ln:loudness": "-23.00"})
-_MARKERS_ON = {"enabled": True, "library_ids": None, "plex": {"db_write_confirmed_at": "2026-01-01"}}
-
-
-def _cfg(tmp_path, libraries, **kwargs) -> ServerConfig:
-    return ServerConfig(
-        id="s1",
-        type=ServerType.PLEX,
-        name="Plex",
-        enabled=True,
-        url="http://x",
-        auth={},
-        libraries=libraries,
-        output={"plex_config_folder": str(tmp_path / "plex")},
-        markers=_MARKERS_ON,
-        loudness={"enabled": True, "library_ids": None},
-        **kwargs,
-    )
-
-
-def _lib(lib_id="1", name="Movies", kind="movie") -> Library:
-    return Library(id=lib_id, name=name, remote_paths=(), enabled=True, kind=kind)
-
-
-def _movie(title, file, bundle_hash=None, extra=None, audio=(), tags=(), section=1, parts=None):
-    part = {"file": file, "hash": bundle_hash, "extra_data": extra, "audio": list(audio)}
-    return {"section": section, "type": 1, "title": title, "parts": parts or [part], "tags": list(tags)}
-
-
-def _episode(title, file, section=2, tags=(), bundle_hash=None):
-    return {
-        "section": section,
-        "type": 4,
-        "title": title,
-        "show": "Show",
-        "season_index": 1,
-        "index": 3,
-        "parts": [{"file": file, "hash": bundle_hash, "extra_data": None, "audio": []}],
-        "tags": list(tags),
-    }
 
 
 def _media_folder(tmp_path):
@@ -101,10 +66,6 @@ def _run(monkeypatch, tmp_path, cfg, items, nothing_found=None, cancel=lambda: F
         progress=lambda *_: None,
         unreadable=unreadable,
     )
-
-
-def _cell(result, library_id, feature):
-    return next(lib for lib in result.libraries if lib.library_id == library_id).cells[feature]
 
 
 def test_counts_previews_loudness_markers(monkeypatch, tmp_path):
@@ -580,17 +541,10 @@ def test_an_undecodable_audio_stream_does_not_keep_the_part_to_do(monkeypatch, t
     assert (_cell(result, "1", Feature.LOUDNESS).done, _cell(result, "1", Feature.LOUDNESS).todo) == (1, 0)
 
 
-_THUMB = "/library/media/1/chapterImages/1?mpgChapter=abc"
-
-
 def _chapters_cfg(tmp_path):
     cfg = _cfg(tmp_path, [_lib()])
     cfg.output["chapter_thumbnails"] = True
     return cfg
-
-
-def _with_chapters(item, chapters, duration=600_000):
-    return {**item, "chapters": chapters, "duration": duration}
 
 
 # Plex bundle hashes (40 hex digits): the chapter folder is only worked out for one.
@@ -963,11 +917,6 @@ def test_voice_off_does_not_open_the_blobs_database(monkeypatch, tmp_path):
     result = _run(monkeypatch, tmp_path, _cfg(tmp_path, [_lib()]), [_movie("A", "/m/a.mkv", audio=[None])])
 
     assert _cell(result, "1", Feature.VOICE).state == CellState.OFF
-
-
-def _photo_item(item_type, title, file, section=9):
-    part = {"file": file, "hash": None, "extra_data": None, "audio": [None]}
-    return {"section": section, "type": item_type, "title": title, "parts": [part]}
 
 
 def test_a_photo_library_counts_its_videos_but_not_photos_or_movie_extras(monkeypatch, tmp_path):

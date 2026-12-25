@@ -13,8 +13,8 @@ from contextlib import contextmanager
 def listening(handle: Callable[[socket.socket, threading.Event], None], *, scheme: str = "http") -> Iterator[str]:
     """Run ``handle(conn, stop)`` on a thread per connection to a loopback listener; yield its URL.
 
-    ``stop`` is set when the block ends, so a handler mid-wait ends then. Leaving the block closes the listener and joins
-    every thread, so no socket outlives the test that opened it.
+    ``stop`` is set when the block ends, so a handler mid-wait ends then. Leaving the block closes the listener and
+    joins every thread, so no socket outlives the test that opened it.
     """
     server = socket.create_server(("127.0.0.1", 0))
     stop = threading.Event()

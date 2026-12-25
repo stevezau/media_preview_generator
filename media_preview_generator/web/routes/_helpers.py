@@ -94,8 +94,9 @@ _gpu_cache_lock = threading.Lock()
 # Held for a whole detection run so concurrent callers share one run instead of probing the same GPUs twice.
 # Never taken while holding the settings lock: callers that resize the pool detect first, then take that lock.
 _gpu_detect_lock = threading.Lock()
-# Why FFmpeg gave the last detection no answer; empty when it answered. While set, the cache holds the last GPUs that were
-# found (none on a first detection) and a thread runs detection again. Detection writes all three under _gpu_detect_lock.
+# Why FFmpeg gave the last detection no answer; empty when it answered. While set, the cache holds the last GPUs that
+# were found (none on a first detection) and a thread runs detection again. Detection writes all three under
+# _gpu_detect_lock.
 _gpu_no_answer = ""
 _gpu_last_found: list[dict] = []
 _gpu_retry_running = False
@@ -118,7 +119,8 @@ def config_unwritable_response() -> tuple[Response, int] | None:
 
 
 def redacted(value):
-    """``value`` with secrets masked in every text it holds: a client's result can quote a URL or header it failed on."""
+    """``value`` with secrets masked in every text it holds: a client's result can quote a URL or header it failed
+    on."""
     if isinstance(value, str):
         return redact_secrets(value)
     if isinstance(value, dict):

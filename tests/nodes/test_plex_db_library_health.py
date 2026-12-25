@@ -32,10 +32,10 @@ from media_preview_generator.markers.publishers.plex_db import LocalPlexDb, plex
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from tests.helpers.plex_rows import read_rows
-from tests.library_health.plex_fixture import SD_FLAG, build_plex_db, write_bif
-from tests.library_health.test_plex import (
+from tests.library_health.plex_fixture import (
     _FULL_LOUDNESS,
     _THUMB,
+    SD_FLAG,
     _cell,
     _cfg,
     _episode,
@@ -43,8 +43,10 @@ from tests.library_health.test_plex import (
     _movie,
     _photo_item,
     _with_chapters,
+    build_plex_db,
+    write_bif,
 )
-from tests.markers.test_plex_db_publisher import _mountinfo, linux_mount_table
+from tests.markers.plex_db_fixture import _mountinfo, linux_mount_table
 from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
 
 ITEMS = [
@@ -545,7 +547,8 @@ class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
     """Sent as it was read, Library Health's answer held the node's lock on Plex's database, its read transaction and
     the request's slot until the app had read all but its last 16 MB (waitress stops the sending thread there). An
     app that read slowly, or stopped without hanging up (its machine dropped off the network), left every file check
-    and marker or loudness write on the node waiting ("Another task is still using this Plex database") and Plex's WAL unable to checkpoint, for as long as that lasted."""
+    and marker or loudness write on the node waiting ("Another task is still using this Plex database") and Plex's
+    WAL unable to checkpoint, for as long as that lasted."""
 
     BODY = {"section_ids": [1], "want_markers": True, "want_chapters": True, "deadline_s": 5}
 

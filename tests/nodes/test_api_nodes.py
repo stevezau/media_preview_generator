@@ -513,8 +513,8 @@ class _NotANode(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    do_GET = _answer  # noqa: N815
-    do_POST = _answer  # noqa: N815
+    do_GET = _answer
+    do_POST = _answer
 
     def log_message(self, *args: object) -> None:
         pass
@@ -1643,6 +1643,7 @@ class TestRemovedDuringAGroupSave:
         assert [n["id"] for n in _sm().nodes] == [node_id]
 
 
+@pytest.mark.docs
 class TestTheReference:
     """docs/reference.md is what a script follows: it must describe the routes and the stored shape as they are."""
 

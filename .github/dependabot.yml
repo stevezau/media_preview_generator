@@ -61,6 +61,20 @@ updates:
       - dependency-name: python
         versions: [">=3.13"]
 
+  # The media servers the live-server tests run against. Plex's tags end in a commit hash; Dependabot orders those by
+  # the version before it.
+  - package-ecosystem: docker-compose
+    directory: /tests/integration
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "test(deps)"
+
   # The Claude Code CLI that triage.yml and ai-review.yml install from tools/issue-bot/package-lock.json.
   # GitHub refuses Dependabot npm pull requests that change files under .github/, so it lives in tools/.
   - package-ecosystem: npm

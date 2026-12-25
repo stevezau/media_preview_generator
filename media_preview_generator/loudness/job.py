@@ -77,7 +77,8 @@ WRITTEN = "loudness_written"
 UP_TO_DATE = "loudness_up_to_date"
 NO_OWNERS = "loudness_no_owners"
 NOT_IN_LIBRARY = "loudness_not_in_library"
-# Plex's database couldn't be written just then (Plex restarting, its lock busy): tried again later, like NOT_IN_LIBRARY.
+# Plex's database couldn't be written just then (Plex restarting, its lock busy): tried again later, like
+# NOT_IN_LIBRARY.
 WAITING = "loudness_waiting"
 # A trailer or other extra, as Plex lists it (``plex_db.PLEX_TYPE_EXTRA``), or by its path (``external_ids.is_extra``)
 # when Plex doesn't list the file: Plex reads no loudness for one, as markers check none.
@@ -280,7 +281,8 @@ def _lookup(
         and isinstance(db, GuardedLoudnessDb | RemoteLoudnessDb)
     ):
         try:
-            # verify_streams requires complete loudness on every stream it is given, which ones this ffmpeg can't measure never have.
+            # verify_streams requires complete loudness on every stream it is given, which ones this ffmpeg can't
+            # measure never have.
             db.verify_streams(present)
             cast(SourceFingerprint, source).verify()
         except (DatabaseBusyError, SourceChangedError, OSError) as exc:
@@ -438,7 +440,8 @@ def _batch_progress_reporter(
     duration_s: float,
     later_s: float,
 ) -> Callable[[float, float | None], None] | None:
-    """Report parallel audio tracks as one file-time span covering ``count`` stream slots, in the worker callback's terms.
+    """Report parallel audio tracks as one file-time span covering ``count`` stream slots, in the worker callback's
+    terms.
 
     The percent spans the whole file: finished streams plus this span's fraction, each stream counting equally. The ETA
     is this span's remainder plus ``later_s``, the later streams' lengths, at the current speed.
@@ -689,7 +692,8 @@ class _ServerRun:
                             source=source,
                             cancel_check=self.cancel_check,
                             replace_silent=has_silent_loudness(stream.extra_data),
-                            # What the row held when the redo was decided, which was the app's own (``_redo_older_stream``).
+                            # What the row held when the redo was decided, which was the app's own
+                            # (``_redo_older_stream``).
                             replace_own=measured.fingerprint(decode_extra_data(stream.extra_data)[0])
                             if stream.id in self.redo
                             else None,

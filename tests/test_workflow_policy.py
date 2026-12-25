@@ -435,6 +435,14 @@ def test_ci_and_pre_commit_use_the_ruff_the_dev_extras_pin():
 def test_the_real_server_job_fails_a_test_whose_server_is_missing():
     # The suite reads one variable (tests/integration/conftest.py): under another name every such test skips.
     jobs = _load(ROOT / ".github" / "workflows" / "ci.yml")["jobs"]
-    [run] = [step for step in _steps(jobs["e2e-real-vendors"]) if step.get("name") == "Run integration tests"]
+    steps = _steps(jobs["e2e-real-vendors"])
+    [run] = [step for step in steps if step.get("name") == "Run integration tests"]
 
     assert run["env"]["REQUIRE_LIVE_SERVERS"] == "1"
+    # up.sh exits non-zero when a server stays unhealthy or can't be set up, and no step may carry on past that.
+    assert [step for step in steps if step.get("run", "").strip() == "bash up.sh"]
+    assert [step.get("name") for step in steps if step.get("continue-on-error")] == []
+
+
+def test_every_ci_test_job_keeps_pytests_temp_folders_in_ram():
+    assert _load(ROOT / ".github" / "workflows" / "ci.yml")["env"]["PYTEST_DEBUG_TEMPROOT"] == "/dev/shm"

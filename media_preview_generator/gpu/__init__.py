@@ -21,7 +21,7 @@ Sub-modules:
 The names code outside this package imports from it are re-exported here; the rest come from their sub-module.
 """
 
-from .detect import (  # noqa: F401
+from .detect import (
     GPU_ACCELERATION_MAP,
     _build_gpu_error_detail,
     _check_device_access,
@@ -31,7 +31,7 @@ from .detect import (  # noqa: F401
     _test_hwaccel_functionality,
     detect_all_gpus,
 )
-from .enumeration import (  # noqa: F401
+from .enumeration import (
     DRIVER_VENDOR_MAP,
     _detect_gpu_type_from_lspci,
     _detect_nvidia_via_nvidia_smi,
@@ -46,19 +46,19 @@ from .enumeration import (  # noqa: F401
     _scan_dev_dri_render_devices,
     get_gpu_name,
 )
-from .ffmpeg_capabilities import (  # noqa: F401
+from .ffmpeg_capabilities import (
     MIN_FFMPEG_VERSION,
     _check_ffmpeg_version,
     _get_ffmpeg_hwaccels,
     _get_ffmpeg_version,
     _is_hwaccel_available,
 )
-from .vaapi_probe import (  # noqa: F401
+from .vaapi_probe import (
     _INTEL_KERNEL_DRIVERS,
     _format_driver_label,
     _probe_vaapi_driver,
 )
-from .vulkan_probe import (  # noqa: F401
+from .vulkan_probe import (
     VulkanProbeResult,
     _find_libegl_nvidia,
     _find_nvidia_egl_vendor_json,

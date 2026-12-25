@@ -11,10 +11,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.loudness import analyze, job, plex_db, undecodable
+from tests.loudness.plex_fixture import FIELDS, FILE
 
 from .fake_ffmpeg import fake_ffmpeg
 from .test_job import _add_audio_stream, _item, _streams, ctx, media  # noqa: F401 - fixtures
-from .test_plex_db import FIELDS, FILE, db  # noqa: F401 - the fixture
 
 _REAL_IDENTITY = undecodable.ffmpeg_identity
 FF = "/usr/bin/ffmpeg ffmpeg version 7.1"
@@ -76,7 +76,7 @@ def test_ffmpeg_identity_is_the_path_and_version_line_or_just_the_path(tmp_path)
     assert _REAL_IDENTITY(str(tmp_path / "nope")) == str(tmp_path / "nope")
 
 
-def test_an_item_whose_only_unmeasured_stream_is_undecodable_is_marked(db):  # noqa: F811
+def test_an_item_whose_only_unmeasured_stream_is_undecodable_is_marked(db):
     with sqlite3.connect(db._path()) as conn:
         conn.execute("UPDATE media_parts SET hash = 'h1' WHERE id = 1")
     plex_db.write_stream(db, 11, FIELDS, deadline=1e12)
@@ -86,7 +86,7 @@ def test_an_item_whose_only_unmeasured_stream_is_undecodable_is_marked(db):  # n
     assert plex_db.mark_item(db, 1, deadline=1e12, skipped=frozenset({("h1", 2, "aac")})) is True
 
 
-def _three_streams(db):  # noqa: F811
+def _three_streams(db):
     """Streams 1 (av3a), 2 (eac3) and 3 (aac), as in a web release that muxes Audio Vivid first."""
     with sqlite3.connect(db._path()) as conn:
         conn.execute("UPDATE media_streams SET codec = 'av3a' WHERE id = 11")
@@ -99,7 +99,7 @@ def _fixed_identity(monkeypatch):
     monkeypatch.setattr(undecodable, "ffmpeg_identity", lambda _binary: FF)
 
 
-def _part_hash(db):  # noqa: F811
+def _part_hash(db):
     return job.read_streams(db, [FILE], deadline=1e12)[0][0].part_hash
 
 

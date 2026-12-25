@@ -53,6 +53,8 @@ publisher in `output/` writes the preview.
 - Tests of what the app image doesn't ship (CI workflows, `.claude/`, the docs site, `scripts/`, the
   suite's own setup) carry `pytestmark = pytest.mark.tooling`. The unit shards skip them and the CI `typecheck + tooling` job runs
   them; a named file needs `-m tooling`, as e2e needs `-m e2e`. The stop gate sets `-m` itself, so it runs them.
+- A test that reads `docs/` or a top-level Markdown file also carries `pytest.mark.docs`: the docs check runs only
+  `-m docs` on docs-only pushes to `dev`.
 - The full suite takes minutes and runs on GitHub (CI shards it). Locally run the scoped files plus
   `ruff check . && ruff format --check .`. `.agents/skills/scoped-tests/SKILL.md` says which files.
 - On a shared host keep `PYTEST_XDIST_AUTO_NUM_WORKERS` at 8 (`.claude/settings.json` sets it) and run one pytest

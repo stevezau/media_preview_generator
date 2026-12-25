@@ -1053,8 +1053,11 @@ class TestSourceReplacedOnAnotherDisk:
         self._assert_replaced(result, missing)
 
     @pytest.mark.parametrize("state", ["missing", "empty", "empty-library-folder"])
-    def test_files_own_disk_unmounted_still_retries_whatever_another_disk_holds(self, mock_config, tmp_path, state):
-        """The missing file may be sitting on its own disk, out of sight: a same-episode file elsewhere proves nothing."""
+    def test_files_own_disk_unmounted_still_retries_whatever_another_disk_holds(
+        self, mock_config_for_processing, tmp_path, state
+    ):
+        """The missing file may be sitting on its own disk, out of sight: a same-episode file elsewhere proves
+        nothing."""
         disk1, disk2 = tmp_path / "disk1", self._mounted(tmp_path / "disk2")
         if state == "empty":
             disk1.mkdir()
@@ -1063,7 +1066,9 @@ class TestSourceReplacedOnAnotherDisk:
         missing = disk1 / "TV Shows" / self.SHOW / "Season 01" / self.OLD
         _video(disk2 / "TV Shows" / self.SHOW / "Season 01" / self.NEW)
 
-        self._assert_retries(self._run(missing, _spanning_registry([disk1, disk2]), mock_config), missing)
+        self._assert_retries(
+            self._run(missing, _spanning_registry([disk1, disk2]), mock_config_for_processing), missing
+        )
 
     def test_same_episode_in_another_library_on_another_disk_still_retries(self, mock_config, tmp_path):
         """Another library's copy (a 4K library on its own disk) is a different file, not this one's replacement."""
@@ -1677,7 +1682,8 @@ class TestCrossServerBifReuse:
 
     def test_sibling_bif_another_writer_made_is_never_reused(self, mock_config, tmp_path):
         """A BIF with 0 in its header and seconds in its index (another writer, width and quality unknown) is read as
-        a frame every 5 s by the Inspector, but frame reuse goes by the header field this app writes, so it's skipped."""
+        a frame every 5 s by the Inspector, but frame reuse goes by the header field this app writes, so it's
+        skipped."""
         result, emby_bif, calls = self._dispatch_plex_bif_to_emby_at_5s(
             mock_config, tmp_path, plex_bif_interval_ms=5000, header_interval_ms=0, timestamp_step=5
         )
@@ -2830,8 +2836,8 @@ class TestItemIdResolverMemoisation:
 
 class TestGpuHandOffAnnouncementNamesItsCause:
     """The INFO line announcing a CPU retry says why the GPU run was handed off: a codec, a run that stopped part-way,
-    an I/O error (the video's disk or share, or the working folder: the line names both), a stall, a signal, or the GPU's
-    decoder or filters. Only a codec is "a normal fallback for codecs your GPU doesn't support"."""
+    an I/O error (the video's disk or share, or the working folder: the line names both), a stall, a signal, or the
+    GPU's decoder or filters. Only a codec is "a normal fallback for codecs your GPU doesn't support"."""
 
     @pytest.mark.parametrize(
         ("kind", "said", "not_said"),

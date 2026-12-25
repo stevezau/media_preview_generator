@@ -10,8 +10,7 @@ import pytest
 from media_preview_generator.loudness import plex_db
 from media_preview_generator.markers.publishers.base import PublishError
 from media_preview_generator.markers.publishers.plex_db import encode_extra_data
-
-from .test_plex_db import BEFORE, FIELDS, FILE, db  # noqa: F401 - the fixture
+from tests.loudness.plex_fixture import BEFORE, FIELDS, FILE
 
 
 def _sql(path, statement, *args):
@@ -21,11 +20,11 @@ def _sql(path, statement, *args):
     return rows
 
 
-def _item_extra(db):  # noqa: F811
+def _item_extra(db):
     return _sql(db._path(), "SELECT extra_data FROM metadata_items WHERE id = 1")[0][0]
 
 
-def test_an_item_marked_with_a_newer_loudness_version_is_neither_read_nor_marked(db):  # noqa: F811
+def test_an_item_marked_with_a_newer_loudness_version_is_neither_read_nor_marked(db):
     newer = encode_extra_data({"ln:loudnessAnalysisVersion": "99"})
     _sql(db._path(), "UPDATE metadata_items SET extra_data = ? WHERE id = 1", newer)
 
@@ -42,7 +41,7 @@ def test_an_item_marked_with_a_newer_loudness_version_is_neither_read_nor_marked
     [{k: v for k, v in FIELDS.items() if k != "ln:lra"}, {**FIELDS, "ln:extra": "1"}],
     ids=["a field missing", "an extra field"],
 )
-def test_a_field_set_that_isnt_exactly_a_measurement_is_refused(db, fields):  # noqa: F811
+def test_a_field_set_that_isnt_exactly_a_measurement_is_refused(db, fields):
     with pytest.raises(PublishError, match="Refusing an incomplete"):
         plex_db.write_stream(db, 11, fields, deadline=1e12)
 
@@ -53,7 +52,7 @@ def test_a_field_set_that_isnt_exactly_a_measurement_is_refused(db, fields):  # 
     ("folder", "optimized"),
     [("Plex Versions", True), ("plex versions", False)],
 )
-def test_reading_and_marking_agree_on_what_an_optimized_copy_is(db, folder, optimized):  # noqa: F811
+def test_reading_and_marking_agree_on_what_an_optimized_copy_is(db, folder, optimized):
     path = f"/data/{folder}/Optimized/ep.mp4"
     _sql(db._path(), "INSERT INTO media_items (id, metadata_item_id, duration, proxy_type) VALUES (2, 1, 1000, 42)")
     _sql(db._path(), "INSERT INTO media_parts (id, media_item_id, file) VALUES (2, 2, ?)", path)
@@ -85,7 +84,7 @@ def _fail_the_confirmation(monkeypatch, tmp_path):
     monkeypatch.setattr(builtins, "open", failing)
 
 
-def _fail_the_read_back(monkeypatch, db):  # noqa: F811
+def _fail_the_read_back(monkeypatch, db):
     connect = db._connect
 
     class Proxy:
@@ -107,7 +106,7 @@ def _fail_the_read_back(monkeypatch, db):  # noqa: F811
 
 @pytest.mark.parametrize("failure", ["confirmation", "read-back"])
 @pytest.mark.parametrize("write", ["stream", "mark"])
-def test_a_committed_write_that_cant_be_confirmed_says_so(db, tmp_path, monkeypatch, failure, write):  # noqa: F811
+def test_a_committed_write_that_cant_be_confirmed_says_so(db, tmp_path, monkeypatch, failure, write):
     if write == "mark":
         for stream_id in (11, 12):
             plex_db.write_stream(db, stream_id, FIELDS, deadline=1e12)
