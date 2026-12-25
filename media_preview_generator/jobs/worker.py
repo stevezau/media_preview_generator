@@ -595,7 +595,7 @@ class Worker:
             # "Picked up" rather than "started" — this fires when the worker
             # thread RECEIVES the assignment, before any ownership check, cache
             # check, or FFmpeg invocation. The actual encoding-start log lives
-            # in preview_publish.py ("<path>: starting FFmpeg on ..."); this
+            # in preview_frames.py ("<path>: starting FFmpeg on ..."); this
             # one only signals the worker is now responsible for the item.
             ctx_logger.info("{} picked up: {}", self.display_name, display_name)
 

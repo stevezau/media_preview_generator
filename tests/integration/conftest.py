@@ -49,7 +49,7 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
-from media_preview_generator.processing import preview_publish
+from media_preview_generator.processing import preview_frames
 from media_preview_generator.processing.generator import generate_images
 from media_preview_generator.servers import ServerRegistry
 from tests.journeys.webhook_client import WEBHOOK_SECRET
@@ -431,7 +431,7 @@ def ffmpeg_calls(monkeypatch) -> list[tuple]:
         calls.append(args)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(preview_publish, "generate_images", _spy)
+    monkeypatch.setattr(preview_frames, "generate_images", _spy)
     return calls
 
 

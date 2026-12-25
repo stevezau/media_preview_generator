@@ -702,7 +702,7 @@ class TestRealEndToEndMultiServerFullScan:
                 return_value=fake_processor({"srv-real": [item]}),
             ),
             patch(
-                "media_preview_generator.processing.preview_publish.generate_images", side_effect=fake_generate_images
+                "media_preview_generator.processing.preview_frames.generate_images", side_effect=fake_generate_images
             ),
             patch.object(
                 JellyfinTrickplayAdapter,

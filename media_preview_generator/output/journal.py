@@ -129,7 +129,7 @@ def write_meta(
 ) -> None:
     """Stamp every output with the source file's freshness fingerprint.
 
-    Called by ``_publish_one`` immediately after a successful publish.
+    Called by ``publish_one`` immediately after a successful publish.
     Writes one ``.meta`` per output so any single output that survives
     (e.g. user manually deleted the others) still carries the
     fingerprint and the dispatcher can make a correct freshness call.

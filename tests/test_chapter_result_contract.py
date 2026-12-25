@@ -259,7 +259,7 @@ def test_the_files_message_still_names_an_unusable_folder_after_the_chapter_step
         (Path(output_folder) / "00000.jpg").write_bytes(b"\xff\xd8\xff\xd9")
         return generate_images_result(1)
 
-    monkeypatch.setattr("media_preview_generator.processing.preview_publish.generate_images", one_frame)
+    monkeypatch.setattr("media_preview_generator.processing.preview_frames.generate_images", one_frame)
 
     result = process_canonical_path(str(source), ServerRegistry.from_settings(servers), mock_config)
 

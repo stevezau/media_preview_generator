@@ -6,7 +6,7 @@ import os
 import re
 import unicodedata
 from collections.abc import Collection
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,12 +16,13 @@ from ..bif_reader import read_bif_metadata, unpack_bif_to_jpegs
 from ..filesystem import gone_from_disk
 from ..markers.external_ids import AIR_DATE_RE, EPISODE_CODE_RE, ids_from_path, is_extra, is_season_folder
 from ..markers.missing import disk_roots, library_folders
-from ..output import JellyfinTrickplayAdapter
+from ..output import BifBundle, JellyfinTrickplayAdapter
 from ..output.base import OutputAdapter
 from ..output.journal import (
     outputs_fresh_for_source,
     outputs_have_content,
 )
+from ..output.plex_hash import SourceFingerprint, get_source_fingerprint, same_source
 from ..servers.base import MediaServer, ServerConfig
 from ..servers.ownership import find_library_matches
 from ..utils import VIDEO_EXTENSIONS
@@ -45,6 +46,45 @@ def frame_extraction_key(config: Config) -> tuple[int, int, str]:
     fixed at 320x240.
     """
     return (config.thumbnail_interval, config.thumbnail_quality, config.tonemap_algorithm)
+
+
+@dataclass(frozen=True)
+class SourceFile:
+    """The video a dispatch works on, as it was stat'ed before anything was read from it."""
+
+    path: str
+    fingerprint: SourceFingerprint
+    # Plex's per-part hash may stand in for reading the file (after a name + size match).
+    trust_server_hash: bool
+
+    def changed(self) -> bool:
+        try:
+            return not same_source(get_source_fingerprint(self.path), self.fingerprint)
+        except OSError:
+            return True
+
+    def gone_result(self, registry: ServerRegistry) -> MultiServerResult | None:
+        """The missing-source result when the file went away after the up-front check, else None."""
+        if os.path.isfile(self.path):
+            return None
+        moved_to, sibling_candidates = probe_sibling_mounts(self.path, registry)
+        return source_missing_result(self.path, registry, [] if moved_to else sibling_candidates)
+
+    def lookup_bundle(self) -> BifBundle:
+        """A bundle with no frames, for asking an adapter where its output goes."""
+        return BifBundle.for_lookup(
+            self.path, source_fingerprint=self.fingerprint, trust_server_hash=self.trust_server_hash
+        )
+
+    def bundle_for(self, server: MediaServer, frame_dir: str) -> BifBundle:
+        """The frames to publish on ``server``."""
+        return BifBundle(
+            canonical_path=self.path,
+            frame_dir=Path(frame_dir),
+            server_display_name=server.name,
+            source_fingerprint=self.fingerprint,
+            trust_server_hash=self.trust_server_hash,
+        )
 
 
 def try_reuse_existing_bif(

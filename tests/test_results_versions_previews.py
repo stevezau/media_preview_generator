@@ -114,7 +114,7 @@ def emby(tmp_path):
 
 
 def _run(media: Path, registry, config, generate, **kwargs):
-    with patch("media_preview_generator.processing.preview_publish.generate_images", generate):
+    with patch("media_preview_generator.processing.preview_frames.generate_images", generate):
         return process_canonical_path(str(media), registry, config, **kwargs)
 
 

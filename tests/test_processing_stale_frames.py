@@ -184,7 +184,7 @@ def test_shared_frame_slot_is_always_under_the_generation_lock(mock_config, tmp_
     the JPGs deleted out from under it mid-publish.
     """
     from media_preview_generator.processing import multi_server as ms
-    from media_preview_generator.processing import preview_publish, publish_results
+    from media_preview_generator.processing import preview_frames, publish_results
     from media_preview_generator.processing.frame_cache import get_frame_cache
 
     media = seed_canonical_file(tmp_path / "data" / "movies" / "Test (2024)")
@@ -205,8 +205,8 @@ def test_shared_frame_slot_is_always_under_the_generation_lock(mock_config, tmp_
         return generate_images_result(5)
 
     with (
-        patch.object(preview_publish, "get_frame_cache", return_value=spy),
-        patch.object(preview_publish, "generate_images", side_effect=fake_generate_images),
+        patch.object(preview_frames, "get_frame_cache", return_value=spy),
+        patch.object(preview_frames, "generate_images", side_effect=fake_generate_images),
     ):
         result = ms.process_canonical_path(
             canonical_path=str(media),

@@ -563,7 +563,7 @@ class TestDispatcherIntegration:
             return generate_images_result(5)
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             side_effect=fake_generate_images,
         ) as gen:
             # First call: cache miss → FFmpeg runs once.
@@ -603,7 +603,7 @@ class TestDispatcherIntegration:
             return generate_images_result(3)
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             side_effect=fake_generate_images,
         ) as gen:
             process_canonical_path(
@@ -648,7 +648,7 @@ class TestDispatcherIntegration:
             return generate_images_result(3)
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images", side_effect=fake_generate_images
+            "media_preview_generator.processing.preview_frames.generate_images", side_effect=fake_generate_images
         ):
             first = process_canonical_path(canonical_path=str(media), registry=registry, config=mock_config)
             with contextlib.suppress(CodecNotSupportedError):
@@ -677,7 +677,7 @@ class TestDispatcherIntegration:
             raise CancellationError(f"Processing cancelled for {video_file}")
 
         with (
-            patch("media_preview_generator.processing.preview_publish.generate_images", side_effect=cancelled_part_way),
+            patch("media_preview_generator.processing.preview_frames.generate_images", side_effect=cancelled_part_way),
             pytest.raises(CancellationError),
         ):
             process_canonical_path(
@@ -696,7 +696,7 @@ class TestDispatcherIntegration:
 
         with (
             other_job,
-            patch("media_preview_generator.processing.preview_publish.generate_images") as gen,
+            patch("media_preview_generator.processing.preview_frames.generate_images") as gen,
         ):
             with pytest.raises(CancellationError, match="waiting for another job"):
                 process_canonical_path(
@@ -749,7 +749,7 @@ class TestDispatcherIntegration:
 
         calls: list[dict] = []
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             side_effect=self._recording_generate_images(calls),
         ):
             set_frame_interval(mock_config.thumbnail_interval)
@@ -803,7 +803,7 @@ class TestDispatcherIntegration:
 
         calls: list[dict] = []
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             side_effect=self._recording_generate_images(calls),
         ):
             process_canonical_path(canonical_path=str(media), registry=registry, config=mock_config)

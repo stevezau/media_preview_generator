@@ -584,7 +584,7 @@ class TestHeldWhileScheduledJobsWait:
 
 
 def test_the_job_log_says_when_scheduled_jobs_make_plex_wait(monkeypatch, loguru_caplog):
-    from media_preview_generator.processing import preview_publish
+    from media_preview_generator.processing import publish_server
     from media_preview_generator.servers import plex_scheduled_jobs as jobs
 
     server = SimpleNamespace(id="plex-1", server_config=SimpleNamespace(output={}))
@@ -598,41 +598,41 @@ def test_the_job_log_says_when_scheduled_jobs_make_plex_wait(monkeypatch, loguru
     def logged() -> list[str]:
         return [r.getMessage() for r in loguru_caplog.records if r.levelno >= logging.INFO]
 
-    monkeypatch.setattr(preview_publish, "cached_settings", lambda _id: settings)
-    monkeypatch.setattr(preview_publish, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 12)))
-    assert preview_publish._log_held_refresh(server, "/media/Film/Film.mkv", "1") is True
+    monkeypatch.setattr(publish_server, "cached_settings", lambda _id: settings)
+    monkeypatch.setattr(publish_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 12)))
+    assert publish_server._log_held_refresh(server, "/media/Film/Film.mkv", "1") is True
     messages = logged()
     assert len(messages) == 1
     assert "Film.mkv: Plex runs intro markers and loudness analysis as a scheduled task" in messages[0]
     assert "(2:00 to 5:00)" in messages[0]
 
     loguru_caplog.clear()
-    monkeypatch.setattr(preview_publish, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 3)))
-    assert preview_publish._log_held_refresh(server, "/media/Film/Film.mkv", "1") is False
-    monkeypatch.setattr(preview_publish, "cached_settings", lambda _id: None)
-    assert preview_publish._log_held_refresh(server, "/media/Film/Film.mkv", "1") is False
+    monkeypatch.setattr(publish_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 3)))
+    assert publish_server._log_held_refresh(server, "/media/Film/Film.mkv", "1") is False
+    monkeypatch.setattr(publish_server, "cached_settings", lambda _id: None)
+    assert publish_server._log_held_refresh(server, "/media/Film/Film.mkv", "1") is False
     assert logged() == []
 
     # Chapter thumbnails never hold, so the log must not say the preview waits.
-    monkeypatch.setattr(preview_publish, "cached_settings", lambda _id: settings)
-    monkeypatch.setattr(preview_publish, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 12)))
+    monkeypatch.setattr(publish_server, "cached_settings", lambda _id: settings)
+    monkeypatch.setattr(publish_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 12)))
     chapters = SimpleNamespace(id="plex-1", server_config=SimpleNamespace(output={"chapter_thumbnails": True}))
-    assert preview_publish._log_held_refresh(chapters, "/media/Film/Film.mkv", "1") is False
+    assert publish_server._log_held_refresh(chapters, "/media/Film/Film.mkv", "1") is False
     assert logged() == []
 
 
 @pytest.mark.parametrize(("library_id", "logged"), [("5", 0), ("1", 1), ("9", 1)], ids=["photo", "movie", "unknown"])
 def test_the_job_log_never_says_a_photo_library_waits(monkeypatch, library_id, logged, loguru_caplog):
-    from media_preview_generator.processing import preview_publish
+    from media_preview_generator.processing import publish_server
     from media_preview_generator.servers import plex_scheduled_jobs as jobs
 
     settings = jobs.PlexJobSettings(
         server={"LoudnessAnalysisBehavior": "scheduled"}, libraries={"1": {}, "5": None}, window_start=2, window_end=5
     )
-    monkeypatch.setattr(preview_publish, "cached_settings", lambda _id: settings)
-    monkeypatch.setattr(preview_publish, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 12)))
+    monkeypatch.setattr(publish_server, "cached_settings", lambda _id: settings)
+    monkeypatch.setattr(publish_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 12)))
     server = SimpleNamespace(id="plex-1", server_config=SimpleNamespace(output={}))
-    held = preview_publish._log_held_refresh(server, "/photos/a.mp4", library_id)
+    held = publish_server._log_held_refresh(server, "/photos/a.mp4", library_id)
     assert len([r for r in loguru_caplog.records if r.levelno >= logging.INFO]) == logged
     assert held is bool(logged)
 

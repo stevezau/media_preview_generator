@@ -82,7 +82,7 @@ class TestEmbyEndToEndPublish:
             return generate_images_result(5)
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             side_effect=_fake_generate_images,
         ):
             result = process_canonical_path(

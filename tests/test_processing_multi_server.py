@@ -108,7 +108,7 @@ class TestPerServerExcludePaths:
         )
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             side_effect=_fake_extract(5),
         ):
             result = process_canonical_path(
@@ -212,7 +212,7 @@ class TestSiblingMountProbe:
         ]
         registry = ServerRegistry.from_settings([cfg_dict])
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images", side_effect=_fake_extract(3)
+            "media_preview_generator.processing.preview_frames.generate_images", side_effect=_fake_extract(3)
         ) as generate:
             result = process_canonical_path(
                 canonical_path=stale_path,
@@ -275,7 +275,7 @@ class TestSiblingMountProbe:
         # we want to assert the PUBLISHER LIST not the BIF content.
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             side_effect=_fake_extract(3),
         ):
             result = process_canonical_path(
@@ -414,7 +414,7 @@ class TestSourceGoneFromDisk:
 
     @staticmethod
     def _run(canonical_path: Path | str, registry, config, *, check_only: bool = False):
-        with patch("media_preview_generator.processing.preview_publish.generate_images") as mock_ffmpeg:
+        with patch("media_preview_generator.processing.preview_frames.generate_images") as mock_ffmpeg:
             result = process_canonical_path(
                 canonical_path=str(canonical_path),
                 registry=registry,
@@ -1123,7 +1123,7 @@ class TestSinglePublisher:
         # Mock FFmpeg frame generation: drop synthetic frames into the tmp dir.
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             side_effect=_fake_extract(5),
         ) as gen:
             result = process_canonical_path(
@@ -1170,7 +1170,7 @@ class TestSinglePublisher:
             return False
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images", side_effect=_fake_extract(5)
+            "media_preview_generator.processing.preview_frames.generate_images", side_effect=_fake_extract(5)
         ) as gen:
             process_canonical_path(
                 canonical_path=str(media_file),
@@ -1215,7 +1215,7 @@ class TestMultiPublisherFanOut:
         registry.get("jelly-1")._media_preview_bridge_installed = False
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             side_effect=_fake_extract(12),
         ) as gen:
             result = process_canonical_path(
@@ -1278,7 +1278,7 @@ class TestOwnersAfterASiblingMountRebind:
         write_meta([emby_bif], str(media_file), publisher="emby_sidecar")
         mock_config.thumbnail_interval = 10
 
-        with patch("media_preview_generator.processing.preview_publish.generate_images") as generate:
+        with patch("media_preview_generator.processing.preview_frames.generate_images") as generate:
             result = process_canonical_path(
                 canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
                 registry=self._registry(tmp_path),
@@ -1295,7 +1295,7 @@ class TestOwnersAfterASiblingMountRebind:
     def test_job_limited_to_a_server_without_the_new_mount_has_no_owner(self, mock_config, tmp_path):
         _seed_canonical_file(tmp_path / "live", name="Movie.mkv")
 
-        with patch("media_preview_generator.processing.preview_publish.generate_images") as generate:
+        with patch("media_preview_generator.processing.preview_frames.generate_images") as generate:
             result = process_canonical_path(
                 canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
                 registry=self._registry(tmp_path, pin_only_stale=True),
@@ -1321,7 +1321,7 @@ class TestOwnersAfterASiblingMountRebind:
         write_meta([emby_bif], str(media_file), publisher="emby_sidecar")
         mock_config.thumbnail_interval = 10
 
-        with patch("media_preview_generator.processing.preview_publish.generate_images") as generate:
+        with patch("media_preview_generator.processing.preview_frames.generate_images") as generate:
             result = process_canonical_path(
                 canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
                 registry=self._registry(tmp_path),
@@ -1344,7 +1344,7 @@ class TestOwnersAfterASiblingMountRebind:
             {"plex_prefix": str(tmp_path / disk), "local_prefix": str(tmp_path / disk)} for disk in ("stale", "live")
         ]
 
-        with patch("media_preview_generator.processing.preview_publish.generate_images") as generate:
+        with patch("media_preview_generator.processing.preview_frames.generate_images") as generate:
             result = process_canonical_path(
                 canonical_path=str(tmp_path / "stale" / "Movie.mkv"),
                 registry=ServerRegistry.from_settings([cfg]),
@@ -1372,7 +1372,7 @@ class TestCancelledWhileAnotherJobHasTheFile:
         other_job = lock.generation_lock(str(media_file))
         other_job.acquire()
         try:
-            with patch("media_preview_generator.processing.preview_publish.generate_images") as generate:
+            with patch("media_preview_generator.processing.preview_frames.generate_images") as generate:
                 with pytest.raises(CancellationError):
                     process_canonical_path(
                         canonical_path=str(media_file),
@@ -1454,7 +1454,7 @@ class TestCrossServerBifReuse:
         registry.get("jelly-1")._media_preview_bridge_installed = False
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
         ) as gen:
             result = process_canonical_path(
                 canonical_path=str(media_file),
@@ -1494,7 +1494,7 @@ class TestCrossServerBifReuse:
         )
 
         with (
-            patch("media_preview_generator.processing.preview_publish.generate_images", side_effect=_fake_extract(4)),
+            patch("media_preview_generator.processing.preview_frames.generate_images", side_effect=_fake_extract(4)),
             patch("media_preview_generator.processing.preview_publish.try_reuse_existing_bif", return_value=0) as reuse,
         ):
             process_canonical_path(
@@ -1601,7 +1601,7 @@ class TestCrossServerBifReuse:
                 return_value=[plex_bif],
             ),
             patch(
-                "media_preview_generator.processing.preview_publish.generate_images",
+                "media_preview_generator.processing.preview_frames.generate_images",
                 side_effect=fake_generate_images,
             ),
         ):
@@ -1811,7 +1811,7 @@ class TestJellyfinWithoutItemLookup:
             patch.object(EmbyApiClient, "find_item_id") as lookup_mock,
             patch.object(JellyfinServer, "trigger_refresh", autospec=True, side_effect=fake_trigger_refresh),
             patch(
-                "media_preview_generator.processing.preview_publish.generate_images",
+                "media_preview_generator.processing.preview_frames.generate_images",
                 side_effect=_fake_extract(3),
             ),
         ):
@@ -1858,7 +1858,7 @@ class TestJellyfinWithoutItemLookup:
         registry.get("jelly-1")._media_preview_bridge_installed = False
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             side_effect=_fake_extract(3),
         ):
             result = process_canonical_path(
@@ -1891,7 +1891,7 @@ class TestSkipIfExists:
         )
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             side_effect=_fake_extract(3),
         ):
             result = process_canonical_path(
@@ -1925,7 +1925,7 @@ class TestSkipIfExists:
         )
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             side_effect=_fake_extract(3),
         ):
             result = process_canonical_path(
@@ -1960,7 +1960,7 @@ class TestSkipIfExists:
 
         with (
             patch(
-                "media_preview_generator.processing.preview_publish.generate_images",
+                "media_preview_generator.processing.preview_frames.generate_images",
                 side_effect=_fake_extract(3),
             ),
             patch.object(JellyfinServer, "_request", return_value=MagicMock(status_code=204, text="")),
@@ -1998,7 +1998,7 @@ class TestCopiesSharingOnePlexBundle:
             patch.object(PlexServer, "get_bundle_metadata", return_value=parts) as tree,
             patch.object(PlexServer, "trigger_refresh"),
             patch(
-                "media_preview_generator.processing.preview_publish.generate_images",
+                "media_preview_generator.processing.preview_frames.generate_images",
                 side_effect=fake_generate_images,
             ),
         ):
@@ -2094,7 +2094,7 @@ class TestPartialSuccessRetryIdempotency:
 
         with (
             patch(
-                "media_preview_generator.processing.preview_publish.generate_images", side_effect=_fake_extract(4)
+                "media_preview_generator.processing.preview_frames.generate_images", side_effect=_fake_extract(4)
             ) as gen,
             patch.object(JellyfinTrickplayAdapter, "publish", autospec=True, side_effect=fail_once),
             patch("media_preview_generator.servers.jellyfin.JellyfinServer.trigger_refresh", return_value=None),
@@ -2142,7 +2142,7 @@ class TestPublisherFailureModes:
 
         with (
             patch(
-                "media_preview_generator.processing.preview_publish.generate_images",
+                "media_preview_generator.processing.preview_frames.generate_images",
                 side_effect=_fake_extract(3),
             ),
             patch(
@@ -2184,7 +2184,7 @@ class TestPublisherFailureModes:
         # adapter is constructed by adapter_for_server every dispatch.
         with (
             patch(
-                "media_preview_generator.processing.preview_publish.generate_images",
+                "media_preview_generator.processing.preview_frames.generate_images",
                 side_effect=_fake_extract(3),
             ),
             patch.object(
@@ -2222,7 +2222,7 @@ class TestNoFrames:
             return generate_images_result(0, error="no frames")
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             side_effect=fake_generate_images,
         ):
             result = process_canonical_path(
@@ -2269,7 +2269,7 @@ class TestNoFrames:
         ]
         try:
             with patch(
-                "media_preview_generator.processing.preview_publish.generate_images",
+                "media_preview_generator.processing.preview_frames.generate_images",
                 return_value=(False, 0, False, 0.1, "0.0x", summary),
             ):
                 result = process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
@@ -2306,7 +2306,7 @@ class TestNoFrames:
         )
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             return_value=(False, 0, False, 0.1, "0.0x", summary),
         ):
             process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
@@ -2316,7 +2316,7 @@ class TestNoFrames:
         store.clear_failure(Feature.PREVIEWS, str(media_file))
         failures.record_failure((Feature.PREVIEWS,), str(media_file), "x")
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             return_value=generate_images_result(3),
         ):
             process_canonical_path(canonical_path=str(media_file), registry=registry, config=mock_config)
@@ -2401,7 +2401,7 @@ class TestSourceVanishesDuringGeneration:
         sink = logger.add(lambda m: records.append((m.record["level"].name, m.record["message"])), level="DEBUG")
         try:
             with patch(
-                "media_preview_generator.processing.preview_publish.generate_images", side_effect=generate
+                "media_preview_generator.processing.preview_frames.generate_images", side_effect=generate
             ) as mock_generate:
                 result = process_canonical_path(canonical_path=str(source), registry=registry, config=config)
         finally:
@@ -2920,7 +2920,7 @@ class TestGpuHandOffAnnouncementNamesItsCause:
         try:
             with (
                 patch(
-                    "media_preview_generator.processing.preview_publish.generate_images",
+                    "media_preview_generator.processing.preview_frames.generate_images",
                     side_effect=CodecNotSupportedError("GPU processing failed", kind=kind),
                 ),
                 pytest.raises(CodecNotSupportedError),
@@ -2976,7 +2976,7 @@ class TestPlexLocalPublishing:
             return generate_images_result(3)
 
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images", side_effect=extract
+            "media_preview_generator.processing.preview_frames.generate_images", side_effect=extract
         ) as generate:
             result = process_canonical_path(
                 canonical_path=str(media_file),
@@ -3007,7 +3007,7 @@ class TestPlexLocalPublishing:
 
             def rerun(*, check_only_run: bool):
                 queued_plex_refresh.reset_mock()
-                with patch("media_preview_generator.processing.preview_publish.generate_images") as again:
+                with patch("media_preview_generator.processing.preview_frames.generate_images") as again:
                     outcome = process_canonical_path(
                         canonical_path=str(media_file),
                         registry=registry,
@@ -3033,7 +3033,7 @@ class TestPlexLocalPublishing:
                 # A file already queued for, or given, an Analyze since the app started isn't asked about again.
                 with (
                     patch(
-                        "media_preview_generator.processing.preview_publish.plex_refresh_asked", return_value=True
+                        "media_preview_generator.processing.publish_server.plex_refresh_asked", return_value=True
                     ) as asked,
                     patch.object(PlexServer, "unshown_item", return_value="77") as unshown,
                 ):
@@ -3064,7 +3064,7 @@ class TestPlexLocalPublishing:
             media_file.write_bytes(b"replacement video contents")
             return generate_images_result(3)
 
-        with patch("media_preview_generator.processing.preview_publish.generate_images", side_effect=extract):
+        with patch("media_preview_generator.processing.preview_frames.generate_images", side_effect=extract):
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
@@ -3128,7 +3128,7 @@ class TestSourceChangesMidRun:
 
             monkeypatch.setattr(PlexBundleAdapter, method, after)
 
-        with patch("media_preview_generator.processing.preview_publish.generate_images", side_effect=extract):
+        with patch("media_preview_generator.processing.preview_frames.generate_images", side_effect=extract):
             result = process_canonical_path(canonical_path=str(media_file), registry=registry, config=config)
         assert changes == [when]
         return result
@@ -3167,7 +3167,7 @@ class TestSourceReplacedWhileItsPreviewsAreChecked:
 
     @pytest.mark.parametrize("check_only", [True, False])
     def test_the_run_fails_and_the_server_is_not_refreshed(self, mock_config, tmp_path, check_only):
-        from media_preview_generator.processing import preview_publish, preview_sources
+        from media_preview_generator.processing import preview_frames, preview_publish, preview_sources
 
         media_file = _seed_canonical_file(tmp_path / "media")
         registry = ServerRegistry.from_settings(
@@ -3180,7 +3180,7 @@ class TestSourceReplacedWhileItsPreviewsAreChecked:
             ]
         )
         with (
-            patch.object(preview_publish, "generate_images", side_effect=_fake_extract(3)),
+            patch.object(preview_frames, "generate_images", side_effect=_fake_extract(3)),
             patch.object(EmbyServer, "trigger_refresh"),
         ):
             process_canonical_path(str(media_file), registry, mock_config)
@@ -3253,7 +3253,7 @@ class TestReplacedWhileASidecarIsWritten:
             return generate_images_result(3)
 
         def run():
-            with patch("media_preview_generator.processing.preview_publish.generate_images", side_effect=extract):
+            with patch("media_preview_generator.processing.preview_frames.generate_images", side_effect=extract):
                 return process_canonical_path(
                     canonical_path=str(media_file),
                     registry=registry,
@@ -3303,7 +3303,7 @@ class TestOnARemoteNode:
 
         with (
             patch.object(remote_ops, "run_on_node", side_effect=run_on_node),
-            patch("media_preview_generator.processing.preview_publish.generate_images") as local,
+            patch("media_preview_generator.processing.preview_frames.generate_images") as local,
             placed_on(Placement("n1", "NAS")),
         ):
             result = process_canonical_path(
@@ -3346,16 +3346,16 @@ class TestOnARemoteNode:
 
 
 def test_a_full_plex_queue_holds_a_new_previews_refresh_for_the_scheduler(monkeypatch):
-    from media_preview_generator.processing import multi_server, plex_held_rereads, preview_publish
+    from media_preview_generator.processing import multi_server, plex_held_rereads, publish_server
 
     plex = SimpleNamespace(id="plex-1", name="Plex", type=multi_server.ServerType.PLEX)
-    monkeypatch.setattr(preview_publish, "_plex_library_id", lambda *_a: "7")
-    monkeypatch.setattr(preview_publish, "_log_held_refresh", lambda *_a: None)
-    monkeypatch.setattr(preview_publish, "enqueue_plex_refresh", lambda *_a, **_k: False)
+    monkeypatch.setattr(publish_server, "_plex_library_id", lambda *_a: "7")
+    monkeypatch.setattr(publish_server, "_log_held_refresh", lambda *_a: None)
+    monkeypatch.setattr(publish_server, "enqueue_plex_refresh", lambda *_a, **_k: False)
     hold = MagicMock()
     monkeypatch.setattr(plex_held_rereads, "hold", hold)
 
-    assert preview_publish._refresh_after_publish(plex, "42", "/media/a.mkv", None, new_output=True) is True
+    assert publish_server._refresh_after_publish(plex, "42", "/media/a.mkv", None, new_output=True) is True
 
     hold.assert_called_once_with("plex-1", "/media/a.mkv", item_id="42", library_id="7")
 
@@ -3369,22 +3369,22 @@ def test_a_catch_up_refresh_respects_the_hold_and_is_held_when_the_queue_is_full
 ):
     """A file already waiting for Plex's maintenance window isn't asked about again, but its chapters still wait for
     that Analyze; a catch-up the full queue turns away is held too, or a folder of copies stays unshown."""
-    from media_preview_generator.processing import multi_server, plex_held_rereads, preview_publish
+    from media_preview_generator.processing import multi_server, plex_held_rereads, publish_server
 
     plex = SimpleNamespace(
         id="plex-1", name="Plex", type=multi_server.ServerType.PLEX, unshown_item=MagicMock(return_value="42")
     )
-    monkeypatch.setattr(preview_publish, "_plex_library_id", lambda *_a: "7")
-    monkeypatch.setattr(preview_publish, "plex_refresh_asked", lambda *_a: False)
+    monkeypatch.setattr(publish_server, "_plex_library_id", lambda *_a: "7")
+    monkeypatch.setattr(publish_server, "plex_refresh_asked", lambda *_a: False)
     monkeypatch.setattr(plex_held_rereads, "is_held", MagicMock(return_value=held))
     enqueue = MagicMock(return_value=queued)
-    monkeypatch.setattr(preview_publish, "enqueue_plex_refresh", enqueue)
+    monkeypatch.setattr(publish_server, "enqueue_plex_refresh", enqueue)
     hold = MagicMock()
     monkeypatch.setattr(plex_held_rereads, "hold", hold)
     log_held = MagicMock(return_value=window_closed)
-    monkeypatch.setattr(preview_publish, "_log_held_refresh", log_held)
+    monkeypatch.setattr(publish_server, "_log_held_refresh", log_held)
 
-    requested = preview_publish._refresh_after_publish(plex, None, "/media/a.mkv", None)
+    requested = publish_server._refresh_after_publish(plex, None, "/media/a.mkv", None)
 
     plex_held_rereads.is_held.assert_called_once_with("plex-1", "/media/a.mkv")
     asking = [r for r in loguru_caplog.records if "asking it to re-read the file" in r.getMessage()]
@@ -3448,7 +3448,7 @@ class TestPlexBundleNeedsNoNote:
     def test_publishing_a_bundle_writes_no_note_and_removes_one_an_older_version_left(self, tmp_path):
         from media_preview_generator.output import PlexBundleAdapter
         from media_preview_generator.output.journal import meta_path_for
-        from media_preview_generator.processing.preview_publish import _publish_one
+        from media_preview_generator.processing.publish_server import publish_one
 
         media_file = _seed_canonical_file(tmp_path / "media")
         adapter = PlexBundleAdapter(str(plex_config_folder(tmp_path / "plexcfg")), 10)
@@ -3457,7 +3457,7 @@ class TestPlexBundleNeedsNoNote:
         output.parent.mkdir(parents=True)
         meta_path_for(output).write_text("{}")
 
-        result = _publish_one(self._plex_server(), adapter, bundle, "42", skip_if_exists=False)
+        result = publish_one(self._plex_server(), adapter, bundle, "42", skip_if_exists=False)
 
         assert result.status is PublisherStatus.PUBLISHED
         assert output.stat().st_size > 0
@@ -3467,7 +3467,7 @@ class TestPlexBundleNeedsNoNote:
     def test_replacing_a_plex_preview_warns_that_plex_may_need_a_restart(self, tmp_path, loguru_caplog, existing):
         """Plex keeps a viewed preview's frame layout in memory and never re-reads a rewritten file."""
         from media_preview_generator.output import PlexBundleAdapter
-        from media_preview_generator.processing.preview_publish import _publish_one
+        from media_preview_generator.processing.publish_server import publish_one
 
         media_file = _seed_canonical_file(tmp_path / "media")
         adapter = PlexBundleAdapter(str(plex_config_folder(tmp_path / "plexcfg")), 10)
@@ -3477,7 +3477,7 @@ class TestPlexBundleNeedsNoNote:
             output.parent.mkdir(parents=True)
             output.write_bytes(b"old preview")
 
-        result = _publish_one(self._plex_server(), adapter, bundle, "42", skip_if_exists=False)
+        result = publish_one(self._plex_server(), adapter, bundle, "42", skip_if_exists=False)
 
         assert result.status is PublisherStatus.PUBLISHED
         warned = [r for r in loguru_caplog.records if "until Plex restarts" in r.getMessage()]
@@ -3492,7 +3492,7 @@ class TestPlexBundleNeedsNoNote:
     ):
         """The per-publisher skip (another server still needs work) reads Plex's flag like the all-fresh path."""
         from media_preview_generator.output import PlexBundleAdapter
-        from media_preview_generator.processing.preview_publish import _publish_one
+        from media_preview_generator.processing.publish_server import publish_one
 
         media_file = _seed_canonical_file(tmp_path / "media")
         adapter = PlexBundleAdapter(str(plex_config_folder(tmp_path / "plexcfg")), 10)
@@ -3505,12 +3505,12 @@ class TestPlexBundleNeedsNoNote:
         server.unshown_item.return_value = unshown
 
         with (
-            patch("media_preview_generator.processing.preview_publish.plex_refresh_asked", return_value=False),
+            patch("media_preview_generator.processing.publish_server.plex_refresh_asked", return_value=False),
             patch(
-                "media_preview_generator.processing.preview_publish.enqueue_plex_refresh", return_value=queued
+                "media_preview_generator.processing.publish_server.enqueue_plex_refresh", return_value=queued
             ) as enqueue,
         ):
-            result = _publish_one(server, adapter, bundle, item_id, skip_if_exists=True)
+            result = publish_one(server, adapter, bundle, item_id, skip_if_exists=True)
 
         assert result.status is PublisherStatus.SKIPPED_OUTPUT_EXISTS
         assert output.read_bytes() == b"existing preview"
@@ -3528,7 +3528,7 @@ class TestPlexBundleNeedsNoNote:
     def test_publishing_an_emby_bif_still_writes_its_note(self, tmp_path):
         from media_preview_generator.output import EmbyBifAdapter
         from media_preview_generator.output.journal import meta_path_for, outputs_fresh_for_source
-        from media_preview_generator.processing.preview_publish import _publish_one
+        from media_preview_generator.processing.publish_server import publish_one
 
         media_file = _seed_canonical_file(tmp_path / "media")
         adapter = EmbyBifAdapter()
@@ -3537,7 +3537,7 @@ class TestPlexBundleNeedsNoNote:
         server = MagicMock()
         server.type = ServerType.EMBY
 
-        result = _publish_one(server, adapter, bundle, "e1", skip_if_exists=False)
+        result = publish_one(server, adapter, bundle, "e1", skip_if_exists=False)
 
         assert result.status is PublisherStatus.PUBLISHED
         assert meta_path_for(output).exists()
@@ -3547,7 +3547,7 @@ class TestPlexBundleNeedsNoNote:
 @pytest.mark.parametrize("requested", [True, False], ids=["asked", "not-asked"])
 def test_the_not_in_library_message_says_whether_a_scan_was_requested(tmp_path, requested):
     from media_preview_generator.output import BifBundle
-    from media_preview_generator.processing.preview_publish import _publish_one
+    from media_preview_generator.processing.publish_server import publish_one
 
     server = MagicMock()
     server.name = "Jelly"
@@ -3556,7 +3556,7 @@ def test_the_not_in_library_message_says_whether_a_scan_was_requested(tmp_path, 
     adapter.needs_server_metadata.return_value = True
     bundle = BifBundle.for_lookup(str(tmp_path / "Film.mkv"))
 
-    result = _publish_one(server, adapter, bundle, None, skip_if_exists=True)
+    result = publish_one(server, adapter, bundle, None, skip_if_exists=True)
 
     assert result.status is PublisherStatus.SKIPPED_NOT_IN_LIBRARY
     assert ("A scan was requested" in result.message) is requested
@@ -3586,7 +3586,7 @@ class TestAServersUnusableFolderFailsOnlyThatServer:
             (ServerType.EMBY, {"adapter": "emby_sidecar"}),
         )
         with (
-            patch("media_preview_generator.processing.preview_publish.generate_images", side_effect=_fake_extract()),
+            patch("media_preview_generator.processing.preview_frames.generate_images", side_effect=_fake_extract()),
             patch.object(EmbyServer, "trigger_refresh"),
         ):
             result = process_canonical_path(str(media_file), registry, mock_config)
@@ -3630,7 +3630,7 @@ class TestAServersUnusableFolderFailsOnlyThatServer:
         empty_mount = tmp_path / "config"
         empty_mount.mkdir()
         output = {key: str(empty_mount) if value == "{empty}" else value for key, value in output.items()}
-        with patch("media_preview_generator.processing.preview_publish.generate_images") as extract:
+        with patch("media_preview_generator.processing.preview_frames.generate_images") as extract:
             result = process_canonical_path(
                 str(media_file), self._registry(tmp_path, (server_type, output)), mock_config
             )
@@ -3716,7 +3716,7 @@ class TestJellyfinDownWithCurrentPreviews:
             with (
                 patch.object(JellyfinServer, "_request", side_effect=request) as sent,
                 patch(
-                    "media_preview_generator.processing.preview_publish.generate_images",
+                    "media_preview_generator.processing.preview_frames.generate_images",
                     side_effect=_fake_extract(3),
                 ),
             ):

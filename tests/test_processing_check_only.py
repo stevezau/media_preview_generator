@@ -71,7 +71,7 @@ class TestCheckOnlyTerminalOutcomes:
                 "media_preview_generator.processing.preview_sources.outputs_fresh_for_source",
                 return_value=True,
             ),
-            patch("media_preview_generator.processing.preview_publish.generate_images") as mock_gen,
+            patch("media_preview_generator.processing.preview_frames.generate_images") as mock_gen,
         ):
             result = process_canonical_path(
                 canonical_path=str(media_file),
@@ -98,7 +98,7 @@ class TestCheckOnlyTerminalOutcomes:
                 "media_preview_generator.servers.emby.EmbyServer.looks_up_item_id",
                 return_value=True,
             ),
-            patch("media_preview_generator.processing.preview_publish.generate_images") as mock_gen,
+            patch("media_preview_generator.processing.preview_frames.generate_images") as mock_gen,
         ):
             result = process_canonical_path(
                 canonical_path=str(media_file),
@@ -121,7 +121,7 @@ class TestCheckOnlyNeedsGeneration:
                 "media_preview_generator.processing.preview_sources.outputs_fresh_for_source",
                 return_value=False,
             ),
-            patch("media_preview_generator.processing.preview_publish.generate_images") as mock_gen,
+            patch("media_preview_generator.processing.preview_frames.generate_images") as mock_gen,
         ):
             result = process_canonical_path(
                 canonical_path=str(media_file),
@@ -135,7 +135,7 @@ class TestCheckOnlyNeedsGeneration:
     def test_regenerate_returns_needs_generation_without_ffmpeg(self, mock_config, tmp_path):
         registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
-        with patch("media_preview_generator.processing.preview_publish.generate_images") as mock_gen:
+        with patch("media_preview_generator.processing.preview_frames.generate_images") as mock_gen:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
@@ -172,7 +172,7 @@ class TestRegenerateKeepsTheOldNote:
             populate_frames(output_folder, count=3)
             return generate_images_result(3)
 
-        with patch("media_preview_generator.processing.preview_publish.generate_images", side_effect=generate):
+        with patch("media_preview_generator.processing.preview_frames.generate_images", side_effect=generate):
             return process_canonical_path(str(media_file), registry, config, **kwargs)
 
     @pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
@@ -233,7 +233,7 @@ class TestCheckOnlyDoesNotChangeNormalPath:
                 return_value=False,
             ),
             patch(
-                "media_preview_generator.processing.preview_publish.generate_images",
+                "media_preview_generator.processing.preview_frames.generate_images",
                 side_effect=_fake_generate_images,
             ) as mock_gen,
         ):
@@ -286,7 +286,7 @@ class TestPhaseLabelByMode:
                 return_value=False,
             ),
             patch(
-                "media_preview_generator.processing.preview_publish.generate_images",
+                "media_preview_generator.processing.preview_frames.generate_images",
                 side_effect=_fake_generate_images,
             ),
         ):
@@ -321,7 +321,7 @@ class TestCancellationDuringGeneration:
                 return_value=False,
             ),
             patch(
-                "media_preview_generator.processing.preview_publish.generate_images",
+                "media_preview_generator.processing.preview_frames.generate_images",
                 side_effect=CancellationError("cancelled"),
             ),
             pytest.raises(CancellationError),
@@ -351,7 +351,7 @@ class TestAlreadyDoneFilesLogAtDebug:
         try:
             with (
                 patch("media_preview_generator.processing.preview_sources.outputs_fresh_for_source", return_value=True),
-                patch("media_preview_generator.processing.preview_publish.generate_images") as mock_gen,
+                patch("media_preview_generator.processing.preview_frames.generate_images") as mock_gen,
             ):
                 result = process_canonical_path(
                     canonical_path=str(media_file),

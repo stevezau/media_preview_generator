@@ -55,7 +55,7 @@ def test_two_files_are_in_ffmpeg_at_the_same_time(tmp_path, mock_config):
         return process_canonical_path(canonical_path=str(film), registry=registry, config=mock_config)
 
     with (
-        patch("media_preview_generator.processing.preview_publish.generate_images", side_effect=extract_together),
+        patch("media_preview_generator.processing.preview_frames.generate_images", side_effect=extract_together),
         patch("media_preview_generator.servers.emby.EmbyServer.trigger_refresh", return_value=None),
         ThreadPoolExecutor(max_workers=2) as pool,
     ):

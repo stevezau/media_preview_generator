@@ -111,7 +111,7 @@ class TestResultCarriesTheInterval:
                 slow_path_callback()  # a post-extract rerun after the upfront check: still one file
             return (True, 3, False, 1.0, "1.0x", None)
 
-        with patch("media_preview_generator.processing.preview_publish.generate_images", side_effect=extract):
+        with patch("media_preview_generator.processing.preview_frames.generate_images", side_effect=extract):
             result = process_canonical_path(
                 canonical_path=str(media_file), registry=_registry(tmp_path, with_plex=True), config=config
             )

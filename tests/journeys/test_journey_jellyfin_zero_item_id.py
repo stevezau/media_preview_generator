@@ -172,7 +172,7 @@ class TestDispatcherLookupPolicy:
             patches.append(patch.object(EmbyServer, "trigger_refresh", return_value=None))
         patches.append(
             patch(
-                "media_preview_generator.processing.preview_publish.generate_images",
+                "media_preview_generator.processing.preview_frames.generate_images",
                 side_effect=fake_generate_images,
             )
         )

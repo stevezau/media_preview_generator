@@ -98,7 +98,7 @@ def test_one_publisher_unreachable_others_succeed_aggregate_is_published(mock_co
 
     with (
         patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             side_effect=fake_generate_images,
         ),
         patch.object(EmbyBifAdapter, "publish", autospec=True, side_effect=fake_emby_publish),
@@ -174,7 +174,7 @@ def test_all_publishers_fail_aggregate_is_failed(mock_config, tmp_path):
 
     with (
         patch(
-            "media_preview_generator.processing.preview_publish.generate_images",
+            "media_preview_generator.processing.preview_frames.generate_images",
             side_effect=fake_generate_images,
         ),
         patch.object(EmbyBifAdapter, "publish", autospec=True, side_effect=fake_publish_fails),

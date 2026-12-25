@@ -67,8 +67,8 @@ Inside `media_preview_generator/`:
   `registry.py` (`ServerRegistry`) and `ownership.py` (`find_owning_servers`) decide who owns a path; `legacy.py`
   reads a single-Plex setup's flat `plex_*` settings as one server.
 - `processing/`: `multi_server.py` (`process_canonical_path`, the per-file entry point), `preview_publish.py` (one
-  file's previews, made once and written for every server), `preview_sources.py` (what exists already and can be
-  reused), `preview_cleanup.py`, `publish_results.py`, `ffmpeg_runner.py`,
+  file's previews, made once and written for every server), `publish_server.py` (one server's copy),
+  `preview_frames.py` (its frames and their cache), `preview_sources.py` (what exists already and can be reused), `preview_cleanup.py`, `publish_results.py`, `ffmpeg_runner.py`,
   `filter_chain.py`, `hdr_detection.py`, `frame_cache.py`, `retry_cascade.py`, `generator.py` (`generate_images`: a file's frames),
   `ffmpeg_exits.py` (what an FFmpeg failure means), `keyframes.py`, `bif_writer.py`.
 - `output/`: `OutputAdapter` in `base.py` and one publisher per layout: `plex_bundle.py`, `emby_sidecar.py`,

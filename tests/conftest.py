@@ -1161,11 +1161,11 @@ def queued_plex_refresh(monkeypatch):
     """
     from unittest.mock import Mock
 
-    from media_preview_generator.processing import preview_publish
+    from media_preview_generator.processing import publish_server
     from media_preview_generator.processing.plex_refresh import enqueue_plex_refresh
 
     enqueue = Mock(spec=enqueue_plex_refresh, return_value=True)
-    monkeypatch.setattr(preview_publish, "enqueue_plex_refresh", enqueue)
+    monkeypatch.setattr(publish_server, "enqueue_plex_refresh", enqueue)
     return enqueue
 
 

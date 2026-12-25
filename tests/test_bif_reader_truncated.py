@@ -123,7 +123,7 @@ def test_reuse_falls_back_to_ffmpeg_when_the_other_servers_bif_is_cut_short(mock
 
     try:
         with patch(
-            "media_preview_generator.processing.preview_publish.generate_images", side_effect=fake_generate_images
+            "media_preview_generator.processing.preview_frames.generate_images", side_effect=fake_generate_images
         ) as ffmpeg:
             result = process_canonical_path(
                 canonical_path=str(media_file),

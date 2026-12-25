@@ -23,9 +23,9 @@ from media_preview_generator.output.base import BifBundle
 from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.processing import multi_server as ms
-from media_preview_generator.processing import preview_publish, publish_results
-from media_preview_generator.processing.preview_publish import _publish_one
+from media_preview_generator.processing import preview_frames, publish_results, publish_server
 from media_preview_generator.processing.publish_results import PublisherStatus
+from media_preview_generator.processing.publish_server import publish_one
 from media_preview_generator.servers import ServerRegistry, jellyfin_connection
 from media_preview_generator.servers.base import ServerNoAnswerError
 from media_preview_generator.servers.emby import EmbyServer
@@ -101,9 +101,9 @@ class TestServerLooksUpItemId:
         with (
             patch.object(JellyfinServer, "_request", **ping),
             patch.object(JellyfinServer, "trigger_refresh"),
-            patch.object(preview_publish, "write_meta"),
+            patch.object(publish_server, "write_meta"),
         ):
-            outcome = _publish_one(_jelly(), adapter, _bundle(tmp_path), item_id=None, skip_if_exists=False)
+            outcome = publish_one(_jelly(), adapter, _bundle(tmp_path), item_id=None, skip_if_exists=False)
 
         expected = PublisherStatus.PUBLISHED_PENDING_REGISTRATION if needed else PublisherStatus.PUBLISHED
         assert outcome.status is expected
@@ -144,7 +144,7 @@ class TestPublishSuccessReturnsPending:
             patch.object(JellyfinServer, "plugin_installed", return_value=True),
             patch.object(JellyfinServer, "trigger_refresh") as refresh,
         ):
-            outcome = _publish_one(
+            outcome = publish_one(
                 jelly,
                 adapter,
                 _bundle(tmp_path),
@@ -174,7 +174,7 @@ class TestPublishSuccessReturnsPending:
             patch.object(JellyfinServer, "register_preview", return_value=True),
             patch.object(JellyfinServer, "trigger_refresh"),
         ):
-            outcome = _publish_one(
+            outcome = publish_one(
                 jelly,
                 adapter,
                 _bundle(tmp_path),
@@ -195,7 +195,7 @@ class TestPublishSuccessReturnsPending:
         adapter = _adapter(name="emby_sidecar")
 
         with patch.object(EmbyServer, "trigger_refresh") as refresh:
-            outcome = _publish_one(
+            outcome = publish_one(
                 emby,
                 adapter,
                 _bundle(tmp_path),
@@ -214,7 +214,7 @@ class TestPublishSuccessReturnsPending:
         adapter = JellyfinTrickplayAdapter(save_with_media=False, jellyfin_config_folder=str(tmp_path / "jf"))
 
         with patch.object(JellyfinServer, "trigger_refresh") as refresh:
-            outcome = _publish_one(_jelly(), adapter, _bundle(tmp_path), item_id=None, skip_if_exists=False)
+            outcome = publish_one(_jelly(), adapter, _bundle(tmp_path), item_id=None, skip_if_exists=False)
 
         assert outcome.status is PublisherStatus.SKIPPED_NOT_IN_LIBRARY
         refresh.assert_called_once_with(item_id=None, remote_path=str(tmp_path / "Movie.mkv"))
@@ -226,7 +226,7 @@ class TestPublishSuccessReturnsPending:
         adapter = _adapter()
 
         with patch.object(JellyfinServer, "trigger_refresh") as refresh:
-            _publish_one(
+            publish_one(
                 jelly,
                 adapter,
                 _bundle(tmp_path),
@@ -266,7 +266,7 @@ class TestSkipIfExistsBranchPromotesPending:
             patch.object(JellyfinServer, "plugin_installed", return_value=True),
             patch.object(JellyfinServer, "trigger_refresh") as refresh,
         ):
-            outcome = _publish_one(
+            outcome = publish_one(
                 jelly,
                 adapter,
                 _bundle(tmp_path),
@@ -293,7 +293,7 @@ class TestSkipIfExistsBranchPromotesPending:
             patch.object(JellyfinServer, "plugin_installed", return_value=True),
             patch.object(JellyfinServer, "trigger_refresh"),
         ):
-            outcome = _publish_one(
+            outcome = publish_one(
                 _jelly(), adapter, _bundle(tmp_path), item_id=None, skip_if_exists=True, lookup_error="refused"
             )
 
@@ -322,7 +322,7 @@ class TestSkipIfExistsBranchPromotesPending:
             ),
             patch.object(EmbyServer, "trigger_refresh") as refresh,
         ):
-            outcome = _publish_one(
+            outcome = publish_one(
                 emby,
                 adapter,
                 _bundle(tmp_path),
@@ -357,7 +357,7 @@ class TestSkipIfExistsBranchPromotesPending:
             patch.object(JellyfinServer, "plugin_installed", return_value=plugin),
             patch.object(type(client), "trigger_refresh") as refresh,
         ):
-            row = preview_publish._already_current_result(
+            row = publish_server.already_current_result(
                 client, _adapter(), "42", [out], str(tmp_path / "Movie.mkv"), deleted
             )
 
@@ -384,7 +384,7 @@ class TestSkipIfExistsBranchPromotesPending:
             patch.object(JellyfinServer, "plugin_installed", return_value=True),
             patch.object(JellyfinServer, "trigger_refresh") as refresh,
         ):
-            outcome = _publish_one(
+            outcome = publish_one(
                 jelly,
                 adapter,
                 _bundle(tmp_path),
@@ -414,7 +414,7 @@ class TestSkipIfExistsBranchPromotesPending:
             patch.object(PlexBundleAdapter, "compute_output_paths", return_value=[out]),
             patch.object(PlexServer, "unshown_item", return_value=None) as unshown,
         ):
-            outcome = _publish_one(_plex(), adapter, _bundle(tmp_path), item_id=None, skip_if_exists=True)
+            outcome = publish_one(_plex(), adapter, _bundle(tmp_path), item_id=None, skip_if_exists=True)
 
         assert outcome.status is PublisherStatus.SKIPPED_OUTPUT_EXISTS
         unshown.assert_called_once_with(str(tmp_path / "Movie.mkv"), None)
@@ -625,7 +625,7 @@ class TestRefreshIfFileChangedBeforePublish:
             patch.object(JellyfinServer, "trigger_refresh", order.refresh),
         ):
             adapter.publish.side_effect = order.publish
-            outcome = _publish_one(jelly, adapter, _bundle(tmp_path), item_id="42", skip_if_exists=False)
+            outcome = publish_one(jelly, adapter, _bundle(tmp_path), item_id="42", skip_if_exists=False)
 
         assert outcome.status is PublisherStatus.PUBLISHED
         assert [c[0] for c in order.mock_calls] == ["catch_up", "publish", "register", "refresh"]
@@ -637,7 +637,7 @@ class TestRefreshIfFileChangedBeforePublish:
             patch.object(JellyfinServer, "refresh_if_file_changed") as catch_up,
             patch.object(JellyfinServer, "trigger_refresh"),
         ):
-            _publish_one(_jelly(), _adapter(), _bundle(tmp_path), item_id=None, skip_if_exists=False)
+            publish_one(_jelly(), _adapter(), _bundle(tmp_path), item_id=None, skip_if_exists=False)
 
         catch_up.assert_not_called()
 
@@ -653,7 +653,7 @@ class TestRefreshIfFileChangedBeforePublish:
             patch.object(JellyfinServer, "refresh_if_file_changed") as catch_up,
             patch.object(JellyfinServer, "trigger_refresh"),
         ):
-            outcome = _publish_one(_jelly(), adapter, _bundle(tmp_path), item_id="42", skip_if_exists=True)
+            outcome = publish_one(_jelly(), adapter, _bundle(tmp_path), item_id="42", skip_if_exists=True)
 
         assert outcome.status is PublisherStatus.SKIPPED_OUTPUT_EXISTS
         catch_up.assert_not_called()
@@ -685,8 +685,8 @@ class TestOneSlowRequest:
         jelly = self._silent_jelly()
         adapter = _adapter()
         adapter.compute_output_paths.return_value = [tmp_path / "Movie.trickplay" / "320 - 10x10" / "0.jpg"]
-        with patch.object(JellyfinServer, "_request", **request) as sent, patch.object(preview_publish, "write_meta"):
-            outcome = _publish_one(jelly, adapter, _bundle(tmp_path), item_id="abc", skip_if_exists=False)
+        with patch.object(JellyfinServer, "_request", **request) as sent, patch.object(publish_server, "write_meta"):
+            outcome = publish_one(jelly, adapter, _bundle(tmp_path), item_id="abc", skip_if_exists=False)
         return outcome, [call.args for call in sent.call_args_list]
 
     def test_a_new_preview_is_still_announced_and_registered(self, tmp_path):
@@ -704,7 +704,7 @@ class TestOneSlowRequest:
     def test_a_current_file_is_not_swept_into_a_retry(self, tmp_path):
         jelly = self._silent_jelly()
         with patch.object(JellyfinServer, "_request") as sent:
-            outcome = preview_publish._already_current_result(
+            outcome = publish_server.already_current_result(
                 jelly, _adapter(), None, [], str(tmp_path / "Movie.mkv"), None, lookup_error="Timeout: slow"
             )
 
@@ -786,7 +786,7 @@ class TestWaitingForJellyfinToRegister:
     def library(self, tmp_path, mock_config, monkeypatch):
         """One registry and config for a job's attempts; ``run(name)`` processes a file of it."""
 
-        monkeypatch.setattr(preview_publish, "generate_images", _one_sheet)
+        monkeypatch.setattr(preview_frames, "generate_images", _one_sheet)
         registry = _jellyfins([str(tmp_path)], "jelly-1")
 
         def run(name: str, *, waiting: bool = False, **kwargs):
@@ -849,7 +849,7 @@ class TestWaitingForJellyfinToRegister:
         assert jellyfin.registered == ["id-b"]
 
     def test_a_waiting_file_found_on_another_disk_keeps_waiting(self, mock_config, tmp_path, monkeypatch):
-        monkeypatch.setattr(preview_publish, "generate_images", _one_sheet)
+        monkeypatch.setattr(preview_frames, "generate_images", _one_sheet)
         old, new = tmp_path / "disk1", tmp_path / "disk2"
         old.mkdir()
         new.mkdir()
@@ -871,7 +871,7 @@ class TestWaitingForJellyfinToRegister:
     def test_a_server_that_already_has_the_preview_registered_doesnt_start_waiting(
         self, mock_config, tmp_path, monkeypatch
     ):
-        monkeypatch.setattr(preview_publish, "generate_images", _one_sheet)
+        monkeypatch.setattr(preview_frames, "generate_images", _one_sheet)
         path = tmp_path / "a.mkv"
         path.write_bytes(b"a")
         registry = _jellyfins([str(tmp_path)], "jelly-a", "jelly-b")
@@ -934,7 +934,7 @@ class TestAHungJellyfin:
 
     @pytest.fixture
     def hung(self, mock_config, tmp_path, monkeypatch):
-        monkeypatch.setattr(preview_publish, "generate_images", _one_sheet)
+        monkeypatch.setattr(preview_frames, "generate_images", _one_sheet)
         clock = [1000.0]
         monkeypatch.setattr(jellyfin_connection, "_monotonic", lambda: clock[0])
         registry = _jellyfins([str(tmp_path)], "jelly-1")
