@@ -48,7 +48,14 @@ def signals(monkeypatch):
         sent.append(("group", pgid, sig))
         real_killpg(pgid, sig)
 
+    real_send_signal = subprocess.Popen.send_signal
+
+    def send_signal(proc, sig):
+        sent.append(("process", proc.pid, sig))
+        real_send_signal(proc, sig)
+
     monkeypatch.setattr(freeze_mod.os, "killpg", killpg)
+    monkeypatch.setattr(subprocess.Popen, "send_signal", send_signal)
     return sent
 
 
@@ -93,9 +100,8 @@ class TestHold:
     def test_nothing_is_signalled_and_nothing_waits_when_nothing_is_paused(self, child, signals):
         proc, _ = child()
         freeze = Freeze(lambda: False)
-        started = time.monotonic()
+        # Exactly 0.0 only comes from the return taken when nothing is paused: any wait gives the time it took.
         assert freeze.hold(proc, name="a.mkv") == 0.0
-        assert time.monotonic() - started < 0.1
         assert signals == [] and freeze.held_s == 0.0
 
     def test_no_check_is_never_paused(self, child, signals):
@@ -124,7 +130,7 @@ class TestHold:
         paused.clear()
         holder.join(5)
         assert _wait_for(lambda: _state(proc.pid) != "T")
-        assert signals == []
+        assert signals == [("process", proc.pid, signal.SIGSTOP), ("process", proc.pid, signal.SIGCONT)]
 
     def test_a_process_that_already_exited_is_not_signalled_but_the_caller_still_waits(self, signals):
         proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
