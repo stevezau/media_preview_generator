@@ -12,7 +12,6 @@ import time
 import pytest
 
 from media_preview_generator.web.routes import api_system
-from media_preview_generator.web.settings_manager import get_settings_manager
 
 RELEASES = "https://github.com/stevezau/media_preview_generator/releases/latest"
 
@@ -90,26 +89,10 @@ class TestNavbarVersionInfo:
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", str(tmp_path / "auth.json"))
-    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(tmp_path))
-    # The startup pre-warm would race these tests for the cache.
+def client(monkeypatch, request):
+    # Patched before the app is built: the startup pre-warm would race these tests for the cache.
     monkeypatch.setattr("media_preview_generator.web.app._prewarm_caches", lambda: None)
-    from media_preview_generator.web.auth import get_auth_token
-    from media_preview_generator.web.routes import clear_gpu_cache
-    from media_preview_generator.web.settings_manager import reset_settings_manager
-
-    reset_settings_manager()
-    clear_gpu_cache()
-    from media_preview_generator.web.app import create_app
-
-    app = create_app(config_dir=str(tmp_path))
-    app.config["TESTING"] = True
-    app.config["WTF_CSRF_ENABLED"] = False
-    get_settings_manager().set("setup_complete", True)
-    test_client = app.test_client()
-    test_client.post("/login", data={"token": get_auth_token()}, follow_redirects=False)
-    return test_client
+    return request.getfixturevalue("authenticated_client")
 
 
 def _version_link(html: str) -> str:

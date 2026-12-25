@@ -452,6 +452,17 @@ def client(flask_app):
 
 
 @pytest.fixture
+def authenticated_client(flask_app):
+    """A client of ``flask_app`` signed in through the login page, with setup finished and CSRF off."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+    from tests.signed_in import sign_in
+
+    flask_app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests: tests/test_csrf.py
+    get_settings_manager().set("setup_complete", True)
+    return sign_in(flask_app.test_client())
+
+
+@pytest.fixture
 def auth_headers():
     """Valid ``X-Auth-Token`` header for the app built on ``mock_auth_config``."""
     from media_preview_generator.web.auth import get_auth_token
