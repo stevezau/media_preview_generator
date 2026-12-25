@@ -119,7 +119,7 @@ def test_a_cleared_rotation_size_posts_nothing_and_shows_the_saved_one(authed_pa
     _click_and_expect_save(
         page, _button(page.locator("#logRetentionCount"), "plus"), lambda b: b["log_retention_count"], 6
     )
-    assert [body["log_rotation_size"] for body in saves] == ["10 MB"]
+    assert saves == [{"log_retention_count": 6}]
 
 
 @pytest.mark.parametrize(("typed", "saved"), [("500", 100), ("0", 1)])

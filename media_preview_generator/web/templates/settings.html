@@ -1579,14 +1579,40 @@ function _historyDays() {
     return allowed;
 }
 
+// What differs from the last read or save. Only that is posted, so a tab left open never puts old values back over
+// changes made elsewhere. The server merges each block over the stored one, so a block holds changed keys only.
+function _changedValue(before, now) {
+    if (JSON.stringify(before) === JSON.stringify(now)) return undefined;
+    if (Array.isArray(now)) return _changedEntries(before || [], now);
+    if (now === null || typeof now !== 'object') return now;
+    const changed = {};
+    Object.keys(now).forEach((key) => {
+        const value = _changedValue(before?.[key], now[key]);
+        if (value !== undefined) changed[key] = value;
+    });
+    return changed;
+}
+
+// The GPU and source lists: the server matches each entry by its device or id. A reordered list names every entry,
+// because that is how the server takes the new order.
+function _changedEntries(before, now) {
+    const key = (entry) => (entry.id === undefined ? 'device' : 'id');
+    const stored = new Map(before.map((entry) => [entry[key(entry)], entry]));
+    const reordered = before.map((entry) => entry[key(entry)]).join() !== now.map((entry) => entry[key(entry)]).join();
+    return now
+        .map((entry) => ({ [key(entry)]: entry[key(entry)], ..._changedValue(stored.get(entry[key(entry)]) || {}, entry) }))
+        .filter((entry) => reordered || Object.keys(entry).length > 1);
+}
+
 async function saveAllSettings() {
     if (!_savedSettings) return;
     _makeNumberFieldsSavable();
     const settings = _collectSettings();
+    const changed = _changedValue(_savedSettings, settings);
     // Autosave fires whenever a field loses focus, and every post makes a config backup that rotates an older one out.
-    if (JSON.stringify(settings) === JSON.stringify(_savedSettings)) return;
+    if (changed === undefined) return;
 
-    const result = await new SettingsManager().save(settings);
+    const result = await new SettingsManager().save(changed);
     _savedSettings = settings;
     _rememberNumberFields();
 
