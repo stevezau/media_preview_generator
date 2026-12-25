@@ -54,7 +54,12 @@ The order they apply in, with the stages that have no number:
   a server's later ones (:func:`_server_sections_after`).
 - An intro still undecided: a confirmed short opening (:func:`_decide_short_opening`), and only then what settles its
   contradiction.
-- The pipeline then asks for an intro after 35 % of the file (:func:`late_intro`) and applies rules 16 and 15.
+- ``pipeline._decide_early`` calls :func:`decide` on different sets of the stored answers until one gives an intro:
+  without the titles only the show's name tells, with them, with what the show's other episodes tell
+  (``pipeline._decide_by_other_episodes``), without the times listed online
+  (``pipeline._decide_over_other_listings``), and last with a contradicted intro settled.
+- ``pipeline._with_a_late_intro`` then asks for an intro after 35 % of the file (:func:`late_intro`), and the pipeline
+  applies rules 16 and 15.
 
 Every result depends only on the set of candidates, never on the order they arrive in.
 """
@@ -2731,7 +2736,8 @@ def decide(
     """
     # A server's own marker made for an earlier file at this path (``Candidate.stale``: Plex keeps an item's markers
     # when its file is replaced) counts for nothing, as an unusable server answer: it confirms, decides and shortens
-    # nothing. Every rule below reads ``candidates``, so dropping it here is the one place decide reads the flag.
+    # nothing. Every rule below reads ``candidates``, so dropping it here covers them all; :func:`late_intro` takes its
+    # own list from the caller.
     candidates = [c for c in candidates if not c.stale]
     if ctx.listing_shifts_ms:
         as_listed = replace(ctx, listing_shifts_ms={})
