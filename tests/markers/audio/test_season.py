@@ -2548,7 +2548,7 @@ class TestConcurrentChanges:
             return MediaProbe(DUR, chapters)
 
         a_read, a_go, b_stored, b_go = (threading.Event() for _ in range(4))
-        real_identity = season._disk_identity
+        real_identity = season.disk_identity
         calls = {"A": 0, "B": 0}
 
         def identity(path):
@@ -2571,7 +2571,7 @@ class TestConcurrentChanges:
             patch.object(pipeline, "probe_media", side_effect=probe),
             patch.object(season, "probe_media", side_effect=probe),
             patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: pubs.get(cfg.id)),
-            patch.object(season, "_disk_identity", side_effect=identity),
+            patch.object(season, "disk_identity", side_effect=identity),
         ):
             a = threading.Thread(name="A", target=lambda: results.update(a=pipeline.check_item(_item(e1), ctx=ctx)))
             a.start()
