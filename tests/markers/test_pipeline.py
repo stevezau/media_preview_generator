@@ -639,10 +639,10 @@ class TestIdentityAndProbe:
             order.append("plex")
             if len(order) == 1:
                 os.utime(media, ns=(9, 9))
-            return args[1]
+            return plex.answer(args[1])
 
         plex.write.side_effect = plex_write
-        jf.write.side_effect = lambda *a, **k: order.append("jellyfin") or a[1]
+        jf.write.side_effect = lambda *a, **k: order.append("jellyfin") or jf.answer(a[1])
         out, probe = _run(_ctx(store, reg), media, {"plex-1": plex, "jellyfin-1": jf}, probe=_probe(CHAPTERS_BOTH))
         assert order == ["plex", "plex", "jellyfin"]  # jellyfin never received markers for the replaced file
         assert probe.call_count == 2
@@ -3261,7 +3261,9 @@ class TestPublishFanOut:
         # A Plex item never waits for its versions: what the publisher returns is what the item shows.
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
-        plex.write.side_effect = lambda item_id, markers, **kwargs: [INTRO_CH]  # another version's credits won
+        plex.write.side_effect = lambda item_id, markers, **kwargs: plex.answer(
+            [INTRO_CH]
+        )  # another version's credits won
         out = self._decided(store, media, reg, {"plex-1": plex})
         row = out.publisher_rows[0]
         assert (row["status"], row["message"]) == (ServerStatus.WRITTEN.value, "1 marker(s)")
@@ -3522,7 +3524,7 @@ class TestPublishFanOut:
         reg = _registry(media, ServerType.PLEX, ServerType.JELLYFIN)
         cancelled = threading.Event()
         plex, jf = ready_publisher(), ready_publisher("jellyfin_bridge")
-        plex.write.side_effect = lambda *a, **k: cancelled.set() or a[1]
+        plex.write.side_effect = lambda *a, **k: cancelled.set() or plex.answer(a[1])
         out, _ = _run(
             _ctx(store, reg),
             media,
@@ -3573,7 +3575,7 @@ class TestPublishFanOut:
         other = another_episode(media)
         reg = _registry(media, ServerType.JELLYFIN)
         jf = ready_publisher("jellyfin_bridge")
-        jf.write.side_effect = [PublishError("write check failed", state=state), [INTRO_CH, CREDITS_CH]]
+        jf.write.side_effect = [PublishError("write check failed", state=state), jf.answer([INTRO_CH, CREDITS_CH])]
         ctx = _ctx(store, reg)
         _run(ctx, media, {"jellyfin-1": jf}, probe=_probe(CHAPTERS_BOTH))
         out, _ = _run(ctx, other, {"jellyfin-1": jf}, probe=_probe(CHAPTERS_BOTH))
@@ -4004,7 +4006,7 @@ class TestReadBackVerify:
             pub.shows.side_effect = shows
         else:
             pub.shows.return_value = shows
-        pub.write.side_effect = lambda item_id, markers, **kw: (setattr(pub, "last_write_changed", True), markers)[1]
+        pub.write_fields["changed"] = True
         out, _ = _run(_ctx(store, reg), media, {sid: pub})
         return pub, out.publisher_rows[0], out
 
@@ -4059,8 +4061,8 @@ class TestReadBackVerify:
     @staticmethod
     def _keeping(pub, kept, shown, *, changed):
         def write(item_id, markers, **kwargs):
-            pub.last_write_changed, pub.last_kept_types = changed, frozenset(kept)
-            return [m for m in markers if m.type in shown]
+            ours = [m for m in markers if m.type in shown]
+            return pub.answer(ours, changed=changed, kept_types=frozenset(kept))
 
         pub.write.side_effect = write
 
@@ -4174,7 +4176,6 @@ class TestReadBackVerify:
         _run(_ctx(store, reg), media, {sid: pub}, probe=_probe(CHAPTERS_BOTH))
         assert store.get_item_publish_state(sid, f"item-{sid}").kept_types == {T.INTRO, T.CREDITS}
         pub.write.side_effect = pub.succeed
-        pub.last_kept_types = frozenset()
         off = {"sources": [{"id": "theintrodb", "enabled": True}], "detect": {"intro": False, "credits": False}}
 
         _run(_ctx(store, reg, settings_raw=off), media, {sid: pub}, probe=_probe(CHAPTERS_BOTH))
@@ -4248,7 +4249,7 @@ class TestReadBackVerify:
         if history.startswith("replaced"):
             os.utime(media, ns=(7, 7))
         if history == "replaced":
-            jf.write.side_effect = lambda item_id, markers, **kw: (setattr(jf, "last_write_changed", True), markers)[1]
+            jf.write_fields["changed"] = True
         out, _ = _run(_ctx(store, reg), media, {"jellyfin-1": jf}, probe=_probe(CHAPTERS_BOTH))
         row = out.publisher_rows[0]
         assert row.get("verify_later", False) is verify_later
@@ -4290,11 +4291,7 @@ class TestReadBackVersions:
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
 
-        def write(item_id, markers, **kwargs):
-            plex.last_item_files = ("/plex/a.mkv", "/plex/b.mkv")
-            return plex.succeed(item_id, markers, **kwargs)
-
-        plex.write.side_effect = write
+        plex.write_fields["item_files"] = ("/plex/a.mkv", "/plex/b.mkv")
         _run(_ctx(store, reg), media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
         row = store.get_item_publish_state("plex-1", "item-plex-1")
         assert row.item_files == ("/plex/a.mkv", "/plex/b.mkv")
@@ -4323,7 +4320,7 @@ class TestReadBackVersions:
         pub = ready_publisher(
             {ServerType.PLEX: "plex_db", ServerType.EMBY: "emby_bridge"}.get(stype, "jellyfin_bridge")
         )
-        pub.last_item_files = None  # published before item versions were recorded
+        pub.write_fields["item_files"] = None  # published before item versions were recorded
         if kept_only:
             reg.configs_by_id[sid].markers["plex"]["on_plex_redetect"] = "keep_plex"
             TestReadBackVerify._keeping(pub, {T.INTRO, T.CREDITS}, set(), changed=True)
@@ -4331,7 +4328,7 @@ class TestReadBackVersions:
         row = store.get_item_publish_state(sid, f"item-{sid}")
         assert row.item_files is None and bool(row.markers) is not kept_only
         if stype is ServerType.PLEX:
-            pub.last_item_files = ("/plex/a.mkv",)
+            pub.write_fields["item_files"] = ("/plex/a.mkv",)
         outs = [_run(_ctx(store, reg), media, {sid: pub}, probe=_probe(CHAPTERS_BOTH))[0] for _ in range(2)]
         assert [o.outcome_key for o in outs] == [FileOutcome.UP_TO_DATE.value] * 2
         assert pub.write.call_count == (2 if drift else 1)
@@ -4354,9 +4351,7 @@ class TestAOneVersionPlexItemShowingOtherTimes:
         plex = ready_publisher()
 
         def write(item_id, markers, **kwargs):
-            plex.last_item_files = files
-            plex.last_write_changed = True
-            return shown
+            return plex.answer(shown, item_files=files)
 
         plex.write.side_effect = write
         _run(_ctx(store, reg), media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
@@ -5258,7 +5253,9 @@ class TestForce:
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
         _run(_ctx(store, reg), media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
-        plex.write.side_effect = lambda item_id, markers, **kw: [INTRO_CH]  # the server now takes only the intro
+        plex.write.side_effect = lambda item_id, markers, **kw: plex.answer(
+            [INTRO_CH]
+        )  # the server now takes only the intro
         out, _ = _run(_ctx(store, reg, force=True), media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
         assert out.outcome_key == FileOutcome.PUBLISHED.value
         plex.write.side_effect = plex.succeed
@@ -5431,7 +5428,7 @@ class TestConcurrentJobs:
             (CHAPTERS_BOTH, None, 0, ServerStatus.WRITTEN, ["item", "basis", "file"]),
             (
                 CHAPTERS_BOTH,
-                lambda item_id, markers, **kw: [INTRO_CH],
+                [INTRO_CH],  # what the server took
                 0,
                 ServerStatus.WRITTEN,
                 ["item", "basis", "file"],
@@ -5462,7 +5459,11 @@ class TestConcurrentJobs:
         plex = ready_publisher()
         for _ in range(runs_before):
             _run(_ctx(store, reg, settings_raw=settings), media, {"plex-1": plex}, probe=_probe(chapters))
-        effect = plex.succeed if write_effect is None else write_effect
+
+        def took(*args, **kwargs):
+            return plex.answer(write_effect)
+
+        effect = plex.succeed if write_effect is None else took if isinstance(write_effect, list) else write_effect
 
         class OwnedLock:
             def __init__(self):

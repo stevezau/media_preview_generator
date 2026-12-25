@@ -21,7 +21,13 @@ from media_preview_generator.markers.decide import DecisionStatus
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome, ServerStatus
 from media_preview_generator.markers.pipeline import LocalDetectorSpec
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, Shown, wait_cancelled
+from media_preview_generator.markers.publishers.base import (
+    Capability,
+    CapabilityReport,
+    Shown,
+    StaleAnswer,
+    wait_cancelled,
+)
 from media_preview_generator.markers.publishers.plex_db import STALE_READ_WAIT_S
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.sources.server_markers import PLEX_CHECKED_SINCE, READER_VERSION
@@ -461,11 +467,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         plex = ready_publisher()
         plex.types_not_made_for_file.return_value = frozenset({T.CREDITS})
 
-        def replaces_stale(item_id, markers, **kwargs):
-            plex.last_replaced_stale_types = frozenset({T.CREDITS})
-            return plex.succeed(item_id, markers, **kwargs)
-
-        plex.write.side_effect = replaces_stale
+        plex.write_fields["replaced_stale"] = frozenset({T.CREDITS})
         out = _job(store, reg, movie, _Detectors(), {"plex-1": plex})
 
         assert out.publisher_rows[0]["message"] == (
@@ -544,8 +546,10 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         assert brief == [None]
         plex.types_not_made_for_file.assert_not_called()
 
-    @pytest.mark.parametrize(("unanswerable", "asked"), [(True, 1), (False, 2)], ids=["old-agent", "busy-database"])
-    def test_an_agent_too_old_to_tell_is_asked_once_per_job(self, store, movie, tmp_path, unanswerable, asked):
+    @pytest.mark.parametrize(
+        ("answer", "asked"), [(StaleAnswer.NEVER_KNOWN, 1), (None, 2)], ids=["old-agent", "busy-database"]
+    )
+    def test_an_agent_too_old_to_tell_is_asked_once_per_job(self, store, movie, tmp_path, answer, asked):
         # An agent older than the answer (the item read works, without ``stale_types``) will never tell on this job, so
         # the job's other files don't ask it again; a busy database may answer for the next file.
         other = tmp_path / "media" / "movies" / "Ronin (1998) {tmdb-8195}" / "Ronin (1998).mkv"
@@ -553,8 +557,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         other.write_bytes(b"x" * 100)
         reg = _plex(movie)
         plex = ready_publisher()
-        plex.types_not_made_for_file.return_value = None
-        plex.stale_types_unanswerable = unanswerable
+        plex.types_not_made_for_file.return_value = answer
         ctx = _ctx(store, reg, settings_raw=_settings(), clients=_clients(), detectors=_Detectors().specs)
 
         _run(ctx, movie, {"plex-1": plex})
@@ -772,8 +775,8 @@ class TestADetectorSkippedForEvidenceALaterStepDrops:
         succeed = plex.write.side_effect
 
         def write(item_id, markers, **kwargs):
-            plex.last_kept_types = keeps
-            return [m for m in succeed(item_id, markers, **kwargs) if m.type not in keeps]
+            result = succeed(item_id, markers, **kwargs)
+            return replace(result, ours=[m for m in result.ours if m.type not in keeps], kept_types=keeps)
 
         plex.write.side_effect = write
         clients = _clients(introdb=LookupResult("ok", (INTRODB_INTRO, INTRODB_CREDITS)))
@@ -1178,8 +1181,7 @@ class TestStoredAnswerLeftUndecided:
         plex = ready_publisher()
 
         def keeps_plexs(item_id, markers, **kwargs):
-            plex.last_write_changed, plex.last_kept_types = False, frozenset({T.CREDITS})
-            return []
+            return plex.answer([], changed=False, kept_types=frozenset({T.CREDITS}))
 
         plex.write.side_effect = keeps_plexs
         detectors = _Detectors()
@@ -1269,6 +1271,7 @@ class TestRealPlexDatabase:
             db = _make_db(folder, parts=((path, plex_db.encode_extra_data({"pv:credits": NATIVE_CREDITS})),))
             _insert_taggings(db, (7, 563, 0, "credits", 1_154_521, 1_188_521, CREDITS_ROW_EXTRA))
             publisher = _publisher(tmp_path / name, folder, redetect="keep_plex")
+            del publisher.write  # the pipeline takes the whole PublishResult
             reg = _plex(path, rows=(PLEX_SERVED_CREDITS,))
             with monkeypatch.context() as m:
                 if not kept_status:  # this cell as it ran before the kept status: undecided, nothing found
@@ -1404,8 +1407,8 @@ class TestUseOurs:
 
             def write(item_id, markers, **kwargs):
                 sent = publisher.succeed(item_id, markers, **kwargs)
-                publisher.last_kept_types = frozenset({T.CREDITS}) - {m.type for m in markers if m.locked}
-                return [m for m in sent if m.type not in publisher.last_kept_types]
+                kept = frozenset({T.CREDITS}) - {m.type for m in markers if m.locked}
+                return replace(sent, ours=[m for m in sent.ours if m.type not in kept], kept_types=kept)
 
             return write
 

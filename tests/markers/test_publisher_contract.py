@@ -36,6 +36,7 @@ from tests.markers.fakes import FakeRegistry, server_config
 from tests.markers.pipeline_helpers import CHAPTERS_BOTH, DUR, _ctx
 from tests.markers.test_plex_db_publisher import PLEX_VERSION, _make_db, _rows, _writes
 from tests.markers.test_plex_db_publisher import _served as _plex_served
+from tests.nodes.recording import recording
 
 T = MarkerType
 INTRO = Marker(T.INTRO, 126_771, 157_068, ("chapters",))
@@ -174,7 +175,7 @@ VENDORS = ["plex", "jellyfin", "emby"]
 
 
 def _publisher(target):
-    return publisher_for(target.server, target.cfg, sibling_markers=lambda _path: None)
+    return recording(publisher_for(target.server, target.cfg, sibling_markers=lambda _path: None))
 
 
 def _served(markers):
@@ -285,7 +286,7 @@ def test_read_back_accepts_the_recorded_item_files(request, vendor):
     target = request.getfixturevalue(vendor)
     publisher = _publisher(target)
     ours = publisher.write(target.item_id, [INTRO, CREDITS], previous=[], duration_ms=DUR, canonical_path=target.path)
-    files = publisher.last_item_files
+    files = publisher.result.item_files
     assert publisher.shows(target.item_id, ours, item_files=files) is Shown.OURS
     if vendor == "plex":  # one marker set for every version of an item
         assert files == (target.path,)

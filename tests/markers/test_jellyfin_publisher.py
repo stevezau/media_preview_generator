@@ -19,6 +19,7 @@ from media_preview_generator.markers.publishers.jellyfin import (
 from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.jellyfin import JellyfinServer
+from tests.nodes.recording import recording
 
 T = MarkerType
 CFG = ServerConfig(id="jf-1", type=ServerType.JELLYFIN, name="JF", enabled=True, url="http://j", auth={})
@@ -40,7 +41,7 @@ def _server():
 
 
 def _pub(server, enabled=True):
-    return JellyfinMarkerPublisher(server, CFG, ServerMarkersSettings(enabled, None, None, "restore"))
+    return recording(JellyfinMarkerPublisher(server, CFG, ServerMarkersSettings(enabled, None, None, "restore")))
 
 
 def _resp(status, body=None, *, json_error=False):
@@ -221,7 +222,7 @@ def test_same_markers_are_sent_again_unless_the_plugin_holds_this_files_size(tmp
 
     ours = pub.write("abc", [INTRO_MARKER], previous=[INTRO_MARKER], duration_ms=1_321_472, canonical_path=path)
 
-    assert (ours, pub.last_write_changed) == ([INTRO_MARKER], posts)
+    assert (ours, pub.result.changed) == ([INTRO_MARKER], posts)
     server.get_bridge_marker_state.assert_called_once_with("abc")
     if posts:
         server.put_bridge_markers.assert_called_once_with("abc", [INTRO], file_size=4321)
@@ -261,7 +262,7 @@ def test_write_accepts_other_providers_segments_next_to_ours(locked):
     assert ours == [marker]
     server.put_bridge_markers.assert_called_once_with("abc", [INTRO], file_size=None)
     server.get_media_segments.assert_called_once_with("abc")
-    assert (publisher.last_kept_types, publisher.last_replaced_own_types) == (frozenset(), frozenset())
+    assert (publisher.result.kept_types, publisher.result.replaced_own) == (frozenset(), frozenset())
 
 
 def test_write_replaces_even_when_previous_had_other_types(tmp_path):

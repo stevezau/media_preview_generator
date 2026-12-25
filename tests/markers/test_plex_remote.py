@@ -48,6 +48,7 @@ from media_preview_generator.markers.publishers.plex_remote import AgentError, R
 from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.nodes.protocol import KIND_WRONG_NODE, NODE_UID_HEADER, RELAY_LINE_MAX
 from media_preview_generator.servers.base import ServerConfig, ServerType
+from tests.nodes.recording import recording
 from tests.nodes.slow_answers import answering_late, dripping_server, headers_dripping_server
 
 T = MarkerType
@@ -1291,7 +1292,7 @@ def _publisher(database, *, keep_plex=False, mappings=None, identity=None, item_
     server = MagicMock()
     server.get_server_status.return_value = {"plex_pass": True, "version": "1.43.4"}
     server.get_marker_detection_prefs.return_value = {"intro": "never", "credits": "never"}
-    return PlexMarkerPublisher(server, config, settings, db=database, item_record=item_record)
+    return recording(PlexMarkerPublisher(server, config, settings, db=database, item_record=item_record))
 
 
 class TestThePublisherTalksToWhicheverDatabaseItWasGiven:
@@ -1332,9 +1333,9 @@ class TestThePublisherTalksToWhicheverDatabaseItWasGiven:
         publisher = _publisher(database)
         ours = publisher.write("7", [INTRO], previous=None, duration_ms=1, canonical_path="/data/tv/S01E01.mkv")
         assert ours == [CREDITS]
-        assert publisher.last_write_changed is False
-        assert publisher.last_kept_types == frozenset({T.INTRO})
-        assert publisher.last_replaced_own_types == frozenset({T.CREDITS})
+        assert publisher.result.changed is False
+        assert publisher.result.kept_types == frozenset({T.INTRO})
+        assert publisher.result.replaced_own == frozenset({T.CREDITS})
 
     def test_an_item_the_database_half_doesnt_have_is_not_found(self):
         database = FakeDatabase(exists=False, parts=())
@@ -1369,7 +1370,7 @@ class TestThePublisherTalksToWhicheverDatabaseItWasGiven:
 
         # Item 9 has no record: the database half writes it as having none.
         assert database.writes[0].siblings == (SiblingState(8, [INTRO], frozenset({T.CREDITS})),)
-        assert publisher.last_siblings == {"8": ([INTRO], frozenset()), "9": ([], frozenset({T.INTRO}))}
+        assert publisher.result.siblings == {"8": ([INTRO], frozenset()), "9": ([], frozenset({T.INTRO}))}
 
     @pytest.mark.parametrize(
         ("records", "sibling_shows", "shown"),

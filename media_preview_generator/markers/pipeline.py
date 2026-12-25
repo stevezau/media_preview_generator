@@ -191,7 +191,9 @@ from .publishers.base import (
     ItemNotFoundError,
     MarkerPublisher,
     PublishError,
+    PublishResult,
     Shown,
+    StaleAnswer,
     cancellable_waits,
     same_times,
     wait_cancelled,
@@ -550,7 +552,7 @@ class PipelineContext:
     _capability_locks: dict[str, threading.Lock] = field(default_factory=dict, repr=False)
     _capability_guard: threading.Lock = field(default_factory=threading.Lock, repr=False)
     # Server ids whose Plex can never tell on this job which of its markers were made for an earlier file (an agent
-    # older than that answer, ``MarkerPublisher.stale_types_unanswerable``): not asked again for the job's other files.
+    # older than that answer, ``StaleAnswer.NEVER_KNOWN``): not asked again for the job's other files.
     # A set's add and membership test are atomic under the GIL, so the check threads share it without a lock.
     _stale_unanswerable: set[str] = field(default_factory=set, repr=False)
     # Per file of a forced run: the sources it already refreshed, so the worker stage doesn't ask those sources twice
@@ -2815,8 +2817,9 @@ def _plex_types_not_made_for_file(
                 if not report.ready:
                     return None
                 stale = publisher.types_not_made_for_file(item_id)
-            if stale is None and publisher.stale_types_unanswerable is True:
+            if stale is StaleAnswer.NEVER_KNOWN:
                 ctx._stale_unanswerable.add(cfg.id)
+                return None
             return stale
         except Exception as exc:
             logger.debug("Couldn't ask {} which markers are stale: {!r}", cfg.name, exc)
@@ -3551,18 +3554,15 @@ class _ServerPublish:
             raise _FileChangedError(path)
         phase(f"Publishing to {cfg.name}…")
         try:
-            ours = sorted(
-                publisher.write(
-                    item_id,
-                    wanted,
-                    previous=previous,
-                    own_previous=own_previous,
-                    duration_ms=rec.duration_ms,
-                    canonical_path=path,
-                    kept_types=item_row.kept_types if item_row is not None else frozenset(),
-                    limits=_file_limits(rec),
-                ),
-                key=lambda m: (m.start_ms, m.type.value),
+            result = publisher.write(
+                item_id,
+                wanted,
+                previous=previous,
+                own_previous=own_previous,
+                duration_ms=rec.duration_ms,
+                canonical_path=path,
+                kept_types=item_row.kept_types if item_row is not None else frozenset(),
+                limits=_file_limits(rec),
             )
         except ItemNotFoundError as exc:
             return self._not_written(
@@ -3588,36 +3588,35 @@ class _ServerPublish:
             message = f"{type(exc).__name__}: {exc}"
             return self._not_written(ServerStatus.FAILED, message, item_id=attempted_item)
 
-        return self._record(item_row, ours, nothing_to_send=nothing_to_send)
+        return self._record(item_row, result, nothing_to_send=nothing_to_send)
 
-    def _record(self, item_row: ItemPublishStateRow | None, ours: list[Marker], *, nothing_to_send: bool) -> dict:
+    def _record(self, item_row: ItemPublishStateRow | None, result: PublishResult, *, nothing_to_send: bool) -> dict:
         """Record a write that went through, and build its row."""
         cfg, rec, store, publisher = self.cfg, self.rec, self.store, self.publisher
         item_id, wanted, vendor = self.item_id, self.wanted, self.vendor
+        ours = sorted(result.ours, key=lambda m: (m.start_ms, m.type.value))
         if self.locked_types is not None:
             # The use-ours locking was for this send only: recorded as locked, the copies would read back as the user's
             # lock (``previous``, and the removal of a server's own row of that type).
             ours = [m if m.type in self.locked_types else replace(m, locked=False) for m in ours]
-        changed = publisher.last_write_changed
-        kept = publisher.last_kept_types
-        replaced_own = publisher.last_replaced_own_types
+        changed, kept, replaced_own = result.changed, result.kept_types, result.replaced_own
         if nothing_to_send and item_row is not None and item_row.status != "written":
             # Nothing was sent: another version's failed write stays on record for its retry (files_of_failed_items).
             version = item_row.version
         else:
             version = store.set_item_publish_state(
-                cfg.id, item_id, ours, "written", kept_types=kept, item_files=publisher.last_item_files
+                cfg.id, item_id, ours, "written", kept_types=kept, item_files=result.item_files
             )
             # The other episodes of a multi-episode file were written with it: each keeps its own record, read back and
             # passed to the next write like the item's.
-            for other, (other_ours, other_kept) in publisher.last_siblings.items():
+            for other, (other_ours, other_kept) in result.siblings.items():
                 store.set_item_publish_state(
                     cfg.id,
                     other,
                     sorted(other_ours, key=lambda m: (m.start_ms, m.type.value)),
                     "written",
                     kept_types=other_kept,
-                    item_files=publisher.last_item_files,
+                    item_files=result.item_files,
                 )
         if not changed and self._unchanged(version):
             return self._up_to_date(kept)  # a forced run whose write changed nothing
@@ -3627,7 +3626,7 @@ class _ServerPublish:
         # file.
         override = with_sentence(
             replaced_own_note(replaced_own, vendor),
-            replaced_stale_note(publisher.last_replaced_stale_types, vendor),
+            replaced_stale_note(result.replaced_stale, vendor),
         )
 
         if ours:

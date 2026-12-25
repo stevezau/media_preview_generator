@@ -70,7 +70,9 @@ from media_preview_generator.markers.models import (
 from media_preview_generator.markers.outcomes import NOT_IN_LIBRARY, PLEX_PASS_UNKNOWN, FileOutcome, ServerStatus
 from media_preview_generator.markers.pipeline import DetectorUnavailableError, LocalDetectorSpec
 from media_preview_generator.markers.probe import Chapter, ProbeError
-from media_preview_generator.markers.publishers.base import PublishError
+from media_preview_generator.markers.publishers.base import (
+    PublishError,
+)
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.store import EvidenceRow
 from media_preview_generator.processing.types import ProcessableItem
@@ -469,8 +471,8 @@ class TestFileBlocks:
         plex = ready_publisher()
 
         def keeps_plexs_credits(item_id, markers, **kwargs):
-            plex.last_kept_types, plex.last_write_changed = frozenset({T.CREDITS}), True
-            return [m for m in plex.project(markers) if m.type is not T.CREDITS]
+            ours = [m for m in plex.project(markers) if m.type is not T.CREDITS]
+            return plex.answer(ours, kept_types=frozenset({T.CREDITS}))
 
         plex.write.side_effect = keeps_plexs_credits
         ctx = _job(store, media, _plex(media, keeps_own_credits=True))

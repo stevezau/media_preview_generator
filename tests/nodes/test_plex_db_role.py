@@ -39,6 +39,7 @@ from media_preview_generator.nodes.server import winplatform
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.markers.test_plex_db_publisher import _make_db, _mountinfo, linux_mount_table, windows_only
 from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
+from tests.nodes.recording import recording
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AGENT_DIR = REPO_ROOT / "nodes" / "plex-db"
@@ -533,13 +534,14 @@ def _publisher_through(session, *, keep_plex=False, identity=None, item_record=N
     server = MagicMock()
     server.get_server_status.return_value = {"plex_pass": True, "version": "1.43.4"}
     server.get_marker_detection_prefs.return_value = {"intro": "never", "credits": "never"}
-    return PlexMarkerPublisher(
+    publisher = PlexMarkerPublisher(
         server,
         config,
         settings,
         db=RemotePlexDb(settings.agent_url, settings.agent_token, session=session),
         item_record=item_record,
     )
+    return recording(publisher)
 
 
 class TestTheAppWritesPlexThroughTheAgent:
@@ -554,9 +556,9 @@ class TestTheAppWritesPlexThroughTheAgent:
         )
 
         assert ours == [INTRO, CREDITS]
-        assert publisher.last_write_changed is True
+        assert publisher.result.changed is True
         assert _served(plex_config) == [("credits", 1_297_000, DUR), ("intro", 11_000, 37_000)]
-        assert publisher.shows_many([("7", ours, frozenset(), publisher.last_item_files)]) == {"7": Shown.OURS}
+        assert publisher.shows_many([("7", ours, frozenset(), publisher.result.item_files)]) == {"7": Shown.OURS}
 
         # Nothing decided any more: the rows this app left go, and nothing else is touched.
         assert publisher.write("7", [], previous=ours, duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv") == []
@@ -576,8 +578,8 @@ class TestTheAppWritesPlexThroughTheAgent:
         ours = publisher.write("7", [INTRO], previous=[], duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv")
 
         assert _served(plex_config, 8) == _served(plex_config, 7) == [("intro", 11_000, 37_000)]
-        assert publisher.last_siblings == {"8": ([INTRO], frozenset())}
-        files = publisher.last_item_files
+        assert publisher.result.siblings == {"8": ([INTRO], frozenset())}
+        files = publisher.result.item_files
         records["8"] = plex_db.ItemRecord([INTRO], frozenset(), files)
         assert publisher.shows_many([("7", ours, frozenset(), files)]) == {"7": Shown.OURS}
         conn = sqlite3.connect(_db_file(plex_config))
@@ -619,7 +621,7 @@ class TestTheAppWritesPlexThroughTheAgent:
         publisher.write("7", [INTRO], previous=[], duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv")
         again = _publisher_through(FlaskSession(agent))
         again.write("7", [INTRO], previous=[INTRO], duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv")
-        assert again.last_write_changed is False
+        assert again.result.changed is False
         assert _served(plex_config) == [("intro", 11_000, 37_000)]
 
     def test_a_locked_marker_overrides_keep_plexs(self, agent, plex_config):
@@ -633,8 +635,8 @@ class TestTheAppWritesPlexThroughTheAgent:
 
         assert ours == [LOCKED_INTRO]
         assert _served(plex_config) == [("intro", 20_000, 44_000)]
-        assert publisher.last_replaced_own_types == frozenset({T.INTRO})
-        assert publisher.last_kept_types == frozenset()
+        assert publisher.result.replaced_own == frozenset({T.INTRO})
+        assert publisher.result.kept_types == frozenset()
 
     def test_an_unlocked_marker_still_leaves_plexs_own_rows_alone(self, agent, plex_config):
         _add_plex_own_intro(plex_config, index=0)
@@ -643,7 +645,7 @@ class TestTheAppWritesPlexThroughTheAgent:
         publisher.write("7", [INTRO], previous=None, duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv")
 
         assert _served(plex_config) == [("intro", 990, 29306)]
-        assert publisher.last_kept_types == frozenset({T.INTRO})
+        assert publisher.result.kept_types == frozenset({T.INTRO})
 
     def test_the_capability_is_ready_and_shows_the_agents_own_path(self, agent, plex_config):
         report = _publisher_through(FlaskSession(agent)).capability()

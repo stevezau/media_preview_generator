@@ -99,14 +99,14 @@ class TestPlexPublisher:
         wanted = LOCKED_INTRO if locked else INTRO
 
         assert _write_one(pub, [wanted], path=PLEX_PATH) == ours
-        assert pub.last_kept_types == kept
-        assert pub.last_replaced_own_types == replaced_own
+        assert pub.result.kept_types == kept
+        assert pub.result.replaced_own == replaced_own
         assert _served(db) == [served_intro]
 
     def test_a_type_kept_on_an_earlier_run_is_taken_back_once_the_user_locks_it(self, tmp_path):
         db, pub = _plex_item(tmp_path)
         assert _write_one(pub, [INTRO], path=PLEX_PATH) == []  # run 1: Plex's intro is kept
-        assert pub.last_kept_types == {T.INTRO}
+        assert pub.result.kept_types == {T.INTRO}
 
         ours = pub.write(
             "7",
@@ -118,7 +118,7 @@ class TestPlexPublisher:
         )
 
         assert ours == [LOCKED_INTRO]
-        assert (pub.last_kept_types, pub.last_replaced_own_types) == (frozenset(), {T.INTRO})
+        assert (pub.result.kept_types, pub.result.replaced_own) == (frozenset(), {T.INTRO})
         assert _served(db) == [(T.INTRO, 11_000, 37_000)]
 
     def test_plexs_rows_already_serving_the_locked_times_take_no_write_and_report_nothing_replaced(
@@ -134,8 +134,8 @@ class TestPlexPublisher:
 
         assert _write_one(pub, [LOCKED_INTRO], path=PLEX_PATH) == [LOCKED_INTRO]
 
-        assert pub.last_replaced_own_types == frozenset()
-        assert (pub.last_kept_types, pub.last_write_changed) == (frozenset(), False)
+        assert pub.result.replaced_own == frozenset()
+        assert (pub.result.kept_types, pub.result.changed) == (frozenset(), False)
         assert _writes(sql_log) == []
 
     def test_only_the_locked_type_is_taken_back_while_the_other_stays_plexs(self, tmp_path):
@@ -151,7 +151,7 @@ class TestPlexPublisher:
         ours = _write_one(pub, [LOCKED_INTRO, CREDITS_FINAL], path=PLEX_PATH)
 
         assert ours == [LOCKED_INTRO]
-        assert (pub.last_kept_types, pub.last_replaced_own_types) == ({T.CREDITS}, {T.INTRO})
+        assert (pub.result.kept_types, pub.result.replaced_own) == ({T.CREDITS}, {T.INTRO})
         assert _served(db) == [(T.INTRO, 11_000, 37_000), (T.CREDITS, 1_184_721, 1_210_721)]
 
     def test_a_locked_credits_gets_its_final_flag_put_right_although_keep_plexs_otherwise_wouldnt(self, tmp_path):
@@ -169,7 +169,7 @@ class TestPlexPublisher:
 
         assert _write_one(unlocked, [CREDITS_FINAL], previous=[CREDITS_FINAL], path=PLEX_PATH) == [CREDITS_FINAL]
         assert _rows(db, "SELECT time_offset, end_time_offset, extra_data FROM taggings") == before
-        assert unlocked.last_write_changed is False
+        assert unlocked.result.changed is False
 
         locked = _plex_publisher(tmp_path, folder, redetect="keep_plex")
         # The user's times here are byte-for-byte the ones the item already shows: only the stale ``final`` flag is
@@ -206,9 +206,9 @@ class TestPlexPublisher:
 
         # The user's own times win although the item's agree with them, and Plex's redetected rows are replaced.
         assert [(m.start_ms, m.end_ms, m.locked) for m in ours] == [(11_500, 37_500, True)]
-        assert (pub.last_kept_types, pub.last_replaced_own_types) == (frozenset(), {T.INTRO})
+        assert (pub.result.kept_types, pub.result.replaced_own) == (frozenset(), {T.INTRO})
         assert _served(db) == [(T.INTRO, 11_500, 37_500)]
-        assert pub.last_write_changed is True
+        assert pub.result.changed is True
 
     def test_a_half_second_edit_of_a_single_version_item_reaches_plex(self, tmp_path):
         # The shortcut needs no sibling version to fire: ``all([])`` is True, so a single-version item took it too,
@@ -225,7 +225,7 @@ class TestPlexPublisher:
 
         assert [(m.start_ms, m.end_ms, m.locked) for m in ours] == [(11_000, 37_500, True)]
         assert _served(db) == [(T.INTRO, 11_000, 37_500)]
-        assert pub.last_write_changed is True
+        assert pub.result.changed is True
 
 
 def _set_intro_key(db):
@@ -307,8 +307,8 @@ class TestEmbyPublisher:
         written = _emby_write(emby, [EMBY_LOCKED_INTRO if locked else EMBY_INTRO_M], publisher)
 
         assert written == ours
-        assert publisher.last_kept_types == kept
-        assert publisher.last_replaced_own_types == replaced_own
+        assert publisher.result.kept_types == kept
+        assert publisher.result.replaced_own == replaced_own
         # ReplaceOwn is per POST: every wanted type locked means the one POST carries it.
         assert emby.replace_own == replace_own_flags
         shown = ("IntroStart", 60_000) if ours == [] else ("IntroStart", EMBY_INTRO_M.start_ms)
@@ -323,7 +323,7 @@ class TestEmbyPublisher:
         ours = _emby_write(emby, [EMBY_LOCKED_INTRO, EMBY_CREDITS], publisher)
 
         assert ours == [EMBY_LOCKED_INTRO]
-        assert (publisher.last_kept_types, publisher.last_replaced_own_types) == ({T.CREDITS}, {T.INTRO})
+        assert (publisher.result.kept_types, publisher.result.replaced_own) == ({T.CREDITS}, {T.INTRO})
         assert emby.replace_own == [False, True, False]
         replacing = emby.server.put_emby_markers.call_args_list[1].kwargs
         assert replacing["replace_own"] is True
@@ -365,7 +365,7 @@ class TestEmbyPublisher:
         emby.rows += EMBY_INTRO
         publisher = _emby_publisher(emby, "keep_emby")
         assert _emby_write(emby, [EMBY_INTRO_M, EMBY_CREDITS], publisher) == [EMBY_CREDITS]
-        assert publisher.last_kept_types == {T.INTRO}
+        assert publisher.result.kept_types == {T.INTRO}
 
         ours = _emby_write(
             emby,
@@ -376,7 +376,7 @@ class TestEmbyPublisher:
         )
 
         assert ours == [EMBY_LOCKED_INTRO, EMBY_CREDITS]
-        assert (publisher.last_kept_types, publisher.last_replaced_own_types) == (frozenset(), {T.INTRO})
+        assert (publisher.result.kept_types, publisher.result.replaced_own) == (frozenset(), {T.INTRO})
         assert ("IntroStart", EMBY_INTRO_M.start_ms) in emby.markers_shown()
 
     def test_a_lock_on_a_kept_type_is_never_short_circuited_as_nothing_to_send(self, emby):
@@ -397,7 +397,7 @@ class TestEmbyPublisher:
             emby, [EMBY_LOCKED_INTRO, EMBY_CREDITS], publisher, previous=[EMBY_CREDITS], kept_types={T.INTRO}
         )
         assert locked == [EMBY_LOCKED_INTRO, EMBY_CREDITS]
-        assert publisher.last_replaced_own_types == {T.INTRO}
+        assert publisher.result.replaced_own == {T.INTRO}
         assert emby.replace_own == [False, True, False]
 
     def test_every_locked_type_means_one_post_with_replace_own(self, emby):
@@ -407,7 +407,7 @@ class TestEmbyPublisher:
         ours = _emby_write(emby, [EMBY_LOCKED_INTRO, EMBY_LOCKED_CREDITS], publisher)
 
         assert ours == [EMBY_LOCKED_INTRO, EMBY_LOCKED_CREDITS]
-        assert publisher.last_replaced_own_types == {T.INTRO, T.CREDITS}
+        assert publisher.result.replaced_own == {T.INTRO, T.CREDITS}
         assert emby.replace_own == [True]
         assert emby.markers_shown() == [
             ("IntroStart", EMBY_INTRO_M.start_ms),
@@ -426,7 +426,7 @@ class TestEmbyPublisher:
 
         ours = _emby_write(emby, [EMBY_LOCKED_INTRO], publisher, previous=[old])
 
-        assert ours == [EMBY_LOCKED_INTRO] and publisher.last_replaced_own_types == frozenset()
+        assert ours == [EMBY_LOCKED_INTRO] and publisher.result.replaced_own == frozenset()
         assert emby.replace_own == [True]  # every wanted type is locked, so the one POST carries ReplaceOwn
         assert emby.markers_shown() == [
             ("IntroStart", EMBY_INTRO_M.start_ms),
@@ -487,10 +487,8 @@ def _keeping(pub, kept, shown, *, changed, replaced_own=frozenset()):
     """A publisher that keeps ``kept`` as the server's own and shows ``shown`` as ours."""
 
     def write(item_id, markers, **kwargs):
-        pub.last_write_changed = changed
-        pub.last_kept_types = frozenset(kept)
-        pub.last_replaced_own_types = frozenset(replaced_own)
-        return [m for m in markers if m.type in shown]
+        ours = [m for m in markers if m.type in shown]
+        return pub.answer(ours, changed=changed, kept_types=frozenset(kept), replaced_own=frozenset(replaced_own))
 
     pub.write.side_effect = write
 
