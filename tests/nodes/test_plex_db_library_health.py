@@ -297,22 +297,25 @@ class TestTheRouteRunsOnlyItsOwnQueries:
             {"section_ids": list(range(1, 1002))},
             {"section_ids": [1], "want_markers": "yes"},
             {"section_ids": [1], "want_chapters": 1},
-            {"section_ids": [1], "sql": "DELETE FROM media_parts"},
         ],
     )
     def test_a_body_that_isnt_what_it_should_be_is_refused(self, node_folder, tmp_path, body):
         node = node_app(str(node_folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
         response = node.post("/v1/library-health/rows", json=body, headers=AUTH)
-        if "sql" in body:
-            # Extra fields are ignored, never run: the answer is the fixed queries' rows.
-            assert response.status_code == 200
-            conn = sqlite3.connect(plex_db_path(str(node_folder)))
-            try:
-                assert conn.execute("SELECT COUNT(*) FROM media_parts").fetchone()[0] == 5
-            finally:
-                conn.close()
-        else:
-            assert response.status_code == 400
+        assert response.status_code == 400
+
+    def test_an_extra_field_is_ignored_and_never_run(self, node_folder, tmp_path):
+        node = node_app(str(node_folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
+        body = {"section_ids": [1], "sql": "DELETE FROM media_parts"}
+
+        response = node.post("/v1/library-health/rows", json=body, headers=AUTH)
+
+        assert response.status_code == 200
+        conn = sqlite3.connect(plex_db_path(str(node_folder)))
+        try:
+            assert conn.execute("SELECT COUNT(*) FROM media_parts").fetchone()[0] == 5
+        finally:
+            conn.close()
 
 
 class TestTheNodeIsBesideThisServersPlex:
@@ -673,10 +676,9 @@ class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
     ):
         # waitress moved the part of an answer the app hadn't read yet past 1 MB to a temp file: on a node run with
         # --read-only there is none, so the answer stopped partway and Library Health never counted the library.
-        read_only = tmp_path / "read-only-tmp"
-        read_only.mkdir()
-        read_only.chmod(0o500)  # what --read-only makes of /tmp, and of every other folder tempfile tries
-        monkeypatch.setattr(tempfile, "tempdir", str(read_only))
+        # A folder that isn't there refuses a temp file for every user on every system; a read-only mode doesn't
+        # (Windows ignores it on a folder, and root writes there anyway).
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-temp-folder"))
         server = self._served(tmp_path, 12000, 600)  # a ~9 MB answer
         app = self._asked_over_http(server.effective_port)
         received = b""
@@ -690,7 +692,6 @@ class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
         finally:
             app.close()
             server.close()
-            read_only.chmod(0o700)
         assert received.startswith(b"HTTP/1.1 200")
         # The capability comes last (then the end of waitress's chunked encoding).
         assert f'"capability":"{plex_rows.LIBRARY_HEALTH_CAPABILITY}"}}}}'.encode() in received[-200:], (
