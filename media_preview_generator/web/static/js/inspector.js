@@ -279,29 +279,15 @@
         return START_TYPES.indexOf(type) !== -1 ? 'intro' : 'credits';
     }
 
+    // apiRequest() and _apiCall() (app.js) send an ended session to the sign-in page. A request with no answer is
+    // status 0 with the reason in data.error.
     async function getJson(url) {
-        const resp = await fetch(url);
-        if (resp.status === 401) {
-            window.location.href = '/login';
-            throw new Error('Authentication required');
-        }
-        const data = await resp.json().catch(function () { return {}; });
-        return { ok: resp.ok, status: resp.status, data: data };
+        const res = await apiRequest('GET', url);
+        return { ok: res.ok, status: res.status, data: res.data || {} };
     }
 
-    async function sendJson(method, url, body) {
-        const resp = await fetch(url, {
-            method: method,
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body || {}),
-        });
-        if (resp.status === 401) {
-            window.location.href = '/login';
-            throw new Error('Authentication required');
-        }
-        const data = await resp.json().catch(function () { return {}; });
-        if (!resp.ok) throw new Error((data && data.error) || `HTTP ${resp.status}`);
-        return data;
+    function sendJson(method, url, body) {
+        return _apiCall(method, url, body || {});
     }
 
     function toast(title, message, kind) {
@@ -351,12 +337,8 @@
     // ----------------------------------------------------------------- search
 
     async function loadServers() {
-        try {
-            const res = await getJson('/api/servers');
-            state.servers = ((res.data && res.data.servers) || []).filter(function (s) { return s.enabled !== false; });
-        } catch (e) {
-            state.servers = [];
-        }
+        const res = await getJson('/api/servers');
+        state.servers = (res.data.servers || []).filter(function (s) { return s.enabled !== false; });
         const scope = $('inspScope');
         state.servers.forEach(function (s) {
             const opt = el('option', '', s.name || VENDOR_NAMES[s.type] || s.id);
@@ -396,16 +378,10 @@
         showMessage('Searching…');
         const params = new URLSearchParams({ q: query });
         if ($('inspScope').value) params.set('server_id', $('inspScope').value);
-        let res;
-        try {
-            res = await getJson('/api/media/search?' + params.toString());
-        } catch (e) {
-            if (seq === state.searchSeq) showMessage(`Couldn't search: ${e.message}`, 'text-danger');
-            return;
-        }
+        const res = await getJson('/api/media/search?' + params.toString());
         if (seq !== state.searchSeq) return;
         if (!res.ok) {
-            showMessage((res.data && res.data.error) || `Search failed (HTTP ${res.status})`, 'text-danger');
+            showMessage(apiReason(res.data) || `Search failed (HTTP ${res.status})`, 'text-danger');
             return;
         }
         state.results = (res.data.results || []).filter(function (r) { return (r.paths || []).length; });
@@ -753,8 +729,8 @@
         render();
         const q = 'path=' + encodeURIComponent(path);
         const [fileRes, itemRes] = await Promise.all([
-            getJson('/api/inspector/file?' + q).catch(function (e) { return { ok: false, status: 0, data: { error: e.message } }; }),
-            getJson('/api/markers/item?' + q).catch(function (e) { return { ok: false, status: 0, data: { error: e.message } }; }),
+            getJson('/api/inspector/file?' + q),
+            getJson('/api/markers/item?' + q),
         ]);
         if (seq !== state.loadSeq) return;
         if (fileRes.ok) {
@@ -762,14 +738,14 @@
             state.job = fileRes.data.job || null;
             if (fileRes.data.exists !== false && fileRes.data.in_library) rememberRecent(path, state.titleHint || fileRes.data.title);
         } else {
-            state.file = { error: (fileRes.data && fileRes.data.error) || `HTTP ${fileRes.status}`, canonical_path: path };
+            state.file = { error: apiReason(fileRes.data) || `HTTP ${fileRes.status}`, canonical_path: path };
         }
         if (itemRes.ok) {
             state.item = itemRes.data;
             state.itemError = '';
         } else {
             state.item = null;
-            state.itemError = (itemRes.data && itemRes.data.error) || `HTTP ${itemRes.status}`;
+            state.itemError = apiReason(itemRes.data) || `HTTP ${itemRes.status}`;
         }
         render();
     }
@@ -782,12 +758,10 @@
         if (!(options && options.fromHistory)) setUrl(new URLSearchParams({ bif: path }), !!(options && options.replace));
         const seq = ++state.loadSeq;
         render();
-        const res = await getJson('/api/bif/info?path=' + encodeURIComponent(path)).catch(function (e) {
-            return { ok: false, data: { error: e.message } };
-        });
+        const res = await getJson('/api/bif/info?path=' + encodeURIComponent(path));
         if (seq !== state.loadSeq) return;
         if (!res.ok) {
-            state.file = { error: (res.data && res.data.error) || 'Couldn\'t read this preview file', canonical_path: path };
+            state.file = { error: apiReason(res.data) || 'Couldn\'t read this preview file', canonical_path: path };
         } else {
             const d = res.data;
             state.file = {
@@ -2518,12 +2492,10 @@
         state.season = null;
         state.seasonError = '';
         render();
-        const res = await getJson('/api/markers/season?path=' + encodeURIComponent(path)).catch(function (e) {
-            return { ok: false, status: 0, data: { error: e.message } };
-        });
+        const res = await getJson('/api/markers/season?path=' + encodeURIComponent(path));
         if (seq !== state.seasonSeq || state.path !== path) return;
         if (res.ok) state.season = res.data;
-        else state.seasonError = (res.data && res.data.error) || `HTTP ${res.status}`;
+        else state.seasonError = apiReason(res.data) || `HTTP ${res.status}`;
         if (state.scope === 'season') render();
     }
 
@@ -2764,7 +2736,7 @@
         for (let attempt = 1; ; attempt++) {
             const res = await getJson(url);
             if (res.ok) return res.data.frames || [];
-            if (res.status !== 503 || attempt >= FRAME_RETRIES) throw new Error((res.data && res.data.error) || `HTTP ${res.status}`);
+            if (res.status !== 503 || attempt >= FRAME_RETRIES) throw new Error(apiReason(res.data) || `HTTP ${res.status}`);
             await new Promise(function (r) { setTimeout(r, 700 * attempt); });
             if (!framesWanted(key)) throw new Error('Frames no longer shown');
         }
@@ -4054,7 +4026,7 @@
             return;
         }
         // An edit is open: only the job banner is brought up to date.
-        const res = await getJson('/api/inspector/file?path=' + encodeURIComponent(path)).catch(function () { return { ok: false }; });
+        const res = await getJson('/api/inspector/file?path=' + encodeURIComponent(path));
         if (!res.ok || state.path !== path) return;
         state.job = res.data.job || null;
         renderJobBanner();

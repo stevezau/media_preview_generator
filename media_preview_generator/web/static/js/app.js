@@ -623,12 +623,18 @@ async function apiRequest(method, url, body, { signInOn401 = true, text = false 
     return { ok: response.ok, status: response.status, data };
 }
 
+// The reason an answer gives for a failure: its ``error``, else its ``message``; "" when it gives neither.
+function apiReason(data) {
+    const reason = data?.error || data?.message;
+    return typeof reason === 'string' ? reason.trim() : '';
+}
+
 // apiRequest() for callers that only go on when it worked: returns the body, or throws an Error whose message is the
 // server's own reason when it gave one. The error carries ``status`` and ``data``.
 async function _apiCall(method, url, body, options) {
     const { ok, status, data } = await apiRequest(method, url, body, options);
     if (ok && data !== null) return data;
-    const reason = typeof data?.error === 'string' ? data.error.trim() : '';
+    const reason = apiReason(data);
     const error = new Error(reason || (ok
         ? "The app's answer couldn't be read. Reload the page."
         : `The app answered with an error (HTTP ${status}).`));

@@ -393,8 +393,7 @@ async function _populateWebhookServerPicker() {
     var sel = document.getElementById('webhookServerScope');
     if (!sel) return;
     try {
-        var resp = await fetch('/api/servers');
-        var data = await resp.json();
+        var data = await apiGet('/api/servers');
         var servers = (data.servers || []).filter(function(s) { return s.enabled !== false; });
         sel.innerHTML = '<option value="">All servers that have the file</option>';
         servers.forEach(function(s) {
