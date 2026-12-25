@@ -246,7 +246,8 @@ def test_saving_a_plex_field_reads_the_server_list_under_the_settings_lock(clien
 
     monkeypatch.setattr(api_settings, "_route_legacy_plex_fields_into_media_servers", recording)
 
-    response = client.post("/api/settings", headers=auth_headers, json={"plex_url": "http://new:32400"})
+    moved = {"plex_url": "http://new:32400", "plex_token": "TOKEN-B"}  # a new address needs its token
+    response = client.post("/api/settings", headers=auth_headers, json=moved)
 
     assert response.status_code == 200
     assert held == [True]

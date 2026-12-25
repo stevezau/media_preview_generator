@@ -2496,6 +2496,20 @@ class TestSetupWizardAPI:
         assert isinstance(data.get("data"), dict)
         assert data["data"].get("plex_url") == "http://seeded:32400"
 
+    @pytest.mark.parametrize(
+        "body",
+        [{"step": "2"}, {"step": None}, {"step": True}, {"step": 2.5}, {"step": 2, "data": []}, {"data": None}],
+    )
+    def test_setup_state_of_the_wrong_shape_is_refused_and_not_stored(self, client, body):
+        client.post("/api/setup/state", headers=_api_headers(), json={"step": 3, "data": {"name": "Home"}})
+
+        resp = client.post("/api/setup/state", headers=_api_headers(), json=body)
+
+        assert resp.status_code == 400
+        assert "step" in resp.get_json()["error"]
+        stored = client.get("/api/setup/state", headers=_api_headers()).get_json()
+        assert stored == {"step": 3, "data": {"name": "Home"}}
+
     def test_complete_setup(self, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
 

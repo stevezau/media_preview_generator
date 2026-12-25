@@ -6,7 +6,6 @@ import shutil
 import sqlite3
 import tempfile
 import uuid
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 from urllib.parse import urlparse
@@ -27,12 +26,13 @@ from ..auth import api_token_required, login_required, setup_or_auth_required
 from ..config_backup import (
     FULL_BACKUP_JSON_FILES,
     MARKERS_DB,
+    NEWER_VERSION_MESSAGE,
     BackupRejected,
     extract_full_backup,
     write_full_backup,
 )
 from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_HIGH, PRIORITY_LABELS, parse_priority
-from ..scheduler import is_schedules_document
+from ..state_files import read_state_file
 from . import api
 from ._helpers import (
     MEDIA_ROOT,
@@ -155,6 +155,8 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
 
     - The token field of value ``"****"`` (four asterisks) means
       "the user didn't change it" — the existing token is preserved.
+    - A URL that moves to another scheme, host or port needs ``plex_token`` in the same save when a credential is
+      saved, else ``_InvalidPayload`` is raised.
     - An entry left with no token takes the one the Plex sign-in saved, unless this save changes its URL.
     - ``plex_name`` names the entry only when the save creates it or changes its URL.
     - When no Plex entry exists yet (fresh install, completing the
@@ -213,6 +215,7 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
         plex_index = len(media_servers) - 1
     plex_entry = dict(media_servers[plex_index])  # shallow copy so we don't mutate input
 
+    saved_entry = {} if new_entry else media_servers[plex_index]
     saved_url = str(plex_entry.get("url") or "").strip().rstrip("/")
     if "plex_url" in payload:
         plex_entry["url"] = str(payload["plex_url"] or "").strip()
@@ -224,15 +227,22 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
         plex_entry["name"] = name
     if "plex_verify_ssl" in payload:
         plex_entry["verify_ssl"] = bool(payload["plex_verify_ssl"])
-    if "plex_token" in payload:
-        token_val = payload["plex_token"]
-        # The GET endpoint returns "****" as a placeholder; ignore that
-        # so the user's existing token isn't wiped by re-saving the form.
-        if token_val and token_val != "****":
-            server_auth = dict(plex_entry.get("auth") or {})
-            server_auth.setdefault("method", "token")
-            server_auth["token"] = token_val
-            plex_entry["auth"] = server_auth
+    # The GET endpoint returns "****" as a placeholder; ignore that so the user's existing token isn't wiped by
+    # re-saving the form.
+    token_val = payload.get("plex_token")
+    if token_val == "****":
+        token_val = None
+    if plex_entry.get("url"):
+        # A saved credential only goes to the address it was saved with: the Servers page's own rule.
+        from .api_servers import _auth_block
+
+        posted = {"auth": {"token": token_val} if token_val else {}}
+        plex_entry["auth"] = _auth_block(posted, saved_entry, plex_entry["url"], is_update=True)
+    if token_val:
+        server_auth = dict(plex_entry.get("auth") or {})
+        server_auth.setdefault("method", "token")
+        server_auth["token"] = token_val
+        plex_entry["auth"] = server_auth
     # A page reload after Plex sign-in loses the browser's copy of the token. As in resolve_plex_credentials, the
     # saved token is only used for the saved URL, never for one this request chose.
     signed_in_token = settings.get("plex_token")
@@ -988,7 +998,12 @@ def save_settings():
         # them, so the post-save hooks (cache invalidation, webhook re-register)
         # still fire even though the keys ended up nested under media_servers.
         incoming_field_keys = set(updates.keys())
-        updates, new_media_servers = _route_legacy_plex_fields_into_media_servers(settings, updates)
+        from .api_servers import _InvalidPayload
+
+        try:
+            updates, new_media_servers = _route_legacy_plex_fields_into_media_servers(settings, updates)
+        except _InvalidPayload as exc:
+            return jsonify({"error": str(exc)}), 400
         if new_media_servers is not None:
             updates["media_servers"] = new_media_servers
         if updates:
@@ -1416,7 +1431,10 @@ def save_setup_state():
     step = data.get("step", 1)
     step_data = data.get("data", {})
 
-    settings.set_setup_state(step, step_data)
+    try:
+        settings.set_setup_state(step, step_data)
+    except ValueError:
+        return jsonify({"error": "Couldn't save setup progress: step must be a whole number and data an object."}), 400
 
     return jsonify({"success": True})
 
@@ -1624,24 +1642,12 @@ def validate_paths():
 # Backup recovery (settings.json / schedules.json / webhook_history.json)
 # ============================================================================
 #
-# Each writer that uses ``atomic_json_save_with_backup`` leaves a
-# rolling ``.bak`` next to the live file. These endpoints surface that on the
+# Each save through ``atomic_json_save_with_backup`` keeps a timestamped backup
+# (``<file>.YYYYMMDD-HHMMSS.bak``) next to the live file, pruning the oldest. These endpoints surface them on the
 # Settings page so a clobbered live file is one click away from recovery.
 # Job history (jobs.db) is not included — see the panel description.
 
 _BACKUP_FILES = ("settings.json", "schedules.json", "webhook_history.json", "setup_state.json")
-
-# Whether a file's contents have its shape. A backup that doesn't (cut short by a full disk during the copy, or edited
-# by hand) is read as empty once restored: settings.json as a new install, open without signing in, and schedules.json
-# as no schedules while their crons go on running.
-_BACKUP_SHAPES: dict[str, Callable[[Any], bool]] = {
-    "settings.json": lambda data: isinstance(data, dict),
-    "schedules.json": is_schedules_document,
-    "webhook_history.json": lambda data: isinstance(data, list),
-    "setup_state.json": lambda data: isinstance(data, dict),
-    # Without a token, the app would make a new one and every script holding the old one would stop working.
-    "auth.json": lambda data: isinstance(data, dict) and isinstance(data.get("token"), str) and bool(data["token"]),
-}
 
 _UNREADABLE_BACKUP = (
     "This backup can't be read: it may have been cut short when it was saved. Nothing was changed. Restore another one."
@@ -1656,16 +1662,13 @@ def _read_backup(name: str, path: str) -> tuple[bool, Any]:
         path: The backup file.
 
     Returns:
-        ``(True, contents)``, or ``(False, None)`` when it doesn't parse as the file's shape.
+        ``(True, contents)``, or ``(False, None)`` when it can't be read or doesn't have the file's shape
+        (``web.state_files``).
     """
-    import json
-
     try:
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
+        return True, read_state_file(name, path)
     except (OSError, ValueError):
         return False, None
-    return (True, data) if _BACKUP_SHAPES[name](data) else (False, None)
 
 
 def _list_backups_for(live_path: str) -> list[dict]:
@@ -1887,7 +1890,7 @@ def _restored_pause_applied(settings: Any, paused_before: bool) -> None:
 def _restore_refusal(name: str, path: str, settings: Any) -> str:
     """Why a backup can't be put back by this build ("" when it can).
 
-    A backup that can't be read is refused (``_BACKUP_SHAPES``). A settings.json a newer build wrote holds fields
+    A backup that can't be read is refused (``_read_backup``). A settings.json a newer build wrote holds fields
     this one doesn't know: its next save would drop them, and the next start would refuse the file
     (``SchemaDowngradeError``). The setup wizard's progress is only kept while setup isn't finished: put back after
     that, it starts setup again, and setup's pages answer without signing in.
@@ -1904,10 +1907,7 @@ def _restore_refusal(name: str, path: str, settings: Any) -> str:
         return _UNREADABLE_BACKUP
     version = data.get("_schema_version", 1) if name == "settings.json" else 1
     if isinstance(version, int) and version > _CURRENT_SCHEMA_VERSION:
-        return (
-            "This backup was saved by a newer version of the app, and this version can't read all of it. Nothing "
-            "was changed. Update the app, then restore it."
-        )
+        return NEWER_VERSION_MESSAGE
     if name == "setup_state.json" and settings.is_setup_complete():
         return "Setup is already finished, and this backup would start it again. Nothing was changed."
     return ""
@@ -2115,23 +2115,30 @@ def restore_full_backup():
         ), 400
     settings = get_settings_manager()
     config_dir = str(settings.config_dir)
-    staging = tempfile.mkdtemp(dir=config_dir, prefix=".restore-")
+    staging = None
     try:
         try:
+            staging = tempfile.mkdtemp(dir=config_dir, prefix=".restore-")
             staged = extract_full_backup(upload.stream, staging)
         except BackupRejected as exc:
             return jsonify({"success": False, "error": str(exc)}), 400
+        except OSError as exc:
+            # Staging comes before any live file is replaced.
+            logger.warning("Couldn't restore the full backup: {}", exc)
+            return jsonify(
+                {"success": False, "error": f"Couldn't restore the backup: {exc}. Nothing was changed."}
+            ), 500
         return _restore_staged(staged, config_dir, settings)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def _restore_staged(staged: dict[str, str], config_dir: str, settings: Any):
     from ...markers.store import RESTORE_PENDING_SUFFIX
 
     todo: list[str] = []
-    # In list order. Settings first: the others are read against it. auth.json last, so a restore that stops early
-    # keeps the token the script or browser in use already has.
+    # In list order, which config_backup chooses. A file added to the list also needs its reload branch in _put_back.
     for name in FULL_BACKUP_JSON_FILES:
         if name not in staged:
             continue

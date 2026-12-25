@@ -39,7 +39,7 @@ class TestPlexServerName:
         assert save(plex_url="http://a:32400", plex_name="Living room", plex_token="t").status_code == 200
         assert [entry["name"] for entry in _plex_servers()] == ["Living room"]
 
-        assert save(plex_url="http://b:32400", plex_name="Attic").status_code == 200
+        assert save(plex_url="http://b:32400", plex_name="Attic", plex_token="t2").status_code == 200
 
         assert [(entry["name"], entry["url"]) for entry in _plex_servers()] == [("Attic", "http://b:32400")]
         assert read()["plex_name"] == "Attic"
@@ -94,6 +94,37 @@ class TestSignedInPlexToken:
         assert [entry["auth"]["token"] for entry in _plex_servers()] == ["own"]
 
 
+class TestSavedTokenStaysOnItsAddress:
+    """As on the Servers page: a saved token is only sent to the scheme, host and port it was saved with."""
+
+    @pytest.mark.parametrize("url", ["http://elsewhere:32400", "https://a:32400", "http://a:8080"])
+    @pytest.mark.parametrize("posted", [{}, {"plex_token": "****"}, {"plex_token": ""}], ids=["none", "mask", "blank"])
+    def test_moving_the_address_without_the_token_is_refused(self, save, url, posted):
+        save(plex_url="http://a:32400", plex_token="saved")
+        before = get_settings_manager().get_all()
+
+        resp = save(plex_url=url, thumbnail_quality=2, **posted)
+
+        assert resp.status_code == 400
+        assert "enter its token or sign in again" in resp.get_json()["error"]
+        assert get_settings_manager().get_all() == before
+
+    def test_the_token_sent_with_the_new_address_is_saved(self, save):
+        save(plex_url="http://a:32400", plex_token="saved")
+
+        assert save(plex_url="http://elsewhere:32400", plex_token="new").status_code == 200
+
+        entry = _plex_servers()[0]
+        assert (entry["url"], entry["auth"]["token"]) == ("http://elsewhere:32400", "new")
+
+    def test_another_path_on_the_same_address_keeps_the_token(self, save):
+        save(plex_url="http://a:32400", plex_token="saved")
+
+        assert save(plex_url="http://a:32400/plex").status_code == 200
+
+        assert _plex_servers()[0]["auth"]["token"] == "saved"
+
+
 BAD_VALUES = [
     ("log_rotation_size", " MB"),
     ("log_rotation_size", "abc"),
@@ -108,6 +139,7 @@ BAD_VALUES = [
     ("job_history_days", 366),
     ("job_history_days", 999999),
     ("webhook_delay", 0),
+    ("webhook_delay", 3601),
     ("webhook_delay", True),
     ("webhook_delay", 1.9),
     ("webhook_retry_count", 99999),

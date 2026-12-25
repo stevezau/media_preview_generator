@@ -371,6 +371,27 @@ class TestRestore:
         assert "settings.json, schedules.json" in error
         assert json.loads((config_dir / "auth.json").read_text()) == {"token": TOKEN_LIVE}
 
+    @pytest.mark.parametrize("fails", ["the staging folder", "the staged copy"])
+    def test_a_full_disk_while_staging_changes_nothing(self, post, monkeypatch, assert_unchanged, fails):
+        from media_preview_generator.web.routes import api_settings
+
+        def full_disk(*args, **kwargs):
+            raise OSError(28, "No space left on device")
+
+        check = assert_unchanged()
+        if fails == "the staging folder":
+            monkeypatch.setattr(api_settings.tempfile, "mkdtemp", full_disk)
+        else:
+            monkeypatch.setattr(api_settings, "extract_full_backup", full_disk)
+
+        resp = _restore(post, _backup_entries())
+
+        assert resp.status_code == 500
+        error = resp.get_json()["error"]
+        assert "No space left on device" in error
+        assert "Nothing was changed" in error
+        check()
+
     def test_restore_never_logs_tokens(self, post):
         from loguru import logger
 

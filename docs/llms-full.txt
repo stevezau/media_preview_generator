@@ -3936,7 +3936,8 @@ belong to worker groups. Each `gpu_config` entry has:
 These are the top-level keys `POST /api/settings` accepts, besides `frame_reuse`, `markers` and the webhook keys
 (see [Webhook settings](https://mediapreviewgenerator.dev/reference/#webhook-settings)). Other keys are ignored. `plex_url`, `plex_token`, `plex_verify_ssl`,
 `plex_config_folder`, `selected_libraries`, `path_mappings` and `exclude_paths` are written to the first Plex server.
-`plex_name` names that server when the same save creates it or changes its URL. `media_path`,
+A `plex_url` with another scheme, host or port than the saved one needs `plex_token` in the same request, or the save
+is refused. `plex_name` names that server when the same save creates it or changes its URL. `media_path`,
 `plex_videos_path_mapping` and `plex_local_videos_path_mapping` are saved as top-level settings.
 
 | Setting | Settings page | Default | Description |
