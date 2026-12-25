@@ -100,7 +100,7 @@ class TestJellyfinRefreshLogging:
         assert not any("Triggered partial scan" in r for r in _messages(loguru_caplog))
         warnings = _messages(loguru_caplog, "WARNING")
         assert len(warnings) == 1 and "/movies/X/NEW.mkv" in warnings[0], warnings
-        full_refresh.assert_called_once_with()
+        full_refresh.assert_called_once_with("path-based nudge failed")
 
     def test_plugin_bridge_404_does_NOT_emit_registration_info(self, loguru_caplog):
         """Plugin not installed (404) → quiet at INFO, only the per-item
