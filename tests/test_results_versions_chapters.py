@@ -1,4 +1,3 @@
-# ruff: noqa: F401, F811
 """Chapter thumbnails redo only the ones an earlier version made, and only when a job asks."""
 
 import json
@@ -9,15 +8,31 @@ import pytest
 from media_preview_generator.processing import chapters, multi_server
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.results_versions.registry import CHAPTER_THUMBNAILS_VERSION
-from tests.test_processing_chapters import (
+from tests.helpers.chapters import (
     PLEX_THUMB,
-    _prepare_for,
-    _registry,
-    _with_thumbs,
-    config,
-    extraction,
-    plan,
+    chapter_config,
+    chapter_plan,
+    existing_bif,
+    fake_extraction,
 )
+from tests.helpers.chapters import chapter_registry as _registry
+from tests.helpers.chapters import prepare_for as _prepare_for
+from tests.helpers.chapters import with_thumbs as _with_thumbs
+
+
+@pytest.fixture
+def config():
+    return chapter_config()
+
+
+@pytest.fixture
+def plan(tmp_path):
+    return chapter_plan(tmp_path)
+
+
+@pytest.fixture
+def extraction(monkeypatch):
+    return fake_extraction(monkeypatch)
 
 
 def _manifest(plan) -> dict:
@@ -123,17 +138,9 @@ def _spy_publish(monkeypatch):
     return seen
 
 
-def _bif_beside(plan, registry) -> None:
-    bif = multi_server.PlexBundleAdapter.bundle_bif_path(
-        registry.get_config("plex").output["plex_config_folder"], plan.target.bundle_hash
-    )
-    bif.parent.mkdir(parents=True)
-    bif.write_bytes(b"existing BIF")
-
-
 def test_redo_regenerates_only_older_plans(made, mock_config, monkeypatch):
     registry = _registry(made)
-    _bif_beside(made, registry)
+    existing_bif(made, registry)
     monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: made)
     seen = _spy_publish(monkeypatch)
     mock_config.redo_older = frozenset({"chapter_thumbnails"})
@@ -153,7 +160,7 @@ def test_redo_regenerates_only_older_plans(made, mock_config, monkeypatch):
 
 def test_normal_job_leaves_older_chapters_alone(made, mock_config, monkeypatch):
     registry = _registry(made)
-    _bif_beside(made, registry)
+    existing_bif(made, registry)
     monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: made)
     seen = _spy_publish(monkeypatch)
     mock_config.redo_older = frozenset()
@@ -169,7 +176,7 @@ def test_normal_job_leaves_older_chapters_alone(made, mock_config, monkeypatch):
 
 def test_previews_scope_does_not_redo_chapters(made, mock_config, monkeypatch):
     registry = _registry(made)
-    _bif_beside(made, registry)
+    existing_bif(made, registry)
     monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: made)
     seen = _spy_publish(monkeypatch)
     mock_config.redo_older = frozenset({"previews"})
