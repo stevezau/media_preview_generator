@@ -1866,8 +1866,7 @@
         showEditResult('', '');
 
         const modalEl = document.getElementById('editServerModal');
-        const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
-        modal.show();
+        openModal(modalEl);
         updateEditBadges();
         updateAutomationDot();
     }
@@ -2804,8 +2803,7 @@
             onConfirm();
         });
 
-        const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
-        modal.show();
+        openModal(modalEl);
     }
 
     // Whether an envelope still carries this check, failing. Used by
@@ -2930,11 +2928,6 @@
             cancelBtn.textContent = 'Cancel';
         }
 
-        const modal = window.bootstrap && window.bootstrap.Modal
-            ? window.bootstrap.Modal.getOrCreateInstance(modalEl)
-            : null;
-        if (!modal) return;
-
         // Wire one-shot Apply handler. Replace the button element to
         // detach any previous listeners — calling .show() with stale
         // listeners would trigger every prior click handler (the modal
@@ -2989,7 +2982,7 @@
             }
         });
 
-        modal.show();
+        openModal(modalEl);
     }
 
     async function refreshLibrariesFromModal(btn) {

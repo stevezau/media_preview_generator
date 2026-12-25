@@ -3076,8 +3076,7 @@ function showNewJobModal() {
     _updateJobScopeBadge();
     document.getElementById('jobLibrariesError')?.setAttribute('hidden', '');
 
-    const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('newJobModal'));
-    modal.show();
+    openModal(document.getElementById('newJobModal'));
 }
 
 // Start new job (prefix 'job') and the schedule dialog (prefix 'schedule') share the helpers below. Every element id
@@ -3823,16 +3822,26 @@ function _syncElapsedTimer() {
     }
 }
 
+// Open a dialog. Every dialog opens through this: getOrCreateInstance keeps one Modal object per element (a second
+// one leaves its backdrop on the page), and a dialog opened over another takes the keyboard from it.
+function openModal(modalEl) {
+    const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
+    _pauseUnderlyingFocusTraps(modalEl);
+    modal.show();
+    return modal;
+}
+
 // A dialog opened over another one (an ⓘ or a confirmation inside Start job) must own the keyboard: Bootstrap's focus
 // trap on the dialog underneath pulls focus back into it, so Escape would close the wrong one. Bootstrap has no public
 // API for stacked dialogs, so the underlying traps (private, Bootstrap 5.3.2) are paused until the top one is gone;
-// test_escape_closes_only_the_confirmation catches a break on upgrade.
+// test_escape_closes_only_the_confirmation catches a break on upgrade. Only an active trap is paused: one already
+// paused belongs to the dialog above it, and waking it early would leave it marked active without its listeners.
 function _pauseUnderlyingFocusTraps(topEl) {
     const paused = [];
     document.querySelectorAll('.modal.show').forEach((el) => {
         if (el === topEl) return;
         const trap = window.bootstrap.Modal.getInstance(el)?._focustrap;
-        if (trap && typeof trap.deactivate === 'function') { trap.deactivate(); paused.push({ el, trap }); }
+        if (trap?._isActive) { trap.deactivate(); paused.push({ el, trap }); }
     });
     // A dialog that closed meanwhile must not take the keyboard back.
     topEl.addEventListener('hidden.bs.modal', () => paused.forEach(({ el, trap }) => {
@@ -3889,8 +3898,6 @@ function appConfirm(message, opts = {}) {
     const iconTile = document.getElementById('appConfirmModalIconTile');
     if (iconTile) iconTile.dataset.variant = iconMap[variant] ? variant : 'danger';
 
-    const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
-
     return new Promise((resolve) => {
         let resolved = false;
         const onOk = () => {
@@ -3909,8 +3916,7 @@ function appConfirm(message, opts = {}) {
         modalEl.addEventListener('hidden.bs.modal', onHidden);
         // A destructive answer takes a deliberate move: Cancel holds focus until the user picks the other button.
         modalEl.addEventListener('shown.bs.modal', () => (variant === 'danger' ? cancelBtn : okBtn).focus(), { once: true });
-        _pauseUnderlyingFocusTraps(modalEl);
-        modal.show();
+        const modal = openModal(modalEl);
     });
 }
 
@@ -4054,8 +4060,7 @@ async function checkWhatsNew() {
         body.innerHTML = html;
 
         const modalEl = document.getElementById('whatsNewModal');
-        const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
-        modal.show();
+        openModal(modalEl);
 
         modalEl.addEventListener('hidden.bs.modal', function () {
             apiRequest('POST', '/api/system/whats-new/dismiss');
@@ -4536,14 +4541,13 @@ function _openGlobalInfoModal({ title, html, docsHref }) {
             docsLink.classList.add('d-none');
         }
     }
-    // Paused traps wake first (and refocus their dialog), then focus goes back to the ⓘ. Bootstrap restores focus only
-    // for its own data-api triggers, not for dialogs opened from script.
-    _pauseUnderlyingFocusTraps(modalEl);
+    // openModal() first: paused traps wake (and refocus their dialog) before focus goes back to the ⓘ. Bootstrap
+    // restores focus only for its own data-api triggers, not for dialogs opened from script.
     const opener = document.activeElement;
+    openModal(modalEl);
     modalEl.addEventListener('hidden.bs.modal', () => {
         if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
     }, { once: true });
-    bootstrap.Modal.getOrCreateInstance(modalEl).show();
 }
 
 // `.info-modal-link` is a text link ("See how decisions are made") that opens a detail the same way an ⓘ does.

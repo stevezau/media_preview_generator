@@ -536,7 +536,7 @@ async function showLogsModal(targetId, { attemptId = null, tab = null, fileView 
 
     document.getElementById('logsAutoScroll').checked = job?.status === 'running';
 
-    bootstrap.Modal.getOrCreateInstance(document.getElementById('logsModal')).show();
+    openModal(document.getElementById('logsModal'));
 
     refreshLogs();
 

@@ -696,8 +696,7 @@
         tab.pendingConfirmation = new Promise((resolve) => {
             let accepted = false;
             const okBtn = $('#markersPlexConfirmOk');
-            const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
-            _pauseUnderlyingFocusTraps(modalEl);
+            let modal = null;
             const onOk = () => {
                 accepted = true;
                 if (target) target._markersConfirmedAt = new Date().toISOString();
@@ -724,7 +723,7 @@
             modalEl.addEventListener('hidden.bs.modal', onHidden);
             // Stacked over the Edit dialog: this modal and (once shown) its backdrop sit above it.
             modalEl.style.zIndex = '1065';
-            modal.show();
+            modal = openModal(modalEl);
         });
         return tab.pendingConfirmation;
     }

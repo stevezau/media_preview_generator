@@ -402,7 +402,7 @@ function showManualTriggerModal() {
     manualRenderChips();
     _showManualKindControls();
     _wireManualModal();
-    bootstrap.Modal.getOrCreateInstance(document.getElementById('manualTriggerModal')).show();
+    openModal(document.getElementById('manualTriggerModal'));
 }
 
 async function startManualJob() {
