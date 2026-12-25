@@ -5937,7 +5937,7 @@ What an upgrade can redo ([After an upgrade, will files be redone?](https://medi
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/servers/{id}/test-connection` | Test a saved server's connection again. |
+| POST | `/api/servers/{id}/test-connection` | Test a saved server's connection again. An optional body `{url, verify_ssl, auth}` is tested over the saved values and not stored. A new scheme, host or port needs its token or sign-in in `auth`. |
 | PATCH | `/api/servers/{id}/enabled` | Turn a server on or off without deleting it. Body `{"enabled": true\|false}`. Returns `{"server_id", "enabled"}`. |
 | POST | `/api/servers/{id}/vendor-extraction` | Turn the server's own preview generation during its scans off or on. Body `{"scan_extraction": true\|false}`. |
 | POST | `/api/servers/{id}/scheduled-trickplay` | Emby and Jellyfin. Turn the scheduled trickplay task off or on. Body `{"enabled": true\|false}`. |

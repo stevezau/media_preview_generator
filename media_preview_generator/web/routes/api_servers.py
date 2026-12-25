@@ -1083,6 +1083,15 @@ def test_server_connection():
     return _connection_answer(response_body)
 
 
+def _config_as_typed(entry: dict, data: dict) -> Any:
+    """The saved ``entry`` with the connection fields an edit form holds, under the same rules as saving them."""
+    typed = {key: data[key] for key in ("url", "verify_ssl", "auth") if key in data}
+    url = _identity_fields(typed, entry)[2]
+    auth = _auth_block(typed, entry, url, is_update=True)
+    verify_ssl = _connection_flags(typed, entry)[1]
+    return server_config_from_dict({**entry, "url": url, "auth": auth, "verify_ssl": verify_ssl})
+
+
 @api.route("/servers/<server_id>/test-connection", methods=["POST"])
 @setup_or_auth_required
 def test_existing_server_connection(server_id: str):
@@ -1091,11 +1100,20 @@ def test_existing_server_connection(server_id: str):
     Drives the "Test connection" button on the /servers page +
     Edit Server modal so users can verify after credential changes
     without having to wait for the next webhook to surface a failure.
+    The Edit dialog posts what is on screen (``url``, ``verify_ssl``,
+    ``auth``), which is tested over the saved entry and never stored.
     Returns the same shape as :func:`test_server_connection`.
     """
     target, cfg, refused = _enabled_target(server_id)
     if refused is not None:
         return refused
+
+    data = read_json_object(may_be_empty=True)
+    if data:
+        try:
+            cfg = _config_as_typed(target, data)
+        except _InvalidPayload as exc:
+            return api_error(str(exc), 400, ok=False, message=str(exc))
 
     live = _instantiate_for_probe(cfg)
     result, failed = _server_action(cfg, "Test connection", live.test_connection, failure_body=_connection_failed)

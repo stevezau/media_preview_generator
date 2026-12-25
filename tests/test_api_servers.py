@@ -1196,6 +1196,64 @@ class TestDeleteServer:
         assert response.status_code == 404
 
 
+class TestSavedServerConnectionAsTyped:
+    ENTRY = {
+        "id": "emby-1",
+        "type": "emby",
+        "name": "Emby",
+        "enabled": True,
+        "url": "http://emby:8096",
+        "verify_ssl": True,
+        "auth": {"method": "api_key", "api_key": "saved-key"},
+    }
+
+    @pytest.fixture
+    def probed(self, monkeypatch):
+        from media_preview_generator.servers import ConnectionResult
+        from media_preview_generator.servers.emby import EmbyServer
+
+        seen: list[tuple[str, bool, dict]] = []
+
+        def fake_test(server):
+            seen.append((server._config.url, server._config.verify_ssl, dict(server._config.auth)))
+            return ConnectionResult(ok=True, server_id="abc", server_name="Emby", version="4.9", message="OK")
+
+        monkeypatch.setattr(EmbyServer, "test_connection", fake_test)
+        _seed_media_servers([dict(self.ENTRY)])
+        return seen
+
+    @pytest.mark.parametrize(
+        ("body", "tested"),
+        [
+            (None, ("http://emby:8096", True, "saved-key")),
+            ({"url": "http://emby:8096", "verify_ssl": False}, ("http://emby:8096", False, "saved-key")),
+            ({"auth": {"method": "api_key", "api_key": "typed"}}, ("http://emby:8096", True, "typed")),
+            ({"url": "http://new:8096", "auth": {"api_key": "typed"}}, ("http://new:8096", True, "typed")),
+        ],
+    )
+    def test_what_is_on_screen_is_tested_and_not_stored(self, client, auth_headers, probed, body, tested):
+        response = client.post("/api/servers/emby-1/test-connection", headers=auth_headers, json=body)
+
+        assert response.status_code == 200, response.get_json()
+        assert [(url, ssl, auth["api_key"]) for url, ssl, auth in probed] == [tested]
+        assert get_settings_manager().get("media_servers") == [self.ENTRY]
+
+    @pytest.mark.parametrize(
+        ("body", "reason"),
+        [
+            ({"url": "emby:8096"}, "Include the scheme and host"),
+            ({"url": "http://elsewhere:8096"}, "A saved token is only sent to the address it was saved with."),
+            ({"verify_ssl": "no"}, "verify_ssl must be true or false"),
+        ],
+    )
+    def test_a_body_that_cannot_be_tested_is_400(self, client, auth_headers, probed, body, reason):
+        response = client.post("/api/servers/emby-1/test-connection", headers=auth_headers, json=body)
+
+        assert response.status_code == 400
+        assert reason in response.get_json()["error"]
+        assert probed == []
+
+
 class TestTestConnection:
     def test_emby_test_connection_succeeds(self, client, auth_headers, monkeypatch):
         from media_preview_generator.servers import ConnectionResult
