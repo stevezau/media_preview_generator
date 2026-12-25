@@ -7,9 +7,12 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from xml.etree import ElementTree
 from xml.etree.ElementTree import Element
 
 import pytest
+import requests
+from plexapi.exceptions import BadRequest
 
 from media_preview_generator.loudness import guard
 from media_preview_generator.loudness.guard import create_loudness_db, loudness_capability
@@ -311,6 +314,27 @@ def test_readback_names_a_plex_that_did_not_answer(served):
     assert "Plex didn't answer (ConnectionError)" in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    "error", [requests.Timeout("down"), BadRequest("down"), ElementTree.ParseError("cut off"), OSError("down")]
+)
+def test_a_reply_plex_never_completed_is_checked_again(served, error):
+    db, server, expected, _, _ = served
+    db._identity_proven_at = time.monotonic()
+    server._connect.return_value.query.side_effect = error
+    with pytest.raises(PublishError, match="Plex didn't answer") as caught:
+        db.verify_streams([expected])
+    assert caught.value.state is Capability.UNREACHABLE
+
+
+@pytest.mark.parametrize("error", [AttributeError, KeyError, TypeError, RuntimeError])
+def test_a_programming_error_in_the_request_is_not_blamed_on_plex(served, error):
+    db, server, expected, _, _ = served
+    db._identity_proven_at = time.monotonic()
+    server._connect.return_value.query.side_effect = error("a bug in this app")
+    with pytest.raises(error):
+        db.verify_streams([expected])
+
+
 @pytest.mark.parametrize("flag", ["0", "1"])
 def test_readback_accepts_either_normalization_flag_on_a_silent_track(served, flag):
     """Plex 1.43.6 serves canNormalizeLoudness="0" for a track whose loudness is -inf: it can't level silence."""
@@ -358,7 +382,7 @@ def test_readback_connection_failure_is_retryable_and_does_not_leak_tokens(serve
     def query(path):
         if path == "/identity":
             return identity
-        raise RuntimeError("http://plex/?X-Plex-Token=secret-token")
+        raise requests.ConnectionError("http://plex/?X-Plex-Token=secret-token")
 
     server._connect.return_value.query.side_effect = query
     with pytest.raises(PublishError) as caught:

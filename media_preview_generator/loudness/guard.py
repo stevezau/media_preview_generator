@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
+from xml.etree import ElementTree
 
 from loguru import logger
 
@@ -179,26 +180,33 @@ class LoudnessPlexDb(LocalPlexDb):
         return CapabilityReport(Capability.READY, "Plex loudness analysis is ready")
 
 
-def _unconfirmed(why: str) -> PublishError:
+def unconfirmed(what: str, why: str) -> PublishError:
+    """Plex doesn't show ``what`` this app just wrote (``why``): checked again on the next job."""
     return PublishError(
-        f"Couldn't confirm the loudness in Plex: {why}. It is checked again on the next job.",
+        f"Couldn't confirm the {what} in Plex: {why}. It is checked again on the next job.",
         state=Capability.UNREACHABLE,
     )
 
 
-def _ask_for_item(server: Any, item_id: int) -> Element:
-    """The item as Plex's API serves it.
+def ask_for_item(server: Any, item_id: int, what: str) -> Element:
+    """The item as Plex's API serves it, to read back ``what`` this app wrote.
+
+    Only what a call to Plex can really raise counts as no answer, so a mistake in this app reaches the job's error
+    handler.
 
     Raises:
         PublishError: UNREACHABLE when Plex didn't answer, or answered with nothing. Only the error's type is named:
             its text can hold the server's address with the token.
     """
+    # Imported here: a Plex database node imports this module and ships without plexapi.
+    from plexapi.exceptions import PlexApiException
+
     try:
         metadata = server._connect().query(f"/library/metadata/{item_id}")
-    except Exception as exc:
-        raise _unconfirmed(f"Plex didn't answer ({type(exc).__name__})") from exc
+    except (OSError, PlexApiException, ElementTree.ParseError) as exc:  # requests' errors are OSErrors
+        raise unconfirmed(what, f"Plex didn't answer ({type(exc).__name__})") from exc
     if metadata is None:  # plexapi's answer for an empty body
-        raise _unconfirmed("Plex sent an empty answer")
+        raise unconfirmed(what, "Plex sent an empty answer")
     return metadata
 
 
@@ -245,10 +253,10 @@ def _verify_streams(server: Any, streams: list[AudioStream]) -> None:
     for stream in streams:
         by_item.setdefault(stream.metadata_item_id, []).append(stream)
     for item_id, expected in by_item.items():
-        metadata = _ask_for_item(server, item_id)
+        metadata = ask_for_item(server, item_id, "loudness")
         for stream in expected:
             if difference := _difference(metadata, stream):
-                raise _unconfirmed(difference)
+                raise unconfirmed("loudness", difference)
 
 
 class GuardedLoudnessDb(LoudnessPlexDb):
