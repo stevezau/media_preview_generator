@@ -1785,8 +1785,8 @@ def _process_canonical_path_previews(
         check_only: When True, run every pre-FFmpeg step (publisher
             resolution, source-missing / sibling-mount-rebind probe, the
             all-fresh short-circuit and its ``trigger_refresh`` +
-            ``cleanup_orphaned_outputs`` side effects, the regenerate
-            meta-clear) exactly as a normal call, then return
+            ``cleanup_orphaned_outputs`` side effects) exactly as a normal
+            call, then return
             :attr:`MultiServerStatus.NEEDS_GENERATION` at the FFmpeg
             boundary instead of extracting frames. Terminal outcomes
             (``SKIPPED``, ``PUBLISHED`` pending-registration, ``NO_OWNERS``,
@@ -1971,11 +1971,12 @@ def _process_canonical_path_previews(
     # outputs are still on disk and still valid.
     #
     # When ``regenerate=True`` we deliberately bypass this and force a
-    # fresh run; we also clear stale ``.meta`` sidecars so the new run
-    # writes them rather than running into mismatched fingerprints
-    # later. ``compute_output_paths`` may need to read the source file;
-    # we tolerate failures here and fall back to the full
-    # pipeline rather than spuriously refusing to publish.
+    # fresh run. Each output's ``.meta`` note stays until a publish replaces
+    # it: an output without a note counts as current, so dropping it early
+    # would let a failed or cancelled run pass off the old preview.
+    # ``compute_output_paths`` may need to read the source file; we tolerate
+    # failures here and fall back to the full pipeline rather than
+    # spuriously refusing to publish.
     # ``compute_output_paths`` only needs the canonical_path and frame_interval
     # from a BifBundle; the frame_dir/bif_path/dimensions are placeholders for
     # the probe path. Build one helper so the three call-sites below stay in
@@ -2158,24 +2159,9 @@ def _process_canonical_path_previews(
                 frame_count=0,
                 message=fast_message,
             )
-    # Drop stale ``.meta`` sidecars so a partial failure mid-pipeline can't leave a fingerprint that misleads the next
-    # short-circuit check. A forced regenerate clears every server's. A redo clears only the older servers' and only
-    # when the job is about to rewrite them: a check-only pass that cleared them would leave a server with no note if
-    # the job stopped before generating. Best-effort.
-    if forced_regenerate or (older_server_ids and not check_only):
-        for server, adapter, item_id_hint in publishers:
-            if not forced_regenerate and server.id not in older_server_ids:
-                continue
-            try:
-                item_id = resolve_item_id(server, item_id_hint)
-                clear_meta(adapter.compute_output_paths(_probe_bundle(), server, item_id))
-            except Exception:
-                continue
-
     # check_only boundary: everything above here is the cheap pre-FFmpeg
     # work (resolution, source-missing/sibling-rebind probe, all-fresh
-    # short-circuit + its cleanup/refresh side effects, regenerate
-    # meta-clear). All terminal outcomes (SKIPPED, PUBLISHED pending,
+    # short-circuit + its cleanup/refresh side effects). All terminal outcomes (SKIPPED, PUBLISHED pending,
     # NO_OWNERS, SKIPPED_FILE_NOT_FOUND) have already returned. Reaching
     # here means the item genuinely needs frame extraction — so a
     # check_only caller stops now and reports NEEDS_GENERATION rather than
