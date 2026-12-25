@@ -381,7 +381,6 @@ def live_config(tmp_path: Path) -> MagicMock:
     config.ffmpeg_threads = 2
     config.tonemap_algorithm = "hable"
     config.log_level = "INFO"
-    config.worker_pool_timeout = 60
     config.plex_library_ids = None
     config.plex_verify_ssl = True
     return config

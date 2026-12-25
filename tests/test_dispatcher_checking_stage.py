@@ -35,7 +35,6 @@ def _make_config(cpu_threads=1, scan_workers=0):
     config.cpu_threads = cpu_threads
     config.gpu_threads = 0
     config.scan_workers = scan_workers
-    config.worker_pool_timeout = 5
     config.regenerate_thumbnails = False
     config.server_id_filter = None
     return config

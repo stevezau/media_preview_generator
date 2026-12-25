@@ -33,7 +33,6 @@ def _make_config(cpu_threads=1, gpu_threads=0):
     config.cpu_threads = cpu_threads
     config.gpu_threads = gpu_threads
     config.scan_workers = 0  # unset: the dispatcher sizes the check pool itself
-    config.worker_pool_timeout = 5
     return config
 
 
