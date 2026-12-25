@@ -11,7 +11,6 @@ from .test_settings_save_keeps_pause import (  # noqa: F401
     MODULE_APP_ENV,
     SHARED_FLASK_APP,
     TOKEN,
-    _reset_singletons,
     app,
 )
 
