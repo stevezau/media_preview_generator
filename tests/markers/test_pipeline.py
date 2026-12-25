@@ -136,25 +136,19 @@ class TestOwners:
         assert store.get_file(media) is None  # nothing detected for a file without an enabled owner
         assert all(c.calls == [] for c in ctx.clients.values())
 
-    def test_owner_without_a_publisher_is_skipped_not_failed(self, store, media):
-        # A server type the factory builds no publisher for (none given here): the owner counts, its row says why.
-        reg = _registry(media, ServerType.EMBY)
-        out, _ = _run(_ctx(store, reg), media, {}, probe=_probe(CHAPTERS_BOTH))
-        assert [r["status"] for r in out.publisher_rows] == [ServerStatus.SKIPPED.value]
-        assert out.outcome_key == FileOutcome.SKIPPED.value
-        assert _state(store, media, "emby-1").status == "skipped"
-
     def test_many_owners_each_get_a_row_in_registry_order(self, store, media):
         reg = _registry(media, ServerType.PLEX, ServerType.JELLYFIN, ServerType.EMBY)
         plex = ready_publisher()
         jf = ready_publisher("jellyfin_bridge", ("intro", "credits", "recap", "preview"))
-        out, _ = _run(_ctx(store, reg), media, {"plex-1": plex, "jellyfin-1": jf}, probe=_probe(CHAPTERS_BOTH))
+        emby = ready_publisher("emby_bridge")
+        publishers = {"plex-1": plex, "jellyfin-1": jf, "emby-1": emby}
+        out, _ = _run(_ctx(store, reg), media, publishers, probe=_probe(CHAPTERS_BOTH))
         assert [(r["server_id"], r["server_type"], r["status"]) for r in out.publisher_rows] == [
             ("plex-1", "plex", ServerStatus.WRITTEN.value),
             ("jellyfin-1", "jellyfin", ServerStatus.WRITTEN.value),
-            ("emby-1", "emby", ServerStatus.SKIPPED.value),
+            ("emby-1", "emby", ServerStatus.WRITTEN.value),
         ]
-        for pub, sid in ((plex, "plex-1"), (jf, "jellyfin-1")):
+        for pub, sid in ((plex, "plex-1"), (jf, "jellyfin-1"), (emby, "emby-1")):
             assert pub.write.call_args.args == (f"item-{sid}", [INTRO_CH, CREDITS_CH])
         assert out.outcome_key == FileOutcome.PUBLISHED.value
 
@@ -257,9 +251,8 @@ class TestItemIdLookupScope:
             Library("2", "TV Shows", (root,), enabled=previews),
             Library("3", "TV (4K)", (root,), enabled=previews),
         ]
-        publishers = {} if stype is ServerType.EMBY else {sid: ready_publisher()}
-        # No chapters: the evidence search reaches the server's own markers, so Emby (no publisher) is asked too.
-        _run(_ctx(store, reg), media, publishers, probe=_probe())
+        # No chapters: the evidence search reaches the server's own markers.
+        _run(_ctx(store, reg), media, {sid: ready_publisher()}, probe=_probe())
         calls = reg.get(sid).resolve_remote_path_to_item_id.call_args_list
         assert [(c.args, c.kwargs) for c in calls] == [((media,), {"library_ids": ["2", "3"]})]
 
@@ -1465,7 +1458,8 @@ class TestOnlineLookups:
 
     def test_ids_are_fetched_from_a_server_at_most_once_per_file(self, store, media):
         reg = _registry(media, ServerType.PLEX, ServerType.JELLYFIN)
-        _run(_ctx(store, reg), media, {"plex-1": ready_publisher()})
+        publishers = {"plex-1": ready_publisher(), "jellyfin-1": ready_publisher("jellyfin_bridge")}
+        _run(_ctx(store, reg), media, publishers)
         assert reg.get("plex-1").get_external_ids.call_count == 1
         assert reg.get("jellyfin-1").get_external_ids.call_count == 1  # plex had nothing, so jellyfin was asked
         reg.get("plex-1").resolve_remote_path_to_item_id.assert_called_once_with(media, library_ids=["1"])
@@ -1738,7 +1732,7 @@ class TestJobWideRefusalsAcrossStages:
             _run(
                 _ctx(store, reg, clients=answered, detectors=(spec,), settings_raw=INTRO_ONLY),
                 media,
-                {},
+                {"plex-1": ready_publisher()},
                 stage="process",
             )
         client = FakeClient(refused)
@@ -1881,7 +1875,12 @@ class TestServerMarkers:
     def test_server_markers_read_from_owner_without_markers_enabled(self, store, media):
         reg = _registry(media, ServerType.PLEX, ServerType.JELLYFIN, ServerType.EMBY)
         reg.configs_by_id["plex-1"].markers.update({"enabled": False})
-        _run(_ctx(store, reg), media, {"jellyfin-1": ready_publisher("jellyfin_bridge")})
+        publishers = {
+            "plex-1": ready_publisher(),
+            "jellyfin-1": ready_publisher("jellyfin_bridge"),
+            "emby-1": ready_publisher("emby_bridge"),
+        }
+        _run(_ctx(store, reg), media, publishers)
         for sid in ("plex-1", "jellyfin-1", "emby-1"):
             # Plex's evidence read is unknown while the item's library hides a type (its own setting off).
             hidden = (
@@ -2000,6 +1999,7 @@ class TestServerMarkers:
         pubs = {
             "plex-1": ready_publisher(),
             "jellyfin-1": ready_publisher("jellyfin_bridge", ("intro", "credits", "recap")),
+            "emby-1": ready_publisher("emby_bridge"),
         }
         out, _ = _run(
             _ctx(store, reg, settings_raw={"detect": {"recap": True}}), version_a, pubs, probe=_probe(CHAPTERS_BOTH)

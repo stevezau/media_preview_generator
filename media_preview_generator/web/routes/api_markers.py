@@ -581,10 +581,7 @@ def marker_item_remove_server_markers():
     rows = []
     for target in targets:
         publisher = publisher_for(target.server, target.cfg, ui_details=False)
-        if publisher is None:
-            continue
-        row = _remove_row(target, publisher)
-        rows.append(row)
+        rows.append(_remove_row(target, publisher))
     if rows and all(row.get("error") for row in rows):
         # Nothing was removed and every server said why not: a failure, whatever the reason.
         return jsonify({"error": " ".join(row["message"] for row in rows), "results": rows}), 409

@@ -165,7 +165,7 @@ def _run(ctx, media, publishers, probe=None, stage="check", probe_effect=None, h
     probe_kwargs = {"side_effect": probe_effect} if probe_effect else {"return_value": probe or _probe()}
     with (
         patch.object(pipeline, "probe_media", **probe_kwargs) as probe_mock,
-        patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers.get(cfg.id)),
+        patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers[cfg.id]),
     ):
         fn = check_item if stage == "check" else process_item
         out = fn(_item(media, hints), ctx=ctx, **kwargs)

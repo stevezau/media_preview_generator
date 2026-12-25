@@ -10,7 +10,7 @@ import pytest
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
-from media_preview_generator.markers.publishers.base import PublishError
+from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, PublishError
 from media_preview_generator.markers.source_counts import (
     DecidedByTally,
     decided_groups,
@@ -219,10 +219,12 @@ class TestWhichFilesCount:
         assert ctx.decided_by.snapshot() == {}
 
     def test_a_file_every_server_skipped_still_counts_what_its_sources_decided(self, store, media):
-        # No publisher for Emby here: the server is skipped, but the detection it would have sent was made.
+        # Emby's plugin isn't installed: the server is skipped, but the detection it would have been sent was made.
         ctx = _ctx(store, _registry(media, ServerType.EMBY))
+        emby = ready_publisher("emby_bridge")
+        emby.capability.return_value = CapabilityReport(Capability.NEEDS_PLUGIN, "install the plugin")
 
-        out, _ = _run(ctx, media, {}, probe=_probe(CHAPTERS_BOTH))
+        out, _ = _run(ctx, media, {"emby-1": emby}, probe=_probe(CHAPTERS_BOTH))
 
         assert out.outcome_key == FileOutcome.SKIPPED.value
         assert ctx.decided_by.snapshot() == {"intro": {"chapters": 1}, "credits": {"chapters": 1}}

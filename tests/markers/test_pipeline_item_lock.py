@@ -68,7 +68,7 @@ def _publish_now(monkeypatch, store, registry, publishers, media):
     settings = load_global(validate_global({"sources": [{"id": "chapters", "enabled": True}]}, None)[0])
     monkeypatch.setattr(pipeline, "get_marker_store", lambda: store)
     monkeypatch.setattr(pipeline, "get_global_settings", lambda: settings)
-    with patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers.get(cfg.id)):
+    with patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers[cfg.id]):
         return pipeline.publish_now(media, registry=registry, live_config=registry.get_config)
 
 

@@ -444,15 +444,6 @@ def test_premiere_is_still_asked_of_an_emby_whose_account_lacks_administrator_ri
     server.intro_skip_registered.assert_called_once_with()
 
 
-def test_a_server_type_without_a_publisher_says_so(monkeypatch):
-    monkeypatch.setattr(inspect, "publisher_for", lambda server, config, **kwargs: None)
-    payload = inspect.server_status_payload(MagicMock(), server_config("jf", ServerType.JELLYFIN))
-    assert payload["capability"]["state"] == "needs_plugin"
-    assert payload["capability"]["message"] == "No marker publisher for this server type"
-    # The Inspector's row asks for the state alone.
-    assert inspect._checked_state(MagicMock(), server_config("jf", ServerType.JELLYFIN)) == "needs_plugin"
-
-
 def test_server_turned_off_is_never_probed(factory):
     cfg = server_config("jf", ServerType.JELLYFIN, enabled=False)
     server = MagicMock()
