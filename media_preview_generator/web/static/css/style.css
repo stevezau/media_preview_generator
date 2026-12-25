@@ -244,21 +244,6 @@ html[data-bs-theme="light"] .card-header > .bi {
     text-transform: none;
     letter-spacing: normal;
 }
-.server-edit-mobile-nav { display: none; }
-@media (max-width: 991.98px) {
-    .server-edit-mobile-nav {
-        position: sticky;
-        top: -1rem;
-        z-index: 5;
-        display: block;
-        margin: -1rem -1rem 1rem;
-        padding: 0.75rem 1rem;
-        border-bottom: 1px solid var(--bs-border-color);
-        background: var(--bs-body-bg);
-    }
-    .server-edit-mobile-nav .form-label { margin-bottom: 0.25rem; font-weight: 600; }
-    #editServerModal .nav-tabs { display: none; }
-}
 /* ──────────────────────────────────────────────────────────────────────
  * Light mode badge overhaul — Bootstrap's `.bg-success` etc default
  * to solid saturated bg with white text. That reads "alert! warning!"

@@ -91,7 +91,7 @@ def test_mobile_automation_jumps_switch_panes_and_follow_hash(authed_page: Page,
     expect(page.locator("#automationMobileFeedback")).to_contain_text("Schedules")
 
 
-def test_server_section_selector_tracks_tabs_when_viewport_changes(authed_page: Page, app_url: str) -> None:
+def test_server_section_rail_keeps_its_section_when_the_viewport_changes(authed_page: Page, app_url: str) -> None:
     page = authed_page
     server = _plex_server()
     _mock_server_page(page, server, _status(server, "ready"))
@@ -100,16 +100,16 @@ def test_server_section_selector_tracks_tabs_when_viewport_changes(authed_page: 
     watch_modal_shown(page, "editServerModal")
     page.locator(f'.edit-server-btn[data-id="{server["id"]}"]').click()
     expect_modal_shown(page, "editServerModal")
-    selector = page.locator("#editServerSectionSelect")
-    selector.select_option(label="Libraries")
+    libraries = page.locator('#editServerModal [data-bs-target="#edit-tab-libraries"]')
+    libraries.click()
     expect(page.locator("#edit-tab-libraries")).to_be_visible()
-    selector.select_option(label="Processing")
+    page.locator('#editServerModal [data-bs-target="#edit-tab-processing"]').click()
     expect(page.locator("#edit-tab-loudness")).to_be_visible()
 
     page.set_viewport_size(DESKTOP)
-    page.locator('#editServerModal [data-bs-target="#edit-tab-libraries"]').click()
+    libraries.click()
     page.set_viewport_size(PHONE)
-    expect(selector.locator("option:checked")).to_have_text("Libraries")
+    expect(libraries).to_have_class(re.compile(r"\bactive\b"))
     expect(page.locator("#edit-tab-libraries")).to_be_visible()
 
 

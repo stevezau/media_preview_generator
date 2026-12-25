@@ -64,20 +64,6 @@
                 <input type="hidden" id="editServerId">
                 <input type="hidden" id="editServerType">
 
-                <!-- Visually hidden; activateSection() keeps it and the rail's tabs in step. -->
-                <div class="server-edit-mobile-nav visually-hidden" aria-hidden="true">
-                    <label class="form-label" for="editServerSectionSelect">Edit section</label>
-                    <select class="form-select" id="editServerSectionSelect" tabindex="-1">
-                        <option value="edit-tab-general">Connection</option>
-                        <option value="edit-tab-health">Setup Health</option>
-                        <option value="edit-tab-processing">Processing</option>
-                        <option value="edit-tab-libraries">Libraries</option>
-                        <option value="edit-tab-paths">Path mappings</option>
-                        <option value="edit-tab-excludes">Exclude paths</option>
-                        <option value="edit-tab-automation">Webhook &amp; Scanner</option>
-                    </select>
-                </div>
-
                 <ul class="nav nav-tabs sm-rail" role="tablist" aria-label="Edit section">
                     <li class="nav-item">
                         <button class="nav-link active" data-bs-toggle="tab" data-bs-target="#edit-tab-general" type="button">
@@ -115,9 +101,7 @@
                             <span class="sm-nb d-none" id="editExcludesTabBadge" aria-hidden="true"></span>
                         </button>
                     </li>
-                    <!-- Starts hidden; openEditModal un-hides it for every server type
-                         once the server's vendor is known. -->
-                    <li class="nav-item d-none" id="editTabAutomationLi">
+                    <li class="nav-item">
                         <button class="nav-link" data-bs-toggle="tab" data-bs-target="#edit-tab-automation" type="button">
                             <i class="bi bi-lightning-charge"></i><span class="sm-rail-lbl">Webhook &amp; Scanner</span>
                             <span class="sm-nb sm-nb-dot d-none" id="editAutomationTabDot" aria-hidden="true"></span>
