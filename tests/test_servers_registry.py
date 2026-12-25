@@ -14,6 +14,7 @@ from media_preview_generator.servers import (
     server_config_from_dict,
     server_config_to_dict,
 )
+from media_preview_generator.servers.registry import saved_server_configs
 
 
 class TestServerConfigFromDict:
@@ -37,6 +38,22 @@ class TestServerConfigFromDict:
         registry = ServerRegistry.from_settings([entry])
         assert [server.id for server in registry.servers()] == ["s1"]
         assert getattr(registry.get_config("s1"), key) == expected
+
+    @pytest.mark.parametrize(
+        ("key", "value", "expected"),
+        [
+            ("path_mappings", 5, []),
+            ("path_mappings", "/data", []),
+            ("exclude_paths", True, []),
+            ("libraries", 1, []),
+            ("output", "bif", {}),
+        ],
+        ids=["mappings-number", "mappings-text", "excludes-bool", "libraries-number", "output-text"],
+    )
+    def test_a_field_of_the_wrong_type_reads_as_empty(self, key, value, expected):
+        entry = {"id": "s1", "type": "plex", "name": "Plex", "url": "http://x", key: value}
+
+        assert getattr(server_config_from_dict(entry), key) == expected
 
     def test_minimal_entry(self):
         cfg = server_config_from_dict({"id": "s1", "type": "plex", "name": "Plex", "enabled": True, "url": "http://x"})
@@ -182,6 +199,11 @@ class TestServerConfigRoundTrip:
 
 
 class TestServerRegistryFromSettings:
+    @pytest.mark.parametrize("setting", [None, 5, "servers", {"id": "a"}], ids=["none", "number", "text", "object"])
+    def test_a_setting_that_is_not_a_list_reads_as_no_servers(self, setting):
+        assert ServerRegistry.from_settings(setting).configs() == []
+        assert saved_server_configs(setting) == []
+
     def test_bad_timeout_and_auth_in_one_entry_do_not_abort_the_registry(self):
         registry = ServerRegistry.from_settings(
             [

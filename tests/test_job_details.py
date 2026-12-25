@@ -137,16 +137,16 @@ class TestJobLibraryNames:
         assert [c.id for c in configs] == ["jf-1"]
 
     def test_a_server_entry_that_cannot_be_read_leaves_the_others_usable(self, loguru_caplog):
-        from media_preview_generator.web import job_details
+        from media_preview_generator.servers import registry
 
-        read = job_details.server_config_from_dict
+        read = registry.server_config_from_dict
 
         def read_all_but_emby(entry: dict):
             if entry["id"] == "emby-1":
                 raise TypeError("bad output")
             return read(entry)
 
-        with patch.object(job_details, "server_config_from_dict", side_effect=read_all_but_emby):
+        with patch.object(registry, "server_config_from_dict", side_effect=read_all_but_emby):
             configs = saved_server_configs(SERVERS)
 
         assert [c.id for c in configs] == ["plex-1", "jf-1"]
