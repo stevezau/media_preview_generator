@@ -5,12 +5,15 @@ from __future__ import annotations
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 import pytest
+from loguru import logger
 from PIL import Image
 
+from media_preview_generator.inspector import lookups
 from media_preview_generator.inspector.previews import (
     NO_CONFIG_FOLDER_NOTE,
     NO_JELLYFIN_FOLDER_NOTE,
@@ -18,10 +21,12 @@ from media_preview_generator.inspector.previews import (
     chosen_preview,
     file_previews,
     server_preview,
+    trickplay_sheet_info,
 )
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.servers.ownership import OwnershipMatch
 from tests.conftest import write_bif
+from tests.inspector_lookup_fakes import fake_lookups
 
 MTIME = 1_780_000_000.0
 
@@ -51,13 +56,9 @@ def _matches(sid: str, *library_ids: str) -> list[OwnershipMatch]:
 
 
 @pytest.fixture(autouse=True)
-def no_resting_servers():
+def no_resting_servers(monkeypatch):
     """A server one test timed out mustn't sit out the next test's lookups."""
-    from media_preview_generator.inspector import previews
-
-    previews._resting_since.clear()
-    yield
-    previews._resting_since.clear()
+    monkeypatch.setattr(lookups, "_silent", {})
 
 
 @pytest.fixture
@@ -153,6 +154,70 @@ class TestJellyfin:
         assert (row["tile_width"], row["tile_height"]) == (10, 10)
         assert row["sheets_dir"] == sheets
         assert row["file_size"] == sum(os.path.getsize(os.path.join(sheets, n)) for n in ("0.jpg", "1.jpg"))
+
+    @pytest.fixture
+    def sheet_dir(self, tmp_path):
+        folder = tmp_path / "320 - 10x10"
+        folder.mkdir()
+        return folder
+
+    def test_a_missing_sheet_never_hides_or_moves_the_ones_after_it(self, sheet_dir):
+        for number, filled in ((0, 100), (1, 100), (3, 5)):
+            _write_sheet(sheet_dir / f"{number}.jpg", tiles_filled=filled)
+        (sheet_dir / "3.jpg.meta").write_text("{}")
+
+        info = trickplay_sheet_info(str(sheet_dir))
+
+        assert [(s["index"], os.path.basename(s["path"]), s["exists"]) for s in info["sheets"]] == [
+            (0, "0.jpg", True),
+            (1, "1.jpg", True),
+            (3, "3.jpg", True),
+        ]
+        assert info["sheet_count"] == 3
+        # Frame i is on sheet i // 100, so sheet 3's five frames are 300 to 304.
+        assert info["thumbnail_count"] == 305
+
+    def test_a_last_sheet_that_cannot_be_scanned_counts_as_full_and_is_logged(self, sheet_dir):
+        whole = sheet_dir / "0.jpg"
+        _write_sheet(whole, tiles_filled=3)
+        whole.write_bytes(whole.read_bytes()[:-400])
+        lines: list[str] = []
+        sink = logger.add(lambda message: lines.append(message.record["message"]), level="DEBUG")
+        try:
+            info = trickplay_sheet_info(str(sheet_dir))
+        finally:
+            logger.remove(sink)
+
+        assert info["thumbnail_count"] == 100
+        assert [line for line in lines if "counts as full" in line and "truncated" in line]
+
+    @pytest.mark.parametrize(
+        ("problem", "message"),
+        [("gone", "list the sheet folder"), ("empty", "No tile sheets"), ("not a picture", "measure last sheet")],
+    )
+    def test_a_folder_that_cannot_be_read_is_a_value_error(self, sheet_dir, problem, message):
+        if problem == "gone":
+            sheet_dir.rmdir()
+        elif problem == "not a picture":
+            (sheet_dir / "0.jpg").write_bytes(b"nope")
+
+        with pytest.raises(ValueError, match=message):
+            trickplay_sheet_info(str(sheet_dir))
+
+    def test_a_sheet_folder_that_cannot_be_listed_says_so_and_not_that_jellyfin_is_down(self, video, monkeypatch):
+        from media_preview_generator.inspector import previews
+
+        cfg = _config("jf-1", ServerType.JELLYFIN, name="Jelly", output={"width": 320, "frame_interval": 10})
+
+        def denied(path):
+            raise PermissionError(13, "Permission denied", path)
+
+        monkeypatch.setattr(previews.os, "listdir", denied)
+
+        [row] = file_previews(video, [(cfg, None, _matches("jf-1", "1"))])
+
+        assert row["error"] == "This preview's tile sheets couldn't be read"
+        assert row["exists"] is False
 
     def test_off_media_without_a_config_folder_is_a_note(self, video):
         cfg = _config("jf-1", ServerType.JELLYFIN, output={"save_with_media": False, "frame_interval": 10})
@@ -388,8 +453,7 @@ class TestFilePreviews:
         assert rows[0]["kind"] == "trickplay"
         assert rows[1]["error"] == "" and rows[1]["server_id"] == "emby-1"
 
-    def test_several_hanging_servers_are_waited_for_together(self, video):
-        release = threading.Event()
+    def test_several_slow_servers_share_one_deadline(self, video, monkeypatch):
         owners = []
         for n in range(3):
             cfg = _config(
@@ -397,49 +461,52 @@ class TestFilePreviews:
                 ServerType.JELLYFIN,
                 output={"save_with_media": False, "jellyfin_config_folder": "/jfcfg", "frame_interval": 10},
             )
-            hanging = MagicMock()
-            hanging.resolve_remote_path_to_item_id.side_effect = lambda *a, **k: release.wait(5) and None
-            owners.append((cfg, hanging, _matches(cfg.id, "1")))
-        started = time.monotonic()
-        try:
-            rows = file_previews(video, owners, timeout_s=0.5)
-        finally:
-            release.set()
-        elapsed = time.monotonic() - started
+            server = MagicMock()
+            server.resolve_remote_path_to_item_id.return_value = ""
+            owners.append((cfg, server, _matches(cfg.id, "1")))
+        waited = fake_lookups(monkeypatch, [0.2, None, None])
 
-        assert [r["error"] != "" for r in rows] == [True, True, True]
-        # Waited together ≈ one timeout (0.5 s); one after another would be 1.5 s. The gap leaves room for a
-        # loaded CI runner (0.3 s / < 0.6 s measured 0.70 s there).
-        assert elapsed < 1.2
+        rows = file_previews(video, owners, timeout_s=0.5)
 
-    def test_a_server_that_timed_out_rests_then_is_asked_again(self, video, monkeypatch):
-        from media_preview_generator.inspector import previews
+        # Each wait gets what the ones before it left of the one deadline.
+        assert waited == pytest.approx([0.5, 0.3, 0.0])
+        assert [r["error"] != "" for r in rows] == [False, True, True]
 
-        jf = _config(
-            "jf-1",
-            ServerType.JELLYFIN,
-            name="Jelly",
-            output={"save_with_media": False, "jellyfin_config_folder": "/jfcfg", "frame_interval": 10},
-        )
+    def test_previews_next_to_the_video_never_wait_behind_a_hung_server(self, video, monkeypatch):
+        plex = _config("plex-1", ServerType.PLEX, name="Plex", output={"plex_config_folder": "/plexcfg"})
+        emby = _config("emby-1", ServerType.EMBY)
+        jf = _config("jf-1", ServerType.JELLYFIN)
+        _write_bif(os.path.join(os.path.dirname(video), "Film (2020)-320-10.bif"), frames=4)
         release = threading.Event()
         hanging = MagicMock()
         hanging.resolve_remote_path_to_item_id.side_effect = lambda *a, **k: release.wait(5) and None
-        try:
-            file_previews(video, [(jf, hanging, _matches("jf-1", "1"))], timeout_s=0.1)
-        finally:
-            release.set()
-        asked = hanging.resolve_remote_path_to_item_id.call_count
+        with ThreadPoolExecutor(max_workers=1) as one_thread:
+            monkeypatch.setattr(lookups, "_POOL", one_thread)
+            try:
+                rows = file_previews(
+                    video,
+                    [
+                        (plex, hanging, _matches("plex-1", "1")),
+                        (emby, None, _matches("emby-1", "1")),
+                        (jf, None, _matches("jf-1", "1")),
+                    ],
+                    timeout_s=0.1,
+                )
+            finally:
+                release.set()
 
-        [resting] = file_previews(video, [(jf, hanging, _matches("jf-1", "1"))], timeout_s=0.1)
-        assert resting["error"] == "Couldn't reach Jelly"
-        assert hanging.resolve_remote_path_to_item_id.call_count == asked
+        assert [r["error"] for r in rows] == ["Couldn't reach Plex", "", ""]
+        assert (rows[1]["exists"], rows[2]["exists"]) == (True, False)
 
-        monkeypatch.setattr(previews, "REST_S", 0.0)
-        hanging.resolve_remote_path_to_item_id.side_effect = None
-        hanging.resolve_remote_path_to_item_id.return_value = None
-        [again] = file_previews(video, [(jf, hanging, _matches("jf-1", "1"))], timeout_s=1.0)
-        assert again["error"] == ""
-        assert hanging.resolve_remote_path_to_item_id.call_count == asked + 1
+    def test_a_resting_server_is_not_asked(self, video):
+        plex = _config("plex-1", ServerType.PLEX, name="Plex", output={"plex_config_folder": "/plexcfg"})
+        lookups._silent["plex-1"] = lookups._Silence(until=time.monotonic() + 60)
+        server = MagicMock()
+
+        [row] = file_previews(video, [(plex, server, _matches("plex-1", "1"))])
+
+        assert row["error"] == "Couldn't reach Plex"
+        server.resolve_remote_path_to_item_id.assert_not_called()
 
     def test_with_facts_is_passed_to_every_lookup(self, video):
         emby = _config("emby-1", ServerType.EMBY)

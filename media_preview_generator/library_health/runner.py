@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -14,15 +15,23 @@ from ..servers.registry import ServerRegistry
 from . import embyish as embyish_counter
 from . import plex as plex_counter
 from .failures import unreadable_paths
+from .markers_db import MarkersDbError, nothing_found
 from .markers_db import markers_db_path as default_markers_db_path
-from .markers_db import nothing_found
-from .models import CellState, CheckCancelled, CheckProgress, Feature, LibraryResult, ServerResult
+from .models import (
+    CellState,
+    CheckCancelled,
+    CheckProgress,
+    Feature,
+    LibraryResult,
+    ServerResult,
+    error_reason,
+)
 from .store import HealthStore, default_store
 
 REREAD_INTERVAL_S = 0.5  # Plex analyzes before it answers; the pause leaves it room for everything else
 FILES_PER_JOB = 1000
 # Re-read items whose chapter thumbnails go back per job, so they're missing minutes, not hours.
-RESTORE_EVERY = 200  # the same cap the page uses before it switches to a whole-library job
+RESTORE_EVERY = 200
 # A nightly catch-up only mops up stragglers. A library with more files to do is a fresh install or a newly enabled
 # feature, which belongs to the user's own scan or schedule, not to a job nobody asked for.
 CATCH_UP_MAX_FILES = 500
@@ -179,7 +188,7 @@ class HealthRunner:
             except Exception as exc:
                 logger.exception("Library Health run failed")
                 with self._lock:
-                    self._last_error = f"{type(exc).__name__}: {exc}"
+                    self._last_error = error_reason(f"{type(exc).__name__}: {exc}")
             finally:
                 with self._lock:
                     self._current = None
@@ -218,7 +227,7 @@ class HealthRunner:
         from ..web.builtin_jobs import LIBRARY_HEALTH_ID, load_builtin_jobs
 
         registry = self._registry_factory()
-        self._check_servers(None, reason=reason, registry=registry)
+        self._check_servers(None, registry=registry)
         if (
             reason == "nightly"
             and registry is not None
@@ -270,7 +279,7 @@ class HealthRunner:
         assert self._start_files_job is not None
         self._start_files_job(cfg, list(files), title)
 
-    def _check_servers(self, server_ids: list[str] | None, *, reason: str, registry: ServerRegistry | None) -> None:
+    def _check_servers(self, server_ids: list[str] | None, *, registry: ServerRegistry | None) -> None:
         """Count the given servers (all enabled ones when None) and save what succeeded."""
         if registry is None:
             registry = self._registry_factory()
@@ -278,7 +287,12 @@ class HealthRunner:
             with self._lock:
                 self._last_error = _NO_REGISTRY_MESSAGE
             return
-        found = nothing_found(self._markers_db_path())
+        found: dict[str, set[Feature]] = {}
+        markers_error = ""
+        try:
+            found = nothing_found(self._markers_db_path())
+        except MarkersDbError as exc:
+            markers_error = str(exc)
         configs = [c for c in registry.configs() if c.enabled and (server_ids is None or c.id in server_ids)]
         enabled_ids = {c.id for c in registry.configs() if c.enabled}
         with self._lock:
@@ -291,30 +305,29 @@ class HealthRunner:
             if self._is_cancelled():
                 raise CheckCancelled
             self._set_server_name(cfg.name)
-            self._check_one(registry, cfg, found)
+            self._check_one(registry, cfg, found, markers_error)
         # Enabled ids, not just the ones checked now, so a limited check keeps other servers' rows.
         self._store.remove_missing_servers(enabled_ids)
 
-    def _check_one(self, registry: ServerRegistry, cfg: ServerConfig, found: dict) -> None:
+    def _check_one(
+        self, registry: ServerRegistry, cfg: ServerConfig, found: dict[str, set[Feature]], markers_error: str
+    ) -> None:
         """Count one server; a failure is remembered for that server and leaves its saved rows alone."""
         server = registry.get(cfg.id)
         started = time.monotonic()
         try:
             if server is None:
                 raise RuntimeError("This server type isn't supported")
-            if cfg.type is ServerType.PLEX:
-                result: ServerResult = plex_counter.count_plex(
-                    cfg,
-                    server,
-                    nothing_found=found,
-                    cancel_check=self._is_cancelled,
-                    progress=self._report,
-                    unreadable=unreadable_paths(self._store),
-                )
-            else:
-                result = embyish_counter.count_embyish(
-                    cfg, server, nothing_found=found, cancel_check=self._is_cancelled, progress=self._report
-                )
+            count = plex_counter.count_plex if cfg.type is ServerType.PLEX else embyish_counter.count_embyish
+            result = count(
+                cfg,
+                server,
+                nothing_found=found,
+                cancel_check=self._is_cancelled,
+                progress=self._report,
+                unreadable=unreadable_paths(self._store),
+                markers_error=markers_error,
+            )
             self._carry_forward_errors(result)
             result.checked_at = time.time()
             result.duration_s = time.monotonic() - started
@@ -327,7 +340,7 @@ class HealthRunner:
             raise
         except Exception as exc:
             logger.exception("Library Health check failed for {}", cfg.name)
-            self._remember_failure(cfg, str(exc) or type(exc).__name__)
+            self._remember_failure(cfg, error_reason(exc) or type(exc).__name__)
 
     def _forget_failure(self, cfg: ServerConfig) -> None:
         with self._lock:
@@ -409,7 +422,7 @@ class HealthRunner:
             self._report(step, index + 1, total)
         logger.info("Asked Plex to re-read {} items ({} failed)", total, failures)
         self._restore_chapters(cfg, unrestored, paths)
-        self._check_servers([cfg.id], reason="after_reread", registry=registry)
+        self._check_servers([cfg.id], registry=registry)
 
     def _restore_chapters(self, cfg: ServerConfig, item_ids: list[str], paths: dict[str, list[str]]) -> None:
         """Re-read drops the chapter thumbnails the app registered, so a preview job registers them again.
@@ -515,10 +528,12 @@ def catch_up_in_progress(cfg: ServerConfig, title: str) -> bool:
     """Whether an earlier catch-up job (named by ``title``) for this server is still queued or running."""
     from ..web.jobs import JobStatus, get_job_manager
 
+    # The whole name as ``start_files_job`` writes it: "TV" must not match the job of a library called "TV: Kids".
+    job_name = re.compile(rf"{re.escape(title)}: [\d,]+ files")
     return any(
         job.server_id == cfg.id
         and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
-        and (job.library_name or "").startswith(f"{title}:")
+        and job_name.fullmatch(job.library_name or "")
         for job in get_job_manager().get_all_jobs()
     )
 
@@ -526,11 +541,14 @@ def catch_up_in_progress(cfg: ServerConfig, title: str) -> bool:
 def nightly_check() -> None:
     """Scheduler entry point; logs instead of raising so APScheduler never sees a failure."""
     try:
-        from ..web.builtin_jobs import load_builtin_jobs
+        from ..web.builtin_jobs import LIBRARY_HEALTH_ID, load_builtin_jobs
 
-        if not load_builtin_jobs()["library_health"]["enabled"]:
+        if not load_builtin_jobs()[LIBRARY_HEALTH_ID]["enabled"]:
             logger.info("Library Health check is switched off")
             return
-        get_runner().start_check("nightly")
+        started, progress = get_runner().start_check("nightly")
+        if not started:
+            running = "a check" if progress.kind == "check" else "a Plex re-read"
+            logger.info("Library Health: skipped the nightly check because {} is still running", running)
     except Exception:
         logger.exception("Nightly library health check could not start")

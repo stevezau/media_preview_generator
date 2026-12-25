@@ -42,14 +42,24 @@ def clear_failure(features: tuple[Feature, ...], path: str) -> None:
 def unreadable_paths(store: HealthStore) -> dict[Feature, frozenset[str]]:
     """Per feature, the recorded paths whose file still has the size and mtime it had when it failed.
 
-    Only the few recorded paths are stat'ed, never the library. Paths come back as ``path_key``s.
+    Only the few recorded paths are stat'ed, never the library. Paths come back as ``path_key``s. A record whose
+    file is gone or has changed is deleted; one that couldn't be looked at is kept.
     """
     still_failing: dict[Feature, set[str]] = {}
+    stale: list[tuple[Feature, str, int, int]] = []
     for (feature, path), (size, mtime_ns) in store.failures().items():
         try:
             info = os.stat(path)
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
+            stale.append((feature, path, size, mtime_ns))
+            continue
+        except OSError as exc:
+            logger.debug("Could not look at {}: {}", path, exc)
             continue
         if (info.st_size, info.st_mtime_ns) == (size, mtime_ns):
             still_failing.setdefault(feature, set()).add(path_key(path))
+        else:
+            stale.append((feature, path, size, mtime_ns))
+    if stale:
+        store.remove_stale_failures(stale)
     return {feature: frozenset(paths) for feature, paths in still_failing.items()}

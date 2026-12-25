@@ -84,7 +84,7 @@ class TestNotShowingNotification:
         assert notif["dismissable"] is True
         assert notif.get("permanent_dismissable", True) is True
 
-    def test_names_no_library_because_the_endpoint_is_public(self, store, runner) -> None:
+    def test_names_no_library_because_the_endpoint_is_open_during_setup(self, store, runner) -> None:
         store.replace_server(_server("plex-1", "plex", 5))
 
         notif = _build_library_health_not_showing_notification()
@@ -134,6 +134,7 @@ class TestNotShowingNotification:
 
     def test_permanent_dismissal_hides_it(self, store, runner) -> None:
         store.replace_server(_server("plex-1", "plex", 12))
+        assert LIBRARY_HEALTH_NOT_SHOWING_ID in [n["id"] for n in build_active_notifications(dismissed_permanent=[])]
 
         ids = [n["id"] for n in build_active_notifications(dismissed_permanent=[LIBRARY_HEALTH_NOT_SHOWING_ID])]
 

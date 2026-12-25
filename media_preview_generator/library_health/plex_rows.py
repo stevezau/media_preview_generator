@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterator
+from typing import NamedTuple
 
 # What a Plex database node advertises when it can run these queries.
 LIBRARY_HEALTH_CAPABILITY = "library_health_v1"
@@ -21,6 +22,25 @@ MAX_SECTIONS = 1000
 # too, so it counts only in a section of type 13 (Photo).
 _VIDEO_ITEMS = """(mi.metadata_type IN (1, 4) OR (mi.metadata_type = 12 AND mi.library_section_id IN
     (SELECT id FROM library_sections WHERE section_type = 13)))"""
+
+
+class PartRow(NamedTuple):
+    """One ``PARTS_SQL`` row, in its column order. A Plex database node sends the columns as a plain list."""
+
+    section_id: int
+    item_id: int
+    metadata_type: int
+    part_id: int
+    file: str | None
+    bundle_hash: str | None
+    extra_data: str | None
+    title: str | None
+    season: str | None
+    show: str | None
+    episode_number: int | None
+    season_index: int | None
+    media_id: int
+
 
 PARTS_SQL = f"""
 SELECT mi.library_section_id, mi.id, mi.metadata_type, mp.id, mp.file, mp.hash, mp.extra_data,

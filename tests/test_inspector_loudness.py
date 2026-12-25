@@ -6,16 +6,19 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 from xml.etree import ElementTree as ET
 
 import pytest
 
-from media_preview_generator.inspector import previews
+from media_preview_generator.inspector import lookups
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only
+from tests.inspector_lookup_fakes import fake_lookups
 from tests.test_api_inspector import (  # noqa: F401 - shared route fixtures
     MODULE_APP_AUTH_TOKEN,
     MODULE_APP_SETTINGS,
@@ -83,7 +86,7 @@ def native(app, media, film, monkeypatch):
     monkeypatch.setattr(PlexServer, "resolve_remote_path_to_item_id", resolver)
     query = Mock(return_value=data)
     monkeypatch.setattr(PlexServer, "_connect", lambda self: SimpleNamespace(query=query))
-    previews._resting_since.clear()
+    monkeypatch.setattr(lookups, "_silent", {})
     return SimpleNamespace(cfg=cfg, data=data, item=item, part=part, audio=audio, query=query, resolver=resolver)
 
 
@@ -279,29 +282,58 @@ def test_no_fields_is_not_analysed_with_normalization_false(authed_client, film,
     assert row["streams"][0]["normalization_available"] is False
 
 
-def test_slow_server_uses_shared_deadline_and_rests(monkeypatch):
-    from concurrent.futures import TimeoutError
-
+@pytest.mark.parametrize(
+    ("trouble", "note"),
+    [
+        ("resting", "Couldn't reach Plex to read loudness measurements."),
+        ("slow", "Plex took too long to return loudness measurements."),
+        ("broken", "Couldn't read loudness measurements from Plex."),
+    ],
+)
+def test_a_plex_that_gives_no_answer_says_why(tmp_path, monkeypatch, trouble, note):
     from media_preview_generator.inspector.loudness import file_loudness
     from media_preview_generator.servers.base import ServerConfig, ServerType
 
-    cfg = ServerConfig(
-        id="plex-slow-loudness", name="Slow Plex", type=ServerType.PLEX, enabled=True, url="http://plex", auth={}
-    )
-    future = Mock()
-    future.result.side_effect = TimeoutError()
-    submit = Mock(return_value=future)
-    monkeypatch.setattr(previews._LOOKUPS, "submit", submit)
-    previews._resting_since.clear()
+    movie = tmp_path / "movie.mkv"
+    movie.write_bytes(b"x")
+    cfg = ServerConfig(id="plex-1", name="Plex", type=ServerType.PLEX, enabled=True, url="http://plex", auth={})
+    monkeypatch.setattr(lookups, "_silent", {})
+    release = threading.Event()
+    server = Mock()
+    if trouble == "resting":
+        lookups._silent[cfg.id] = lookups._Silence(until=time.monotonic() + 60)
+    elif trouble == "slow":
+        server.resolve_remote_path_to_item_id.side_effect = lambda *a, **k: release.wait(10) and None
+    else:
+        server.resolve_remote_path_to_item_id.side_effect = RuntimeError("private-plex-token")
+
     try:
-        row = file_loudness("/media/movie.mkv", [(cfg, object(), [])], [], timeout_s=0)[0]
-        assert row["state"] == "unavailable"
-        assert "too long" in row["note"]
-        assert future.result.call_args.kwargs == {"timeout": 0.0}
-        assert file_loudness("/media/movie.mkv", [(cfg, object(), [])], [])[0]["state"] == "unavailable"
-        assert submit.call_count == 1
+        [row] = file_loudness(str(movie), [(cfg, server, [])], [], timeout_s=0.1 if trouble == "slow" else 5.0)
     finally:
-        previews._resting_since.clear()
+        release.set()
+
+    assert (row["state"], row["note"], row["streams"]) == ("unavailable", note, [])
+
+
+def test_several_slow_plex_servers_share_one_deadline(tmp_path, monkeypatch):
+    from media_preview_generator.inspector.loudness import file_loudness
+    from media_preview_generator.servers.base import ServerConfig, ServerType
+
+    movie = tmp_path / "movie.mkv"
+    movie.write_bytes(b"x")
+    owners = []
+    for sid in ("plex-1", "plex-2"):
+        cfg = ServerConfig(id=sid, name=sid, type=ServerType.PLEX, enabled=True, url="http://plex", auth={})
+        server = Mock()
+        server.resolve_remote_path_to_item_id.return_value = ""
+        owners.append((cfg, server, []))
+    monkeypatch.setattr(lookups, "_silent", {})
+    waited = fake_lookups(monkeypatch, [0.2, None])
+
+    rows = file_loudness(str(movie), owners, [], timeout_s=0.5)
+
+    assert waited == pytest.approx([0.5, 0.3])
+    assert rows[1]["note"] == "Plex took too long to return loudness measurements."
 
 
 @pytest.mark.parametrize(("selection", "enabled"), [([], False), (["7"], True)])

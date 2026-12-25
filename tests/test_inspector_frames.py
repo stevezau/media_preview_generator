@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+import io
+import json
 import os
+import shutil
 import subprocess
+import time
 from unittest.mock import patch
 
 import pytest
+from loguru import logger
+from PIL import Image, ImageStat
 
 from media_preview_generator.inspector import frames
 from media_preview_generator.inspector.frames import FramesBusyError, FramesError, exact_frames
 
 FFMPEG = "/usr/bin/ffmpeg"
+REAL_FFMPEG = shutil.which("ffmpeg")
+# One frame a second, each the picture at its own time (processing.filter_chain.build_fps_filter).
+ONE_A_SECOND = "fps=fps=1.0:round=up:start_time=0"
 
 
 def _jpeg(i: int) -> bytes:
@@ -91,10 +100,9 @@ class TestCommand:
         assert cmd.index("-ss") < cmd.index("-i")
         assert cmd[cmd.index("-ss") + 1] == "123.000"
         assert cmd[cmd.index("-i") + 1] == f"file:{video}"
-        assert "fps=1,scale=240:-2" in cmd[cmd.index("-vf") + 1]
         assert cmd[cmd.index("-frames:v") + 1] == "5"
         assert call.kwargs["timeout"] == frames.RUN_TIMEOUT_S
-        assert cmd[cmd.index("-vf") + 1] == "fps=1,scale=240:-2,format=yuvj420p"
+        assert cmd[cmd.index("-vf") + 1] == f"{ONE_A_SECOND},scale=240:-2,format=yuvj420p"
 
     def test_command_formats_milliseconds_in_the_seek(self, cache, video, no_nice):
         with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(1)) as run:
@@ -145,6 +153,7 @@ class TestFrames:
             {"start_ms": 6_000, "count": 3, "width": 320},
             {"start_ms": 5_000, "count": 4, "width": 320},
             {"start_ms": 5_000, "count": 3, "width": 480},
+            {"start_ms": 5_000, "count": 3, "width": 320, "tonemap": "mobius"},
         ],
     )
     def test_different_request_misses_the_cache(self, cache, video, no_nice, other):
@@ -168,6 +177,36 @@ class TestFrames:
             exact_frames(video, start_ms=0, count=1, width=320)
 
         assert run.call_args.args[0][0] == "/opt/bin/ffmpeg"
+
+
+def _brightness(jpeg: bytes) -> float:
+    with Image.open(io.BytesIO(jpeg)) as image:
+        return ImageStat.Stat(image.convert("L")).mean[0]
+
+
+@pytest.mark.skipif(REAL_FFMPEG is None, reason="needs ffmpeg")
+class TestRealPictures:
+    @pytest.mark.parametrize("rate", ["25", "24000/1001"])
+    @pytest.mark.parametrize("start_ms", [0, 2_500])
+    def test_each_frame_shows_the_picture_at_its_label(self, cache, tmp_path, rate, start_ms):
+        """The clip's luma is 16 + 24 x its time in seconds, so a picture half a second late is 14 levels too bright."""
+        clip = str(tmp_path / "clip.mkv")
+        subprocess.run(
+            [REAL_FFMPEG, "-nostdin", "-loglevel", "error",
+             "-f", "lavfi", "-i", f"nullsrc=s=64x36:r={rate}:d=8,geq=lum='16+T*24':cb=128:cr=128",
+             "-c:v", "mpeg4", "-q:v", "2", clip],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )  # fmt: skip
+
+        got = exact_frames(clip, start_ms=start_ms, count=4, width=160, ffmpeg=REAL_FFMPEG)
+
+        assert [t for t, _ in got] == [start_ms + n * 1000 for n in range(4)]
+        # Limited-range luma (16-235) comes back as full-range JPEG brightness (0-255).
+        shown = [_brightness(jpeg) / (24 * 255 / 219) for _, jpeg in got]
+        for (label_ms, _), seconds in zip(got, shown, strict=True):
+            assert abs(seconds - label_ms / 1000) < 0.2, shown
 
 
 class TestFailures:
@@ -294,6 +333,142 @@ class TestPrune:
         assert len(os.listdir(cache)) == 1
         assert run.call_count == 1
 
+    def test_scratch_folders_a_dead_process_left_are_removed_after_an_hour(self, cache, video, no_nice):
+        now = time.time()
+        self._old_answer(cache, ".work-left", 10, now - 3700)
+        self._old_answer(cache, ".work-in-use", 10, now - 3500)
+
+        with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(1)):
+            exact_frames(video, start_ms=0, count=1, width=320, ffmpeg=FFMPEG)
+
+        assert [n for n in os.listdir(cache) if n.startswith(".")] == [".work-in-use"]
+
+    def test_a_strip_being_pruned_is_gone_for_readers_before_its_pictures_go(self, cache, video, no_nice, monkeypatch):
+        with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(3)):
+            whole = exact_frames(video, start_ms=0, count=3, width=320, ffmpeg=FFMPEG)
+        folder = str(cache / os.listdir(cache)[0])
+        real_rmtree = shutil.rmtree
+        listed_mid_delete = []
+
+        def rmtree_with_a_reader_looking(target, **kwargs):
+            os.remove(os.path.join(target, "01.jpg"))
+            listed_mid_delete.append(frames._frames_in(folder))
+            real_rmtree(target, **kwargs)
+
+        monkeypatch.setattr(frames, "CACHE_MAX_BYTES", 0)
+        with patch("media_preview_generator.inspector.frames.shutil.rmtree", side_effect=rmtree_with_a_reader_looking):
+            frames._prune(str(cache), keep="")
+
+        assert listed_mid_delete == [[]]
+        assert os.listdir(cache) == []
+        with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(3)):
+            assert exact_frames(video, start_ms=0, count=3, width=320, ffmpeg=FFMPEG) == whole
+
+
+class _Probe:
+    """An ffprobe stand-in: its exit code and output, or a hang."""
+
+    def __init__(self, returncode: int = 0, out: bytes = b"", *, hangs: bool = False) -> None:
+        self.returncode = returncode
+        self._out = out
+        self._hangs = hangs
+
+    def communicate(self, timeout=None):
+        if self._hangs:
+            raise subprocess.TimeoutExpired(["ffprobe"], timeout)
+        return self._out, b""
+
+
+class TestColorTransfer:
+    @pytest.fixture(autouse=True)
+    def sdr_video(self):
+        """These tests are about the colour check itself, so it isn't replaced."""
+
+    @pytest.fixture
+    def log(self):
+        lines: list[str] = []
+        sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+        yield lines
+        logger.remove(sink)
+
+    @pytest.mark.parametrize(
+        ("probe", "reason"),
+        [
+            pytest.param(_Probe(hangs=True), "10 s", id="timeout"),
+            pytest.param(FileNotFoundError("no ffprobe"), "FileNotFoundError", id="cannot-start"),
+            pytest.param(_Probe(1, b"{}"), "exit code 1", id="error-exit"),
+            pytest.param(_Probe(0, b"not json"), "unreadable output", id="bad-json"),
+            pytest.param(_Probe(0, b"[]"), "unreadable output", id="json-of-another-shape"),
+        ],
+    )
+    def test_no_answer_gives_plain_frames_that_are_not_kept(
+        self, cache, video, no_nice, monkeypatch, log, probe, reason
+    ):
+        def popen(*args, **kwargs):
+            if isinstance(probe, Exception):
+                raise probe
+            return probe
+
+        monkeypatch.setattr(frames.subprocess, "Popen", popen)
+        monkeypatch.setattr(frames, "kill_and_collect", lambda proc, **kw: True)
+        with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(2)) as run:
+            first = exact_frames(video, start_ms=0, count=2, width=320, ffmpeg=FFMPEG)
+
+            assert [t for t, _ in first] == [0, 1000]
+            assert "zscale" not in " ".join(run.call_args.args[0])
+            assert os.listdir(cache) == []
+            assert len(log) == 1
+            assert reason in log[0]
+
+            hdr = _Probe(0, b'{"streams": [{"color_transfer": "smpte2084"}]}')
+            monkeypatch.setattr(frames.subprocess, "Popen", lambda *a, **k: hdr)
+            exact_frames(video, start_ms=0, count=2, width=320, ffmpeg=FFMPEG)
+
+        assert "zscale" in " ".join(run.call_args.args[0])
+        assert len(os.listdir(cache)) == 1
+
+    @pytest.mark.parametrize(
+        ("transfer", "tone_mapped"), [("smpte2084", True), ("arib-std-b67", True), ("bt709", False)]
+    )
+    def test_ffprobes_transfer_of_the_first_video_stream_decides_tone_mapping(
+        self, cache, video, no_nice, monkeypatch, log, transfer, tone_mapped
+    ):
+        asked = []
+
+        def popen(cmd, **kwargs):
+            asked.append(cmd)
+            return _Probe(0, json.dumps({"streams": [{"color_transfer": transfer}]}).encode())
+
+        monkeypatch.setattr(frames.subprocess, "Popen", popen)
+        with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(2)) as run:
+            exact_frames(video, start_ms=0, count=2, width=320, ffmpeg=FFMPEG)
+
+        assert asked == [
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=color_transfer",
+                "-of",
+                "json",
+                f"file:{video}",
+            ]
+        ]
+        assert ("zscale" in " ".join(run.call_args.args[0])) is tone_mapped
+
+    @pytest.mark.parametrize("out", [b'{"streams": [{}]}', b'{"streams": []}', b"{}"])
+    def test_a_video_that_states_no_transfer_is_sdr_and_kept(self, cache, video, no_nice, monkeypatch, log, out):
+        monkeypatch.setattr(frames.subprocess, "Popen", lambda *a, **k: _Probe(0, out))
+        with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(2)) as run:
+            exact_frames(video, start_ms=0, count=2, width=320, ffmpeg=FFMPEG)
+            exact_frames(video, start_ms=0, count=2, width=320, ffmpeg=FFMPEG)
+
+        assert run.call_count == 1
+        assert log == []
+
 
 class TestHdrAndStalls:
     def test_an_hdr10_video_is_tone_mapped_with_the_previews_curve(self, cache, video, no_nice, monkeypatch):
@@ -303,7 +478,7 @@ class TestHdrAndStalls:
 
         cmd = run.call_args.args[0]
         vf = cmd[cmd.index("-vf") + 1]
-        assert vf.startswith("fps=1,scale=320:-2,zscale=t=linear:npl=100")
+        assert vf.startswith(f"{ONE_A_SECOND},scale=320:-2,zscale=t=linear:npl=100")
         assert "tonemap=mobius:desat=0" in vf
         assert run.call_count == 1
 
@@ -323,7 +498,7 @@ class TestHdrAndStalls:
 
         assert len(out) == 2
         assert "zscale" in calls[0]
-        assert calls[1] == "fps=1,scale=320:-2,format=yuvj420p"
+        assert calls[1] == f"{ONE_A_SECOND},scale=320:-2,format=yuvj420p"
 
     def test_a_stalled_ffmpeg_is_killed_and_its_slot_freed_at_once(self, cache, video, no_nice, monkeypatch):
         killed = []
@@ -344,6 +519,24 @@ class TestHdrAndStalls:
         assert killed[0]["reaper_name"] == frames._REAPER
         assert _free_slots() == before
 
+    def test_run_returns_ffmpegs_exit_code_and_error_text(self, monkeypatch):
+        class Finished:
+            returncode = 1
+
+            def communicate(self, timeout=None):
+                self.timeout = timeout
+                return None, b"Invalid data found\n"
+
+        proc = Finished()
+        started = []
+        monkeypatch.setattr(frames.subprocess, "Popen", lambda cmd, **kwargs: started.append((cmd, kwargs)) or proc)
+
+        assert frames._run(["ffmpeg", "-i", "x"], timeout=7.0) == (1, b"Invalid data found\n")
+        assert proc.timeout == 7.0
+        [(cmd, kwargs)] = started
+        assert cmd == ["ffmpeg", "-i", "x"]
+        assert kwargs["stderr"] == subprocess.PIPE
+
     def test_a_cache_folder_that_is_a_link_is_refused(self, tmp_path, video, no_nice, monkeypatch):
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir()
@@ -360,6 +553,15 @@ class TestHdrAndStalls:
         assert os.listdir(elsewhere) == []
 
     def test_the_cache_folder_is_private(self, cache, video, no_nice):
+        with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(1)):
+            exact_frames(video, start_ms=0, count=1, width=320, ffmpeg=FFMPEG)
+
+        assert os.stat(cache).st_mode & 0o777 == 0o700
+
+    def test_a_cache_folder_others_can_read_is_made_private(self, cache, video, no_nice):
+        cache.mkdir()
+        cache.chmod(0o755)
+
         with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(1)):
             exact_frames(video, start_ms=0, count=1, width=320, ffmpeg=FFMPEG)
 
