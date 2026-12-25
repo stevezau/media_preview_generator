@@ -8,7 +8,6 @@ pill, the "waiting" note on Library Health, and the Review & fix dialog sentence
 from __future__ import annotations
 
 import time
-from collections.abc import Generator
 
 import pytest
 from playwright.sync_api import Page, Route, expect
@@ -167,14 +166,6 @@ def _health_result(waiting: int, not_showing: int) -> ServerResult:
         checked_at=time.time() - 120,
         duration_s=12,
     )
-
-
-@pytest.fixture
-def health_store(tmp_path_factory) -> Generator[HealthStore, None, None]:
-    config_dir = next(tmp_path_factory.getbasetemp().glob("config_main*"))
-    store = HealthStore(str(config_dir / "library_health.db"))
-    yield store
-    store.remove_missing_servers(set())
 
 
 @pytest.mark.e2e

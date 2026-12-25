@@ -27,6 +27,7 @@ from ._helpers import (
     _save_and_read_put,
     _status,
     expect_modal_shown,
+    open_add_node,
     watch_modal_shown,
 )
 from ._mocks import _fulfill_json, save_evidence
@@ -145,6 +146,8 @@ class NodesApi:
         self.delete_answer: tuple[int, dict] = (200, {"ok": True})
         self.rescan_answer: tuple[int, dict] | None = None
         self.suggest_answer: dict = {"path_mappings": [], "media_setup": {"servers": 1, "libraries": 1}}
+        # Make "list", "probe" or "health" answer with this status and body instead.
+        self.failures: dict[str, tuple[int, dict]] = {}
         # Check now: how many list reads after it still say the nodes are being checked; the next shows what changed.
         self.check_reads = 0
         self.after_check: dict[str, dict] = {}
@@ -171,6 +174,10 @@ class NodesApi:
         # Recorded before answering: tests wait for the response, so the body is there when they look.
         self.calls.append((request.method, path, body))
         parts = path.strip("/").split("/")
+        asked = "list" if parts == ["nodes"] and request.method == "GET" else parts[-1]
+        if asked in self.failures:
+            status, answer = self.failures[asked]
+            return _fulfill_json(route, answer, status)
         if parts == ["nodes"] and request.method == "GET":
             if self._checking:
                 self._checking -= 1
@@ -271,13 +278,6 @@ def _open_nodes(page: Page, app_url: str, nodes: list[dict], path: str = "/nodes
     page.goto(f"{app_url}{path}")
     expect(page.locator("#nodeList")).not_to_contain_text("Loading nodes", timeout=10000)
     return api
-
-
-def _open_add(page: Page) -> Locator:
-    watch_modal_shown(page, "addNodeModal")
-    page.locator("#nodesAddBtn").click()
-    expect_modal_shown(page, "addNodeModal")
-    return page.locator("#addNodeModal")
 
 
 def _open_node(page: Page, node_id: str) -> Locator:
@@ -623,7 +623,7 @@ class TestNodeList:
         nodes = _four_nodes()
         nodes[1]["legacy"] = True
         _open_nodes(authed_page, app_url, nodes)
-        _open_add(authed_page)
+        open_add_node(authed_page)
         icons = authed_page.evaluate(_AUDIT_JS)
         assert len(icons) >= 8
         for icon in icons:
@@ -718,13 +718,13 @@ class TestAddNode:
     def test_the_dialog_opens_with_the_cursor_in_the_address(self, authed_page: Page, app_url: str) -> None:
         """The name is optional (the node's own is used), so typing starts at the address."""
         _open_nodes(authed_page, app_url, _four_nodes()[:1])
-        _open_add(authed_page)
+        open_add_node(authed_page)
         expect(authed_page.locator("#addNodeUrl")).to_be_focused()
 
     def test_closing_the_dialog_gives_focus_back_to_add_node(self, authed_page: Page, app_url: str) -> None:
         """Opened from code, it gave focus back to the page itself: Tab started again from the top."""
         _open_nodes(authed_page, app_url, _four_nodes()[:1])
-        _open_add(authed_page)
+        open_add_node(authed_page)
         authed_page.keyboard.press("Escape")
         expect(authed_page.locator("#addNodeModal")).to_be_hidden(timeout=5000)
         expect(authed_page.locator("#nodesAddBtn")).to_be_focused()
@@ -736,7 +736,7 @@ class TestAddNode:
         """Step 1's focused field or Next button hid under the focus, which fell to the page: Esc did nothing."""
         page = authed_page
         _open_nodes(page, app_url, [])
-        modal = _open_add(page)
+        modal = open_add_node(page)
         page.locator("#addNodeUrl").fill("http://nas.lan:9494")
         page.locator("#addNodeKey").fill("secret-key")
         page.locator("#addNodeConnect").click()
@@ -753,7 +753,7 @@ class TestAddNode:
     def test_connect_save_test_access_use_suggestion_and_save(self, authed_page: Page, app_url: str) -> None:
         page = authed_page
         api = _open_nodes(page, app_url, _four_nodes()[:1])
-        modal = _open_add(page)
+        modal = open_add_node(page)
         expect(page.locator("#addNodeStepLabel")).to_have_text("Step 1 of 2")
         page.locator("#addNodeName").fill("nas")
         page.locator("#addNodeUrl").fill("http://nas.lan:9494")
@@ -854,7 +854,8 @@ class TestAddNode:
         ]
         expect(page.locator("#node-n-new")).to_be_visible()
 
-    def _to_step_2(self, page: Page) -> None:
+    @staticmethod
+    def _to_step_2(page: Page) -> None:
         page.locator("#addNodeUrl").fill("http://nas.lan:9494")
         page.locator("#addNodeKey").fill("secret-key")
         page.locator("#addNodeConnect").click()
@@ -865,7 +866,7 @@ class TestAddNode:
     def test_finish_later_keeps_the_rows_shown_in_step_2(self, authed_page: Page, app_url: str) -> None:
         page = authed_page
         api = _open_nodes(page, app_url, [])
-        _open_add(page)
+        open_add_node(page)
         self._to_step_2(page)
         expect(page.locator("#addNodeMappings .nd-app").first).to_have_value("/data/TV Shows")
 
@@ -885,7 +886,7 @@ class TestAddNode:
         word; Save refuses the same row with "Fill in both paths, or remove the row."."""
         page = authed_page
         api = _open_nodes(page, app_url, [])
-        _open_add(page)
+        open_add_node(page)
         self._to_step_2(page)
         editor = page.locator("#addNodeMappings")
         editor.locator(".nd-add-row").click()
@@ -920,7 +921,7 @@ class TestAddNode:
         api = _open_nodes(page, app_url, [])
         api.probe_answer["info"]["suggested_path_mappings"] = []
         api.probe_answer["info"]["media_setup"] = {"servers": 1, "libraries": 0}
-        _open_add(page)
+        open_add_node(page)
         self._to_step_2(page)
 
         note = page.locator("#addNodeMappings .nd-map-note")
@@ -930,7 +931,7 @@ class TestAddNode:
 
     def test_plex_database_node_skips_the_media_step(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        modal = _open_add(authed_page)
+        modal = open_add_node(authed_page)
         api.probe_answer = {
             "ok": True,
             "info": {
@@ -959,7 +960,7 @@ class TestAddNode:
     def test_a_container_id_for_a_name_gives_way_to_the_address(self, authed_page: Page, app_url: str) -> None:
         # A container started without NODE_NAME reports Docker's hostname: the container id.
         api = _open_nodes(authed_page, app_url, [])
-        _open_add(authed_page)
+        open_add_node(authed_page)
         info = _probe_info()
         info["node"]["name"] = "3f2a9c1b7d4e"
         api.probe_answer = {"ok": True, "info": info}
@@ -970,7 +971,7 @@ class TestAddNode:
 
     def test_version_mismatch_warns_update_needed(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        _open_add(authed_page)
+        open_add_node(authed_page)
         api.probe_answer = {"ok": True, "info": _probe_info(version="5.1.0", version_match=False)}
         authed_page.locator("#addNodeUrl").fill("http://nas:9494")
         authed_page.locator("#addNodeKey").fill("k")
@@ -993,7 +994,7 @@ class TestAddNode:
     )
     def test_probe_errors_are_plain_words(self, authed_page: Page, app_url: str, kind: str, text: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        _open_add(authed_page)
+        open_add_node(authed_page)
         error = {"kind": kind, "message": "raw detail"}
         if kind == "unreachable":
             error["advice"] = unreachable_advice("", "http://nas:9494")
@@ -1045,7 +1046,7 @@ class TestAddNode:
         self, authed_page: Page, app_url: str, url: str, kind: str, reason: str, text: str
     ) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        _open_add(authed_page)
+        open_add_node(authed_page)
         error = {"kind": kind, "message": "raw detail", "reason": reason}
         if kind == "unreachable":
             # The app sends what to check with the error; the page shows it as sent.
@@ -1059,7 +1060,7 @@ class TestAddNode:
 
     def test_a_node_on_another_protocol_names_both_versions(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        _open_add(authed_page)
+        open_add_node(authed_page)
         message = f"This node runs version 9.10.0 and this app runs {APP_VERSION}, and they don't speak the same node"
         api.probe_answer = {"ok": False, "error": {"kind": "protocol", "message": message, "node_version": "9.10.0"}}
         authed_page.locator("#addNodeUrl").fill("http://nas:9494")
@@ -1069,7 +1070,7 @@ class TestAddNode:
 
     def test_missing_fields_are_flagged_inline(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        _open_add(authed_page)
+        open_add_node(authed_page)
         authed_page.locator("#addNodeConnect").click()
         expect(authed_page.locator("#addNodeUrl")).to_have_class("form-control font-monospace is-invalid")
         expect(authed_page.locator("#addNodeError")).to_contain_text("Enter the node's address")
@@ -1077,7 +1078,7 @@ class TestAddNode:
 
     def test_already_added_node_is_named(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        _open_add(authed_page)
+        open_add_node(authed_page)
         api.create_answer = (409, {"error": "already added", "node_id": "n-tower", "name": "tower"})
         authed_page.locator("#addNodeUrl").fill("http://nas:9494")
         authed_page.locator("#addNodeKey").fill("k")
@@ -1088,7 +1089,7 @@ class TestAddNode:
 
     def test_probe_of_a_node_already_added_says_so_before_saving(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        _open_add(authed_page)
+        open_add_node(authed_page)
         api.probe_answer = {"ok": True, "info": {**_probe_info(), "already_added": {"id": "n-1", "name": "tower"}}}
         authed_page.locator("#addNodeUrl").fill("http://nas:9494")
         authed_page.locator("#addNodeKey").fill("k")
@@ -1490,10 +1491,12 @@ class TestNodeDialog:
         expect(authed_page.locator("#nodeModalState")).to_contain_text("Ready")
         expect(badge).to_have_class("sm-nb d-none")
         assert len(api.bodies("GET", "/nodes/n-nuc/health")) == reads + 1
-        # A poll that finds the same state doesn't check again.
-        with authed_page.expect_response(lambda r: r.url.endswith("/api/nodes")):
-            authed_page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-        authed_page.wait_for_timeout(300)
+        # A poll that finds the same state doesn't check again. The new name is drawn in the same step that would
+        # send the check, so once it shows, one round trip to the page has delivered any request made.
+        api.nodes[0]["name"] = "nuc-renamed"
+        authed_page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(authed_page.locator("#nodeModalName")).to_have_text("nuc-renamed")
+        authed_page.evaluate("1")
         assert len(api.bodies("GET", "/nodes/n-nuc/health")) == reads + 1
 
     @pytest.mark.parametrize(
@@ -1545,6 +1548,7 @@ class TestNodeDialog:
         expect(authed_page.locator("#nodeDiscardFoot")).to_be_hidden()
 
     def test_use_this_edits_the_row_of_the_library_it_was_suggested_for(self, authed_page: Page, app_url: str) -> None:
+        """Two rows can share one node folder, so Use this can't take the first row whose node path equals ``from``."""
         # Both libraries pointed at the node's media root: the natural mistake, and the one a real node can list.
         node = _node(
             "n-tower",
@@ -2055,6 +2059,111 @@ class TestNodeDialog:
 
 
 @pytest.mark.e2e
+class TestNodesFailuresAndShortcuts:
+    def test_a_first_load_that_fails_says_so(self, authed_page: Page, app_url: str) -> None:
+        api = NodesApi(authed_page, _four_nodes())
+        api.failures["list"] = (500, {})
+
+        authed_page.goto(f"{app_url}/nodes")
+
+        expect(authed_page.locator("#nodeList .alert-danger")).to_have_text("Couldn't load nodes (HTTP 500)")
+
+    def test_setup_health_that_fails_offers_a_retry_that_reads_it_again(self, authed_page: Page, app_url: str) -> None:
+        api = _open_nodes(authed_page, app_url, _four_nodes())
+        api.failures["health"] = (500, {})
+        _open_node(authed_page, "n-tower")
+        pane = _node_tab(authed_page, "health")
+        expect(pane).to_contain_text("Couldn't check this node (HTTP 500)")
+        del api.failures["health"]
+        api.health_answer = _health(KEY_ACCEPTED)
+
+        pane.locator(".nd-health-retry").click()
+
+        expect(pane).to_contain_text("The node accepts this app's key")
+        expect(pane.locator(".nd-health-retry")).to_have_count(0)
+
+    def test_a_key_check_that_fails_saves_nothing(self, authed_page: Page, app_url: str) -> None:
+        api = _open_nodes(authed_page, app_url, _four_nodes())
+        api.failures["probe"] = (500, {})
+        _open_node(authed_page, "n-tower")
+        _node_tab(authed_page, "settings")
+        authed_page.locator("#nodeSetKey").fill("another-key")
+
+        authed_page.locator("#nodeSettingsSave").click()
+
+        expect(authed_page.locator("#nodeSettingsResult")).to_have_text("Couldn't check the key (HTTP 500)")
+        assert not api.bodies("PUT", "/nodes/n-tower")
+
+    @pytest.mark.parametrize("field", ["#nodeSetName", "#nodeSetUrl", "#nodeSetKey"])
+    def test_an_empty_setting_is_flagged_and_nothing_is_sent(self, authed_page: Page, app_url: str, field: str) -> None:
+        api = _open_nodes(authed_page, app_url, _four_nodes())
+        _open_node(authed_page, "n-tower")
+        _node_tab(authed_page, "settings")
+        authed_page.locator(field).fill("")
+
+        authed_page.locator("#nodeSettingsSave").click()
+
+        expect(authed_page.locator("#nodeSettingsResult")).to_have_text("Name, address and key are all needed.")
+        expect(authed_page.locator(field)).to_have_class(re.compile(r"\bis-invalid\b"))
+        assert not api.bodies("PUT", "/nodes/n-tower")
+        assert not api.bodies("POST", "/nodes/probe")
+
+    def test_a_refused_save_of_the_mappings_in_step_2_says_why(self, authed_page: Page, app_url: str) -> None:
+        api = _open_nodes(authed_page, app_url, [])
+        open_add_node(authed_page)
+        TestAddNode._to_step_2(authed_page)
+        api.nodes[-1]["edit_tag"] = "changed-elsewhere"
+
+        authed_page.locator("#addNodeFinish").click()
+
+        expect(authed_page.locator("#addNodeSaveError")).to_have_text(CHANGED_ELSEWHERE)
+        expect(authed_page.locator("#addNodeModal")).to_be_visible()
+
+    def test_a_setup_health_fix_with_a_suggestion_edits_the_row_and_tests_it(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        node = _node("n-nuc", "nuc", path_mappings=[{"app_prefix": "/data/Movies", "node_prefix": "/mnt/media"}])
+        api = _open_nodes(authed_page, app_url, [node])
+        api.health_answer = _health(
+            {
+                **KEY_REFUSED,
+                "fix_tab": "media",
+                "fix_label": "Use the suggested path",
+                "suggestion": {"from": "/mnt/media", "to": "/mnt/media/Movies", "app_root": "/data/Movies"},
+            }
+        )
+        _open_node(authed_page, "n-nuc")
+        pane = _node_tab(authed_page, "health")
+
+        with authed_page.expect_response(lambda r: r.url.endswith("/test-access")):
+            pane.locator(".nd-health-fix").click()
+
+        expect(authed_page.locator("#node-tab-media .nd-node")).to_have_value("/mnt/media/Movies")
+        assert api.bodies("POST", "/test-access")[-1] == {
+            "path_mappings": [{"app_prefix": "/data/Movies", "node_prefix": "/mnt/media/Movies"}]
+        }
+
+    def test_a_setup_health_fix_that_asks_for_test_access_runs_it(self, authed_page: Page, app_url: str) -> None:
+        api = _open_nodes(authed_page, app_url, _four_nodes())
+        api.health_answer = _health(
+            {**KEY_REFUSED, "fix_tab": "media", "fix_label": "Test access", "fix_action": "test_access"}
+        )
+        _open_node(authed_page, "n-tower")
+        pane = _node_tab(authed_page, "health")
+
+        with authed_page.expect_response(lambda r: r.url.endswith("/test-access")):
+            pane.locator(".nd-health-fix").click()
+
+        expect(authed_page.locator("#node-tab-media")).to_be_visible()
+        assert len(api.bodies("POST", "/test-access")) == 1
+
+    def test_the_add_address_opens_the_add_dialog(self, authed_page: Page, app_url: str) -> None:
+        _open_nodes(authed_page, app_url, _four_nodes(), path="/nodes#add")
+
+        expect(authed_page.locator("#addNodeModal")).to_be_visible()
+
+
+@pytest.mark.e2e
 class TestPlexDatabaseSelector:
     def _open(
         self, page: Page, app_url: str, agent: dict | None, details: dict | None = None, nodes: list | None = None
@@ -2183,11 +2292,14 @@ class TestPlexDatabaseSelector:
         self._open(authed_page, app_url, None)
         select = authed_page.locator("#markersPlexDatabase")
         select.focus()
+        opened: list[Page] = []
+        authed_page.context.on("page", opened.append)
         for _ in range(3):
             authed_page.keyboard.press(key)
-        authed_page.wait_for_timeout(300)
-        assert len(authed_page.context.pages) == 1, [p.url for p in authed_page.context.pages]
         expect(select).to_have_value("n-pc")
+        # A tab opened by a key press is announced before the next round trip to the page answers.
+        authed_page.evaluate("1")
+        assert not opened, [p.url for p in opened]
 
     def test_setup_health_link_lands_on_the_selector(self, authed_page: Page, app_url: str) -> None:
         server = _plex_server()
@@ -2211,54 +2323,3 @@ class TestPlexDatabaseSelector:
 
         expect(authed_page.locator("#edit-tab-general")).to_be_visible()
         expect(authed_page.locator("#markersPlexDatabase")).to_be_in_viewport()
-
-
-# "Use this" on a Test access suggestion edits the first row whose node path equals the suggestion's ``from``, not the
-# row covering the library, when two rows share one node folder (both libraries pointed at the node's media root).
-@pytest.mark.e2e
-def test_use_this_edits_the_row_of_the_library_it_was_suggested_for(authed_page: Page, app_url: str) -> None:
-    page = authed_page
-    node = _node(
-        "n-tower",
-        "tower",
-        path_mappings=[
-            {"app_prefix": "/data/TV", "node_prefix": "/mnt/media"},
-            {"app_prefix": "/data/Movies", "node_prefix": "/mnt/media"},
-        ],
-    )
-    api = _open_nodes(page, app_url, [node])
-    _open_node(page, "n-tower")
-    pane = _node_tab(page, "media")
-    api.test_answers = [
-        {
-            "libraries": [
-                _library(
-                    "TV",
-                    "/data/TV",
-                    False,
-                    "/mnt/media",
-                    nearby={"/mnt/media": ["Movies", "TV"]},
-                    suggestion={"from": "/mnt/media", "to": "/mnt/media/TV"},
-                ),
-                _library(
-                    "Movies",
-                    "/data/Movies",
-                    False,
-                    "/mnt/media",
-                    nearby={"/mnt/media": ["Movies", "TV"]},
-                    suggestion={"from": "/mnt/media", "to": "/mnt/media/Movies"},
-                ),
-            ]
-        },
-        {"libraries": []},
-    ]
-    pane.locator(".nd-test").click()
-    card = pane.locator('.nd-fail[data-library="Movies"]')
-    expect(card).to_be_visible()
-
-    with page.expect_response(lambda r: r.url.endswith("/test-access")):
-        card.locator(".nd-use").click()
-
-    nodes = pane.locator(".nd-node")
-    expect(nodes.nth(1)).to_have_value("/mnt/media/Movies")  # the Movies row
-    expect(nodes.nth(0)).to_have_value("/mnt/media")  # the TV row is left alone

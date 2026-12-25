@@ -1,10 +1,9 @@
-"""E2E tests for wizard step 4: per-GPU panel + steppers + CPU workers.
+"""E2E tests for wizard step 4: per-GPU panel and CPU worker groups.
 
 Regressions covered:
 
 * Per-GPU panel renders one card per detected GPU.
-* `+`/`−` stepper buttons mutate the input value and respect min/max.
-* Disabling a GPU greys out its workers/threads cells.
+* Turning off a GPU worker group leaves the device tuning editable.
 * Rescan GPUs button POSTs `/api/system/rescan-gpus`.
 * Thumbnail Quality copy states the qscale direction (issue #286).
 """

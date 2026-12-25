@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import PHONE, _libraries, expect_modal_shown, touch_edit_form, watch_modal_shown
+from ._helpers import PHONE, _libraries, expect_modal_shown, open_add_server, touch_edit_form, watch_modal_shown
 from ._mocks import _fulfill_json
 
 pytestmark = pytest.mark.e2e
@@ -295,15 +295,6 @@ def _save(page: Page, server_id: str) -> dict:
     return answered.value.request.post_data_json
 
 
-def _open_add(page: Page, app_url: str) -> None:
-    page.goto(f"{app_url}/servers")
-    page.locator(".page-actions button").wait_for(state="visible", timeout=10000)
-    watch_modal_shown(page, "addServerModal")
-    page.locator(".page-actions button").click()
-    expect(page.locator("#addServerModal")).to_be_visible(timeout=5000)
-    expect_modal_shown(page, "addServerModal")
-
-
 def _entries() -> list[tuple[int, str, str, str, str]]:
     entries = []
     for line in DATA_FILE.read_text(encoding="utf-8").splitlines():
@@ -348,7 +339,7 @@ class TestInventoryParity:
         self, authed_page: Page, app_url: str, vendor: str
     ) -> None:
         _mock_api(authed_page, [_server("plex")])
-        _open_add(authed_page, app_url)
+        open_add_server(authed_page, app_url)
         entries = _entries()
         _check_entries(authed_page, vendor, [e for e in entries if e[2] == "add-type"])
 
@@ -764,7 +755,7 @@ class TestAddFlow:
         self, authed_page: Page, app_url: str
     ) -> None:
         captured = _mock_api(authed_page, [_server("emby")])
-        _open_add(authed_page, app_url)
+        open_add_server(authed_page, app_url)
         rail = authed_page.locator("#addServerProgress")
         expect(rail.locator("[data-step='type']")).to_have_class(re.compile(r"\bon\b"))
 
@@ -805,7 +796,7 @@ class TestAddFlow:
             "**/api/servers/auth/emby/password",
             lambda route: _fulfill_json(route, {"ok": True, "access_token": "emby-tok", "user_id": "emby-user"}),
         )
-        _open_add(authed_page, app_url)
+        open_add_server(authed_page, app_url)
         authed_page.locator('.server-type-btn[data-type="emby"]').click()
         expect(authed_page.locator('label[for="auth-quick"]')).to_be_hidden()
         expect(authed_page.locator("#auth-pw")).to_be_checked()
@@ -849,7 +840,7 @@ class TestAddFlow:
             ),
         )
         authed_page.add_init_script("window.open = () => null;")
-        _open_add(authed_page, app_url)
+        open_add_server(authed_page, app_url)
         authed_page.locator('.server-type-btn[data-type="jellyfin"]').click()
         expect(authed_page.locator("#auth-quick")).to_be_checked()
         expect(authed_page.locator("#auth-jellyfin-trickplay-note")).to_be_visible()
@@ -886,7 +877,7 @@ class TestAddFlow:
             _fulfill_json(route, {"ok": True, "access_token": "emby-tok", "user_id": "emby-user"})
 
         authed_page.route("**/api/servers/auth/emby/password", sign_in)
-        _open_add(authed_page, app_url)
+        open_add_server(authed_page, app_url)
         authed_page.locator('.server-type-btn[data-type="emby"]').click()
         row = authed_page.locator("#serverVerifySslRow")
         authed_page.locator("#serverUrl").fill("http://emby.lan:8096")
@@ -920,7 +911,7 @@ class TestAddFlow:
         self, authed_page: Page, app_url: str
     ) -> None:
         _mock_api(authed_page, [_server("plex")])
-        _open_add(authed_page, app_url)
+        open_add_server(authed_page, app_url)
         authed_page.locator('.server-type-btn[data-type="emby"]').click()
         authed_page.locator("#serverUrl").fill("https://emby.lan:8920")
         authed_page.locator("#serverVerifySsl").uncheck()
@@ -933,7 +924,7 @@ class TestAddFlow:
         self, authed_page: Page, app_url: str
     ) -> None:
         _mock_api(authed_page, [_server("plex")])
-        _open_add(authed_page, app_url)
+        open_add_server(authed_page, app_url)
         authed_page.locator('.server-type-btn[data-type="jellyfin"]').click()
         panels = {
             "quick": "#auth-fields-quick-connect",
@@ -958,7 +949,7 @@ class TestAddFlow:
 
     def test_api_key_can_be_shown_and_hidden_when_the_eye_button_is_used(self, authed_page: Page, app_url: str) -> None:
         _mock_api(authed_page, [_server("plex")])
-        _open_add(authed_page, app_url)
+        open_add_server(authed_page, app_url)
         authed_page.locator('.server-type-btn[data-type="emby"]').click()
         authed_page.locator('label[for="auth-key"]').click()
         field = authed_page.locator("#authApiKey")
@@ -991,7 +982,7 @@ class TestAddFlow:
             ),
         )
         authed_page.add_init_script("window.open = () => null;")
-        _open_add(authed_page, app_url)
+        open_add_server(authed_page, app_url)
         authed_page.locator('.server-type-btn[data-type="jellyfin"]').click()
         authed_page.locator("#serverUrl").fill("http://jf.lan:8096")
 
@@ -1015,7 +1006,7 @@ class TestAddFlow:
             "**/api/servers/test-connection",
             lambda route: _fulfill_json(route, {"ok": False, "message": "Connection refused at the URL"}),
         )
-        _open_add(authed_page, app_url)
+        open_add_server(authed_page, app_url)
         authed_page.locator('.server-type-btn[data-type="emby"]').click()
         authed_page.locator('label[for="auth-key"]').click()
         authed_page.locator("#serverUrl").fill("http://emby.lan:8096")
@@ -1032,7 +1023,7 @@ class TestAddFlow:
     def test_phone_add_flow_fits_the_screen_when_viewport_is_390(self, authed_page: Page, app_url: str) -> None:
         authed_page.set_viewport_size(PHONE)
         _mock_api(authed_page, [_server("plex")])
-        _open_add(authed_page, app_url)
+        open_add_server(authed_page, app_url)
         content = authed_page.locator("#addServerModal .modal-content").bounding_box()
         assert content is not None and content["width"] >= 389 and content["height"] >= 843, content
         authed_page.locator('.server-type-btn[data-type="jellyfin"]').click()

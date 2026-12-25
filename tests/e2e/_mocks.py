@@ -441,22 +441,25 @@ def mock_setup_skip(page: Page) -> list[bool]:
 # ---------------------------------------------------------------------------
 
 
+SETTINGS_DEFAULTS: dict = {
+    "cpu_threads": 1,
+    "thumbnail_interval": 2,
+    "thumbnail_quality": 4,
+    "tonemap_algorithm": "hable",
+    "log_level": "INFO",
+    "log_rotation_size": "10 MB",
+    "log_retention_count": 5,
+    "job_history_days": 30,
+    "gpu_config": [],
+    "path_mappings": [],
+    "exclude_paths": [],
+    "plex_verify_ssl": True,
+}
+
+
 def mock_settings_get(page: Page, settings: dict | None = None) -> None:
     """GET /api/settings — used by SettingsManager.get()."""
-    body = settings or {
-        "cpu_threads": 1,
-        "thumbnail_interval": 2,
-        "thumbnail_quality": 4,
-        "tonemap_algorithm": "hable",
-        "log_level": "INFO",
-        "log_rotation_size": "10 MB",
-        "log_retention_count": 5,
-        "job_history_days": 30,
-        "gpu_config": [],
-        "path_mappings": [],
-        "exclude_paths": [],
-        "plex_verify_ssl": True,
-    }
+    body = settings or SETTINGS_DEFAULTS
 
     def handler(route: Route) -> None:
         if route.request.method == "GET":

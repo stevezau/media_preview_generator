@@ -30,6 +30,7 @@ from ._mocks import (
     mock_setup_status,
     mock_setup_token_info,
     mock_system_status,
+    mock_worker_groups,
 )
 
 # The window sizes the layout tests use.
@@ -906,3 +907,44 @@ def open_worker_groups_settings(page: Page, url: str) -> list:
     page.goto(url + "/settings")
     expect(page.locator('#workerGroupRows [data-group-id="cpu-night"]')).to_be_visible()
     return captured
+
+
+# Nodes page
+
+
+def open_add_node(page: Page) -> Locator:
+    """Open the Nodes page's Add node dialog from its button."""
+    watch_modal_shown(page, "addNodeModal")
+    page.locator("#nodesAddBtn").click()
+    expect_modal_shown(page, "addNodeModal")
+    return page.locator("#addNodeModal")
+
+
+# Servers page
+
+
+def open_add_server(page: Page, app_url: str) -> None:
+    """Open the Servers page's Add server dialog from its button."""
+    page.goto(f"{app_url}/servers")
+    page.locator(".page-actions button").wait_for(state="visible", timeout=10000)
+    watch_modal_shown(page, "addServerModal")
+    page.locator(".page-actions button").click()
+    expect(page.locator("#addServerModal")).to_be_visible(timeout=5000)
+    expect_modal_shown(page, "addServerModal")
+
+
+# Settings page
+
+
+def open_settings(page: Page, app_url: str, settings: dict | None = None) -> Page:
+    """Open /settings on mocked data (saving is captured, not stored) and wait until the form is filled in."""
+    mock_settings_get(page, settings=settings)
+    mock_worker_groups(page)
+    mock_setup_status(page, complete=True, plex_authenticated=True)
+    mock_system_status(page)
+    mock_settings_backups(page)
+    capture_settings_save(page)
+    page.goto(f"{app_url}/settings")
+    # The GPU cards are drawn once loadSettings() has filled the form and the GPU answer is in.
+    expect(page.locator("#gpuConfigList .gpu-tuning-threads")).to_have_count(2)
+    return page

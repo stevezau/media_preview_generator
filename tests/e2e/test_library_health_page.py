@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Generator
 from urllib.parse import quote
 
 import pytest
@@ -54,12 +53,9 @@ def _result() -> ServerResult:
 
 
 @pytest.fixture
-def seeded_health(tmp_path_factory) -> Generator[HealthStore, None, None]:
-    config_dir = next(tmp_path_factory.getbasetemp().glob("config_main*"))
-    store = HealthStore(str(config_dir / "library_health.db"))
-    store.replace_server(_result())
-    yield store
-    store.remove_missing_servers(set())
+def seeded_health(health_store: HealthStore) -> HealthStore:
+    health_store.replace_server(_result())
+    return health_store
 
 
 @pytest.mark.e2e

@@ -33,8 +33,17 @@ from flask import Flask
 from flask.testing import FlaskClient
 from playwright.sync_api import BrowserContext, Page, Route, expect
 
+from media_preview_generator.library_health.store import HealthStore
+
 from ._backend import TOKEN
-from ._helpers import _LIBRARIES, _MANUAL_SERVERS, _SERVERS, _serve_file_lists, _serve_jobs
+from ._helpers import (
+    _LIBRARIES,
+    _MANUAL_SERVERS,
+    _SERVERS,
+    _serve_file_lists,
+    _serve_jobs,
+    open_settings,
+)
 from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status
 
 # app_boot_payload: tests/test_e2e_dotenv_isolation.py takes it from here.
@@ -513,3 +522,18 @@ def group_api(authed_page: Page) -> dict:
 
     authed_page.route("**/api/worker-groups**", route)
     return control
+
+
+@pytest.fixture
+def settings_page(authed_page: Page, app_url: str) -> Page:
+    """/settings on mocked data, filled in. See ``open_settings``."""
+    return open_settings(authed_page, app_url)
+
+
+@pytest.fixture
+def health_store(tmp_path_factory) -> Generator[HealthStore, None, None]:
+    """The running app's Library Health results; what a test puts there is removed after it."""
+    config_dir = next(tmp_path_factory.getbasetemp().glob("config_main*"))
+    store = HealthStore(str(config_dir / "library_health.db"))
+    yield store
+    store.remove_missing_servers(set())

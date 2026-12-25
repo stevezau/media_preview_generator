@@ -23,25 +23,10 @@ from ._helpers import (
 from ._mocks import (
     capture_settings_save,
     mock_plex_libraries,
-    mock_settings_backups,
-    mock_settings_get,
     mock_setup_status,
-    mock_system_status,
 )
 
 pytestmark = pytest.mark.e2e
-
-
-@pytest.fixture
-def settings_page(authed_page: Page, app_url: str) -> Page:
-    mock_settings_get(authed_page)
-    mock_settings_backups(authed_page)
-    mock_setup_status(authed_page, complete=True, plex_authenticated=True)
-    mock_system_status(authed_page)
-    capture_settings_save(authed_page)
-    authed_page.goto(f"{app_url}/settings")
-    expect(authed_page.locator("#gpuConfigList .gpu-tuning-threads")).to_have_count(2)
-    return authed_page
 
 
 def test_first_tab_skips_navigation_and_moves_focus_to_main(settings_page: Page) -> None:

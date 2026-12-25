@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Generator
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -190,12 +189,9 @@ def _voice_health(server_id: str = "e2e-plex", server_type: str = "plex") -> Ser
 
 
 @pytest.fixture
-def seeded_voice_health(tmp_path_factory) -> Generator[HealthStore, None, None]:
-    config_dir = next(tmp_path_factory.getbasetemp().glob("config_main*"))
-    store = HealthStore(str(config_dir / "library_health.db"))
-    store.replace_server(_voice_health())
-    yield store
-    store.remove_missing_servers(set())
+def seeded_voice_health(health_store: HealthStore) -> HealthStore:
+    health_store.replace_server(_voice_health())
+    return health_store
 
 
 def test_library_health_voice_column_and_start(

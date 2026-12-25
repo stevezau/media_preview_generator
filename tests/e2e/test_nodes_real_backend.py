@@ -22,7 +22,7 @@ import pytest
 from flask import Flask, jsonify, request
 from playwright.sync_api import BrowserContext, Locator, Page, expect
 
-from ._helpers import _switch_tab, expect_modal_shown, serve_flask, watch_modal_shown
+from ._helpers import _switch_tab, expect_modal_shown, open_add_node, serve_flask, watch_modal_shown
 from ._mocks import save_evidence
 from .conftest import _capture_session_cookie, accept_app_confirm, reset_shared_backend
 
@@ -161,13 +161,6 @@ def helper_url() -> Iterator[str]:
         yield url
 
 
-def _open_add(page: Page) -> Locator:
-    watch_modal_shown(page, "addNodeModal")
-    page.locator("#nodesAddBtn").click()
-    expect_modal_shown(page, "addNodeModal")
-    return page.locator("#addNodeModal")
-
-
 def _connect(page: Page, url: str, key: str) -> Locator:
     page.locator("#addNodeUrl").fill(url)
     page.locator("#addNodeKey").fill(key)
@@ -191,7 +184,7 @@ def test_a_worker_node_end_to_end(real_page: Page, real_app: str, node_url: str,
     expect(page.locator("#nodeList")).to_contain_text("No nodes yet", timeout=10000)
 
     # Add node, step 1: the probe shows what the real node reports.
-    modal = _open_add(page)
+    modal = open_add_node(page)
     probe = _connect(page, node_url, NODE_KEY)
     expect(probe).to_contain_text("same as this app")
     expect(probe).to_contain_text("Worker")
@@ -296,14 +289,14 @@ def test_a_node_added_twice_is_named_at_connect(real_page: Page, real_app: str, 
     page = real_page
     page.goto(f"{real_app}/nodes")
     expect(page.locator("#nodeList")).to_contain_text("No nodes yet", timeout=10000)
-    _open_add(page)
+    open_add_node(page)
     _connect(page, node_url, NODE_KEY)
     page.locator("#addNodeNext").click()
     expect(page.locator("#addNodeStep2")).to_be_visible()
     page.locator("#addNodeCancel").click()
     expect(page.locator("#nodeList .nd-row")).to_have_count(1)
 
-    _open_add(page)
+    open_add_node(page)
     page.locator("#addNodeUrl").fill(node_url)
     page.locator("#addNodeKey").fill("not-the-key")
     page.locator("#addNodeConnect").click()
@@ -329,7 +322,7 @@ def test_a_tab_opened_before_another_tabs_save_cant_undo_it(
     tab_a = real_page
     tab_a.goto(f"{real_app}/nodes")
     expect(tab_a.locator("#nodeList")).to_contain_text("No nodes yet", timeout=10000)
-    _open_add(tab_a)
+    open_add_node(tab_a)
     _connect(tab_a, node_url, NODE_KEY)
     tab_a.locator("#addNodeNext").click()
     expect(tab_a.locator("#addNodeStep2")).to_be_visible()
@@ -380,7 +373,7 @@ def test_plex_database_nodes_are_added_and_offered_to_the_plex_server(
     expect(page.locator("#nodeList")).to_contain_text("No nodes yet", timeout=10000)
 
     # A Plex database node: no media step, its database facts in the probe.
-    modal = _open_add(page)
+    modal = open_add_node(page)
     probe = _connect(page, plex_db_node_url, NODE_KEY)
     expect(probe).to_contain_text("Plex database")
     expect(probe).not_to_contain_text("Worker")
@@ -394,7 +387,7 @@ def test_plex_database_nodes_are_added_and_offered_to_the_plex_server(
     expect(modal).to_be_hidden(timeout=10000)
 
     # An older Plex helper: it has no name of its own, so its host stands in.
-    modal = _open_add(page)
+    modal = open_add_node(page)
     probe = _connect(page, helper_url, HELPER_KEY)
     expect(probe).to_contain_text("version 1.2.0")
     expect(probe).to_contain_text("Older Plex database node")
