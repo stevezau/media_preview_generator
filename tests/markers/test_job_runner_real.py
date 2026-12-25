@@ -28,7 +28,7 @@ from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.jobs import JobManager, JobStatus, is_user_visible_job
 from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.helpers.waiting import wait_for
-from tests.markers.fakes import FakeRegistry, ready_publisher, server_config
+from tests.markers.fakes import FakeRegistry, ready_publisher, ready_publisher_for, server_config
 from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS
 
 DURATION = 1_321_472
@@ -98,10 +98,7 @@ class _JobsThroughThePipeline:
 
         def make(servers):
             registry = FakeRegistry({sid: server_config(sid, stype, root=root) for sid, stype in servers})
-            publishers = {
-                sid: ready_publisher("plex_db" if stype is ServerType.PLEX else "jellyfin_bridge")
-                for sid, stype in servers
-            }
+            publishers = {sid: ready_publisher_for(stype) for sid, stype in servers}
 
             def build_context(
                 *,

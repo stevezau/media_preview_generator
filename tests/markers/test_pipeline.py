@@ -55,7 +55,14 @@ from media_preview_generator.markers.store import EvidenceRow, MarkerStore
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.servers.base import PHOTO_LIBRARY_KIND, Library, ServerType
 from tests.markers import pipeline_helpers
-from tests.markers.fakes import FakeClient, FakeRegistry, SettableClock, ready_publisher, server_config
+from tests.markers.fakes import (
+    FakeClient,
+    FakeRegistry,
+    SettableClock,
+    ready_publisher,
+    ready_publisher_for,
+    server_config,
+)
 from tests.markers.older_build_rows import forget_frame_rates, forget_item_state, probed_at, stamp_v1, unstamp
 from tests.markers.pipeline_helpers import (
     CHAPTERS_BOTH,
@@ -3815,9 +3822,7 @@ class TestConsentBeforeEachWrite:
                 raise RuntimeError("settings.json unreadable")
             return None if change == "removed" else live
 
-        pub = ready_publisher(
-            {ServerType.PLEX: "plex_db", ServerType.JELLYFIN: "jellyfin_bridge"}.get(stype, "emby_bridge")
-        )
+        pub = ready_publisher_for(stype)
         ctx = _ctx(store, reg, live_config=live_config)
         out, _ = _run(ctx, media, {sid: pub}, probe=_probe(CHAPTERS_BOTH))
         row = out.publisher_rows[0]
@@ -3941,9 +3946,7 @@ class TestPlexPassUnknown:
     def test_unknown_pass_is_not_ready_for_writes(self, store, media, stype, details, status, message, reason_code):
         reg = _registry(media, stype)
         sid = f"{stype.value}-1"
-        pub = ready_publisher(
-            {ServerType.PLEX: "plex_db", ServerType.JELLYFIN: "jellyfin_bridge"}.get(stype, "emby_bridge")
-        )
+        pub = ready_publisher_for(stype)
         pub.capability.return_value = CapabilityReport(Capability.READY, "ready", details)
         ctx = _ctx(store, reg)
         out, _ = _run(ctx, media, {sid: pub}, probe=_probe(CHAPTERS_BOTH))
@@ -3998,7 +4001,7 @@ class TestReadBackVerify:
         sid = f"{stype.value}-1"
         if stype is ServerType.PLEX:
             reg.configs_by_id[sid].markers["plex"]["on_plex_redetect"] = redetect
-        pub = ready_publisher("plex_db" if stype is ServerType.PLEX else "jellyfin_bridge")
+        pub = ready_publisher_for(stype)
         _run(_ctx(store, reg), media, {sid: pub}, probe=_probe(CHAPTERS_BOTH))
         if isinstance(shows, Exception):
             pub.shows.side_effect = shows
@@ -4143,7 +4146,7 @@ class TestReadBackVerify:
         reg = _registry(media, stype)
         sid = f"{stype.value}-1"
         vendor = "Plex" if stype is ServerType.PLEX else "Emby"
-        pub = ready_publisher("plex_db" if stype is ServerType.PLEX else "emby_bridge")
+        pub = ready_publisher_for(stype)
         _run(_ctx(store, reg), media, {sid: pub}, probe=_probe(CHAPTERS_BOTH))
         pub.shows.return_value = Shown.REPLACED
         self._keeping(pub, {T.CREDITS}, {T.INTRO}, changed=False)
@@ -4320,9 +4323,7 @@ class TestReadBackVersions:
     ):
         reg = _registry(media, stype)
         sid = f"{stype.value}-1"
-        pub = ready_publisher(
-            {ServerType.PLEX: "plex_db", ServerType.EMBY: "emby_bridge"}.get(stype, "jellyfin_bridge")
-        )
+        pub = ready_publisher_for(stype)
         pub.last_item_files = None  # published before item versions were recorded
         if kept_only:
             reg.configs_by_id[sid].markers["plex"]["on_plex_redetect"] = "keep_plex"
@@ -5234,7 +5235,7 @@ class TestForce:
     def test_forced_run_writes_again_and_reports_up_to_date_when_nothing_changed(self, store, media, stype):
         reg = _registry(media, stype)
         sid = f"{stype.value}-1"
-        pub = ready_publisher("plex_db" if stype is ServerType.PLEX else "jellyfin_bridge")
+        pub = ready_publisher_for(stype)
         _run(_ctx(store, reg), media, {sid: pub}, probe=_probe(CHAPTERS_BOTH))
         _run(_ctx(store, reg), media, {sid: pub})
         assert pub.write.call_count == 1

@@ -146,6 +146,15 @@ def ready_publisher(name="plex_db", types=("intro", "credits"), *, atomic_writes
     return pub
 
 
+# The publisher each server type writes through.
+_PUBLISHER_NAMES = {ServerType.PLEX: "plex_db", ServerType.EMBY: "emby_bridge", ServerType.JELLYFIN: "jellyfin_bridge"}
+
+
+def ready_publisher_for(server_type: ServerType, types=("intro", "credits")):
+    """:func:`ready_publisher` as this server type's own: the bridges' writes aren't atomic and record no item files."""
+    return ready_publisher(_PUBLISHER_NAMES[server_type], types)
+
+
 def _served(marker):
     return marker.type, marker.start_ms, marker.end_ms
 
