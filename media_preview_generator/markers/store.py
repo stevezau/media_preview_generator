@@ -1,20 +1,21 @@
 """SQLite store for Intro & Credits.
 
-One connection shared by the web threads, checking threads and workers: every call takes a lock, multi-statement
-changes run in ``BEGIN IMMEDIATE`` transactions. Reads queue up behind writes just like everything else here,
-since every caller shares one connection and one lock -- WAL mode only benefits a second, independent connection
-(an external inspection tool, a future replica), not callers going through this class.
+Writes go through one connection under the store's lock, several statements in a ``BEGIN IMMEDIATE`` transaction.
+Reads run on pooled read-only connections and, with WAL, wait for neither the lock nor a writer. Only a thread inside
+its own transaction reads on the writing connection, so it sees what it has written.
 """
 
 from __future__ import annotations
 
 import functools
+import glob
 import hashlib
 import json
 import os
 import re
 import sqlite3
 import threading
+import urllib.parse
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -63,10 +64,6 @@ _FINGERPRINT_CHECKED_UP_TO = "fingerprint_checked_up_to"
 # (``file_checks``).
 _FILES_CHECKED_UP_TO = "files_checked_up_to"
 _MISSING_CHECKED_UP_TO = "missing_files_checked_up_to"
-# The schema whose migration first copies markers.db aside (several spans per type), and the copy's suffix: an older
-# build refuses the new schema, and the copy is what a downgrade puts back.
-_BACKUP_BEFORE_SCHEMA = 4
-BACKUP_SUFFIX = ".pre-v4.bak"
 # A pair's cached runs are versioned ``PAIR_RUNS_VERSION + step × speeds`` (``audio.season.SeasonClock``, which
 # takes the step from here): caching a pair drops its rows of another runs version, which nothing reads again.
 PAIR_VERSION_STEP = 1_000
@@ -427,10 +424,9 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS idx_theintrodb_shares_ready ON theintrodb_shares(status, ready_at)",
 )
 
-# Ordered migrations: _MIGRATIONS[v] holds the statements that take an existing database from schema
-# version v to v+1. `_SCHEMA` is CREATE TABLE IF NOT EXISTS only, so a column added there alone never
-# reaches an existing install -- every new column needs its ALTER TABLE here too. A future bump appends
-# `SCHEMA_VERSION - 1: (...)` here rather than changing this class's open logic.
+# Ordered migrations: _MIGRATIONS[v] holds the statements that take an existing database from schema version v to
+# v+1. Only a change an older build can't live with takes a version: it refuses the newer database. A plain new column
+# goes in _ADDED_COLUMNS instead, and a new table only in _SCHEMA.
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     1: (
         "ALTER TABLE markers ADD COLUMN locked_at TEXT",
@@ -480,6 +476,53 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
         "ALTER TABLE replaced_decisions_v4 RENAME TO replaced_decisions",
     ),
 }
+
+# Columns added to a table after it shipped, as ``(table, column, declaration)``. `_SCHEMA` is CREATE TABLE IF NOT
+# EXISTS only, so an existing database gains them on open; an older build ignores them.
+_ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("files", "original_title", "TEXT"),
+    ("season_end_pictures", "card_ends", "TEXT"),
+    ("theintrodb_shares", "episode_tvdb", "TEXT"),
+    ("theintrodb_shares", "mapping", "TEXT"),
+    ("theintrodb_shares", "tidb_tvdb", "TEXT"),
+    ("theintrodb_shares", "tidb_season", "INTEGER"),
+    ("theintrodb_shares", "tidb_episode", "INTEGER"),
+    ("decisions", "told_by_others", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
+def backup_suffix(version: int | str) -> str:
+    """The suffix of the copy made of markers.db before it is upgraded to schema ``version``."""
+    return f".pre-v{version}.bak"
+
+
+# The copy this build makes: an older build refuses the new schema, and the copy is what a downgrade puts back.
+BACKUP_SUFFIX = backup_suffix(SCHEMA_VERSION)
+
+
+class MarkerStoreUnavailable(RuntimeError):
+    """markers.db can't be opened (made by a newer version, or damaged). The message says what to do."""
+
+
+def _upgrade_copy(db_path: str) -> str | None:
+    """The copy made before an upgrade that this build can open, the highest schema first; None when there is none."""
+    openable: list[tuple[int, str]] = []
+    for path in glob.glob(glob.escape(db_path) + backup_suffix("*")):
+        try:
+            # immutable: a copy nothing writes is read without creating -wal or -shm files beside it.
+            uri = f"file:{urllib.parse.quote(os.path.abspath(path))}?mode=ro&immutable=1"
+            conn = sqlite3.connect(uri, uri=True)
+            conn.row_factory = sqlite3.Row
+            try:
+                version = MarkerStore._schema_version(conn)
+            finally:
+                conn.close()
+        except (sqlite3.Error, ValueError):
+            continue
+        if version <= SCHEMA_VERSION:
+            openable.append((version, path))
+    return max(openable)[1] if openable else None
+
 
 # The reason stored (and shown) for a type the user locked in the Inspector. `decide.decide()` writes the same words
 # for a locked marker on the next run; `test_store.py` pins the two together so a save and a run never disagree.
@@ -894,11 +937,11 @@ class MarkerStore:
         rewritten it -- but a refused open closes the connection either way and writes nothing.
 
         Raises:
-            RuntimeError: The database's ``schema_version`` is newer than this build supports.
+            MarkerStoreUnavailable: The database's ``schema_version`` is newer than this build supports.
         """
         before = self._schema_version(self._conn)
         self._refuse_newer(before)
-        if before < _BACKUP_BEFORE_SCHEMA:
+        if before < SCHEMA_VERSION:
             self._backup_before_migrating()
         self._conn.execute("PRAGMA journal_mode=WAL")
         with self._tx() as conn:
@@ -910,104 +953,68 @@ class MarkerStore:
                 current += 1
             for stmt in _SCHEMA:
                 conn.execute(stmt)
-            self._add_original_title_column(conn)
-            self._add_card_ends_column(conn)
-            self._add_share_identity_columns(conn)
-            self._add_told_by_others_column(conn)
+            self._add_missing_columns(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (str(current),),
             )
 
     @staticmethod
-    def _add_original_title_column(conn: sqlite3.Connection) -> None:
-        """Add ``files.original_title`` to a database made before it existed.
-
-        It is added on open rather than by a schema bump: a bump would make the previous image refuse the database
-        with no backup to go back to, while that image simply ignores the extra column.
-        """
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(files)")}
-        if "original_title" not in columns:
-            conn.execute("ALTER TABLE files ADD COLUMN original_title TEXT")
-
-    @staticmethod
-    def _add_card_ends_column(conn: sqlite3.Connection) -> None:
-        """Add ``season_end_pictures.card_ends`` to a database made before it existed (on open, like the above)."""
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(season_end_pictures)")}
-        if "card_ends" not in columns:
-            conn.execute("ALTER TABLE season_end_pictures ADD COLUMN card_ends TEXT")
-
-    @staticmethod
-    def _add_share_identity_columns(conn: sqlite3.Connection) -> None:
-        """Add the episode identity columns to a ``theintrodb_shares`` made before them (on open, like the above)."""
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(theintrodb_shares)")}
-        for name, kind in (
-            ("episode_tvdb", "TEXT"),
-            ("mapping", "TEXT"),
-            ("tidb_tvdb", "TEXT"),
-            ("tidb_season", "INTEGER"),
-            ("tidb_episode", "INTEGER"),
-        ):
-            if name not in columns:
-                conn.execute(f"ALTER TABLE theintrodb_shares ADD COLUMN {name} {kind}")
+    def _add_missing_columns(conn: sqlite3.Connection) -> None:
+        """Add the ``_ADDED_COLUMNS`` a database made before them doesn't have, and what depends on them."""
+        added: set[tuple[str, str]] = set()
+        for table, column, declaration in _ADDED_COLUMNS:
+            if column not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+                added.add((table, column))
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_theintrodb_shares_tidb "
             "ON theintrodb_shares(tidb_tvdb, tidb_season, tidb_episode)"
         )
-
-    @staticmethod
-    def _add_told_by_others_column(conn: sqlite3.Connection) -> None:
-        """Add ``decisions.told_by_others`` to a database made before it existed (on open, like the above). Until then
-        only the start of the reason said it, so the stored decisions get it from there."""
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(decisions)")}
-        if "told_by_others" in columns:
-            return
-        conn.execute("ALTER TABLE decisions ADD COLUMN told_by_others INTEGER NOT NULL DEFAULT 0")
-        conn.execute(
-            "UPDATE decisions SET told_by_others=1 WHERE type=? AND (reason LIKE ? OR reason LIKE ?)",
-            (MarkerType.INTRO.value, f"{KNOWN_TITLES_REASON}%", f"{KNOWN_PICTURES_REASON}%"),
-        )
+        if ("decisions", "told_by_others") in added:
+            # Until the column, only the start of the reason said it, so the stored decisions get it from there.
+            conn.execute(
+                "UPDATE decisions SET told_by_others=1 WHERE type=? AND (reason LIKE ? OR reason LIKE ?)",
+                (MarkerType.INTRO.value, f"{KNOWN_TITLES_REASON}%", f"{KNOWN_PICTURES_REASON}%"),
+            )
 
     def _backup_before_migrating(self) -> None:
-        """Copy markers.db to ``<db>.pre-v4.bak`` once, before the migration to schema 4 runs.
+        """Copy markers.db to ``<db>.pre-v<N>.bak`` once, before the migration to schema N runs.
 
-        SQLite's backup API copies a consistent snapshot, whatever is still in the WAL. An existing copy is kept (the
-        first one is the database before any schema-4 build touched it). A copy that fails is logged, and the
-        migration goes on: without it only a downgrade loses its way back.
+        An existing copy is kept (the first one is the database before any schema-N build touched it). A copy that
+        fails is logged, and the migration goes on: without it only a downgrade loses its way back.
         """
-        backup = self.db_path + BACKUP_SUFFIX
+        backup = self.db_path + backup_suffix(SCHEMA_VERSION)
         if os.path.exists(backup):
             return
-        partial = backup + ".partial"
         try:
-            dest = sqlite3.connect(partial)
-            try:
-                self._conn.backup(dest)
-            finally:
-                dest.close()
-            os.replace(partial, backup)
+            backup_database(self.db_path, backup)
             logger.info("Copied markers.db to {} before upgrading its schema", os.path.basename(backup))
         except (OSError, sqlite3.Error) as exc:
             logger.warning("Couldn't copy markers.db before upgrading its schema: {}", exc)
-            try:
-                os.remove(partial)
-            except OSError:
-                pass
 
-    @staticmethod
-    def _refuse_newer(current: int) -> None:
+    def _refuse_newer(self, current: int) -> None:
         """Stop opening a database written by a build that knows more than this one.
 
         Args:
             current: The version just read.
 
         Raises:
-            RuntimeError: ``current`` is newer than this build supports.
+            MarkerStoreUnavailable: ``current`` is newer than this build supports.
         """
-        if current > SCHEMA_VERSION:
-            raise RuntimeError(
-                f"markers.db was created by a newer version (schema {current}, this build supports {SCHEMA_VERSION})"
-            )
+        if current <= SCHEMA_VERSION:
+            return
+        copy = _upgrade_copy(self.db_path)
+        way_back = (
+            f"To go back to this version, stop the app and put {os.path.basename(copy)} back as markers.db. "
+            "What Intro & Credits stored since that copy is lost."
+            if copy
+            else "Upgrade again, or stop the app and put back a markers.db backup made with this version."
+        )
+        raise MarkerStoreUnavailable(
+            f"markers.db was created by a newer version (schema {current}, this build supports {SCHEMA_VERSION}). "
+            f"{way_back}"
+        )
 
     @staticmethod
     def _schema_version(conn: sqlite3.Connection) -> int:
@@ -3897,14 +3904,28 @@ _store_lock = threading.Lock()
 
 
 def get_marker_store(config_dir: str | None = None) -> MarkerStore:
-    """Process-wide store at ``<CONFIG_DIR>/markers.db``."""
+    """Process-wide store at ``<CONFIG_DIR>/markers.db``.
+
+    Raises:
+        MarkerStoreUnavailable: The database was made by a newer version, or is damaged.
+    """
     global _store
     with _store_lock:
         if _store is None:
             base = config_dir or os.environ.get("CONFIG_DIR", "/config")
             db_path = os.path.join(base, "markers.db")
             apply_pending_restore(db_path)
-            _store = MarkerStore(db_path)
+            try:
+                _store = MarkerStore(db_path)
+            except sqlite3.DatabaseError as exc:
+                # Only these two say the file itself is bad; a lock or a full disk passes.
+                if not getattr(exc, "sqlite_errorname", "").startswith(("SQLITE_CORRUPT", "SQLITE_NOTADB")):
+                    raise
+                copy = _upgrade_copy(db_path)
+                hint = f" {os.path.basename(copy)} is the copy made before an upgrade." if copy else ""
+                raise MarkerStoreUnavailable(
+                    f"markers.db is damaged ({exc}). Stop the app and put a backup back as markers.db.{hint}"
+                ) from exc
         return _store
 
 
