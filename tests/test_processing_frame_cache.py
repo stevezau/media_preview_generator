@@ -28,8 +28,9 @@ from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
     process_canonical_path,
 )
-from media_preview_generator.servers import ServerRegistry
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only
+from tests.helpers.generate_images import generate_images_result
+from tests.helpers.multi_server import emby_registry, populate_frames, seed_canonical_file
 
 _DURATION_S = 100  # length of the fake video the FFmpeg stand-ins "extract" from
 _SETTING_LABEL = {"plex_bif_frame_interval": "interval", "thumbnail_quality": "quality", "tonemap_algorithm": "tonemap"}
@@ -38,33 +39,10 @@ _EXTRACTION_KEY = (10, 4, "hable")
 
 
 @pytest.fixture(autouse=True)
-def _reset_singleton_cache():
-    reset_frame_cache()
-    yield
-    reset_frame_cache()
-
-
-@pytest.fixture(autouse=True)
 def _private_tmp_folders(mock_config, tmp_path):
     """The dispatcher roots its frame cache at ``tmp_folder``; the shared default is one fixed folder under /tmp."""
     mock_config.tmp_folder = str(tmp_path / "tmp")
     mock_config.working_tmp_folder = str(tmp_path / "tmp")
-
-
-def _populate_real_jpgs(directory: Path, count: int) -> None:
-    """Write real Pillow-encoded JPGs (Jellyfin adapter requires decodable input)."""
-    from PIL import Image
-
-    directory.mkdir(parents=True, exist_ok=True)
-    img = Image.new("RGB", (320, 180), (10, 20, 30))
-    for i in range(count):
-        img.save(directory / f"{i:05d}.jpg", "JPEG", quality=70)
-
-
-def _seed_canonical_file(path: Path) -> None:
-    """Create a fake media file so os.path.isfile passes."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"placeholder")
 
 
 class TestFrameCacheBasics:
@@ -81,7 +59,7 @@ class TestFrameCacheBasics:
         # Pre-populate the cache slot with real frames the way the
         # dispatcher will (write directly into frame_dir_for).
         slot = cache.frame_dir_for(str(media))
-        _populate_real_jpgs(slot, count=5)
+        populate_frames(slot, 5)
         cache.put(str(media), frame_dir=slot, frame_count=5, extraction_key=_EXTRACTION_KEY)
 
         entry = cache.get(str(media), extraction_key=_EXTRACTION_KEY)
@@ -100,7 +78,7 @@ class TestFrameCacheBasics:
         media = tmp_path / "m.mkv"
         media.write_bytes(b"x")
         slot = cache.frame_dir_for(str(media))
-        _populate_real_jpgs(slot, count=2)
+        populate_frames(slot, 2)
         cache.put(str(media), frame_dir=slot, frame_count=2, extraction_key=_EXTRACTION_KEY)
 
         cache.invalidate(str(media))
@@ -113,7 +91,7 @@ class TestFrameCacheBasics:
         """An extraction stopped part-way leaves frames in the slot before any entry is stored for them."""
         cache = FrameCache(tmp_path / "cache")
         slot = cache.frame_dir_for(str(tmp_path / "m.mkv"))
-        _populate_real_jpgs(slot, count=2)
+        populate_frames(slot, 2)
 
         cache.invalidate(str(tmp_path / "m.mkv"))
 
@@ -125,7 +103,7 @@ class TestFrameCacheBasics:
             media = tmp_path / f"m{i}.mkv"
             media.write_bytes(b"x")
             slot = cache.frame_dir_for(str(media))
-            _populate_real_jpgs(slot, count=1)
+            populate_frames(slot, 1)
             cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
         assert len(cache) == 3
         cache.clear()
@@ -138,7 +116,7 @@ class TestCacheValidity:
         media = tmp_path / "m.mkv"
         media.write_bytes(b"original")
         slot = cache.frame_dir_for(str(media))
-        _populate_real_jpgs(slot, count=2)
+        populate_frames(slot, 2)
         cache.put(str(media), frame_dir=slot, frame_count=2, extraction_key=_EXTRACTION_KEY)
 
         media.write_bytes(b"newer-bigger-content")
@@ -152,7 +130,7 @@ class TestCacheValidity:
         media = tmp_path / "m.mkv"
         media.write_bytes(b"x")
         slot = cache.frame_dir_for(str(media))
-        _populate_real_jpgs(slot, count=1)
+        populate_frames(slot, 1)
         cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
 
         # ttl=0 so any subsequent get is past the deadline.
@@ -164,7 +142,7 @@ class TestCacheValidity:
         media = tmp_path / "m.mkv"
         media.write_bytes(b"x")
         slot = cache.frame_dir_for(str(media))
-        _populate_real_jpgs(slot, count=1)
+        populate_frames(slot, 1)
         cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
 
         # Out-of-band rmtree (e.g. someone cleaned working_tmp).
@@ -182,7 +160,7 @@ class TestCacheValidity:
         media = tmp_path / "m.mkv"
         media.write_bytes(b"x")
         slot = cache.frame_dir_for(str(media))
-        _populate_real_jpgs(slot, count=3)
+        populate_frames(slot, 3)
         cache.put(str(media), frame_dir=slot, frame_count=3, extraction_key=_EXTRACTION_KEY)
 
         for jpg in sorted(slot.glob("*.jpg"))[left:]:
@@ -196,7 +174,7 @@ class TestCacheValidity:
         media = tmp_path / "m.mkv"
         media.write_bytes(b"x")
         slot = cache.frame_dir_for(str(media))
-        _populate_real_jpgs(slot, count=1)
+        populate_frames(slot, 1)
         cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
 
         media.unlink()
@@ -208,7 +186,7 @@ class TestCacheValidity:
         media = tmp_path / "media.mkv"
         media.write_bytes(b"x")
         slot = cache.frame_dir_for(str(media))
-        _populate_real_jpgs(slot, count=1)
+        populate_frames(slot, 1)
         cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
         before = media.stat()
 
@@ -233,7 +211,7 @@ class TestCacheValidity:
         media = tmp_path / "media.mkv"
         media.write_bytes(b"x")
         slot = cache.frame_dir_for(str(media))
-        _populate_real_jpgs(slot, count=1)
+        populate_frames(slot, 1)
         cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
 
         change_ctime_only(media, how)
@@ -245,7 +223,7 @@ class TestCacheValidity:
         cache = FrameCache(tmp_path / "cache")
         media = tmp_path / "media.mkv"
         slot = cache.frame_dir_for(str(media))
-        _populate_real_jpgs(slot, count=1)
+        populate_frames(slot, 1)
         entry = cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
         assert entry.source_fingerprint is None
         # Back before the lookup, or get() misses on the missing file and never compares the fingerprint.
@@ -259,7 +237,7 @@ class TestCacheValidity:
         media.write_bytes(b"x")
         expected = get_source_fingerprint(media)
         slot = cache.frame_dir_for(str(media))
-        _populate_real_jpgs(slot, count=1)
+        populate_frames(slot, 1)
         replacement = tmp_path / "replacement.mkv"
         replacement.write_bytes(b"y")
         os.replace(replacement, media)
@@ -281,7 +259,7 @@ class TestExtractionSettings:
         media = tmp_path / "m.mkv"
         media.write_bytes(b"x")
         slot = cache.frame_dir_for(str(media))
-        _populate_real_jpgs(slot, count=2)
+        populate_frames(slot, 2)
         cache.put(str(media), frame_dir=slot, frame_count=2, extraction_key=_EXTRACTION_KEY)
         return cache, media, slot
 
@@ -332,7 +310,7 @@ class TestLruEviction:
             media = tmp_path / path
             media.write_bytes(b"x")
             slot = cache.frame_dir_for(str(media))
-            _populate_real_jpgs(slot, count=1)
+            populate_frames(slot, 1)
             cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
         assert len(cache) == 2
         # 'a' was the first put → evicted; b and c remain.
@@ -345,7 +323,7 @@ class TestLruEviction:
             media = tmp_path / path
             media.write_bytes(b"x")
             slot = cache.frame_dir_for(str(media))
-            _populate_real_jpgs(slot, count=1)
+            populate_frames(slot, 1)
             cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
 
         # Access 'a' so it's most recently used.
@@ -355,7 +333,7 @@ class TestLruEviction:
         media_c = tmp_path / "c.mkv"
         media_c.write_bytes(b"x")
         slot_c = cache.frame_dir_for(str(media_c))
-        _populate_real_jpgs(slot_c, count=1)
+        populate_frames(slot_c, 1)
         cache.put(str(media_c), frame_dir=slot_c, frame_count=1, extraction_key=_EXTRACTION_KEY)
 
         assert cache.get(str(tmp_path / "b.mkv"), extraction_key=_EXTRACTION_KEY) is None
@@ -370,7 +348,7 @@ class TestLruEviction:
         media_a = tmp_path / "a.mkv"
         media_a.write_bytes(b"x")
         slot_a = cache.frame_dir_for(str(media_a))
-        _populate_real_jpgs(slot_a, count=2)
+        populate_frames(slot_a, 2)
         cache.put(str(media_a), frame_dir=slot_a, frame_count=2, extraction_key=_EXTRACTION_KEY)
         assert slot_a.is_dir()
 
@@ -378,7 +356,7 @@ class TestLruEviction:
         media_b = tmp_path / "b.mkv"
         media_b.write_bytes(b"x")
         slot_b = cache.frame_dir_for(str(media_b))
-        _populate_real_jpgs(slot_b, count=2)
+        populate_frames(slot_b, 2)
         cache.put(str(media_b), frame_dir=slot_b, frame_count=2, extraction_key=_EXTRACTION_KEY)
 
         assert not slot_a.exists(), "evicted entry's frame dir should be deleted from disk"
@@ -395,7 +373,7 @@ class TestLruEviction:
             media = tmp_path / f"f{i:03d}.mkv"
             media.write_bytes(b"x")
             slot = cache.frame_dir_for(str(media))
-            _populate_real_jpgs(slot, count=1)
+            populate_frames(slot, 1)
             cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
         # All 50 should be retained; the disk-cap is what bounds growth now.
         assert len(cache) == 50
@@ -409,7 +387,7 @@ class TestLruEviction:
             media = tmp_path / name
             media.write_bytes(b"x")
             slot = cache.frame_dir_for(str(media))
-            _populate_real_jpgs(slot, count=1)
+            populate_frames(slot, 1)
             cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
 
         assert cache.get(path, extraction_key=_EXTRACTION_KEY) is None
@@ -568,33 +546,13 @@ class TestSingletonAccessor:
 class TestDispatcherIntegration:
     def test_second_call_hits_cache_and_skips_ffmpeg(self, mock_config, tmp_path):
         media = tmp_path / "data" / "movies" / "Test (2024)" / "Test (2024).mkv"
-        _seed_canonical_file(media)
+        seed_canonical_file(media.parent, name=media.name)
 
-        registry = ServerRegistry.from_settings(
-            [
-                {
-                    "id": "emby-1",
-                    "type": "emby",
-                    "name": "Emby",
-                    "enabled": True,
-                    "url": "http://emby:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "libraries": [
-                        {
-                            "id": "1",
-                            "name": "Movies",
-                            "remote_paths": [str(tmp_path / "data" / "movies")],
-                            "enabled": True,
-                        }
-                    ],
-                    "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
-                }
-            ],
-        )
+        registry = emby_registry(tmp_path)
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
-            _populate_real_jpgs(Path(output_folder), count=5)
-            return (True, 5, "h264", 1.0, 30.0, None)
+            populate_frames(Path(output_folder), 5)
+            return generate_images_result(5)
 
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",
@@ -628,33 +586,13 @@ class TestDispatcherIntegration:
 
     def test_regenerate_bypasses_cache(self, mock_config, tmp_path):
         media = tmp_path / "movies" / "Test.mkv"
-        _seed_canonical_file(media)
+        seed_canonical_file(media.parent, name=media.name)
 
-        registry = ServerRegistry.from_settings(
-            [
-                {
-                    "id": "emby-1",
-                    "type": "emby",
-                    "name": "Emby",
-                    "enabled": True,
-                    "url": "http://emby:8096",
-                    "auth": {},
-                    "libraries": [
-                        {
-                            "id": "1",
-                            "name": "Movies",
-                            "remote_paths": [str(tmp_path / "movies")],
-                            "enabled": True,
-                        }
-                    ],
-                    "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
-                }
-            ],
-        )
+        registry = emby_registry(tmp_path, media_root=tmp_path / "movies")
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
-            _populate_real_jpgs(Path(output_folder), count=3)
-            return (True, 3, "h264", 1.0, 30.0, None)
+            populate_frames(Path(output_folder), 3)
+            return generate_images_result(3)
 
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",
@@ -680,23 +618,8 @@ class TestDispatcherIntegration:
         """A regenerate skips the cache lookup but extracts into the same slot, emptying it first. When it fails, the
         next dispatch within the TTL extracts again instead of packing the emptied slot into an empty BIF."""
         media = tmp_path / "movies" / "Test.mkv"
-        _seed_canonical_file(media)
-        registry = ServerRegistry.from_settings(
-            [
-                {
-                    "id": "emby-1",
-                    "type": "emby",
-                    "name": "Emby",
-                    "enabled": True,
-                    "url": "http://emby:8096",
-                    "auth": {},
-                    "libraries": [
-                        {"id": "1", "name": "Movies", "remote_paths": [str(tmp_path / "movies")], "enabled": True}
-                    ],
-                    "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
-                }
-            ],
-        )
+        seed_canonical_file(media.parent, name=media.name)
+        registry = emby_registry(tmp_path, media_root=tmp_path / "movies")
         sidecar = media.parent / "Test-320-10.bif"
         runs: list[str] = []
 
@@ -713,8 +636,8 @@ class TestDispatcherIntegration:
                 if failure == "error":
                     raise RuntimeError("FFmpeg went away")
                 return (False, 0, False, 1.0, "1x", "Error muxing a packet")
-            _populate_real_jpgs(Path(output_folder), count=3)
-            return (True, 3, False, 1.0, "30x", None)
+            populate_frames(Path(output_folder), 3)
+            return generate_images_result(3)
 
         with patch("media_preview_generator.processing.multi_server.generate_images", side_effect=fake_generate_images):
             first = process_canonical_path(canonical_path=str(media), registry=registry, config=mock_config)
@@ -734,28 +657,13 @@ class TestDispatcherIntegration:
     def test_an_extraction_cancelled_part_way_leaves_no_frames_in_the_slot(self, mock_config, tmp_path, regenerate):
         """With no entry for them, the frames would wait there for a sibling BIF to be unpacked beside them."""
         media = tmp_path / "movies" / "Test.mkv"
-        _seed_canonical_file(media)
-        registry = ServerRegistry.from_settings(
-            [
-                {
-                    "id": "emby-1",
-                    "type": "emby",
-                    "name": "Emby",
-                    "enabled": True,
-                    "url": "http://emby:8096",
-                    "auth": {},
-                    "libraries": [
-                        {"id": "1", "name": "Movies", "remote_paths": [str(tmp_path / "movies")], "enabled": True}
-                    ],
-                    "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
-                }
-            ],
-        )
+        seed_canonical_file(media.parent, name=media.name)
+        registry = emby_registry(tmp_path, media_root=tmp_path / "movies")
         slot = get_frame_cache(base_dir=str(tmp_path / "tmp" / "frame_cache")).frame_dir_for(str(media))
 
         def cancelled_part_way(video_file, output_folder, *args, **kwargs):
             assert output_folder == str(slot)
-            _populate_real_jpgs(Path(output_folder), count=4)
+            populate_frames(Path(output_folder), 4)
             raise CancellationError(f"Processing cancelled for {video_file}")
 
         with (
@@ -771,33 +679,13 @@ class TestDispatcherIntegration:
 
     def test_use_frame_cache_false_uses_adhoc_tmp(self, mock_config, tmp_path):
         media = tmp_path / "movies" / "Test.mkv"
-        _seed_canonical_file(media)
+        seed_canonical_file(media.parent, name=media.name)
 
-        registry = ServerRegistry.from_settings(
-            [
-                {
-                    "id": "emby-1",
-                    "type": "emby",
-                    "name": "Emby",
-                    "enabled": True,
-                    "url": "http://emby:8096",
-                    "auth": {},
-                    "libraries": [
-                        {
-                            "id": "1",
-                            "name": "Movies",
-                            "remote_paths": [str(tmp_path / "movies")],
-                            "enabled": True,
-                        }
-                    ],
-                    "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
-                }
-            ],
-        )
+        registry = emby_registry(tmp_path, media_root=tmp_path / "movies")
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
-            _populate_real_jpgs(Path(output_folder), count=3)
-            return (True, 3, "h264", 1.0, 30.0, None)
+            populate_frames(Path(output_folder), 3)
+            return generate_images_result(3)
 
         with patch(
             "media_preview_generator.processing.multi_server.generate_images",
@@ -816,27 +704,10 @@ class TestDispatcherIntegration:
         # The single publisher succeeded.
         assert (tmp_path / "movies" / "Test-320-10.bif").exists()
 
-    @staticmethod
-    def _emby_registry(media_root: Path, interval: int) -> ServerRegistry:
-        return ServerRegistry.from_settings(
-            [
-                {
-                    "id": "emby-1",
-                    "type": "emby",
-                    "name": "Emby",
-                    "enabled": True,
-                    "url": "http://emby:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "libraries": [{"id": "1", "name": "Movies", "remote_paths": [str(media_root)], "enabled": True}],
-                    "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": interval},
-                }
-            ],
-        )
-
     def test_a_cancelled_job_stops_waiting_for_another_job_on_the_same_file(self, mock_config, tmp_path):
         media_root = tmp_path / "movies"
         media = media_root / "Test.mkv"
-        _seed_canonical_file(media)
+        seed_canonical_file(media.parent, name=media.name)
         cache = get_frame_cache(base_dir=os.path.join(mock_config.tmp_folder, "frame_cache"))
         other_job = cache.generation_lock(str(media))
 
@@ -847,7 +718,7 @@ class TestDispatcherIntegration:
             with pytest.raises(CancellationError, match="waiting for another job"):
                 process_canonical_path(
                     canonical_path=str(media),
-                    registry=self._emby_registry(media_root, 10),
+                    registry=emby_registry(tmp_path, media_root=media_root, frame_interval=10),
                     config=mock_config,
                     cancel_check=lambda: True,
                 )
@@ -868,8 +739,8 @@ class TestDispatcherIntegration:
                 }
             )
             count = _DURATION_S // config.plex_bif_frame_interval
-            _populate_real_jpgs(Path(output_folder), count=count)
-            return (True, count, "h264", 1.0, 30.0, None)
+            populate_frames(Path(output_folder), count)
+            return generate_images_result(count)
 
         return _gen
 
@@ -889,7 +760,7 @@ class TestDispatcherIntegration:
         setattr(mock_config, attr, before)
         media_root = tmp_path / "data" / "movies"
         media = media_root / "Test (2024)" / "Test (2024).mkv"
-        _seed_canonical_file(media)
+        seed_canonical_file(media.parent, name=media.name)
 
         calls: list[dict] = []
         with patch(
@@ -897,7 +768,9 @@ class TestDispatcherIntegration:
             side_effect=self._recording_generate_images(calls),
         ):
             r1 = process_canonical_path(
-                canonical_path=str(media), registry=self._emby_registry(media_root, 10), config=mock_config
+                canonical_path=str(media),
+                registry=emby_registry(tmp_path, media_root=media_root, frame_interval=10),
+                config=mock_config,
             )
             first_settings = dict(calls[0])
 
@@ -910,7 +783,9 @@ class TestDispatcherIntegration:
                 (media.parent / "Test (2024)-320-10.bif").unlink()
 
             r2 = process_canonical_path(
-                canonical_path=str(media), registry=self._emby_registry(media_root, new_interval), config=mock_config
+                canonical_path=str(media),
+                registry=emby_registry(tmp_path, media_root=media_root, frame_interval=new_interval),
+                config=mock_config,
             )
 
         assert r1.status is MultiServerStatus.PUBLISHED
@@ -937,8 +812,8 @@ class TestDispatcherIntegration:
         mock_config.tonemap_algorithm = "hable"
         media_root = tmp_path / "data" / "movies"
         media = media_root / "Test (2024)" / "Test (2024).mkv"
-        _seed_canonical_file(media)
-        registry = self._emby_registry(media_root, 10)
+        seed_canonical_file(media.parent, name=media.name)
+        registry = emby_registry(tmp_path, media_root=media_root, frame_interval=10)
 
         calls: list[dict] = []
         with patch(
@@ -970,7 +845,7 @@ class TestConfigurableFrameReuse:
         media = tmp_path / "media.mkv"
         media.write_bytes(b"x")
         slot = cache.frame_dir_for(str(media))
-        _populate_real_jpgs(slot, count=2)
+        populate_frames(slot, 2)
         cache.put(str(media), frame_dir=slot, frame_count=2, extraction_key=_EXTRACTION_KEY)
 
         # Simulate 45 min later: rewind cached_at by 45 min.
@@ -1088,7 +963,7 @@ class TestConfigurableFrameReuse:
             media = tmp_path / f"f{i:03d}.mkv"
             media.write_bytes(b"x")
             slot = cache.frame_dir_for(str(media))
-            _populate_real_jpgs(slot, count=1)
+            populate_frames(slot, 1)
             cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
         assert len(cache) == 5
 
@@ -1108,7 +983,7 @@ class TestConfigurableFrameReuse:
         media = tmp_path / "newest.mkv"
         media.write_bytes(b"x")
         slot = cache.frame_dir_for(str(media))
-        _populate_real_jpgs(slot, count=1)
+        populate_frames(slot, 1)
         cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
 
         # Exactly one entry remains, and it is the newest one (the

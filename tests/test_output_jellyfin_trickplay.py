@@ -33,6 +33,7 @@ from media_preview_generator.output.jellyfin_trickplay import (
     jellyfin_config_data_marker,
     looks_like_jellyfin_config_dir,
 )
+from tests.helpers.multi_server import populate_frames
 
 
 def _write_synthetic_frame(
@@ -47,12 +48,6 @@ def _assert_tile(sheet: Image.Image, index: int, color: tuple[int, int, int]) ->
     row, col = divmod(index, 10)
     pixel = sheet.getpixel((col * 320 + 160, row * 180 + 90))
     assert all(abs(got - want) <= 12 for got, want in zip(pixel, color, strict=True)), (index, pixel, color)
-
-
-def _populate_frames(frame_dir: Path, *, count: int, size: tuple[int, int] = (320, 180)) -> None:
-    frame_dir.mkdir(parents=True, exist_ok=True)
-    for i in range(count):
-        _write_synthetic_frame(frame_dir / f"{i:05d}.jpg", size=size)
 
 
 def _make_bundle(canonical_path: str, frame_dir: Path, frame_count: int) -> BifBundle:
@@ -114,7 +109,7 @@ class TestComputeOutputPaths:
 class TestPublish:
     def test_writes_one_sheet_for_under_100_frames(self, tmp_path):
         frame_dir = tmp_path / "frames"
-        _populate_frames(frame_dir, count=15)
+        populate_frames(frame_dir, 15)
 
         media_dir = tmp_path / "Movies" / "Test (2024)"
         media_dir.mkdir(parents=True)
@@ -146,7 +141,7 @@ class TestPublish:
 
     def test_writes_multiple_sheets_for_over_100_frames(self, tmp_path):
         frame_dir = tmp_path / "frames"
-        _populate_frames(frame_dir, count=250)
+        populate_frames(frame_dir, 250)
 
         media_dir = tmp_path / "Movies" / "Long (2024)"
         media_dir.mkdir(parents=True)
@@ -169,7 +164,7 @@ class TestPublish:
         tiles successfully when Sonarr/Radarr gave us no Jellyfin id
         (the 100% common case in practice)."""
         frame_dir = tmp_path / "frames"
-        _populate_frames(frame_dir, count=5)
+        populate_frames(frame_dir, 5)
 
         media_file = tmp_path / "No (2024).mkv"
         media_file.write_bytes(b"")
@@ -186,7 +181,7 @@ class TestPublish:
 
     def test_creates_missing_trickplay_dir(self, tmp_path):
         frame_dir = tmp_path / "frames"
-        _populate_frames(frame_dir, count=5)
+        populate_frames(frame_dir, 5)
 
         media_dir = tmp_path / "Movies" / "X"
         media_dir.mkdir(parents=True)
@@ -212,7 +207,7 @@ class TestPublish:
         Prior behaviour wrote in-place: Jellyfin's 3 AM task could adopt
         a mid-write dir and persist ThumbnailCount wrong forever."""
         frame_dir = tmp_path / "frames"
-        _populate_frames(frame_dir, count=15)
+        populate_frames(frame_dir, 15)
 
         media_dir = tmp_path / "M"
         media_dir.mkdir()
@@ -246,7 +241,7 @@ class TestPublish:
     def test_no_partial_visibility_during_swap(self, tmp_path, has_old_set):
         """At every rename Jellyfin may look: it finds no sheet folder, the whole old set or the whole new one."""
         frame_dir = tmp_path / "frames"
-        _populate_frames(frame_dir, count=101)  # two sheets, so half a set is possible
+        populate_frames(frame_dir, 101)  # two sheets, so half a set is possible
         media_file = tmp_path / "A.mkv"
         media_file.write_bytes(b"")
         sheets_dir = tmp_path / "A.trickplay" / "320 - 10x10"
@@ -312,7 +307,7 @@ class TestPublish:
     def test_each_frame_lands_in_its_own_tile_in_order(self, tmp_path):
         """Jellyfin finds a moment by counting tiles left to right, top to bottom, then on to the next sheet."""
         frame_dir = tmp_path / "frames"
-        _populate_frames(frame_dir, count=101)
+        populate_frames(frame_dir, 101)
         colors = {
             0: (200, 30, 30),
             1: (30, 200, 30),
@@ -393,7 +388,7 @@ class TestFolderRenameRefused:
     @staticmethod
     def _publish(tmp_path, media_file) -> None:
         """Publish two sheets (101 frames)."""
-        _populate_frames(tmp_path / "frames", count=101)
+        populate_frames(tmp_path / "frames", 101)
         bundle = _make_bundle(str(media_file), tmp_path / "frames", frame_count=101)
         adapter = JellyfinTrickplayAdapter(width=320)
         adapter.publish(bundle, adapter.compute_output_paths(bundle, None, item_id=None))
@@ -629,7 +624,7 @@ class TestInterruptedWritesSwept:
 
     def test_an_off_media_publish_clears_its_neighbours_in_jellyfins_folder(self, folder, tmp_path, an_hour_later):
         """No media folder clean-up reaches Jellyfin's data folder, so the publish sweeps the one it writes into."""
-        _populate_frames(tmp_path / "frames", count=2)
+        populate_frames(tmp_path / "frames", 2)
         adapter = JellyfinTrickplayAdapter(save_with_media=False, jellyfin_config_folder=str(tmp_path / "jc"))
         bundle = _make_bundle(str(folder / "Foo.mkv"), tmp_path / "frames", frame_count=2)
         sheet0 = adapter.compute_output_paths(bundle, None, item_id=_GUID)[0]
@@ -795,7 +790,7 @@ class TestOffMediaPublish:
         directory is never written to (the whole point — clean media drive,
         works with a read-only media mount)."""
         frame_dir = tmp_path / "frames"
-        _populate_frames(frame_dir, count=12)
+        populate_frames(frame_dir, 12)
 
         media_dir = tmp_path / "Movies" / "Test (2024)"
         media_dir.mkdir(parents=True)
@@ -849,7 +844,7 @@ class TestMultiServerFanout:
         from media_preview_generator.servers.base import ServerConfig, ServerType
 
         frame_dir = tmp_path / "frames"
-        _populate_frames(frame_dir, count=12)
+        populate_frames(frame_dir, 12)
 
         media_dir = tmp_path / "media" / "Foo (2024)"
         media_dir.mkdir(parents=True)
@@ -908,7 +903,7 @@ class TestPublishWriteDenied:
         self, tmp_path, monkeypatch, *, err_no: int, off_media: bool
     ) -> tuple[OSError, list[str]]:
         frame_dir = tmp_path / "frames"
-        _populate_frames(frame_dir, count=3)
+        populate_frames(frame_dir, 3)
         media_dir = tmp_path / "Movies" / "Test (2024)"
         media_dir.mkdir(parents=True)
         media_file = media_dir / "Test (2024).mkv"
