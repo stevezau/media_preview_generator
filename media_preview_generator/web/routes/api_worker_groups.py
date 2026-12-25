@@ -26,6 +26,7 @@ from ...worker_groups import (
     legacy_group_view,
     member_policies,
     next_group_opening,
+    validate_worker_groups,
 )
 from ..auth import setup_or_auth_required
 from ..settings_manager import WorkerGroupsConflict, get_settings_manager
@@ -384,6 +385,11 @@ def save_worker_groups():
     if not isinstance(data, dict) or type(data.get("revision")) is not int or "groups" not in data:
         return jsonify({"error": "Provide groups and the revision you loaded"}), 400
     settings = get_settings_manager()
+    try:
+        # The shape first: the node check below hashes what the members hold.
+        validate_worker_groups(data["groups"], strict_job_types=True)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     refusal = _member_on_non_worker_node(data["groups"], settings.worker_groups)
     if refusal:
         return jsonify({"error": refusal}), 400

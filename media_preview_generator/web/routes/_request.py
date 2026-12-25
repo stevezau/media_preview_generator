@@ -1,4 +1,4 @@
-"""How a route reads what the caller sent: a JSON object as the body, whole numbers in the query."""
+"""How a route reads what the caller sent: a JSON object as the body, text in it, whole numbers in the query."""
 
 from __future__ import annotations
 
@@ -25,6 +25,27 @@ def json_object(*, may_be_empty: bool = False) -> dict:
     if may_be_empty and not request.get_data():
         return {}
     abort(make_response(jsonify({"error": BODY_NOT_AN_OBJECT}), 400))
+
+
+def json_str(data: dict, key: str) -> str:
+    """A text value from a JSON body, without its surrounding space.
+
+    Args:
+        data: The body.
+        key: The key to read.
+
+    Returns:
+        The text, or "" when the key is missing or null.
+
+    Raises:
+        HTTPException: The value isn't text. Flask answers it with a JSON 400.
+    """
+    value = data.get(key)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        abort(make_response(jsonify({"error": f"{key} must be text"}), 400))
+    return value.strip()
 
 
 def int_arg(name: str, default: int) -> int | None:
