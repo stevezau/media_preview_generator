@@ -116,7 +116,8 @@ def _quick_connect_request(
         return None, timed_out_message("Jellyfin", base_url, timeout)
     except requests.exceptions.ConnectionError as exc:
         return None, unreachable_message("Jellyfin", base_url, exc)
-    except requests.RequestException as exc:
+    except (ValueError, requests.RequestException) as exc:
+        # ValueError: an address that can't be parsed gets past requests' own checks as one.
         return None, f"Couldn't contact Jellyfin: {exc}"
 
     status = response.status_code
@@ -238,7 +239,9 @@ def exchange_quick_connect(
         return JellyfinAuthResult(ok=False, message=problem)
 
     access_token = str(data.get("AccessToken") or "")
-    user = data.get("User") or {}
+    user = data.get("User")
+    if not isinstance(user, dict):
+        user = {}
 
     if not access_token:
         return JellyfinAuthResult(ok=False, message="Quick Connect exchange response missing AccessToken")

@@ -100,21 +100,6 @@ class TestPasswordAuthFailures:
         assert response.status_code == 400
         assert response.get_json() == {"ok": False, "message": f"{missing} is required"}
 
-    def test_unexpected_error_returns_500(self, client, auth_headers, monkeypatch, vendor, helper, result_class):
-        def boom(**kw):
-            raise RuntimeError("kaboom")
-
-        monkeypatch.setattr(f"media_preview_generator.web.routes.api_server_auth.{helper}", boom)
-
-        response = client.post(
-            f"/api/servers/auth/{vendor}/password",
-            headers=auth_headers,
-            json={"url": "http://x", "username": "a", "password": "b"},
-        )
-
-        assert response.status_code == 500
-        assert response.get_json() == {"ok": False, "message": "Couldn't sign in: kaboom"}
-
 
 class TestJellyfinQuickConnect:
     def test_initiate_returns_code_and_secret(self, client, auth_headers, monkeypatch):
@@ -281,6 +266,23 @@ class TestSignInFollowsVerifySsl:
         assert response.status_code < 500
         assert seen == [{"base_url": "https://jf.lan:8920", **fields, "verify_ssl": expected}]
         assert seen[0]["verify_ssl"] is expected
+
+
+@pytest.mark.parametrize(("endpoint", "helper", "fields"), [row[:3] for row in _SIGN_IN_ENDPOINTS])
+@pytest.mark.parametrize("sent", ["false", None, 0], ids=["text", "null", "number"])
+def test_a_verify_ssl_that_is_not_a_boolean_is_refused(
+    client, auth_headers, monkeypatch, endpoint, helper, fields, sent
+):
+    called: list[dict] = []
+    monkeypatch.setattr(f"media_preview_generator.web.routes.api_server_auth.{helper}", lambda **kw: called.append(kw))
+
+    response = client.post(
+        endpoint, headers=auth_headers, json={"url": "https://jf.lan:8920", **fields, "verify_ssl": sent}
+    )
+
+    assert response.status_code == 400
+    assert response.get_json() == {"ok": False, "message": "verify_ssl must be true or false"}
+    assert called == []
 
 
 @pytest.mark.parametrize(

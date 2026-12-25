@@ -88,6 +88,9 @@ def server_config_from_dict(data: dict[str, Any]) -> ServerConfig:
     auth = dict(auth_raw) if isinstance(auth_raw, dict) else {}
     try:
         timeout = int(data.get("timeout") or 30)
+        if timeout < 1:
+            # requests refuses a timeout of zero or less, so every request to the server would fail.
+            raise ValueError(timeout)
     except (TypeError, ValueError):
         logger.warning(
             "Media server {!r} has an invalid timeout {!r}; using 30s.", data.get("name"), data.get("timeout")
