@@ -7,25 +7,12 @@
  */
 
 :root {
-    /* Brand */
-    --plex-orange: #e5a00d;
-    --plex-orange-text: #e5a00d;
-    --plex-orange-soft: rgba(229, 160, 13, 0.12);
+    /* The navbar's near-black, in both themes' pinned bar and the login page. */
     --plex-dark: #0f0f1a;
 
-    /* Surface elevation — used for cards/modals/popovers when we need
-       more than Bootstrap's flat default. Two levels are enough; a third
-       starts to feel like skeuomorphism. */
-    --surface-1: rgba(255, 255, 255, 0.04);
+    /* Hover and pressed tint for rows, menu items and fields. --inset and --line below are the other two
+       surface tints: a sunken area and its hairline. */
     --surface-2: rgba(255, 255, 255, 0.06);
-    --surface-border: rgba(255, 255, 255, 0.08);
-
-    /* Radii — match Bootstrap's --bs-border-radius-* but expose them
-       under shorter names so .css elsewhere doesn't have to know about
-       Bootstrap internals. */
-    --radius-sm: 0.375rem;
-    --radius:    0.5rem;
-    --radius-lg: 0.75rem;
 
     /* Shadows — only used for modals + dropdowns; we deliberately avoid
        elevating cards (would feel cluttered on the dense dashboard). */
@@ -38,10 +25,10 @@
     --focus-ring: 0 0 0 0.2rem rgba(229, 160, 13, 0.45);
 
     /* Dashboard redesign tokens. One hue per task type, reused for worker capability icons, job chips and queue
-       rows; state colours come in a solid and a tinted "-soft" pair. --inset and --line alias the surface tokens
-       above so every page shares one source. Amber is reserved for primary action, next schedule and job-ID links. */
-    --inset: var(--surface-1);
-    --line: var(--surface-border);
+       rows; state colours come in a solid and a tinted "-soft" pair. Amber is reserved for primary action, next
+       schedule and job-ID links: --accent for lines and icons, --accent-text for words, --accent-fill for fills. */
+    --inset: rgba(255, 255, 255, 0.04);
+    --line: rgba(255, 255, 255, 0.08);
     --line-strong: rgba(255, 255, 255, 0.14);
     /* One navy family for every raised surface (dropdown, offcanvas, modal, tooltip): lighter than the card, never grey. */
     --panel-2: #242439;
@@ -55,6 +42,7 @@
     --accent-ink: #1a1203;
     /* Button fill only: a touch deeper than the text/icon amber so a large button is not the brightest object on screen. */
     --accent-fill: #d19610;
+    --accent-fill-hover: #c08909;
     --accent-soft: rgba(229, 160, 13, 0.14);
     --ok: #4fbf8f;   --ok-soft: rgba(79, 191, 143, 0.14);
     --bad: #f1858e;  --bad-soft: rgba(241, 133, 142, 0.14);
@@ -104,18 +92,17 @@ html[data-bs-theme="dark"] {
     --bs-tertiary-bg: #242439;
     --bs-tertiary-bg-rgb: 36, 36, 57;
     --bs-border-color: rgba(255, 255, 255, 0.12);
-    --bs-link-color: #e5a00d;
+    --bs-link-color: var(--accent-text);
     --bs-link-color-rgb: 229, 160, 13;
     --bs-link-hover-color: #f0b232;
     --bs-link-hover-color-rgb: 240, 178, 50;
     --field-bg: rgba(0, 0, 0, 0.3);
     --code-bg: rgba(0, 0, 0, 0.3);
-    --code-ink: var(--plex-orange);
+    --code-ink: var(--accent);
     --modal-bg: var(--panel-2);
 }
 
 html[data-bs-theme="light"] {
-    --plex-orange-text: #7a4f00;
     /* ──────────────────────────────────────────────────────────────────
      * Modern-clean light theme — Linear / Stripe / Vercel family.
      *
@@ -153,7 +140,7 @@ html[data-bs-theme="light"] {
     --bs-secondary-color: #526075;  /* 5.2:1 on the page grey, 6.2:1 on a card (slate-500 was 3.8:1) */
     --bs-tertiary-color: #94a3b8;   /* slate-400 — disabled / placeholders */
     --bs-emphasis-color: #1e293b;   /* same as body: #0f172a headings read harder than the text under them */
-    --bs-link-color: #7a4f00;
+    --bs-link-color: var(--accent-text);
     --bs-link-color-rgb: 122, 79, 0;
     --bs-link-hover-color: #5c3b00;
     --bs-link-hover-color-rgb: 92, 59, 0;
@@ -204,9 +191,9 @@ html[data-bs-theme="light"] {
     --modal-bg: var(--bs-secondary-bg);
 
     /* Surface tokens. */
-    --surface-1: rgba(15, 23, 42, 0.03);
     --surface-2: rgba(15, 23, 42, 0.05);
-    --surface-border: #cbd5e1;
+    --inset: rgba(15, 23, 42, 0.03);
+    --line: #cbd5e1;
 
     /* Light-mode shadow tokens. Dark mode declares --shadow-1/-2 on :root
        with rgba(0,0,0,0.22) — appropriate for a near-black canvas but too
@@ -251,7 +238,7 @@ html[data-bs-theme="light"] {
     z-index: 2000;
     transform: translateY(-200%);
     padding: 0.65rem 0.9rem;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: var(--bs-body-bg);
     color: var(--bs-body-color);
     box-shadow: var(--shadow-2);
@@ -264,7 +251,7 @@ html[data-bs-theme="light"] .nav-pills .nav-link.active,
 html[data-bs-theme="light"] .nav-tabs .nav-link.active,
 html[data-bs-theme="light"] .btn-outline-warning,
 html[data-bs-theme="light"] .card-header > .bi {
-    color: var(--plex-orange-text);
+    color: var(--accent-text);
 }
 
 .dashboard-list-scope {
@@ -433,7 +420,7 @@ a:focus-visible {
 /* No `position` here: Bootstrap's .sticky-top already makes the nav positioned (sticky), which anchors the
  * ::after strip. Setting `relative` outranks .sticky-top and the navbar scrolls away with the page. */
 nav.navbar.sticky-top {
-    border-bottom: 1px solid var(--surface-border) !important;
+    border-bottom: 1px solid var(--line) !important;
 }
 html[data-bs-theme="dark"] nav.navbar.sticky-top {
     background-color: rgb(15, 15, 26) !important;
@@ -469,7 +456,7 @@ html[data-bs-theme="light"] nav.navbar.sticky-top::after {
 
 /* Nav link hover: subtle highlight band, no jarring fill change. */
 .navbar .nav-link {
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     padding-left: 0.7rem !important;
     padding-right: 0.7rem !important;
     transition: background-color 0.15s ease, color 0.15s ease;
@@ -481,8 +468,8 @@ html[data-bs-theme="light"] .navbar .nav-link:hover {
     background-color: rgba(0, 0, 0, 0.05);
 }
 .navbar .nav-link.active {
-    color: var(--plex-orange-text) !important;
-    background-color: var(--plex-orange-soft);
+    color: var(--accent-text) !important;
+    background-color: var(--accent-soft);
 }
 @media (min-width: 1200px) {
     .navbar .navbar-nav.me-auto > .nav-item > .nav-link:not(.active) {
@@ -519,7 +506,7 @@ html[data-bs-theme="dark"] .card {
     /* Opaque, for whatever inside the card has to cover what scrolls under it (the Setup wizard's phone footer). */
     --bs-card-bg: #252538;
     background: linear-gradient(180deg, rgba(255,255,255,0.045) 0%, rgba(255,255,255,0.02) 100%);
-    border-radius: var(--radius-lg);
+    border-radius: var(--radius-card);
     box-shadow: none;
     transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
 }
@@ -535,7 +522,7 @@ html[data-bs-theme="light"] .card {
        that body is darker AND the border is a touch heavier the cards
        read as panels with edges, not floating washes. */
     border: 1px solid #cbd5e1;
-    border-radius: var(--radius-lg);
+    border-radius: var(--radius-card);
     box-shadow: none;
     transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
 }
@@ -543,7 +530,7 @@ html[data-bs-theme="light"] .card {
 html[data-bs-theme="dark"] .card-header,
 html[data-bs-theme="light"] .card-header {
     background: transparent;
-    border-bottom: 1px solid var(--surface-border);
+    border-bottom: 1px solid var(--line);
     padding: 0.85rem 1.1rem;
     font-size: 13px;
     font-weight: 600;
@@ -553,7 +540,7 @@ html[data-bs-theme="light"] .card-header {
 }
 
 .card-header .bi {
-    color: var(--plex-orange-text);
+    color: var(--accent-text);
     font-size: 0.95rem;
 }
 
@@ -572,16 +559,16 @@ html[data-bs-theme="light"] .card-header {
  * Buttons are recoloured through Bootstrap's own variables: its :active and
  * :disabled rules read them, and a plain property would leave those blue. */
 .btn-primary {
-    --bs-btn-color: #161616;
+    --bs-btn-color: var(--accent-ink);
     --bs-btn-bg: var(--accent-fill);
     --bs-btn-border-color: var(--accent-fill);
-    --bs-btn-hover-color: #161616;
-    --bs-btn-hover-bg: #c08909;
-    --bs-btn-hover-border-color: #c08909;
-    --bs-btn-active-color: #161616;
-    --bs-btn-active-bg: #c08909;
-    --bs-btn-active-border-color: #c08909;
-    --bs-btn-disabled-color: #161616;
+    --bs-btn-hover-color: var(--accent-ink);
+    --bs-btn-hover-bg: var(--accent-fill-hover);
+    --bs-btn-hover-border-color: var(--accent-fill-hover);
+    --bs-btn-active-color: var(--accent-ink);
+    --bs-btn-active-bg: var(--accent-fill-hover);
+    --bs-btn-active-border-color: var(--accent-fill-hover);
+    --bs-btn-disabled-color: var(--accent-ink);
     --bs-btn-disabled-bg: var(--accent-fill);
     --bs-btn-disabled-border-color: var(--accent-fill);
     --bs-btn-focus-shadow-rgb: 229, 160, 13;
@@ -593,17 +580,17 @@ html[data-bs-theme="light"] .card-header {
  * primary actions everywhere else (e.g., Manual Trigger button on
  * the dashboard, Edit on server cards, Refresh libraries, etc). */
 .btn-outline-primary {
-    --bs-btn-color: var(--plex-orange-text);
-    --bs-btn-border-color: var(--plex-orange);
-    --bs-btn-hover-color: #161616;
-    --bs-btn-hover-bg: var(--plex-orange);
-    --bs-btn-hover-border-color: var(--plex-orange);
-    --bs-btn-active-color: #161616;
-    --bs-btn-active-bg: var(--plex-orange);
-    --bs-btn-active-border-color: var(--plex-orange);
-    --bs-btn-disabled-color: var(--plex-orange-text);
+    --bs-btn-color: var(--accent-text);
+    --bs-btn-border-color: var(--accent);
+    --bs-btn-hover-color: var(--accent-ink);
+    --bs-btn-hover-bg: var(--accent-fill);
+    --bs-btn-hover-border-color: var(--accent-fill);
+    --bs-btn-active-color: var(--accent-ink);
+    --bs-btn-active-bg: var(--accent-fill);
+    --bs-btn-active-border-color: var(--accent-fill);
+    --bs-btn-disabled-color: var(--accent-text);
     --bs-btn-disabled-bg: transparent;
-    --bs-btn-disabled-border-color: var(--plex-orange);
+    --bs-btn-disabled-border-color: var(--accent);
     --bs-btn-focus-shadow-rgb: 229, 160, 13;
 }
 
@@ -613,15 +600,15 @@ html[data-bs-theme="light"] .card-header {
  * muted slate (--bs-primary override) so the data badges stay calm
  * instead of shouting alongside the orange CTAs. */
 html[data-bs-theme="dark"] .bg-primary {
-    background-color: var(--plex-orange) !important;
-    color: #161616 !important;
+    background-color: var(--accent-fill) !important;
+    color: var(--accent-ink) !important;
 }
 
 /* ──────────────────────────────────────────────────────────────────────
  * Tables — borderless rows with subtle hover. The default Bootstrap
  * table-bordered look adds visual noise to the dense Job Queue.
  * ────────────────────────────────────────────────────────────────────── *//* Bootstrap paints every cell with the page colour, a grey band on any card or dialog. */
-.table { --bs-table-border-color: var(--surface-border); --bs-table-bg: transparent; }
+.table { --bs-table-border-color: var(--line); --bs-table-bg: transparent; }
 .table > :not(caption) > * > * { border-bottom-width: 1px; }
 html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-color: transparent; }
 
@@ -632,7 +619,7 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
  * ────────────────────────────────────────────────────────────────────── */
 .form-control,
 .form-select {
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     padding-top: 0.5rem;
     padding-bottom: 0.5rem;
     background-color: var(--field-bg);
@@ -657,10 +644,10 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
     background-color: var(--accent-fill);
 }
 .form-range::-webkit-slider-thumb:active {
-    background-color: #c08909;
+    background-color: var(--accent-fill-hover);
 }
 .form-range::-moz-range-thumb:active {
-    background-color: #c08909;
+    background-color: var(--accent-fill-hover);
 }
 
 /* ──────────────────────────────────────────────────────────────────────
@@ -672,7 +659,7 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
 .nav-pills .nav-link {
     color: var(--bs-body-color);
     background-color: transparent;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     transition: background-color 0.15s ease, color 0.15s ease;
 }
 .nav-pills .nav-link:hover {
@@ -680,15 +667,15 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
 }
 .nav-pills .nav-link.active,
 .nav-pills .show > .nav-link {
-    background-color: var(--plex-orange-soft) !important;
-    color: var(--plex-orange-text) !important;
+    background-color: var(--accent-soft) !important;
+    color: var(--accent-text) !important;
     font-weight: 600;
 }
 
 /* Bootstrap's standard nav-tabs (used in modals) — matched look. */
 .nav-tabs .nav-link.active {
-    color: var(--plex-orange-text);
-    border-bottom-color: var(--plex-orange);
+    color: var(--accent-text);
+    border-bottom-color: var(--accent);
     background-color: transparent;
 }
 .nav-tabs .nav-link {
@@ -705,7 +692,7 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
 .modal-content {
     background-color: var(--modal-bg);
     border: 1px solid var(--line-strong);
-    border-radius: var(--radius-lg);
+    border-radius: var(--radius-card);
     box-shadow: var(--shadow-2);
     overflow: hidden;
 }
@@ -724,7 +711,7 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
 .modal-footer {
     padding: 0.75rem 1.5rem 1rem;
     border-top: 1px solid var(--line);
-    background: var(--surface-1, transparent);
+    background: var(--inset);
 }
 
 /* Form-label inside modals: tracked uppercase makes long forms scan
@@ -760,7 +747,7 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
 }
 .modal-footer .btn-secondary[data-bs-dismiss="modal"]:hover,
 .modal-footer .btn-secondary[data-bs-dismiss="modal"]:focus-visible {
-    background-color: var(--surface-2, rgba(255, 255, 255, 0.06));
+    background-color: var(--surface-2);
     border-color: transparent;
     color: var(--bs-body-color);
 }
@@ -772,7 +759,7 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
 .toast {
     background-color: var(--panel-2);
     border: 1px solid var(--line-strong);
-    border-radius: var(--radius);
+    border-radius: var(--radius-ctl);
     box-shadow: var(--shadow-2);
 }
 
@@ -792,13 +779,13 @@ html[data-bs-theme="light"] .navbar {
 }
 
 .navbar-brand {
-    color: var(--plex-orange) !important;
+    color: var(--accent) !important;
     font-weight: 600;
     font-size: 18px;
 }
 /* Amber on the light navbar is 2.1:1; the brand takes the dark amber text token (6.6:1) there. */
 html[data-bs-theme="light"] .navbar-brand {
-    color: var(--plex-orange-text) !important;
+    color: var(--accent-text) !important;
 }
 
 /* The logo mark in the nav brand: optically centred on the wordmark's x-height. */
@@ -882,7 +869,7 @@ a:focus-visible > .sponsor-cup {
 
 /* Star — gold, as on the docs site. */
 .navbar-star {
-    color: var(--plex-orange);
+    color: var(--accent);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -999,7 +986,7 @@ a:focus-visible > .sponsor-cup {
 }
 .navbar-version:hover,
 .navbar-version:focus-visible {
-    color: var(--plex-orange-text);
+    color: var(--accent-text);
     text-decoration: underline;
 }
 #navVersionText {
@@ -1026,7 +1013,7 @@ a:focus-visible > .sponsor-cup {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--plex-orange);
+    background: var(--accent);
 }
 
 /* Notification bell dropdown in the top-right navbar. */
@@ -1039,7 +1026,7 @@ a:focus-visible > .sponsor-cup {
     max-width: 95vw;
     max-height: 70vh;
     overflow-y: auto;
-    border-radius: var(--radius);
+    border-radius: var(--radius-ctl);
     box-shadow: var(--shadow-2);
     margin-top: 0.4rem;
 }
@@ -1047,7 +1034,7 @@ a:focus-visible > .sponsor-cup {
 /* Polished header — uppercase tracked label, brand-orange "Reset" link
  * so it reads as a real action, not a faded utility. */
 .notification-bell-wrapper .dropdown-menu.notification-dropdown > .d-flex {
-    background: var(--surface-1, rgba(255, 255, 255, 0.04));
+    background: var(--inset);
 }
 .notification-bell-wrapper .dropdown-menu.notification-dropdown strong {
     text-transform: uppercase;
@@ -1057,12 +1044,12 @@ a:focus-visible > .sponsor-cup {
     color: var(--bs-secondary-color);
 }
 .notification-bell-wrapper #notificationResetBtn {
-    color: var(--plex-orange-text) !important;
+    color: var(--accent-text) !important;
     font-weight: 500;
     font-size: 0.8rem;
 }
 .notification-bell-wrapper #notificationResetBtn:hover {
-    color: var(--plex-orange-text) !important;
+    color: var(--accent-text) !important;
     text-decoration: underline !important;
 }
 
@@ -1142,18 +1129,18 @@ html[data-bs-theme="dark"] .table-hover tbody tr:hover {
 
 /* Buttons */
 .btn-warning {
-    --bs-btn-color: #000;
-    --bs-btn-bg: var(--plex-orange);
-    --bs-btn-border-color: var(--plex-orange);
-    --bs-btn-hover-color: #000;
-    --bs-btn-hover-bg: #c98b0b;
-    --bs-btn-hover-border-color: #c98b0b;
-    --bs-btn-active-color: #000;
-    --bs-btn-active-bg: #c98b0b;
-    --bs-btn-active-border-color: #c98b0b;
-    --bs-btn-disabled-color: #000;
-    --bs-btn-disabled-bg: var(--plex-orange);
-    --bs-btn-disabled-border-color: var(--plex-orange);
+    --bs-btn-color: var(--accent-ink);
+    --bs-btn-bg: var(--accent-fill);
+    --bs-btn-border-color: var(--accent-fill);
+    --bs-btn-hover-color: var(--accent-ink);
+    --bs-btn-hover-bg: var(--accent-fill-hover);
+    --bs-btn-hover-border-color: var(--accent-fill-hover);
+    --bs-btn-active-color: var(--accent-ink);
+    --bs-btn-active-bg: var(--accent-fill-hover);
+    --bs-btn-active-border-color: var(--accent-fill-hover);
+    --bs-btn-disabled-color: var(--accent-ink);
+    --bs-btn-disabled-bg: var(--accent-fill);
+    --bs-btn-disabled-border-color: var(--accent-fill);
     --bs-btn-focus-shadow-rgb: 229, 160, 13;
 }
 
@@ -1308,8 +1295,8 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
     }
     .navbar-toggler:hover,
     .navbar-toggler:focus-visible {
-        background-color: var(--surface-2, rgba(255, 255, 255, 0.08));
-        color: var(--plex-orange);
+        background-color: var(--surface-2);
+        color: var(--accent);
     }
 
     /* Bigger touch targets (~44px tall) — Apple HIG minimum. The
@@ -1471,8 +1458,8 @@ html[data-bs-theme="dark"] .dropdown-menu {
  * Dark mode keeps the same pattern (same vars). */
 .dropdown-item.active,
 .dropdown-item:active {
-    background-color: var(--plex-orange-soft) !important;
-    color: var(--plex-orange-text) !important;
+    background-color: var(--accent-soft) !important;
+    color: var(--accent-text) !important;
     font-weight: 600;
 }
 .dropdown-item:hover,
@@ -1581,13 +1568,13 @@ html[data-bs-theme="light"] .system-version-row { border-color: rgba(0, 0, 0, 0.
  * ────────────────────────────────────────────────────────────────────── */
 .qh-window-days .btn-check:checked + .btn,
 .qh-window-days .btn-check:checked + .btn:focus {
-    background-color: var(--plex-orange) !important;
-    border-color: var(--plex-orange) !important;
-    color: #161616 !important;
+    background-color: var(--accent-fill) !important;
+    border-color: var(--accent-fill) !important;
+    color: var(--accent-ink) !important;
     font-weight: 600;
 }
 .qh-window-days .btn-check + .btn { color: var(--bs-body-color); }
-.qh-window-days .btn-check + .btn:hover { background-color: var(--surface-1); }
+.qh-window-days .btn-check + .btn:hover { background-color: var(--inset); }
 
 /* Priority buttons & badges — fixed width so High/Normal/Low don't shift layout */
 .priority-badge {
@@ -1791,7 +1778,7 @@ html[data-bs-theme="light"] #notificationBellBadge {
 }
 .navbar .dropdown-item.active {
     background-color: var(--accent-soft);
-    color: var(--plex-orange-text);
+    color: var(--accent-text);
 }
 
 main {
@@ -1875,7 +1862,7 @@ small, .small, .form-text { font-size: 12px; }
 .btn-outline-info { --bs-btn-color: var(--run); --bs-btn-hover-color: var(--run); --bs-btn-active-color: var(--run); }
 .btn-outline-success { --bs-btn-color: var(--ok); --bs-btn-hover-color: var(--ok); --bs-btn-active-color: var(--ok); }
 html[data-bs-theme="light"] .btn-outline-info { --bs-btn-color: var(--bs-info-text-emphasis); --bs-btn-hover-color: var(--bs-info-text-emphasis); --bs-btn-active-color: var(--bs-info-text-emphasis); }
-html[data-bs-theme="light"] .btn-outline-warning { --bs-btn-hover-color: var(--plex-orange-text); }
+html[data-bs-theme="light"] .btn-outline-warning { --bs-btn-hover-color: var(--accent-text); }
 
 /* Solid status badges become the tinted pill used everywhere else (white on cyan was 1.96:1, on green 3.8:1). */
 html[data-bs-theme="dark"] .badge.bg-info,
@@ -1915,8 +1902,8 @@ html[data-bs-theme="light"] .tooltip-inner { border-color: transparent; }
 }
 
 /* Light theme glare and hairlines */
-html[data-bs-theme="light"] .table { --bs-table-border-color: var(--surface-border); }
-html[data-bs-theme="light"] .card-header { border-bottom-color: var(--surface-border); }
+html[data-bs-theme="light"] .table { --bs-table-border-color: var(--line); }
+html[data-bs-theme="light"] .card-header { border-bottom-color: var(--line); }
 
 /* Dashboard bars draw no stripes, so the stripe keyframe would only burn an infinite animation. The indeterminate
  * worker bar keeps its own slide. */

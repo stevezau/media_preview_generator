@@ -204,7 +204,7 @@ class TestLightTokens:
         _cases(
             "light",
             ["--bs-body-color", "--bs-secondary-color", "--muted", "--faint", "--ok", "--bad", "--run", "--warn"]
-            + ["--accent-text", "--plex-orange-text", "--bs-link-color"],
+            + ["--accent-text", "--bs-link-color"],
             LIGHT_SURFACES,
         ),
     )
@@ -212,7 +212,7 @@ class TestLightTokens:
         assert contrast(light[token], light_surfaces[surface]) >= 4.5, f"{token} on {surface}"
 
     def test_navbar_brand_uses_the_dark_amber_text_token_when_light(self) -> None:
-        assert re.search(r'html\[data-bs-theme="light"\] \.navbar-brand \{\s*color: var\(--plex-orange-text\)', STYLE)
+        assert re.search(r'html\[data-bs-theme="light"\] \.navbar-brand \{\s*color: var\(--accent-text\)', STYLE)
 
     def test_card_edge_is_visible_against_the_light_card(self, light, light_surfaces) -> None:
         assert contrast(light["--bs-border-color"], light_surfaces["card-top"]) >= 1.4
@@ -261,6 +261,22 @@ class TestSharedControls:
         # A theme-scoped rule outranks a page's own rule for the control; themes set tokens only.
         themed = re.findall(rf"html\[data-bs-theme[^\]]*\] {re.escape(selector)}(?![\w-])[^,{{]*[,{{]", STYLE)
         assert themed == []
+
+
+class TestTokenNames:
+    def test_every_token_a_stylesheet_reads_is_declared_somewhere(self) -> None:
+        # A var() naming a token nobody declares paints nothing, with no error.
+        sources = {path: re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S) for path in CSS.rglob("*.css")}
+        sources |= {path: path.read_text() for path in (*WEB.glob("templates/*.html"), *WEB.glob("static/js/*.js"))}
+        declared = {name for text in sources.values() for name in re.findall(r"(--[\w-]+)\s*:", text)}
+        declared |= {name for text in sources.values() for name in re.findall(r"setProperty\(['\"](--[\w-]+)", text)}
+        undeclared = {
+            f"{path.name}: {name}"
+            for path, text in sources.items()
+            for name in re.findall(r"var\((--[\w-]+)\s*\)", text)
+            if name not in declared and not name.startswith("--bs-")
+        }
+        assert not undeclared, sorted(undeclared)
 
 
 class TestOneAccentForControls:
