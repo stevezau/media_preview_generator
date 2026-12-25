@@ -303,7 +303,7 @@ def _no_real_vulkan_check():
     from media_preview_generator.gpu import vulkan_check
     from media_preview_generator.web.routes import api_vulkan
 
-    def no_checks(gpus, nvidia_diag=None):
+    def no_checks(gpus):
         return [None] * len(gpus)
 
     with pytest.MonkeyPatch.context() as session_patch:

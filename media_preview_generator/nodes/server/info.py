@@ -23,7 +23,7 @@ from loguru import logger
 
 from ...gpu import vulkan_check
 from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError, dv5_uses_cuda
-from ...gpu.vulkan_check import clear_vulkan_check_cache, diagnose_nvidia_environment, log_vulkan_warnings
+from ...gpu.vulkan_check import clear_vulkan_check_cache, log_vulkan_warnings
 from . import nodelog
 from .tasks import probe_temp_folder
 
@@ -66,7 +66,7 @@ def _vulkan_checks(gpus: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
     Never raises: the check is a detail on the GPU list, which must still answer.
     """
     try:
-        checks = vulkan_check.get_vulkan_checks(gpus, diagnose_nvidia_environment)
+        checks = vulkan_check.get_vulkan_checks(gpus)
         return [
             {**check.to_dict(), "dv5_uses_cuda": dv5_uses_cuda(gpu.get("type"))} if check else None
             for gpu, check in zip(gpus, checks, strict=True)
@@ -398,7 +398,7 @@ class WorkerInfo:
             if detected_ok:
                 found = self._attach_vulkan(found)
             if changed:
-                log_vulkan_warnings(found, diagnose_nvidia_environment)
+                log_vulkan_warnings(found)
             return [dict(entry) for entry in found]
 
     def _attach_vulkan(self, found: list[dict[str, Any]]) -> list[dict[str, Any]]:
