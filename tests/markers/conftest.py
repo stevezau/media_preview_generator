@@ -12,6 +12,7 @@ from media_preview_generator.markers.publishers.plex_db import LocalPlexDb
 from media_preview_generator.markers.sources.ratelimit import reset_limiters
 from media_preview_generator.markers.store import MarkerStore, get_marker_store, reset_marker_store
 from tests.markers.fakes import EDITOR_DURATION_MS, editor_server
+from tests.sign_in import sign_in
 
 
 @pytest.fixture(autouse=True)
@@ -93,8 +94,7 @@ def app(request):
 @pytest.fixture
 def client(app):
     c = app.test_client()
-    with c.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(c)
     return c
 
 

@@ -8,6 +8,7 @@ import pytest
 
 from media_preview_generator.web.jobs import PRIORITY_HIGH, get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.sign_in import sign_in
 
 SHARED_FLASK_APP = "signed_in"
 
@@ -93,8 +94,7 @@ def client(shared_flask_app, monkeypatch):
     )
     settings.update_nodes([dict(_NODE)])
     client = shared_flask_app.test_client()
-    with client.session_transaction() as session:
-        session["authenticated"] = True
+    sign_in(client)
     return client
 
 

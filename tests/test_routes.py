@@ -21,6 +21,7 @@ from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.conftest import tls_error
+from tests.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -75,8 +76,7 @@ def client(app):
 @pytest.fixture()
 def authed_client(client):
     """Flask test client with an authenticated session."""
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
     return client
 
 
@@ -438,6 +438,81 @@ class TestHealthCheck:
 # ---------------------------------------------------------------------------
 # Token Endpoints
 # ---------------------------------------------------------------------------
+
+
+class TestTokenChangeSignsBrowsersOut:
+    """A session stands for the token it signed in with, so a new token ends it, in every browser."""
+
+    NEW = "replacement-token-123"
+
+    @pytest.fixture
+    def browsers(self, app, monkeypatch):
+        """Two signed-in browsers, with the token in auth.json so that the app can change it."""
+        monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
+        mine, other = app.test_client(), app.test_client()
+        sign_in(mine)
+        sign_in(other)
+        assert other.get("/api/jobs").status_code == 200
+        return mine, other
+
+    @pytest.mark.parametrize(
+        ("path", "body", "stays_signed_in"),
+        [
+            ("/api/token/regenerate", None, False),
+            ("/api/token/set", {"token": NEW, "confirm_token": NEW}, False),
+            ("/api/setup/set-token", {"token": NEW, "confirm_token": NEW}, True),
+        ],
+    )
+    def test_a_change_from_the_app_signs_the_other_browser_out(self, browsers, path, body, stays_signed_in):
+        mine, other = browsers
+        with mine.session_transaction() as sess:
+            sess["csrf_token"] = "the-page-has-this"
+
+        assert mine.post(path, json=body).status_code == 200
+
+        assert other.get("/api/jobs").status_code == 401
+        assert mine.get("/api/jobs").status_code == (200 if stays_signed_in else 401)
+        if stays_signed_in:
+            # The setup wizard's next request carries the CSRF token its page already has.
+            with mine.session_transaction() as sess:
+                assert sess["csrf_token"] == "the-page-has-this"
+
+    @pytest.mark.parametrize("how", ["auth.json", "WEB_AUTH_TOKEN"])
+    def test_a_change_from_outside_the_app_signs_every_browser_out(self, browsers, monkeypatch, how):
+        from media_preview_generator.web import auth
+
+        if how == "auth.json":
+            auth.save_auth_config({"token": self.NEW})
+        else:
+            monkeypatch.setenv("WEB_AUTH_TOKEN", self.NEW)
+
+        assert [browser.get("/api/jobs").status_code for browser in browsers] == [401, 401]
+
+    def test_setting_the_token_in_setup_does_not_sign_a_stranger_in(self, app, monkeypatch):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
+        get_settings_manager().set("setup_complete", False)
+        stranger = app.test_client()
+
+        answer = stranger.post("/api/setup/set-token", json={"token": self.NEW, "confirm_token": self.NEW})
+
+        assert answer.status_code == 200
+        with stranger.session_transaction() as sess:
+            assert not sess.get("authenticated")
+            assert "token_proof" not in sess
+
+    def test_the_cookie_does_not_carry_the_token_or_a_plain_hash_of_it(self, browsers):
+        import hashlib
+
+        from media_preview_generator.web.auth import get_auth_token
+
+        token = get_auth_token()
+        with browsers[0].session_transaction() as sess:
+            stored = " ".join(str(value) for value in sess.values())
+
+        assert token not in stored
+        assert hashlib.sha256(token.encode()).hexdigest() not in stored
 
 
 class TestTokenEndpoints:
@@ -3812,8 +3887,7 @@ class TestPageRoutesAdditional:
             flask_app = create_app(config_dir=config_dir)
             flask_app.config["TESTING"] = True
             test_client = flask_app.test_client()
-            with test_client.session_transaction() as sess:
-                sess["authenticated"] = True
+            sign_in(test_client)
 
             resp = test_client.get("/", follow_redirects=False)
             # Setup not complete + authed -> index should 302 to /setup. A

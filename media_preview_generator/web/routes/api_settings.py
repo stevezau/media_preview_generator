@@ -1433,7 +1433,7 @@ def skip_setup():
 @setup_or_auth_required
 def set_setup_token():
     """Set a custom authentication token during setup."""
-    from ..auth import set_auth_token
+    from ..auth import keeping_session_signed_in, set_auth_token
 
     data = json_object()
     new_token = data.get("token", "")
@@ -1444,7 +1444,8 @@ def set_setup_token():
     if new_token != confirm_token:
         return jsonify({"success": False, "error": "Access tokens do not match."}), 400
 
-    result = set_auth_token(new_token)
+    with keeping_session_signed_in():
+        result = set_auth_token(new_token)
 
     if not result["success"]:
         return jsonify(result), 400
@@ -2093,7 +2094,9 @@ def restore_full_backup():
             staged = extract_full_backup(upload.stream, staging)
         except BackupRejected as exc:
             return jsonify({"success": False, "error": str(exc)}), 400
-        return _restore_staged(staged, config_dir, settings)
+        # The backup's auth.json can hold another token: whoever restored it stays signed in.
+        with auth.keeping_session_signed_in():
+            return _restore_staged(staged, config_dir, settings)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 

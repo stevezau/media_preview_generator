@@ -410,6 +410,15 @@ class TestToken:
             client.get("/api/settings/backups", headers={"Authorization": f"Bearer {TOKEN_BACKUP}"}).status_code == 401
         )
 
+    def test_restoring_another_token_signs_out_every_browser_but_the_restorer(self, post, client, app):
+        other = app.test_client()
+        sign_in(other)
+
+        assert _restore(post, _backup_entries()).status_code == 200
+
+        assert client.get("/api/settings/backups").status_code == 200
+        assert other.get("/api/settings/backups").status_code == 401
+
     def test_token_from_env_is_false_without_env(self, post):
         assert _restore(post, _backup_entries()).get_json()["token_from_env"] is False
 

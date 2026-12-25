@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.sign_in import sign_in
+
 API_TOKEN = "csrf-test-token-123"
 WEBHOOK_SECRET = "csrf-webhook-secret-456"
 REFUSED = "security token"
@@ -66,8 +68,7 @@ def app(shared_flask_app):
 @pytest.fixture
 def signed_in(app):
     client = app.test_client()
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
     return client
 
 
@@ -107,8 +108,7 @@ class TestSignedInBrowserSession:
 
     def test_token_from_another_session_is_refused(self, app, signed_in):
         other = app.test_client()
-        with other.session_transaction() as sess:
-            sess["authenticated"] = True
+        sign_in(other)
 
         resp = signed_in.post("/api/processing/pause", headers={"X-CSRFToken": _page_token(other)})
 
@@ -419,8 +419,7 @@ class TestExternalAuth:
         monkeypatch.setenv("AUTH_PROXY_LOGOUT_URL", "https://auth.example.com/logout")
         client = external_app.test_client()
 
-        with client.session_transaction() as sess:
-            sess["authenticated"] = True
+        sign_in(client)
 
         resp = client.post("/logout", data={"csrf_token": _page_token(client)})
 

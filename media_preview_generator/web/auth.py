@@ -3,14 +3,17 @@
 The access token comes from WEB_AUTH_TOKEN, or from auth.json in the config folder, which the app makes on first start.
 """
 
+import hmac
 import json
 import os
 import secrets
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import wraps
 from typing import Any, NamedTuple
 
-from flask import jsonify, redirect, request, session, url_for
+from flask import current_app, jsonify, redirect, request, session, url_for
 from loguru import logger
 
 from ..utils import atomic_json_save, backup_file
@@ -24,6 +27,9 @@ AUTH_METHOD_INTERNAL = "internal"
 AUTH_METHOD_EXTERNAL = "external"
 AUTH_METHOD_PROXY = "proxy"
 _AUTH_METHODS = (AUTH_METHOD_INTERNAL, AUTH_METHOD_PROXY, AUTH_METHOD_EXTERNAL)
+
+# Where a signed-in session keeps the proof of the access token it signed in with.
+_TOKEN_PROOF_KEY = "token_proof"
 
 # The shortest access token the app saves. WEB_AUTH_TOKEN may be shorter; the start-up log then warns about it.
 MIN_TOKEN_LENGTH = 8
@@ -470,7 +476,28 @@ def is_authenticated() -> bool:
         return True
     if proxy_user():
         return True
-    return session.get("authenticated", False)
+    return _session_signed_in()
+
+
+def _token_proof() -> str | None:
+    """Stand for the access token in a session cookie, or None when there is no token.
+
+    Keyed with the app's secret key: the cookie is signed but readable, and a short token could be guessed from a
+    plain hash.
+    """
+    token = get_auth_token()
+    if token is None:
+        return None
+    key = current_app.secret_key
+    assert key, "create_app sets the secret key"
+    return hmac.new(
+        key.encode() if isinstance(key, str) else key, token.encode(errors="surrogatepass"), "sha256"
+    ).hexdigest()
+
+
+def _session_signed_in() -> bool:
+    """True when this browser signed in with the access token that is in use now."""
+    return bool(session.get("authenticated")) and tokens_match(session.get(_TOKEN_PROOF_KEY), _token_proof())
 
 
 def start_signed_in_session() -> None:
@@ -482,7 +509,21 @@ def start_signed_in_session() -> None:
     """
     session.clear()
     session["authenticated"] = True
+    session[_TOKEN_PROOF_KEY] = _token_proof()
     session.permanent = True
+
+
+@contextmanager
+def keeping_session_signed_in() -> Iterator[None]:
+    """Keep this browser signed in through a change of the access token that it makes itself.
+
+    A browser that wasn't signed in before the change stays signed out. The rest of the session is left as it is, so
+    the page's CSRF token still works for its next request.
+    """
+    signed_in = _session_signed_in()
+    yield
+    if signed_in:
+        session[_TOKEN_PROOF_KEY] = _token_proof()
 
 
 def login_required(f):

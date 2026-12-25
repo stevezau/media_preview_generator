@@ -13,6 +13,7 @@ from media_preview_generator.bif_reader import (
     read_bif_metadata,
     unpack_bif_to_jpegs,
 )
+from tests.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -224,8 +225,7 @@ def client(app):
 
 @pytest.fixture()
 def authed_client(client):
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
     return client
 
 
