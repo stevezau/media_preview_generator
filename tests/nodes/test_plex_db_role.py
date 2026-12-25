@@ -120,13 +120,14 @@ def _served(plex_config: Path, item: int = 7) -> list[tuple]:
 def _keep_request_slots(monkeypatch: pytest.MonkeyPatch) -> list:
     """Records every ``RequestSlots`` a node app builds from here on, so a test can wait for a state of it."""
     built: list = []
+    init = plex_db_role.RequestSlots.__init__
 
-    class Kept(plex_db_role.RequestSlots):
-        def __init__(self) -> None:
-            super().__init__()
-            built.append(self)
+    # The class itself, not the module's name for it: the role's dataclass holds its own reference as a default.
+    def kept(self) -> None:
+        init(self)
+        built.append(self)
 
-    monkeypatch.setattr(plex_db_role, "RequestSlots", Kept)
+    monkeypatch.setattr(plex_db_role.RequestSlots, "__init__", kept)
     return built
 
 
