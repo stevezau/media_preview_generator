@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator import bounded_process
 from media_preview_generator.markers import probe
 from media_preview_generator.processing import generator
 from media_preview_generator.processing.generator import (
@@ -102,7 +103,7 @@ def test_text_that_isnt_utf8_is_still_read(tmp_path):
 
 def test_one_stuck_on_a_stalled_mount_doesnt_hold_the_worker(monkeypatch):
     stuck = StuckProcess()
-    monkeypatch.setattr(probe, "KILL_WAIT_S", 0.01)
+    monkeypatch.setattr(bounded_process, "KILL_WAIT_S", 0.01)
     monkeypatch.setattr(generator.subprocess, "Popen", lambda *args, **kwargs: stuck)
     started = time.monotonic()
 
@@ -114,7 +115,7 @@ def test_one_stuck_on_a_stalled_mount_doesnt_hold_the_worker(monkeypatch):
 
 def test_other_stuck_ones_dont_stop_a_healthy_files_probe(ffmpeg_with_its_own_ffprobe, monkeypatch):
     """Refused, as Intro & Credits' own probes are, a phone's portrait video would get thumbnails on their side."""
-    monkeypatch.setattr(probe, "_stuck", {probe.FFPROBE_REAPER: probe.MAX_STUCK_PROCESSES})
+    monkeypatch.setattr(bounded_process, "_stuck", {probe.FFPROBE_REAPER: probe.MAX_STUCK_PROCESSES})
 
     assert display_turn("/m/v.mkv", ffmpeg_path=ffmpeg_with_its_own_ffprobe()) == "transpose=cclock"
 

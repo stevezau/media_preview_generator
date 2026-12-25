@@ -549,6 +549,16 @@ def get_vulkan_checks(
     return checks
 
 
+def shown_check(gpu: dict[str, Any], check: VulkanCheck | None) -> dict[str, Any] | None:
+    """A GPU's check as the web pages read it, here and from a node: ``to_dict()`` plus ``dv5_uses_cuda``, whether
+    this FFmpeg tone-maps Profile 5 on that GPU without Vulkan. None where there is no check."""
+    from .ffmpeg_capabilities import dv5_uses_cuda
+
+    if not check:
+        return None
+    return {**check.to_dict(), "dv5_uses_cuda": dv5_uses_cuda(gpu.get("type"))}
+
+
 def startup_warning(gpu: dict[str, Any], check: VulkanCheck) -> str:
     """The one-line startup WARNING for a GPU that can't use Vulkan."""
     from .ffmpeg_capabilities import dv5_uses_cuda

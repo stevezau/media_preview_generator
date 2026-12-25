@@ -47,14 +47,13 @@ from typing import Any, NamedTuple, Protocol
 
 from loguru import logger
 
-from .. import utils
+from .. import bounded_process, utils
 from ..config import Config
 from ..display_rotation import display_matrix, rotation_filter
 from ..markers.probe import (
     FFPROBE_REAPER,
     ProbeError,
     ffprobe_path_for,
-    kill_and_collect,
     last_video_time_s,
 )
 from ..media_length import is_cut_short
@@ -216,17 +215,15 @@ FFMPEG_SIGNALLED_EXIT = 255
 # tells the two apart (``_was_interrupted``).
 FFMPEG_IO_ERROR_EXIT = 251
 # The errors a thumbnail write fails with when the folder is the problem: full, over its quota, read-only, or not
-# writable by the user this runs as (PUID/PGID). FFmpeg exits with AVERROR(errno), which the OS reports in 8 bits
-# (Linux, macOS) or 32 (Windows): ENOSPC 228, EROFS 226. Only a write fails with those two (the video is only read), so
+# writable by the user this runs as (PUID/PGID). FFmpeg exits with AVERROR(errno), which the OS reports in 8 bits:
+# ENOSPC 228, EROFS 226. Only a write fails with those two (the video is only read), so
 # their exit codes are the working folder's, never the file's. EDQUOT's 134 is also a wrapper shell's SIGABRT, so only
 # its text in the stderr counts. A video this user may not read exits EACCES's 243 too, so a permission error is the
 # folder's only on a line about the output, or when the folder itself refuses a new file.
 FOLDER_WRITE_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES, errno.EPERM})
 # The ones that say this user may not write there, rather than that the folder can't take a write.
 FOLDER_PERMISSION_ERRNOS = frozenset({errno.EACCES, errno.EPERM})
-_FOLDER_WRITE_EXITS = {
-    exit_code: code for code in (errno.ENOSPC, errno.EROFS) for exit_code in (256 - code, 2**32 - code)
-}
+_FOLDER_WRITE_EXITS = {256 - code: code for code in (errno.ENOSPC, errno.EROFS)}
 # Their text as FFmpeg prints it (glibc's words; macOS spells EDQUOT's "Disc"). Not os.strerror: Windows has no EDQUOT,
 # and its stand-in's text there is "Unknown error", which any failed run may print.
 _FOLDER_WRITE_TEXT = {
@@ -305,7 +302,7 @@ _INPUT_VIDEO_STREAM_RE = re.compile(r"^\s*Stream #0:\S+ Video: (\w+)(?:[^,]*, (\
 # 4:2:2 and VP9 4:4:4 on the UHD 770) the GPU scaler takes its frames, so frames of such a video refused by that scaler
 # were decoded in software.
 _NOT_4_2_0_PIXEL_FORMAT_RE = re.compile(r"yuvj?a?4(?:22|44|40)p|gbra?p|gray")
-# The codecs FFmpeg has a GPU decoder for, by ``-hwaccel``: libavcodec's *_nvdec, *_vaapi, *_d3d11va and *_videotoolbox
+# The codecs FFmpeg has a GPU decoder for, by ``-hwaccel``: libavcodec's *_nvdec, *_vaapi and *_videotoolbox
 # hwaccels (jellyfin-ffmpeg 8.1.3 has the same NVDEC and VAAPI ones). It decodes any other codec in software without a
 # word at -loglevel info: ProRes on CUDA and VAAPI, H.263 and VVC on CUDA, MPEG-1 on VAAPI, DivX 3 and WMV 7/8 on all.
 _GPU_DECODABLE_CODECS = {
@@ -315,10 +312,9 @@ _GPU_DECODABLE_CODECS = {
     "vaapi": frozenset(
         {"av1", "h263", "h264", "hevc", "mjpeg", "mpeg2video", "mpeg4", "vc1", "vp8", "vp9", "vvc", "wmv3"}
     ),
-    "d3d11va": frozenset({"av1", "h264", "hevc", "mpeg2video", "vc1", "vp9", "wmv3"}),
     "videotoolbox": frozenset({"av1", "h263", "h264", "hevc", "mpeg1video", "mpeg2video", "mpeg4", "prores", "vp9"}),
 }
-# H.264 profiles FFmpeg offers no VAAPI or D3D11VA decoder for. NVDEC tries them and says it lacks the capabilities.
+# H.264 profiles FFmpeg offers no VAAPI decoder for. NVDEC tries them and says it lacks the capabilities.
 _H264_SOFTWARE_ONLY_CHROMA = ("4:2:2", "4:4:4")
 NO_DECODER_SUMMARY = "This file's video can't be decoded by any device (unknown or protected codec)"
 # How FFmpeg's filter thread ends when a frame carries one kind of side data twice. A 3D MKV whose H.264 also holds a
@@ -1514,7 +1510,7 @@ def _detect_hwaccel_runtime_error(stderr_lines: list[str]) -> bool:
         "cuda error",
         "cuvid decode error",
         "nv12 to nv12 not supported",
-        # QSV / VDPAU / D3D11VA runtime failures
+        # QSV / VDPAU runtime failures
         "hardware accelerator failed",
         "hwaccel initialisation returned error",
         "failed to get hw frames constraints",
@@ -1534,7 +1530,7 @@ def _detect_hwaccel_runtime_error(stderr_lines: list[str]) -> bool:
     if any(pattern in stderr_text for pattern in hwaccel_error_patterns):
         return True
 
-    # Generic AVHWFramesContext failures (VAAPI, CUDA, D3D11VA, QSV). Only a line that also reads as an error counts:
+    # Generic AVHWFramesContext failures (VAAPI, CUDA, QSV). Only a line that also reads as an error counts:
     # at -loglevel debug a working VAAPI run logs "[AVHWFramesContext @ …] Created surface …" for every surface.
     error_words = ("fail", "error", "unable", "cannot", "could not", "unsupported", "invalid")
     return any(
@@ -1623,8 +1619,7 @@ def _ffprobe_output(
 ) -> str | None:
     """What ffprobe prints about a file, or None when it can't say; never held up much past ``timeout_s``.
 
-    ffprobe stuck in a read on a stalled mount can't be killed until that read returns, and ``subprocess.run`` waits
-    for it without a limit. Such a one is left to a reaper thread, so the worker goes on. Unlike the calls in
+    One stuck in a read on a stalled mount is left to a reaper thread (:func:`~media_preview_generator.bounded_process.run_bounded`). Unlike the calls in
     ``markers.probe`` this starts one however many are stuck: their caller can put a file off, but a preview made
     without its answer lies on its side or has the wrong colors.
 
@@ -1639,35 +1634,27 @@ def _ffprobe_output(
         Its standard output, or None when it is missing, failed or timed out.
     """
     # Every caller has an answer for "ffprobe can't say", so no failure to start or read it may fail the file.
-    cant_run = "{}: ffprobe could not run for '{}': {}: {}"
     try:
-        proc = subprocess.Popen(
+        result = bounded_process.run_bounded(
             [ffprobe_path_for(ffmpeg_path), "-v", "error", *args, video_file],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            timeout=timeout_s,
+            reaper_name=FFPROBE_REAPER,
+            what=f"ffprobe reading {os.path.basename(video_file)}",
             text=True,
             encoding="utf-8",
             errors="replace",
         )
-    except Exception as exc:
-        logger.debug(cant_run, what_for, video_file, type(exc).__name__, exc)
-        return None
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
-        kill_and_collect(proc, what=f"ffprobe reading {os.path.basename(video_file)}", reaper_name=FFPROBE_REAPER)
         logger.debug("{}: ffprobe timed out after {}s for '{}'", what_for, timeout_s, video_file)
         return None
     except Exception as exc:
-        proc.kill()
-        logger.debug(cant_run, what_for, video_file, type(exc).__name__, exc)
+        logger.debug("{}: ffprobe could not run for '{}': {}: {}", what_for, video_file, type(exc).__name__, exc)
         return None
-    if proc.returncode != 0:
-        logger.debug(
-            "{}: ffprobe exited {} for '{}': {}", what_for, proc.returncode, video_file, (stderr or "").strip()[:200]
-        )
+    if result.returncode != 0:
+        said = (result.stderr or "").strip()[:200]
+        logger.debug("{}: ffprobe exited {} for '{}': {}", what_for, result.returncode, video_file, said)
         return None
-    return stdout
+    return result.stdout
 
 
 def _probe_video_end_seconds(
@@ -2315,7 +2302,7 @@ def generate_images(
     Args:
         video_file: Path to input video file.
         output_folder: Directory where thumbnail images are written.
-        gpu: GPU type (``NVIDIA``/``AMD``/``INTEL``/``WINDOWS_GPU``/``APPLE``) or ``None``.
+        gpu: GPU type (``NVIDIA``/``AMD``/``INTEL``/``APPLE``) or ``None``.
         gpu_device_path: Device path (e.g. ``/dev/dri/renderD128`` for VAAPI).
         config: Processing config.
         progress_callback: Optional progress callback for UI updates.
@@ -2351,7 +2338,7 @@ def generate_images(
             kind=FALLBACK_CODEC,
         )
     # Only frames kept as CUDA or VAAPI surfaces need turning by the app: FFmpeg turns frames in memory itself (the
-    # CPU's, VideoToolbox's and D3D11VA's), so no other worker pays for the probe. Apple's Dolby Vision Profile 5 run
+    # CPU's and VideoToolbox's), so no other worker pays for the probe. Apple's Dolby Vision Profile 5 run
     # keeps VideoToolbox frames on the GPU and probes the turn itself, below.
     shown_turn = display_turn(video_file, ffmpeg_path=config.ffmpeg_path) if gpu in ("NVIDIA", "INTEL", "AMD") else None
     fps_value = round(1 / config.plex_bif_frame_interval, 6)
@@ -2441,7 +2428,7 @@ def generate_images(
             #  - No forced colorspace (apply_dolbyvision sets it)
             #  - No -skip_frame (RPU has inter-frame dependencies)
             #  - HW decode: NVDEC, VAAPI (Intel, AMD) and VideoToolbox are
-            #    used; QSV/D3D11VA stay on software decode.  See
+            #    used; QSV stays on software decode.  See
             #    the vendor gate below and _run_ffmpeg in ffmpeg_runner.
             #  - libplacebo's Vulkan MUST be hardware: on a software
             #    rasterizer (llvmpipe/lavapipe) it produces a green

@@ -396,7 +396,7 @@ def container_start_s(
         cancel_check: True once the job is cancelled; checked before probing (a stalled mount would otherwise hold the
             worker for the probe's timeout after a cancel).
         timeout_s: Hard limit for the probe, so a stalled mount holds the worker for this long plus
-            ``probe.KILL_WAIT_S`` at most.
+            ``bounded_process.KILL_WAIT_S`` at most.
 
     Raises:
         DecodeCancelledError: Already cancelled (nothing is probed).
@@ -440,7 +440,7 @@ def readable_video_s(
         ffmpeg: The ffmpeg binary (ffprobe is taken from beside it).
         from_s: Where the tail starts, in seconds from the start of the file.
         cancel_check: True once the job is cancelled; checked before probing.
-        timeout_s: Hard limit for each probe (plus ``probe.KILL_WAIT_S``).
+        timeout_s: Hard limit for each probe (plus ``bounded_process.KILL_WAIT_S``).
 
     Returns:
         Seconds from the start of the file to the last video packet; None when that can't be told (ffprobe failed,
@@ -484,7 +484,7 @@ def keyframe_thinning(path: str, ffmpeg: str, *, cancel_check: Callable[[], bool
         path: The media file.
         ffmpeg: The ffmpeg binary (ffprobe is taken from beside it).
         cancel_check: True once the job is cancelled; checked before probing.
-        timeout_s: Hard limit for the probe (plus ``probe.KILL_WAIT_S``).
+        timeout_s: Hard limit for the probe (plus ``bounded_process.KILL_WAIT_S``).
 
     Returns:
         What to drop, with the stream's surface format. Nothing when neither applies, or when ffprobe fails on the

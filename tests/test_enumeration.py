@@ -8,6 +8,7 @@ import sys
 
 import pytest
 
+from media_preview_generator import bounded_process
 from media_preview_generator.gpu import enumeration
 
 
@@ -108,7 +109,7 @@ class TestNvidiaSmiThatFails:
                 raise run
             return run
 
-        monkeypatch.setattr(enumeration.subprocess, "run", smi)
+        monkeypatch.setattr(bounded_process, "run_bounded", smi)
 
         assert enumeration._enumerate_nvidia_gpus_via_smi() == []
         (warning,) = self._warnings(loguru_caplog)
@@ -117,7 +118,7 @@ class TestNvidiaSmiThatFails:
     def test_is_quiet_on_a_host_without_the_nvidia_driver(self, monkeypatch, control_node, loguru_caplog):
         control_node.unlink()
         monkeypatch.setattr(
-            enumeration.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 9, "no devices", "")
+            bounded_process, "run_bounded", lambda *a, **k: subprocess.CompletedProcess([], 9, "no devices", "")
         )
 
         assert enumeration._enumerate_nvidia_gpus_via_smi() == []

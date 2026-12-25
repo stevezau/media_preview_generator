@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from media_preview_generator import upgrade
+from media_preview_generator import bounded_process, upgrade
 from media_preview_generator.gpu import detect
 from media_preview_generator.gpu.detect import detect_all_gpus as real_detect_all_gpus
 from media_preview_generator.gpu.ffmpeg_capabilities import FFmpegNoAnswerError
@@ -57,7 +57,7 @@ def detection(monkeypatch):
     _helpers.clear_gpu_cache()
 
 
-@pytest.mark.parametrize("system", ["Linux", "Windows", "Darwin"])
+@pytest.mark.parametrize("system", ["Linux", "Darwin"])
 @pytest.mark.parametrize(
     "answer",
     [subprocess.TimeoutExpired("ffmpeg", 30), subprocess.CompletedProcess("ffmpeg", 1, "", "no libfoo.so")],
@@ -71,9 +71,8 @@ def test_detection_raises_when_ffmpeg_does_not_list_its_accelerators(monkeypatch
 
     monkeypatch.setattr(detect.platform, "system", lambda: system)
     monkeypatch.setattr(detect, "_log_system_info", lambda: None)
-    monkeypatch.setattr(detect, "is_windows", lambda: system == "Windows")
     monkeypatch.setattr(detect, "is_macos", lambda: system == "Darwin")
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(bounded_process, "run_bounded", run)
     with pytest.raises(FFmpegNoAnswerError):
         real_detect_all_gpus()
 
@@ -86,7 +85,7 @@ def test_one_detection_asks_for_the_accelerators_once(monkeypatch):
             asked.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, "Hardware acceleration methods:\nvaapi\n", "")
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(bounded_process, "run_bounded", run)
     monkeypatch.setattr(detect.platform, "system", lambda: "Linux")
     for times in (1, 2):  # the next detection asks again
         real_detect_all_gpus()

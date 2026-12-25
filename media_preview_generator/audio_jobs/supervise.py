@@ -16,8 +16,9 @@ from typing import IO
 
 from loguru import logger
 
+from ..bounded_process import kill_and_collect, reap_in_background, stuck_processes
 from ..markers.freeze import Freeze
-from ..markers.probe import kill_and_collect, reap_in_background, refuse_if_stalled, stuck_processes
+from ..markers.probe import refuse_if_stalled
 from ..utils import dies_with_caller, niced
 
 MIN_TIMEOUT_S = 600.0
@@ -100,7 +101,12 @@ def run(
     run_args, preexec = dies_with_caller(niced(args, nice_level))
     try:
         proc = subprocess.Popen(
-            run_args, stdout=stdout, stderr=subprocess.PIPE, start_new_session=True, preexec_fn=preexec
+            run_args,
+            stdin=subprocess.DEVNULL,  # FFmpeg reads keys from it, and a stray "q" ends the run early
+            stdout=stdout,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            preexec_fn=preexec,
         )
     except OSError as exc:
         raise analysis.failed(f"{analysis.start_failure} {name}: {exc.strerror or type(exc).__name__}") from exc

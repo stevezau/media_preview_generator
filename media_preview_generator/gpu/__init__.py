@@ -27,7 +27,6 @@ from .detect import (  # noqa: F401
     _check_device_access,
     _detect_linux_gpus,
     _detect_macos_gpus,
-    _detect_windows_gpus,
     _test_acceleration_method,
     _test_hwaccel_functionality,
     detect_all_gpus,

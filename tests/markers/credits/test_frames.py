@@ -174,7 +174,6 @@ class TestCommand:
             (None, None, None, [], False),
             ("INTEL", None, "nv12", [], False),
             ("APPLE", "videotoolbox", "nv12", ["-hwaccel", "videotoolbox"], True),
-            ("WINDOWS_GPU", "d3d11va", "nv12", ["-hwaccel", "d3d11va"], True),
             # Only CUDA and the VAAPI GPUs keep their surfaces for the graph to download: other VAAPI nodes decode on
             # the GPU and ffmpeg downloads each frame itself (no -hwaccel_output_format).
             ("ARM", RENDER, "nv12", ["-hwaccel", "vaapi", "-hwaccel_device", RENDER], True),
@@ -186,7 +185,7 @@ class TestCommand:
             ("INTEL", RENDER, None, ["-hwaccel", "vaapi", "-hwaccel_device", RENDER], True),
             ("AMD", RENDER, None, ["-hwaccel", "vaapi", "-hwaccel_device", RENDER], True),
         ],
-        ids=["cpu", "cpu-unknown-format", "intel-without-device", "apple", "windows", "arm", "videocore", "unknown",
+        ids=["cpu", "cpu-unknown-format", "intel-without-device", "apple", "arm", "videocore", "unknown",
              "cuda-unknown-format", "intel-unknown-format", "amd-unknown-format"],
     )  # fmt: skip
     def test_software_scaling_cells(self, gpu, device, download_format, hw_args, hw):

@@ -2573,7 +2573,7 @@ class TestDisplayTurn:
 
 class TestRotatedVideo:
     """FFmpeg turns and mirrors a stream's frames as its display matrix says only when they are in memory: the CPU's,
-    and those of a GPU whose frames FFmpeg downloads (VideoToolbox, D3D11VA). Frames that stay on the GPU (CUDA, VAAPI)
+    and those of a GPU whose frames FFmpeg downloads (VideoToolbox). Frames that stay on the GPU (CUDA, VAAPI)
     are turned after their download and sized by the CPU's scale, so a portrait 16:9 video's thumbnails are 135x240
     there too."""
 
@@ -2624,8 +2624,8 @@ class TestRotatedVideo:
     @pytest.mark.parametrize(("matrix", "turn", "box"), _TWO_TURNS)
     @pytest.mark.parametrize(
         ("gpu", "device"),
-        [(None, None), ("APPLE", None), ("WINDOWS_GPU", None)],
-        ids=["cpu", "videotoolbox", "d3d11va"],
+        [(None, None), ("APPLE", None)],
+        ids=["cpu", "videotoolbox"],
     )
     def test_frames_in_memory_are_left_to_ffmpegs_own_turn(self, temp_dir, mock_config, gpu, device, matrix, turn, box):
         args = self._command(mock_config, temp_dir, gpu, device, matrix)
@@ -2634,7 +2634,7 @@ class TestRotatedVideo:
         assert "-hwaccel_output_format" not in args
         assert vf.endswith(f",{CPU_SCALE}") and turn not in vf, vf
 
-    @pytest.mark.parametrize("gpu", [None, "APPLE", "WINDOWS_GPU"], ids=["cpu", "videotoolbox", "d3d11va"])
+    @pytest.mark.parametrize("gpu", [None, "APPLE"], ids=["cpu", "videotoolbox"])
     def test_a_worker_whose_frames_are_in_memory_doesnt_probe_the_turn(self, temp_dir, mock_config, gpu):
         probes: list[list[str]] = []
         self._command(mock_config, temp_dir, gpu, None, _matrix(0, -ONE, ONE, 0), probes=probes)

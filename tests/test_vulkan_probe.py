@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 from loguru import logger
 
+from media_preview_generator import bounded_process
 from media_preview_generator.gpu import vulkan_check as vc
 from media_preview_generator.gpu import vulkan_probe as vp
 from media_preview_generator.gpu.vulkan_check import get_vulkan_checks as real_get_vulkan_checks
@@ -46,7 +47,7 @@ class FakeFFmpeg:
 @pytest.fixture
 def ffmpeg(monkeypatch):
     fake = FakeFFmpeg()
-    monkeypatch.setattr(subprocess, "run", fake)
+    monkeypatch.setattr(bounded_process, "run_bounded", fake)
     for finder in (
         "_find_nvidia_icd_json",
         "_find_nvidia_egl_vendor_json",
@@ -356,7 +357,9 @@ class TestOneOutcomePerProbe:
 
 def test_a_byte_that_isnt_utf8_in_the_loader_trace_keeps_the_answer(monkeypatch):
     script = "import sys; sys.stderr.buffer.write(b'\\xff loader\\n[Vulkan @ 0x1] Device 0 selected: AMD Radeon\\n')"
-    real_run = subprocess.run
-    monkeypatch.setattr(vp.subprocess, "run", lambda cmd, **kwargs: real_run([sys.executable, "-c", script], **kwargs))
+    real_run = bounded_process.run_bounded
+    monkeypatch.setattr(
+        bounded_process, "run_bounded", lambda cmd, **kwargs: real_run([sys.executable, "-c", script], **kwargs)
+    )
 
     assert vp._run_vulkan_probe()[0] == "AMD Radeon"

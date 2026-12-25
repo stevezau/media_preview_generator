@@ -16,6 +16,8 @@ from contextlib import contextmanager
 
 from loguru import logger
 
+from .. import bounded_process
+
 # Minimum required FFmpeg version.  Everything below this is likely to
 # be missing hwaccel features we rely on (libplacebo apply_dolbyvision,
 # the tonemap_opencl Jellyfin patch, etc.).
@@ -54,9 +56,8 @@ def _get_ffmpeg_version() -> tuple[int, int, int] | None:
         missing ffmpeg, etc.).
     """
     try:
-        result = subprocess.run(
+        result = bounded_process.run_bounded(
             [ffmpeg_binary(), "-version"],
-            capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -155,9 +156,8 @@ def _get_ffmpeg_hwaccels() -> list[str]:
 
 def _ask_ffmpeg_hwaccels() -> list[str]:
     try:
-        result = subprocess.run(
+        result = bounded_process.run_bounded(
             [ffmpeg_binary(), "-hwaccels"],
-            capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -251,9 +251,8 @@ def _probe_dovi_filter(filter_name: str, tone_mapper: str, until_answered: str) 
     """
     cant_check = f"Couldn't check whether FFmpeg has {tone_mapper} tone mapping for Dolby Vision"
     try:
-        result = subprocess.run(
+        result = bounded_process.run_bounded(
             [ffmpeg_binary(), "-hide_banner", "-h", f"filter={filter_name}"],
-            capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",

@@ -198,7 +198,7 @@ class TestVerdict:
         assert decode.calls == []
         assert not [m for m in loguru_caplog.messages if m.startswith("Credits decoding")]
 
-    @pytest.mark.parametrize("gpu", ["APPLE", "WINDOWS_GPU"])
+    @pytest.mark.parametrize("gpu", ["APPLE"])
     @pytest.mark.parametrize("matches", [True, False])
     def test_a_gpu_whose_frames_ffmpeg_downloads_itself_is_checked_too(self, gpu, matches):
         # Their frames never stay surfaces (frames._SURFACE_VENDORS), but they are still decoded on the GPU.

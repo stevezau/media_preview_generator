@@ -22,7 +22,6 @@ RENDER = "/dev/dri/renderD128"
         ("INTEL", None, True, HwDecode((), False)),
         ("INTEL", "cuda:0", True, HwDecode((), False)),
         ("AMD", "/dev/video0", True, HwDecode((), False)),
-        ("WINDOWS_GPU", RENDER, True, HwDecode(("-hwaccel", "d3d11va"), True)),
         ("APPLE", None, False, HwDecode(("-hwaccel", "videotoolbox"), True)),
         ("OTHER", RENDER, False, HwDecode(("-hwaccel", "vaapi", "-hwaccel_device", RENDER), True)),
     ],

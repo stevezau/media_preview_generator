@@ -269,9 +269,7 @@ class TestRouting:
         assert started["DRI_PRIME"] == "pci-0000_00_02_0"
         assert started["MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE"] == "1"
 
-    @pytest.mark.parametrize(
-        ("gpu", "path"), [("APPLE", "videotoolbox"), ("WINDOWS_GPU", "d3d11va"), ("ARM", "/dev/dri/renderD128")]
-    )
+    @pytest.mark.parametrize(("gpu", "path"), [("APPLE", "videotoolbox"), ("ARM", "/dev/dri/renderD128")])
     def test_gpus_without_a_webgpu_path_use_the_cpu(self, envs, gpu, path):
         env = envs()
         assert env.pool.detect_boxes(PLANES, gpu=gpu, gpu_device_path=path) == ANSWER

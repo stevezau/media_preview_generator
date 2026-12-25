@@ -49,7 +49,6 @@ DEVICES = (
     ("INTEL", "/dev/dri/renderD128"),
     ("INTEL", None),
     ("AMD", "/dev/dri/renderD129"),
-    ("WINDOWS_GPU", None),
     ("APPLE", None),
     ("OTHER", "/dev/dri/renderD130"),
 )

@@ -196,11 +196,6 @@ def available_cores(cgroup_root: str = "/sys/fs/cgroup") -> int:
     return max(1, cores if limit is None else min(cores, limit))
 
 
-def is_windows() -> bool:
-    """Check if running on Windows operating system."""
-    return os.name == "nt"
-
-
 def is_macos() -> bool:
     """Check if running on macOS operating system."""
     import platform

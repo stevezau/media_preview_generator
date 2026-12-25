@@ -149,7 +149,7 @@ class TestProbeLogs:
 
         with (
             patch("media_preview_generator.gpu.vulkan_probe._is_hwaccel_available", return_value=True),
-            patch("media_preview_generator.gpu.vulkan_probe.subprocess.run", side_effect=error),
+            patch("media_preview_generator.bounded_process.run_bounded", side_effect=error),
         ):
             get_vulkan_device_info()
 
@@ -175,6 +175,14 @@ class TestProbeLogs:
 
         _assert_describes_wrong_colours(hit)
         assert "NVIDIA_DRIVER_CAPABILITIES=all" in hit
+
+    def test_on_a_node_the_help_names_the_console_output_of_docker_and_a_mac(
+        self, monkeypatch: pytest.MonkeyPatch, loguru_caplog
+    ) -> None:
+        monkeypatch.setenv("MODE", "node")
+        hit = _first_probe_line(loguru_caplog, SOFTWARE_DEVICE, logging.WARNING)
+
+        assert "console output taken at LOG_LEVEL=DEBUG (docker logs, or the node's log files on a Mac)" in hit
 
     @pytest.mark.parametrize(
         ("device", "level"),
@@ -320,7 +328,7 @@ def _all_strategies_failed_line(caplog: pytest.LogCaptureFixture) -> str:
     no_device = MagicMock(returncode=0, stderr="[Vulkan Loader] No ICDs found\n")
     with (
         patch("media_preview_generator.gpu.vulkan_probe._is_hwaccel_available", return_value=True),
-        patch("media_preview_generator.gpu.vulkan_probe.subprocess.run", return_value=no_device),
+        patch("media_preview_generator.bounded_process.run_bounded", return_value=no_device),
         patch("media_preview_generator.gpu.vulkan_probe._find_nvidia_icd_json", return_value=None),
         patch("media_preview_generator.gpu.vulkan_probe._find_nvidia_egl_vendor_json", return_value=None),
         patch("media_preview_generator.gpu.vulkan_probe._find_libegl_nvidia", return_value=None),

@@ -25,6 +25,7 @@ from media_preview_generator.web.notifications import (
     build_active_notifications,
     reset_session,
 )
+from tests.bell import silence_bell_sources
 
 
 @pytest.fixture(autouse=True)
@@ -54,18 +55,14 @@ def _suppress_pending_migration_notice(client):
 
 
 @pytest.fixture(autouse=True)
-def _mock_healthy_timezone():
-    """Force the timezone probe to report healthy.
-
-    CI runs with ``TZ`` unset and system timezone UTC, which otherwise
-    makes ``_build_timezone_misconfigured_notification`` fire in every
-    test and breaks assertions that only account for the Vulkan source.
-    """
-    with patch(
-        "media_preview_generator.web.routes.api_system._get_timezone_info",
-        return_value={"timezone": "America/New_York", "tz_env_set": True},
-    ):
-        yield
+def _only_the_cards_under_test(monkeypatch):
+    """The other cards read the machine the tests run on (its timezone, GPUs, saved state)."""
+    silence_bell_sources(
+        monkeypatch,
+        "_build_vulkan_software_fallback_notification",
+        "_build_deprecated_image_notification",
+        "_build_schema_migration_notification",
+    )
 
 
 SHARED_FLASK_APP = True

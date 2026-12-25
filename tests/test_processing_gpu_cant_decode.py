@@ -85,7 +85,6 @@ GPU_DECODE = [
 # The runner's trigger depends only on whether decode runs on the GPU, so it covers every vendor that does.
 RUNNER_GPU_DECODE = [
     *GPU_DECODE,
-    pytest.param("WINDOWS_GPU", None, "d3d11va", id="WINDOWS_GPU"),
     pytest.param("APPLE", None, "videotoolbox", id="APPLE"),
 ]
 
@@ -770,7 +769,7 @@ class TestAGpuWithoutTheDecoderIsAQuietHandOff:
 
 class TestEachGpuDecoderHasItsOwnCodecs:
     """Whether FFmpeg decoded the video in software is judged by the decoder the run asked for: libavcodec's
-    ``*_nvdec``, ``*_vaapi``, ``*_d3d11va`` and ``*_videotoolbox`` hwaccels differ, so a codec one decodes on the GPU
+    ``*_nvdec``, ``*_vaapi`` and ``*_videotoolbox`` hwaccels differ, so a codec one decodes on the GPU
     is decoded in software by another. Each pair below flips with the decoder, so one set shared by every decoder
     fails one side of it."""
 
@@ -784,7 +783,6 @@ class TestEachGpuDecoderHasItsOwnCodecs:
             pytest.param("vvc", "cuda", True, id="vvc-nvdec"),
             pytest.param("vvc", "vaapi", False, id="vvc-vaapi"),
             pytest.param("mpeg4 (Simple Profile) (FMP4 / 0x34504D46)", "cuda", False, id="mpeg4-nvdec"),
-            pytest.param("mpeg4 (Simple Profile) (FMP4 / 0x34504D46)", "d3d11va", True, id="mpeg4-d3d11va"),
             pytest.param("prores (HQ) (apch / 0x68637061)", "cuda", True, id="prores-nvdec"),
             pytest.param("prores (HQ) (apch / 0x68637061)", "videotoolbox", False, id="prores-videotoolbox"),
             pytest.param("hevc (Main 10)", "cuda", False, id="hevc-nvdec"),

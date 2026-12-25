@@ -175,7 +175,7 @@ class TestWorkerPci:
         assert devices.worker_pci_bus_id("AMD", "/dev/dri/renderD129") == address
         assert devices.worker_pci_bus_id("INTEL", "/dev/dri/renderD128") is None  # no such node in the fake tree
 
-    @pytest.mark.parametrize(("gpu", "path"), [(None, None), ("APPLE", "videotoolbox"), ("WINDOWS_GPU", "d3d11va")])
+    @pytest.mark.parametrize(("gpu", "path"), [(None, None), ("APPLE", "videotoolbox")])
     def test_others_have_none(self, gpu, path):
         assert devices.worker_pci_bus_id(gpu, path) is None
 

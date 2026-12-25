@@ -8,6 +8,7 @@ import subprocess
 import pytest
 from loguru import logger
 
+from media_preview_generator import bounded_process
 from media_preview_generator.gpu import detect
 
 
@@ -25,7 +26,7 @@ class TestATracebackIsLogged:
         def missing_ffmpeg(cmd, **_):
             raise FileNotFoundError(cmd[0])
 
-        monkeypatch.setattr(detect.subprocess, "run", missing_ffmpeg)
+        monkeypatch.setattr(bounded_process, "run_bounded", missing_ffmpeg)
 
         assert detect._test_hwaccel_functionality("videotoolbox") is False
 
@@ -58,7 +59,7 @@ def test_a_hang_names_the_card_that_was_tested(monkeypatch, records):
     def hang(cmd, timeout, **_):
         raise subprocess.TimeoutExpired(cmd, timeout)
 
-    monkeypatch.setattr(detect.subprocess, "run", hang)
+    monkeypatch.setattr(bounded_process, "run_bounded", hang)
 
     assert detect._test_hwaccel_functionality("cuda", cuda_device_index="1") is False
 
@@ -71,7 +72,7 @@ def test_a_hang_names_the_card_that_was_tested(monkeypatch, records):
 )
 def test_a_failed_test_logs_ffmpegs_own_last_lines_as_warnings(monkeypatch, records, hwaccel, kwargs, device):
     stderr = "".join(f"line {i}\n" for i in range(20)).encode() + b"Cannot load libnvcuvid.so.1\n"
-    monkeypatch.setattr(detect.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 1, b"", stderr))
+    monkeypatch.setattr(bounded_process, "run_bounded", lambda *a, **k: subprocess.CompletedProcess([], 1, b"", stderr))
 
     assert detect._test_hwaccel_functionality(hwaccel, **kwargs) is False
 

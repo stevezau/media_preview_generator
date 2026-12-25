@@ -2,31 +2,25 @@
 the main video stream's codec, first packet headers and last readable timestamp, and the bounded kill it shares with the
 fingerprint ffmpeg.
 
-A process stuck in an uninterruptible read on a stalled network mount can't die until that read returns, and it holds
-its pipes until then. Collecting it with a plain ``wait()`` or ``communicate()`` -- what ``subprocess.run`` does after
-its own timeout -- blocks the caller, and whatever worker slot or lock it holds, for as long as the stall lasts. Such a
-process goes to a reaper thread instead, and counts as stuck until the reaper collects it, so callers can stop
-starting more on what is most likely the same stalled mount.
+Every ffprobe is killed with a bounded wait (:mod:`media_preview_generator.bounded_process`), and no new one is
+started while ``MAX_STUCK_PROCESSES`` are still stuck.
 """
 
 from __future__ import annotations
 
-import contextlib
 import json
 import math
 import os
 import shutil
 import subprocess
-import threading
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
 
+from ..bounded_process import kill_and_collect, stuck_processes
 from ..display_rotation import display_matrix, rotation_filter
 
-KILL_WAIT_S = 5.0
 FFPROBE_REAPER = "ffprobe-reaper"
 # ffmpeg's wording when it has no decoder for the audio stream it read (ffmpeg 7+, then older builds).
 NO_DECODER_HINTS = ("no decoder found for", "not found for input stream")
@@ -43,8 +37,6 @@ IMPLAUSIBLE_LENGTH_MS = IMPLAUSIBLE_LENGTH_S * 1000
 _END_READ_BACK_S = 10.0
 # The end read stops this many seconds past where it starts: ffprobe has no bound on both seconds and packets at once.
 _END_READ_SPAN_S = 60.0
-_stuck: dict[str, int] = {}
-_stuck_lock = threading.Lock()
 
 
 class ProbeError(Exception):
@@ -93,17 +85,6 @@ class MediaProbe:
     frame_rate: float | None = None
 
 
-def stuck_processes(reaper_name: str) -> int:
-    """How many killed processes handed to this reaper are still stuck holding their output."""
-    with _stuck_lock:
-        return _stuck.get(reaper_name, 0)
-
-
-def _count_stuck(reaper_name: str, step: int) -> None:
-    with _stuck_lock:
-        _stuck[reaper_name] = _stuck.get(reaper_name, 0) + step
-
-
 def refuse_if_stalled(stuck: int, refusal: str, processes: str, error: type[Exception]) -> None:
     """Refuse to start another process while too many earlier ones are still stuck.
 
@@ -118,67 +99,6 @@ def refuse_if_stalled(stuck: int, refusal: str, processes: str, error: type[Exce
     """
     if stuck >= MAX_STUCK_PROCESSES:
         raise error(f"{refusal}: {stuck} earlier {processes} are still stuck reading their files")
-
-
-def kill_and_collect(
-    proc: subprocess.Popen,
-    *,
-    what: str,
-    reaper_name: str,
-    wait_s: float | None = None,
-) -> bool:
-    """Kill a process and collect it, waiting at most ``wait_s``.
-
-    One that still holds its output then goes to a daemon reaper thread, and counts in
-    ``stuck_processes(reaper_name)`` until the reaper collects it. The count is app-wide, not per mount: telling mounts
-    apart needs a stat of the file, which itself blocks on the stalled mount (as the pipeline's own stat already does).
-
-    Args:
-        proc: The process, started with pipes.
-        what: What it was doing, for the warning (``ffprobe reading x.mkv``).
-        reaper_name: The reaper thread's name, which its stuck processes are counted under.
-        wait_s: How long it may take to exit and let go of its pipes (``KILL_WAIT_S`` when None).
-
-    Returns:
-        True when it was collected here; False when it still held its output.
-    """
-    proc.kill()
-    try:
-        proc.communicate(timeout=KILL_WAIT_S if wait_s is None else wait_s)
-        return True
-    except subprocess.TimeoutExpired:
-        pass
-    reap_in_background(proc, what=what, reaper_name=reaper_name, collect=proc.communicate)
-    return False
-
-
-def reap_in_background(proc: subprocess.Popen, *, what: str, reaper_name: str, collect: Callable[[], object]) -> None:
-    """Leave a killed process that still holds its output to a daemon thread, counted in
-    ``stuck_processes(reaper_name)`` until ``collect`` returns.
-
-    Args:
-        proc: The killed process.
-        what: What it was doing, for the warning.
-        reaper_name: The reaper thread's name.
-        collect: Collects the process: ``proc.communicate``, or ``proc.wait`` when other threads read its pipes.
-    """
-    logger.warning("{} still holds its output after being stopped; leaving it to finish on its own", what)
-    _count_stuck(reaper_name, 1)  # before the reaper starts, so its count-down can never come first
-    try:
-        threading.Thread(target=_reap, args=(collect, reaper_name), daemon=True, name=reaper_name).start()
-    except RuntimeError as exc:
-        # Nothing will ever collect it, so nothing could ever count it down: counted, it would stop that kind of
-        # process for the rest of the app's run.
-        _count_stuck(reaper_name, -1)
-        logger.warning("Couldn't start a thread to collect {}: {}", what, exc)
-
-
-def _reap(collect: Callable[[], object], reaper_name: str) -> None:
-    try:
-        with contextlib.suppress(OSError, ValueError):
-            collect()
-    finally:
-        _count_stuck(reaper_name, -1)
 
 
 def ffprobe_path_for(ffmpeg_path: str | None) -> str:
@@ -229,7 +149,7 @@ def probe_media(path: str, *, ffprobe: str, timeout_s: float = 60.0) -> MediaPro
         path: Media file.
         ffprobe: ffprobe binary.
         timeout_s: Hard timeout (hung mounts must not hold a check thread forever): the call returns within it plus
-            the bounded wait for the killed ffprobe (``KILL_WAIT_S``). ``subprocess.run`` would wait for it
+            the bounded wait for the killed ffprobe (``bounded_process.KILL_WAIT_S``). ``subprocess.run`` would wait for it
             without a limit, and an ffprobe stuck in a read on a stalled mount can't exit until the read returns.
 
     Returns:

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 from loguru import logger
 
-from .. import utils
+from .. import bounded_process, utils
 from ..utils import is_node_mode, scratch_dir
 from .enumeration import _NVIDIA_CONTROL_NODE, _is_wsl2
 from .ffmpeg_capabilities import (
@@ -179,7 +179,7 @@ def _sentences(*parts: str) -> str:
 # A node has no dashboard and its diagnostic bundle isn't shown anywhere; its console has the loader's lines at DEBUG.
 _NODE_VULKAN_HELP = (
     "The dashboard's Nodes page says why this node's GPU can't use Vulkan; for more help, file a GitHub issue with "
-    "this node's docker logs taken at LOG_LEVEL=DEBUG."
+    "this node's console output taken at LOG_LEVEL=DEBUG (docker logs, or the node's log files on a Mac)."
 )
 
 _DASHBOARD_VULKAN_HELP = (
@@ -456,9 +456,8 @@ def _run_vulkan_probe(
         f" with env overrides {env_overrides}" if env_overrides else "",
     )
     try:
-        result = subprocess.run(
+        result = bounded_process.run_bounded(
             cmd,
-            capture_output=True,
             text=True,
             # The loader's trace holds file and driver names in any encoding.
             encoding="utf-8",
