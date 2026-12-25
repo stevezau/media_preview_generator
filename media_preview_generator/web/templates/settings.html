@@ -1093,14 +1093,15 @@ function _rememberNumberFields() {
 }
 
 // The server refuses a whole save over one bad number. A cleared field gets its saved value back; a number typed
-// outside the field's limits is moved to the nearest one. A saved value outside them is left as it is.
+// outside the field's limits is moved to the nearest one. A saved value outside them is left as it is. A history below
+// one day gets its saved value back: 0 may be meant as "keep all", and one day would delete nearly everything.
 function _makeNumberFieldsSavable() {
     _settingsNumberFields().forEach((input) => {
         const saved = input.dataset.savedValue;
         if (input.value === '') {
             if (saved !== undefined) input.value = saved;
         } else if (input.value !== saved) {
-            if (input.validity.rangeUnderflow) input.value = input.min;
+            if (input.validity.rangeUnderflow) input.value = input.id === 'jobHistoryDays' ? saved : input.min;
             if (input.validity.rangeOverflow) input.value = input.max;
         }
     });
@@ -1543,7 +1544,7 @@ function _collectSettings() {
         log_level: document.getElementById('logLevel').value,
         log_rotation_size: document.getElementById('logRotationSize').value + ' MB',
         log_retention_count: parseInt(document.getElementById('logRetentionCount').value),
-        job_history_days: _historyDays(),
+        job_history_days: parseInt(document.getElementById('jobHistoryDays').value, 10),
         frame_reuse: {
             enabled: document.getElementById('frameReuseEnabled').checked,
             ttl_minutes: parseInt(document.getElementById('frameReuseTtlMinutes').value, 10) || 60,
@@ -1566,17 +1567,6 @@ function _collectSettings() {
         requeue_max_age_minutes: parseInt(document.getElementById('requeueMaxAge').value, 10) || 720,
         markers: _collectMarkersSettings(),
     };
-}
-
-// A typed number outside the box's limits would make the server refuse every save of the page. A stored number above
-// them is left as it is: the server keeps it, and cutting it would delete history the user asked to keep.
-function _historyDays() {
-    const input = document.getElementById('jobHistoryDays');
-    const days = parseInt(input.value, 10);
-    if (!_savedSettings || Number.isNaN(days) || days === _savedSettings.job_history_days) return days;
-    const allowed = Math.min(Number(input.max), Math.max(Number(input.min), days));
-    input.value = allowed;
-    return allowed;
 }
 
 // What differs from the last read or save. Only that is posted, so a tab left open never puts old values back over

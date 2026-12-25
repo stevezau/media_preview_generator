@@ -34,6 +34,7 @@ from playwright.sync_api import BrowserContext, Page, Route, expect
 
 from media_preview_generator.library_health.store import HealthStore
 from tests.helpers.sign_in import sign_in
+from tests.loudness.conftest import lifecycle as lifecycle
 
 from ._backend import TOKEN
 from ._helpers import (

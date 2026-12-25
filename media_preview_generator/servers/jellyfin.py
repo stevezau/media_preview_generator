@@ -311,7 +311,7 @@ class JellyfinServer(EmbyishHealthClient):
             elif resp.status_code == 404 and _plugin_error(resp) is None:
                 logger.debug(
                     "Media Preview Bridge plugin not installed on Jellyfin {!r}: "
-                    "trickplay will be picked up by the next library scan instead.",
+                    "Jellyfin picks the trickplay up at a library scan or its daily task instead.",
                     self.name,
                 )
             else:
@@ -1526,7 +1526,7 @@ class JellyfinServer(EmbyishHealthClient):
         # --- Plugin section ------------------------------------------
         # User-facing labels avoid "Mode A/B" jargon — users don't know
         # what the modes mean and the row label is the first thing they
-        # see. "Instant activation" vs. "Activates on next scan" is
+        # see. "Instant activation" vs. "Activates at the next scan or daily task" is
         # self-explanatory.
         need_unknown = libraries_unread and not plugin_required
         if plugin_installed:
@@ -1537,11 +1537,11 @@ class JellyfinServer(EmbyishHealthClient):
             # Plugin absent while something needs it (a library with
             # scan-extraction disabled, off-media trickplay, or Intro &
             # Credits) — the "next scan" fallback doesn't apply here, so
-            # saying "Activates on next scan" would contradict the red
+            # saying "Activates at the next scan or daily task" would contradict the red
             # critical row below.
             plugin_mode = "Plugin required: not installed"
         else:
-            plugin_mode = "Activates on next scan"
+            plugin_mode = "Activates at the next scan or daily task"
         if plugin_installed:
             plugin_actions = {
                 "disable": {

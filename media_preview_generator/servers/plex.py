@@ -1741,10 +1741,10 @@ class PlexServer(MediaServer):
         and 4 for episodes, derived from the section's ``METADATA_TYPE``.
 
         A file whose whole path equals ``server_view_path``, or a path-mapped
-        form of it, wins. Without one, a file in a folder of the same name
-        counts only when every such hit is one and the same file: two shows can
-        both hold ``Season 01/S01E01.mkv``, and guessing would pick another
-        show's item. Yields nothing when no match exists. A file in two libraries, or a
+        form of it, wins. Without one, a file in a folder of the same name (the
+        show's folder too, for a season folder) counts only when every such hit
+        is one and the same file, because guessing would pick another item.
+        Yields nothing when no match exists. A file in two libraries, or a
         multi-episode file, yields each item.
 
         ``library_ids`` (section keys) replaces the preview-library filter

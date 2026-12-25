@@ -639,6 +639,17 @@ class TestSettingsAutoSavePostsOnlyChanges:
 
         assert [body["job_history_days"] for body in posted] == [45]
 
+    def test_a_zero_history_gets_the_saved_days_back(self, settings_page: Page) -> None:
+        """One day, the shortest history, would delete nearly every job."""
+        posted = capture_settings_save(settings_page)
+        days = settings_page.locator("#jobHistoryDays")
+
+        days.fill("0")
+        days.press("Tab")
+
+        expect(days).to_have_value("30")
+        assert posted == []
+
     def test_a_gpu_thread_edit_posts_once(self, settings_page: Page) -> None:
         posted = capture_settings_save(settings_page)
         threads = settings_page.locator("#gpuConfigList .gpu-tuning-threads").first

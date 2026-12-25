@@ -582,12 +582,12 @@ class TestNodeList:
         expect(tip).to_contain_text("checked every 30 seconds")
         expect(tip).to_contain_text("Checks every node now")
 
-    def test_an_offline_card_says_check_now_doesnt_wait(self, authed_page: Page, app_url: str) -> None:
+    def test_an_offline_card_says_check_again_doesnt_wait(self, authed_page: Page, app_url: str) -> None:
         nodes = [_node("n-off", "off-box", "offline", reason="Nothing answered."), _node("n-ok", "ok-box")]
         _open_nodes(authed_page, app_url, nodes)
 
-        expect(authed_page.locator("#node-n-off .nd-status")).to_contain_text("Check now checks it at once.")
-        expect(authed_page.locator("#node-n-ok .nd-status")).not_to_contain_text("Check now")
+        expect(authed_page.locator("#node-n-off .nd-status")).to_contain_text("Check again checks it at once.")
+        expect(authed_page.locator("#node-n-ok .nd-status")).not_to_contain_text("Check again")
 
     def test_a_poll_under_way_does_not_undo_a_save(self, authed_page: Page, app_url: str) -> None:
         page = authed_page

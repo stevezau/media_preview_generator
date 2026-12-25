@@ -2971,9 +2971,23 @@ class TestPathLookupPicksTheRightFile:
         assert plex_server_under_test._resolve_one_path(self.MINE) == "2"
 
     def test_two_different_files_with_the_same_tail_resolve_to_nothing(self, plex_server_under_test):
-        _plex_holding(plex_server_under_test, [("1", self.OTHER), ("2", self.MINE)])
+        _plex_holding(
+            plex_server_under_test,
+            [("1", "/tv/Show A/Season 01/S01E01.mkv"), ("2", "/tv4k/Show A/Season 01/S01E01.mkv")],
+        )
 
-        assert plex_server_under_test._resolve_one_path("/mnt/elsewhere/Season 01/S01E01.mkv") is None
+        assert plex_server_under_test._resolve_one_path("/mnt/elsewhere/Show A/Season 01/S01E01.mkv") is None
+
+    def test_another_shows_file_is_not_taken_for_one_plex_has_not_scanned_yet(self, plex_server_under_test):
+        """Plex answers the file name query with the only ``Season 01/S01E01.mkv`` it knows."""
+        _plex_holding(plex_server_under_test, [("1", self.OTHER)])
+
+        assert plex_server_under_test._resolve_one_path(self.MINE) is None
+
+    def test_an_unmapped_season_file_still_resolves_by_its_show_folder(self, plex_server_under_test):
+        _plex_holding(plex_server_under_test, [("2", self.MINE)])
+
+        assert plex_server_under_test._resolve_one_path("/mnt/elsewhere/Show A/Season 01/S01E01.mkv") == "2"
 
     def test_a_mapped_exact_file_wins_before_the_unmapped_tail(self, plex_server_under_test):
         """The unmapped app path is tried first; the exact Plex path is one mapping away."""
@@ -2991,7 +3005,7 @@ class TestPathLookupPicksTheRightFile:
         """A double episode: two items, one file."""
         _plex_holding(plex_server_under_test, [("5", self.MINE), ("6", self.MINE)])
 
-        found = list(plex_server_under_test._items_at_path("/mnt/Season 01/S01E01.mkv"))
+        found = list(plex_server_under_test._items_at_path("/mnt/Show A/Season 01/S01E01.mkv"))
 
         assert found == [("5", self.MINE), ("6", self.MINE)]
 

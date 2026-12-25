@@ -2960,7 +2960,7 @@ class TestJellyfinMarkersReadiness:
         row = self._plugin_section(payload)["checks"][0]
         assert row["severity"] == "info"
         assert row["ok"] is True
-        assert row["label"] == "Activates on next scan"
+        assert row["label"] == "Activates at the next scan or daily task"
         assert row["recommended"] == "installed (optional)"
         assert payload["overall_ok"] is True
 

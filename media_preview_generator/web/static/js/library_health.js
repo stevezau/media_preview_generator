@@ -323,7 +323,7 @@
             const running = !!state.data.running;
             setHtml('lhServers', `<div class="lh-empty"><h2>Not checked yet</h2>
                 <p>Run a check to count what's done and what's left in each library.</p>
-                <button type="button" class="btn btn-primary" data-action="check"${running ? ' disabled' : ''}>Check again</button></div>`);
+                <button type="button" class="btn btn-primary" data-action="check"${running ? ' disabled' : ''}>Check now</button></div>`);
         } else {
             setHtml('lhServers', list.map(renderServer).join(''));
         }

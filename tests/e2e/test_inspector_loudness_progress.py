@@ -1,6 +1,5 @@
 """Real loudness runner, workers and SocketIO update an open Inspector over HTTP."""
 
-# ruff: noqa: F811 - imported fixtures
 from __future__ import annotations
 
 import sqlite3
@@ -18,7 +17,6 @@ from media_preview_generator.loudness import job
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.app import socketio
 from media_preview_generator.web.jobs import JobStatus
-from tests.loudness.conftest import lifecycle  # noqa: F401
 
 from ._helpers import serve_flask, sign_in
 

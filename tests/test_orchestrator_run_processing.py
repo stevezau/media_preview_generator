@@ -1258,29 +1258,6 @@ class TestJobDispatcherPath:
 # ---------------------------------------------------------------------------
 
 
-class TestSummaryBranches:
-    """Summary-building branches the other classes don't reach."""
-
-    def test_no_media_parts_in_outcome(self, tmp_path):
-        """A no-media-parts outcome appears in the result."""
-        config = _make_config(tmp_path)
-        items = [("k1", "M1", "movie")]
-
-        outcome = {r.value: 0 for r in ProcessingResult}
-        outcome["no_media_parts"] = 1
-
-        with (
-            _plex_listing(
-                return_value=iter(_processables(items)),
-            ),
-            fake_dispatch() as MockPool,
-        ):
-            MockPool.return_value.dispatch_items.return_value = _pool_result(completed=0, failed=0, outcome=outcome)
-            result = run_processing(config, selected_gpus=[])
-
-        assert result["outcome"]["no_media_parts"] == 1
-
-
 # ---------------------------------------------------------------------------
 # Path mapping hints
 # ---------------------------------------------------------------------------

@@ -65,7 +65,7 @@ Jellyfin reads this app's previews only when each library has **Enable trickplay
 
 ### Media Preview Bridge plugin
 
-The **Media Preview Bridge** plugin makes new Jellyfin previews appear at once. Install it with one click from the **Setup Health** tab. Without it, previews appear after Jellyfin's next library scan, so keep Jellyfin's scan-time extraction on (see [Jellyfin scan-time extraction](guides/previews-readiness.md#scan-extraction)). More in the [plugin README](https://github.com/stevezau/media_preview_generator/blob/dev/jellyfin-plugin/README.md).
+The **Media Preview Bridge** plugin makes new Jellyfin previews appear at once. Install it with one click from the **Setup Health** tab. Without it, they appear later: see [how Jellyfin finds previews without the plugin](guides/previews-readiness.md#jellyfin-without-plugin). More in the [plugin README](https://github.com/stevezau/media_preview_generator/blob/dev/jellyfin-plugin/README.md).
 
 To install the plugin by hand, add this URL in Jellyfin under **Dashboard → Plugins → Repositories**, install **Media Preview Bridge** from the Catalogue and restart Jellyfin. Updates then arrive through Jellyfin's normal plugin updates.
 

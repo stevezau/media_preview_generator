@@ -226,7 +226,7 @@
         // A turned-off node's reason ("Turned off on the Nodes page") only repeats its chip.
         const reason = node.reason && node.state !== 'disabled' ? `<span class="nd-faint">${esc(node.reason)}</span>` : '';
         // An offline node is checked less and less often: someone who just fixed it needn't wait.
-        const atOnce = node.state === 'offline' ? '<span class="nd-faint">Check now checks it at once.</span>' : '';
+        const atOnce = node.state === 'offline' ? '<span class="nd-faint">Check again checks it at once.</span>' : '';
         const version = versionLine(node);
         const name = esc(node.name || node.id);
         return `

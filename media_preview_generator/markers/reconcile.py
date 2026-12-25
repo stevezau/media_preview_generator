@@ -462,8 +462,8 @@ class CheckServersListing:
         """After a listed file ran: the drifted items it was listed for that the server confirms no longer exist, where
         the file's row for that server says "not in this server's library". Nothing is written here: the job marks them
         gone (``MarkerStore.mark_item_gone``) only once it has queued the file's retry, so a run that ends before that
-        leaves them to be read back and confirmed again next run. That row can come from a lookup that failed, so an
-        item the server doesn't confirm gone stays and is read back on the next run.
+        leaves them to be read back and confirmed again next run. An item the server doesn't confirm gone stays and is
+        read back on the next run.
 
         Args:
             registry: The job's ``ServerRegistry``.
