@@ -150,6 +150,19 @@ class TestARunThatCouldDoNothingSaysSo:
         assert result["warning"].startswith("Couldn't list items on 1 server(s)")
         assert "error" not in result
 
+    @pytest.mark.parametrize("recently_added", [False, True], ids=["full-scan", "recently-added"])
+    def test_one_server_down_and_nothing_new_on_the_others_is_a_warning(self, recently_added):
+        overrides = {"recently_added_since": datetime.now(UTC)} if recently_added else {}
+        other = {**PLEX, "id": "plex-2", "name": "Other"}
+
+        with patch(
+            f"{MODULE}._enumerate_items_for_servers", return_value=([], [("Other", "ConnectionError: refused")])
+        ):
+            result = _run(_config(**overrides), [PLEX, other])
+
+        assert "Couldn't list items on 1 server(s) (Other)" in result["warning"]
+        assert "error" not in result
+
 
 def _dispatcher(failed_paths=()):
     """A shared dispatcher whose jobs finish at once."""

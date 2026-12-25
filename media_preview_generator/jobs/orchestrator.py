@@ -986,7 +986,8 @@ def _run_full_scan_multi_server(
         return counts
 
     if not all_items and enumeration_errors:
-        if errors_out is not None:
+        # Failed only when no server could be listed; with some answering and nothing to do, the warning is enough.
+        if errors_out is not None and len(enumeration_errors) == len(candidates):
             errors_out.append(_listing_warning(enumeration_errors, any_items=False))
         return counts
 
@@ -1095,7 +1096,8 @@ def _run_recently_added_multi_server(
         warnings_out.append(f"Recently added scan: {warning}")
 
     if not all_items:
-        if enumeration_errors and errors_out is not None and not (cancel_check and cancel_check()):
+        all_failed = len(enumeration_errors) == len(candidates)
+        if all_failed and errors_out is not None and not (cancel_check and cancel_check()):
             errors_out.append(_listing_warning(enumeration_errors, any_items=False))
         logger.info(
             "Recently added scan checked {} server(s) but found no items in the lookback window ({}h).",
