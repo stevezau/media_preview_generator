@@ -64,3 +64,27 @@ def test_the_remux_advice_is_only_for_dolby_vision_over_a_base_layer(ffmpeg_run,
     (error,) = _errors(outcome)
     assert (REMUX in error) is dolby_vision
     assert "remove_dovi" not in error
+
+
+def test_dolby_vision_on_an_sdr_curve_is_said_and_processed_as_sdr(ffmpeg_run):
+    with (
+        patch.object(generator, "track_dynamic_range", return_value="sdr"),
+        patch.object(generator, "is_dolby_vision", return_value=True),
+    ):
+        outcome = ffmpeg_run([(0, EXPECTED)], keyframe_gap=1.0)
+
+    assert any("has a Dolby Vision tag" in line and "as SDR" in line for line in outcome.job_log), outcome.job_log
+
+
+def test_an_image_without_a_frame_number_is_left_under_its_name(ffmpeg_run, tmp_path):
+    def factory(**_kwargs):
+        def run(*_args, **_kw):
+            for name in ("img-000001.jpg", "imgcover.jpg"):
+                (tmp_path / "frames" / name).write_bytes(b"\xff\xd8\xff\xdb")
+            return 0, 1.0, "10x", []
+
+        return run
+
+    outcome = ffmpeg_run([], keyframe_gap=1.0, duration_s=None, runner_factory=factory)
+
+    assert outcome.frames_left == ["0000000000.jpg", "imgcover.jpg"]
