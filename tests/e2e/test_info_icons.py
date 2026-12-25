@@ -111,4 +111,3 @@ class TestInfoIconRule:
         panel = authed_page.locator("#gpuConfigList")
         expect(panel.get_by_label("FFmpeg threads per worker").first).to_be_visible()
         expect(panel).to_contain_text("Caps CPU threads per GPU worker. 0 = no cap.")
-        expect(panel.locator(".gpu-workers, .gpu-enable-toggle")).to_have_count(0)

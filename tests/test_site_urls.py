@@ -8,8 +8,10 @@ manifest URLs are checked in test_build_jellyfin_manifest.py.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -18,6 +20,8 @@ pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 OLD_HOST = "stevezau.github.io/media_preview_generator"
+# The app's docs links open the site; a docs file on GitHub is a second copy without its search and navigation.
+DOCS_ON_GITHUB = re.compile(r"github\.com/stevezau/media_preview_generator/blob/[^/\s]+/docs/")
 ALLOWED = {
     "media_preview_generator/servers/jellyfin.py": "LEGACY_PLUGIN_REPO_URLS recognises installs made before the move",
     "tests/test_servers_jellyfin.py": "tests that recognition",
@@ -25,20 +29,25 @@ ALLOWED = {
 }
 
 
-def test_no_old_host_outside_the_allowlist() -> None:
+def _tracked_texts(*paths: str) -> Iterator[tuple[str, str]]:
+    """Every tracked text file under ``paths`` (the whole repo without any), with its content."""
     if shutil.which("git") is None or not (REPO_ROOT / ".git").exists():
         pytest.skip("needs a git checkout to list tracked files")
     tracked = subprocess.run(
-        ["git", "ls-files"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+        ["git", "ls-files", *paths], cwd=REPO_ROOT, capture_output=True, text=True, check=True
     ).stdout.split("\n")
-    offenders = []
     for relative in filter(None, tracked):
-        if relative in ALLOWED:
-            continue
         try:
-            text = (REPO_ROOT / relative).read_text(encoding="utf-8")
+            yield relative, (REPO_ROOT / relative).read_text(encoding="utf-8")
         except (UnicodeDecodeError, IsADirectoryError, FileNotFoundError):
             continue
-        if OLD_HOST in text:
-            offenders.append(relative)
+
+
+def test_no_old_host_outside_the_allowlist() -> None:
+    offenders = [name for name, text in _tracked_texts() if name not in ALLOWED and OLD_HOST in text]
+    assert offenders == []
+
+
+def test_the_app_links_to_the_docs_site_not_to_docs_files_on_github() -> None:
+    offenders = [name for name, text in _tracked_texts("media_preview_generator") if DOCS_ON_GITHUB.search(text)]
     assert offenders == []

@@ -2995,7 +2995,7 @@ class TestSystemAPI:
         # Empty GPU list flows through unchanged; running_job + pending_jobs
         # populated from the (empty) job manager so the dashboard renders 0/none.
         assert data["gpus"] == []
-        assert data["gpu_stats"] == []
+        assert "gpu_stats" not in data
         assert data["running_job"] is None
         assert data["pending_jobs"] == 0
 

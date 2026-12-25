@@ -16,7 +16,9 @@ from collections.abc import Callable
 from urllib.parse import parse_qs, quote, urlparse
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
+
+from media_preview_generator.markers.models import MAX_CREDITS_SPANS
 
 from . import _inspector_fixtures as fx
 from ._helpers import _SOCKET_STUB, _emit, settle, wait_until
@@ -394,6 +396,23 @@ class TestAdjustEditing:
                 ],
             }
         ]
+
+    def test_no_more_credits_sections_past_the_cap(self, authed_page: Page, app_url: str) -> None:
+        file, item = fx.checked_episode()
+        # One short of the cap, with room after the last one.
+        item["decisions"]["credits"]["markers"] = [
+            fx.marker("credits", 1_200_000 + i * 20_000, 1_210_000 + i * 20_000, ["chapters"])
+            for i in range(MAX_CREDITS_SPANS - 1)
+        ]
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+        authed_page.locator("#inspAdjust").click()
+
+        add = authed_page.locator("#inspAddSection")
+        add.click()
+
+        expect(authed_page.locator("[data-adjust='credits'] .insp-sec")).to_have_count(MAX_CREDITS_SPANS)
+        expect(add).to_be_disabled()
 
     def test_remove_a_credits_section(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()
@@ -826,6 +845,22 @@ class TestJobsSocket:
         fx.let_debounce_pass(authed_page)
         assert api.item_requests == [fx.EPISODE]
         expect(authed_page.locator("#inspAdjustPanel")).to_be_visible()
+
+    def test_a_reconnect_reads_the_file_again_and_drops_a_finished_jobs_banner(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        api = self._running_job_api()
+        self._open_with_socket(authed_page, app_url, api)
+        expect(authed_page.locator("#inspJobBanner")).to_be_visible()
+        # The job ended while the socket was down, so no event says so.
+        api.files[fx.EPISODE]["job"] = None
+
+        authed_page.evaluate(
+            "() => window.__inspectorSockets.forEach((s) => (s.ioHandlers.reconnect || []).forEach((fn) => fn()))"
+        )
+
+        expect(authed_page.locator("#inspJobBanner")).to_be_hidden()
+        assert api.file_requests == [fx.EPISODE, fx.EPISODE]
 
     def test_a_job_on_another_file_is_ignored(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()
@@ -1528,6 +1563,98 @@ class TestAdjustFrames:
         expect(first).not_to_contain_text("Couldn't read frames")
         asks = [r for r in api.frame_requests if r["start_ms"] == 162_000]
         assert asks == [{"path": fx.EPISODE, "start_ms": 162_000, "count": 8}] * 2
+
+    def test_nudging_on_reads_only_the_frames_still_shown(self, authed_page: Page, app_url: str) -> None:
+        file, item = fx.checked_episode()
+        api = fx.api_with((_no_preview(file), item))
+        fx.install(authed_page, api)
+        held: list[Route] = []
+        asked: list[int] = []
+
+        def frames(route: Route) -> None:
+            asked.append(int(parse_qs(urlparse(route.request.url).query)["start_ms"][0]))
+            if len(asked) <= 2:
+                held.append(route)
+            else:
+                route.fallback()
+
+        authed_page.route("**/api/inspector/frames**", frames)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+        authed_page.locator("#inspAdjust").click()
+        wait_until(authed_page, lambda: len(held) == 2)
+        later = authed_page.locator("[data-edge='intro-start']").get_by_role(
+            "button", name="Move the intro start one second later"
+        )
+        for _ in range(3):
+            later.click()
+        expect(authed_page.locator("[data-edge='intro-start'] input")).to_have_value("2:48")
+        first_two = list(asked)
+
+        for route in held:
+            route.fallback()
+
+        start_strip = authed_page.locator("[data-edge='intro-start'] .insp-frames")
+        expect(start_strip.locator(".insp-frame img")).to_have_count(8)
+        # The strips of 2:46 and 2:47 were left behind before their turn came.
+        assert asked[:2] == first_two
+        assert 165_000 in asked and not {163_000, 164_000} & set(asked), asked
+
+        # A dropped read is asked afresh when its strip comes back.
+        authed_page.locator("[data-edge='intro-start']").get_by_role(
+            "button", name="Move the intro start one second earlier"
+        ).click()
+        expect(start_strip.locator(".insp-frame img")).to_have_count(8)
+        assert asked.count(164_000) == 1, asked
+
+
+@pytest.mark.e2e
+class TestKeyboardFocus:
+    """A redraw of the Inspector leaves the keyboard where it was."""
+
+    def test_two_nudges_by_keyboard(self, authed_page: Page, app_url: str) -> None:
+        fx.install(authed_page)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+        authed_page.locator("#inspAdjust").click()
+        later = authed_page.locator("[data-edge='intro-start']").get_by_role(
+            "button", name="Move the intro start one second later"
+        )
+        later.focus()
+
+        authed_page.keyboard.press("Enter")
+        authed_page.keyboard.press("Enter")
+
+        expect(authed_page.locator("[data-edge='intro-start'] input")).to_have_value("2:47")
+        expect(later).to_be_focused()
+
+    def test_tab_from_a_changed_time_reaches_the_next_control(self, authed_page: Page, app_url: str) -> None:
+        fx.install(authed_page)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+        authed_page.locator("#inspAdjust").click()
+        field = authed_page.locator("[data-edge='intro-start'] input")
+        field.fill("2:50")
+
+        authed_page.keyboard.press("Tab")
+
+        expect(authed_page.locator("[data-adjust='intro'] .insp-adjust-range")).to_have_text("2:50 → 2:59")
+        focused = authed_page.evaluate(
+            "() => [document.activeElement.tagName, document.activeElement.closest('#inspAdjustPanel') !== null]"
+        )
+        assert focused[0] != "BODY" and focused[1], focused
+        expect(field).not_to_be_focused()
+
+    def test_a_result_row_keeps_focus_when_its_status_arrives(self, authed_page: Page, app_url: str) -> None:
+        api = fx.install(authed_page)
+        api.hold_writes = {"status"}
+        authed_page.goto(f"{app_url}/inspector")
+        authed_page.locator("#inspQuery").fill("matrix")
+        row = authed_page.locator("#inspResults button.insp-row").first
+        row.focus()
+        wait_until(authed_page, lambda: api.held_writes)
+
+        api.release_writes()
+
+        expect(row.locator(".insp-cell-preview")).to_have_text("Ready · 4,089 frames")
+        expect(row).to_be_focused()
 
 
 @pytest.mark.e2e

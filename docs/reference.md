@@ -1691,7 +1691,7 @@ start and stop times.
 | Method | Endpoint | Auth | Description |
 |--------|----------|------|-------------|
 | GET | `/api/health` | No | Health check. |
-| GET | `/api/system/status` | Yes | `gpus`, `gpu_check_unfinished` (why the GPUs aren't known yet, empty otherwise), `gpu_check_error` (why the last check failed, empty otherwise), `gpu_stats`, `running_job` and `pending_jobs`. |
+| GET | `/api/system/status` | Yes | `gpus`, `gpu_check_unfinished` (why the GPUs aren't known yet, empty otherwise), `gpu_check_error` (why the last check failed, empty otherwise), `running_job` and `pending_jobs`. |
 | GET | `/api/system/config` | Yes | Current configuration. |
 | GET | `/api/libraries` | Yes | Libraries across every enabled server, each tagged with `server_id`, `server_name` and `server_type`. `?server_id=` limits it to one server. `?url=&token=&verify_ssl=` lists the Plex server at that address instead (the saved token is only sent to the saved address). |
 
@@ -2177,7 +2177,7 @@ marked "No token needed".
 | POST | `/api/auth/login` | Sign in with `{"token": "..."}` (cookie session, for browsers; needs the page's CSRF token). Returns `{"success": true}`, or `401` `{"success": false, "error": "Invalid access token"}`. No token needed. |
 | POST | `/api/auth/logout` | End this browser's session. No token needed. |
 | POST | `/logout` | Sign this browser out (the nav's **Sign out**, with the page's CSRF token). `GET /logout` only shows a "Sign out?" page. |
-| POST | `/api/token/regenerate` | Replace the stored access token. Disabled when `WEB_AUTH_TOKEN` is set. |
+| POST | `/api/token/regenerate` | Replace the access token. Returns `{success: true, token: ...}` with the new token, the only time it is shown, and signs every browser out. `409` when `WEB_AUTH_TOKEN` is set. |
 | POST | `/api/token/set` | Set a custom token, at least 8 characters. Returns `{success: false, error: ...}` on a validation failure. |
 
 ### Jobs (beyond [Jobs endpoints](#jobs-endpoints))

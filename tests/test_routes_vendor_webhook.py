@@ -90,11 +90,21 @@ class TestVendorWebhookInfo:
         assert data["server_id"] == server_id
         # Per-server URL pins dispatch to this server's id so multi-server
         # installs (two Jellyfins) don't rely on payload-ServerId matching
-        # the probed server_identity. webhook_url is the per-server form.
+        # the probed server_identity.
         assert data["webhook_url"].endswith(f"/api/webhooks/server/{server_id}"), (
             f"webhook_url should be the per-server pinned endpoint; got {data['webhook_url']!r}"
         )
-        assert data["webhook_url_per_server"] == data["webhook_url"]
+        # The whole answer: nothing is sent that the card doesn't read, and no new field can carry a secret unnoticed.
+        assert set(data) == {
+            "vendor",
+            "server_id",
+            "server_name",
+            "webhook_url",
+            "auth_header_name",
+            "webhook_secret_set",
+            "plugin",
+            "contact",
+        }
         # Header name is fine to expose (it's a constant). Value MUST NOT
         # be exposed: it would land in JS state, screen-shares, and any
         # screenshot of the modal. The user copies the secret from

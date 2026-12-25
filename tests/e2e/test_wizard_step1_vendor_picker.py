@@ -41,6 +41,15 @@ class TestVendorPicker:
         # at this stage only the panel is visible.
         expect(wizard_step1.locator("#plexSignInBtn")).to_be_visible()
 
+    def test_plex_sign_in_says_to_allow_pop_ups_when_the_browser_blocks_the_window(self, wizard_step1: Page) -> None:
+        wizard_step1.evaluate("() => { window.open = () => null; }")
+        wizard_step1.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
+
+        wizard_step1.locator("#plexSignInBtn").click()
+
+        expect(wizard_step1.locator("#authError")).to_contain_text("Allow pop-ups for this page")
+        expect(wizard_step1.locator("#plexSignInBtn")).to_be_enabled()
+
     def test_picking_emby_reveals_inline_form_no_modal_popup(self, wizard_step1: Page) -> None:
         """Regression for the popup-vs-inline fix — picking Emby must NOT
         open the Add Server modal as an overlay."""
@@ -79,6 +88,12 @@ class TestVendorPicker:
         wizard_step1.locator("#vendorPickerBackBtn").click()
         expect(wizard_step1.locator("#vendorPicker")).to_be_visible()
         expect(wizard_step1.locator("#plexSignInPanel")).to_be_hidden()
+
+    def test_setup_shows_its_slim_top_bar_instead_of_the_app_navbar(self, wizard_step1: Page) -> None:
+        expect(wizard_step1.locator(".setup-topbar")).to_be_visible()
+        navbar = wizard_step1.locator("body > nav.navbar")
+        expect(navbar).to_have_count(1)
+        expect(navbar).to_be_hidden()
 
 
 @pytest.mark.e2e

@@ -430,7 +430,7 @@
         const parts = splitPath(file.path || '');
         return `<div class="lh-file"><div class="lh-file-text"><span class="lh-file-name" title="${escapeHtml(file.title || parts.name)}">${escapeHtml(parts.name)}</span>
             <span class="lh-file-folder">${escapeHtml(parts.folder)}</span></div>
-            <a class="lh-link" href="/inspector?path=${encodeURIComponent(file.path)}" aria-label="Open in Inspector: ${escapeHtml(parts.name)}">Open in Inspector →</a></div>`;
+            <a class="lh-link" href="/inspector?path=${encodeURIComponent(file.path)}" aria-label="Open in the Inspector: ${escapeHtml(parts.name)}">Open in the Inspector →</a></div>`;
     }
 
     function filesQuery(f, offset, limit, q) {

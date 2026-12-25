@@ -1,4 +1,4 @@
-"""The −/+ stepper on the numeric inputs of /settings: what a click shows and saves, and where it stops.
+"""The −/+ stepper on the numeric inputs of /settings: what a click shows and saves, and that it stops at the limits.
 
 test_settings_page.py covers the worker group counts, which have their own controls.
 """
@@ -71,21 +71,20 @@ def test_plus_and_minus_change_the_value_by_its_step_and_save_it(
         ("logRetentionCount", 1, 50),
     ],
 )
-def test_each_button_is_off_at_its_limit(settings_page: Page, input_id: str, lowest: int, highest: int) -> None:
+def test_a_click_past_a_limit_changes_nothing(settings_page: Page, input_id: str, lowest: int, highest: int) -> None:
     field = settings_page.locator(f"#{input_id}")
     minus, plus = _button(field, "minus"), _button(field, "plus")
 
     field.fill(str(lowest))
-    expect(minus).to_be_disabled()
-    expect(plus).to_be_enabled()
+    minus.click()
+    expect(field).to_have_value(str(lowest))
     plus.click()
-    expect(minus).to_be_enabled()
+    expect(field).to_have_value(str(lowest + 1))
 
     field.fill(str(highest))
-    expect(plus).to_be_disabled()
-    expect(minus).to_be_enabled()
+    plus.click()
+    expect(field).to_have_value(str(highest))
     minus.click()
-    expect(plus).to_be_enabled()
     expect(field).to_have_value(str(highest - 1))
 
 
@@ -123,3 +122,11 @@ def test_a_typed_rotation_size_outside_its_limits_saves_as_the_nearest_one(
 
     assert request.value.post_data_json["log_rotation_size"] == f"{saved} MB"
     expect(field).to_have_value(str(saved))
+
+
+def test_the_minus_button_is_on_once_a_saved_value_above_the_limit_loads(authed_page: Page, app_url: str) -> None:
+    page = open_settings(authed_page, app_url, settings={**SETTINGS_DEFAULTS, "scan_workers": 4})
+    field = page.locator("#scanWorkers")
+
+    expect(field).to_have_value("4")
+    expect(_button(field, "minus")).to_be_enabled()

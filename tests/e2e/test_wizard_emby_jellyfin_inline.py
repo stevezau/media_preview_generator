@@ -10,7 +10,9 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from ._helpers import expect_wizard_step
 from ._mocks import (
+    _fulfill_json,
     capture_servers_save,
     capture_settings_save,
     mock_emby_password_auth,
@@ -20,6 +22,7 @@ from ._mocks import (
     mock_setup_status,
     mock_setup_token_info,
     mock_system_status,
+    mock_wizard,
 )
 
 
@@ -70,6 +73,40 @@ class TestEmbyInline:
                 "verify_ssl": True,
             }
         ]
+
+
+@pytest.mark.e2e
+def test_back_from_step_3_keeps_the_added_server_and_next_returns(wizard_page: Page, app_url_wizard: str) -> None:
+    mock_wizard(wizard_page)
+    wizard_page.route(
+        "**/api/servers/*",
+        lambda route: _fulfill_json(route, {"id": "x", "type": "emby", "path_mappings": [], "exclude_paths": []}),
+    )
+    mock_emby_password_auth(wizard_page, ok=True)
+    mock_servers_test_connection(wizard_page, ok=True, server_name="Test Emby")
+    captured = capture_servers_save(wizard_page, vendor="emby")
+    wizard_page.goto(f"{app_url_wizard}/setup")
+    wizard_page.locator('.wizard-vendor-btn[data-vendor="emby"]').click()
+    wizard_page.locator("#serverUrl").fill("http://emby.local:8096")
+    wizard_page.locator("#serverName").fill("Test Emby")
+    wizard_page.locator("#authUsername").fill("admin")
+    wizard_page.locator("#authPassword").fill("hunter2")
+    wizard_page.locator("#step-connect-test").click()
+    expect(wizard_page.locator("#connectResult")).to_contain_text("Connected")
+    wizard_page.locator("#step-result-save").click()
+    expect_wizard_step(wizard_page, 3)
+
+    wizard_page.locator("#step3Back").click()
+    expect(wizard_page.locator("#addedServerNote")).to_contain_text("is added")
+    expect(wizard_page.locator("#vendorPicker")).to_be_visible()
+    wizard_page.locator("#step1Next").click()
+
+    expect_wizard_step(wizard_page, 3)
+    assert len(captured) == 1
+    # Picking a different server type starts that type's step 1 over.
+    wizard_page.locator("#step3Back").click()
+    wizard_page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
+    expect(wizard_page.locator("#step1Next")).to_be_disabled()
 
 
 @pytest.mark.e2e

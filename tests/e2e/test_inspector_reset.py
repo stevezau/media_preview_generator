@@ -260,6 +260,26 @@ class TestRunning:
         )
         expect(authed_page.locator("#inspReset")).to_be_enabled()
 
+    def test_another_file_opened_during_a_reset_has_its_buttons(self, authed_page: Page, app_url: str) -> None:
+        api = fx.install(authed_page)
+        api.hold_writes = {"forget"}
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+        _open_menu(authed_page)
+        authed_page.locator("#inspResetForget").click()
+        accept_app_confirm(authed_page)
+        expect(authed_page.locator("#inspRedetect")).to_be_disabled()
+
+        authed_page.locator("#inspShowResults").click()
+        authed_page.locator("#inspQuery").fill(fx.FILM)
+        authed_page.locator("#inspQuery").press("Enter")
+
+        expect(authed_page.locator("#inspPath")).to_have_text(fx.FILM)
+        expect(authed_page.locator("#inspRedetect")).to_be_enabled()
+        expect(authed_page.locator("#inspReset")).to_be_enabled()
+        with authed_page.expect_response(lambda r: r.url.endswith(FORGET)):
+            api.release_writes()
+        expect(authed_page.locator("#inspRedetect")).to_be_enabled()
+
     def test_the_menu_is_disabled_while_a_request_is_in_flight(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page, _plex_own_episode())
         api.hold_writes.add("forget")

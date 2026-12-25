@@ -246,6 +246,20 @@ class TestQueuedProgressText:
         line_height = line.evaluate("e => parseFloat(getComputedStyle(e).lineHeight)")
         assert line.evaluate("e => e.getBoundingClientRect().height") <= line_height + 1
 
+    def test_a_live_progress_event_keeps_the_reason_short(self, authed_page: Page, app_url: str) -> None:
+        self._open(authed_page, app_url, self.WAIT_SLOT)
+        line = authed_page.locator(".job-row .queue-phase-line")
+        expect(line).to_have_text("Waiting to start")
+        later = "Queued: waiting to start (2 of 3 jobs starting up)"
+
+        authed_page.evaluate(
+            "message => updateJobProgress('12345678-aaaa-4bbb-8ccc-1234567890ab', { current_item: message })", later
+        )
+
+        expect(line).to_have_attribute("title", later)
+        expect(line).to_have_attribute("aria-label", later)
+        expect(line).to_have_text("Waiting to start")
+
     def test_plain_queued_label_stays_when_no_reason_exists(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url, "")
         cell = authed_page.locator(".job-row .queue-progress-cell")

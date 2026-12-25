@@ -478,6 +478,8 @@ class TestPlexTab:
             "The Plex database node writes the markers on the Plex machine, so this app can run anywhere."
         )
         expect(modal).not_to_contain_text("This app must run on the same machine as Plex.")
+        # The last check looked at the saved route, not the one just picked.
+        expect(authed_page.locator("#markersPlexConfirmLocal")).to_have_text("The disk is checked after you save.")
         # The config-folder sub-line's text() is still in the DOM (untouched innerHTML), but the element itself
         # is display:none — textContent-based assertions above see the text; visibility is what actually matters.
         expect(authed_page.locator("#markersPlexConfirmSameMachineHint")).to_be_hidden()
@@ -608,6 +610,26 @@ class TestPlexTab:
         expect(block).to_contain_text("Active", timeout=5000)
         assert captured["status_calls"] == calls_before + 1
 
+    def test_status_error_says_so_on_the_plex_database_line_too(self, authed_page: Page, app_url: str) -> None:
+        server = _plex_server()
+        server["markers"]["plex"]["agent"] = {"enabled": True, "node_id": "n-pc"}
+        _mock_server_page(authed_page, server, _status(server, "ready", "", _plex_ready_details()))
+        node = {"id": "n-pc", "name": "gaming-pc", "state": "ready", "roles": ["plex_db"]}
+        authed_page.route("**/api/nodes", lambda route: _fulfill_json(route, {"nodes": [node]}))
+        held = TestOverlappingStatusChecks._hold_status(authed_page, server)
+        _open_tab(authed_page, app_url, server, tab="general")
+        line = authed_page.locator("#markersAgentState")
+        # The node list redraws the line too, so it has to be in before the status check fails.
+        expect(authed_page.locator("#markersPlexDatabase option[value='n-pc']")).to_contain_text("gaming-pc")
+        wait_until(authed_page, lambda: held)
+        expect(line).to_contain_text("Checking")
+
+        _fulfill_json(held[0], {"error": "No"}, status=500)
+
+        expect(line).to_contain_text("Couldn't check this server right now")
+        expect(line.locator(".spinner-border")).to_have_count(0)
+        expect(line.locator("#markersAgentCheckBtn")).to_be_visible()
+
     def test_save_without_opening_tab_keeps_stored_markers(self, authed_page: Page, app_url: str) -> None:
         stored = {
             "enabled": True,
@@ -718,6 +740,63 @@ class TestPlexTab:
         settle(authed_page)  # let any stray request reach the route
 
         expect(modal).to_be_visible()
+
+
+@pytest.mark.e2e
+class TestOverlappingStatusChecks:
+    @staticmethod
+    def _hold_status(page: Page, server: dict) -> list[Route]:
+        """Every status request from now on waits to be answered, "Check again"'s ``?refresh=1`` too."""
+        held: list[Route] = []
+        page.route(re.compile(rf"/api/markers/servers/{server['id']}/status"), lambda route: held.append(route))
+        return held
+
+    def test_an_older_answer_that_arrives_last_changes_nothing(self, authed_page: Page, app_url: str) -> None:
+        page = authed_page
+        server = _plex_server()
+        _mock_server_page(page, server, _status(server, "ready", "", _plex_ready_details()))
+        held = self._hold_status(page, server)
+        _open_tab(page, app_url, server)
+        wait_until(page, lambda: len(held) == 1)
+        page.locator("#editServerCancel").click()
+        expect(page.locator("#editServerModal")).to_be_hidden()
+        watch_modal_shown(page, "editServerModal")
+        page.locator(f".edit-server-btn[data-id='{server['id']}']").click()
+        expect_modal_shown(page, "editServerModal")
+        _switch_tab(page, "markers")
+        wait_until(page, lambda: len(held) == 2)
+
+        _fulfill_json(held[1], _status(server, "ready", "", _plex_ready_details()))
+        block = page.locator("#markersStatusBlock")
+        expect(block).not_to_contain_text("Checking")
+        shown = block.inner_text()
+        with page.expect_response(lambda r: r.status == 500):
+            _fulfill_json(held[0], {"error": "No"}, status=500)
+        settle(page)
+
+        expect(block).to_have_text(shown, use_inner_text=True)
+
+    def test_check_again_is_gone_while_its_check_runs(self, authed_page: Page, app_url: str) -> None:
+        page = authed_page
+        server = _plex_server()
+        server["markers"]["plex"]["agent"] = {"enabled": True, "node_id": "n-pc"}
+        details = {**_plex_ready_details(), "agent": {"state": "unreachable"}}
+        _mock_server_page(page, server, _status(server, "ready", "", details))
+        node = {"id": "n-pc", "name": "gaming-pc", "state": "ready", "roles": ["plex_db"]}
+        page.route("**/api/nodes", lambda route: _fulfill_json(route, {"nodes": [node]}))
+        # The database choice and its check are on the Connection tab.
+        _open_tab(page, app_url, server, tab="general")
+        button = page.locator("#markersAgentCheckBtn")
+        expect(button).to_be_visible()
+        held = self._hold_status(page, server)
+
+        button.click()
+
+        wait_until(page, lambda: len(held) == 1)
+        expect(button).to_have_count(0)
+        expect(page.locator("#markersAgentState")).to_contain_text("Checking")
+        _fulfill_json(held[0], _status(server, "ready", "", details))
+        expect(button).to_be_visible()
 
 
 @pytest.mark.e2e
@@ -857,33 +936,53 @@ class TestEmbyTab:
 
     @pytest.mark.parametrize("vendor", ["emby", "jellyfin"])
     @pytest.mark.parametrize("reopened", [False, True], ids=["dialog-left-open", "dialog-reopened"])
-    def test_the_status_is_checked_again_once_after_a_plugin_install(
+    def test_the_status_is_polled_after_a_plugin_install_until_the_plugin_answers(
         self, authed_page: Page, app_url: str, vendor: str, reopened: bool
     ) -> None:
         server = _vendor_server(vendor, f"{vendor}-1")
         needs_plugin = _status(server, "needs_plugin", "Install the plugin", {"catalog_listed": True})
-        captured = _mock_server_page(authed_page, server, needs_plugin)
+        _mock_server_page(authed_page, server, needs_plugin)
+        answer = {"status": needs_plugin}
+        asked: list[str] = []
+
+        def status(route: Route) -> None:
+            asked.append(route.request.url)
+            _fulfill_json(route, answer["status"])
+
+        # The wait asks with ?refresh=1, so this has to take the request with and without it.
+        authed_page.route(re.compile(rf"/api/markers/servers/{server['id']}/status"), status)
         authed_page.clock.install()
         _open_tab(authed_page, app_url, server)
         block = authed_page.locator("#markersStatusBlock")
         authed_page.locator("#markersInstallPluginBtn").click()
-        expect(block).to_contain_text("is restarting. Checking again in 20 s", timeout=5000)
-        captured["state"]["status"] = _status(server, "ready", "", {"plugin_version": "9.9.0.0"})
+        expect(block).to_contain_text("is restarting. Checking until it answers", timeout=5000)
         if reopened:
-            # The new dialog reads the status itself; the old one's timer must not read it too.
+            # The new dialog reads the status itself; the old one's wait must not read it too.
             authed_page.locator("#editServerModal .btn-close").first.click()
             expect(authed_page.locator("#editServerModal")).to_be_hidden()
             authed_page.locator(f".edit-server-btn[data-id='{server['id']}']").click()
             expect(authed_page.locator("#editServerModal")).to_be_visible()
-            wait_until(authed_page, lambda: captured["status_calls"] == 2)
-        calls_before = captured["status_calls"]
+            wait_until(authed_page, lambda: len(asked) == 2)
+        calls_before = len(asked)
 
-        authed_page.clock.run_for(20_500)
-        settle(authed_page)
+        # Still the old plugin: asked again, and again later.
+        authed_page.clock.run_for(3_500)
+        if not reopened:
+            wait_until(authed_page, lambda: len(asked) == calls_before + 1)
+        answer["status"] = _status(server, "ready", "", {"plugin_version": "9.9.0.0"})
+        authed_page.clock.run_for(3_500)
 
+        if reopened:
+            settle(authed_page)
+            assert len(asked) == calls_before
+            return
         expect(block).to_contain_text("9.9.0.0")
         expect(authed_page.locator("#markersInstallPluginBtn")).to_have_count(0)
-        assert captured["status_calls"] == calls_before + (0 if reopened else 1)
+        # The poll that found it, and the fresh read that draws it. Then the wait is over.
+        wait_until(authed_page, lambda: len(asked) == calls_before + 3)
+        authed_page.clock.run_for(10_000)
+        settle(authed_page)
+        assert len(asked) == calls_before + 3
 
     def test_needs_plugin_not_in_the_catalog_links_the_manual_install_guide(
         self, authed_page: Page, app_url: str

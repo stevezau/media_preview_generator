@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from ._helpers import _job
-from ._mocks import mock_dashboard_defaults
+from ._mocks import _fulfill_json, mock_dashboard_defaults
 
 LONG_TITLE = "The Extremely Long Library Name For Television Shows (Remastered) S01E01-E24 Collection"
 
@@ -167,3 +167,33 @@ class TestPageGutter:
             " document.getElementById('main-content').getBoundingClientRect().left]"
         )
         assert edges[0] == edges[1]
+
+
+@pytest.mark.e2e
+class TestConfigHealthBanner:
+    def test_the_same_answer_keeps_the_banner_and_an_unsaved_dismissal_comes_back(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        mock_dashboard_defaults(authed_page)
+        health = {
+            "config": {"writable": True, "warnings": [{"kind": "example", "message": "An advisory."}]},
+            "media_mount_issues": [],
+        }
+        authed_page.route("**/api/system/config-health", lambda route: _fulfill_json(route, health))
+        authed_page.route(
+            "**/api/system/config-health/dismiss", lambda route: _fulfill_json(route, {"error": "No"}, status=500)
+        )
+        authed_page.goto(f"{app_url}/")
+        advisory = authed_page.locator("#configHealthBanner [role=alert]")
+        expect(advisory).to_have_text("An advisory.")
+        first = advisory.element_handle()
+
+        authed_page.evaluate("() => checkConfigHealth()")
+
+        assert first.evaluate("alert => alert.isConnected")
+        authed_page.get_by_role("button", name="Dismiss this advisory").click()
+        expect(advisory).to_have_count(0)
+
+        authed_page.evaluate("() => checkConfigHealth()")
+
+        expect(advisory).to_have_text("An advisory.")

@@ -289,6 +289,26 @@ def test_job_details_outcome_filter(dashboard) -> None:
         page.locator("#fileOutcomeFilter").select_option(label="Voice activity written")
 
 
+def test_a_finished_voice_job_names_its_outcomes(dashboard) -> None:
+    job = _job(
+        "7c1f09aa-0000-4000-8000-0000000000ab",
+        library_name="Plex voice activity: All Libraries",
+        kind="voice",
+        status="completed",
+        config={"kind": "voice", "source": "manual", "libraries": [], "file_paths": []},
+        progress={"outcome": {"voice_written": 5, "voice_no_owners": 2}},
+    )
+    page = dashboard([job])
+    row = page.locator(f"#job-row-{job['id']}")
+    expect(row).to_be_visible(timeout=5000)
+
+    badge = row.locator(".status-dot")
+    tooltip = badge.get_attribute("data-bs-original-title") or badge.get_attribute("title") or ""
+    assert "Voice activity written: 5" in tooltip, tooltip
+    row.locator(".queue-job-main button").first.click()
+    expect(page.locator(f"#queue-publishers-{job['id']}")).to_contain_text("No server with Voice activity on")
+
+
 def test_worker_group_cpu_only(authed_page: Page, app_url: str, group_api: dict) -> None:
     group_api["state"]["groups"][0]["members"][0]["job_types"] = ["voice"]
     open_worker_groups_settings(authed_page, app_url)

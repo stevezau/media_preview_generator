@@ -57,7 +57,8 @@
     const ADJUST_BEFORE = 3;
     const ADD_HEAD_MS = 30000;
     const ADD_TAIL_MS = 60000;
-    // A new credits section starts this long after the last one ends and runs this long.
+    // A new credits section starts this long after the last one ends and runs this long. MAX_CREDITS_SECTIONS is the
+    // server's cap (markers.models.MAX_CREDITS_SPANS); tests/markers/test_models.py compares the two.
     const NEW_SECTION_GAP_MS = 10000;
     const NEW_SECTION_MS = 30000;
     const ATTENTION_PLANS = ['unknown', 'will_add', 'will_replace', 'will_remove'];

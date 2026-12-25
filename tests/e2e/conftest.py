@@ -451,7 +451,7 @@ def group_api(authed_page: Page) -> dict:
                     "available": 0,
                     "busy": 2,
                     "finishing": 0,
-                    "state": "busy",
+                    "state": "active",
                     "next_available_at": None,
                     "members": [
                         {
@@ -471,7 +471,7 @@ def group_api(authed_page: Page) -> dict:
                     "available": 1,
                     "busy": 1,
                     "finishing": 0,
-                    "state": "available",
+                    "state": "active",
                     "next_available_at": None,
                     "members": [
                         {

@@ -91,11 +91,7 @@ def _open(page: Page, native_server):
     page.goto(f"{native_server.url}/servers")
     page.locator(".edit-server-btn[data-id='plex-1']").click()
     expect(page.locator("#editServerModal")).to_be_visible()
-    section = page.locator("#editServerSectionSelect")
-    if section.is_visible():
-        section.select_option("edit-tab-health")
-    else:
-        page.locator('#editServerModal [data-bs-target="#edit-tab-health"]').click()
+    page.locator('#editServerModal [data-bs-target="#edit-tab-health"]').click()
     expect(page.locator("#edit-tab-health")).to_have_css("opacity", "1")
     body = page.locator("#editReadinessBody")
     expect(body).to_contain_text("Plex also analyzes loudness")
@@ -198,7 +194,9 @@ def test_no_cpu_loudness_group_keeps_native_schedule_and_links_to_workers(page: 
     body = _open(page, native_server)
     expect(body).to_contain_text("As a scheduled task")
     expect(body.get_by_role("button", name="Set to Never", exact=True)).to_have_count(0)
-    link = body.get_by_role("link", name="Configure CPU workers", exact=True)
+    # The voice activity row has its own link of the same name.
+    row = body.locator("details[data-tier='recommended'] .rd-row", has_text="Plex also analyzes loudness").first
+    link = row.get_by_role("link", name="Configure CPU workers", exact=True)
     expect(link).to_have_attribute("href", "/settings#section-workers")
     assert native_server.puts == []
 

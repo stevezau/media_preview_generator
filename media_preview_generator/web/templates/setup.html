@@ -1368,9 +1368,36 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
 
-    document.getElementById('step3Next').addEventListener('click', function() {
+    // Jobs check the Plex config folder again when they start and stop on a wrong one, so Next asks first. It is
+    // not a hard stop: the folder may be mounted later. False means the wizard stays where it is.
+    async function acceptPlexConfigFolder() {
+        const input = document.getElementById('wizardPlexConfigFolder');
+        const sequence = navigationSequence;
+        await window.MPGShared.validateLocalPathInput(input);
+        let accepted = true;
+        if (input.classList.contains('is-invalid')) {
+            const reason = input.parentElement.querySelector('.invalid-feedback').textContent.replace(/\.$/, '');
+            accepted = await window.appConfirm(
+                `${reason}. Jobs won't start until this folder is right. Continue anyway?`,
+                { title: 'Check the Plex config folder', confirmText: 'Continue', variant: 'warning' },
+            );
+        }
+        // Back may have been pressed while the folder was checked.
+        return accepted && sequence === navigationSequence;
+    }
+
+    document.getElementById('step3Next').addEventListener('click', async function() {
+        const button = this;
+        if (!chosenEjServerId) {
+            button.disabled = true;
+            const accepted = await acceptPlexConfigFolder();
+            if (!accepted) {
+                button.disabled = false;
+                return;
+            }
+        }
         const action = chosenEjServerId ? `save the path settings for ${chosenEjServerName}` : 'save the path settings';
-        saveThenGo(this, action, savePaths, 4);
+        saveThenGo(button, action, savePaths, 4);
     });
 
     // =========================================================================

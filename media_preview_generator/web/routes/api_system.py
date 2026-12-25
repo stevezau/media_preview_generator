@@ -258,7 +258,6 @@ def get_system_status():
             "gpus": gpus,
             "gpu_check_unfinished": gpu_check_unfinished(),
             "gpu_check_error": gpu_check_error(),
-            "gpu_stats": [],
             "running_job": running_job.to_dict() if running_job else None,
             "pending_jobs": job_manager.get_stats()["pending"],
         }

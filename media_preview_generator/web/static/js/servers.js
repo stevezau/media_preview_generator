@@ -689,18 +689,13 @@
                 activateSection(`edit-tab-${link.dataset.section}`);
             });
         });
-        const editSectionSelect = document.getElementById('editServerSectionSelect');
-        if (editSectionSelect) {
-            editSectionSelect.addEventListener('change', () => activateSection(editSectionSelect.value));
-            document.querySelectorAll('#editServerModal [data-bs-toggle="tab"]').forEach((tab) => {
-                tab.addEventListener('shown.bs.tab', (event) => {
-                    editSectionSelect.value = (event.target.dataset.bsTarget || '').replace(/^#/, '');
-                    // A section opens at its top, whatever the one before it was scrolled to.
-                    const panes = document.querySelector('#editServerModal .sm-panes');
-                    if (panes) panes.scrollTop = 0;
-                });
+        document.querySelectorAll('#editServerModal [data-bs-toggle="tab"]').forEach((tab) => {
+            tab.addEventListener('shown.bs.tab', () => {
+                // A section opens at its top, whatever the one before it was scrolled to.
+                const panes = document.querySelector('#editServerModal .sm-panes');
+                if (panes) panes.scrollTop = 0;
             });
-        }
+        });
         // The Add Server modal is a shared partial included from both
         // /servers and /setup. The /servers-only setup (server list,
         // webhook URL, edit modal) only runs when those elements exist
@@ -818,21 +813,8 @@
             },
         });
 
-        try {
-            const pin = await auth.requestPin();
-            auth.openAuthWindow(pin.auth_url);
-            // pollForToken only returns the token. onSuccess is called here, not through PlexAuth.login(), so the button
-            // keeps its busy state while the servers are listed.
-            const token = await auth.pollForToken(pin.id);
-            if (token) {
-                await auth.onSuccess(token);
-            }
-        } catch (err) {
-            console.error('Plex OAuth flow error', err);
-            showFormError("Couldn't sign in with Plex: " + (err.message || err));
-            btn.disabled = false;
-            btn.innerHTML = origLabel;
-        }
+        // login() rethrows what onError or onCancel has already shown.
+        await auth.login().catch(() => {});
     }
 
     function renderPlexDiscovered(servers) {
@@ -1181,7 +1163,7 @@
         const hintEl = document.getElementById('editVendorWebhookPluginHint');
         const stepsEl = document.getElementById('editVendorWebhookSteps');
 
-        if (urlInput) urlInput.value = info.webhook_url_per_server || info.webhook_url || '';
+        if (urlInput) urlInput.value = info.webhook_url || '';
         _renderVendorWebhookStatus(t, info.contact);
         // The API names the auth header but never returns the webhook secret: the user copies that from
         // Automation → Triggers → Settings into their plugin.
@@ -1563,7 +1545,6 @@
         el.innerHTML = html || '';
     }
 
-    // The same call backs the rail, the phone strip and the (hidden) section select.
     function activateSection(paneId) {
         const trigger = document.querySelector(`#editServerModal [data-bs-target="#${paneId}"]`);
         if (trigger && window.bootstrap) window.bootstrap.Tab.getOrCreateInstance(trigger).show();
@@ -1773,24 +1754,12 @@
             if (configFolderInput.value && saveOffMedia) _validateLocalPathInput(configFolderInput);
         }
         if (configFolderGroup) configFolderGroup.classList.toggle('d-none', !(isJellyfin && saveOffMedia));
-        // The Webhook & Scanner tab shows for every server type.
-        const automationTabLi = document.getElementById('editTabAutomationLi');
-        if (automationTabLi) automationTabLi.classList.remove('d-none');
         // Registering a webhook is a Plex API. The Recently added scan works for every server type.
         const plexWebhookCard = document.getElementById('editPlexWebhookCard');
         const recentlyAddedCard = document.getElementById('editRecentlyAddedCard');
         if (plexWebhookCard) plexWebhookCard.classList.toggle('d-none', !isPlex);
         if (recentlyAddedCard) recentlyAddedCard.classList.remove('d-none');
         _renderVendorWebhookSection(server);
-        const editSectionSelect = document.getElementById('editServerSectionSelect');
-        if (editSectionSelect) {
-            Array.from(editSectionSelect.options).forEach((option) => {
-                const tab = document.querySelector(`#editServerModal [data-bs-target="#${option.value}"]`);
-                const unavailable = !tab || tab.closest('.nav-item').classList.contains('d-none');
-                option.disabled = unavailable;
-                option.hidden = unavailable;
-            });
-        }
         // Always force the General tab active on open. Without this, opening a
         // Plex server, clicking "Webhook & Scanner", closing, then opening a
         // non-Plex server leaves the now-hidden Plex pane visible because
@@ -1812,7 +1781,6 @@
             const activePane = document.getElementById(paneId);
             if (activeTab) activeTab.classList.add('active');
             if (activePane) activePane.classList.add('show', 'active');
-            if (editSectionSelect) editSectionSelect.value = paneId;
         } catch (_e) {
             // Best-effort — Bootstrap not available shouldn't break Edit.
         }
@@ -3030,9 +2998,9 @@
     function wireEditModalChrome() {
         const modalEl = document.getElementById('editServerModal');
         if (!modalEl) return;
-        // Controls whose changes are never part of the PUT: the section select, the readiness card (it acts on the
-        // vendor directly), the webhook URL (used only by Register) and the re-auth method pickers.
-        const NOT_SAVED = '#editServerSectionSelect, #editReadinessGroup, #plexWebhookPublicUrl, '
+        // Controls whose changes are never part of the PUT: the readiness card (it acts on the vendor directly), the
+        // webhook URL (used only by Register) and the re-auth method pickers.
+        const NOT_SAVED = '#editReadinessGroup, #plexWebhookPublicUrl, '
             + 'input[name="editReauthJfMethod"], input[name="editReauthEmbyMethod"]';
         const onEdit = (event) => {
             const t = event.target;

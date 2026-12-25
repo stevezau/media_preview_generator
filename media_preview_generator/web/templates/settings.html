@@ -26,11 +26,7 @@
         {{ settings_sidebar("settings") }}
 
         <div class="settings-content">
-        <div id="settingsLoadError" class="alert alert-danger d-none" role="alert">
-            Couldn't load settings: <span id="settingsLoadErrorReason"></span><br>
-            Nothing on this page is saved until they load.
-            <button type="button" class="btn btn-sm btn-outline-light ms-2" id="settingsLoadRetry">Retry</button>
-        </div>
+        {% include "_settings_load_error.html" %}
         <div class="card section-card" id="section-workers">
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-cpu sec-ico" aria-hidden="true"></i>
@@ -797,7 +793,7 @@
                 <div class="form-actions">
                     <div id="customTokenResult" class="small"></div>
                     <button type="button" class="btn btn-outline-secondary" onclick="setCustomToken()">
-                        <i class="bi bi-check-lg me-1"></i>Set
+                        <i class="bi bi-check-lg me-1" aria-hidden="true"></i>Set
                     </button>
                 </div>
 
@@ -810,7 +806,7 @@
                         </div>
                         <div class="form-actions form-actions-start">
                             <button type="button" class="btn btn-outline-danger" onclick="regenerateToken()">
-                                <i class="bi bi-arrow-repeat me-1"></i>Regenerate token
+                                <i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Regenerate token
                             </button>
                         </div>
 
@@ -824,11 +820,11 @@
                             <div class="token-panel-row">
                                 <input type="text" id="newTokenValue" class="form-control font-monospace" readonly aria-label="New token">
                                 <button type="button" class="btn btn-primary" id="newTokenCopyBtn">
-                                    <i class="bi bi-clipboard me-1"></i>Copy
+                                    <i class="bi bi-clipboard me-1" aria-hidden="true"></i>Copy
                                 </button>
                             </div>
                             <button type="button" class="btn btn-sm btn-outline-danger" id="newTokenLogoutBtn">
-                                <i class="bi bi-box-arrow-right me-1"></i>I&rsquo;ve copied it, sign me out
+                                <i class="bi bi-box-arrow-right me-1" aria-hidden="true"></i>I&rsquo;ve copied it, sign me out
                             </button>
                         </div>
                     </div>
@@ -1082,11 +1078,7 @@ async function loadSettingsForm(gpuPromise) {
 
 function _showSettingsLoadFailure(reason) {
     const failed = reason !== null;
-    document.getElementById('settingsLoadError').classList.toggle('d-none', !failed);
-    if (failed) {
-        document.getElementById('settingsLoadErrorReason').textContent =
-            reason || "The app didn't answer. Check the Logs page.";
-    }
+    showSettingsLoadError(reason);
     document.querySelectorAll('[data-settings-form]').forEach((card) => {
         card.inert = failed;
         card.classList.toggle('opacity-50', failed);

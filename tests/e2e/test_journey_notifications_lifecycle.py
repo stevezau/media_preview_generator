@@ -89,3 +89,32 @@ class TestNotificationsLifecycle:
         bell.click()
         shared_backend_page.locator("#notificationResetBtn").click()
         expect(not_showing).to_have_count(1)
+
+    def test_dismiss_and_restore_say_when_they_fail(
+        self,
+        shared_backend_page: Page,
+        shared_backend_app: tuple[str, str],
+    ) -> None:
+        app_url, _ = shared_backend_app
+        shared_backend_page.route(
+            "**/api/system/notifications/reset-dismissed",
+            lambda r: r.fulfill(status=500, json={"ok": False, "error": "disk full"}),
+        )
+        shared_backend_page.route(
+            f"**/api/system/notifications/{LIBRARY_HEALTH_NOT_SHOWING_ID}/dismiss",
+            lambda r: r.fulfill(status=502, body="<html>bad</html>"),
+        )
+        shared_backend_page.goto(f"{app_url}/")
+        not_showing = _entry(shared_backend_page, LIBRARY_HEALTH_NOT_SHOWING_ID)
+        expect(not_showing).to_have_count(1, timeout=8000)
+        toast = shared_backend_page.locator("#toastNotification")
+        shared_backend_page.locator("#notificationBellBtn").click()
+
+        shared_backend_page.locator("#notificationResetBtn").click()
+        expect(toast).to_contain_text("Couldn't restore dismissed notifications")
+        expect(toast).to_contain_text("disk full")
+
+        shared_backend_page.evaluate("id => dismissNotificationSession(id)", LIBRARY_HEALTH_NOT_SHOWING_ID)
+        expect(toast).to_contain_text("Couldn't dismiss the notification")
+        # An answer that isn't JSON must not reach the reader as a parser message.
+        expect(toast).not_to_contain_text("JSON")

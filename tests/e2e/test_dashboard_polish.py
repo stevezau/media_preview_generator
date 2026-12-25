@@ -173,6 +173,36 @@ def test_worker_identity_and_open_file_survive_progress_and_status_updates(
 
 
 @pytest.mark.e2e
+def test_an_unanswered_worker_poll_leaves_the_cards(authed_page: Page, app_url: str) -> None:
+    page = authed_page
+    mock_dashboard_defaults(page)
+    worker = {
+        "worker_id": 1,
+        "slot_number": 1,
+        "worker_type": "CPU",
+        "worker_name": "CPU Worker 1",
+        "status": "processing",
+        "progress_percent": 58,
+        "current_title": "Across the Sound",
+        "job_kind": "previews",
+        "ffmpeg_started": True,
+    }
+    answer = {"status": 200}
+    page.route(
+        "**/api/jobs/workers",
+        lambda route: _fulfill_json(route, {"workers": [worker]}, status=answer["status"]),
+    )
+    page.goto(app_url + "/")
+    card = page.locator('[data-worker-key="CPU_1"]')
+    expect(card).to_contain_text("Across the Sound")
+
+    answer["status"] = 500
+    page.evaluate("() => loadWorkerStatuses()")
+
+    expect(card).to_contain_text("Across the Sound")
+
+
+@pytest.mark.e2e
 def test_hidden_occupied_group_remains_discoverable_and_keeps_paused_state(authed_page: Page, app_url: str) -> None:
     page = authed_page
     page.set_viewport_size({"width": 390, "height": 844})
@@ -217,6 +247,10 @@ def test_hidden_occupied_group_remains_discoverable_and_keeps_paused_state(authe
     page.goto(app_url + "/")
     controls = page.locator("#workerGroupFilters")
     expect(page.locator("#workerGroupDashboard").get_by_text("Archive work", exact=True)).to_be_hidden()
+    filters = controls.locator("[data-group-filter]")
+    expect(filters).to_have_count(2)
+    heights = filters.evaluate_all("buttons => buttons.map(button => button.getBoundingClientRect().height)")
+    assert min(heights) >= 44, heights
     expect(page.locator("#workerGroupSummary")).to_contain_text("7 groups · 1 occupied")
     outside = controls.get_by_role("button", name="1 occupied group outside this view", exact=True)
     expect(outside).to_be_visible()

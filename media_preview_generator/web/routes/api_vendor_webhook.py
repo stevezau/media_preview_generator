@@ -104,7 +104,6 @@ def _info_handler(vendor: str):
     if err:
         return jsonify({"error": err}), status
     instructions = _PLUGIN_INSTRUCTIONS.get(vendor, {})
-    webhook_url_per_server = webhook_url(server_id)
 
     # The plugin authenticates via the X-Auth-Token header. The value
     # (the webhook secret) is never returned by this endpoint — surfacing
@@ -119,8 +118,7 @@ def _info_handler(vendor: str):
             "vendor": vendor,
             "server_id": server_id,
             "server_name": cast(dict, server_entry).get("name") or server_id,
-            "webhook_url": webhook_url_per_server,
-            "webhook_url_per_server": webhook_url_per_server,
+            "webhook_url": webhook_url(server_id),
             "auth_header_name": "X-Auth-Token",
             "webhook_secret_set": secret_set,
             "plugin": instructions,

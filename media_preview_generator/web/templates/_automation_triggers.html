@@ -1,5 +1,7 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='css/pages/automation_triggers.css') }}">
 
+        {% include "_settings_load_error.html" %}
+
         <!-- Section 1: Overview -->
         <div class="card section-card" id="section-webhooks-overview">
             <div role="heading" aria-level="2" class="card-header">
@@ -434,17 +436,20 @@ document.addEventListener('DOMContentLoaded', function() {
         if (event.key === 'Enter') document.getElementById('webhookSecretSave').click();
     });
 
-    // Auto-save: any control inside #pane-triggers without data-no-autosave saves through saveWebhookSettings.
-    // Bound only once the stored values are on the page, so the form's defaults are never saved over them.
-    loadWebhookSettings().then(function(loaded) {
-        if (!loaded || typeof window.bindAutoSave !== 'function') return;
-        window.bindAutoSave({
-            containerSelector: '#pane-triggers',
-            saveFn: saveWebhookSettings,
-            indicatorId: 'saveStatusIndicator',
-        });
-    });
+    document.getElementById('settingsLoadRetry').addEventListener('click', loadWebhookForm);
+    loadWebhookForm();
 });
+
+// Auto-save: any control inside #pane-triggers without data-no-autosave saves through saveWebhookSettings.
+// Bound only once the stored values are on the page, so the form's defaults are never saved over them.
+async function loadWebhookForm() {
+    if (!await loadWebhookSettings() || typeof window.bindAutoSave !== 'function') return;
+    window.bindAutoSave({
+        containerSelector: '#pane-triggers',
+        saveFn: saveWebhookSettings,
+        indicatorId: 'saveStatusIndicator',
+    });
+}
 
 // The switch and slider the user changed. Only those are saved: the slider can't show every delay the API takes
 // (1 to 3600 seconds), so sending it untouched would change a stored one.
@@ -465,6 +470,7 @@ function _syncWebhookHeaderPill() {
 async function loadWebhookSettings() {
     try {
         const data = await apiGet('/api/settings');
+        showSettingsLoadError(null);
         ['webhookEnabled', 'webhookDelay', 'webhookSecret', 'webhookSecretGenerate'].forEach(function(id) {
             document.getElementById(id).disabled = false;
         });
@@ -486,7 +492,7 @@ async function loadWebhookSettings() {
         return true;
     } catch (e) {
         console.error('Failed to load webhook settings:', e);
-        showFailure('load the webhook settings', e);
+        showSettingsLoadError(e.message || '');
         return false;
     }
 }

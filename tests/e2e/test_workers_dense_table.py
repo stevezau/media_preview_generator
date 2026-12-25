@@ -76,14 +76,14 @@ def _open(page: Page, app_url: str, groups: list[dict], workers: list[dict], wid
             "groups": [
                 {
                     "id": g["id"],
-                    "state": "busy",
+                    "state": "active",
                     "busy": sum(1 for w in workers if w["group_id"] == g["id"] and w["status"] == "processing"),
                     "members": [
                         {
                             "id": m["id"],
                             "resource": m["resource"],
                             "device": m["device"],
-                            "state": "busy",
+                            "state": "active",
                             "busy": sum(
                                 1
                                 for w in workers

@@ -18,11 +18,10 @@ from ._mocks import (
 pytestmark = pytest.mark.e2e
 
 
-def test_settings_draft_apply_payload_and_no_legacy_counts(authed_page: Page, app_url: str, group_api: dict) -> None:
+def test_settings_draft_apply_payload(authed_page: Page, app_url: str, group_api: dict) -> None:
     saved_settings = open_worker_groups_settings(authed_page, app_url)
     page = authed_page
     expect(page.locator("#workerGroupEditor")).to_be_hidden()
-    expect(page.locator("#cpuThreads, .gpu-workers, .gpu-enable-toggle")).to_have_count(0)
     page.locator('[data-edit="cpu-night"]').click()
     page.locator("#workerGroupName").fill("CPU audio")
     page.locator('[data-member="m-cpu"] [data-count]').fill("3")
@@ -44,10 +43,11 @@ def test_settings_draft_apply_payload_and_no_legacy_counts(authed_page: Page, ap
     assert payload["groups"][0]["availability"]["windows"][0] == {"days": [0, 1], "start": "23:00", "end": "07:00"}
     expect(page.locator("#workerGroupEditor")).to_be_hidden()
     expect(page.locator("#gpuConfigList .gpu-tuning-threads")).to_have_count(2)
-    posted_before = len(saved_settings)
-    page.evaluate("saveAllSettings()")
-    # Worker counts belong to the groups: Save all settings sends device tuning only.
-    assert len(saved_settings) == posted_before + 1
+    threads = page.locator("#gpuConfigList .gpu-tuning-threads").first
+    with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
+        threads.fill("3")
+        threads.blur()
+    # Worker counts belong to the groups: saving the settings sends device tuning only.
     saved = saved_settings[-1]
     assert "cpu_threads" not in saved
     assert saved["gpu_config"], saved
@@ -99,6 +99,55 @@ def test_revision_conflict_preserves_draft_and_discard_reloads(
     expect(page.locator('#workerGroupRows [data-group-id="cpu-night"] .worker-group-count')).to_have_text("5")
     page.locator('[data-edit="cpu-night"]').click()
     expect(page.locator("#workerGroupName")).to_have_value("Overnight loudness")
+
+
+def test_a_rescan_offers_a_new_gpu_to_the_open_editor_and_keeps_the_draft(
+    authed_page: Page, app_url: str, group_api: dict
+) -> None:
+    open_worker_groups_settings(authed_page, app_url)
+    authed_page.locator('[data-edit="cpu-night"]').click()
+    authed_page.locator("#workerGroupName").fill("Renamed")
+    state = group_api["state"]
+    state["hardware"] = state["hardware"] + [
+        {"device": "new0", "name": "Brand new GPU", "type": "intel", "status": "ok"}
+    ]
+    # Someone else saved meanwhile: the draft keeps the revision it was made from.
+    state["revision"] = 99
+
+    authed_page.evaluate("() => window.WorkerGroups.refreshHardware()")
+
+    expect(authed_page.locator("[data-pick] option[value=new0]")).to_have_count(1)
+    expect(authed_page.locator("#workerGroupName")).to_have_value("Renamed")
+    authed_page.locator("#workerGroupEditorApply").click()
+    expect(authed_page.locator("#workerGroupMessage")).to_contain_text("Discard your draft")
+    assert group_api["writes"][-1]["body"]["revision"] == 7
+
+
+def test_a_warning_outlives_a_reload_and_a_reload_error_does_not_outlive_a_good_one(
+    authed_page: Page, app_url: str, group_api: dict
+) -> None:
+    open_worker_groups_settings(authed_page, app_url)
+    authed_page.locator('[data-edit="cpu-night"]').click()
+    authed_page.locator("#workerGroupName").fill("")
+    authed_page.locator("#workerGroupEditorApply").click()
+    message = authed_page.locator("#workerGroupMessage")
+    expect(message).to_contain_text("needs a name")
+
+    authed_page.evaluate("() => window.WorkerGroups.load()")
+    expect(message).to_contain_text("needs a name")
+
+    failing = [True]
+    authed_page.route(
+        "**/api/worker-groups**",
+        lambda route: (
+            route.fulfill(status=500, json={"error": "The app is restarting"}) if failing[0] else route.fallback()
+        ),
+    )
+    authed_page.evaluate("() => window.WorkerGroups.load()")
+    expect(message).to_contain_text("The app is restarting")
+    failing[0] = False
+    authed_page.evaluate("() => window.WorkerGroups.load()")
+    expect(message).to_have_text("")
 
 
 def test_dashboard_group_header_reports_capacity_and_has_no_edit_pencil(
@@ -242,7 +291,6 @@ def test_quiet_hours_has_one_editor_and_schedules_links_to_it(authed_page: Page,
     [
         ("active", True, "Mon 23:00 to 07:00 next day"),
         ("off_hours", True, "Outside hours"),
-        ("draining", True, "Outside hours"),
         ("hardware_unavailable", True, "Hardware unavailable"),
         ("disabled", False, "Disabled"),
     ],
@@ -262,7 +310,7 @@ def test_worker_wait_states_remain_distinct(
     expect(row.get_by_role("img", name="Mon 23:00 to 07:00 next day")).to_be_visible()
     if state != "active":
         expect(row).to_contain_text(expected)
-    if state in ("off_hours", "draining"):
+    if state == "off_hours":
         expect(row).to_contain_text("Next")
         expect(row).to_contain_text("Australia/Sydney")
         expect(row.locator('[data-group-indicator="configured"]')).to_have_attribute(
@@ -378,6 +426,22 @@ def test_a_duplicated_group_has_its_own_member_ids_so_notes_stay_with_the_origin
 
     expect(page.locator('[data-member="m-cpu"]')).to_have_count(0)
     expect(page.locator("#workerGroupEditor")).not_to_contain_text("Loudness removed")
+
+
+def test_discard_drops_the_note_about_a_removed_job_type(authed_page: Page, app_url: str, group_api: dict) -> None:
+    open_worker_groups_settings(authed_page, app_url)
+    page = authed_page
+    page.locator('[data-edit="cpu-night"]').click()
+    row = page.locator('[data-member="m-cpu"]')
+    row.locator("[data-pick]").select_option("nvidia0")
+    expect(row).to_contain_text("Loudness removed: it runs on CPU only.")
+
+    page.locator("#workerGroupCancel").click()
+    expect(page.locator("#workerGroupMessage")).to_contain_text("discarded")
+    page.locator('[data-edit="cpu-night"]').click()
+
+    expect(row).to_be_visible()
+    expect(row).not_to_contain_text("removed")
 
 
 def test_api_failure_keeps_configuration_uneditable(authed_page: Page, app_url: str) -> None:

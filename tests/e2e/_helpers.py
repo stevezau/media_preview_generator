@@ -123,7 +123,11 @@ _SOCKET_STUB = """
     const sockets = [];
     const io = function (namespace, options) {
         const handlers = {};
+        const ioHandlers = {};
         const socket = {
+            // The manager, which reports a connection that dropped and came back.
+            io: { on(name, fn) { (ioHandlers[name] = ioHandlers[name] || []).push(fn); } },
+            ioHandlers: ioHandlers,
             namespace: namespace,
             options: options,
             handlers: handlers,
@@ -515,11 +519,7 @@ def _open_tab(page: Page, app_url: str, server: dict, tab: str = "markers") -> N
 
 def _switch_tab(page: Page, tab: str) -> None:
     tab = "processing" if tab in {"markers", "loudness"} else tab
-    section = page.locator("#editServerSectionSelect")
-    if section.is_visible():
-        section.select_option(f"edit-tab-{tab}")
-    else:
-        page.locator(f'#editServerModal [data-bs-target="#edit-tab-{tab}"]').click()
+    page.locator(f'#editServerModal [data-bs-target="#edit-tab-{tab}"]').click()
     expect(page.locator(f"#edit-tab-{tab}")).to_be_visible(timeout=5000)
 
 

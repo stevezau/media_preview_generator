@@ -155,6 +155,25 @@ class TestCheckedFilm:
         expect(authed_page.locator("#toastBody")).to_have_text("Copied to the clipboard.")
         assert authed_page.evaluate("navigator.clipboard.readText()") == fx.FILM
 
+    def test_bands_stay_inside_their_own_row_on_a_phone(self, authed_page: Page, app_url: str) -> None:
+        authed_page.set_viewport_size({"width": 390, "height": 844})
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
+        _open(authed_page, app_url, fx.FILM)
+
+        rows = authed_page.evaluate(
+            """() => [...document.querySelectorAll('#inspStrip .insp-lane')].map(lane => {
+                const l = lane.getBoundingClientRect();
+                return [...lane.querySelectorAll('.insp-band')].map(b => {
+                    const r = b.getBoundingClientRect();
+                    return [r.top - l.top, r.height, l.height];
+                });
+            }).flat()"""
+        )
+
+        assert rows, "no marker band was drawn"
+        for top, height, lane in rows:
+            assert (top, height) == (0, lane)
+
     def test_jump_chips_and_bands_move_the_strip(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
@@ -173,6 +192,40 @@ class TestCheckedFilm:
         expect(authed_page.locator("#inspJumps button", has_text="Plex2:09:28")).to_have_class(
             re.compile(r"\bis-active\b")
         )
+
+    def test_a_second_credits_section_lights_itself(self, authed_page: Page, app_url: str) -> None:
+        file, item = fx.checked_episode()
+        sections = [(1_499_000, 1_540_000), (1_560_000, fx.EPISODE_MS)]
+        item["decisions"]["credits"]["markers"] = [
+            fx.marker("credits", start, end, ["chapters"]) for start, end in sections
+        ]
+        item["servers"][0]["current"] = [
+            {"type": "credits", "start_ms": start, "end_ms": end, "ours": True, "stale": False}
+            for start, end in sections
+        ]
+        fx.install(authed_page, fx.api_with((file, item)))
+        _open(authed_page, app_url, fx.EPISODE)
+        chips = authed_page.locator("#inspJumps button", has_text="Credits")
+        expect(chips).to_have_count(2)
+        found = _lane(authed_page, "found").locator(".insp-band.is-credits")
+
+        _lane(authed_page, "plex-1").locator(".insp-band", has_text="Credits").nth(1).click()
+
+        expect(authed_page.locator("#inspNow")).to_have_text("26:00")
+        expect(chips.nth(1)).to_have_class(re.compile(r"\bis-active\b"))
+        expect(chips.nth(0)).not_to_have_class(re.compile(r"\bis-active\b"))
+        expect(found.nth(1)).to_have_class(re.compile(r"\bis-active\b"))
+        expect(found.nth(0)).not_to_have_class(re.compile(r"\bis-active\b"))
+
+    def test_the_overview_bar_never_takes_the_focus(self, authed_page: Page, app_url: str) -> None:
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
+        _open(authed_page, app_url, fx.FILM)
+        bar = authed_page.locator("#inspOverview")
+        expect(bar).to_have_attribute("tabindex", "-1")
+
+        bar.click()
+
+        assert not bar.evaluate("bar => bar === document.activeElement")
 
     def test_step_buttons_move_ten_thumbnails(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page, fx.api_with(fx.checked_film()))

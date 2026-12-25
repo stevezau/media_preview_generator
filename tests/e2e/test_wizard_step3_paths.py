@@ -16,13 +16,16 @@ import json
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import drive_wizard_to
+from ._helpers import drive_wizard_to, settle
 from ._mocks import (
+    capture_settings_save,
     mock_browse_directories,
+    mock_settings_get,
     mock_validate_local_path,
     mock_validate_plex_config_folder,
     mock_wizard,
 )
+from .conftest import accept_app_confirm
 
 
 @pytest.mark.e2e
@@ -51,6 +54,45 @@ class TestPlexConfigFolderValidation:
         cfg.fill("/config/plex")
         expect(cfg).to_have_class("form-control is-valid")
         assert "/config/plex" in asked, asked
+
+    def test_a_saved_folder_is_checked_once_on_arrival(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        asked = mock_validate_plex_config_folder(wizard_page, valid_paths={"/config/plex"})
+        mock_settings_get(wizard_page, settings={"plex_config_folder": "/config/plex", "gpu_config": []})
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+
+        expect(wizard_page.locator("#wizardPlexConfigFolder")).to_have_class("form-control is-valid")
+        # Past the field's typing debounce, so a second check would have been sent by now.
+        wizard_page.wait_for_timeout(600)
+        settle(wizard_page)
+
+        assert asked == ["/config/plex"]
+
+    def test_next_asks_before_saving_a_folder_marked_wrong(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        mock_validate_plex_config_folder(wizard_page, valid=False, error="Folder not found")
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        saved = capture_settings_save(wizard_page)
+        dialog = wizard_page.locator("#appConfirmModal")
+
+        wizard_page.locator("#step3Next").click()
+
+        expect(dialog).to_contain_text("Folder not found. Jobs won't start until this folder is right.")
+        # Bootstrap ignores a close asked for while the dialog is still fading in.
+        wizard_page.wait_for_function(
+            "() => !bootstrap.Modal.getInstance(document.getElementById('appConfirmModal'))._isTransitioning"
+        )
+        wizard_page.locator("#appConfirmModalCancelBtn").click()
+        expect(dialog).to_be_hidden()
+        expect(wizard_page.locator('[data-step="3"].setup-step')).to_be_visible()
+        expect(wizard_page.locator("#step3Next")).to_be_enabled()
+        assert saved == []
+
+        wizard_page.locator("#step3Next").click()
+        accept_app_confirm(wizard_page)
+
+        expect(wizard_page.locator('[data-step="4"].setup-step')).to_be_visible()
+        assert [body["plex_config_folder"] for body in saved] == ["/plex"]
 
 
 @pytest.mark.e2e
@@ -83,6 +125,28 @@ class TestPathMappingRows:
         expect(last_row.locator(".path-mapping-browse")).to_be_visible()
         expect(last_row.locator(".invalid-feedback")).to_be_attached()
         expect(last_row.locator(".valid-feedback")).to_be_attached()
+
+    def test_removing_the_only_row_empties_it_and_next_saves_no_mapping(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        mock_wizard(wizard_page)
+        mock_validate_local_path(wizard_page, exists=True)
+        mock_settings_get(
+            wizard_page, settings={"path_mappings": [{"plex_prefix": "/a", "local_prefix": "/b"}], "gpu_config": []}
+        )
+        saved = capture_settings_save(wizard_page)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        rows = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row")
+        expect(rows.locator(".path-mapping-plex")).to_have_value("/a")
+
+        rows.locator(".path-mapping-remove").click()
+
+        expect(rows).to_have_count(1)
+        expect(rows.locator(".path-mapping-plex")).to_have_value("")
+        wizard_page.locator("#wizardPlexConfigFolder").fill("/plex")
+        wizard_page.locator("#step3Next").click()
+        expect(wizard_page.locator('[data-step="4"].setup-step')).to_be_visible()
+        assert saved[-1]["path_mappings"] == []
 
     def test_local_path_invalid_paints_red(self, wizard_page: Page, app_url_wizard: str) -> None:
         mock_wizard(wizard_page)

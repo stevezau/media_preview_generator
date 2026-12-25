@@ -15,7 +15,16 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import PHONE, _libraries, expect_modal_shown, open_add_server, touch_edit_form, watch_modal_shown
+from ._helpers import (
+    PHONE,
+    _libraries,
+    expect_modal_shown,
+    open_add_server,
+    settle,
+    touch_edit_form,
+    wait_until,
+    watch_modal_shown,
+)
 from ._mocks import _fulfill_json
 
 pytestmark = pytest.mark.e2e
@@ -157,6 +166,26 @@ def _readiness(vendor: str) -> dict:
     return {"vendor": vendor, "overall_ok": vendor == "emby", "sections": [section]}
 
 
+def _row(cid: str, severity: str = "recommended", **overrides) -> dict:
+    """One failing Setup health check with a fix, labelled by its id."""
+    row = _check(cid, cid, severity, False, True, "why")
+    row.update(overrides)
+    return row
+
+
+def _readiness_of(*checks: dict, section: str = "library_settings") -> dict:
+    return {
+        "vendor": "emby",
+        "sections": [
+            {"id": section, "title": "Checks", "ok": False, "severity": "recommended", "checks": list(checks)}
+        ],
+    }
+
+
+def _answer_readiness(page: Page, body: dict) -> None:
+    page.route("**/api/servers/*/previews-readiness", lambda route: _fulfill_json(route, body))
+
+
 def _marker_status(server: dict) -> dict:
     vendor = server["type"]
     details = (
@@ -254,7 +283,7 @@ def _mock_api(page: Page, servers: list[dict], *, unreachable: tuple[str, ...] =
         lambda route: _fulfill_json(
             route,
             {
-                "webhook_url_per_server": "http://localhost/api/webhooks/server/x",
+                "webhook_url": "http://localhost/api/webhooks/server/x",
                 "auth_header_name": "X-Auth-Token",
                 "plugin": {
                     "plugin_name": "Webhook plugin",
@@ -763,21 +792,6 @@ class TestEditModalBehaviour:
         expect(authed_page.locator("#edit-tab-paths .sm-cell-lab").first).to_be_visible()
         expect(authed_page.locator("#editPathMappingsTable thead")).to_be_hidden()
 
-    def test_section_select_follows_the_tab_strip_when_tabs_change_on_a_phone(
-        self, authed_page: Page, app_url: str
-    ) -> None:
-        authed_page.set_viewport_size(PHONE)
-        server = _server("emby")
-        _mock_api(authed_page, [server])
-        _open_edit(authed_page, app_url, server["id"])
-        _tab(authed_page, "libraries")
-        expect(authed_page.locator("#editServerSectionSelect")).to_have_value("edit-tab-libraries")
-        authed_page.locator("#editServerSectionSelect").select_option("edit-tab-paths")
-        expect(authed_page.locator("#edit-tab-paths")).to_be_visible()
-        expect(authed_page.locator('#editServerModal [data-bs-target="#edit-tab-paths"]')).to_have_class(
-            re.compile(r"\bactive\b")
-        )
-
     def test_tab_badges_show_counts_when_the_server_has_libraries_rules_and_mappings(
         self, authed_page: Page, app_url: str
     ) -> None:
@@ -795,6 +809,298 @@ class TestEditModalBehaviour:
 # ---------------------------------------------------------------------------
 # Add flow: every vendor end to end, auth panels, Quick Connect states
 # ---------------------------------------------------------------------------
+
+
+class TestEditModalShowsWhatIsTrue:
+    def test_a_failed_readiness_check_is_unavailable_and_nothing_says_healthy(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(authed_page, {"ok": False, "error": "Emby refused the request"})
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+
+        expect(authed_page.locator("#editReadinessBadge")).to_have_text("Unavailable")
+        expect(authed_page.locator("#editReadinessBody")).to_contain_text("Emby refused the request")
+        expect(authed_page.locator("#editServerStatusPill")).to_be_hidden()
+        expect(authed_page.locator("#serverSummaryStatus")).to_contain_text("Couldn't check setup health")
+        expect(authed_page.locator("#server-health-note-emby-1")).to_have_text("")
+
+    def test_the_header_says_unreachable_when_the_reachable_check_fails(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(authed_page, _readiness_of(_row("reachable", "critical", actions={}), section="connection"))
+        _open_edit(authed_page, app_url, "emby-1")
+
+        expect(authed_page.locator("#editServerStatusPill")).to_contain_text("Unreachable")
+
+    def test_fix_all_leaves_out_dismissed_checks_but_keeps_a_dismissed_critical_one(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(authed_page, _readiness_of(_row("skipme", dismissed=True)))
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+        expect(authed_page.locator("#editReadinessBadge")).to_have_text("Ready")
+        expect(authed_page.locator("#editReadinessFixControls")).to_be_hidden()
+
+        _answer_readiness(
+            authed_page,
+            _readiness_of(_row("skipme", dismissed=True), _row("takeme"), _row("urgent", "critical", dismissed=True)),
+        )
+        authed_page.locator("#editReadinessRecheckBtn").click()
+        authed_page.locator("#editReadinessFixAllBtn").click()
+
+        plan = authed_page.locator("#readinessFixPlanList")
+        expect(plan.locator("li")).to_have_count(2)
+        expect(plan).to_contain_text("takeme")
+        expect(plan).to_contain_text("urgent")
+        expect(plan).not_to_contain_text("skipme")
+
+    def test_fix_all_never_applies_a_check_that_only_offers_the_opposite_action(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(authed_page, _readiness_of(_row("a", actions={"disable": {"action": "uninstall_plugin"}})))
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+
+        row = authed_page.locator("#editReadinessBody .rd-row")
+        expect(row).to_contain_text("Disable (override)")
+        expect(row).not_to_contain_text("Apply recommended")
+        expect(authed_page.locator("#editReadinessFixControls")).to_be_hidden()
+
+    def test_the_fix_plan_reads_cancel_again_after_an_earlier_apply(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(authed_page, _readiness_of(_row("a")))
+        authed_page.route("**/health-check/apply", lambda route: _fulfill_json(route, {"ok": False, "error": "nope"}))
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+        cancel = authed_page.locator("#readinessFixPlanCancelBtn")
+
+        watch_modal_shown(authed_page, "readinessFixPlanModal")
+        authed_page.locator("#editReadinessFixAllBtn").click()
+        expect_modal_shown(authed_page, "readinessFixPlanModal")
+        authed_page.locator("#readinessFixPlanApplyBtn").click()
+        expect(cancel).to_have_text("Close")
+        cancel.click()
+        expect(authed_page.locator("#readinessFixPlanModal")).to_be_hidden()
+        authed_page.locator("#editReadinessFixAllBtn").click()
+
+        expect(cancel).to_have_text("Cancel")
+        expect(cancel).to_be_enabled()
+
+    def test_a_dismissed_check_is_listed_under_its_own_heading(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(authed_page, _readiness_of(_row("skipme", dismissed=True), _row("fine", ok=True)))
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+
+        expect(authed_page.locator("#editReadinessBody")).to_contain_text("Dismissed (1)")
+
+    def test_a_row_fixed_in_this_app_has_a_tooltip_about_no_node(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(authed_page, _readiness_of(_row("v", fix_where="app", actions={})))
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+
+        badge = authed_page.locator("#editReadinessBody .rd-title .badge")
+        expect(badge).to_have_text("Fix in this app")
+        title = badge.get_attribute("title") or badge.get_attribute("data-bs-original-title")
+        assert title == "This isn't changed in Emby. Follow the instructions below."
+
+    def test_only_an_in_app_help_address_becomes_a_link(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(
+            authed_page,
+            _readiness_of(
+                _row("v", actions={}, help_url="/settings#section-gpu"),
+                _row("w", actions={}, help_url="https://elsewhere.invalid/"),
+            ),
+        )
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+
+        links = authed_page.locator("#editReadinessBody .rd-main a")
+        expect(links).to_have_text(["Open"])
+        expect(links).to_have_attribute("href", "/settings#section-gpu")
+
+    def test_a_tooltip_open_on_a_row_goes_when_the_rows_are_redrawn(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(authed_page, _readiness_of(_row("a")))
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+        authed_page.locator("#editReadinessBody .rd-title .info-icon").first.hover()
+        expect(authed_page.locator(".tooltip")).to_have_count(1)
+
+        with authed_page.expect_response("**/previews-readiness"):
+            # From the script, so the pointer stays on the row's icon.
+            authed_page.evaluate("document.getElementById('editReadinessRecheckBtn').click()")
+        settle(authed_page)
+
+        orphans = (
+            "[...document.querySelectorAll('.tooltip')]"
+            '.filter(t => !document.querySelector(`[aria-describedby="${t.id}"]`)).length'
+        )
+        authed_page.wait_for_function(f"() => {orphans} === 0")
+
+    def test_each_fix_action_posts_its_own_path_and_body(self, authed_page: Page, app_url: str) -> None:
+        libs = ["1"]
+        typed = {"kind": "type", "phrase": "YES", "body": "b"}
+        cases: list[tuple[dict, str, dict]] = [
+            ({"action": "apply_flag", "args": {"flag": "f", "value": False}}, "health-check/apply",
+             {"set": [{"flag": "f", "value": False, "library_ids": None}]}),
+            ({"action": "apply_flag", "args": {"flag": "f", "value": True, "library_ids": libs}, "confirm": typed},
+             "health-check/apply",
+             {"set": [{"flag": "f", "value": True, "library_ids": libs}], "confirm": {"f": "YES"}}),
+            ({"action": "install_plugin"}, "install-plugin", {}),
+            ({"action": "update_plugin"}, "install-plugin", {}),
+            ({"action": "uninstall_plugin"}, "uninstall-plugin", {}),
+            ({"action": "sync_trickplay_options"}, "trickplay-fix-all", {"install_plugin": False}),
+            ({"action": "set_vendor_extraction", "args": {"scan_extraction": False}}, "vendor-extraction",
+             {"scan_extraction": False}),
+            ({"action": "set_vendor_extraction", "args": {"scan_extraction": True, "library_ids": libs}},
+             "vendor-extraction", {"scan_extraction": True, "library_ids": libs}),
+            ({"action": "turn_on_plex_library_markers", "args": {"library_id": 2, "prefs": ["a"]}},
+             "plex-library-markers", {"library_id": "2", "prefs": ["a"]}),
+            ({"action": "set_plex_detection_never", "args": {"types": ["intro"]}}, "plex-marker-detection",
+             {"types": ["intro"]}),
+            ({"action": "set_plex_loudness_never"}, "plex-loudness-analysis", {}),
+            ({"action": "set_plex_loudness_library_off", "args": {"library_ids": libs}},
+             "plex-loudness-library-analysis", {"library_ids": libs}),
+            ({"action": "set_plex_voice_never"}, "plex-voice-activity", {}),
+            ({"action": "set_plex_voice_library_off"}, "plex-voice-library-activity", {"library_ids": []}),
+            ({"action": "set_plex_jobs_for_previews"}, "plex-scheduled-jobs", {}),
+            ({"action": "set_scheduled_trickplay", "args": {"enabled": 0}}, "scheduled-trickplay", {"enabled": False}),
+        ]  # fmt: skip
+        sent: list[tuple[str, dict]] = []
+
+        def answer(route: Route) -> None:
+            sent.append((route.request.url.split("/servers/emby-1/")[1], route.request.post_data_json))
+            _fulfill_json(route, {"ok": True})
+
+        _mock_api(authed_page, [_server("emby")])
+        for _action, path, _body in cases:
+            authed_page.route(f"**/api/servers/emby-1/{path}", answer)
+        rows = [_row(f"c{i}", actions={"enable": action}, bulk=True) for i, (action, _, _) in enumerate(cases)]
+        _answer_readiness(authed_page, _readiness_of(*rows))
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+
+        watch_modal_shown(authed_page, "readinessFixPlanModal")
+        authed_page.locator("#editReadinessFixAllBtn").click()
+        expect_modal_shown(authed_page, "readinessFixPlanModal")
+        authed_page.locator("#readinessFixPlanApplyBtn").click()
+
+        expect(authed_page.locator("#readinessFixPlanResults")).to_contain_text(f"{len(cases)}/{len(cases)} applied")
+        assert sent == [(path, body) for _, path, body in cases]
+
+    def test_check_again_works_after_the_first_webhook_check_failed(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        asked: list[str] = []
+
+        def info(route: Route) -> None:
+            asked.append(route.request.url)
+            if len(asked) == 1:
+                _fulfill_json(route, {"error": "nope"}, status=500)
+            else:
+                _fulfill_json(route, {"webhook_url": "http://hook.invalid/emby", "contact": {}, "plugin": {}})
+
+        authed_page.route("**/api/settings/*_webhook/info*", info)
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "automation")
+        status = authed_page.locator("#editVendorWebhookStatusText")
+        expect(status).to_contain_text("Couldn't check the webhook: nope")
+
+        authed_page.locator("#editVendorWebhookRecheckBtn").click()
+
+        expect(authed_page.locator("#editVendorWebhookUrl")).to_have_value("http://hook.invalid/emby")
+        expect(authed_page.locator("#editVendorWebhookStatusPill")).to_have_text("No webhook yet")
+
+    def test_refresh_libraries_keeps_an_unsaved_previews_switch(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "libraries")
+        toggle = authed_page.locator(".edit-lib-toggle").first
+        toggle.uncheck(force=True)
+
+        with authed_page.expect_response("**/api/servers/emby-1/refresh-libraries"):
+            authed_page.locator("#editRefreshLibrariesBtn").click()
+        expect(authed_page.locator("#editRefreshLibrariesBtn")).to_be_enabled()
+        settle(authed_page)
+
+        expect(toggle).not_to_be_checked()
+
+    def test_each_plex_server_shows_its_own_webhook_address(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("plex", "plex-a"), _server("plex", "plex-b", name="Second Plex")])
+
+        def status(route: Route) -> None:
+            server_id = route.request.url.split("server_id=")[-1]
+            _fulfill_json(route, {"registered_in_plex": server_id == "plex-a", "public_url": f"http://{server_id}"})
+
+        authed_page.route("**/api/settings/plex_webhook/status*", status)
+        _open_edit(authed_page, app_url, "plex-a")
+        expect(authed_page.locator("#plexWebhookPublicUrl")).to_have_value("http://plex-a")
+        # An address typed for this server is not carried to the next one either.
+        _tab(authed_page, "automation")
+        authed_page.locator("#plexWebhookPublicUrl").fill("http://typed-for-the-first")
+        authed_page.locator("#editServerModal .btn-close").first.click()
+        expect(authed_page.locator("#editServerModal")).to_be_hidden()
+
+        watch_modal_shown(authed_page, "editServerModal")
+        authed_page.locator(".edit-server-btn[data-id='plex-b']").click()
+        expect_modal_shown(authed_page, "editServerModal")
+
+        expect(authed_page.locator("#plexWebhookPublicUrl")).to_have_value("http://plex-b")
+        expect(authed_page.locator("#plexWebhookStatusBadge")).to_have_text("Not registered")
+
+    def test_a_failed_webhook_registration_keeps_its_reason_after_the_status_reload(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _mock_api(authed_page, [_server("plex")])
+        authed_page.route(
+            "**/api/settings/plex_webhook/register",
+            lambda route: _fulfill_json(route, {"error": "Plex refused the address"}, status=502),
+        )
+        _open_edit(authed_page, app_url, "plex-1")
+        _tab(authed_page, "automation")
+        expect(authed_page.locator("#plexWebhookStatusBadge")).to_have_text("Not registered")
+
+        with authed_page.expect_response("**/api/settings/plex_webhook/status*"):
+            authed_page.locator("#plexWebhookRegisterBtn").click()
+        settle(authed_page)
+
+        expect(authed_page.locator("#plexWebhookError")).to_have_text("Plex refused the address")
+
+    def test_scan_all_now_counts_and_runs_only_the_schedules_that_are_on(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("plex")])
+        schedules = [
+            {
+                "id": schedule_id,
+                "name": schedule_id,
+                "enabled": enabled,
+                "server_id": "plex-1",
+                "config": {"job_type": "recently_added", "lookback_hours": 24},
+                "trigger_type": "interval",
+                "trigger_value": "60",
+            }
+            for schedule_id, enabled in (("on", True), ("off", False))
+        ]
+        authed_page.route("**/api/schedules", lambda route: _fulfill_json(route, {"schedules": schedules}))
+        ran: list[str] = []
+
+        def run(route: Route) -> None:
+            ran.append(route.request.url.split("/schedules/")[1])
+            _fulfill_json(route, {"success": True})
+
+        authed_page.route("**/api/schedules/*/run", run)
+        _open_edit(authed_page, app_url, "plex-1")
+        _tab(authed_page, "automation")
+        expect(authed_page.locator("#recentlyAddedStatusBadge")).to_have_text("1 schedule active")
+
+        authed_page.locator("#recentlyAddedScanNowBtn").click()
+
+        expect(authed_page.locator("#recentlyAddedScanResult")).to_contain_text("Started 1 scan.")
+        assert ran == ["on/run"]
 
 
 class TestAddFlow:
@@ -827,13 +1133,29 @@ class TestAddFlow:
             "url": "http://plex.lan:32400",
             "verify_ssl": True,
             "auth": {"method": "token", "token": "plex-token"},
-            "output": {"adapter": "plex_bundle", "plex_config_folder": "/config/plex", "frame_interval": 10},
+            "output": {"adapter": "plex_bundle", "plex_config_folder": "/config/plex"},
         }
         assert captured["tests"] == [expected]
         with authed_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/servers")):
             authed_page.locator("#step-result-save").click()
         assert captured["posts"] == [expected]
         expect(authed_page.locator("#addServerModal")).to_be_hidden(timeout=5000)
+
+    def test_plex_sign_in_says_to_allow_pop_ups_when_the_browser_blocks_the_window(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        pins: list[str] = []
+        authed_page.route("**/api/plex/auth/pin", lambda route: pins.append(route.request.method) or route.abort())
+        authed_page.add_init_script("window.open = () => null;")
+        open_add_server(authed_page, app_url)
+        authed_page.locator('.server-type-btn[data-type="plex"]').click()
+
+        authed_page.locator("#plexOAuthStart").click()
+
+        expect(authed_page.locator("#addServerModal")).to_contain_text("Allow pop-ups for this page")
+        expect(authed_page.locator("#plexOAuthStart")).to_be_enabled()
+        assert pins == []
 
     def test_emby_add_sends_the_test_and_create_payloads_when_a_login_is_used(
         self, authed_page: Page, app_url: str
@@ -1045,6 +1367,153 @@ class TestAddFlow:
         expect(code).to_be_hidden()
         expect(authed_page.locator("#quickConnectStart")).to_be_visible()
 
+    @staticmethod
+    def _start_add(page: Page, app_url: str, vendor: str) -> None:
+        open_add_server(page, app_url)
+        page.locator(f'.server-type-btn[data-type="{vendor}"]').click()
+        page.locator("#serverUrl").fill("http://x.lan:8096")
+        page.locator("#serverName").fill("Home")
+
+    def _to_the_result_step(self, page: Page, app_url: str) -> None:
+        self._start_add(page, app_url, "emby")
+        page.locator('label[for="auth-key"]').click()
+        page.locator("#authApiKey").fill("key")
+        page.locator("#step-connect-test").click()
+        expect(page.locator("#step-result-save")).to_be_visible()
+
+    def test_a_missing_token_or_api_key_is_shown_where_it_is(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        self._start_add(authed_page, app_url, "plex")
+
+        authed_page.locator("#step-connect-test").click()
+
+        # The token field sits in a folded section, which the message has to open.
+        expect(authed_page.locator("#plexToken")).to_be_visible()
+        expect(authed_page.locator("#plexToken")).to_be_focused()
+        authed_page.locator("#step-connect-back").click()
+        authed_page.locator('.server-type-btn[data-type="emby"]').click()
+        authed_page.locator("#serverUrl").fill("http://x.lan:8096")
+        authed_page.locator("#serverName").fill("Home")
+        authed_page.locator('label[for="auth-key"]').click()
+        authed_page.locator("#step-connect-test").click()
+        expect(authed_page.locator("#auth-fields-api-key .invalid-feedback")).to_be_visible()
+
+    def test_a_field_error_clears_each_time_and_is_gone_when_the_dialog_reopens(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        open_add_server(authed_page, app_url)
+        authed_page.locator('.server-type-btn[data-type="emby"]').click()
+        url_field = authed_page.locator("#serverUrl")
+        red = re.compile(r"\bis-invalid\b")
+        for _ in range(2):
+            url_field.fill("")
+            authed_page.locator("#step-connect-test").click()
+            expect(url_field).to_have_class(red)
+            url_field.press_sequentially("h")
+            expect(url_field).not_to_have_class(red)
+
+        url_field.fill("")
+        authed_page.locator("#step-connect-test").click()
+        expect(url_field).to_have_class(red)
+        authed_page.locator("#addServerModal .btn-close").click()
+        expect(authed_page.locator("#addServerModal")).to_be_hidden()
+        watch_modal_shown(authed_page, "addServerModal")
+        authed_page.locator("[data-bs-target='#addServerModal']:visible").first.click()
+        expect_modal_shown(authed_page, "addServerModal")
+        authed_page.locator('.server-type-btn[data-type="emby"]').click()
+
+        expect(authed_page.locator("#step-connect .is-invalid")).to_have_count(0)
+
+    @pytest.mark.parametrize("dialog", ["add", "edit"])
+    def test_a_quick_connect_approval_that_arrives_after_cancel_is_not_used(
+        self, authed_page: Page, app_url: str, dialog: str
+    ) -> None:
+        _mock_api(authed_page, [_server("jellyfin")])
+        polls: list[Route] = []
+        exchanges: list[dict] = []
+        base = "**/api/servers/auth/jellyfin/quick-connect"
+        authed_page.route(f"{base}/initiate", lambda r: _fulfill_json(r, {"ok": True, "secret": "s", "code": "482913"}))
+        authed_page.route(f"{base}/poll", lambda r: polls.append(r))
+        authed_page.route(f"{base}/exchange", lambda r: exchanges.append(r.request.post_data_json))
+        authed_page.add_init_script("window.open = () => null;")
+        if dialog == "add":
+            self._start_add(authed_page, app_url, "jellyfin")
+            authed_page.locator("#quickConnectStart").click()
+            card = authed_page.locator("#quickConnectCode")
+        else:
+            _open_edit(authed_page, app_url, "jellyfin-1")
+            authed_page.locator("#editCredToggle").click()
+            authed_page.locator("#editReauthJfQcStart").click()
+            card = authed_page.locator("#editReauthJfQcStatus")
+        expect(card).to_contain_text("482913")
+        for _ in range(100):
+            if polls:
+                break
+            authed_page.wait_for_timeout(100)
+
+        card.locator(".sm-qc-cancel").click()
+        _fulfill_json(polls[0], {"ok": True, "authenticated": True})
+        authed_page.wait_for_timeout(600)
+
+        assert exchanges == []
+        expect(card).to_be_hidden()
+
+    def test_the_token_entered_last_is_the_one_tested(self, authed_page: Page, app_url: str) -> None:
+        captured = _mock_api(authed_page, [_server("emby")])
+        # Sign in with Plex without plex.tv: the PIN flow answers at once with a token.
+        authed_page.add_init_script(
+            "window.addEventListener('DOMContentLoaded', () => Object.assign(PlexAuth.prototype, {"
+            " requestPin: async () => ({id: 1, auth_url: 'about:blank'}), openAuthWindow: () => ({closed: false, location: {}, close() {}}),"
+            " pollForToken: async () => 'signed-in-token' }));"
+        )
+        authed_page.route("**/api/plex/servers", lambda r: _fulfill_json(r, {"servers": []}))
+        self._start_add(authed_page, app_url, "plex")
+        authed_page.locator("#auth-fields-token-plex summary").click()
+        authed_page.locator("#plexToken").fill("older-token")
+
+        authed_page.locator("#plexOAuthStart").click()
+
+        expect(authed_page.locator("#plexDiscoveredList")).to_be_visible()
+        expect(authed_page.locator("#plexToken")).to_have_value("")
+        authed_page.locator("#plexToken").fill("pasted-token")
+        authed_page.locator("#step-connect-test").click()
+        expect(authed_page.locator("#connectResult")).to_contain_text("Connected to")
+        assert captured["tests"][-1]["auth"]["token"] == "pasted-token"
+
+    def test_a_double_click_on_save_server_sends_one_create(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        creates: list[Route] = []
+        authed_page.route(
+            "**/api/servers",
+            lambda r: creates.append(r) if r.request.method == "POST" else r.fallback(),
+        )
+        self._to_the_result_step(authed_page, app_url)
+
+        authed_page.locator("#step-result-save").dblclick()
+        authed_page.wait_for_timeout(500)
+
+        assert len(creates) == 1
+        _fulfill_json(creates[0], {"id": "new-1"}, status=201)
+        expect(authed_page.locator("#addServerModal")).to_be_hidden()
+
+    def test_a_rejected_save_shows_its_reason_on_the_last_step(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        authed_page.route(
+            "**/api/servers",
+            lambda r: (
+                _fulfill_json(r, {"error": "Plex config folder is missing"}, status=400)
+                if r.request.method == "POST"
+                else r.fallback()
+            ),
+        )
+        self._to_the_result_step(authed_page, app_url)
+
+        authed_page.locator("#step-result-save").click()
+
+        expect(authed_page.locator("#step-result [role=alert]")).to_contain_text("Plex config folder is missing")
+        expect(authed_page.locator("#addServerModal")).to_be_visible()
+
     def test_failed_test_connection_explains_the_problem_when_the_server_is_unreachable(
         self, authed_page: Page, app_url: str
     ) -> None:
@@ -1066,6 +1535,27 @@ class TestAddFlow:
         expect(authed_page.locator("#serverModalSubtitle")).to_have_text("Fix the connection and try again")
         authed_page.locator("#step-result-back").click()
         expect(authed_page.locator("#step-connect")).to_be_visible()
+
+    def test_a_refused_test_and_sign_in_show_the_apps_own_reason(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        authed_page.route(
+            "**/api/servers/test-connection",
+            lambda r: _fulfill_json(r, {"error": "Authentication required"}, status=401),
+        )
+        authed_page.route(
+            "**/api/servers/auth/emby/password",
+            lambda r: _fulfill_json(r, {"error": "Rate limited"}, status=429),
+        )
+        self._start_add(authed_page, app_url, "emby")
+        authed_page.locator("#authUsername").fill("a")
+
+        authed_page.locator("#step-connect-test").click()
+        expect(authed_page.locator("#connectFormError")).to_contain_text("Rate limited")
+
+        authed_page.locator('label[for="auth-key"]').click()
+        authed_page.locator("#authApiKey").fill("k")
+        authed_page.locator("#step-connect-test").click()
+        expect(authed_page.locator("#connectResult")).to_contain_text("Authentication required")
 
     def test_phone_add_flow_fits_the_screen_when_viewport_is_390(self, authed_page: Page, app_url: str) -> None:
         authed_page.set_viewport_size(PHONE)
@@ -1185,6 +1675,31 @@ class TestServersPageLayouts:
         pill.click()
         expect(authed_page.locator("#editServerModal")).to_be_visible(timeout=5000)
         expect(authed_page.locator("#edit-tab-health")).to_be_visible(timeout=5000)
+
+    def test_turning_a_server_back_on_brings_back_its_health(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby", enabled=False)])
+        _answer_readiness(authed_page, _readiness("plex"))
+        authed_page.goto(f"{app_url}/servers")
+        note = authed_page.locator("#server-health-note-emby-1")
+        expect(note).to_have_text("Not checked while disabled")
+        expect(authed_page.locator("#serverSummaryStatus")).to_have_text("All servers disabled")
+
+        authed_page.locator(".server-enabled-toggle").check(force=True)
+
+        expect(authed_page.locator("#server-readiness-emby-1")).to_be_visible()
+        expect(note).to_have_text("Open to review and fix")
+
+    def test_the_summary_waits_for_health_before_saying_anything_is_healthy(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        held: list[Route] = []
+        authed_page.route("**/api/servers/*/previews-readiness", lambda r: held.append(r))
+        authed_page.goto(f"{app_url}/servers")
+        expect(authed_page.locator("#server-status-emby-1")).to_have_class(re.compile(r"\bok\b"))
+        wait_until(authed_page, lambda: held)
+
+        expect(authed_page.locator("#serverSummaryStatus")).to_have_text("Checking servers…")
 
     def test_empty_state_keeps_its_add_button_and_hides_the_summary_when_no_servers_exist(
         self, authed_page: Page, app_url: str

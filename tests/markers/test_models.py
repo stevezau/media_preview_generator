@@ -1,5 +1,9 @@
 """The rules a marker type puts on its sections."""
 
+import re
+from pathlib import Path
+
+import media_preview_generator
 from media_preview_generator.markers.models import (
     MAX_CREDITS_SPANS,
     Marker,
@@ -21,6 +25,13 @@ class TestSpanRules:
         assert spans_problem(MarkerType.CREDITS, eight) is None
         nine = [*eight, _m(MarkerType.CREDITS, 500, 510)]
         assert spans_problem(MarkerType.CREDITS, nine) == "credits can have at most 8 sections"
+
+    def test_the_inspector_stops_adding_credits_sections_at_the_same_cap(self):
+        # The page holds its own copy, to disable the button before a save the server would refuse.
+        script = Path(media_preview_generator.__file__).parent / "web" / "static" / "js" / "inspector.js"
+        found = re.search(r"const MAX_CREDITS_SECTIONS = (\d+);", script.read_text(encoding="utf-8"))
+        assert found is not None
+        assert int(found.group(1)) == MAX_CREDITS_SPANS
 
     def test_overlap_is_a_problem(self):
         spans = [_m(MarkerType.CREDITS, 0, 10), _m(MarkerType.CREDITS, 5, 20)]

@@ -244,21 +244,6 @@ html[data-bs-theme="light"] .card-header > .bi {
     text-transform: none;
     letter-spacing: normal;
 }
-.server-edit-mobile-nav { display: none; }
-@media (max-width: 991.98px) {
-    .server-edit-mobile-nav {
-        position: sticky;
-        top: -1rem;
-        z-index: 5;
-        display: block;
-        margin: -1rem -1rem 1rem;
-        padding: 0.75rem 1rem;
-        border-bottom: 1px solid var(--bs-border-color);
-        background: var(--bs-body-bg);
-    }
-    .server-edit-mobile-nav .form-label { margin-bottom: 0.25rem; font-weight: 600; }
-    #editServerModal .nav-tabs { display: none; }
-}
 /* ──────────────────────────────────────────────────────────────────────
  * Light mode badge overhaul — Bootstrap's `.bg-success` etc default
  * to solid saturated bg with white text. That reads "alert! warning!"
@@ -748,8 +733,7 @@ html[data-bs-theme="light"] .navbar-brand {
 
 /* Top-right utility icons (notification bell, sponsor heart + theme toggle) — give them a
  * unified circular hover affordance so they read as first-class controls
- * instead of bare text links. Matches the .icon-btn-group treatment used
- * inside tables.
+ * instead of bare text links.
  *
  * Desktop-only — below 1200px the same buttons collapse INTO
  * the hamburger menu and take full-row treatment with text labels (see
@@ -1217,32 +1201,6 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
     background: rgba(0, 0, 0, 0.3);
 }
 
-/* Animations */
-@keyframes pulse {
-    0%, 100% {
-        opacity: 1;
-    }
-    50% {
-        opacity: 0.5;
-    }
-}
-
-.pulse {
-    animation: pulse 2s infinite;
-}
-
-/* Retry-waiting active-job card — subtle amber border + tinted bg
-   so the card visibly differs from a normally-running job at a glance,
-   without being so loud it competes with actually-failing jobs. */
-.active-job-card.retry-waiting {
-    border-color: rgba(255, 193, 7, 0.55) !important;
-    background-color: rgba(255, 193, 7, 0.06);
-}
-
-[data-bs-theme="dark"] .active-job-card.retry-waiting {
-    background-color: rgba(255, 193, 7, 0.08);
-}
-
 /* ──────────────────────────────────────────────────────────────────────
  * Mobile navbar polish — when the hamburger collapses the navbar into a
  * vertical stack, the right-side utility cluster (Notifications / Help /
@@ -1579,30 +1537,6 @@ html[data-bs-theme="dark"] .dropdown-menu {
 
 html[data-bs-theme="dark"] .dropdown-menu .form-check-label {
     color: var(--bs-body-color);
-}
-
-/* ──────────────────────────────────────────────────────────────────────
- * Icon button groups — used for table-row action clusters (View logs /
- * Re-run / Delete on the Job Queue, Edit / Refresh / Delete on the
- * Servers + Schedules pages). The default Bootstrap btn-sm is too tall
- * for a dense row; we lock the height + width to a 32px square so the
- * rows feel uniform. The btn-group also strips inter-button margin so
- * each cluster sits as one cohesive control instead of three loose
- * icons.
- * ────────────────────────────────────────────────────────────────────── */
-.icon-btn-group .btn {
-    width: 2rem;
-    height: 2rem;
-    padding: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    line-height: 1;
-}
-
-.icon-btn-group .btn .bi {
-    font-size: 0.95rem;
-    line-height: 1;
 }
 
 /* ──────────────────────────────────────────────────────────────────────

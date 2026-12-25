@@ -578,7 +578,7 @@ def _install_api_stubs(ctx: BrowserContext, current_version: str) -> None:
         route.fulfill(
             status=200,
             content_type="application/json",
-            body=json.dumps({"gpus": FAKE_GPUS, "gpu_stats": [], "running_job": None, "pending_jobs": 0}),
+            body=json.dumps({"gpus": FAKE_GPUS, "running_job": None, "pending_jobs": 0}),
         )
 
     ctx.route("**/api/system/media-servers", handle_media_servers)
