@@ -19,7 +19,6 @@ from loguru import logger
 from PIL import Image
 from requests import RequestException
 
-from ..config.paths import expand_path_mapping_candidates
 from ..ffprobe import ProbeError, ProbeStalledError, ProbeTimeoutError, ffprobe_path_for, probe_media
 from ..markers.publishers.base import Capability, PublishError
 from ..output.plex_hash import (
@@ -31,6 +30,7 @@ from ..output.plex_hash import (
 )
 from ..output.temp_files import remove_stale_temps
 from ..results_versions.registry import CHAPTER_THUMBNAILS_VERSION
+from ..servers.path_mapping import expand_path_mapping_candidates
 from ..servers.plex_chapters import (
     ChapterCode,
     chapter_image_path,

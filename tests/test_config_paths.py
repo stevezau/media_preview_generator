@@ -4,13 +4,14 @@ import unicodedata
 
 import pytest
 
-from media_preview_generator.config.paths import (
+from media_preview_generator.config.paths import is_path_excluded
+from media_preview_generator.servers.path_mapping import (
+    apply_inverse_path_mappings,
+    apply_path_mappings,
     expand_path_mapping_candidates,
-    is_path_excluded,
     path_to_canonical_local,
     swap_prefix,
 )
-from media_preview_generator.servers.ownership import apply_inverse_path_mappings, apply_path_mappings
 
 
 def _nfc(text: str) -> str:

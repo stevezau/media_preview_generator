@@ -32,13 +32,13 @@ from ...ffprobe import (
     StalledMountError,
     audio_streams,
     ffprobe_path_for,
-    kill_and_collect,
     refuse_if_stalled,
     stuck_processes,
 )
 from ...filesystem import gone_from_disk
 from ...freeze import Freeze
-from ...utils import dies_with_caller, setpriv_could_not_start
+from ...supervise import watch
+from ...utils import setpriv_could_not_start
 from ..locks import KeyedLocks
 from ..missing import sweep_missing_files
 from ..progress import StepFactory, StepProgress, read_progress
@@ -100,8 +100,8 @@ _MUXER_LOCKS = KeyedLocks()
 _SWEEP_LOCK = threading.Lock()
 _sweep_started_at: float | None = None
 _stuck_warned_at: float | None = None
-# Killed ffmpegs that still held their output are counted under this reaper name (probe.stuck_processes). They no
-# longer hold a worker, so without the count every freed worker would start another one on the same mount.
+# Killed ffmpegs that still held their output are counted under this reaper name (``bounded_process.stuck_processes``).
+# They no longer hold a worker, so without the count every freed worker would start another one on the same mount.
 REAPER = "fingerprint-reaper"
 
 
@@ -434,49 +434,54 @@ def _run_fingerprint(
     step = progress(length_s, freeze.clock) if progress is not None else None
     progress_pipe: tuple[int, int] | None = None
     reader: threading.Thread | None = None
+    running = False
+    output: list[bytes] = []
+
+    def read_the_progress(_proc: subprocess.Popen) -> list[threading.Thread]:
+        nonlocal reader, running
+        running = True
+        if progress_pipe is not None and step is not None:
+            os.close(progress_pipe[1])  # ffmpeg holds the only write end, so the reader sees EOF when it exits
+            reader = _start_progress_reader(progress_pipe[0], step, retime)
+        return []  # communicate() reads stdout and stderr
+
+    def wait(proc: subprocess.Popen, seconds: float) -> None:
+        output[:] = proc.communicate(timeout=seconds)
+
     try:
         if step is not None:
-            progress_pipe = os.pipe()
+            try:
+                progress_pipe = os.pipe()
+            except OSError as exc:
+                raise FingerprintStartError(f"Couldn't start ffmpeg to fingerprint {name}: {exc}") from exc
             command = fingerprint_command(
                 ffmpeg, path, length_s, retime, progress_fd=progress_pipe[1], audio_stream=audio_stream, span_s=span_s
             )
-        run_args, preexec = dies_with_caller(command)
-        # Its own session, so a pause stops ffmpeg's whole group and never the app's.
-        proc = subprocess.Popen(
-            run_args,
+        proc = watch(
+            command,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
+            readers=read_the_progress,
+            wait=wait,
+            start_error=lambda exc: FingerprintStartError(f"Couldn't start ffmpeg to fingerprint {name}: {exc}"),
+            cancelled=lambda: FingerprintError(f"Fingerprinting {name} cancelled"),
+            timed_out=lambda: FingerprintError(f"Fingerprinting {name} timed out after {timeout_s:.0f} s"),
+            what=f"ffmpeg fingerprinting {name}",
+            reaper_name=REAPER,
+            name=name,
+            freeze=freeze,
+            deadline=deadline,
+            cancel_check=cancel_check,
+            poll_s=_POLL_S,
+            kill_wait_s=KILL_WAIT_S,
             pass_fds=() if progress_pipe is None else (progress_pipe[1],),
-            preexec_fn=preexec,
         )
-    except OSError as exc:
-        _close_fds(progress_pipe)
-        raise FingerprintStartError(f"Couldn't start ffmpeg to fingerprint {name}: {exc}") from exc
-    except BaseException:
-        _close_fds(progress_pipe)
-        raise
-    if progress_pipe is not None and step is not None:
-        os.close(progress_pipe[1])  # ffmpeg holds the only write end, so the reader sees EOF when it exits
-        reader = _start_progress_reader(progress_pipe[0], step, retime)
-    try:
-        while True:
-            try:
-                out, err = proc.communicate(timeout=_POLL_S)
-                break
-            except subprocess.TimeoutExpired:
-                freeze.hold(proc, cancel_check=cancel_check, name=name)
-                cancelled = bool(cancel_check and cancel_check())
-                if cancelled or freeze.clock() > deadline:
-                    why = "cancelled" if cancelled else f"timed out after {timeout_s:.0f} s"
-                    raise FingerprintError(f"Fingerprinting {name} {why}") from None
-    except BaseException:
-        _stop(proc, name)  # whatever ended the wait, even a failing pause or cancel check: ffmpeg never runs on
-        raise
     finally:
+        if not running:
+            _close_fds(progress_pipe)
         if reader is not None:
             # Daemon and bounded: a process the kill never reached can hold the pipe open, which must not hold a worker.
             reader.join(timeout=_POLL_S)
+    out, err = output
     if proc.returncode != 0:
         text = (err or b"").decode("utf-8", errors="replace")
         unstarted = setpriv_could_not_start(proc.returncode, text.splitlines())
@@ -524,16 +529,6 @@ def _start_progress_reader(read_fd: int, progress: StepProgress, retime: float |
         logger.warning("Could not start the fingerprint progress reader; carrying on without progress: {}", exc)
         return None
     return reader
-
-
-def _stop(proc: subprocess.Popen, name: str) -> None:
-    """Kill ffmpeg and collect it, waiting at most ``KILL_WAIT_S``.
-
-    A read stuck on a stalled network mount leaves ffmpeg unkillable until the read returns, holding its pipes. Waiting
-    for that would keep the worker and the file's lock for as long as the mount stalls, so such a process goes to a
-    daemon reaper instead, and counts as stalled until the reaper collects it.
-    """
-    kill_and_collect(proc, what=f"ffmpeg fingerprinting {name}", reaper_name=REAPER, wait_s=KILL_WAIT_S)
 
 
 def stalled_ffmpegs() -> int:

@@ -19,8 +19,8 @@ import requests
 from loguru import logger
 
 from ..config.limits import DEFAULT_SERVER_TIMEOUT
-from ..config.paths import expand_path_mapping_candidates
 from ..utils import redact_secrets
+from .path_mapping import apply_inverse_path_mappings, expand_path_mapping_candidates
 
 # A request that got no HTTP answer at all (refused, reset, timed out): the next request to that server would most
 # likely wait just as long.
@@ -477,8 +477,6 @@ class MediaServer(ABC):
         """
         if not remote_path:
             return None
-        from .ownership import apply_inverse_path_mappings
-
         # The server's own forms first, since that is where a mapped server stores the file.
         candidates = dict.fromkeys(
             [

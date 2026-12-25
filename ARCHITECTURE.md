@@ -64,13 +64,15 @@ Inside `media_preview_generator/`:
   that needed the CPU, per GPU), `file_results.py` (each file's outcome to its job's Files panel).
 - `servers/`: one client per server type (`plex.py`, `emby.py`, `jellyfin.py`, with their parts in `plex_*.py` and
   `jellyfin_*.py`) behind `MediaServer` in `base.py`;
-  `registry.py` (`ServerRegistry`) and `ownership.py` (`find_owning_servers`) decide who owns a path; `legacy.py`
-  reads a single-Plex setup's flat `plex_*` settings as one server.
+  `registry.py` (`ServerRegistry`) and `ownership.py` (`find_owning_servers`) decide who owns a path;
+  `path_mapping.py` translates between a server's paths and this app's; `legacy.py` reads a single-Plex setup's flat
+  `plex_*` settings as one server.
 - `processing/`: `multi_server.py` (`process_canonical_path`, the per-file entry point), `preview_publish.py` (one
   file's previews, made once and written for every server), `publish_server.py` (one server's copy),
-  `preview_frames.py` (its frames and their cache), `preview_sources.py` (what exists already and can be reused), `preview_cleanup.py`, `publish_results.py`, `ffmpeg_runner.py`,
-  `filter_chain.py`, `hdr_detection.py`, `frame_cache.py`, `retry_cascade.py`, `generator.py` (`generate_images`: a file's frames),
-  `ffmpeg_exits.py` (what an FFmpeg failure means), `keyframes.py`, `bif_writer.py`.
+  `preview_frames.py` (its frames and their cache), `preview_sources.py` (what exists already and can be reused),
+  `preview_cleanup.py`, `publish_results.py`, `generator.py` (`generate_images`: a file's frames),
+  `ffmpeg_runner.py`, `filter_chain.py`, `hdr_detection.py`, `frame_cache.py`, `retry_cascade.py`, `ffmpeg_exits.py`
+  (what an FFmpeg failure means), `keyframes.py`, `bif_writer.py`.
 - `output/`: `OutputAdapter` in `base.py` and one publisher per layout: `plex_bundle.py`, `emby_sidecar.py`,
   `jellyfin_trickplay.py`, built by `factory.py` from a server's settings. `journal.py` keeps the `.meta` notes that
   tell whether an output is current, `temp_files.py` the temp files writes go through, `delete_preview.py` removes a
@@ -94,7 +96,8 @@ Inside `media_preview_generator/`:
   `job_sources.py` (what started a job: its names, and whether a sender listed its files), `worker_groups.py`,
   `quiet_hours.py`, `join_delay.py`, `scan_filters.py`, `shutdown.py`.
 - Small shared modules, kept free of app imports where a Plex database node loads them: `bounded_process.py` (run a
-  child process without waiting on it without limit), `ffmpeg_text.py` (reading FFmpeg's stderr),
+  child process without waiting on it without limit), `supervise.py` (run a long one under the job's pause, cancel and
+  time limit), `ffmpeg_text.py` (reading FFmpeg's stderr),
   `display_rotation.py`, `media_length.py` (when a file is cut short), `rating_key.py`, `time_of_day.py`,
   `freeze.py` (stops a running subprocess while processing is paused),
   `setting_values.py` (read a hand-edited setting as its type), `sqlite_maintenance.py`.

@@ -75,7 +75,7 @@ def library_roots(servers: list[dict]) -> list[LibraryRoot]:
     Returns:
         One entry per distinct (server, library, folder), in settings order.
     """
-    from ..servers.ownership import library_local_folders
+    from ..servers.path_mapping import library_local_folders
     from ..servers.registry import saved_server_configs
 
     out: list[LibraryRoot] = []

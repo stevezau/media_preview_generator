@@ -26,7 +26,7 @@ from media_preview_generator.markers.publishers.plex_chapters import ChapterErro
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.nodes.server import winplatform, wsgi
 from media_preview_generator.plex_db import locks
-from media_preview_generator.servers.ownership import apply_inverse_path_mappings
+from media_preview_generator.servers.path_mapping import apply_inverse_path_mappings
 from tests.loudness.plex_fixture import BEFORE, FIELDS, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
 from tests.markers.plex_db_fixture import _mountinfo
 from tests.nodes.plex_db_harness import AUTH, FlaskSession, _extra, _publisher_through, _remote, entry_point, node_app

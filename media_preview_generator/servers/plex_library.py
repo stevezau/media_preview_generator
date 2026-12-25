@@ -10,7 +10,6 @@ from urllib.parse import quote
 
 from loguru import logger
 
-from ..config.paths import expand_path_mapping_candidates
 from ..rating_key import bare_rating_key
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..search import SearchQuery
@@ -27,6 +26,7 @@ from .base import (
     WebhookEvent,
     different_title,
 )
+from .path_mapping import expand_path_mapping_candidates
 from .path_match import ends_in, folder_and_name, path_key
 
 if TYPE_CHECKING:

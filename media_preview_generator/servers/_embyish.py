@@ -48,7 +48,7 @@ from .base import (
     different_title,
 )
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
-from .ownership import normalize_path
+from .path_mapping import normalize_path
 
 # How long a found path-to-item answer is reused. It only goes wrong if the server drops the file inside that time.
 _REVERSE_LOOKUP_TTL_S = 300.0

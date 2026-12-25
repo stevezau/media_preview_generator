@@ -56,7 +56,7 @@ from ..plex_db.locks import BUSY_TIMEOUT_S
 from ..processing.types import ProcessableItem
 from ..results_versions import registry
 from ..servers.base import ServerConfig, ServerType
-from ..servers.ownership import apply_inverse_path_mappings
+from ..servers.path_mapping import apply_inverse_path_mappings
 from . import analyze, written
 from . import blob as voice_blob
 from .guard import create_voice_db

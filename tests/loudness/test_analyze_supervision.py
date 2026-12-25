@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from media_preview_generator.audio_jobs import supervise
+from media_preview_generator import supervise
 from media_preview_generator.loudness import analyze
 from tests.helpers.waiting import wait_for
 from tests.loudness.fake_ffmpeg import fake_ffmpeg

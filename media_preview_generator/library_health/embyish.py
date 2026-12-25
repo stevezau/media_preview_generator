@@ -16,12 +16,11 @@ from typing import Any, cast
 
 from loguru import logger
 
-from ..config.paths import path_to_canonical_local
 from ..output.base import BifBundle
 from ..output.factory import adapter_for_server
 from ..servers._embyish import NO_BOXSET_COLLAPSE, EmbyApiClient, format_emby_title
 from ..servers.base import MediaServer, ServerConfig, ServerType
-from ..servers.ownership import library_local_folders
+from ..servers.path_mapping import library_local_folders, path_to_canonical_local
 from .disk import UNANSWERED_LIMIT, DiskLook, unseen_previews
 from .markers_db import path_key
 from .models import Cell, CellState, CheckCancelled, Feature, LibraryResult, ServerResult, TodoFile

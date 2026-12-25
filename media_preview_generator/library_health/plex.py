@@ -18,7 +18,6 @@ from typing import Any, cast
 
 from loguru import logger
 
-from ..config.paths import path_to_canonical_local
 from ..filesystem import filesystem_type, is_network_filesystem
 from ..loudness import analyze
 from ..loudness.plex_db import has_analysis
@@ -36,6 +35,7 @@ from ..plex_db.database import LocalPlexDb
 from ..processing import plex_held_rereads
 from ..processing.plex_refresh import queued_plex_refresh_paths
 from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig
+from ..servers.path_mapping import path_to_canonical_local
 from ..servers.plex import PlexServer
 from ..servers.plex_chapters import chapter_images_folder, chapter_manifest_path
 from ..servers.plex_item_data import preview_flag_shown

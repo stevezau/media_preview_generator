@@ -294,7 +294,7 @@ class PlexMarkerPublisher(MarkerPublisher):
     def _local_candidates(self, plex_path: str) -> list[str]:
         # Imported here, not at module level: the server layer pulls in the whole app, and the database half of
         # this module (``LocalPlexDb``) runs in the Plex database node's small image, which has none of it.
-        from ...servers.ownership import apply_path_mappings
+        from ...servers.path_mapping import apply_path_mappings
 
         return apply_path_mappings(plex_path, list(self._config.path_mappings or [])) or [plex_path]
 

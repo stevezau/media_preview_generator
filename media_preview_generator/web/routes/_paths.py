@@ -12,7 +12,7 @@ from collections.abc import Iterable
 
 from ...servers import ServerRegistry
 from ...servers.base import ServerConfig
-from ...servers.ownership import library_local_folders
+from ...servers.path_mapping import library_local_folders
 from ...utils import sanitize_path
 
 

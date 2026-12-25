@@ -51,7 +51,7 @@ from ..plex_db.locks import BUSY_TIMEOUT_S
 from ..processing.types import ProcessableItem
 from ..results_versions import registry as results_registry
 from ..servers.base import ServerConfig, ServerType
-from ..servers.ownership import apply_inverse_path_mappings
+from ..servers.path_mapping import apply_inverse_path_mappings
 from ..web.settings_manager import get_settings_manager
 from . import analyze, measured, silent, undecodable
 from .guard import GuardedLoudnessDb, RemoteLoudnessDb, create_loudness_db

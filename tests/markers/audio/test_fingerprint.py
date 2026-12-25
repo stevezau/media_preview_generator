@@ -40,6 +40,7 @@ def _fresh_chromaprint_cache():
 
 def _proc(stdout=b"", stderr=b"", returncode=0, hang=False):
     proc = MagicMock()
+    proc.pid = 2**31 - 1  # no such process group: a kill of it reaches nothing
     proc.returncode = returncode
     calls = {"n": 0}
 

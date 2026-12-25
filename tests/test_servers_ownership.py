@@ -23,16 +23,18 @@ from media_preview_generator.servers import (
     server_owns_path,
 )
 from media_preview_generator.servers.ownership import (
-    apply_inverse_path_mappings,
-    apply_path_mappings,
-    apply_webhook_prefixes,
     find_library_matches,
     indexed_matches,
     library_index,
-    library_local_folders,
     only_in_photo_libraries,
-    path_mapping_candidates,
     webhook_path_candidates,
+)
+from media_preview_generator.servers.path_mapping import (
+    apply_inverse_path_mappings,
+    apply_path_mappings,
+    apply_webhook_prefixes,
+    library_local_folders,
+    path_mapping_candidates,
 )
 
 
@@ -597,13 +599,13 @@ class TestPathMappingMatrix:
             path_mappings=[{"remote_prefix": "/media/", "local_prefix": "/data/"}],
         )
         # Trailing slash on the library path may or may not match depending
-        # on _normalize semantics. Assert behaviour is consistent — either
+        # on folder_form semantics. Assert behaviour is consistent — either
         # both forms match or neither does. The dispatcher's contract is
         # that operators shouldn't have to remember the trailing-slash
         # convention.
         result = server_owns_path("/data/movies/Foo.mkv", with_slash)
         # Document the actual contract: trailing slashes ARE handled by the
-        # _normalize step on both sides.
+        # folder_form step on both sides.
         assert result is not None, (
             "trailing slash on library path / mapping prefix breaks ownership — "
             "user-typed paths must work regardless of trailing slash"
@@ -703,7 +705,7 @@ class TestWindowsBackslashPaths:
             path_mappings=[],
         )
         # Library is already in local form; canonical_path arrives in Windows
-        # form. _normalize() on both sides must converge.
+        # form. folder_form() on both sides must converge.
         match = server_owns_path(
             "\\media\\F\\Musikvideos\\B\\Ashes.mp4",
             server,

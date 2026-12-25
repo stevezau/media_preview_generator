@@ -264,7 +264,7 @@ class TestSanitizePath:
         ],
     )
     def test_a_path_mapping_with_windows_prefixes_resolves_then_sanitizes(self, server_path, local_path, expected):
-        from media_preview_generator.config import path_to_canonical_local
+        from media_preview_generator.servers.path_mapping import path_to_canonical_local
 
         prefix = server_path.rsplit("/Movies", 1)[0]
         mappings = [{"plex_prefix": prefix, "local_prefix": "C:/Media", "webhook_prefixes": []}]

@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
-from ..config.paths import expand_path_mapping_candidates
 from ..markers.external_ids import ORDER_UNKNOWN
 from ..rating_key import bare_rating_key
 from ..utils import redact_secrets
@@ -18,6 +17,7 @@ from .base import (
     ItemLookupError,
     ServerNoAnswerError,
 )
+from .path_mapping import expand_path_mapping_candidates
 from .path_match import path_key
 
 if TYPE_CHECKING:

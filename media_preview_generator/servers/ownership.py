@@ -24,10 +24,9 @@ import os
 import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from typing import Any
 
-from ..config.paths import swap_prefix, windows_native_path
 from .base import PHOTO_LIBRARY_KIND, Library, ServerConfig
+from .path_mapping import apply_path_mappings, apply_webhook_prefixes, folder_form, library_local_folders
 
 
 @dataclass(frozen=True)
@@ -46,167 +45,6 @@ class OwnershipMatch:
     library_id: str
     library_name: str
     local_prefix: str
-
-
-def normalize_path(path: str) -> str:
-    """A path in the form paths are compared in: forward slashes, no trailing slash, NFC.
-
-    For comparing only: a server is always sent its own spelling of a path.
-    """
-    return unicodedata.normalize("NFC", path.replace("\\", "/").rstrip("/"))
-
-
-def _normalize(path: str) -> str:
-    """Return ``path`` with a trailing slash so prefix matches are folder-bounded.
-
-    Without the trailing slash, ``/data/movies`` would falsely match
-    ``/data/movies-archive/foo.mkv``.
-
-    Backslashes are converted to forward slashes so a Plex server on
-    Windows reporting ``F:\\Musikvideos\\…`` matches a mapping configured
-    with prefix ``F:\\``. Linux's path comparison treats ``\\`` as just
-    another character, so without this, no Windows-host mapping ever
-    matches. Mirrors the same conversion in
-    :func:`config.paths.normalize_prefix`.
-
-    Also Unicode-NFC normalises so a Japanese folder like ``メディア``
-    typed by the user (NFC) matches the same name read off an HFS+ source
-    mount (NFD). NFC is a no-op for ASCII paths.
-    """
-    return normalize_path(path) + "/"
-
-
-def apply_webhook_prefixes(webhook_path: str, mappings: list[dict[str, Any]]) -> list[str]:
-    """Translate a webhook-source path (Sonarr/Radarr view) to candidate local paths.
-
-    Each ``path_mappings`` entry can list one or more ``webhook_prefixes`` that
-    represent how an external sender (Sonarr, Radarr, Tdarr) sees the path
-    before it lands on this app's local mount. The same disk often shows up
-    under both the sender's view (``/data/Movies/X.mkv``) and the local view
-    (``/disk/Movies/X.mkv``). Webhook breadcrumbs / ownership checks
-    should be done against the LOCAL path so per-server library remote_paths
-    actually match.
-
-    Returns the input path unchanged when no webhook prefix matches — caller
-    then knows the path is already in local form (or there's a missing
-    mapping, which the dispatcher's resolver will catch downstream).
-    """
-    if not mappings:
-        return [webhook_path]
-
-    candidates: list[str] = []
-    for entry in mappings:
-        local = entry.get("local_prefix") or ""
-        if not local:
-            continue
-        for wp in entry.get("webhook_prefixes") or []:
-            swapped = swap_prefix(webhook_path or "", wp, local) if wp else None
-            if swapped is not None:
-                candidates.append(swapped)
-    if not candidates:
-        candidates.append(webhook_path)
-    return candidates
-
-
-def _server_and_local_prefix(entry: dict[str, Any]) -> tuple[str, str]:
-    """A ``path_mappings`` entry's server-side prefix (either key it has been stored under) and local prefix."""
-    return entry.get("remote_prefix") or entry.get("plex_prefix") or "", entry.get("local_prefix") or ""
-
-
-def apply_path_mappings(remote_path: str, mappings: list[dict[str, Any]]) -> list[str]:
-    """Translate a server-side path to candidate local paths.
-
-    A single ``remote_path`` can map to several local prefixes when the user
-    has configured multi-disk mounts. We return every plausible local
-    candidate — the caller then matches the canonical path against any of
-    them.
-
-    The mapping dict shape mirrors the existing ``path_mappings`` schema in
-    ``settings.json``: each entry has ``remote_prefix`` and ``local_prefix``
-    (or the legacy ``plex_prefix``/``local_prefix`` shape).
-    """
-    return [local for local, _root in path_mapping_candidates(remote_path, mappings)]
-
-
-def path_mapping_candidates(remote_path: str, mappings: list[dict[str, Any]]) -> list[tuple[str, str | None]]:
-    """:func:`apply_path_mappings`, with the ``local_prefix`` each candidate came from.
-
-    Args:
-        remote_path: A path as the server sees it.
-        mappings: The server's ``path_mappings``.
-
-    Returns:
-        ``(local path, local_prefix)`` per candidate, in :func:`apply_path_mappings`' order; ``(remote_path, None)``
-        when no mapping matches.
-    """
-    if not mappings:
-        return [(remote_path, None)]
-
-    # Convert backslashes up-front on both sides — see apply_webhook_prefixes.
-    remote_path_fwd = (remote_path or "").replace("\\", "/")
-    candidates: list[tuple[str, str | None]] = []
-    for entry in mappings:
-        remote, local = _server_and_local_prefix(entry)
-        if not remote or not local:
-            continue
-        swapped = swap_prefix(remote_path_fwd, remote, local)
-        if swapped is not None:
-            candidates.append((swapped, local.rstrip("/") or "/"))
-    if not candidates:
-        candidates.append((remote_path, None))
-    return candidates
-
-
-def library_local_folders(remote_folder: str, mappings: list[dict[str, Any]]) -> list[str]:
-    """Every folder on this app's disk that holds files of a server's library folder.
-
-    Args:
-        remote_folder: A library folder as the server sees it.
-        mappings: The server's ``path_mappings``.
-
-    Returns:
-        :func:`apply_path_mappings`' candidates, then the ``local_prefix`` of each mapping that names a folder inside
-        ``remote_folder`` (a library spread over several disks).
-    """
-    folders = apply_path_mappings(remote_folder, mappings)
-    library = _normalize(remote_folder)
-    for entry in mappings or []:
-        remote, local = _server_and_local_prefix(entry)
-        if remote and local and _normalize(remote) != library and _normalize(remote).startswith(library):
-            folders.append(local.rstrip("/") or "/")
-    return folders
-
-
-def apply_inverse_path_mappings(local_path: str, mappings: list[dict[str, Any]]) -> list[str]:
-    """Translate a local (canonical) path to candidate server-side paths.
-
-    The inverse of :func:`apply_path_mappings`: matches ``local_path`` against
-    each mapping's ``local_prefix`` and substitutes the ``remote_prefix``. Used
-    by the Jellyfin reverse-lookup so a path-mapped server resolves the item id
-    in its OWN path space — the plugin's ``FindByPath`` and the library scoping
-    both key on the path as Jellyfin sees it, not the app's local mount.
-
-    Returns ``[local_path]`` unchanged when no mapping matches (so local==remote
-    setups are untouched).
-    """
-    if not mappings:
-        return [local_path]
-
-    local_fwd = (local_path or "").replace("\\", "/")
-    candidates: list[str] = []
-    for entry in mappings:
-        remote, local = _server_and_local_prefix(entry)
-        if not remote or not local:
-            continue
-        swapped = swap_prefix(local_fwd, local, remote)
-        if swapped is not None:
-            # A server on Windows stores ``D:\Media\TV\x.mkv``, never the mixed ``D:\Media/TV/x.mkv`` built here.
-            for form in (windows_native_path(remote, swapped), swapped):
-                if form and form not in candidates:
-                    candidates.append(form)
-    if not candidates:
-        candidates.append(local_path)
-    return candidates
 
 
 def webhook_path_candidates(path: str, configs: list[ServerConfig]) -> list[str]:
@@ -257,7 +95,7 @@ def server_owns_path(
 
 
 def _normalize_file(canonical_path: str) -> str:
-    """A file's path in the form :func:`_normalize` gives a folder, to compare the two."""
+    """A file's path in the form :func:`.path_mapping.folder_form` gives a folder, to compare the two."""
     # Convert backslashes to forward slashes — on Linux, posixpath
     # treats ``\`` as a regular character, so ``dirname("F:\\X\\Y.mkv")``
     # returns ``""`` and the whole Windows path leaks into the basename,
@@ -267,7 +105,7 @@ def _normalize_file(canonical_path: str) -> str:
     # ``normalise_server_path``, which strips: a file name may end in a space.
     if canonical_path:
         canonical_path = os.path.normpath(canonical_path)
-    return _normalize(os.path.dirname(canonical_path)) + os.path.basename(canonical_path)
+    return folder_form(os.path.dirname(canonical_path)) + os.path.basename(canonical_path)
 
 
 def _local_folders(server: ServerConfig, library: Library) -> Iterator[str]:
@@ -281,14 +119,14 @@ def _local_folders(server: ServerConfig, library: Library) -> Iterator[str]:
                     yield local_candidate
 
 
-# Per library, in match order: its folders as :func:`_normalize` gives them, each with the match it stands for.
+# Per library, in match order: its folders in `folder_form`, each with the match it stands for.
 LibraryIndex = list[list[tuple[str, OwnershipMatch]]]
 
 
 def _folder_matches(server: ServerConfig, library: Library) -> Iterator[tuple[str, OwnershipMatch]]:
     """``(normalised folder, match)`` for each of a library's folders on this machine."""
     for folder in _local_folders(server, library):
-        yield _normalize(folder), OwnershipMatch(server.id, library.id, library.name, folder)
+        yield folder_form(folder), OwnershipMatch(server.id, library.id, library.name, folder)
 
 
 def _by_library(server: ServerConfig, libraries: list[Library]) -> Iterator[Iterator[tuple[str, OwnershipMatch]]]:
@@ -368,7 +206,7 @@ def paths_in_libraries(paths: Iterable[str], server: ServerConfig) -> set[str]:
     """
     if not server.enabled:
         return set()
-    folders = tuple(_normalize(folder) for library in server.libraries for folder in _local_folders(server, library))
+    folders = tuple(folder_form(folder) for library in server.libraries for folder in _local_folders(server, library))
     return {path for path in paths if _normalize_file(path).startswith(folders)}
 
 

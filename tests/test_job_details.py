@@ -495,7 +495,7 @@ class TestJobsApi:
 
 class TestCompiledLibraryScope:
     def test_large_selection_translates_library_roots_once(self):
-        from media_preview_generator.servers import ownership
+        from media_preview_generator.servers import ownership, path_mapping
         from media_preview_generator.web import job_details
 
         server = _server("plex", "plex", [{"id": "1", "name": "TV", "remote_paths": ["/plex/tv"]}])
@@ -505,7 +505,7 @@ class TestCompiledLibraryScope:
         configs = saved_server_configs([server])
         paths = [f"/media/tv/show{i}/episode.mkv" for i in range(10000)]
         with (
-            patch.object(ownership, "library_local_folders", wraps=ownership.library_local_folders) as mapping,
+            patch.object(ownership, "library_local_folders", wraps=path_mapping.library_local_folders) as mapping,
             patch.object(job_details, "webhook_path_candidates", wraps=job_details.webhook_path_candidates) as aliases,
         ):
             scope = job_library_scope(_job({"file_paths": paths}), configs)

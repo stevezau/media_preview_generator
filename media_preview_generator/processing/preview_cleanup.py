@@ -10,11 +10,11 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from ..config.paths import expand_path_mapping_candidates
 from ..output import EmbyBifAdapter, JellyfinTrickplayAdapter, adapter_name
 from ..output.base import OutputAdapter
 from ..servers.base import ServerConfig
 from ..servers.ownership import find_library_matches
+from ..servers.path_mapping import expand_path_mapping_candidates
 from ..utils import sanitize_path
 from .failures import first_in_job
 from .preview_sources import name_key

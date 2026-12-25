@@ -4,8 +4,8 @@ A series deleted whole (Sonarr removing a show) takes its season folders with it
 sweep uses can't tell it from a disk that isn't mounted. Here a file counts as missing only when nothing is at its path,
 not even a symlink (a library of links into a remote mount that dropped keeps them, dangling), every disk root it lies
 under (its library's folder, its path mapping's local folder) is there and holds entries, and the nearest folder above
-it that still exists holds entries too (``fs.gone_from_disk`` with ``trust_roots``). A root that is missing, empty or
-unreadable (a stale handle) keeps the file unmarked, and so does a file under no library.
+it that still exists holds entries too (``filesystem.gone_from_disk`` with ``trust_roots``). A root that is missing,
+empty or unreadable (a stale handle) keeps the file unmarked, and so does a file under no library.
 
 Even then the file is only marked: a mergerfs pool with a branch down, or a bind mount showing a stale underlay, looks
 exactly like a deletion from here. Nothing stored about the file goes (decisions, locked and edited markers, publish
@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from ..filesystem import gone_from_disk
-from ..servers.ownership import library_local_folders, path_mapping_candidates
+from ..servers.path_mapping import library_local_folders, path_mapping_candidates
 from ..utils import log_swallowed
 from .locks import FILE_RUN_LOCKS
 

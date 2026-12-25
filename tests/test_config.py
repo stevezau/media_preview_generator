@@ -14,11 +14,9 @@ import pytest
 from media_preview_generator.config import (
     ConfigValidationError,
     derive_legacy_plex_view,
-    expand_path_mapping_candidates,
     get_path_mapping_pairs,
     is_path_excluded,
     load_config,
-    path_to_canonical_local,
     resolve_frame_interval,
     split_library_selectors,
     thread_totals_from_ui_settings,
@@ -29,6 +27,7 @@ from media_preview_generator.config.validation import (
     get_setting,
     plex_folder_layout,
 )
+from media_preview_generator.servers.path_mapping import expand_path_mapping_candidates, path_to_canonical_local
 from media_preview_generator.upgrade import _ENV_MIGRATION_MAP, _IGNORED_ENV_VARS, _SEEDED_GPU_ENV_VARS
 from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
@@ -1136,7 +1135,7 @@ class TestNfdPathMapping:
     def test_nfd_path_maps_to_the_right_remainder(self):
         import unicodedata
 
-        from media_preview_generator.config import expand_path_mapping_candidates, path_to_canonical_local
+        from media_preview_generator.servers.path_mapping import expand_path_mapping_candidates, path_to_canonical_local
 
         prefix = "/données"
         nfd_path = unicodedata.normalize("NFD", "/données/Film.mkv")
@@ -1150,7 +1149,7 @@ class TestNfdPathMapping:
         """Plex stores the name as the disk spells it, so an exact lookup needs that spelling first."""
         import unicodedata
 
-        from media_preview_generator.config import expand_path_mapping_candidates
+        from media_preview_generator.servers.path_mapping import expand_path_mapping_candidates
 
         nfd, nfc = (unicodedata.normalize(form, "Café (2022)/Café.mkv") for form in ("NFD", "NFC"))
         mappings = [{"remote_prefix": "/données", "local_prefix": "/mnt/été", "webhook_prefixes": []}]

@@ -1,7 +1,7 @@
 """A server's library folder ``/plexmedia`` whose path mappings name folders inside it (``/plexmedia/movies``,
 ``/plexmedia/tv``).
 
-Ownership resolves such a library to both local folders (``servers.ownership.library_local_folders``). These are the
+Ownership resolves such a library to both local folders (``servers.path_mapping.library_local_folders``). These are the
 other places that translate a library folder, which must find the same ones.
 """
 

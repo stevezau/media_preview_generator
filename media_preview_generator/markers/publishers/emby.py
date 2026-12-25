@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, cast
 import requests
 from loguru import logger
 
-from ...servers.ownership import apply_path_mappings
+from ...servers.path_mapping import apply_path_mappings
 from ..decide import EOF_CLAMP_MS
 from ..models import Marker, MarkerType
 from .base import Capability, ItemNotFoundError, PublishError, PublishResult, Shown, compare_shown

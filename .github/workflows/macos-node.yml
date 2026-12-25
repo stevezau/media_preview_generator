@@ -20,7 +20,7 @@ on:
       - "media_preview_generator/__init__.py"
       - "media_preview_generator/audio_jobs/__init__.py"
       - "media_preview_generator/audio_jobs/file_fault.py"
-      - "media_preview_generator/audio_jobs/supervise.py"
+      - "media_preview_generator/supervise.py"
       - "media_preview_generator/bounded_process.py"
       - "media_preview_generator/display_rotation.py"
       - "media_preview_generator/ffmpeg_text.py"

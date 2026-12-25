@@ -780,7 +780,7 @@ def media_search() -> Any:
     """
     from ...servers import ServerRegistry
     from ...servers.base import MediaSuggestion
-    from ...servers.ownership import apply_path_mappings
+    from ...servers.path_mapping import apply_path_mappings
     from ..settings_manager import get_settings_manager
 
     query = (request.args.get("q") or "").strip()

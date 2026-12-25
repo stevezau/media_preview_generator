@@ -1041,7 +1041,7 @@ def validate_local_path():
 @setup_or_auth_required
 def preview_file_path():
     """Resolve one sample media path using draft mappings without opening or processing it."""
-    from ...config.paths import path_to_canonical_local
+    from ...servers.path_mapping import path_to_canonical_local
 
     data = request.get_json(silent=True)
     if not isinstance(data, dict):

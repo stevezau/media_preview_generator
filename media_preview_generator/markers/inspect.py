@@ -20,7 +20,8 @@ from loguru import logger
 from ..filesystem import is_network_filesystem
 from ..plex_db.codec import shown_by_plex
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
-from ..servers.ownership import OwnershipMatch, apply_path_mappings
+from ..servers.ownership import OwnershipMatch
+from ..servers.path_mapping import apply_path_mappings
 from ..utils import log_swallowed
 from . import share
 from .audio.season import season_group, season_size, season_videos

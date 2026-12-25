@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.audio_jobs import supervise
+from media_preview_generator import supervise
 from media_preview_generator.voice import analyze
 
 
