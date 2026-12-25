@@ -243,8 +243,9 @@ def _publisher_rows_from_result(result, canonical_path: str) -> list[dict]:
 # outcome always supersedes the head's. That assumption is correct for
 # Jellyfin's ``pending_registration → skipped_output_exists`` upgrade
 # (bridge plugin registered the row — the file is now fully indexed,
-# adapter gate at ``multi_server.py::_publish_all`` line ~1411
-# distinguishes ``needs_registration``-still-true from done), but it
+# the ``needs_registration`` check in
+# ``multi_server._process_canonical_path_previews`` tells
+# still-unregistered from done), but it
 # silently overwrote Plex/Emby's ``published`` with the retry's no-op
 # ``skipped_output_exists`` for every chain that hit a retry. The
 # user-visible bug: jobs that freshly generated previews showed
@@ -421,8 +422,8 @@ def merge_chain_publishers_best_per_path(file_results: list[dict]) -> list[dict]
         # gate) so the per-server Generated/Reused/Already-Existed breakdown
         # survives a *completed* retry chain identically to the live run. Slim
         # file_result rows omit frame_source when it's the "extracted" default
-        # (jobs.py:2242), so a published row with no recorded source is treated
-        # as extracted.
+        # (``JobManager.record_file_result``), so a published row with no
+        # recorded source is treated as extracted.
         if best in _FRAME_PROVENANCE_STATUSES:
             if any(st in {"published_pending_chapters", "published_chapters_failed"} for st in statuses):
                 # Chapter-only repair supersedes chapter state, but the BIF
@@ -666,8 +667,8 @@ def _dispatch_processable_items(
     checking stage (:func:`jobs.worker.resolve_per_item_pin`). A file several
     servers list carries no ``item.server_id``, so it publishes to every server
     that owns it.
-    ``server_id_filter`` is accepted for signature compatibility and is already
-    carried on ``config``.
+    ``server_id_filter`` pins the loudness and voice activity follow-ups queued here; publishing reads it from
+    ``config``.
 
     Returns the tracker's per-file ProcessingResult outcome counts
     (``generated`` / ``skipped_bif_exists`` / …) — the same per-item scheme the
@@ -726,13 +727,13 @@ def _dispatch_processable_items(
         try:
             worker_pool_callback(worker_pool)
         except Exception as exc:
-            logger.debug("worker_pool_callback raised during {} dispatch: {}", label, exc)
+            logger.opt(exception=True).warning("Could not set up the workers for the {}: {}", label, exc)
 
     if on_dispatch_start:
         try:
             on_dispatch_start()
         except Exception as exc:
-            logger.debug("on_dispatch_start raised: {}", exc)
+            logger.opt(exception=True).warning("Could not finish starting the {}: {}", label, exc)
 
     if progress_callback:
         try:
@@ -1287,13 +1288,13 @@ _FOLLOW_UP_NAMES = (
 def _queue_intro_credits_follow_ups(
     job_id: str, items: list, pin: str | None, *, kinds: Collection[str] | None = None
 ) -> dict[str, list[str]]:
-    """Queue the Intro & Credits jobs for a Recently Added scan's files, as a webhook's are queued.
+    """Queue the Intro & Credits, loudness and voice activity jobs for a Recently Added scan's files.
 
-    Each names this preview job as its companion and publishes where the file's previews do
+    Each names this preview job as its companion and publishes where the file's previews do, as a webhook's jobs do
     (``markers.triggers.submit_follow_ups``); none waits for it.
     Queued before the dispatch, like a webhook's: a job revived after a restart lists its files again, and files a
-    waiting follow-up already lists aren't queued twice. Never raises: a markers problem must not cost the scan its
-    previews.
+    waiting follow-up already lists aren't queued twice. Never raises, and one kind failing doesn't skip the others:
+    a follow-up problem must not cost the scan its previews.
 
     Args:
         job_id: The Recently Added preview job.
@@ -1304,21 +1305,24 @@ def _queue_intro_credits_follow_ups(
     Returns:
         The ids of the jobs queued or joined, by kind; a kind that queued nothing is absent.
     """
-    queued: dict[str, list[str]] = {}
-    try:
-        from ..markers.job_runner import RECENTLY_ADDED_SOURCE
-        from ..markers.triggers import submit_follow_ups
+    from ..markers.job_runner import RECENTLY_ADDED_SOURCE
+    from ..markers.triggers import submit_follow_ups
 
-        if kinds is None or JOB_KIND_INTRO_CREDITS in kinds:
-            queued[JOB_KIND_INTRO_CREDITS] = submit_follow_ups(
-                preview_job_id=job_id, items=list(items), source=RECENTLY_ADDED_SOURCE, pin=pin
-            )
-        if kinds is None or JOB_KIND_LOUDNESS in kinds:
-            queued[JOB_KIND_LOUDNESS] = _queue_loudness_follow_up(job_id, items, pin, source=RECENTLY_ADDED_SOURCE)
-        if kinds is None or JOB_KIND_VOICE in kinds:
-            queued[JOB_KIND_VOICE] = _queue_voice_follow_up(job_id, items, pin, source=RECENTLY_ADDED_SOURCE)
-    except Exception:
-        logger.exception("Could not queue the Intro & Credits jobs for the files Recently added scan {} listed", job_id)
+    submit = {
+        JOB_KIND_INTRO_CREDITS: lambda: submit_follow_ups(
+            preview_job_id=job_id, items=list(items), source=RECENTLY_ADDED_SOURCE, pin=pin
+        ),
+        JOB_KIND_LOUDNESS: lambda: _queue_loudness_follow_up(job_id, items, pin, source=RECENTLY_ADDED_SOURCE),
+        JOB_KIND_VOICE: lambda: _queue_voice_follow_up(job_id, items, pin, source=RECENTLY_ADDED_SOURCE),
+    }
+    queued: dict[str, list[str]] = {}
+    for kind, name in _FOLLOW_UP_NAMES:
+        if kinds is not None and kind not in kinds:
+            continue
+        try:
+            queued[kind] = submit[kind]()
+        except Exception:
+            logger.exception("Could not queue the {} jobs for the files Recently added scan {} listed", name, job_id)
     return queued
 
 

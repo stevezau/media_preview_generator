@@ -261,3 +261,24 @@ def test_markers_follow_ups_publish_where_each_files_previews_do(tmp_path, monke
     assert jobs[("/media/tv/S/a.mkv",)].get("server_id") is None
     assert jobs[("/media/tv/S2/b.mkv",)]["server_id"] == "emby-1"
     assert all(cfg["follows_job_id"] == preview.id and cfg["source"] == "recently_added" for cfg in jobs.values())
+
+
+@pytest.mark.parametrize("broken", ["intro_credits", "loudness"])
+def test_one_follow_up_that_cannot_be_queued_does_not_skip_the_others(monkeypatch, broken):
+    from media_preview_generator.markers import triggers
+
+    def queue(kind):
+        def call(*args, **kwargs):
+            if kind == broken:
+                raise ValueError("boom")
+            return [f"{kind}-job"]
+
+        return call
+
+    monkeypatch.setattr(triggers, "submit_follow_ups", queue("intro_credits"))
+    monkeypatch.setattr(orchestrator, "_queue_loudness_follow_up", queue("loudness"))
+    monkeypatch.setattr(orchestrator, "_queue_voice_follow_up", queue("voice"))
+
+    queued = orchestrator._queue_intro_credits_follow_ups("job", [ProcessableItem("/media/a.mkv", "plex")], None)
+
+    assert queued == {kind: [f"{kind}-job"] for kind in ("intro_credits", "loudness", "voice") if kind != broken}
