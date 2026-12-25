@@ -11,7 +11,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Optional, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional, cast
 
 from loguru import logger
 
@@ -24,7 +24,6 @@ from ..markers.credits.textdet_helper import (
 )
 from ..nodes.executor import FileNotVisibleError, NodeRequeue, NodeUnavailableError, Placement, placed_on, requeue_for
 from ..processing.generator import (
-    FALLBACK_CODEC,
     FALLBACK_IO_ERROR,
     FALLBACK_STALL,
     GPU_LACKS_FORMAT,
@@ -158,9 +157,9 @@ def resolve_per_item_pin(config: Any, item: ProcessableItem, registry: Any) -> s
     """
     from ..servers.base import ServerType as _ST
 
-    if config.server_id_filter:
-        return config.server_id_filter
-    # The Intro & Credits follow-up's stand-in config carries only the pin.
+    config_pin = getattr(config, "server_id_filter", None) or None
+    if config_pin:
+        return config_pin
     picked = getattr(config, "library_ids_by_server", None)
     allow_list = frozenset(picked) if isinstance(picked, dict) and picked else None
     origin_cfg = registry.get_config(item.server_id) if registry and item.server_id else None
@@ -209,6 +208,15 @@ def _extracted_frames(ms_result: "MultiServerResult") -> bool:
         and (p.frame_source or "extracted") == "extracted"
         for p in getattr(ms_result, "publishers", None) or []
     )
+
+
+class _Attempt(NamedTuple):
+    """How running one file on a worker ended: what the run returned, or why it failed."""
+
+    value: Any = None
+    # Masked, and None when the run returned.
+    error: str | None = None
+    cancelled: bool = False
 
 
 class Worker:
@@ -347,6 +355,8 @@ class Worker:
         # Set per task by assign_task: a non-preview kind's process function and its valid outcome keys.
         # None keeps the previews process_canonical_path flow.
         self.process_fn: Callable[..., ItemOutcome] | None = None
+        self.cancel_check: Callable[[], bool] | None = None
+        self.pause_check: Callable[[], bool] | None = None
         self.outcome_keys: tuple[str, ...] = ()
         # A non-preview kind's own "picked up" line (``KindHandlers.pickup_fn``); None logs the generic one.
         self.pickup_fn: Callable[[Any, str], None] | None = None
@@ -363,6 +373,8 @@ class Worker:
         # True once the CPU decodes this file for a GPU worker (its CPU rerun, or a step that fell back to the CPU).
         # Credit text read on the CPU sets fallback_active only: the GPU still decodes the frames it reads.
         self.decoding_on_cpu = False
+        # True from the moment a GPU worker starts the whole file again on its CPU.
+        self.rerunning_on_cpu = False
         # True once the last finished file needed the CPU fallback (cancelled files stay False); the dispatcher
         # folds it into the job's "N files ran on the CPU because the GPU failed" tally.
         self.last_task_cpu_fallback = False
@@ -560,6 +572,7 @@ class Worker:
         self.gpu_blame_reason = None
         self.gpu_lacked_format = False
         self.decoding_on_cpu = False
+        self.rerunning_on_cpu = False
         self.last_task_cpu_fallback = False
         self.last_task_slow_path_interval = None
         self.cancel_check = cancel_check
@@ -688,15 +701,6 @@ class Worker:
                     # find no matching artifacts and become no-ops.
                     deleted_paths=getattr(config, "webhook_deleted_paths", None) or None,
                     source=_webhook_source,
-                    # Identify this dispatch as the "Original" in any
-                    # retry chain that gets spawned from a publisher
-                    # returning PUBLISHED_PENDING_REGISTRATION. The
-                    # chain's modal-dropdown surfaces this UUID as
-                    # the first entry ("Original dispatch") so the
-                    # user sees the full lifecycle (initial FFmpeg
-                    # + Plex/Emby publish, then each retry firing)
-                    # from one row.
-                    originating_job_id=self.current_job_id,
                 )
 
             # Persist the per-file outcome via the job-runner-installed
@@ -752,128 +756,158 @@ class Worker:
                 self.last_publishers = rows
                 # Frames from the cache or an output already on disk never count, whatever an earlier run did.
                 self.last_task_slow_path_interval = (
-                    getattr(ms_result_obj, "slow_path_interval", None) if _extracted_frames(ms_result_obj) else None
+                    ms_result_obj.slow_path_interval if _extracted_frames(ms_result_obj) else None
                 )
 
-            cancelled = False
+            def _attempt(gpu: str | None, gpu_device: str | None) -> "MultiServerResult":
+                ms_result = _run_once(gpu, gpu_device)
+                _capture_publishers(ms_result)
+                return ms_result
+
+            attempt: _Attempt | None = None
             gpu_decoded = False
             try:
-                self._skip_gpu_that_failed_it()
-                ms_result = _run_once(self.gpu, self.gpu_device)
-                gpu_decoded = self.gpu is not None and _extracted_frames(ms_result)
-                _capture_publishers(ms_result)
-                result = _outcome_for_multi_server_status(ms_result.status)
-                self.outcome_counts[result.value] += 1
-                if result == ProcessingResult.FAILED:
-                    self.failed += 1
-                else:
-                    self.completed += 1
-                _persist(result)
-            except CancellationError:
-                ctx_logger.info("{} cancelled while processing {}", self.display_name, display_name)
-                cancelled = True
-                self.outcome_counts["failed"] += 1
-                self.failed += 1
-                _persist(ProcessingResult.FAILED, "cancelled by user")
-            except CodecNotSupportedError as e:
-                if self.worker_type == "GPU":
-                    # The GPU path couldn't finish this item (unsupported
-                    # codec on HW decoder, HW-accel runtime failure,
-                    # signal-killed FFmpeg): it goes to another GPU, or
-                    # this worker reruns it on its CPU and surfaces the
-                    # reason to the UI + logs.
-                    reason = str(e) or "GPU processing failed"
-                    if self.cancel_check and self.cancel_check():
-                        ctx_logger.info("{} cancelled before CPU fallback for {}", self.display_name, display_name)
-                        cancelled = True
-                        self.outcome_counts["failed"] += 1
-                        self.failed += 1
-                        _persist(ProcessingResult.FAILED, "cancelled before CPU fallback")
-                    elif is_shutting_down():
-                        # The stop killed FFmpeg: the GPU didn't fail. Nothing is blamed or handed on; the file is
-                        # redone when the job is revived at the next start.
-                        stopped_reason = self._note_stopped(ctx_logger, display_name)
-                        self.outcome_counts["failed"] += 1
-                        self.failed += 1
-                        _persist(ProcessingResult.FAILED, stopped_reason)
-                    elif not self._hand_off_to_another_gpu(e, reason, display_name):
-                        self.fallback_active = True
-                        self.decoding_on_cpu = True
-                        self.fallback_reason = reason
-                        self._blame_gpu_for(reason)
-                        ctx_logger.warning(
-                            "{} couldn't process {} on the GPU and is retrying on CPU. Reason: {}. {}{}",
-                            self.display_name,
-                            display_name,
-                            reason,
-                            gpu_fallback_advice(getattr(e, "kind", FALLBACK_CODEC)),
-                            self._no_other_gpu_note(),
-                        )
-                        try:
-                            ms_result = _run_once(None, None)
-                            _capture_publishers(ms_result)
-                            result = _outcome_for_multi_server_status(ms_result.status)
-                            self.outcome_counts[result.value] += 1
-                            if result == ProcessingResult.FAILED:
-                                self.failed += 1
-                            else:
-                                self.completed += 1
-                            ctx_logger.info(
-                                "{} completed CPU fallback for {} ({})",
-                                self.display_name,
-                                display_name,
-                                result.value,
-                            )
-                            _persist(result, f"CPU fallback after GPU error: {reason}")
-                        except CancellationError:
-                            ctx_logger.info("{} cancelled during CPU fallback for {}", self.display_name, display_name)
-                            cancelled = True
-                            self.outcome_counts["failed"] += 1
-                            self.failed += 1
-                            _persist(ProcessingResult.FAILED, "cancelled during CPU fallback")
-                        except (NodeUnavailableError, FileNotVisibleError) as node_exc:
-                            self._give_back(node_exc, display_name)
-                        except Exception as fallback_exc:
-                            ctx_logger.exception(
-                                "{} also couldn't process {} on CPU after the GPU attempt failed. "
-                                "The file is marked failed. " + JOB_CONTINUES + " The traceback is above.",
-                                self.display_name,
-                                display_name,
-                            )
-                            self.outcome_counts["failed"] += 1
-                            self.failed += 1
-                            _persist(ProcessingResult.FAILED, f"CPU fallback failed: {fallback_exc}")
-                else:
-                    # CPU worker received codec error — unexpected, treat as failure.
-                    ctx_logger.error(
-                        "CPU worker {} couldn't decode {}: {}. The file may be corrupt or use a codec "
-                        "FFmpeg doesn't support. The file is marked failed. " + JOB_CONTINUES,
-                        self.display_name,
-                        display_name,
-                        e,
-                    )
-                    self.outcome_counts["failed"] += 1
-                    self.failed += 1
-                    _persist(ProcessingResult.FAILED, f"CPU codec error: {e}")
-            except (NodeUnavailableError, FileNotVisibleError) as exc:
-                self._give_back(exc, display_name)
-            except Exception as exc:
-                ctx_logger.exception(
-                    "{} failed to generate a preview for {}. The file is marked failed. "
-                    + JOB_CONTINUES
-                    + " The traceback is above.",
-                    self.display_name,
-                    display_name,
-                )
-                self.outcome_counts["failed"] += 1
-                self.failed += 1
-                _persist(ProcessingResult.FAILED, str(exc) or type(exc).__name__)
+                attempt = self._run_with_gpu_fallback(_attempt, display_name, ctx_logger)
+                if attempt is None:
+                    return
+                if attempt.error is not None:
+                    self._count_outcome(ProcessingResult.FAILED.value, failed=True)
+                    _persist(ProcessingResult.FAILED, attempt.error)
+                    return
+                gpu_decoded = not self.rerunning_on_cpu and self.gpu is not None and _extracted_frames(attempt.value)
+                result = _outcome_for_multi_server_status(attempt.value.status)
+                self._count_outcome(result.value, failed=result == ProcessingResult.FAILED)
+                if not self.rerunning_on_cpu:
+                    _persist(result)
+                    return
+                ctx_logger.info("{} completed CPU fallback for {} ({})", self.display_name, display_name, result.value)
+                _persist(result, f"CPU fallback after GPU error: {self.fallback_reason}")
             finally:
                 # A file a node gave back says nothing about the GPU, as a cancelled one doesn't. One handed to another
                 # GPU counts against this GPU like a CPU fallback (``_hand_off_to_another_gpu`` blamed it).
+                cancelled = attempt is not None and attempt.cancelled
                 self._record_gpu_file(
                     gpu_decoded=gpu_decoded, cancelled=cancelled or self.last_task_requeue is not None
                 )
+
+    def _count_outcome(self, outcome_key: str, *, failed: bool) -> None:
+        """Count a finished file, before anything that could raise: the job's outcome breakdown reads these."""
+        self.outcome_counts[outcome_key] = self.outcome_counts.get(outcome_key, 0) + 1
+        if failed:
+            self.failed += 1
+        else:
+            self.completed += 1
+
+    def _run_with_gpu_fallback(
+        self,
+        run: Callable[[str | None, str | None], Any],
+        display_name: str,
+        log: "Logger",
+    ) -> _Attempt | None:
+        """Run a file on this worker, moving it off a GPU that can't run it. Every job kind runs files through this.
+
+        A :class:`CodecNotSupportedError` on a GPU worker sends the file to another GPU
+        (:meth:`_hand_off_to_another_gpu`), else this worker reruns it on its CPU.
+
+        Args:
+            run: Runs the file on ``(gpu, gpu_device)``; ``(None, None)`` is the CPU.
+            display_name: The file, for the job log.
+            log: The task's logger.
+
+        Returns:
+            What happened, or None when the file was given back to the queue (its node couldn't run it, or another GPU
+            gets it): no outcome is recorded for it.
+        """
+        try:
+            self._skip_gpu_that_failed_it()
+            return _Attempt(run(self.gpu, self.gpu_device))
+        except CancellationError:
+            log.info("{} cancelled while processing {}", self.display_name, display_name)
+            return _Attempt(error="cancelled by user", cancelled=True)
+        except CodecNotSupportedError as exc:
+            return self._rerun_on_cpu(exc, run, display_name, log)
+        except (NodeUnavailableError, FileNotVisibleError) as exc:
+            self._give_back(exc, display_name)
+            return None
+        except Exception as exc:
+            return self._failed_attempt(exc, display_name, log)
+
+    def _rerun_on_cpu(
+        self,
+        exc: CodecNotSupportedError,
+        run: Callable[[str | None, str | None], Any],
+        display_name: str,
+        log: "Logger",
+    ) -> _Attempt | None:
+        """What happens to a file a run couldn't decode: see :meth:`_run_with_gpu_fallback`, whose arguments these are.
+
+        Returns:
+            As :meth:`_run_with_gpu_fallback`.
+        """
+        # Exception text reaches the file's row (served by the jobs API) and can carry a server URL with its token.
+        reason = redact_secrets(str(exc)) or "GPU processing failed"
+        if self.worker_type != "GPU":
+            log.error(
+                "CPU worker {} couldn't decode {}: {}. The file may be corrupt or use a codec FFmpeg doesn't "
+                "support. The file is marked failed. " + JOB_CONTINUES,
+                self.display_name,
+                display_name,
+                reason,
+            )
+            return _Attempt(error=f"CPU codec error: {reason}")
+        if self.cancel_check and self.cancel_check():
+            log.info("{} cancelled before CPU fallback for {}", self.display_name, display_name)
+            return _Attempt(error="cancelled before CPU fallback", cancelled=True)
+        if is_shutting_down():
+            # The stop killed FFmpeg: the GPU didn't fail. Nothing is blamed or handed on; the file is redone when
+            # the job is revived at the next start.
+            return _Attempt(error=self._note_stopped(log, display_name))
+        if self._hand_off_to_another_gpu(exc, reason, display_name):
+            return None
+        self.fallback_active = True
+        self.decoding_on_cpu = True
+        self.rerunning_on_cpu = True
+        self.fallback_reason = reason
+        self._blame_gpu_for(reason)
+        log.warning(
+            "{} couldn't process {} on the GPU and is retrying on CPU. Reason: {}. {}{}",
+            self.display_name,
+            display_name,
+            reason,
+            gpu_fallback_advice(exc.kind),
+            self._no_other_gpu_note(),
+        )
+        try:
+            return _Attempt(run(None, None))
+        except CancellationError:
+            log.info("{} cancelled during CPU fallback for {}", self.display_name, display_name)
+            return _Attempt(error="cancelled during CPU fallback", cancelled=True)
+        except (NodeUnavailableError, FileNotVisibleError) as node_exc:
+            self._give_back(node_exc, display_name)
+            return None
+        except Exception as fallback_exc:
+            return self._failed_attempt(fallback_exc, display_name, log, prefix="CPU fallback failed: ")
+
+    def _failed_attempt(self, exc: Exception, display_name: str, log: "Logger", *, prefix: str = "") -> _Attempt:
+        """Log a run that raised, with the traceback kept out of the job's own log, and describe it.
+
+        Args:
+            exc: What the run raised.
+            display_name: The file, for the job log.
+            log: The task's logger.
+            prefix: Goes in front of the reason on the file's row.
+        """
+        text = prefix + redact_secrets(str(exc) or type(exc).__name__)
+        log.error(
+            "{} failed on {}: {}. The file is marked failed. " + JOB_CONTINUES + " The app log has the traceback.",
+            self.display_name,
+            display_name,
+            text,
+        )
+        log.bind(**{JOB_LOG_SKIP: True}).error(
+            "Traceback of {} on {}:\n{}", self.display_name, display_name, redacted_traceback(exc)
+        )
+        return _Attempt(error=text)
 
     @contextmanager
     def _signals_finished(self) -> Iterator[None]:
@@ -932,13 +966,13 @@ class Worker:
         Returns:
             True when the file was given back; the caller then records no outcome for it.
         """
-        if self.other_gpu_runs is None or getattr(exc, "kind", FALLBACK_CODEC) in (FALLBACK_IO_ERROR, FALLBACK_STALL):
+        if self.other_gpu_runs is None or exc.kind in (FALLBACK_IO_ERROR, FALLBACK_STALL):
             return False
         if not self.other_gpu_runs({*self.gpus_refused, self.group_resource}):
             return False
         self._blame_gpu_for(reason)
         # A fresh error without the traceback: the file can wait a long time, and the stack's frames would wait with it.
-        self.last_task_handed_off = CodecNotSupportedError(str(exc), kind=getattr(exc, "kind", FALLBACK_CODEC))
+        self.last_task_handed_off = CodecNotSupportedError(str(exc), kind=exc.kind)
         logger.warning(
             "{} couldn't process {} on the GPU and hands it to another GPU. Reason: {}",
             self.display_name,
@@ -957,7 +991,7 @@ class Worker:
             CodecNotSupportedError: This GPU couldn't run the file before.
         """
         if self.gpu_error is not None:
-            raise CodecNotSupportedError(str(self.gpu_error), kind=getattr(self.gpu_error, "kind", FALLBACK_CODEC))
+            raise CodecNotSupportedError(str(self.gpu_error), kind=self.gpu_error.kind)
 
     def _no_other_gpu_note(self) -> str:
         """The CPU rerun's note naming the other GPUs that couldn't run the file either, or ``""`` when none tried."""
@@ -985,8 +1019,8 @@ class Worker:
         A file whose fallback blames the GPU (``_blame_gpu_for``) counts as fallen back; one the GPU itself decoded
         counts as ok and ends a streak; any other (frames from the cache, output already there, failed outright,
         cancelled, or sent to the CPU for a format the GPU lacks) says nothing about the GPU and is not recorded. CPU
-        workers never record. Called after the file's counters and done event: nothing here may stop the worker, so a
-        tracker failure is logged and dropped.
+        workers never record. Called after the file's counters and before the task signals it finished: nothing here
+        may stop the worker, so a tracker failure is logged and dropped.
 
         Args:
             gpu_decoded: The GPU decoded this file (not the CPU rerun).
@@ -1044,8 +1078,6 @@ class Worker:
         with failure_scope(self.current_job_id), placed_on(self.placement):
             self._log_pickup(item, display_name)
 
-            cpu_rerun = False
-
             def _phase_cb(text: str) -> None:
                 # A new phase is a new step with its own FFmpeg run (or none), so the row starts it over: the progress
                 # callback shows its percent, speed and ETA again once that run reports. Plain writes, not the pool's
@@ -1058,7 +1090,7 @@ class Worker:
                 self.speed = "0.0x"
                 self.remaining_time = 0.0
                 # A step's own CPU decode ends with the step; a whole-item CPU rerun stays on the CPU throughout.
-                if not cpu_rerun:
+                if not self.rerunning_on_cpu:
                     self.decoding_on_cpu = False
 
             def _fallback_cb(reason: str) -> None:
@@ -1088,66 +1120,13 @@ class Worker:
                     worker_name=self.display_name,
                 )
 
-            # Exception text reaches the file's row (served by the jobs API) and the log, and can carry a server URL
-            # with its token: masked, and the traceback kept out of the job's own log.
-            def _failed(message: str, exc: Exception) -> ItemOutcome:
-                text = redact_secrets(message)
-                logger.error("{} failed on {}: {}. {}", self.display_name, display_name, text, JOB_CONTINUES)
-                logger.bind(**{JOB_LOG_SKIP: True}).error(
-                    "Traceback of {} on {}:\n{}", self.display_name, display_name, redacted_traceback(exc)
-                )
-                return ItemOutcome("failed", text)
-
-            cancelled = False
-            try:
-                self._skip_gpu_that_failed_it()
-                outcome = _run(self.gpu, self.gpu_device)
-            except CancellationError:
-                cancelled = True
-                outcome = ItemOutcome("failed", "cancelled by user")
-            except CodecNotSupportedError as exc:
-                cancelled = bool(self.cancel_check and self.cancel_check())
-                reason = redact_secrets(str(exc)) or "GPU processing failed"
-                if self.worker_type == "GPU" and not cancelled and is_shutting_down():
-                    outcome = ItemOutcome("failed", self._note_stopped(logger, display_name))
-                elif (
-                    self.worker_type == "GPU"
-                    and not cancelled
-                    and self._hand_off_to_another_gpu(exc, reason, display_name)
-                ):
-                    self._record_gpu_file(gpu_decoded=False, cancelled=False)
-                    return
-                elif self.worker_type == "GPU" and not cancelled:
-                    self.fallback_active = True
-                    self.decoding_on_cpu = True
-                    cpu_rerun = True
-                    self.fallback_reason = reason
-                    self._blame_gpu_for(self.fallback_reason)
-                    note = self._no_other_gpu_note()
-                    logger.warning(
-                        "{} couldn't process {} on the GPU and is retrying on CPU. Reason: {}{}",
-                        self.display_name,
-                        display_name,
-                        self.fallback_reason,
-                        f".{note}" if note else "",
-                    )
-                    try:
-                        outcome = _run(None, None)
-                    except CancellationError:
-                        cancelled = True
-                        outcome = ItemOutcome("failed", "cancelled during CPU fallback")
-                    except (NodeUnavailableError, FileNotVisibleError) as node_exc:
-                        self._give_back(node_exc, display_name)
-                        return
-                    except Exception as fallback_exc:
-                        outcome = _failed(f"CPU fallback failed: {fallback_exc}", fallback_exc)
-                else:
-                    outcome = ItemOutcome("failed", redact_secrets(f"codec error: {exc}"))
-            except (NodeUnavailableError, FileNotVisibleError) as exc:
-                self._give_back(exc, display_name)
+            attempt = self._run_with_gpu_fallback(_run, display_name, logger)
+            if attempt is None:
+                # Given back: nothing to record but a hand-off's blame on this GPU.
+                self._record_gpu_file(gpu_decoded=False, cancelled=self.last_task_requeue is not None)
                 return
-            except Exception as exc:
-                outcome = _failed(str(exc) or type(exc).__name__, exc)
+            outcome = attempt.value if attempt.error is None else ItemOutcome("failed", attempt.error)
+            cancelled = attempt.cancelled
 
             valid = normalize_outcome(outcome, self.outcome_keys)
             if valid is not outcome:
@@ -1156,14 +1135,10 @@ class Worker:
                 )
             outcome = valid
             # Counters first: nothing below may skip them, or the job's outcome breakdown drops this item.
-            self.outcome_counts[outcome.outcome_key] = self.outcome_counts.get(outcome.outcome_key, 0) + 1
-            if outcome.failed:
-                self.failed += 1
-            else:
-                self.completed += 1
+            self._count_outcome(outcome.outcome_key, failed=outcome.failed)
             # A kind doesn't say what the GPU decoded: a file it finished on this GPU counts as the GPU's, unless the
             # CPU reran it or decoded a step of it for a format the GPU lacks.
-            gpu_decoded = not (outcome.failed or cpu_rerun or self.gpu_lacked_format)
+            gpu_decoded = not (outcome.failed or self.rerunning_on_cpu or self.gpu_lacked_format)
             self._record_gpu_file(gpu_decoded=gpu_decoded, cancelled=cancelled)
             try:
                 raw_rows = list(outcome.publisher_rows or [])
@@ -1563,7 +1538,7 @@ class WorkerPool:
         with self._workers_lock:
             if self._policies is None:
                 nodes = [
-                    getattr(w, "node_id", None)
+                    w.node_id
                     for w in self.workers
                     if not w._pending_removal
                     and (kind not in CPU_ONLY_KINDS or w.worker_type == "CPU")
@@ -1603,7 +1578,7 @@ class WorkerPool:
         with self._workers_lock:
             return any(
                 not worker._pending_removal
-                and getattr(worker, "node_id", None) not in exclude_nodes
+                and worker.node_id not in exclude_nodes
                 and self._worker_supports_kind(worker, kind, budget=False)
                 for worker in self.workers
             )
@@ -1631,7 +1606,7 @@ class WorkerPool:
                 worker.worker_type == "GPU"
                 and not worker._pending_removal
                 and worker.group_resource not in exclude_gpus
-                and getattr(worker, "node_id", None) not in exclude_nodes
+                and worker.node_id not in exclude_nodes
                 and not (worker.is_busy and worker.current_job_id in frozen_jobs)
                 and self._worker_supports_kind(worker, kind, budget=False)
                 for worker in self.workers
@@ -2203,7 +2178,7 @@ class WorkerPool:
             for worker in sorted(self.workers, key=lambda w: w.worker_type != "GPU"):
                 if cpu_only and worker.worker_type != "CPU":
                     continue
-                node_id = getattr(worker, "node_id", None)
+                node_id = worker.node_id
                 if node_id is not None and (node_id in exclude_nodes or self._is_suspect(node_id, now)):
                     continue
                 if exclude_gpus and (worker.worker_type != "GPU" or worker.group_resource in exclude_gpus):

@@ -658,7 +658,7 @@ def test_a_later_gpu_decode_of_the_file_is_not_logged_as_cpu_after_a_step_fell_b
     ("worker_type", "cancel_requested", "effects", "expected_calls", "expected_message"),
     [
         ("CPU", False, [CancellationError("stop")], [(None, None)], "cancelled by user"),
-        ("GPU", True, [CodecNotSupportedError("hevc")], [("NVIDIA", "cuda:0")], "codec error: hevc"),
+        ("GPU", True, [CodecNotSupportedError("hevc")], [("NVIDIA", "cuda:0")], "cancelled before CPU fallback"),
         (
             "GPU",
             False,
